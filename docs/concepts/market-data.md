@@ -124,20 +124,20 @@ trades relate in time:
    modify, cancel, and fill — think `Map<Price, Queue<(OrderId, Qty)>>`. Each
    fill arrives together with the order reduction it caused, and tracking
    individual order IDs lets the exchange simulator model exact queue position.
-3. **AMM liquidity pools (discretized into levels):** Concentrated-liquidity
-   Automated Market Makers (`UNIV3`, `UNIV4`, `SLIPSTREAM`) have no resting
-   orders at all — liquidity sits on a mathematical curve across price ticks.
-   Their recorders track the pool's on-chain state and draw one book level per
-   tick, emitting each swap's trade and resulting level changes in the same
-   packet.
+3. **AMM liquidity pools (discretized into levels):** On-chain Automated Market
+   Makers (`UNIV3`, `UNIV4`, `SLIPSTREAM`, `PENDLE`) have no resting orders at
+   all — liquidity sits on a mathematical curve (concentrated price ticks for
+   CLMMs, or Pendle's logit implied-rate curve for `PT`/`YT`). Their recorders
+   track each pool's on-chain state and draw level books from the curve,
+   emitting each swap's trade and resulting level changes in the same packet.
 
 | | Coalesced level books (L2) | Order-by-order books (L3) | AMM pools (drawn levels) |
 | --- | --- | --- | --- |
-| **Data shape** | Aggregate size per price level | Individual orders with order IDs | Pool curve drawn as one level per tick |
+| **Data shape** | Aggregate size per price level | Individual orders with order IDs | Pool curve drawn as price levels |
 | **Book vs. trades** | Separate streams — a trade can arrive before the book update it caused | Atomic — fills carry the order change they caused | Atomic — swap level changes follow the trade in the same packet |
 | **Cadence** | Fixed throttle (e.g. 10–500 ms) or per-change | Block time (on-chain) or event time (equity MBO) | Block time |
 | **Book repair** | [Adjust books for trades](#adjusting-books-for-trades) (where trades lead) | [Remove stale orders](#removing-stale-orders-in-order-by-order-sources) | Pool state rebuilt from chain events + minute snapshots |
-| **Venues** | ATLAS, Based, Binance, Bitget, Bybit, CDC, Coinbase, Databento (`MBP-1`, `CMBP-1`, `MBP-10`), Extended, Gate, HelloTrade, Hyperliquid, Kraken, KuCoin, Lighter, OKX, Polymarket, Pyth Pro, QFEX, Travix, Upbit | Aftermath Perps (`AFPERPS`), Crystal, KURU2, Databento MBO (`XNAS.DBMBO.*`, `ARCX.DBMBO.*`, `BATS.DBMBO.*`, `XNYS.DBMBO.*`, `EDGX.DBMBO.*`), and Kuru (`KURU1`, retired; archived data only) | `SLIPSTREAM`, `UNIV3`, `UNIV4` |
+| **Venues** | ATLAS, Based, Binance, Bitget, Bybit, CDC, Coinbase, Databento (`MBP-1`, `CMBP-1`, `MBP-10`), Extended, Gate, HelloTrade, Hyperliquid, Kraken, KuCoin, Lighter, OKX, Polymarket, Pyth Pro, QFEX, Travix, Upbit | Aftermath Perps (`AFPERPS`), Crystal, KURU2, Databento MBO (`XNAS.DBMBO.*`, `ARCX.DBMBO.*`, `BATS.DBMBO.*`, `XNYS.DBMBO.*`, `EDGX.DBMBO.*`), and Kuru (`KURU1`, retired; archived data only) | `PENDLE`, `SLIPSTREAM`, `UNIV3`, `UNIV4` |
 
 Three venue quirks worth knowing up front:
 
@@ -200,7 +200,7 @@ raise it if a depth Signal like `PriceForNotional` walks further):
 | Depth handling | Venues | Why |
 | --- | --- | --- |
 | **Capped at `max_book_depth_bps`** (default 200 bps; never trims if ≤20 levels, one-sided, or crossed) | ATLAS, Based, Binance, Bitget, Bybit, CDC, Coinbase, Extended, Gate, Kraken, KuCoin, Lighter, OKX, Travix, `SLIPSTREAM`, `UNIV3`, `UNIV4` | Deep level streams and drawn AMM books can carry hundreds to thousands of distant levels. |
-| **Not capped (waits for a book image)** | HelloTrade, Hyperliquid, Polymarket, QFEX, Upbit | Books are already shallow or bounded in price range (e.g. Polymarket `[0, 1]`). |
+| **Not capped (waits for a book image)** | HelloTrade, Hyperliquid, `PENDLE`, Polymarket, QFEX, Upbit | Books are already shallow or bounded in price range (e.g. Polymarket `[0, 1]`, Pendle `PT`/`YT` in `(0, 1)` where bps capping would truncate low-priced `YT` books). |
 | **Not capped (order-by-order)** | `AFPERPS`, Crystal, KURU2, Databento MBO, Kuru (retired) | Every level holds individual order IDs needed for queue-accurate simulation; waits for a snapshot. |
 | **Not capped (no snapshot wait)** | Non-MBO Databento (`MBP-1`, `CMBP-1`, `MBP-10`), Pyth Pro | Resolve to `SourceExchange::Other`; every message is already a fresh top-of-book or shallow image, and trades are not applied to the book. |
 
@@ -292,7 +292,7 @@ trade callback:
 | **Off** | Pyth Pro | Resolves to `SourceExchange::Other`, and publishes no trades. |
 | **Off** | Databento | Non-MBO (`Other`) and MBO (`DatabentoMbo`) do not apply trades to the book. |
 | **Not needed** | `AFPERPS`, Crystal, KURU2, Kuru (retired) | Order-by-order updates already carry the book change with each fill. |
-| **Not needed** | `SLIPSTREAM`, `UNIV3`, `UNIV4` | Each swap's level changes follow its trade in the same packet. |
+| **Not needed** | `PENDLE`, `SLIPSTREAM`, `UNIV3`, `UNIV4` | Each swap's level changes follow its trade in the same packet. |
 
 Timing measurements per venue are in
 [Handling Leading Trades](../analysis/leading-trades.md).

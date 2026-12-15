@@ -123,6 +123,10 @@ pub fn default_fee_bps(instrument: &str) -> Option<FeeBps> {
         // and suffix their instrument IDs with `tickSpacing` rather than fee,
         // so there is no static bps default from the symbol alone.
         crate::slipstream::definition::VENUE => None,
+        // Pendle AMM swap fees depend on time to expiry (`exp(lnFeeRateRoot * T / 365d)`)
+        // and per-market router fee overrides (`factory.getMarketConfig(market, router)`),
+        // and are already baked into the projected PT/YT book prices.
+        crate::pendle::definition::VENUE => None,
         _ => None,
     }
 }
@@ -229,6 +233,9 @@ mod tests {
             "UNIV3.143.MONUSDC_10000",
             // Slipstream suffixes tick spacing, not fee, and uses dynamic fees.
             "SLIPSTREAM.99901.KNTQHYPE_200",
+            // Pendle AMM swap fees scale with time-to-expiry and router fee overrides.
+            "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+            "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
         ] {
             assert_eq!(fees(instrument), None, "{instrument}");
         }

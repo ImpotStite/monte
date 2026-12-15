@@ -62,7 +62,7 @@ Comparing with ordering against clock events:
 |---|---|
 | **Off-chain**<br>(Binance, Bitget, Bybit, CDC, Coinbase, Gate, Hyperliquid, Kraken, KuCoin, Lighter, OKX, Polymarket, Upbit, Databento, HelloTrade) | The recorder's receive time, read straight off each row. Rows group into packets by it, segments are named by it, and the replay-range row filter runs on it. |
 | **Pyth Pro** | Pyth's channel tick time, `tsUpdateNs`: the same in recording and backfill. Live envelopes carry it as their receive time too. See [Pyth Pro](../venues/market-data/pyth.md#clock-and-latency). |
-| **On-chain**<br>(Crystal, Kuru, KURU2, SLIPSTREAM, UNIV3, UNIV4) | The recorder's receive time, `receivedTimestampNs`, or the **block time** for a row recorded without one (backfilled). Rows are read on block time and restamped afterwards; see [On-Chain Replay](#on-chain-replay). |
+| **On-chain**<br>(Crystal, Kuru, KURU2, PENDLE, SLIPSTREAM, UNIV3, UNIV4) | The recorder's receive time, `receivedTimestampNs`, or the **block time** for a row recorded without one (backfilled). Rows are read on block time and restamped afterwards; see [On-Chain Replay](#on-chain-replay). |
 
 A websocket recorder reads the clock when the socket read returns the
 message's bytes, beneath TLS and websocket framing, so receive time includes

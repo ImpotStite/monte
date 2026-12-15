@@ -164,6 +164,12 @@ commit messages. Use these terms; do not introduce synonyms.
   liquidity, one level per tick, each level carrying the **curve range** it
   covers; see [Uniswap v4 market data](venues/market-data/univ4.md) and
   [Slipstream market data](venues/market-data/slipstream.md).
+- **PENDLE**: Pendle V2 yield-tokenization AMM markets on supported EVM chains
+  (currently Monad `143`), projecting each pool's logit-curve state into coupled
+  Principal Token (`PT`) and Yield Token (`YT`) books quoted in the SY's
+  `accountingAsset`, as in `PENDLE.143.PT_SUSDE_28JAN2027_9BF15C` and
+  `PENDLE.143.YT_SUSDE_28JAN2027_9BF15C`; see
+  [Pendle market data](venues/market-data/pendle.md).
 - **Instrument**: one tradable book on one venue. Its **instrument ID** is
   `VENUE.SYMBOL`, for example `KURU2.MONUSDC`.
   - Replaces: market (as a synonym), pair, product.

@@ -1,0 +1,871 @@
+//! End-to-end Pendle V2 AMM recording, Avro persistence, live-vs-archive parity,
+//! `verify()` reconciliation, and windowed `PendleHistoricalSource` replay tests.
+
+use super::PendleMarket;
+use super::book::PendlePoolBook;
+use super::events::{
+    PendleEvent, market_burn_topic, market_mint_topic, market_swap_topic,
+    market_update_implied_rate_topic, yt_mint_topic, yt_new_interest_index_topic,
+};
+use super::math::PendlePoolState;
+use super::replay::PendleHistoricalSource;
+use super::run::{RecordedKind, RecordedMarket, resolve_entries};
+use super::store::{
+    INCREMENTAL, SNAPSHOT, StoredEvent, StoredSnapshot, from_stored_event, to_stored_event,
+    to_stored_snapshot,
+};
+use super::venue::{PendleStates, PendleVenue, incremental_root, snapshot_root};
+use crate::clmm::EventContext;
+use crate::evm_rpc::{EvmRpcClient, RpcLog};
+use crate::onchain::engine::{Engine, EngineSettings};
+use crate::onchain::files::{WindowFile, publish as publish_window};
+use crate::onchain::resolve::ResolveAt;
+use crate::onchain::source::RpcLogSource;
+use crate::onchain::test_chain::{FakeChain, address as hex_addr, string as hex_str, words};
+use crate::onchain::{BlockRef, HeldMarkets, OnchainVenue};
+use crate::replay::continuation::ReplayContinuation;
+use apache_avro::Codec;
+use monte_core::InstrumentId;
+use monte_engine::MarketDataUpdate;
+use monte_venues::evm::abi::{address_word, int_word, uint_word};
+use monte_venues::evm::chains::MONAD_CHAIN_ID;
+use monte_venues::evm::hex::parse_address;
+use monte_venues::pendle::definition::{
+    DEFINITION_SCHEMA_VERSION, MarketDefinition, PendleTokenKind,
+};
+use monte_venues::pendle::{MONAD_MARKET_FACTORY, MONAD_ROUTER};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("{prefix}_{}_{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const MARKET: &str = "0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b";
+const SY: &str = "0xd1279361528c3c4588506e1746f81175dfa5f64e";
+const PT: &str = "0x39148079bca3abf3f3b40f6f1c1b1ae1f2927d13";
+const YT: &str = "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd";
+const YIELD: &str = "0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2";
+const USDE: &str = "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34";
+const EXPIRY: u64 = 1_801_094_400;
+const SCALAR_ROOT: i128 = 75_742_575_689_254_618_507;
+const BLOCK_TS_S: u64 = 1_797_346_800; // aligned to minute boundary
+const ROUTER_TOPIC: &str = "0x000000000000000000000000888888888889758f76e7103c6cbf23abbf58f946";
+
+fn sample_state() -> PendlePoolState {
+    PendlePoolState {
+        total_pt: 6_439_981_011_968_969_223_184_988,
+        total_sy: 5_350_338_913_335_879_107_022_296,
+        total_lp: 5_867_731_671_742_178_651_248_252,
+        scalar_root: SCALAR_ROOT,
+        expiry: EXPIRY,
+        ln_fee_rate_root: 1_440_392_983_174_847,
+        reserve_fee_percent: 80,
+        last_ln_implied_rate: 48_007_314_779_127_117,
+        py_index: 1_263_510_328_141_625_962,
+    }
+}
+
+fn sample_definition(kind: PendleTokenKind) -> MarketDefinition {
+    let prefix = kind.prefix();
+    MarketDefinition {
+        schema_version: DEFINITION_SCHEMA_VERSION,
+        instrument: format!("PENDLE.143.{prefix}_SUSDE_28JAN2027_9BF15C"),
+        chain_id: MONAD_CHAIN_ID,
+        token_kind: kind,
+        market_address: MARKET.to_owned(),
+        factory_address: MONAD_MARKET_FACTORY.to_owned(),
+        router_address: MONAD_ROUTER.to_owned(),
+        sy_address: SY.to_owned(),
+        pt_address: PT.to_owned(),
+        yt_address: YT.to_owned(),
+        yield_token_address: YIELD.to_owned(),
+        accounting_asset_address: USDE.to_owned(),
+        accounting_asset_type: 0,
+        pt_symbol: "PT-sUSDE-28JAN2027".to_owned(),
+        sy_symbol: "SY-sUSDE".to_owned(),
+        accounting_asset_symbol: "USDe".to_owned(),
+        pt_decimals: 18,
+        sy_decimals: 18,
+        accounting_asset_decimals: 18,
+        is_scaled18: false,
+        expiry: EXPIRY,
+        scalar_root: SCALAR_ROOT.to_string(),
+        market_version: 7,
+    }
+}
+
+fn hex_words(items: &[[u8; 32]]) -> String {
+    let mut out = String::from("0x");
+    for w in items {
+        out.push_str(&hex::encode(w));
+    }
+    out
+}
+
+fn make_log(addr: &str, topics: Vec<String>, data: String, tx_idx: u64, log_idx: u64) -> RpcLog {
+    RpcLog {
+        address: Some(addr.to_owned()),
+        topics,
+        data,
+        block_number: "0x7cf0001".to_owned(),
+        transaction_index: format!("0x{tx_idx:x}"),
+        log_index: format!("0x{log_idx:x}"),
+        transaction_hash: format!("0x{tx_idx:064x}"),
+        block_hash: None,
+        block_timestamp: None,
+        removed: None,
+        received_timestamp_ns: None,
+    }
+}
+
+fn read_state_hex(state: &PendlePoolState) -> String {
+    hex_words(&[
+        int_word(state.total_pt),
+        int_word(state.total_sy),
+        int_word(state.total_lp),
+        address_word(&[0x11; 20]),
+        int_word(state.scalar_root),
+        uint_word(u128::from(state.expiry)),
+        uint_word(state.ln_fee_rate_root),
+        uint_word(u128::from(state.reserve_fee_percent)),
+        uint_word(state.last_ln_implied_rate),
+    ])
+}
+
+fn populate_fake_chain(chain: &mut FakeChain, state: &PendlePoolState) {
+    let market_b = parse_address(MARKET).unwrap();
+    let router_b = parse_address(MONAD_ROUTER).unwrap();
+    let sy_b = parse_address(SY).unwrap();
+    let pt_b = parse_address(PT).unwrap();
+    let yt_b = parse_address(YT).unwrap();
+    let usde_b = parse_address(USDE).unwrap();
+
+    chain.view(
+        MONAD_MARKET_FACTORY,
+        "isValidMarket(address)",
+        &[address_word(&market_b)],
+        words(&[1]),
+    );
+    chain.view(MARKET, "factory()", &[], hex_addr(MONAD_MARKET_FACTORY));
+    chain.view(
+        MARKET,
+        "readTokens()",
+        &[],
+        hex_words(&[
+            address_word(&sy_b),
+            address_word(&pt_b),
+            address_word(&yt_b),
+        ]),
+    );
+    chain.view(MARKET, "expiry()", &[], words(&[u128::from(state.expiry)]));
+    chain.view(
+        MARKET,
+        "readState(address)",
+        &[address_word(&router_b)],
+        read_state_hex(state),
+    );
+    chain.view(MARKET, "VERSION()", &[], words(&[7]));
+    chain.view(SY, "symbol()", &[], hex_str("SY-sUSDE"));
+    chain.view(SY, "decimals()", &[], words(&[18]));
+    chain.view(SY, "yieldToken()", &[], hex_addr(YIELD));
+    chain.view(
+        SY,
+        "assetInfo()",
+        &[],
+        hex_words(&[uint_word(0), address_word(&usde_b), uint_word(18)]),
+    );
+    chain.view(PT, "symbol()", &[], hex_str("PT-sUSDE-28JAN2027"));
+    chain.view(PT, "decimals()", &[], words(&[18]));
+    chain.view(YT, "decimals()", &[], words(&[18]));
+    chain.view(YT, "pyIndexCurrent()", &[], words(&[state.py_index]));
+    chain.view(USDE, "symbol()", &[], hex_str("USDe"));
+}
+
+#[test]
+fn paired_pt_yt_venue_matches_archive_replay_and_attributes_trades_exclusively() {
+    let pt_def = sample_definition(PendleTokenKind::Pt);
+    let yt_def = sample_definition(PendleTokenKind::Yt);
+    let pt_mkt = PendleMarket::from_definition(&pt_def).unwrap();
+    let yt_mkt = PendleMarket::from_definition(&yt_def).unwrap();
+
+    let rpc = EvmRpcClient::new("http://127.0.0.1:1".to_owned(), None, 1).unwrap();
+    let mut venue = PendleVenue::new(
+        MONAD_CHAIN_ID,
+        vec![pt_mkt.clone(), yt_mkt.clone()],
+        vec![
+            serde_json::to_string(&pt_def).unwrap(),
+            serde_json::to_string(&yt_def).unwrap(),
+        ],
+        rpc,
+    );
+
+    // Log filters deduplicate market and YT addresses across paired PT/YT keys.
+    let filters = venue.log_filters();
+    assert_eq!(filters.len(), 2);
+    assert_eq!(filters[0]["address"].as_array().unwrap().len(), 1);
+    assert_eq!(filters[1]["address"].as_array().unwrap().len(), 1);
+
+    let initial = sample_state();
+    let start_ns = BLOCK_TS_S * 1_000_000_000;
+    let mut state = PendleStates::new(vec![
+        PendlePoolBook::new(pt_mkt.book_market(), initial.clone(), start_ns),
+        PendlePoolBook::new(yt_mkt.book_market(), initial.clone(), start_ns),
+    ]);
+    let mut replayed_pt = state.books()[0].clone();
+    let mut replayed_yt = state.books()[1].clone();
+
+    let at = BlockRef {
+        number: 131_042_227,
+        hash: format!("0x{:064x}", 131_042_227),
+        timestamp_ns: (BLOCK_TS_S + 2) as i64 * 1_000_000_000,
+    };
+
+    // Tx 0: NewInterestIndex + Mint; Tx 1: Pure PT Swap; Tx 2: YT Flash-Swap Sell; Tx 3: Burn.
+    let logs = vec![
+        make_log(
+            YT,
+            vec![
+                yt_new_interest_index_topic().to_owned(),
+                format!("0x{}", hex::encode(uint_word(initial.py_index + 1_000_000))),
+            ],
+            "0x".to_owned(),
+            0,
+            10,
+        ),
+        make_log(
+            MARKET,
+            vec![market_update_implied_rate_topic().to_owned()],
+            hex_words(&[uint_word(initial.last_ln_implied_rate)]),
+            0,
+            11,
+        ),
+        make_log(
+            MARKET,
+            vec![market_mint_topic().to_owned(), ROUTER_TOPIC.to_owned()],
+            hex_words(&[
+                uint_word(1_000_000_000_000_000_000_000),
+                uint_word(900_000_000_000_000_000_000),
+                uint_word(1_100_000_000_000_000_000_000),
+            ]),
+            0,
+            12,
+        ),
+        // Tx 1: Pure PT buy (`net_pt_out > 0`, no YT.Burn in callback).
+        make_log(
+            MARKET,
+            vec![market_update_implied_rate_topic().to_owned()],
+            hex_words(&[uint_word(47_950_000_000_000_000)]),
+            1,
+            20,
+        ),
+        make_log(
+            MARKET,
+            vec![
+                market_swap_topic().to_owned(),
+                ROUTER_TOPIC.to_owned(),
+                ROUTER_TOPIC.to_owned(),
+            ],
+            hex_words(&[
+                int_word(25_000_000_000_000_000_000_000),
+                int_word(-19_680_000_000_000_000_000_000),
+                uint_word(4_000_000_000_000_000_000),
+                uint_word(3_200_000_000_000_000_000),
+            ]),
+            1,
+            21,
+        ),
+        // Tx 2: YT flash-swap buy (`net_pt_out < 0` + `YT.Mint` inside callback).
+        make_log(
+            MARKET,
+            vec![market_update_implied_rate_topic().to_owned()],
+            hex_words(&[uint_word(48_050_000_000_000_000)]),
+            2,
+            30,
+        ),
+        make_log(
+            YT,
+            vec![
+                yt_mint_topic().to_owned(),
+                ROUTER_TOPIC.to_owned(),
+                ROUTER_TOPIC.to_owned(),
+                ROUTER_TOPIC.to_owned(),
+            ],
+            hex_words(&[
+                uint_word(11_871_000_000_000_000_000_000),
+                uint_word(15_000_000_000_000_000_000_000),
+            ]),
+            2,
+            31,
+        ),
+        make_log(
+            MARKET,
+            vec![
+                market_swap_topic().to_owned(),
+                ROUTER_TOPIC.to_owned(),
+                ROUTER_TOPIC.to_owned(),
+            ],
+            hex_words(&[
+                int_word(-15_000_000_000_000_000_000_000),
+                int_word(11_800_000_000_000_000_000_000),
+                uint_word(2_500_000_000_000_000_000),
+                uint_word(2_000_000_000_000_000_000),
+            ]),
+            2,
+            32,
+        ),
+        // Tx 3: Burn LP.
+        make_log(
+            MARKET,
+            vec![market_update_implied_rate_topic().to_owned()],
+            hex_words(&[uint_word(48_050_000_000_000_000)]),
+            3,
+            40,
+        ),
+        make_log(
+            MARKET,
+            vec![
+                market_burn_topic().to_owned(),
+                ROUTER_TOPIC.to_owned(),
+                ROUTER_TOPIC.to_owned(),
+            ],
+            hex_words(&[
+                uint_word(500_000_000_000_000_000_000),
+                uint_word(450_000_000_000_000_000_000),
+                uint_word(550_000_000_000_000_000_000),
+            ]),
+            3,
+            41,
+        ),
+    ];
+
+    let applied = venue
+        .apply_block(&mut state, &at, &logs, &HeldMarkets::default())
+        .unwrap();
+    // 5 correlated events (NewInterestIndex, Mint, PT Swap, YT Swap, Burn) × 2 markets = 10 Avro rows.
+    assert_eq!(applied.rows.len(), 10);
+
+    let mut live_by_mkt: BTreeMap<usize, Vec<MarketDataUpdate>> = BTreeMap::new();
+    for (idx, update) in applied.live {
+        live_by_mkt.entry(idx).or_default().push(update);
+    }
+    // PT gets exactly 1 trade (Tx 1), YT gets exactly 1 trade (Tx 2).
+    assert_eq!(
+        live_by_mkt[&0]
+            .iter()
+            .filter(|u| u.as_trade_update().is_some())
+            .count(),
+        1
+    );
+    assert_eq!(
+        live_by_mkt[&1]
+            .iter()
+            .filter(|u| u.as_trade_update().is_some())
+            .count(),
+        1
+    );
+
+    // Exact live-vs-archive parity for both PT and YT!
+    let mut replayed_pt_updates = Vec::new();
+    let mut replayed_yt_updates = Vec::new();
+    for (idx, row) in applied.rows {
+        let resolved = row.resolve(&INCREMENTAL).unwrap();
+        let stored: StoredEvent = apache_avro::from_value(&resolved).unwrap();
+        let (event, ctx) = from_stored_event(&stored).unwrap();
+        if idx == 0 {
+            replayed_pt_updates.extend(replayed_pt.apply(&event, &ctx).unwrap());
+        } else {
+            replayed_yt_updates.extend(replayed_yt.apply(&event, &ctx).unwrap());
+        }
+    }
+    assert_eq!(replayed_pt_updates, live_by_mkt[&0]);
+    assert_eq!(replayed_yt_updates, live_by_mkt[&1]);
+
+    // Verify snapshot encodes updated `pyIndex` and reserves.
+    let snap_val = venue
+        .snapshot(&state, 0, &at, at.timestamp_ns)
+        .unwrap()
+        .unwrap();
+    let snap: StoredSnapshot = apache_avro::from_value(&snap_val).unwrap();
+    assert_eq!(snap.py_index, (initial.py_index + 1_000_000).to_string());
+}
+
+#[tokio::test]
+async fn fake_chain_records_backfill_and_replays_continuous_windows() {
+    let initial = sample_state();
+    let mut chain = FakeChain::new(100, BLOCK_TS_S, 320);
+    populate_fake_chain(&mut chain, &initial);
+    let url = chain.serve();
+    let rpc = EvmRpcClient::new(url, None, 5).unwrap();
+
+    // Resolve `kind = Both` entry into paired PT and YT definitions.
+    let defs = resolve_entries(
+        &rpc,
+        ResolveAt::Range {
+            start: 101,
+            end: 310,
+        },
+        MONAD_CHAIN_ID,
+        vec![RecordedMarket {
+            chain_id: MONAD_CHAIN_ID,
+            market_address: MARKET.to_owned(),
+            kind: RecordedKind::Both,
+            factory_address: None,
+            router_address: None,
+            expected_instrument: None,
+            expected_pt_instrument: Some("PENDLE.143.PT_SUSDE_28JAN2027_9BF15C".to_owned()),
+            expected_yt_instrument: Some("PENDLE.143.YT_SUSDE_28JAN2027_9BF15C".to_owned()),
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(defs.len(), 2);
+
+    let pools: Vec<PendleMarket> = defs
+        .iter()
+        .map(PendleMarket::from_definition)
+        .collect::<anyhow::Result<_>>()
+        .unwrap();
+    let defs_json: Vec<String> = defs
+        .iter()
+        .map(|d| serde_json::to_string(d).unwrap())
+        .collect();
+
+    let tmp = TempDir::new("pendle_venue_test");
+
+    let venue = PendleVenue::new(MONAD_CHAIN_ID, pools, defs_json, rpc.clone());
+    let source = RpcLogSource::new(rpc.clone());
+    let settings = EngineSettings {
+        root: tmp.path(),
+        segment_ns: 60 * 1_000_000_000,
+        snapshot_ns: 60 * 1_000_000_000,
+        batch: 100,
+        codec: Codec::Zstandard(apache_avro::ZstandardSettings::default()),
+        spool: None,
+        follow: false,
+        write_in_background: false,
+    };
+
+    struct NoLive;
+    impl crate::onchain::live::LiveSink for NoLive {
+        fn publish(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &crate::onchain::MarketKey,
+            _: i64,
+            _: i64,
+            _: Vec<MarketDataUpdate>,
+        ) {
+        }
+    }
+
+    let mut engine = Engine::open(venue, &source, &settings, 101).await.unwrap();
+    let mut sink = NoLive;
+    engine
+        .record_to(&source, &settings, &mut sink, 310)
+        .await
+        .unwrap();
+    engine.finish(&source, &settings).await.unwrap();
+
+    // Replay both PT and YT across two 60-second continuation windows.
+    for inst_str in [
+        "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+        "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
+    ] {
+        let inst = InstrumentId::from(inst_str);
+        let mut cont = ReplayContinuation::default();
+        let w1_start = (BLOCK_TS_S + 60) * 1_000_000_000;
+        let w1_end = (BLOCK_TS_S + 120) * 1_000_000_000;
+        let w2_end = (BLOCK_TS_S + 180) * 1_000_000_000;
+
+        let p1 = PendleHistoricalSource
+            .load_packets(
+                tmp.path(),
+                &inst,
+                w1_start,
+                w1_end,
+                false,
+                Some(&mut cont),
+                #[cfg(feature = "profiling")]
+                None,
+            )
+            .unwrap();
+        assert!(!p1.is_empty(), "{inst_str} window 1 should seed snapshot");
+        let snap = p1[0].updates()[0].as_book_snapshot().unwrap();
+        assert!(snap.bids[0].price < snap.asks[0].price);
+
+        // Second window invokes `refresh_on_continue` (time-to-expiry drift redraw!).
+        let p2 = PendleHistoricalSource
+            .load_packets(
+                tmp.path(),
+                &inst,
+                w1_end,
+                w2_end,
+                false,
+                Some(&mut cont),
+                #[cfg(feature = "profiling")]
+                None,
+            )
+            .unwrap();
+        assert!(
+            !p2.is_empty(),
+            "{inst_str} window 2 should emit refresh_on_continue update for timeToExpiry drift"
+        );
+    }
+}
+
+#[tokio::test]
+async fn resolve_entries_rejects_mismatched_expected_instrument_fields() {
+    let rpc = EvmRpcClient::new("http://127.0.0.1:1".to_owned(), None, 1).unwrap();
+    let cases = [
+        (
+            RecordedKind::Pt,
+            None,
+            None,
+            Some("PENDLE.143.YT_SUSDE_28JAN2027_9BF15C".to_owned()),
+            "expected_yt_instrument",
+        ),
+        (
+            RecordedKind::Yt,
+            None,
+            Some("PENDLE.143.PT_SUSDE_28JAN2027_9BF15C".to_owned()),
+            None,
+            "expected_pt_instrument",
+        ),
+        (
+            RecordedKind::Pt,
+            Some("PENDLE.143.PT_SUSDE_28JAN2027_9BF15C".to_owned()),
+            Some("PENDLE.143.PT_SUSDE_28JAN2027_9BF15C".to_owned()),
+            None,
+            "set only one",
+        ),
+        (
+            RecordedKind::Yt,
+            Some("PENDLE.143.YT_SUSDE_28JAN2027_9BF15C".to_owned()),
+            None,
+            Some("PENDLE.143.YT_SUSDE_28JAN2027_9BF15C".to_owned()),
+            "set only one",
+        ),
+    ];
+
+    for (kind, expected_instrument, expected_pt_instrument, expected_yt_instrument, needle) in cases
+    {
+        let err = resolve_entries(
+            &rpc,
+            ResolveAt::Latest,
+            MONAD_CHAIN_ID,
+            vec![RecordedMarket {
+                chain_id: MONAD_CHAIN_ID,
+                market_address: MARKET.to_owned(),
+                kind,
+                factory_address: None,
+                router_address: None,
+                expected_instrument,
+                expected_pt_instrument,
+                expected_yt_instrument,
+            }],
+        )
+        .await
+        .expect_err("mismatched expected_* field must fail before RPC resolution");
+        assert!(
+            err.to_string().contains(needle),
+            "expected error containing {needle:?}, got: {err:#}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn verify_repairs_dynamic_fee_py_index_and_core_reserve_drift_on_pt_and_yt() {
+    let pt_def = sample_definition(PendleTokenKind::Pt);
+    let yt_def = sample_definition(PendleTokenKind::Yt);
+    let pt_mkt = PendleMarket::from_definition(&pt_def).unwrap();
+    let yt_mkt = PendleMarket::from_definition(&yt_def).unwrap();
+    let defs_json = vec![
+        serde_json::to_string(&pt_def).unwrap(),
+        serde_json::to_string(&yt_def).unwrap(),
+    ];
+
+    // Use a recent block timestamp so both dynamic and core-reserve verify paths run,
+    // and set expiry relative to `now_s` so the test never expires in the future.
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let now_ns = now_s * 1_000_000_000;
+    let mut initial = sample_state();
+    initial.expiry = now_s + 45 * 86_400;
+    let mut state = PendleStates::new(vec![
+        PendlePoolBook::new(pt_mkt.book_market(), initial.clone(), now_ns),
+        PendlePoolBook::new(yt_mkt.book_market(), initial.clone(), now_ns),
+    ]);
+
+    let pt_bbo_before = (
+        state.books()[0].bids().values().next_back().unwrap().price,
+        state.books()[0].asks().values().next().unwrap().price,
+    );
+    let yt_bbo_before = (
+        state.books()[1].bids().values().next_back().unwrap().price,
+        state.books()[1].asks().values().next().unwrap().price,
+    );
+    let pt_spread_before = pt_bbo_before.1 - pt_bbo_before.0;
+    let yt_spread_before = yt_bbo_before.1 - yt_bbo_before.0;
+
+    // Case 1: dynamic router `lnFeeRateRoot` jumps from overridden (0.144%) to base (0.319%),
+    // plus `reserveFeePercent` and `pyIndex` advance on-chain.
+    let mut fee_drifted = initial.clone();
+    fee_drifted.ln_fee_rate_root = 3_194_890_896_519_197;
+    fee_drifted.reserve_fee_percent = 90;
+    fee_drifted.py_index = initial.py_index + 5_000_000_000_000_000;
+
+    let mut chain_fee = FakeChain::new(100, now_s, 110);
+    populate_fake_chain(&mut chain_fee, &fee_drifted);
+    let rpc_fee = EvmRpcClient::new(chain_fee.serve(), None, 5).unwrap();
+    let venue_fee = PendleVenue::new(
+        MONAD_CHAIN_ID,
+        vec![pt_mkt.clone(), yt_mkt.clone()],
+        defs_json.clone(),
+        rpc_fee,
+    );
+    let at = BlockRef {
+        number: 105,
+        hash: format!("0x{:064x}", 105),
+        timestamp_ns: now_ns as i64,
+    };
+    let outcome = venue_fee.verify(&mut state, &at).await.unwrap();
+    assert!(outcome.state_changed);
+    assert_eq!(
+        outcome.updates.len(),
+        2,
+        "dynamic fee/pyIndex drift must emit redraw updates for both PT and YT"
+    );
+    for idx in 0..2 {
+        assert_eq!(
+            state.books()[idx].pool().ln_fee_rate_root,
+            fee_drifted.ln_fee_rate_root
+        );
+        assert_eq!(state.books()[idx].pool().reserve_fee_percent, 90);
+        assert_eq!(state.books()[idx].pool().py_index, fee_drifted.py_index);
+    }
+    let pt_bbo_after = (
+        state.books()[0].bids().values().next_back().unwrap().price,
+        state.books()[0].asks().values().next().unwrap().price,
+    );
+    let yt_bbo_after = (
+        state.books()[1].bids().values().next_back().unwrap().price,
+        state.books()[1].asks().values().next().unwrap().price,
+    );
+    assert!(pt_bbo_after.1 - pt_bbo_after.0 > pt_spread_before * 1.8);
+    assert!(yt_bbo_after.1 - yt_bbo_after.0 > yt_spread_before * 1.8);
+    assert!((pt_bbo_after.0 + yt_bbo_after.1 - 1.0).abs() < 1e-12);
+    assert!((pt_bbo_after.1 + yt_bbo_after.0 - 1.0).abs() < 1e-12);
+
+    // Case 2: core reserve drift on a recent block resets both PT and YT to chain state.
+    let mut core_drifted = fee_drifted.clone();
+    core_drifted.total_pt += 250_000_000_000_000_000_000_000;
+    let mut chain_core = FakeChain::new(100, now_s, 110);
+    populate_fake_chain(&mut chain_core, &core_drifted);
+    let rpc_core = EvmRpcClient::new(chain_core.serve(), None, 5).unwrap();
+    let venue_core = PendleVenue::new(MONAD_CHAIN_ID, vec![pt_mkt, yt_mkt], defs_json, rpc_core);
+    let outcome_core = venue_core.verify(&mut state, &at).await.unwrap();
+    assert!(outcome_core.state_changed);
+    assert_eq!(state.books()[0].pool().total_pt, core_drifted.total_pt);
+    assert_eq!(state.books()[1].pool().total_pt, core_drifted.total_pt);
+}
+
+#[test]
+fn replay_refuses_events_without_snapshot_and_applies_fee_jump_on_continue() {
+    let pt_def = sample_definition(PendleTokenKind::Pt);
+    let yt_def = sample_definition(PendleTokenKind::Yt);
+    let pt_mkt = PendleMarket::from_definition(&pt_def).unwrap();
+    let yt_mkt = PendleMarket::from_definition(&yt_def).unwrap();
+    let initial = sample_state();
+    let mut fee_jumped = initial.clone();
+    fee_jumped.ln_fee_rate_root = 3_194_890_896_519_197;
+    fee_jumped.py_index = initial.py_index + 3_000_000_000_000_000;
+
+    let tmp = TempDir::new("pendle_replay_edge");
+    let codec = Codec::Null;
+    let t0_ns = BLOCK_TS_S as i64 * 1_000_000_000;
+    let t1_ns = (BLOCK_TS_S + 60) as i64 * 1_000_000_000;
+    let t2_ns = (BLOCK_TS_S + 120) as i64 * 1_000_000_000;
+
+    // 1. Write an incremental Swap event for PT with NO snapshot -> replay must refuse it.
+    let pt_meta = vec![("market_definition", serde_json::to_string(&pt_def).unwrap())];
+    let swap_ctx = EventContext {
+        timestamp_ns: (BLOCK_TS_S + 10) * 1_000_000_000,
+        block_number: 110,
+        transaction_index: 0,
+        log_index: 1,
+        transaction_hash: format!("0x{:064x}", 1),
+    };
+    let swap_ev = PendleEvent::Swap {
+        caller: MONAD_ROUTER.to_owned(),
+        receiver: MONAD_ROUTER.to_owned(),
+        net_pt_out: 1_000_000_000_000_000_000,
+        net_sy_out: -787_000_000_000_000_000,
+        net_sy_fee: 1_000_000_000_000_000,
+        net_sy_to_reserve: 800_000_000_000_000,
+        last_ln_implied_rate: Some(initial.last_ln_implied_rate),
+        is_yt_trade: false,
+    };
+    let ev_val = apache_avro::to_value(to_stored_event(&swap_ev, &swap_ctx).unwrap()).unwrap();
+    publish_window(
+        &WindowFile {
+            market_dir: incremental_root(tmp.path(), &pt_mkt),
+            start_ns: t0_ns,
+            end_ns: t1_ns,
+            schema: &INCREMENTAL,
+            rows: &[ev_val],
+            metadata: &pt_meta,
+        },
+        codec,
+        None,
+    )
+    .unwrap();
+
+    let pt_inst = InstrumentId::from(pt_def.instrument.as_str());
+    let no_snap_err = PendleHistoricalSource
+        .load_packets(
+            tmp.path(),
+            &pt_inst,
+            t0_ns as u64,
+            t1_ns as u64,
+            false,
+            None,
+            #[cfg(feature = "profiling")]
+            None,
+        )
+        .expect_err("replaying Pendle events without a prior snapshot must fail");
+    assert!(
+        no_snap_err.to_string().contains("no snapshot"),
+        "expected 'no snapshot' error, got: {no_snap_err:#}"
+    );
+
+    // 2. Write snapshots for window 1 (initial fee) and window 2 (jumped router fee + pyIndex)
+    // for both PT and YT, then verify `refresh_on_continue` widens spreads on window 2.
+    let block_hash_1 = format!("0x{:064x}", 100);
+    let block_hash_2 = format!("0x{:064x}", 220);
+    let snap1 =
+        apache_avro::to_value(to_stored_snapshot(&initial, t0_ns, 100, &block_hash_1).unwrap())
+            .unwrap();
+    let snap2 =
+        apache_avro::to_value(to_stored_snapshot(&fee_jumped, t1_ns, 220, &block_hash_2).unwrap())
+            .unwrap();
+
+    for (mkt, def) in [(&pt_mkt, &pt_def), (&yt_mkt, &yt_def)] {
+        let meta = vec![("market_definition", serde_json::to_string(def).unwrap())];
+        // Window 2 empty incremental + both snapshots
+        publish_window(
+            &WindowFile {
+                market_dir: incremental_root(tmp.path(), mkt),
+                start_ns: t1_ns,
+                end_ns: t2_ns,
+                schema: &INCREMENTAL,
+                rows: &[],
+                metadata: &meta,
+            },
+            codec,
+            None,
+        )
+        .unwrap();
+        publish_window(
+            &WindowFile {
+                market_dir: snapshot_root(tmp.path(), mkt),
+                start_ns: t0_ns,
+                end_ns: t1_ns,
+                schema: &SNAPSHOT,
+                rows: std::slice::from_ref(&snap1),
+                metadata: &meta,
+            },
+            codec,
+            None,
+        )
+        .unwrap();
+        publish_window(
+            &WindowFile {
+                market_dir: snapshot_root(tmp.path(), mkt),
+                start_ns: t1_ns,
+                end_ns: t2_ns,
+                schema: &SNAPSHOT,
+                rows: std::slice::from_ref(&snap2),
+                metadata: &meta,
+            },
+            codec,
+            None,
+        )
+        .unwrap();
+
+        let inst = InstrumentId::from(def.instrument.as_str());
+        let mut cont = ReplayContinuation::default();
+        let p1 = PendleHistoricalSource
+            .load_packets(
+                tmp.path(),
+                &inst,
+                t0_ns as u64,
+                t1_ns as u64,
+                false,
+                Some(&mut cont),
+                #[cfg(feature = "profiling")]
+                None,
+            )
+            .unwrap();
+        let s1 = p1[0].updates()[0].as_book_snapshot().unwrap();
+        let spread_w1 = s1.asks[0].price - s1.bids[0].price;
+
+        let p2 = PendleHistoricalSource
+            .load_packets(
+                tmp.path(),
+                &inst,
+                t1_ns as u64,
+                t2_ns as u64,
+                false,
+                Some(&mut cont),
+                #[cfg(feature = "profiling")]
+                None,
+            )
+            .unwrap();
+        assert!(
+            !p2.is_empty(),
+            "{inst} window 2 must emit refresh_on_continue"
+        );
+        let upd = p2[0].updates()[0].as_multi_level_book_update().unwrap();
+        // Best bid and best ask after the fee jump must reflect the widened spread.
+        let mut best_bid = 0.0_f64;
+        let mut best_ask = f64::INFINITY;
+        for ch in &upd.updates {
+            if ch.qty_after > 0.0 {
+                match ch.side {
+                    monte_core::Side::Buy => best_bid = best_bid.max(ch.price),
+                    monte_core::Side::Sell => best_ask = best_ask.min(ch.price),
+                }
+            }
+        }
+        assert!(
+            best_ask - best_bid > spread_w1 * 1.8,
+            "{inst} refresh_on_continue did not widen spread after lnFeeRateRoot jump \
+             (before={spread_w1}, after={})",
+            best_ask - best_bid
+        );
+    }
+}

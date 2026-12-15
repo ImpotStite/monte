@@ -132,16 +132,18 @@ starts, when a market joins, and on every UTC minute:
 | KURU2 | `BookUpdatesPacked`, `TradesPacked`, and `PassiveBandUpdated` logs | Order updates for orders placed and removed, maker fills as combined trade and order updates, and each passive liquidity band (KURU2's built-in on-chain AMM liquidity range alongside the order book) as a bid at its low price and an ask a fixed spread above it. The contract has no per-order book view, so with no archived book snapshot to resume from, the recorder rebuilds the book from the market's deployment |
 | Crystal | `OrdersUpdated` and `Fill` logs | Order updates for place, cancel, and decrease, and a combined trade and order update for each `Fill`; the aggregate `Trade` log is dropped. With no archived book snapshot to resume from, the recorder builds its book by walking the chain's FIFO order lists |
 
-SLIPSTREAM, UNIV3, and UNIV4 are on chain but have no orders: as
-concentrated-liquidity AMMs, they hold continuous liquidity curves across
-discrete price ranges ("ticks") rather than individual limit orders. Their
-recorders draw a book of one level per tick from each pool's liquidity, and
-send level batches instead of order updates, each level carrying the curve
-range it covers. Each `Swap` is a public trade followed by a level batch of the
-levels it moved; liquidity changes (and v4's protocol fee changes) are level
-batches. The minute snapshot is the drawn book, 501 levels a side, as a
-recorder book snapshot. See [Uniswap v4 market data](../venues/market-data/univ4.md) and
-[Slipstream market data](../venues/market-data/slipstream.md).
+SLIPSTREAM, UNIV3, UNIV4, and PENDLE are on chain but have no orders: their
+pools hold continuous liquidity curves rather than individual limit orders.
+Concentrated-liquidity AMMs (SLIPSTREAM, UNIV3, UNIV4) draw one level per tick
+out to 501 levels a side, each level carrying the curve range it covers;
+PENDLE draws coupled `PT` and `YT` books on a 2-tier implied-APY grid (up to
+200 levels a side) quoted in `accountingAsset`. Each `Swap` is a public trade
+(on PENDLE, attributed exclusively to `PT` or `YT`) followed by a level batch
+of the levels it moved; liquidity and parameter changes are level batches. The
+minute snapshot is the drawn book as a recorder book snapshot. See
+[Uniswap v4 market data](../venues/market-data/univ4.md),
+[Slipstream market data](../venues/market-data/slipstream.md), and
+[Pendle market data](../venues/market-data/pendle.md).
 
 ## How far a book reaches
 
@@ -193,9 +195,10 @@ What the Engine keeps:
   wait for a book image, applies no trade to its book. Databento MBO
   (`XNAS.DBMBO.*`, `ARCX.DBMBO.*`, `BATS.DBMBO.*`, `XNYS.DBMBO.*`, `EDGX.DBMBO.*`) resolves to `SourceExchange::DatabentoMbo`: order-by-order,
   not capped, waits for a book snapshot, and applies no trade to its book.
-- Shallow or bounded-range level venues (HelloTrade, Hyperliquid, Polymarket,
-  Upbit): not capped, wait for a book image (HelloTrade also applies leading
-  trades).
+- Shallow or bounded-range level venues (HelloTrade, Hyperliquid, PENDLE,
+  Polymarket, Upbit): not capped, wait for a book image (HelloTrade also applies
+  leading trades; PENDLE draws ≤ 200 levels per side and `YT` prices near zero
+  would be over-trimmed by bps capping).
 - Pyth Pro resolves to `SourceExchange::Other`, as non-MBO Databento does: not
   capped, does not wait for a book image (every fresh quote is one), and has
   no trades to apply. The simulator refuses its instruments: they drive

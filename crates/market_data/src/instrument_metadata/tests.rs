@@ -53,6 +53,8 @@ fn venues_resolving_base_unit_markets_need_no_entry() {
         "KURU2.FOOUSDC",
         "CRYSTAL.FOOUSDC",
         "POLYMARKET.FED-JAN-2027_YES_01234567",
+        "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+        "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
         "UNIV3.143.MONUSDC_3000",
         "UNIV4.143.MONUSDC_500",
         "SLIPSTREAM.99901.KNTQHYPE_200",

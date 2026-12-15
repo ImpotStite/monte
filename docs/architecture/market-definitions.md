@@ -129,6 +129,7 @@ Venues that resolve their own markets, and the entry each lists:
 | KuCoin | `{"category": "spot", "symbol": "BTC-USDT"}` / `{"category": "perp", "symbol": "XBTUSDTM"}` |
 | Lighter | `{"market_index": 91}` |
 | OKX | `{"inst_id": "BTC-USDT-SWAP"}` |
+| PENDLE | `{"chain_id": 143, "market_address": "0x...", "kind": "both" \| "pt" \| "yt"}`; named `PENDLE.<chain ID>.<PT\|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>` |
 | Polymarket | `{"token_id": "<clob_token_id>"}`; named `POLYMARKET.<SLUG>_<OUTCOME>_<HASH8>` |
 | QFEX | `{"symbol": "AAPL-USD"}` |
 | Travix | `{"symbol": "BTC-USDC"}` |
@@ -147,7 +148,7 @@ market the recorder resolves, so keep it in step with the ID beside it.
 Every venue resolves its own markets: no recorder reads a checked-in config,
 and the deployment config refuses an instrument ID as an entry.
 
-The on-chain venues (Kuru, KURU2, Crystal, SLIPSTREAM, UNIV3, UNIV4) resolve from
+The on-chain venues (Kuru, KURU2, Crystal, PENDLE, SLIPSTREAM, UNIV3, UNIV4) resolve from
 contract views; UNIV4 first checks each listed pool key hashes to its pool
 ID. Their resolvers share `evm::market_definition` in `crates/venues`
 (view calls, tokens, name parts), the shared engine writes the header from

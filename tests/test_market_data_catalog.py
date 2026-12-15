@@ -440,6 +440,16 @@ class MarketDataCatalogTests(unittest.TestCase):
                 "SLIPSTREAM",
                 "8453.ETHUSDC_100",
             ),
+            (
+                ("pendle", "143", "incremental", "0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b_pt"),
+                "PENDLE",
+                "143.PT_SUSDE_28JAN2027_9BF15C",
+            ),
+            (
+                ("pendle", "143", "snapshot", "0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b_yt"),
+                "PENDLE",
+                "143.YT_SUSDE_28JAN2027_9BF15C",
+            ),
         ]
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -513,6 +523,10 @@ class MarketDataCatalogTests(unittest.TestCase):
             "binance/usdm/events/XAUTUSDT": "BINANCE.XAUTUSDTP",
             "slipstream/99901/incremental/0x97796d80b6a1db78632f7451196b04f307329eb6": "SLIPSTREAM.99901.HYPEUSDC_100",
             "slipstream/99901/snapshot/0x97796d80b6a1db78632f7451196b04f307329eb6": "SLIPSTREAM.99901.HYPEUSDC_100",
+            "pendle/143/incremental/0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b_pt": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+            "pendle/143/snapshot/0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b_pt": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+            "pendle/143/incremental/0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b_yt": "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
+            "pendle/143/snapshot/0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b_yt": "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
         }
         fixtures = Path("tests/fixtures/market_data")
         for market_dir, instrument in expected.items():

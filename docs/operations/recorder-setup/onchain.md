@@ -1,10 +1,11 @@
 # On-chain Venue Recording
 
-What the KURU2, Crystal, SLIPSTREAM, UNIV3, and UNIV4 recorders share. Each
+What the KURU2, Crystal, PENDLE, SLIPSTREAM, UNIV3, and UNIV4 recorders share. Each
 venue's recorded instruments key, naming rule, and environment are on its
 page:
 [KURU2](../../venues/market-data/kuru2.md#recording-and-development),
 [Crystal](../../venues/market-data/crystal.md#recording-and-development),
+[PENDLE](../../venues/market-data/pendle.md#recording-and-development),
 [SLIPSTREAM](../../venues/market-data/slipstream.md#recording-and-development),
 [UNIV3](../../venues/market-data/univ3.md#recording-and-development),
 [UNIV4](../../venues/market-data/univ4.md#recording-and-development). The

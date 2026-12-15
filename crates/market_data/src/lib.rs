@@ -51,6 +51,7 @@ pub mod nats_auth;
 pub mod okx;
 mod okx_book_merger;
 mod onchain;
+pub mod pendle;
 pub mod polymarket;
 pub mod process_lock;
 pub mod pyth;

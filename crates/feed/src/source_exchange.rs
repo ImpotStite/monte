@@ -36,6 +36,8 @@ pub enum SourceExchange {
     Univ4,
     /// Aerodrome/Velodrome Slipstream CLMM pools, drawn as a book of one-tick levels.
     Slipstream,
+    /// Pendle V2 AMM pools (`PT` and `YT`), projected into coupled books in `accountingAsset`.
+    Pendle,
     Upbit,
     /// Databento order-by-order subscriptions (`XNAS.DBMBO.*`, `ARCX.DBMBO.*`,
     /// `BATS.DBMBO.*`, `XNYS.DBMBO.*`, `EDGX.DBMBO.*`), carrying the exchange
@@ -90,6 +92,7 @@ impl SourceExchange {
             Some(("UNIV3", _)) => Self::Univ3,
             Some(("UNIV4", _)) => Self::Univ4,
             Some(("SLIPSTREAM", _)) => Self::Slipstream,
+            Some(("PENDLE", _)) => Self::Pendle,
             Some(("UPBIT", _)) => Self::Upbit,
             Some((venue, rest)) if is_databento_mbo_instrument(venue, rest) => {
                 Self::DatabentoMbo(venue.to_owned())
@@ -111,7 +114,8 @@ impl SourceExchange {
             | Self::Crystal
             | Self::Univ3
             | Self::Univ4
-            | Self::Slipstream => true,
+            | Self::Slipstream
+            | Self::Pendle => true,
             Self::Atlas
             | Self::Based
             | Self::Binance
@@ -168,6 +172,7 @@ impl SourceExchange {
             | Self::Univ3
             | Self::Univ4
             | Self::Slipstream
+            | Self::Pendle
             | Self::Upbit
             | Self::Other(_) => false,
 
@@ -207,6 +212,7 @@ impl SourceExchange {
             | Self::Hyperliquid
             | Self::Kuru
             | Self::Kuru2
+            | Self::Pendle
             | Self::Polymarket
             | Self::Qfex
             | Self::Crystal
@@ -236,7 +242,7 @@ impl SourceExchange {
     /// own book every minute and publish it as a venue snapshot (Bitget's,
     /// CDC's, Extended's, Gate's, KuCoin's, Kraken's, Polymarket's, and
     /// Travix's from their first recording), and the order-keyed recorders and
-    /// the UNIV3, UNIV4, and SLIPSTREAM recorders publish one a minute as a recorder
+    /// the PENDLE, UNIV3, UNIV4, and SLIPSTREAM recorders publish one a minute as a recorder
     /// snapshot (`MarketDataUpdate::is_recorder_book_snapshot`). All three
     /// wait. See `Feed::is_valid` and `docs/architecture/feed-validity.md`.
     ///
@@ -265,6 +271,7 @@ impl SourceExchange {
             | Self::Kucoin
             | Self::Kuru
             | Self::Kuru2
+            | Self::Pendle
             | Self::Polymarket
             | Self::Qfex
             | Self::Crystal
@@ -310,6 +317,7 @@ impl SourceExchange {
             | Self::Kucoin
             | Self::Kuru
             | Self::Kuru2
+            | Self::Pendle
             | Self::Polymarket
             | Self::Crystal
             | Self::Travix

@@ -205,6 +205,7 @@ MARKET_DIR_LAYOUTS: dict[str, tuple[frozenset[str], int, int]] = {
     "univ3": (frozenset({"incremental", "snapshot"}), 2, 4),
     "univ4": (frozenset({"incremental", "snapshot"}), 2, 4),
     "slipstream": (frozenset({"incremental", "snapshot"}), 2, 4),
+    "pendle": (frozenset({"incremental", "snapshot"}), 2, 4),
     "coinbase": (frozenset({"events"}), 1, 3),
     "cdc": (frozenset({"events"}), 1, 3),
     "kraken": (frozenset({"events"}), 1, 3),

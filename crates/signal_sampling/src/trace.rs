@@ -638,6 +638,7 @@ fn trace_source_exchange(exchange: &SourceExchange) -> String {
         SourceExchange::Univ3 => "UNIV3".to_owned(),
         SourceExchange::Univ4 => "UNIV4".to_owned(),
         SourceExchange::Slipstream => "SLIPSTREAM".to_owned(),
+        SourceExchange::Pendle => "PENDLE".to_owned(),
         SourceExchange::Upbit => "UPBIT".to_owned(),
         SourceExchange::DatabentoMbo(venue) => venue.clone(),
         SourceExchange::Other(value) if value.is_empty() => "UNKNOWN".to_owned(),

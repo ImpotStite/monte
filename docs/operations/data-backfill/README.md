@@ -10,7 +10,7 @@
   colo `trds` via `--exchange tardis`.
 - **On-chain backfills run by block; Databento, Pyth Pro, and Tardis by timestamp.**
   `backfill.py` covers Databento, Pyth Pro, Tardis, and Kuru; KURU2,
-  Crystal, SLIPSTREAM, UNIV3, and UNIV4 run their recorder with `END_BLOCK`
+  Crystal, PENDLE, SLIPSTREAM, UNIV3, and UNIV4 run their recorder with `END_BLOCK`
   (and Aftermath Perps on Sui runs with `END_CHECKPOINT`).
 - **Every run needs `MARKET_DATA_RECORDED_INSTRUMENTS`,** listing markets by
   native ID. There is no "all", and no recorder reads a market config.
@@ -20,7 +20,8 @@
 - **A bounded on-chain run needs a starting book** because block logs only
   record incremental diffs rather than full book state. Crystal walks
   the chain at `START_BLOCK - 1`; SLIPSTREAM, UNIV3, and UNIV4 read each pool's
-  storage there (and Aftermath Perps walks its on-chain B+ tree on Sui). KURU2
+  storage there, PENDLE reads `market.readState(router)` and `yt.pyIndexCurrent()`
+  there (and Aftermath Perps walks its on-chain B+ tree on Sui). KURU2
   has no walkable on-chain book, so a bounded run must start at market
   deployment or seed from an archived book snapshot.
 
@@ -63,6 +64,7 @@ markets to record, by native ID. There is no "all".
 | Venue | Entry shape |
 | --- | --- |
 | Kuru, KURU2, Crystal | `{"instruments": [{"market_address": "0x..."}]}` |
+| PENDLE | `{"instruments": [{"chain_id": 143, "market_address": "0x...", "kind": "both"}]}` |
 | SLIPSTREAM | `{"instruments": [{"chain_id": 99901, "pool_address": "0x..."}]}` |
 | Aftermath Perps | `{"instruments": [{"clearing_house_id": "0x..."}]}` |
 | UNIV3 | `{"instruments": [{"chain_id": 143, "pool_address": "0x..."}]}` |

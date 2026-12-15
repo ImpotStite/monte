@@ -477,6 +477,7 @@ vs. perpetual-futures categories:
 | KuCoin | `kucoin_recorder` | `{"category": "spot" \| "perp", "symbol": "BTC-USDT" \| "XBTUSDTM"}` | Must match unit's `KUCOIN_CATEGORY`; hot-reloads |
 | Lighter | `lighter_recorder` | `{"market_index": 91}` | Hot-reloads |
 | OKX | `okx_recorder` | `{"inst_id": "BTC-USDT-SWAP"}` | Must match unit's `OKX_CATEGORY`; hot-reloads |
+| PENDLE | `pendle_recorder` | `{"chain_id": 143, "market_address": "0x...", "kind": "both", "expected_pt_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C", "expected_yt_instrument": "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C", "comment": "..."}` | Optional `kind` (`"both"` default, `"pt"`, `"yt"`), `factory_address`, `router_address`, `expected_*`, and ignored `"comment"` |
 | Polymarket | `polymarket_recorder` | `{"token_id": "<clob_token_id>", "comment": "..."}` | Hot-reloads; `"comment"` is optional and ignored |
 | QFEX | `qfex_recorder` | `{"symbol": "AAPL-USD"}` | Hot-reloads |
 | Travix | `travix_recorder` | `{"symbol": "BTC-USDC"}` | Hot-reloads |

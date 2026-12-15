@@ -26,6 +26,7 @@ flate2.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 libc.workspace = true
+libm.workspace = true
 num-bigint.workspace = true
 num-traits.workspace = true
 rand.workspace = true

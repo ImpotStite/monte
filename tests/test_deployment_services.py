@@ -958,6 +958,117 @@ class DeploymentServicesTests(unittest.TestCase):
                     }
                 )
 
+    def test_pendle_recorder_instruments_validation(self) -> None:
+        susde = {
+            "chain_id": 143,
+            "market_address": "0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b",
+        }
+        config = DeploymentConfig.from_dict(
+            {
+                "repo_path": "/srv/monte",
+                "colo": "fal",
+                "recorders": [
+                    {
+                        "name": "pendle-monad",
+                        "binary": "pendle_recorder",
+                        "instruments": [
+                            {
+                                **susde,
+                                "kind": "both",
+                                "expected_pt_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+                                "expected_yt_instrument": "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+        self.assertEqual(len(config.recorders), 1)
+        # Separate pt and yt entries for the same market are allowed, but overlap is refused.
+        DeploymentConfig.from_dict(
+            {
+                "repo_path": "/srv/monte",
+                "colo": "fal",
+                "recorders": [
+                    {
+                        "name": "pendle-split",
+                        "binary": "pendle_recorder",
+                        "instruments": [
+                            {**susde, "kind": "pt", "expected_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C"},
+                            {**susde, "kind": "yt", "expected_instrument": "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C"},
+                        ],
+                    }
+                ],
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "listed twice"):
+            DeploymentConfig.from_dict(
+                {
+                    "repo_path": "/srv/monte",
+                    "colo": "fal",
+                    "recorders": [
+                        {
+                            "name": "pendle-dup",
+                            "binary": "pendle_recorder",
+                            "instruments": [susde, {**susde, "kind": "pt"}],
+                        }
+                    ],
+                }
+            )
+        for invalid_entry, expected_msg in (
+            ({**susde, "chain_id": 1}, "chain_id must be one of 143"),
+            ({**susde, "kind": "lp"}, "kind must be one of"),
+            (
+                {**susde, "kind": "both", "expected_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C"},
+                "expected_pt_instrument",
+            ),
+            (
+                {**susde, "kind": "yt", "expected_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C"},
+                r"expected_instrument must match PENDLE\.143\.YT_",
+            ),
+            (
+                {**susde, "kind": "pt", "expected_yt_instrument": "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C"},
+                r"kind='pt' cannot set expected_yt_instrument",
+            ),
+            (
+                {**susde, "kind": "yt", "expected_pt_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C"},
+                r"kind='yt' cannot set expected_pt_instrument",
+            ),
+            (
+                {
+                    **susde,
+                    "kind": "pt",
+                    "expected_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+                    "expected_pt_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+                },
+                r"specify only one of expected_instrument or expected_pt_instrument",
+            ),
+            (
+                {
+                    **susde,
+                    "kind": "yt",
+                    "expected_instrument": "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
+                    "expected_yt_instrument": "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
+                },
+                r"specify only one of expected_instrument or expected_yt_instrument",
+            ),
+            ({**susde, "market_address": "0x0000000000000000000000000000000000000000"}, "zero address"),
+        ):
+            with self.assertRaisesRegex(ValueError, expected_msg):
+                DeploymentConfig.from_dict(
+                    {
+                        "repo_path": "/srv/monte",
+                        "colo": "fal",
+                        "recorders": [
+                            {
+                                "name": "pendle-monad",
+                                "binary": "pendle_recorder",
+                                "instruments": [invalid_entry],
+                            }
+                        ],
+                    }
+                )
+
     def test_config_rejects_recorded_instruments_in_extra_env(self) -> None:
         with self.assertRaisesRegex(ValueError, "set the recorded instruments with instruments"):
             DeploymentConfig.from_dict(

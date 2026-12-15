@@ -87,6 +87,7 @@ pub fn supports_venue_time(instrument: &InstrumentId) -> bool {
         | SourceExchange::Univ3
         | SourceExchange::Univ4
         | SourceExchange::Slipstream
+        | SourceExchange::Pendle
         | SourceExchange::HelloTrade
         | SourceExchange::Travix
         | SourceExchange::Upbit
@@ -197,6 +198,8 @@ mod tests {
             "CRYSTAL.MONUSDC",
             "UNIV4.ETHUSDC",
             "SLIPSTREAM.99901.HYPEUSDC_100",
+            "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+            "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
         ] {
             assert!(!supported(instrument), "{instrument}");
         }

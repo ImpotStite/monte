@@ -46,11 +46,13 @@ const SPOT_QUOTES_ENDING_IN_P: &[&str] = &["GBP"];
 /// (`BTCUSDTP` in `BINANCE.BTCUSDTP`), names a perp. Naming rules end a
 /// perp's symbol in `P`, but on a venue that names spot by the raw pair
 /// (Binance, Bybit) a spot pair quoted in a currency ending in `P` does too;
-/// those are spot. `POLYMARKET.` instruments and `OUTCOME.` symbols/instruments
-/// (such as Hyperliquid HIP-4 outcomes) always return `false`.
+/// those are spot. `PENDLE.` and `POLYMARKET.` instruments and `OUTCOME.`
+/// symbols/instruments (such as Hyperliquid HIP-4 outcomes) always return
+/// `false`.
 pub fn is_perp_symbol(symbol: &str) -> bool {
     if let Some((first, tail)) = symbol.split_once('.') {
         if first.eq_ignore_ascii_case("POLYMARKET")
+            || first.eq_ignore_ascii_case("PENDLE")
             || first.eq_ignore_ascii_case("OUTCOME")
             || tail
                 .split_once('.')
@@ -66,13 +68,13 @@ pub fn is_perp_symbol(symbol: &str) -> bool {
 }
 
 /// Whether a full `EXCHANGE.SYMBOL` instrument ID names a perpetual swap.
-/// Venues that never list perpetuals (such as `POLYMARKET`) always return
-/// `false` regardless of the symbol suffix.
+/// Venues that never list perpetuals (such as `PENDLE` and `POLYMARKET`)
+/// always return `false` regardless of the symbol suffix.
 pub fn is_perp_instrument(instrument: &str) -> bool {
     let Some((venue, symbol)) = instrument.split_once('.') else {
         return is_perp_symbol(instrument);
     };
-    if venue.eq_ignore_ascii_case("POLYMARKET") {
+    if venue.eq_ignore_ascii_case("POLYMARKET") || venue.eq_ignore_ascii_case("PENDLE") {
         return false;
     }
     is_perp_symbol(symbol)
@@ -399,6 +401,8 @@ mod is_perp_symbol_tests {
             ("BTCGBP", false),
             ("POLYMARKET.BTC-UPDOWN-5M-1796977800_UP", false),
             ("POLYMARKET.BTC-UPDOWN-5M-1796977800_UP_6C76E172", false),
+            ("PENDLE.143.PT_SUSDE_28JAN2027_9BF15C", false),
+            ("PENDLE.143.YT_SUSDE_28JAN2027_9BF15P", false),
             ("OUTCOME.53892_YES", false),
             ("OUTCOME.70373_NOP", false),
             ("HYPERLIQUID.OUTCOME.70373_NOP", false),
@@ -408,7 +412,7 @@ mod is_perp_symbol_tests {
     }
 
     #[test]
-    fn polymarket_instruments_are_never_perps() {
+    fn polymarket_and_pendle_instruments_are_never_perps() {
         for (instrument, perp) in [
             ("BINANCE.BTCUSDTP", true),
             ("BINANCE.BTCGBP", false),
@@ -417,6 +421,8 @@ mod is_perp_symbol_tests {
             ("HYPERLIQUID.OUTCOME.70373_NOP", false),
             ("POLYMARKET.BTC-UPDOWN-5M-1796977800_UP", false),
             ("POLYMARKET.BTC-UPDOWN-5M-1796977800_UP_6C76E172", false),
+            ("PENDLE.143.PT_SUSDE_28JAN2027_9BF15C", false),
+            ("PENDLE.143.YT_SUSDE_28JAN2027_9BF15P", false),
         ] {
             assert_eq!(is_perp_instrument(instrument), perp, "{instrument}");
         }

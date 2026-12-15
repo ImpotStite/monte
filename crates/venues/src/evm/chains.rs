@@ -61,6 +61,8 @@ pub struct ChainSpec {
     pub univ4_pool_manager: Option<&'static str>,
     pub slipstream_factory: Option<&'static str>,
     pub slipstream_storage: Option<crate::univ3::PoolStorageLayout>,
+    pub pendle_market_factory: Option<&'static str>,
+    pub pendle_router: Option<&'static str>,
     pub http_rpc_env: &'static str,
     pub ws_rpc_env: &'static str,
     pub default_http_rpc: Option<&'static str>,
@@ -81,6 +83,8 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         univ4_pool_manager: Some("0x000000000004444c5dc75cb358380d2e3de08a90"),
         slipstream_factory: None,
         slipstream_storage: None,
+        pendle_market_factory: None,
+        pendle_router: None,
         http_rpc_env: "ETHEREUM_RPC_URL",
         ws_rpc_env: "ETHEREUM_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://ethereum-rpc.publicnode.com"),
@@ -98,6 +102,8 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         univ4_pool_manager: Some("0x188d586ddcf52439676ca21a244753fa19f9ea8e"),
         slipstream_factory: None,
         slipstream_storage: None,
+        pendle_market_factory: Some(crate::pendle::MONAD_MARKET_FACTORY),
+        pendle_router: Some(crate::pendle::MONAD_ROUTER),
         http_rpc_env: "RPC_URL",
         ws_rpc_env: "RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://rpc.monad.xyz"),
@@ -115,6 +121,8 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         univ4_pool_manager: None,
         slipstream_factory: None,
         slipstream_storage: None,
+        pendle_market_factory: None,
+        pendle_router: None,
         http_rpc_env: "MONAD_TESTNET_RPC_URL",
         ws_rpc_env: "MONAD_TESTNET_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://testnet-rpc.monad.xyz"),
@@ -132,6 +140,8 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         univ4_pool_manager: Some("0x12d4fd9c5dedd00ab8a0bce2cf0167bbf94b6b1f"),
         slipstream_factory: None,
         slipstream_storage: None,
+        pendle_market_factory: None,
+        pendle_router: None,
         http_rpc_env: "HYPEREVM_RPC_URL",
         ws_rpc_env: "HYPEREVM_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://rpc.hyperliquid.xyz/evm"),
@@ -149,6 +159,8 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         univ4_pool_manager: Some("0x498581ff718922c3f8e6a244956af099b2652b2b"),
         slipstream_factory: Some(crate::slipstream::BASE_FACTORY),
         slipstream_storage: Some(crate::slipstream::BASE_SLIPSTREAM_STORAGE),
+        pendle_market_factory: None,
+        pendle_router: None,
         http_rpc_env: "BASE_RPC_URL",
         ws_rpc_env: "BASE_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://mainnet.base.org"),
@@ -166,6 +178,8 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         univ4_pool_manager: Some("0x360e68faccca8ca495c1b759fd9eee466db9fb32"),
         slipstream_factory: None,
         slipstream_storage: None,
+        pendle_market_factory: None,
+        pendle_router: None,
         http_rpc_env: "ARBITRUM_RPC_URL",
         ws_rpc_env: "ARBITRUM_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://arb1.arbitrum.io/rpc"),
@@ -183,6 +197,8 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         univ4_pool_manager: Some("0xe2e105d3f7209a9da11f83ccf3e7398a753823f1"),
         slipstream_factory: Some(crate::slipstream::ELYSIUM_FACTORY),
         slipstream_storage: Some(crate::slipstream::ELYSIUM_SLIPSTREAM_STORAGE),
+        pendle_market_factory: None,
+        pendle_router: None,
         http_rpc_env: "ELYSIUM_RPC_URL",
         ws_rpc_env: "ELYSIUM_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://rpc.elysium.kinetiq.xyz"),
@@ -233,6 +249,12 @@ mod tests {
         assert!(!bills_gas_limit(999_999));
 
         assert!(!require_chain("EVM", MONAD_CHAIN_ID).unwrap().is_testnet);
+        let monad = require_chain("PENDLE", MONAD_CHAIN_ID).unwrap();
+        assert_eq!(
+            monad.pendle_market_factory,
+            Some(crate::pendle::MONAD_MARKET_FACTORY)
+        );
+        assert_eq!(monad.pendle_router, Some(crate::pendle::MONAD_ROUTER));
         let testnet = require_chain("EVM", MONAD_TESTNET_CHAIN_ID).unwrap();
         assert!(testnet.is_testnet);
         assert_eq!(testnet.http_rpc_env, "MONAD_TESTNET_RPC_URL");

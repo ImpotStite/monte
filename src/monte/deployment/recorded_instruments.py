@@ -67,6 +67,7 @@ NATIVE_ID_RECORDERS: dict[str, dict[str, type]] = {
     # A pool is named within its chain, so the chain is part of its native ID.
     "univ3_recorder": {"chain_id": int, "pool_address": str},
     "slipstream_recorder": {"chain_id": int, "pool_address": str},
+    "pendle_recorder": {"chain_id": int, "market_address": str},
     # A v4 pool's ID is its key's hash, so the key is listed with it.
     "univ4_recorder": {
         "chain_id": int,
@@ -109,13 +110,28 @@ def _valid_native_id(value: Any, kind: type) -> bool:
 # An entry may name its market for a reader, such as ``"KURU2.MONUSDC"`` beside
 # an address. Recorders ignore it; it is never checked against the market.
 COMMENT_KEY = "comment"
-# Optional overrides per CLMM recorder binary.
+# Optional overrides per CLMM / on-chain AMM recorder binary.
 EXPECTED_INSTRUMENT_KEY = "expected_instrument"
+EXPECTED_PT_INSTRUMENT_KEY = "expected_pt_instrument"
+EXPECTED_YT_INSTRUMENT_KEY = "expected_yt_instrument"
 FACTORY_ADDRESS_KEY = "factory_address"
+ROUTER_ADDRESS_KEY = "router_address"
+KIND_KEY = "kind"
 POOL_MANAGER_ADDRESS_KEY = "pool_manager_address"
-_EXPECTED_INSTRUMENT_RECORDERS = {"univ3_recorder", "univ4_recorder", "slipstream_recorder"}
-_FACTORY_ADDRESS_RECORDERS = {"univ3_recorder", "slipstream_recorder"}
+_EXPECTED_INSTRUMENT_RECORDERS = {
+    "univ3_recorder",
+    "univ4_recorder",
+    "slipstream_recorder",
+    "pendle_recorder",
+}
+_FACTORY_ADDRESS_RECORDERS = {"univ3_recorder", "slipstream_recorder", "pendle_recorder"}
 _POOL_MANAGER_ADDRESS_RECORDERS = {"univ4_recorder"}
+_PENDLE_EXTRA_KEYS = {
+    KIND_KEY,
+    ROUTER_ADDRESS_KEY,
+    EXPECTED_PT_INSTRUMENT_KEY,
+    EXPECTED_YT_INSTRUMENT_KEY,
+}
 
 
 def parse_instruments(name: str, binary: str, value: Any) -> tuple[Any, ...]:
@@ -140,8 +156,11 @@ def parse_instruments(name: str, binary: str, value: Any) -> tuple[Any, ...]:
         optional_keys.add(FACTORY_ADDRESS_KEY)
     if binary in _POOL_MANAGER_ADDRESS_RECORDERS:
         optional_keys.add(POOL_MANAGER_ADDRESS_KEY)
+    if binary == "pendle_recorder":
+        optional_keys.update(_PENDLE_EXTRA_KEYS)
     instruments: list[Any] = []
     seen: list[dict[str, Any]] = []
+    seen_pendle: set[tuple[int, str, str]] = set()
     for item in value:
         extra_keys = set(item) - set(native_keys) if isinstance(item, dict) else set()
         if (
@@ -149,17 +168,17 @@ def parse_instruments(name: str, binary: str, value: Any) -> tuple[Any, ...]:
             or not set(native_keys).issubset(item)
             or not extra_keys.issubset(optional_keys)
             or not isinstance(item.get(COMMENT_KEY, ""), str)
-            or (
-                EXPECTED_INSTRUMENT_KEY in item
-                and not _valid_native_id(item[EXPECTED_INSTRUMENT_KEY], str)
-            )
-            or (
-                FACTORY_ADDRESS_KEY in item
-                and not _valid_native_id(item[FACTORY_ADDRESS_KEY], str)
-            )
-            or (
-                POOL_MANAGER_ADDRESS_KEY in item
-                and not _valid_native_id(item[POOL_MANAGER_ADDRESS_KEY], str)
+            or any(
+                key in item and not _valid_native_id(item[key], str)
+                for key in (
+                    EXPECTED_INSTRUMENT_KEY,
+                    EXPECTED_PT_INSTRUMENT_KEY,
+                    EXPECTED_YT_INSTRUMENT_KEY,
+                    FACTORY_ADDRESS_KEY,
+                    ROUTER_ADDRESS_KEY,
+                    KIND_KEY,
+                    POOL_MANAGER_ADDRESS_KEY,
+                )
             )
             or not all(_valid_native_id(item[key], kind) for key, kind in native_keys.items())
         ):
@@ -173,6 +192,20 @@ def parse_instruments(name: str, binary: str, value: Any) -> tuple[Any, ...]:
             _check_univ4_pool_id(name, item)
         elif binary == "slipstream_recorder":
             _check_slipstream_entry(name, item)
+        elif binary == "pendle_recorder":
+            _check_pendle_entry(name, item)
+            kind = item.get(KIND_KEY, "both")
+            sides = ("pt", "yt") if kind == "both" else (kind,)
+            addr_lower = item["market_address"].lower()
+            for side in sides:
+                pair = (item["chain_id"], addr_lower, side)
+                if pair in seen_pendle:
+                    raise ValueError(
+                        f"recorder {name}: Pendle market {addr_lower} ({side}) is listed twice"
+                    )
+                seen_pendle.add(pair)
+            instruments.append(item)
+            continue
         market = {key: item[key] for key in native_keys}
         if market in seen:
             raise ValueError(f"recorder {name}: instrument {market} is listed twice")
@@ -188,6 +221,8 @@ def parse_instruments(name: str, binary: str, value: Any) -> tuple[Any, ...]:
 
 
 _SUPPORTED_SLIPSTREAM_CHAINS = frozenset({8453, 99901})
+_SUPPORTED_PENDLE_CHAINS = frozenset({143})
+_PENDLE_KINDS = frozenset({"pt", "yt", "both"})
 _EVM_ADDRESS_RE = re.compile(r"0x[0-9a-fA-F]{40}")
 
 
@@ -235,6 +270,84 @@ def _check_slipstream_entry(name: str, item: dict[str, Any]) -> None:
                 f"recorder {name}: invalid instrument {item!r}; expected_instrument must match "
                 f"SLIPSTREAM.{chain_id}.<symbol>_<tick_spacing>"
             )
+
+
+def _check_pendle_expected(
+    name: str, item: dict[str, Any], field: str, expected: str, chain_id: int, prefix: str
+) -> None:
+    if any(not ch.isprintable() or ch.isspace() for ch in expected):
+        raise ValueError(
+            f"recorder {name}: invalid instrument {item!r}; {field} must match "
+            f"PENDLE.{chain_id}.{prefix}_<ASSET>_<DDMMMYYYY>_<ADDR6>"
+        )
+    parts = expected.split(".")
+    if (
+        len(parts) != 3
+        or parts[0] != "PENDLE"
+        or parts[1] != str(chain_id)
+        or not parts[2].startswith(f"{prefix}_")
+    ):
+        raise ValueError(
+            f"recorder {name}: invalid instrument {item!r}; {field} must match "
+            f"PENDLE.{chain_id}.{prefix}_<ASSET>_<DDMMMYYYY>_<ADDR6>"
+        )
+
+
+def _check_pendle_entry(name: str, item: dict[str, Any]) -> None:
+    """Validate Pendle AMM deployment invariants."""
+    chain_id = item["chain_id"]
+    if isinstance(chain_id, bool) or chain_id not in _SUPPORTED_PENDLE_CHAINS:
+        supported = ", ".join(str(cid) for cid in sorted(_SUPPORTED_PENDLE_CHAINS))
+        raise ValueError(
+            f"recorder {name}: invalid instrument {item!r}; chain_id must be one of {supported}"
+        )
+    _check_evm_address(name, item, "market_address", item["market_address"])
+    for addr_field in (FACTORY_ADDRESS_KEY, ROUTER_ADDRESS_KEY):
+        val = item.get(addr_field)
+        if val is not None:
+            _check_evm_address(name, item, addr_field, val)
+    kind = item.get(KIND_KEY, "both")
+    if kind not in _PENDLE_KINDS:
+        raise ValueError(
+            f"recorder {name}: invalid instrument {item!r}; kind must be one of 'pt', 'yt', 'both'"
+        )
+    if kind == "both" and EXPECTED_INSTRUMENT_KEY in item:
+        raise ValueError(
+            f"recorder {name}: invalid instrument {item!r}; kind='both' uses "
+            "expected_pt_instrument / expected_yt_instrument instead of expected_instrument"
+        )
+    if kind == "pt" and EXPECTED_YT_INSTRUMENT_KEY in item:
+        raise ValueError(
+            f"recorder {name}: invalid instrument {item!r}; kind='pt' cannot set "
+            "expected_yt_instrument"
+        )
+    if kind == "yt" and EXPECTED_PT_INSTRUMENT_KEY in item:
+        raise ValueError(
+            f"recorder {name}: invalid instrument {item!r}; kind='yt' cannot set "
+            "expected_pt_instrument"
+        )
+    if kind == "pt" and EXPECTED_INSTRUMENT_KEY in item and EXPECTED_PT_INSTRUMENT_KEY in item:
+        raise ValueError(
+            f"recorder {name}: invalid instrument {item!r}; specify only one of "
+            "expected_instrument or expected_pt_instrument"
+        )
+    if kind == "yt" and EXPECTED_INSTRUMENT_KEY in item and EXPECTED_YT_INSTRUMENT_KEY in item:
+        raise ValueError(
+            f"recorder {name}: invalid instrument {item!r}; specify only one of "
+            "expected_instrument or expected_yt_instrument"
+        )
+    if EXPECTED_INSTRUMENT_KEY in item:
+        _check_pendle_expected(
+            name, item, EXPECTED_INSTRUMENT_KEY, item[EXPECTED_INSTRUMENT_KEY], chain_id, kind.upper()
+        )
+    if EXPECTED_PT_INSTRUMENT_KEY in item:
+        _check_pendle_expected(
+            name, item, EXPECTED_PT_INSTRUMENT_KEY, item[EXPECTED_PT_INSTRUMENT_KEY], chain_id, "PT"
+        )
+    if EXPECTED_YT_INSTRUMENT_KEY in item:
+        _check_pendle_expected(
+            name, item, EXPECTED_YT_INSTRUMENT_KEY, item[EXPECTED_YT_INSTRUMENT_KEY], chain_id, "YT"
+        )
 
 
 def _check_univ4_pool_id(name: str, item: dict[str, Any]) -> None:

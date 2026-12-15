@@ -175,7 +175,7 @@ the minute before the window and the events through 60 seconds after it, as
 `SEGMENT_SECONDS=900` segments. Run it with `plan` first, then `run`; the full
 example is in [Data Backfill](../operations/data-backfill/fixtures.md). Test
 data for `KURU2` (the active Kuru protocol) and other on-chain venues
-(`CRYSTAL`, `UNIV3`, `UNIV4`, `SLIPSTREAM`) is recorded directly by their
+(`CRYSTAL`, `PENDLE`, `UNIV3`, `UNIV4`, `SLIPSTREAM`) is recorded directly by their
 recorders under `tests/fixtures/market_data/<venue>/`. Keep windows short:
 every segment is checked in.
 

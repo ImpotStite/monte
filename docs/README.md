@@ -73,6 +73,7 @@ and process layout.
 | KuCoin | [✓](venues/market-data/kucoin.md) |  | CEX | Spot, perpetual | Levels |
 | Lighter | [✓](venues/market-data/lighter.md) | [✓](venues/order-entry/lighter.md) | Lighter | Perpetual | Levels |
 | OKX | [✓](venues/market-data/okx.md) | [✓](venues/order-entry/okx.md) | CEX | Spot, perpetual | Levels |
+| Pendle V2 AMM (PENDLE) | [✓](venues/market-data/pendle.md) |  | Monad | PT, YT (AMM) | Levels, drawn from each pool |
 | Polymarket | [✓](venues/market-data/polymarket.md) | [✓](venues/order-entry/polymarket.md) | Polygon | Prediction market | Levels |
 | QFEX | [✓](venues/market-data/qfex.md) | [✓](venues/order-entry/qfex.md) | Off-chain | Perpetual | Levels |
 | Travix | [✓](venues/market-data/travix.md) | [✓](venues/order-entry/travix.md) | Off-chain (Monad) | Perpetual | Levels |

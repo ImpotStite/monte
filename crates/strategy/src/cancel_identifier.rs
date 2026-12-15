@@ -36,6 +36,7 @@ pub fn cancel_identifier_for_exchange(exchange: &SourceExchange) -> CancelOrderI
         SourceExchange::Univ3 => "UNIV3",
         SourceExchange::Univ4 => "UNIV4",
         SourceExchange::Slipstream => "SLIPSTREAM",
+        SourceExchange::Pendle => "PENDLE",
         SourceExchange::Upbit => "UPBIT",
         SourceExchange::DatabentoMbo(venue) => venue.as_str(),
         SourceExchange::Other(venue) => venue.as_str(),

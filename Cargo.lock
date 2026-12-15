@@ -1652,6 +1652,7 @@ dependencies = [
  "futures-util",
  "hex",
  "libc",
+ "libm",
  "monte-config",
  "monte-core",
  "monte-engine",

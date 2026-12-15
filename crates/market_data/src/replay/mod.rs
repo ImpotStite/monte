@@ -61,6 +61,7 @@ pub use size_rules::{RecordedSizeRules, recorded_base_asset, recorded_size_rules
 use crate::aftermath_perps::replay::AftermathPerpsHistoricalSource;
 use crate::crystal::replay::CrystalHistoricalSource;
 use crate::kuru2::replay::Kuru2HistoricalSource;
+use crate::pendle::replay::PendleHistoricalSource;
 use crate::recorder_common::env_var_any;
 use monte_core::{InstrumentId, Side, Timestamp};
 use monte_engine::{MarketDataPacket, MarketDataUpdate, SourceExchange};
@@ -958,6 +959,7 @@ impl HistoricalMarketDataReader {
                     profile.as_deref_mut(),
                 )
             }
+            monte_venues::pendle::definition::VENUE => load!(PendleHistoricalSource),
             monte_venues::slipstream::definition::VENUE => {
                 crate::clmm::replay::load_pool_packets::<crate::slipstream::Slipstream>(
                     &self.market_data_root,

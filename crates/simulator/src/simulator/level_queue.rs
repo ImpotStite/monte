@@ -90,6 +90,7 @@ impl QueueModel {
             | SourceExchange::Based
             | SourceExchange::Cdc
             | SourceExchange::Kucoin
+            | SourceExchange::Pendle
             | SourceExchange::Slipstream
             | SourceExchange::Travix
             | SourceExchange::Upbit

@@ -236,7 +236,7 @@ The other venues are refused:
   venue time disagrees with our clock.
 - **Lighter:** some trades' venue time is seconds before they arrive (p99
   3.4 s on `LIGHTER.BTCUSDCP`), not when they matched.
-- **On chain (Kuru, KURU2, Crystal, SLIPSTREAM, UNIV3, UNIV4) and HelloTrade:** an
+- **On chain (Kuru, KURU2, Crystal, PENDLE, SLIPSTREAM, UNIV3, UNIV4) and HelloTrade:** an
   on-chain event's time is its block's whole second and its place in the block
   decides its order, and HelloTrade's replay does not read its venue time.
 - **Extended:** deferred until multi-hour live recordings characterize clock
@@ -249,7 +249,7 @@ The other venues are refused:
 - **Polymarket:** book updates (`price_change` and post-trade `book`) lead
   `last_trade_price`, whose `timestamp` reflects its later publish time (~24 ms
   after match), so receive time is the common clock.
-- **CDC, KuCoin, Upbit, SLIPSTREAM, and Databento:** market-data-only (no simulator queue
+- **CDC, KuCoin, Upbit, PENDLE, SLIPSTREAM, and Databento:** market-data-only (no simulator queue
   model).
 
 Replay holds the whole run's packets for a simulator on venue time, as it

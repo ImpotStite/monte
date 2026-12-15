@@ -1116,6 +1116,43 @@ mod tests {
                     ),
                 ),
             ),
+            (
+                "pendle",
+                "143.PT_SUSDE_28JAN2027_9BF15C",
+                MarketDataUpdate::recorder_book_snapshot(BookSnapshot::new(
+                    T,
+                    InstrumentId::from("PENDLE.143.PT_SUSDE_28JAN2027_9BF15C"),
+                    vec![FeedBookLevel::aggregate(0.994139, 50_000.0)],
+                    vec![FeedBookLevel::aggregate(0.994485, 50_000.0)],
+                )),
+            ),
+            (
+                "pendle",
+                "143.YT_SUSDE_28JAN2027_9BF15C",
+                MarketDataUpdate::trade_update(
+                    "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
+                    TradeUpdate::new(T, Side::Sell, 0.005515, 20_000.0),
+                ),
+            ),
+            (
+                "pendle",
+                "143.YT_SUSDE_28JAN2027_9BF15C",
+                MarketDataUpdate::multi_level_book_update(
+                    "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
+                    MultiLevelBookUpdate::new(
+                        T,
+                        vec![
+                            BookUpdate::new(T, Side::Buy, 0.005515, 0.0, 45_000.0)
+                                .with_blockchain_attrs(BlockchainAttrs {
+                                    block_number: 131_042_226,
+                                    transaction_index: Some(2),
+                                    log_index: 97,
+                                    transaction_hash: Some(format!("0x{:064x}", 12)),
+                                }),
+                        ],
+                    ),
+                ),
+            ),
             ("hyperliquid", "BTC", {
                 let mut update = MarketDataUpdate::trade_update(
                     "HYPERLIQUID.BTCUSDCP",

@@ -160,7 +160,7 @@ impl<P: ClmmProtocol> OnchainReplay for PoolReplay<P> {
     }
 }
 
-fn instrument_chain_segment(instrument: &InstrumentId) -> Option<&str> {
+pub(crate) fn instrument_chain_segment(instrument: &InstrumentId) -> Option<&str> {
     let mut parts = instrument.as_str().split('.');
     let _venue = parts.next()?;
     let chain = parts.next()?;

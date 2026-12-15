@@ -1340,6 +1340,23 @@ mod tests {
     }
 
     #[test]
+    fn pendle_is_onchain_uncapped_waits_for_snapshot_and_does_not_clean_book_on_trades() {
+        for instrument in [
+            "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+            "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
+        ] {
+            let pendle = exchange(instrument);
+            assert_eq!(pendle, SourceExchange::Pendle);
+            assert!(pendle.is_onchain());
+            assert!(!pendle.is_order_by_order());
+            assert!(!pendle.caps_book_depth());
+            assert!(pendle.feed_waits_for_a_snapshot());
+            assert!(!pendle.trades_lead_the_book());
+            assert!(!pendle.trades_lead_the_book_by_sequence());
+        }
+    }
+
+    #[test]
     fn atlas_uses_sequence_gated_trade_cleaning() {
         for instrument in ["ATLAS.BTCUSDTP", "ATLAS.ZROUSDT"] {
             let atlas = exchange(instrument);
