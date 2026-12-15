@@ -3,6 +3,7 @@
 let bookDisplayMeta = new Map();
 let syncingBookScroll = false;
 const PRICE_SCALE = 100000000;
+const MAX_PRICE_DECIMALS = 8;
 const DENSE_LEVEL_LIMIT = 50;
 const ALIGNED_BOOK_MIDPOINT_TOLERANCE = 0.05;
 const BOOK_HEADER_HEIGHT_PX = 24;
@@ -62,7 +63,10 @@ function updateBookStats(stats, value, kind) {
   if (!Number.isFinite(value)) return;
   const decimalKey = kind === "price" ? "priceDecimals" : "quantityDecimals";
   const valuesKey = kind === "price" ? "priceValues" : "quantityValues";
-  const decimals = kind === "price" ? decimalPlaces(value) : quantityDecimalPlaces(value);
+  const decimals =
+    kind === "price"
+      ? Math.min(MAX_PRICE_DECIMALS, decimalPlaces(value))
+      : quantityDecimalPlaces(value);
   stats[decimalKey] = Math.max(stats[decimalKey], decimals);
   stats[valuesKey].push(value);
 }

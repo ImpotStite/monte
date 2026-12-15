@@ -676,6 +676,37 @@ class SignalViewerTests(unittest.TestCase):
         self.assertIn('<span class="quantity-frac">22</span>', result["decimal"])
         self.assertIn('title="1276.216036"', result["decimal"])
 
+    def test_order_book_ladder_caps_continuous_amm_prices_to_eight_decimals(self) -> None:
+        result = _run_order_book_js(
+            """
+            function frameBooks(frame) { return frame.books || []; }
+            const book = {
+              instrument: "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
+              bids: [
+                { price: 0.010494236030751503, quantity: 12724.55 },
+                { price: 0.01047341169209448, quantity: 16302.95 },
+              ],
+              asks: [
+                { price: 0.010926566273688043, quantity: 3589.04 },
+                { price: 0.011080896531677986, quantity: 16385.29 },
+              ],
+              best_bid: { price: 0.010494236030751503, quantity: 12724.55 },
+              best_ask: { price: 0.010926566273688043, quantity: 3589.04 },
+            };
+            bookDisplayMeta = inferBookDisplayMeta([{ books: [book] }]);
+            const meta = bookMeta(book);
+            this.__result = {
+              priceDecimals: meta.priceDecimals,
+              renderedAsk: formatBookNumber(priceFromInt(priceInt(0.011080896531677986)), meta.priceDecimals),
+              renderedBid: formatBookNumber(priceFromInt(priceInt(0.010494236030751503)), meta.priceDecimals),
+            };
+            """
+        )
+
+        self.assertEqual(result["priceDecimals"], 8)
+        self.assertEqual(result["renderedAsk"], "0.01108090")
+        self.assertEqual(result["renderedBid"], "0.01049424")
+
     def test_multi_level_book_updates_render_compact_table_and_collapse_past_ten(self) -> None:
         result = _run_viewer_js(
             """
