@@ -106,6 +106,8 @@ impl Default for ValidationRegistry {
             "AggressorTradeImpulse",
             "MarketDataCounter",
             "Now",
+            "TimeToExpiry",
+            "ImpliedApy",
             "TreeEnsemble",
         ])
     }

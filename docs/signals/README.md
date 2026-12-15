@@ -91,6 +91,7 @@ Clocks, timestamps, latching, and accumulation over packets or runs.
 | --- | --- |
 | [`TimeClock`](time-clock.md) | Emits `1.0` on an absolute fixed-interval time grid and resets to `0.0` during clock cleanup. |
 | [`Now`](now.md) | Timestamp in integer nanoseconds of the packet or clock event currently being applied. |
+| [`TimeToExpiry`](time-to-expiry.md) | Remaining time until a fixed UNIX expiry timestamp in 365-day years or seconds; invalid at or past expiry. |
 | [`Hold`](hold.md) | Latches the latest input value whenever an update trigger is nonzero. |
 | [`PreviousPacket`](previous-packet.md) | Publishes an input Signal's value from the pre-cleanup end of the previous packet. |
 | [`Accumulator`](accumulator.md) | Rolling sum that snapshots an input at the end of a packet when a snap signal is nonzero, with optional reset. |
@@ -114,6 +115,7 @@ Stateless arithmetic, linear and tree models, branching, and literal values.
 | Signal | Description |
 | --- | --- |
 | [`Expression`](expression.md) | Formula over positional child Signals (`s0`, `s1`, ...) with arithmetic, comparisons, scalar functions, and lazy `if(...)`. |
+| [`ImpliedApy`](implied-apy.md) | Annualized implied APY derived from any zero-coupon PT (or YT) price Signal and UNIX expiry timestamp. |
 | [`LinearCombination`](linear-combination.md) | Weighted sum `sum(weights[i] * signals[i])`, commonly used for fitted fair-value models. |
 | [`TreeEnsemble`](tree-ensemble.md) | Gradient-boosted decision tree ensemble (for example, exported XGBoost models via `monte.fitting.xgboost_to_signal`). |
 | [`Cond`](cond.md) | Branches between two Signals based on a condition Signal; the unselected branch does not affect validity. |
@@ -138,6 +140,7 @@ Start with the simplest object that can express the idea:
 | Packet-local accumulation | [`Accumulator`](accumulator.md) |
 | Window statistics in one row: totals, ranges, averages | [`Aggregate`](aggregate.md) with `EndSampler` |
 | Periodic sampling or decay | [`TimeClock`](time-clock.md) plus [`EMA`](ema.md) |
+| Remaining time to maturity or annualized implied APY from PT/YT prices | [`TimeToExpiry`](time-to-expiry.md) and [`ImpliedApy`](implied-apy.md) |
 | Recent range or dispersion of a value, or where it sits in that range | [`BollingerBand`](bollinger-band.md) (`upper`, `lower`, `percent_b`) on the same clock as an [`EMA`](ema.md) |
 
 For recurring multi-Signal constructions and model features with fitting
@@ -204,7 +207,10 @@ Signals that read directly from market data explicitly subscribe to a feed:
   [`WeightedEMA`](weighted-ema.md), [`VolumeClockedEMA`](volume-clocked-ema.md),
   [`BollingerBand`](bollinger-band.md),
   [`LinearCombination`](linear-combination.md),
+  [`ImpliedApy`](implied-apy.md),
   [`TreeEnsemble`](tree-ensemble.md).
+- **`now_ns` subscribers:** [`Now`](now.md), [`TimeToExpiry`](time-to-expiry.md),
+  and [`ImpliedApy`](implied-apy.md).
 - **Impulse Signals:** [`PassiveOFIImpulse`](passive-ofi-impulse.md),
   [`TradeAttrImpulse`](trade-attr-impulse.md),
   [`TradePacketAccumulatorImpulse`](trade-packet-accumulator-impulse.md), and

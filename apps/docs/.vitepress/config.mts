@@ -357,6 +357,7 @@ const config = withMermaid({
             items: [
               { text: "TimeClock", link: "/signals/time-clock" },
               { text: "Now", link: "/signals/now" },
+              { text: "TimeToExpiry", link: "/signals/time-to-expiry" },
               { text: "Hold", link: "/signals/hold" },
               { text: "PreviousPacket", link: "/signals/previous-packet" },
               { text: "Accumulator", link: "/signals/accumulator" },
@@ -378,6 +379,7 @@ const config = withMermaid({
             collapsed: true,
             items: [
               { text: "Expression", link: "/signals/expression" },
+              { text: "ImpliedApy", link: "/signals/implied-apy" },
               { text: "LinearCombination", link: "/signals/linear-combination" },
               { text: "TreeEnsemble", link: "/signals/tree-ensemble" },
               { text: "Cond", link: "/signals/cond" },

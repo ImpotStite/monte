@@ -28,6 +28,7 @@ from .component import (
     WeightedEMA,
 )
 from .market_update import BlockchainAttr, MarketDataCounter
+from .rates import ImpliedApy, TimeToExpiry
 from .serde import (
     SIGNAL_MODULES_ENV,
     deserialize_signal,
@@ -54,6 +55,7 @@ __all__ = [
     "EMA",
     "Expression",
     "Hold",
+    "ImpliedApy",
     "Invalid",
     "JsonObject",
     "LinearCombination",
@@ -69,6 +71,7 @@ __all__ = [
     "SIGNAL_MODULES_ENV",
     "Signal",
     "TimeClock",
+    "TimeToExpiry",
     "AggressorTradeImpulse",
     "TradeAttrImpulse",
     "TradePacketAccumulatorImpulse",
