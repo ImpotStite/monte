@@ -31,12 +31,27 @@ Shared on-chain recording behavior: [On-chain Recording Engine](../../reference/
 
 ### Instruments
 
-- **Native ID:** chain ID and `PendleMarket` contract address, with optional `kind` (`"pt"`, `"yt"`, or `"both"`, defaulting to `"both"`), `factory_address`, `router_address`, `expected_instrument` (for single-side entries), and `expected_pt_instrument` / `expected_yt_instrument`:
-  `{"chain_id": 143, "market_address": "0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b", "kind": "both", "expected_pt_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C", "expected_yt_instrument": "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C"}`.
-- **Instrument ID:** `PENDLE.<chain ID>.<PT|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>`:
-  - `<ASSET>` is the sanitized `SY.symbol()` with leading `SY-` and trailing `-scaled18` stripped.
-  - `<DDMMMYYYY>` is `market.expiry()` formatted in UTC.
-  - `<ADDR6>` is the first 6 uppercase hex characters of `market_address` (preventing collisions when multiple permissionless pools share the same PT/expiry).
+The recorder resolves a Pendle market on-chain from its chain ID and market contract address. By default it records both the Principal Token (PT) and the Yield Token (YT). Set `kind` to `"pt"` or `"yt"` to record just one.
+
+For example, this recorder entry selects the sUSDe market on Monad that matures on 28 January 2027.
+
+```json
+{"chain_id": 143, "market_address": "0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b"}
+```
+
+| Instrument | Resolved instrument ID |
+| --- | --- |
+| Principal Token | `PENDLE.143.PT_SUSDE_28JAN2027_9BF15C` |
+| Yield Token | `PENDLE.143.YT_SUSDE_28JAN2027_9BF15C` |
+
+Here `SUSDE` identifies the yield-bearing asset (sUSDe). **Both books quote prices in USDe**, the SY's `accountingAsset`. The instrument ID omits the quote asset.
+
+Each instrument ID follows the form `PENDLE.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>`.
+
+- `<ASSET>` is the sanitized `SY.symbol()` with leading `SY-` and trailing `-scaled18` stripped.
+- `<DDMMMYYYY>` is `market.expiry()` formatted in UTC.
+- `<ADDR6>` is the first six hex digits after `0x` in `market_address`, uppercased. This reduces the chance of an ID collision when multiple pools share the same asset and expiry. Two addresses can still share the same prefix.
+
 - **Factory check:** `factory.isValidMarket(market)` must return `true` and `market.factory()` must match the configured factory.
 - **Archive layout:** each instrument gets its own directory (`<market_address>_pt` and `<market_address>_yt`) under `pendle/<chain_id>/{incremental,snapshot}/`, while `PendleVenue` deduplicates RPC calls per unique `(market_address, router_address)`.
 
