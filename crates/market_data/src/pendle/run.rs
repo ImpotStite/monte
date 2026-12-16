@@ -219,7 +219,7 @@ pub(crate) async fn run_from_env() -> Result<()> {
             def.instrument, def.market_address, def.token_kind
         );
     }
-    let venue = PendleVenue::new(chain_id, pools, json, rpc.clone());
+    let venue = PendleVenue::new(chain_id, pools, json, rpc.clone(), run_config.end.is_none());
     let publisher = format!("{ROOT_DIR}-market-data-writer");
     run(venue, rpc, &run_config, &publisher).await
 }

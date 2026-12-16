@@ -218,6 +218,7 @@ fn paired_pt_yt_venue_matches_archive_replay_and_attributes_trades_exclusively()
             serde_json::to_string(&yt_def).unwrap(),
         ],
         rpc,
+        false,
     );
 
     // Log filters deduplicate market and YT addresses across paired PT/YT keys.
@@ -408,6 +409,17 @@ fn paired_pt_yt_venue_matches_archive_replay_and_attributes_trades_exclusively()
         .unwrap();
     let snap: StoredSnapshot = apache_avro::from_value(&snap_val).unwrap();
     assert_eq!(snap.py_index, (initial.py_index + 1_000_000).to_string());
+
+    // A historical decode error must stop publication of the incomplete window.
+    let mut malformed = logs;
+    for log in &mut malformed {
+        log.data = "0x".to_owned();
+    }
+    assert!(
+        venue
+            .apply_block(&mut state, &at, &malformed, &HeldMarkets::default())
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -453,7 +465,7 @@ async fn fake_chain_records_backfill_and_replays_continuous_windows() {
 
     let tmp = TempDir::new("pendle_venue_test");
 
-    let venue = PendleVenue::new(MONAD_CHAIN_ID, pools, defs_json, rpc.clone());
+    let venue = PendleVenue::new(MONAD_CHAIN_ID, pools, defs_json, rpc.clone(), false);
     let source = RpcLogSource::new(rpc.clone());
     let settings = EngineSettings {
         root: tmp.path(),
@@ -466,8 +478,9 @@ async fn fake_chain_records_backfill_and_replays_continuous_windows() {
         write_in_background: false,
     };
 
-    struct NoLive;
-    impl crate::onchain::live::LiveSink for NoLive {
+    #[derive(Default)]
+    struct Capture(Vec<MarketDataUpdate>);
+    impl crate::onchain::live::LiveSink for Capture {
         fn publish(
             &mut self,
             _: &str,
@@ -475,13 +488,75 @@ async fn fake_chain_records_backfill_and_replays_continuous_windows() {
             _: &crate::onchain::MarketKey,
             _: i64,
             _: i64,
-            _: Vec<MarketDataUpdate>,
+            updates: Vec<MarketDataUpdate>,
         ) {
+            self.0.extend(updates);
         }
     }
 
     let mut engine = Engine::open(venue, &source, &settings, 101).await.unwrap();
-    let mut sink = NoLive;
+    use crate::onchain::proposed_logs::ProposedBlock;
+    use crate::onchain::speculative::{Speculator, Tee};
+    let mut sink = Capture::default();
+    engine
+        .record_to(&source, &settings, &mut sink, 159)
+        .await
+        .unwrap();
+    engine.start_live(&mut sink);
+    let mut proposed = Speculator::new(Capture::default(), settings.snapshot_ns);
+    proposed.start(&engine);
+    let generation = proposed.generation();
+    let block = ProposedBlock {
+        number: 160,
+        hash: format!("0x{:064x}", 160),
+        parent_hash: format!("0x{:064x}", 159),
+        timestamp_ns: (BLOCK_TS_S + 60) as i64 * 1_000_000_000,
+        logs_bloom: None,
+    };
+    proposed.on_proposed(block.clone());
+    proposed.apply_proposed(&mut engine, generation, block, vec![]);
+    let mut tee = Tee::new(&mut sink, proposed.base());
+    engine
+        .record_to(&source, &settings, &mut tee, 160)
+        .await
+        .unwrap();
+    proposed
+        .on_finalized(&engine, &source, tee.into_forwarded())
+        .await
+        .unwrap();
+    assert_eq!(
+        proposed.generation(),
+        generation,
+        "quiet boundary must not resync"
+    );
+    assert_eq!(proposed.sink().0, sink.0);
+    assert_eq!(sink.0.len(), 6);
+    // A continuous subscriber applying the diff must match a new subscriber.
+    for index in 0..2 {
+        let old = sink.0[index].as_book_snapshot().unwrap();
+        let delta = sink.0[2 + index].as_multi_level_book_update().unwrap();
+        let fresh = sink.0[4 + index].as_book_snapshot().unwrap();
+        assert_ne!(old.bids[0].price, fresh.bids[0].price);
+        for (side, before, after) in [
+            (monte_core::Side::Buy, &old.bids, &fresh.bids),
+            (monte_core::Side::Sell, &old.asks, &fresh.asks),
+        ] {
+            let levels = |rows: &[monte_feed::FeedBookLevel]| {
+                rows.iter()
+                    .map(|level| (level.price.to_bits(), level.quantity()))
+                    .collect::<BTreeMap<_, _>>()
+            };
+            let mut actual = levels(before);
+            for change in delta.updates.iter().filter(|c| c.side == side) {
+                let key = change.price.to_bits();
+                assert_eq!(actual.remove(&key).unwrap_or_default(), change.qty_before);
+                if change.qty_after > 0.0 {
+                    actual.insert(key, change.qty_after);
+                }
+            }
+            assert_eq!(actual, levels(after));
+        }
+    }
     engine
         .record_to(&source, &settings, &mut sink, 310)
         .await
@@ -646,6 +721,7 @@ async fn verify_repairs_dynamic_fee_py_index_and_core_reserve_drift_on_pt_and_yt
         vec![pt_mkt.clone(), yt_mkt.clone()],
         defs_json.clone(),
         rpc_fee,
+        true,
     );
     let at = BlockRef {
         number: 105,
@@ -686,9 +762,16 @@ async fn verify_repairs_dynamic_fee_py_index_and_core_reserve_drift_on_pt_and_yt
     let mut chain_core = FakeChain::new(100, now_s, 110);
     populate_fake_chain(&mut chain_core, &core_drifted);
     let rpc_core = EvmRpcClient::new(chain_core.serve(), None, 5).unwrap();
-    let venue_core = PendleVenue::new(MONAD_CHAIN_ID, vec![pt_mkt, yt_mkt], defs_json, rpc_core);
+    let venue_core = PendleVenue::new(
+        MONAD_CHAIN_ID,
+        vec![pt_mkt, yt_mkt],
+        defs_json,
+        rpc_core,
+        true,
+    );
     let outcome_core = venue_core.verify(&mut state, &at).await.unwrap();
     assert!(outcome_core.state_changed);
+    assert_eq!(outcome_core.updates.len(), 2);
     assert_eq!(state.books()[0].pool().total_pt, core_drifted.total_pt);
     assert_eq!(state.books()[1].pool().total_pt, core_drifted.total_pt);
 }
@@ -701,13 +784,15 @@ fn replay_refuses_events_without_snapshot_and_applies_fee_jump_on_continue() {
     let yt_mkt = PendleMarket::from_definition(&yt_def).unwrap();
     let initial = sample_state();
     let mut fee_jumped = initial.clone();
+    fee_jumped.total_pt += 250_000_000_000_000_000_000_000;
     fee_jumped.ln_fee_rate_root = 3_194_890_896_519_197;
     fee_jumped.py_index = initial.py_index + 3_000_000_000_000_000;
 
     let tmp = TempDir::new("pendle_replay_edge");
     let codec = Codec::Null;
     let t0_ns = BLOCK_TS_S as i64 * 1_000_000_000;
-    let t1_ns = (BLOCK_TS_S + 60) as i64 * 1_000_000_000;
+    // A resumed recording can start off the minute boundary.
+    let t1_ns = (BLOCK_TS_S + 72) as i64 * 1_000_000_000;
     let t2_ns = (BLOCK_TS_S + 120) as i64 * 1_000_000_000;
 
     // 1. Write an incremental Swap event for PT with NO snapshot -> replay must refuse it.
@@ -775,14 +860,20 @@ fn replay_refuses_events_without_snapshot_and_applies_fee_jump_on_continue() {
 
     for (mkt, def) in [(&pt_mkt, &pt_def), (&yt_mkt, &yt_def)] {
         let meta = vec![("market_definition", serde_json::to_string(def).unwrap())];
-        // Window 2 empty incremental + both snapshots
+        // This block shares the snapshot timestamp but follows its last block.
+        let boundary_ctx = EventContext {
+            timestamp_ns: t1_ns as u64,
+            block_number: 221,
+            ..swap_ctx.clone()
+        };
+        let row = to_stored_event(&swap_ev, &boundary_ctx).unwrap();
         publish_window(
             &WindowFile {
                 market_dir: incremental_root(tmp.path(), mkt),
                 start_ns: t1_ns,
                 end_ns: t2_ns,
                 schema: &INCREMENTAL,
-                rows: &[],
+                rows: &[apache_avro::to_value(row).unwrap()],
                 metadata: &meta,
             },
             codec,
@@ -845,11 +936,52 @@ fn replay_refuses_events_without_snapshot_and_applies_fee_jump_on_continue() {
                 None,
             )
             .unwrap();
-        assert!(
-            !p2.is_empty(),
-            "{inst} window 2 must emit refresh_on_continue"
-        );
+        assert_eq!(p2.len(), 2, "{inst} must refresh before the same-time swap");
+        let mut expected = PendlePoolBook::new(mkt.book_market(), fee_jumped.clone(), t1_ns as u64);
+        let expected_swap = expected.apply(&swap_ev, &boundary_ctx).unwrap();
+        assert_eq!(p2[1].updates(), expected_swap.as_slice());
+        let whole = PendleHistoricalSource
+            .load_packets(
+                tmp.path(),
+                &inst,
+                t0_ns as u64,
+                t2_ns as u64,
+                true,
+                None,
+                #[cfg(feature = "profiling")]
+                None,
+            )
+            .unwrap();
+        assert_eq!(whole, [p1, p2.clone()].concat());
+        let mut shifted = ReplayContinuation::default();
+        let mut pieces = Vec::new();
+        let middle = t1_ns + 30_000_000_000;
+        for (start, end) in [(t0_ns, middle), (middle, t2_ns)] {
+            pieces.extend(
+                PendleHistoricalSource
+                    .load_packets(
+                        tmp.path(),
+                        &inst,
+                        start as u64,
+                        end as u64,
+                        false,
+                        Some(&mut shifted),
+                        #[cfg(feature = "profiling")]
+                        None,
+                    )
+                    .unwrap(),
+            );
+        }
+        assert_eq!(pieces, whole);
         let upd = p2[0].updates()[0].as_multi_level_book_update().unwrap();
+        let expected = PendlePoolBook::new(mkt.book_market(), fee_jumped.clone(), t1_ns as u64);
+        for ch in upd.updates.iter().filter(|ch| ch.qty_after > 0.0) {
+            let levels = match ch.side {
+                monte_core::Side::Buy => expected.bids(),
+                monte_core::Side::Sell => expected.asks(),
+            };
+            assert_eq!(levels[&ch.price.to_bits()].quantity, ch.qty_after);
+        }
         // Best bid and best ask after the fee jump must reflect the widened spread.
         let mut best_bid = 0.0_f64;
         let mut best_ask = f64::INFINITY;
@@ -868,4 +1000,49 @@ fn replay_refuses_events_without_snapshot_and_applies_fee_jump_on_continue() {
             best_ask - best_bid
         );
     }
+}
+
+#[tokio::test]
+async fn seed_and_verify_keep_router_specific_fees() {
+    let pt = sample_definition(PendleTokenKind::Pt);
+    let mut yt = sample_definition(PendleTokenKind::Yt);
+    yt.router_address = "0x1111111111111111111111111111111111111111".to_owned();
+    let initial = sample_state();
+    let mut alternate = initial.clone();
+    alternate.ln_fee_rate_root *= 2;
+    let mut chain = FakeChain::new(100, BLOCK_TS_S, 110);
+    populate_fake_chain(&mut chain, &initial);
+    chain.view(
+        MARKET,
+        "readState(address)",
+        &[address_word(&parse_address(&yt.router_address).unwrap())],
+        read_state_hex(&alternate),
+    );
+    let venue = PendleVenue::new(
+        MONAD_CHAIN_ID,
+        vec![
+            PendleMarket::from_definition(&pt).unwrap(),
+            PendleMarket::from_definition(&yt).unwrap(),
+        ],
+        vec![
+            serde_json::to_string(&pt).unwrap(),
+            serde_json::to_string(&yt).unwrap(),
+        ],
+        EvmRpcClient::new(chain.serve(), None, 5).unwrap(),
+        false,
+    );
+    let at = BlockRef {
+        number: 100,
+        hash: format!("0x{:064x}", 100),
+        timestamp_ns: BLOCK_TS_S as i64 * 1_000_000_000,
+    };
+    let mut state = venue
+        .seed(Path::new("."), Some(&at))
+        .await
+        .unwrap()
+        .unwrap()
+        .state;
+    assert_eq!(state.books()[0].pool(), &initial);
+    assert_eq!(state.books()[1].pool(), &alternate);
+    assert!(!venue.verify(&mut state, &at).await.unwrap().state_changed);
 }

@@ -350,3 +350,12 @@ fn rejects_invalid_factory_unlisted_market_and_bad_decimals() {
             .is_err()
     );
 }
+
+#[test]
+fn asset_affixes_preserve_unicode_symbols() {
+    assert_eq!(
+        canonical_asset_part("SY-USD₮1234567", "").unwrap(),
+        "USDT1234567"
+    );
+    assert_eq!(canonical_asset_part("US₮-Scaled18", "").unwrap(), "UST");
+}

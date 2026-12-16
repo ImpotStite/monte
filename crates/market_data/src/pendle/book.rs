@@ -6,8 +6,8 @@
 //!
 //! Each slice `[Q_{k-1}, Q_k]` carries its **marginal telescoping price**
 //! `ΔC_k / ΔQ_k` (for asks) or `ΔR_k / ΔQ_k` (for bids) in `accountingAsset`
-//! (e.g. `USDe`), so walking the book reproduces exact `MarketMathCore`
-//! single-swap execution cost/revenue across any size, while preserving the
+//! (e.g. `USDe`), so walking to a grid point reproduces the
+//! continuous swap cost before integer rounding and minimum fee checks, with
 //! exact PT/YT duality (`P_YT_bid = 1 - P_PT_ask`, `P_YT_ask = 1 - P_PT_bid`).
 
 use super::events::PendleEvent;
@@ -61,7 +61,6 @@ pub(crate) type Levels = BTreeMap<u64, Level>;
 pub(crate) struct PendlePoolBook {
     market: PendleBookMarket,
     pool: PendlePoolState,
-    last_timestamp_ns: u64,
     bids: Levels,
     asks: Levels,
 }
@@ -72,7 +71,6 @@ impl PendlePoolBook {
         Self {
             market,
             pool,
-            last_timestamp_ns: timestamp_ns,
             bids,
             asks,
         }
@@ -164,42 +162,32 @@ impl PendlePoolBook {
                 self.pool.py_index = py_index;
             }
         }
-        let changes = self.redraw(ctx);
-        if !changes.is_empty() {
-            updates.push(MarketDataUpdate::multi_level_book_update(
-                self.market.instrument.as_str(),
-                MultiLevelBookUpdate::new(ctx.timestamp_ns, changes),
-            ));
-        }
+        let attrs = BlockchainAttrs {
+            block_number: ctx.block_number,
+            transaction_index: Some(ctx.transaction_index),
+            log_index: ctx.log_index,
+            transaction_hash: Some(ctx.transaction_hash.clone()),
+        };
+        updates.extend(self.redraw(ctx.timestamp_ns, attrs));
         Ok(updates)
     }
 
-    /// Replace the pool state wholesale (e.g. after `verify` drift repair).
-    pub(crate) fn reset(&mut self, pool: PendlePoolState, timestamp_ns: u64) {
-        self.pool = pool;
-        self.last_timestamp_ns = timestamp_ns;
-        let (bids, asks) = draw_book(&self.market, &self.pool, timestamp_ns);
-        self.bids = bids;
-        self.asks = asks;
-    }
-
-    /// Refresh out-of-band dynamic state (`py_index`, `ln_fee_rate_root`,
-    /// `reserve_fee_percent`) and redraw at `timestamp_ns` (also capturing
-    /// time-to-expiry drift), returning any `MultiLevelBookUpdate` diff.
-    pub(crate) fn refresh_dynamic_state(
+    /// Replace the complete pool and reconcile against the last published levels.
+    pub(crate) fn refresh(
         &mut self,
-        py_index: u128,
-        ln_fee_rate_root: u128,
-        reserve_fee_percent: u8,
+        pool: PendlePoolState,
         timestamp_ns: u64,
         block_number: u64,
     ) -> Option<MarketDataUpdate> {
-        self.pool.py_index = py_index;
-        self.pool.ln_fee_rate_root = ln_fee_rate_root;
-        self.pool.reserve_fee_percent = reserve_fee_percent;
-        self.last_timestamp_ns = timestamp_ns;
+        self.pool = pool;
+        self.redraw(
+            timestamp_ns,
+            BlockchainAttrs::new_optional(block_number, None, 0),
+        )
+    }
+
+    fn redraw(&mut self, timestamp_ns: u64, attrs: BlockchainAttrs) -> Option<MarketDataUpdate> {
         let (bids, asks) = draw_book(&self.market, &self.pool, timestamp_ns);
-        let attrs = BlockchainAttrs::new_optional(block_number, None, 0);
         let mut changes = diff(Side::Buy, &self.bids, &bids, timestamp_ns, &attrs);
         changes.extend(diff(Side::Sell, &self.asks, &asks, timestamp_ns, &attrs));
         self.bids = bids;
@@ -212,23 +200,14 @@ impl PendlePoolBook {
         })
     }
 
-    /// Snapshot the book drawn at `timestamp_ns` (recomputed at `timestamp_ns`
-    /// if time advanced since `last_timestamp_ns` so minute live snapshots
-    /// always reflect current `timeToExpiry`).
+    /// New subscribers must start from the exact baseline of the next diff.
     pub(crate) fn book_snapshot(&self, timestamp_ns: u64) -> BookSnapshot {
-        let drawn;
-        let (bids, asks) = if timestamp_ns == self.last_timestamp_ns {
-            (&self.bids, &self.asks)
-        } else {
-            drawn = draw_book(&self.market, &self.pool, timestamp_ns);
-            (&drawn.0, &drawn.1)
-        };
         let to_feed = |level: &Level| FeedBookLevel::aggregate(level.price, level.quantity);
         BookSnapshot::new(
             timestamp_ns,
             self.market.instrument.as_str(),
-            bids.values().rev().map(to_feed).collect::<Vec<_>>(),
-            asks.values().map(to_feed).collect::<Vec<_>>(),
+            self.bids.values().rev().map(to_feed).collect::<Vec<_>>(),
+            self.asks.values().map(to_feed).collect::<Vec<_>>(),
         )
     }
 
@@ -279,28 +258,6 @@ impl PendlePoolBook {
         }
         Some(TradeUpdate::new(timestamp_ns, side, price, qty))
     }
-
-    fn redraw(&mut self, ctx: &EventContext) -> Vec<BookUpdate> {
-        self.last_timestamp_ns = ctx.timestamp_ns;
-        let (bids, asks) = draw_book(&self.market, &self.pool, ctx.timestamp_ns);
-        let attrs = BlockchainAttrs {
-            block_number: ctx.block_number,
-            transaction_index: Some(ctx.transaction_index),
-            log_index: ctx.log_index,
-            transaction_hash: Some(ctx.transaction_hash.clone()),
-        };
-        let mut changes = diff(Side::Buy, &self.bids, &bids, ctx.timestamp_ns, &attrs);
-        changes.extend(diff(
-            Side::Sell,
-            &self.asks,
-            &asks,
-            ctx.timestamp_ns,
-            &attrs,
-        ));
-        self.bids = bids;
-        self.asks = asks;
-        changes
-    }
 }
 
 /// Draw `(bids, asks)` for `market` from `pool` at `timestamp_ns`.
@@ -345,8 +302,10 @@ fn draw_book(
 fn draw_pt_sell_side(comp: &MarketPreCompute) -> Levels {
     let mut levels = Levels::new();
     let max_e = max_sell_exchange_rate(comp);
-    let max_sell_pt =
-        (MAX_MARKET_PROPORTION * (comp.total_pt + comp.total_asset) - comp.total_pt).max(0.0);
+    let total = comp.total_pt + comp.total_asset;
+    // Keep the capped trade inside the contract bound even if division
+    // rounds the post-trade proportion one ULP above 0.96.
+    let max_sell_pt = (MAX_MARKET_PROPORTION * total).next_down() - comp.total_pt;
     if max_sell_pt <= QTY_EPSILON {
         return levels;
     }
@@ -453,13 +412,18 @@ fn draw_pt_buy_side(comp: &MarketPreCompute) -> Levels {
     let mut prev_q = 0.0;
     let mut prev_cost = 0.0;
     let mut best_ceiling = 0.0;
-    for apy in grid_apys {
-        let Some(target_e) = exchange_rate_from_implied_apy(apy, comp.time_to_expiry) else {
-            break;
-        };
-        if target_e <= min_e {
-            break;
-        }
+    // If even the first grid step crosses the fee floor, quote an interior
+    // size in the remaining executable interval. This also covers sub-step APYs.
+    let mut targets = grid_apys
+        .into_iter()
+        .map_while(|apy| exchange_rate_from_implied_apy(apy, comp.time_to_expiry))
+        .take_while(|&rate| rate > min_e)
+        .peekable();
+    let fallback = targets
+        .peek()
+        .is_none()
+        .then(|| f64::midpoint(min_e, comp.last_exchange_rate));
+    for target_e in targets.chain(fallback) {
         let Some((net_pt, proportion)) = net_pt_for_exchange_rate(comp, target_e) else {
             break;
         };
@@ -705,19 +669,42 @@ mod tests {
     }
 
     #[test]
+    fn sell_cap_rounding_preserves_the_last_executable_bid() {
+        let mut state = monad_susde_state();
+        state.total_pt = 9_605 * 10_i128.pow(18);
+        state.total_sy = 401 * 10_i128.pow(18);
+        state.py_index = 10_u128.pow(18);
+        state.scalar_root = 100 * 10_i128.pow(18);
+        state.last_ln_implied_rate = (libm::log1p(0.050001) * super::super::math::WAD) as u128;
+        let ts = (state.expiry - 31_536_000) * 1_000_000_000;
+        let pt = PendlePoolBook::new(pt_market(), state, ts);
+        let bid = pt.bids().values().next_back().unwrap();
+        assert!((bid.quantity - 0.76).abs() < 1e-10);
+    }
+
+    #[test]
+    fn spot_within_one_step_of_fee_still_quotes_both_tokens() {
+        for fee in [0, 1_440_392_983_174_847] {
+            let mut state = monad_susde_state();
+            state.ln_fee_rate_root = fee;
+            state.last_ln_implied_rate = fee + 3_000_000_000_000;
+            let pt = PendlePoolBook::new(pt_market(), state.clone(), TS_NS);
+            let yt = PendlePoolBook::new(yt_market(), state, TS_NS);
+            let ask = pt.asks().values().next().unwrap();
+            let bid = yt.bids().values().next_back().unwrap();
+            assert_eq!(ask.quantity, bid.quantity);
+            assert_eq!(bid.price, 1.0 - ask.price);
+        }
+    }
+
+    #[test]
     fn expired_market_clears_book_cleanly() {
         let state = monad_susde_state();
         let mut pt_book = PendlePoolBook::new(pt_market(), state.clone(), TS_NS);
         assert!(!pt_book.bids().is_empty());
         let expiry_ns = state.expiry * 1_000_000_000;
         let diff = pt_book
-            .refresh_dynamic_state(
-                state.py_index,
-                state.ln_fee_rate_root,
-                state.reserve_fee_percent,
-                expiry_ns,
-                140_000_000,
-            )
+            .refresh(state, expiry_ns, 140_000_000)
             .expect("clearing expired book must emit zero-quantity removals");
         let ml = diff.as_multi_level_book_update().unwrap();
         assert!(ml.updates.iter().all(|u| u.qty_after == 0.0));

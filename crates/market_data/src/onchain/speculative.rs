@@ -275,6 +275,24 @@ impl<V: OnchainVenue, S: LiveSink> Speculator<V, S> {
             timestamp_ns: block.timestamp_ns,
         };
         let mut published = Vec::new();
+        // Match the finalized path's aligned boundaries before processing logs.
+        // snapshot_if_due advances next_snapshot_ns after this block.
+        let mut boundary = book.next_snapshot_ns;
+        while boundary <= block.timestamp_ns {
+            for (index, update) in venue.live_boundary(&mut book.state, boundary, block.number) {
+                let market = &venue.markets()[index];
+                published.push((market.dir.clone(), vec![update.clone()]));
+                self.sink.publish(
+                    venue.exchange(),
+                    venue.market_type(),
+                    market,
+                    boundary,
+                    receive_now(&mut self.last_received_ns),
+                    vec![update],
+                );
+            }
+            boundary += self.snapshot_ns;
+        }
         if !logs.is_empty() {
             let live = venue.apply_block_live(&mut book.state, &header, logs)?;
             let mut by_market: BTreeMap<usize, Vec<MarketDataUpdate>> = BTreeMap::new();

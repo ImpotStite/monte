@@ -474,6 +474,9 @@ impl<V: OnchainVenue> Engine<V> {
     pub(crate) fn start_live(&mut self, sink: &mut impl LiveSink) {
         self.live = true;
         let at = self.last_block.timestamp_ns;
+        // No subscribers yet. Only the refreshed seed is needed.
+        self.venue
+            .live_boundary(&mut self.state, at, self.last_block.number);
         self.publish_live_snapshots(sink, at);
     }
 
@@ -585,6 +588,23 @@ impl<V: OnchainVenue> Engine<V> {
                 let boundary_ns = self.next_boundary_ns;
                 self.boundary(settings, boundary_ns)?;
                 if self.live {
+                    // Associate time decay with the incoming block so the proposed
+                    // channel can compare or forward it even when that block has no logs.
+                    for (index, update) in
+                        self.venue
+                            .live_boundary(&mut self.state, boundary_ns, boundary)
+                    {
+                        let received_ns = self.receive_now();
+                        sink.publish_block(
+                            boundary,
+                            self.venue.exchange(),
+                            self.venue.market_type(),
+                            &self.venue.markets()[index],
+                            boundary_ns,
+                            received_ns,
+                            vec![update],
+                        );
+                    }
                     self.publish_live_snapshots(sink, boundary_ns);
                 }
                 lo = boundary;

@@ -161,13 +161,9 @@ pub fn format_expiry_date(expiry_secs: u64) -> String {
 /// Extract the canonical uppercase asset token from a Pendle SY symbol
 /// (stripping leading `SY-` and trailing `-scaled18`), falling back to `pt_symbol`.
 fn canonical_asset_part(sy_symbol: &str, pt_symbol: &str) -> Result<String, String> {
-    let mut trimmed = sy_symbol.trim();
-    if trimmed.len() >= 3 && trimmed[..3].eq_ignore_ascii_case("SY-") {
-        trimmed = &trimmed[3..];
-    }
-    if trimmed.len() >= 9 && trimmed[trimmed.len() - 9..].eq_ignore_ascii_case("-scaled18") {
-        trimmed = &trimmed[..trimmed.len() - 9];
-    }
+    let symbol = sy_symbol.trim().to_ascii_uppercase();
+    let trimmed = symbol.strip_prefix("SY-").unwrap_or(&symbol);
+    let trimmed = trimmed.strip_suffix("-SCALED18").unwrap_or(trimmed);
     symbol_part(VENUE, trimmed).or_else(|_| symbol_part(VENUE, pt_symbol))
 }
 

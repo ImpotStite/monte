@@ -2,8 +2,7 @@
 //!
 //! When a pool records both `PT` and `YT`, each half gets its own archive
 //! directory (`<market>_pt`, `<market>_yt`) and canonical `MarketKey`, while
-//! `PendleVenue` deduplicates `eth_getLogs`, `seed()`, `apply_block()`, and
-//! `verify()` RPC calls per unique `market_address`.
+//! `PendleVenue` shares logs by market and state reads by market and router.
 
 use super::PendleMarket;
 use super::book::PendlePoolBook;
@@ -93,6 +92,7 @@ pub(crate) struct PendleVenue {
     pools: Vec<PendleMarket>,
     rpc: EvmRpcClient,
     markets: Vec<MarketKey>,
+    follow: bool,
 }
 
 impl PendleVenue {
@@ -101,6 +101,7 @@ impl PendleVenue {
         pools: Vec<PendleMarket>,
         definitions: Vec<String>,
         rpc: EvmRpcClient,
+        follow: bool,
     ) -> Self {
         let markets = pools
             .iter()
@@ -117,6 +118,7 @@ impl PendleVenue {
             pools,
             rpc,
             markets,
+            follow,
         }
     }
 
@@ -196,6 +198,11 @@ impl PendleVenue {
                 current_py_index,
             ) {
                 Ok(events) => events,
+                Err(err) if !self.follow || !block_is_recent_for_verify(block) => {
+                    return Err(err).with_context(|| {
+                        format!("decoding {} at block {}", rep.instrument, block.number)
+                    });
+                }
                 Err(err) => {
                     for &index in &indices {
                         eprintln!(
@@ -226,6 +233,14 @@ impl PendleVenue {
                             output
                                 .live
                                 .extend(updates.into_iter().map(|update| (index, update)));
+                        }
+                        Err(err) if !self.follow || !block_is_recent_for_verify(block) => {
+                            return Err(err).with_context(|| {
+                                format!(
+                                    "applying {} at block {} log {}",
+                                    self.pools[index].instrument, block.number, ctx.log_index
+                                )
+                            });
                         }
                         Err(err) => {
                             eprintln!(
@@ -341,7 +356,7 @@ impl OnchainVenue for PendleVenue {
         if let Some(at) = at {
             block_ts_cache.insert(at.number, u64::try_from(at.timestamp_ns)?);
         }
-        let mut pool_state_cache: BTreeMap<(String, u64), PendlePoolState> = BTreeMap::new();
+        let mut pool_state_cache: BTreeMap<_, PendlePoolState> = BTreeMap::new();
 
         let mut books = Vec::with_capacity(self.pools.len());
         let held = vec![false; self.pools.len()];
@@ -361,7 +376,7 @@ impl OnchainVenue for PendleVenue {
                     ts
                 }
             };
-            let cache_key = (pool.market_address.clone(), number);
+            let cache_key = (&pool.market_address, &pool.router_address, number);
             let pool_state = match pool_state_cache.get(&cache_key) {
                 Some(cached) => cached.clone(),
                 None => {
@@ -422,6 +437,26 @@ impl OnchainVenue for PendleVenue {
             .map(Some)
     }
 
+    fn live_boundary(
+        &self,
+        state: &mut PendleStates,
+        timestamp_ns: i64,
+        first_block: u64,
+    ) -> Vec<(usize, MarketDataUpdate)> {
+        let Ok(ts) = u64::try_from(timestamp_ns) else {
+            return Vec::new();
+        };
+        let mut updates = Vec::new();
+        for (index, book) in state.books.iter_mut().enumerate() {
+            if !state.held[index]
+                && let Some(update) = book.refresh(book.pool().clone(), ts, first_block)
+            {
+                updates.push((index, update));
+            }
+        }
+        updates
+    }
+
     fn live_snapshot(
         &self,
         state: &PendleStates,
@@ -445,15 +480,15 @@ impl OnchainVenue for PendleVenue {
     async fn verify(&self, state: &mut PendleStates, at: &BlockRef) -> Result<VerifyOutcome> {
         let timestamp_ns =
             u64::try_from(at.timestamp_ns).context("negative verify block timestamp")?;
-        let recent = block_is_recent_for_verify(at);
+        let recent = self.follow && block_is_recent_for_verify(at);
         let mut outcome = VerifyOutcome::default();
 
-        // Deduplicate RPC calls by unique `market_address`.
-        let mut by_pool: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        // The router determines the fee returned by readState.
+        let mut by_pool: BTreeMap<_, Vec<usize>> = BTreeMap::new();
         for (index, pool) in self.pools.iter().enumerate() {
             if recent || !state.is_held(index) {
                 by_pool
-                    .entry(pool.market_address.as_str())
+                    .entry((&pool.market_address, &pool.router_address))
                     .or_default()
                     .push(index);
             }
@@ -492,34 +527,26 @@ impl OnchainVenue for PendleVenue {
 
                 // On historical backfill (`!recent`), keep reserve replay exact
                 // and only refresh out-of-band `pyIndex` / router fee overrides.
-                if !was_held && (!core_differs || !recent) {
-                    if dynamic_changed {
-                        outcome.state_changed = true;
-                        if let Some(update) = state.books[index].refresh_dynamic_state(
-                            chain_state.py_index,
-                            chain_state.ln_fee_rate_root,
-                            chain_state.reserve_fee_percent,
-                            timestamp_ns,
-                            at.number,
-                        ) {
-                            outcome.updates.push((index, update));
-                        }
+                let repaired = if was_held || (recent && core_differs) {
+                    eprintln!(
+                        "{VENUE} {}: restoring pool from chain after block {}",
+                        pool.instrument, at.number
+                    );
+                    chain_state.clone()
+                } else if dynamic_changed {
+                    PendlePoolState {
+                        py_index: chain_state.py_index,
+                        ln_fee_rate_root: chain_state.ln_fee_rate_root,
+                        reserve_fee_percent: chain_state.reserve_fee_percent,
+                        ..current.clone()
                     }
-                    continue;
-                }
-
-                if was_held {
-                    eprintln!(
-                        "{VENUE} {}: recovered held pool from the chain after block {}",
-                        pool.instrument, at.number
-                    );
                 } else {
-                    eprintln!(
-                        "{VENUE} {}: pool state differs from the chain after block {}; taking the chain's",
-                        pool.instrument, at.number
-                    );
+                    continue;
+                };
+                if let Some(update) = state.books[index].refresh(repaired, timestamp_ns, at.number)
+                {
+                    outcome.updates.push((index, update));
                 }
-                state.books[index].reset(chain_state.clone(), timestamp_ns);
                 state.held[index] = false;
                 outcome.state_changed = true;
             }

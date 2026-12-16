@@ -282,6 +282,17 @@ pub(crate) trait OnchainVenue {
         timestamp_ns: i64,
     ) -> Result<Option<AvroValue>>;
 
+    /// Advance time-dependent books before the first block of a snapshot interval.
+    /// Existing subscribers skip recorder snapshots, so publish these changes separately.
+    fn live_boundary(
+        &self,
+        _state: &mut Self::State,
+        _timestamp_ns: i64,
+        _first_block: u64,
+    ) -> Vec<(usize, MarketDataUpdate)> {
+        Vec::new()
+    }
+
     /// Live-feed snapshot of `market`'s book, if the venue publishes one.
     fn live_snapshot(
         &self,

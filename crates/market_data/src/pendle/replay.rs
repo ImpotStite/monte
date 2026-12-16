@@ -11,6 +11,7 @@ use super::book::PendlePoolBook;
 use super::math::PendlePoolState;
 use super::store::{StoredEvent, StoredSnapshot, from_stored_event, from_stored_snapshot};
 use super::venue::{ROOT_DIR, incremental_root, read_snapshots, snapshot_root};
+use crate::avro_files::{discover_avro_files, ensure_partition_covers_end};
 use crate::clmm::replay::instrument_chain_segment;
 use crate::replay::continuation::ReplayContinuation;
 use crate::replay::onchain::{OnchainReplay, Seeded, load_packets};
@@ -20,10 +21,12 @@ use anyhow::{Context, Result, bail};
 use monte_core::{InstrumentId, Timestamp};
 use monte_engine::{MarketDataPacket, MarketDataUpdate};
 use monte_venues::pendle::definition::{MarketDefinition, VENUE};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 struct PendleReplay {
     market: PendleMarket,
+    snapshots: BTreeMap<i64, StoredSnapshot>,
 }
 
 impl OnchainReplay for PendleReplay {
@@ -46,6 +49,9 @@ impl OnchainReplay for PendleReplay {
     }
 
     fn newest_snapshot(&self, root: &Path, target_ns: i64) -> Result<Option<StoredSnapshot>> {
+        if let Some(snapshot) = self.snapshots.get(&target_ns) {
+            return Ok(Some(snapshot.clone()));
+        }
         crate::onchain::files::newest_snapshot_at_or_before(
             &snapshot_root(root, &self.market),
             target_ns,
@@ -88,7 +94,8 @@ impl OnchainReplay for PendleReplay {
     }
 
     fn apply(book: &mut PendlePoolBook, row: StoredEvent) -> Result<Vec<MarketDataUpdate>> {
-        if book.pool().is_empty() {
+        // The unseeded sentinel has no expiry. A real pool can be awaiting its first Mint.
+        if book.pool().expiry == 0 {
             bail!(
                 "{} has no snapshot at or before its events: a Pendle pool cannot replay from nothing",
                 book.market().instrument
@@ -100,34 +107,27 @@ impl OnchainReplay for PendleReplay {
 
     fn refresh_on_continue(
         &self,
-        root: &Path,
+        _root: &Path,
         book: &mut PendlePoolBook,
         last_position: Option<Self::Position>,
         start_ns: i64,
     ) -> Result<Option<MarketDataPacket>> {
-        if book.pool().is_empty() {
-            return Ok(None);
-        }
-        let Some(last_pos) = last_position else {
-            return Ok(None);
-        };
-        let Some(snapshot) = self.newest_snapshot(root, start_ns)? else {
+        let Some(snapshot) = self.snapshots.get(&start_ns) else {
             return Ok(None);
         };
         let snap_block = u64::try_from(snapshot.block_number)?;
-        if (snap_block, u64::MAX) <= last_pos {
+        if last_position.is_some_and(|(block, _)| block > snap_block) {
             return Ok(None);
         }
-        let snap_state = from_stored_snapshot(&snapshot)?;
-        let emit_ts = u64::try_from(snapshot.snapshot_timestamp_ns.max(start_ns))?;
+        if book.pool().expiry == 0 {
+            let seeded = self.seed(snapshot.clone())?;
+            *book = seeded.book;
+            return Ok(Some(MarketDataPacket::new(vec![seeded.snapshot])));
+        }
+        let snap_state = from_stored_snapshot(snapshot)?;
+        let emit_ts = u64::try_from(start_ns)?;
         Ok(book
-            .refresh_dynamic_state(
-                snap_state.py_index,
-                snap_state.ln_fee_rate_root,
-                snap_state.reserve_fee_percent,
-                emit_ts,
-                snap_block,
-            )
+            .refresh(snap_state, emit_ts, snap_block)
             .map(|update| MarketDataPacket::new(vec![update])))
     }
 }
@@ -167,19 +167,97 @@ impl PendleHistoricalSource {
         continuation: Option<&mut ReplayContinuation>,
         #[cfg(feature = "profiling")] profile: Option<&mut crate::replay::HistoricalReplayProfile>,
     ) -> Result<Vec<MarketDataPacket>> {
-        let venue = PendleReplay {
-            market: resolve_archived_market(root, instrument)?,
+        let market = resolve_archived_market(root, instrument)?;
+        let start = i64::try_from(start_ns)?;
+        let end = i64::try_from(end_ns)?;
+        if require_end_coverage {
+            let dir = incremental_root(root, &market);
+            let files = discover_avro_files(&dir, start, end)?;
+            ensure_partition_covers_end(&dir, &files, end, instrument.as_str())?;
+        }
+
+        // A caller's chunks need not align with minute snapshots, and a
+        // recorder restart can seed mid-minute. Split at the actual timestamps
+        // so every repair takes effect before logs at the same time.
+        let mut snapshots = BTreeMap::new();
+        for path in discover_avro_files(&snapshot_root(root, &market), start, end)? {
+            for snapshot in read_snapshots(&path)? {
+                let ts = snapshot.snapshot_timestamp_ns;
+                if (start..end).contains(&ts) {
+                    snapshots.insert(ts, snapshot);
+                }
+            }
+        }
+        let venue = PendleReplay { market, snapshots };
+        let mut local = ReplayContinuation::default();
+        let carried = continuation.unwrap_or(&mut local);
+        let mut packets = Vec::new();
+        let mut start = start_ns;
+        #[cfg(feature = "profiling")]
+        let mut profile = profile;
+        for stop in venue
+            .snapshots
+            .keys()
+            .map(|&ts| ts as u64)
+            .filter(|&ts| ts > start_ns)
+            .chain([end_ns])
+        {
+            packets.extend(load_packets(
+                &venue,
+                root,
+                instrument,
+                start,
+                stop,
+                false,
+                Some(carried),
+                #[cfg(feature = "profiling")]
+                profile.as_deref_mut(),
+            )?);
+            start = stop;
+        }
+        Ok(packets)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clmm::EventContext;
+    use crate::pendle::{book::PendleBookMarket, events::PendleEvent, store::to_stored_event};
+    use monte_venues::pendle::definition::PendleTokenKind;
+
+    #[test]
+    fn first_mint_can_activate_a_seeded_pool_without_liquidity() {
+        let market = PendleBookMarket {
+            instrument: "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C".into(),
+            token_kind: PendleTokenKind::Pt,
+            pt_decimals: 18,
         };
-        load_packets(
-            &venue,
-            root,
-            instrument,
-            start_ns,
-            end_ns,
-            require_end_coverage,
-            continuation,
-            #[cfg(feature = "profiling")]
-            profile,
-        )
+        let state = PendlePoolState {
+            expiry: 1_801_094_400,
+            scalar_root: 75_742_575_689_254_618_507,
+            py_index: 1_000_000_000_000_000_000,
+            ..PendlePoolState::empty()
+        };
+        let ts = 1_797_346_800_000_000_000;
+        let mut book = PendlePoolBook::new(market, state, ts);
+        let mint = PendleEvent::Mint {
+            receiver: "0x1111111111111111111111111111111111111111".into(),
+            net_lp_minted: 10_u128.pow(24),
+            net_sy_used: 10_u128.pow(24),
+            net_pt_used: 10_u128.pow(24),
+            last_ln_implied_rate: Some(48_007_314_779_127_117),
+        };
+        let ctx = EventContext {
+            timestamp_ns: ts + 1_000_000_000,
+            block_number: 101,
+            transaction_index: 0,
+            log_index: 1,
+            transaction_hash: format!("0x{:064x}", 1),
+        };
+        let row = to_stored_event(&mint, &ctx).unwrap();
+        assert!(!PendleReplay::apply(&mut book, row).unwrap().is_empty());
+        assert!(!book.bids().is_empty());
+        assert_eq!(book.pool().total_lp, 10_i128.pow(24) + 1_000);
     }
 }

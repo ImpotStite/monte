@@ -104,9 +104,13 @@ impl PendlePoolState {
             i128::try_from(net_sy_used).map_err(|_| anyhow::anyhow!("netSyUsed overflows i128"))?;
         let pt =
             i128::try_from(net_pt_used).map_err(|_| anyhow::anyhow!("netPtUsed overflows i128"))?;
+        // The first Mint emits only the receiver's LP. MarketMathCore
+        // also locks MINIMUM_LIQUIDITY in the pool's total supply.
+        let locked = if self.total_lp == 0 { 1_000 } else { 0 };
         self.total_lp = self
             .total_lp
             .checked_add(lp)
+            .and_then(|total| total.checked_add(locked))
             .ok_or_else(|| anyhow::anyhow!("totalLp overflow applying Mint"))?;
         self.total_sy = self
             .total_sy

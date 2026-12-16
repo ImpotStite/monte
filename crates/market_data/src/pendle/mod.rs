@@ -3,7 +3,7 @@
 //! Each Pendle market pairs `PT` and `SY` on chain and projects into two
 //! coupled order books (`PT` and `YT`) quoted in the SY's `accountingAsset`
 //! (e.g. `USDe`) so `P_PT, P_YT ∈ (0, 1)` and `P_PT + P_YT = 1`. Recording
-//! deduplicates RPC calls per `market_address` across paired `PT`/`YT`
+//! deduplicates RPC calls per market and router across paired `PT`/`YT`
 //! instruments, correlates `UpdateImpliedRate` + `YT.Mint`/`YT.Burn` logs in
 //! each transaction for exact trade attribution, and refreshes `pyIndex` and
 //! router-overridden `lnFeeRateRoot` via minute snapshots and window-boundary
