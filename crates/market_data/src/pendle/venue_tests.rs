@@ -1046,3 +1046,49 @@ async fn seed_and_verify_keep_router_specific_fees() {
     assert_eq!(state.books()[1].pool(), &alternate);
     assert!(!venue.verify(&mut state, &at).await.unwrap().state_changed);
 }
+
+#[tokio::test]
+async fn pruned_historical_read_does_not_delay_other_fee_repairs() {
+    let pt = sample_definition(PendleTokenKind::Pt);
+    let mut yt = sample_definition(PendleTokenKind::Yt);
+    yt.router_address = "0x1111111111111111111111111111111111111111".to_owned();
+    let initial = sample_state();
+    let mut updated = initial.clone();
+    updated.ln_fee_rate_root *= 2;
+    let mut chain = FakeChain::new(100, BLOCK_TS_S, 110);
+    populate_fake_chain(&mut chain, &updated);
+    chain.missing_view_error = Some("historical state unavailable");
+    let pools = [pt, yt]
+        .iter()
+        .map(|def| PendleMarket::from_definition(def).unwrap())
+        .collect::<Vec<_>>();
+    let ts = BLOCK_TS_S * 1_000_000_000;
+    let mut state = PendleStates::new(
+        pools
+            .iter()
+            .map(|pool| PendlePoolBook::new(pool.book_market(), initial.clone(), ts))
+            .collect(),
+    );
+    let venue = PendleVenue::new(
+        MONAD_CHAIN_ID,
+        pools,
+        vec![String::new(); 2],
+        EvmRpcClient::new(chain.serve(), None, 5).unwrap(),
+        false,
+    );
+    let at = BlockRef {
+        number: 100,
+        hash: format!("0x{:064x}", 100),
+        timestamp_ns: ts as i64,
+    };
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        venue.verify(&mut state, &at),
+    )
+    .await
+    .expect("pruned reads must skip state-lag backoff")
+    .unwrap();
+    assert!(outcome.state_changed);
+    assert_eq!(state.books()[0].pool(), &updated);
+    assert_eq!(state.books()[1].pool(), &initial);
+}

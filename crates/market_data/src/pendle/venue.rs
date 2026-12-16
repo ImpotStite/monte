@@ -122,7 +122,12 @@ impl PendleVenue {
         }
     }
 
-    async fn read_unique_pool(&self, pool: &PendleMarket, number: u64) -> Result<PendlePoolState> {
+    async fn read_unique_pool(
+        &self,
+        pool: &PendleMarket,
+        number: u64,
+        retry_lag: bool,
+    ) -> Result<PendlePoolState> {
         let block = at_block(number);
         retry_state_lag(
             || {
@@ -134,7 +139,7 @@ impl PendleVenue {
                     &block,
                 )
             },
-            &STATE_LAG_DELAYS,
+            if retry_lag { &STATE_LAG_DELAYS } else { &[] },
         )
         .await
         .with_context(|| {
@@ -380,7 +385,7 @@ impl OnchainVenue for PendleVenue {
             let pool_state = match pool_state_cache.get(&cache_key) {
                 Some(cached) => cached.clone(),
                 None => {
-                    let fetched = self.read_unique_pool(pool, number).await?;
+                    let fetched = self.read_unique_pool(pool, number, true).await?;
                     pool_state_cache.insert(cache_key, fetched.clone());
                     fetched
                 }
@@ -494,9 +499,11 @@ impl OnchainVenue for PendleVenue {
             }
         }
         let groups: Vec<Vec<usize>> = by_pool.into_values().collect();
+        // Pruned historical state cannot catch up. Retrying one such read
+        // would exhaust the shared verification deadline for every pool.
         let reads = groups
             .iter()
-            .map(|indices| self.read_unique_pool(&self.pools[indices[0]], at.number));
+            .map(|indices| self.read_unique_pool(&self.pools[indices[0]], at.number, recent));
         let results = futures_util::future::join_all(reads).await;
 
         for (indices, result) in groups.into_iter().zip(results) {

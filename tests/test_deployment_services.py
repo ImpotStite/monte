@@ -1016,6 +1016,20 @@ class DeploymentServicesTests(unittest.TestCase):
                 }
             )
         for invalid_entry, expected_msg in (
+            *(
+                (
+                    {**susde, "expected_pt_instrument": f"PENDLE.143.PT_{symbol}"},
+                    r"expected_pt_instrument must match PENDLE\.143\.PT_",
+                )
+                for symbol in (
+                    "",
+                    "_28JAN2027_9BF15C",
+                    "SUSDE_28JAN27_9BF15C",
+                    "SUSDE_28XYZ2027_9BF15C",
+                    "SUSDE_２８JAN2027_9BF15C",
+                    "SUSDE_28JAN2027_ABCDEF",
+                )
+            ),
             ({**susde, "chain_id": 1}, "chain_id must be one of 143"),
             ({**susde, "kind": "lp"}, "kind must be one of"),
             (

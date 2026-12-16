@@ -143,7 +143,10 @@ mod tests {
     use crate::{
         SignalGraph, SignalRegistry,
         signals::time_to_expiry::NS_PER_SECOND,
-        test_support::{apply_book, assert_signal_number_close, signal_config},
+        test_support::{
+            apply_book, apply_book_from_levels, assert_notification, assert_signal_number_close,
+            signal_config,
+        },
     };
     use monte_core::Side;
     use monte_feed::{Feed, FeedTradeUpdate, TradeUpdate};
@@ -216,10 +219,71 @@ mod tests {
         assert_signal_number_close(&graph, "ImpliedApy:pt", expected_apy);
         assert_signal_number_close(&graph, "ImpliedApy:yt", expected_apy);
 
+        // Losing one side invalidates the midpoint without changing its value.
+        let changes =
+            apply_book_from_levels(&mut graph, "PENDLE.143.YT", vec![(yt_mid, 1.0)], vec![]);
+        assert_notification(&changes, "Midpoint:yt", false, true);
+        assert_notification(&changes, "ImpliedApy:yt", false, true);
+        assert!(!graph.is_valid(&SignalId::from("ImpliedApy:yt")));
+        apply_book(
+            &mut graph,
+            "PENDLE.143.YT",
+            yt_mid - 0.0001,
+            yt_mid + 0.0001,
+        );
+        assert!(graph.is_valid(&SignalId::from("ImpliedApy:yt")));
+
         // Moving past expiry invalidates both immediately.
         graph.set_now_ns(SUSDE_EXPIRY_S * NS_PER_SECOND);
         assert!(!graph.is_valid(&SignalId::from("ImpliedApy:pt")));
         assert!(!graph.is_valid(&SignalId::from("ImpliedApy:yt")));
+    }
+
+    #[test]
+    fn rejects_yt_prices_outside_open_unit_interval() {
+        for price in [-0.1, 0.0, 1.0, 1.1] {
+            let mut graph = SignalGraph::from_configs(
+                &[
+                    signal_config(
+                        "Constant:yt",
+                        "Constant",
+                        vec![("value", Value::from(price))],
+                    ),
+                    signal_config(
+                        "ImpliedApy:yt",
+                        "ImpliedApy",
+                        vec![
+                            ("input", Value::from("Constant:yt")),
+                            ("expiry_s", Value::from(SUSDE_EXPIRY_S)),
+                            ("is_yt_price", Value::Bool(true)),
+                        ],
+                    ),
+                ],
+                &SignalRegistry::with_builtins(),
+            )
+            .unwrap();
+            graph.set_now_ns(MONAD_SNAPSHOT_TS_S * NS_PER_SECOND);
+            assert!(graph.is_valid(&SignalId::from("Constant:yt")));
+            assert!(
+                !graph.is_valid(&SignalId::from("ImpliedApy:yt")),
+                "price {price}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_parameters() {
+        let input = ("input", Value::from("Midpoint:pt"));
+        let expiry = ("expiry_s", Value::from(SUSDE_EXPIRY_S));
+        for params in [
+            vec![expiry.clone()],
+            vec![input.clone()],
+            vec![input.clone(), ("expiry_s", Value::from(0))],
+            vec![input, expiry, ("is_yt_price", Value::from("yes"))],
+        ] {
+            let config = signal_config("ImpliedApy:test", "ImpliedApy", params);
+            assert!(build_implied_apy_signal(&config).is_err());
+        }
     }
 
     #[test]

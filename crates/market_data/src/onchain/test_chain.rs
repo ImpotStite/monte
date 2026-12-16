@@ -13,6 +13,7 @@ pub(crate) struct FakeChain {
     pub first_block: u64,
     pub first_timestamp_s: u64,
     pub head: u64,
+    pub missing_view_error: Option<&'static str>,
     /// `(to, call data)`, both lowercase hex, to return data.
     pub views: HashMap<(String, String), String>,
 }
@@ -24,6 +25,7 @@ impl FakeChain {
             first_timestamp_s,
             head,
             views: HashMap::new(),
+            missing_view_error: None,
         }
     }
 
@@ -69,7 +71,16 @@ impl FakeChain {
                     .as_str()
                     .unwrap_or_default()
                     .to_ascii_lowercase();
-                json!(self.views.get(&(to, data)).map_or("0x", String::as_str))
+                match (self.views.get(&(to, data)), self.missing_view_error) {
+                    (Some(value), _) => json!(value),
+                    (None, Some(message)) => {
+                        return json!({
+                            "jsonrpc": "2.0", "id": request["id"],
+                            "error": {"code": -32000, "message": message}
+                        });
+                    }
+                    (None, None) => json!("0x"),
+                }
             }
             method => panic!("the fake chain does not answer {method}"),
         };

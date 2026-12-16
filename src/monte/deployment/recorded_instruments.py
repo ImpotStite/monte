@@ -275,18 +275,13 @@ def _check_slipstream_entry(name: str, item: dict[str, Any]) -> None:
 def _check_pendle_expected(
     name: str, item: dict[str, Any], field: str, expected: str, chain_id: int, prefix: str
 ) -> None:
-    if any(not ch.isprintable() or ch.isspace() for ch in expected):
-        raise ValueError(
-            f"recorder {name}: invalid instrument {item!r}; {field} must match "
-            f"PENDLE.{chain_id}.{prefix}_<ASSET>_<DDMMMYYYY>_<ADDR6>"
-        )
-    parts = expected.split(".")
-    if (
-        len(parts) != 3
-        or parts[0] != "PENDLE"
-        or parts[1] != str(chain_id)
-        or not parts[2].startswith(f"{prefix}_")
-    ):
+    suffix = item["market_address"][2:8].upper()
+    pattern = (
+        rf"PENDLE\.{chain_id}\.{prefix}_[A-Z0-9]+_"
+        r"(?:0[1-9]|[12][0-9]|3[01])(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[0-9]{4}_"
+        rf"{suffix}"
+    )
+    if re.fullmatch(pattern, expected) is None:
         raise ValueError(
             f"recorder {name}: invalid instrument {item!r}; {field} must match "
             f"PENDLE.{chain_id}.{prefix}_<ASSET>_<DDMMMYYYY>_<ADDR6>"

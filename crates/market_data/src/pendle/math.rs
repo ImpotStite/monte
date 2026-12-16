@@ -8,7 +8,7 @@
 //! shares raw unit scale `10^pt_decimals` with `totalPt`, handling standard and
 //! `Scaled18` SY wrappers identically.
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 
 /// Seconds in Pendle's fixed 365-day year (`MarketMathCore.IMPLIED_RATE_TIME`).
 pub(crate) const IMPLIED_RATE_TIME: f64 = 31_536_000.0;
@@ -70,23 +70,23 @@ impl PendlePoolState {
         let total_sy_out = net_sy_out
             .checked_add(reserve)
             .ok_or_else(|| anyhow::anyhow!("netSyOut + netSyToReserve overflows i128"))?;
-        self.total_pt = self
+        let total_pt = self
             .total_pt
             .checked_sub(net_pt_out)
             .ok_or_else(|| anyhow::anyhow!("totalPt underflow applying Swap"))?;
-        self.total_sy = self
+        let total_sy = self
             .total_sy
             .checked_sub(total_sy_out)
             .ok_or_else(|| anyhow::anyhow!("totalSy underflow applying Swap"))?;
+        ensure!(
+            total_pt >= 0 && total_sy >= 0,
+            "negative reserves after Swap: total_pt={total_pt} total_sy={total_sy}"
+        );
+        self.total_pt = total_pt;
+        self.total_sy = total_sy;
         if let Some(rate) = last_ln_implied_rate {
             self.last_ln_implied_rate = rate;
         }
-        ensure!(
-            self.total_pt >= 0 && self.total_sy >= 0,
-            "negative reserves after Swap: total_pt={} total_sy={}",
-            self.total_pt,
-            self.total_sy
-        );
         Ok(())
     }
 
@@ -106,20 +106,27 @@ impl PendlePoolState {
             i128::try_from(net_pt_used).map_err(|_| anyhow::anyhow!("netPtUsed overflows i128"))?;
         // The first Mint emits only the receiver's LP. MarketMathCore
         // also locks MINIMUM_LIQUIDITY in the pool's total supply.
-        let locked = if self.total_lp == 0 { 1_000 } else { 0 };
-        self.total_lp = self
+        let locked = if self.total_lp == 0 && lp > 0 {
+            1_000
+        } else {
+            0
+        };
+        let total_lp = self
             .total_lp
             .checked_add(lp)
             .and_then(|total| total.checked_add(locked))
             .ok_or_else(|| anyhow::anyhow!("totalLp overflow applying Mint"))?;
-        self.total_sy = self
+        let total_sy = self
             .total_sy
             .checked_add(sy)
             .ok_or_else(|| anyhow::anyhow!("totalSy overflow applying Mint"))?;
-        self.total_pt = self
+        let total_pt = self
             .total_pt
             .checked_add(pt)
             .ok_or_else(|| anyhow::anyhow!("totalPt overflow applying Mint"))?;
+        self.total_pt = total_pt;
+        self.total_sy = total_sy;
+        self.total_lp = total_lp;
         if let Some(rate) = last_ln_implied_rate {
             self.last_ln_implied_rate = rate;
         }
@@ -140,28 +147,27 @@ impl PendlePoolState {
             i128::try_from(net_sy_out).map_err(|_| anyhow::anyhow!("netSyOut overflows i128"))?;
         let pt =
             i128::try_from(net_pt_out).map_err(|_| anyhow::anyhow!("netPtOut overflows i128"))?;
-        self.total_lp = self
+        let total_lp = self
             .total_lp
             .checked_sub(lp)
             .ok_or_else(|| anyhow::anyhow!("totalLp underflow applying Burn"))?;
-        self.total_sy = self
+        let total_sy = self
             .total_sy
             .checked_sub(sy)
             .ok_or_else(|| anyhow::anyhow!("totalSy underflow applying Burn"))?;
-        self.total_pt = self
+        let total_pt = self
             .total_pt
             .checked_sub(pt)
             .ok_or_else(|| anyhow::anyhow!("totalPt underflow applying Burn"))?;
+        ensure!(
+            total_pt >= 0 && total_sy >= 0 && total_lp >= 0,
+            "negative reserves after Burn: total_pt={total_pt} total_sy={total_sy} total_lp={total_lp}"
+        );
+        self.total_pt = total_pt;
+        self.total_sy = total_sy;
+        self.total_lp = total_lp;
         if let Some(rate) = last_ln_implied_rate {
             self.last_ln_implied_rate = rate;
-        }
-        if self.total_lp < 0 || self.total_sy < 0 || self.total_pt < 0 {
-            bail!(
-                "negative reserves after Burn: total_lp={} total_pt={} total_sy={}",
-                self.total_lp,
-                self.total_pt,
-                self.total_sy
-            );
         }
         Ok(())
     }
@@ -490,6 +496,26 @@ mod tests {
         assert!((comp6.total_pt - comp18.total_pt).abs() < 1e-3);
         assert!((comp6.total_asset - comp18.total_asset).abs() < 1e-3);
         assert!((comp6.rate_anchor - comp18.rate_anchor).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rejected_transitions_preserve_all_reserves_and_rate() {
+        let original = monad_susde_state();
+        let mut state = original.clone();
+        assert!(
+            state
+                .apply_swap(1, original.total_sy + 1, 0, Some(42))
+                .is_err()
+        );
+        assert_eq!(state, original);
+        assert!(state.apply_mint(1, 1, i128::MAX as u128, Some(42)).is_err());
+        assert_eq!(state, original);
+        assert!(
+            state
+                .apply_burn(1, 1, original.total_pt as u128 + 1, Some(42))
+                .is_err()
+        );
+        assert_eq!(state, original);
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //! `ΔC_k / ΔQ_k` (for asks) or `ΔR_k / ΔQ_k` (for bids) in `accountingAsset`
 //! (e.g. `USDe`), so walking to a grid point reproduces the
 //! continuous swap cost before integer rounding and minimum fee checks, with
-//! exact PT/YT duality (`P_YT_bid = 1 - P_PT_ask`, `P_YT_ask = 1 - P_PT_bid`).
+//! exact PT/YT duality for matching router fees (`P_YT_bid = 1 - P_PT_ask`, `P_YT_ask = 1 - P_PT_bid`).
 
 use super::events::PendleEvent;
 use super::math::{
@@ -499,7 +499,7 @@ fn diff(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pendle::math::calc_yt_buy_cost;
+    use crate::pendle::math::{calc_yt_buy_cost, calc_yt_sell_proceeds};
 
     fn monad_susde_state() -> PendlePoolState {
         PendlePoolState {
@@ -596,6 +596,16 @@ mod tests {
             book_yt_buy >= exact_yt_buy - 1e-6 && (book_yt_buy - exact_yt_buy).abs() < 0.05,
             "book_yt_buy={book_yt_buy} exact={exact_yt_buy}"
         );
+        // At complete bid slices the telescoping proceeds equal a single swap.
+        for (bids, is_yt) in [(&pt_snap.bids, false), (&yt_snap.bids, true)] {
+            let qty = bids.iter().take(10).map(FeedBookLevel::quantity).sum();
+            let proceeds = if is_yt {
+                calc_yt_sell_proceeds(&comp, qty).unwrap().0
+            } else {
+                calc_pt_trade(&comp, -qty).unwrap().net_asset_to_account
+            };
+            assert!((walk_cost(bids, qty) - proceeds).abs() < 1e-7);
+        }
     }
 
     #[test]
@@ -666,6 +676,28 @@ mod tests {
         assert_eq!(pt_trade.side, Side::Buy);
         assert!(pt_trade.price > 0.98 && pt_trade.price < 1.0);
         assert!(yt_u2.iter().all(|u| u.as_trade_update().is_none()));
+    }
+
+    #[test]
+    fn negative_pt_out_attributes_pt_sells_and_yt_buys() {
+        let state = monad_susde_state();
+        let pt = PendlePoolBook::new(pt_market(), state.clone(), TS_NS);
+        let yt = PendlePoolBook::new(yt_market(), state, TS_NS);
+        let trade = |book: &PendlePoolBook, is_yt| {
+            book.trade(
+                -15_000_000_000_000_000_000_000,
+                11_800_000_000_000_000_000_000,
+                is_yt,
+                TS_NS,
+            )
+        };
+        let sell = trade(&pt, false).unwrap();
+        let buy = trade(&yt, true).unwrap();
+        assert!(trade(&yt, false).is_none() && trade(&pt, true).is_none());
+        assert_eq!((sell.side, buy.side), (Side::Sell, Side::Buy));
+        assert_eq!(sell.size, 15_000.0);
+        assert_eq!(buy.size, sell.size);
+        assert_eq!(buy.price, 1.0 - sell.price);
     }
 
     #[test]
