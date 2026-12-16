@@ -257,7 +257,12 @@ function sideMap(levels) {
   const levelsByPrice = new Map();
   for (const level of levels) {
     const key = priceInt(level.price);
-    if (key !== null && hasDisplayQuantity(level.quantity)) levelsByPrice.set(key, level);
+    if (key === null || !hasDisplayQuantity(level.quantity)) continue;
+    // Distinct AMM levels can share a display price near maturity.
+    const previous = levelsByPrice.get(key);
+    levelsByPrice.set(key, previous
+      ? { ...previous, quantity: Number(previous.quantity) + Number(level.quantity) }
+      : level);
   }
   return levelsByPrice;
 }

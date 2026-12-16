@@ -684,6 +684,7 @@ class SignalViewerTests(unittest.TestCase):
               instrument: "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
               bids: [
                 { price: 0.010494236030751503, quantity: 12724.55 },
+                { price: 0.010494236010751503, quantity: 10 },
                 { price: 0.01047341169209448, quantity: 16302.95 },
               ],
               asks: [
@@ -697,6 +698,8 @@ class SignalViewerTests(unittest.TestCase):
             const meta = bookMeta(book);
             this.__result = {
               priceDecimals: meta.priceDecimals,
+              displayedQuantity: sideMap(book.bids).get(priceInt(book.bids[0].price)).quantity,
+              originalQuantity: book.bids[0].quantity,
               renderedAsk: formatBookNumber(priceFromInt(priceInt(0.011080896531677986)), meta.priceDecimals),
               renderedBid: formatBookNumber(priceFromInt(priceInt(0.010494236030751503)), meta.priceDecimals),
             };
@@ -704,6 +707,8 @@ class SignalViewerTests(unittest.TestCase):
         )
 
         self.assertEqual(result["priceDecimals"], 8)
+        self.assertEqual(result["displayedQuantity"], 12734.55)
+        self.assertEqual(result["originalQuantity"], 12724.55)
         self.assertEqual(result["renderedAsk"], "0.01108090")
         self.assertEqual(result["renderedBid"], "0.01049424")
 
