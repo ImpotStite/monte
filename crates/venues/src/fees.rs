@@ -133,6 +133,10 @@ pub fn default_fee_bps(instrument: &str) -> Option<FeeBps> {
         // and per-market router fee overrides (`factory.getMarketConfig(market, router)`),
         // and are already baked into the projected PT/YT book prices.
         crate::pendle::definition::VENUE => None,
+        // Pendle Limit Order Book maker fees are 0, while taker fees scale with
+        // time to expiry and implied rate on `PendleLimitRouter`, so there is
+        // no static flat bps default.
+        crate::pendle_lob::VENUE => None,
         _ => None,
     }
 }
@@ -242,6 +246,9 @@ mod tests {
             // Pendle AMM swap fees scale with time-to-expiry and router fee overrides.
             "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
             "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
+            // Pendle LOB taker fees scale with time-to-expiry and implied rate.
+            "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C",
+            "PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15C",
         ] {
             assert_eq!(fees(instrument), None, "{instrument}");
         }

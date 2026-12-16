@@ -478,6 +478,7 @@ vs. perpetual-futures categories:
 | Lighter | `lighter_recorder` | `{"market_index": 91}` | Hot-reloads |
 | OKX | `okx_recorder` | `{"inst_id": "BTC-USDT-SWAP"}` | Must match unit's `OKX_CATEGORY`; hot-reloads |
 | PENDLE | `pendle_recorder` | `{"chain_id": 143, "market_address": "0x...", "kind": "both", "expected_pt_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C", "expected_yt_instrument": "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C", "comment": "..."}` | Optional `kind` (`"both"` default, `"pt"`, `"yt"`), `factory_address`, `router_address`, `expected_*`, and ignored `"comment"` |
+| PENDLELOB | `pendle_lob_recorder` | `{"chain_id": 143, "market_address": "0x...", "kind": "both", "precision_decimal": 3, "expected_pt_instrument": "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C", "expected_yt_instrument": "PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15C", "comment": "..."}` | Optional `kind` (`"both"` default, `"pt"`, `"yt"`), `precision_decimal` (`-3..=3`, default `3`), `expected_*`, and ignored `"comment"`; multi-chain in one unit |
 | Polymarket | `polymarket_recorder` | `{"token_id": "<clob_token_id>", "comment": "..."}` | Hot-reloads; `"comment"` is optional and ignored |
 | QFEX | `qfex_recorder` | `{"symbol": "AAPL-USD"}` | Hot-reloads |
 | Kalshi | `kalshi_recorder` | `{"category": "event", "ticker": "KXBTC-26DEC31-T100000"}` or `{"category": "perp", "ticker": "KXBTCPERP"}` | Restart |

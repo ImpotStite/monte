@@ -261,16 +261,16 @@ impl SimulationSpec {
             bail!("simulation requires at least one simulator");
         }
         // The simulator queues behind venue order ids on an order-by-order
-        // venue, and behind a level's quantity on a level venue. On a venue
-        // this build does not know, its orders would join an empty queue and
-        // fill on every trade at their price.
+        // venue, and behind a level's quantity on a level venue that has a
+        // fill model. A venue without one, including a level book such as
+        // PENDLELOB, is refused: an order there would join an empty queue.
         if let Some(simulator) = self
             .simulators
             .iter()
             .find(|simulator| !OrderBookExchangeSimulator::simulates(&simulator.instrument))
         {
             bail!(
-                "cannot simulate {}: the simulator models order-by-order and level venues only",
+                "cannot simulate {}: this venue has no fill model",
                 simulator.instrument
             );
         }
@@ -994,8 +994,9 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// NEWVENUE is a venue this build has no `SourceExchange` for, and
-    /// Databento sends only the top of the book.
+    /// NEWVENUE is a venue this build has no `SourceExchange` for.
+    /// Databento sends only the top of the book. Pendle books are level
+    /// books with no fill model.
     #[test]
     fn rejects_a_simulator_on_a_venue_it_cannot_queue_on() {
         for instrument in [
@@ -1004,10 +1005,14 @@ mod tests {
             "CDC.BTCUSD",
             "CDC.BTCUSDP",
             "PYTH.METAL.XAUUSD",
+            "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+            "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C",
         ] {
             let message = simulation_error(instrument);
             assert!(
-                message.contains(&format!("cannot simulate {instrument}")),
+                message.contains(&format!(
+                    "cannot simulate {instrument}: this venue has no fill model"
+                )),
                 "{message}"
             );
         }

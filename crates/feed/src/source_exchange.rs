@@ -39,6 +39,8 @@ pub enum SourceExchange {
     Slipstream,
     /// Pendle V2 AMM pools (`PT` and `YT`), projected into coupled books in `accountingAsset`.
     Pendle,
+    /// Pendle off-chain Limit Order Book (`PT` and `YT`), pulsed Socket.IO snapshots in `accountingAsset`.
+    PendleLob,
     Upbit,
     /// Databento order-by-order subscriptions (`XNAS.DBMBO.*`, `ARCX.DBMBO.*`,
     /// `BATS.DBMBO.*`, `XNYS.DBMBO.*`, `EDGX.DBMBO.*`), carrying the exchange
@@ -95,6 +97,7 @@ impl SourceExchange {
             Some(("UNIV4", _)) => Self::Univ4,
             Some(("SLIPSTREAM", _)) => Self::Slipstream,
             Some(("PENDLE", _)) => Self::Pendle,
+            Some(("PENDLELOB", _)) => Self::PendleLob,
             Some(("UPBIT", _)) => Self::Upbit,
             Some((venue, rest)) if is_databento_mbo_instrument(venue, rest) => {
                 Self::DatabentoMbo(venue.to_owned())
@@ -133,6 +136,7 @@ impl SourceExchange {
             | Self::Kucoin
             | Self::Lighter
             | Self::Okx
+            | Self::PendleLob
             | Self::Polymarket
             | Self::Qfex
             | Self::HelloTrade
@@ -177,6 +181,7 @@ impl SourceExchange {
             | Self::Univ4
             | Self::Slipstream
             | Self::Pendle
+            | Self::PendleLob
             | Self::Upbit
             | Self::Other(_) => false,
         }
@@ -217,6 +222,7 @@ impl SourceExchange {
             | Self::Kuru
             | Self::Kuru2
             | Self::Pendle
+            | Self::PendleLob
             | Self::Polymarket
             | Self::Qfex
             | Self::Crystal
@@ -238,7 +244,7 @@ impl SourceExchange {
     /// comes.
     ///
     /// This asks what the feed can count on arriving, not who sends it or how
-    /// it is tagged: Hyperliquid, HelloTrade, QFEX, and Upbit send a whole book as
+    /// it is tagged: Hyperliquid, HelloTrade, PENDLELOB, QFEX, and Upbit send a whole book as
     /// every book message, Binance's diff-depth recorder, Bitget's recorder,
     /// CDC's book recorder, Extended's recorder (1-minute merged-book snapshots),
     /// Gate's OBU recorder, Kalshi's recorder, KuCoin's OBU recorder, the Kraken
@@ -277,6 +283,7 @@ impl SourceExchange {
             | Self::Kuru
             | Self::Kuru2
             | Self::Pendle
+            | Self::PendleLob
             | Self::Polymarket
             | Self::Qfex
             | Self::Crystal
@@ -324,6 +331,7 @@ impl SourceExchange {
             | Self::Kuru
             | Self::Kuru2
             | Self::Pendle
+            | Self::PendleLob
             | Self::Polymarket
             | Self::Crystal
             | Self::Travix

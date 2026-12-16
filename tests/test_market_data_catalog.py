@@ -365,6 +365,16 @@ class MarketDataCatalogTests(unittest.TestCase):
                 "POLYMARKET.FED-JAN-2027_YES_01234567",
                 "events",
             ),
+            (
+                ("pendlelob", "events", "143_0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b_pt"),
+                "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C",
+                "events",
+            ),
+            (
+                ("pendlelob", "events", "143_0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b_yt"),
+                "PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15C",
+                "events",
+            ),
             (("lighter", "spot", "events", "WEETHUSDC"), "LIGHTER.WEETHUSDC", "events"),
             (("extended", "perp", "events", "BTCUSDCP"), "EXTENDED.BTCUSDCP", "events"),
             (("extended", "spot", "events", "BTCUSDC"), "EXTENDED.BTCUSDC", "events"),

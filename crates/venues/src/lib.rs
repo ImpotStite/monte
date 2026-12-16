@@ -26,6 +26,7 @@ mod live_session;
 mod market_rest;
 pub mod okx;
 pub mod pendle;
+pub mod pendle_lob;
 pub mod polymarket;
 pub mod pyth;
 pub mod qfex;

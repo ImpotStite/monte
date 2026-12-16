@@ -36,7 +36,7 @@ Related docs:
 
 | Venues | Missed data |
 | --- | --- |
-| ATLAS, Based, Binance, Bitget, Bybit, CDC, Coinbase, Extended, Gate, HelloTrade, Hyperliquid, Kraken, KuCoin, Lighter, OKX, Polymarket, QFEX, Travix, Upbit *(live-only)* | Any downtime leaves a permanent gap unless an independent recording covers it. Treat every restart as a data-gap event. |
+| ATLAS, Based, Binance, Bitget, Bybit, CDC, Coinbase, Extended, Gate, HelloTrade, Hyperliquid, Kraken, KuCoin, Lighter, OKX, PENDLELOB, Polymarket, QFEX, Travix, Upbit *(live-only)* | Any downtime leaves a permanent gap unless an independent recording covers it. Treat every restart as a data-gap event. |
 | Aftermath Perps, Crystal, KURU2, PENDLE, SLIPSTREAM, UNIV3, UNIV4 *(on-chain)* | Backfillable from chain RPC (blocks on EVM; checkpoints on Sui for Aftermath Perps); see [market data spec](../../reference/market-data-spec/README.md). |
 | Databento | Backfillable from Databento's historical API. |
 | Pyth Pro | Backfillable from Pyth Pro's REST history (`price/range`). |
@@ -123,6 +123,7 @@ segments fall back to `legacy-market.json`; see
 | [Lighter](../../venues/market-data/lighter.md) | `lighter_recorder` | `market_index` |
 | [OKX](../../venues/market-data/okx.md) | `okx_recorder` | `inst_id` |
 | [Pendle V2 AMM (PENDLE)](../../venues/market-data/pendle.md) | `pendle_recorder` | `chain_id`, `market_address` |
+| [Pendle Limit Order Book (PENDLELOB)](../../venues/market-data/pendle-lob.md) | `pendle_lob_recorder` | `chain_id`, `market_address` |
 | [Polymarket](../../venues/market-data/polymarket.md) | `polymarket_recorder` | `token_id` |
 | [QFEX](../../venues/market-data/qfex.md) | `qfex_recorder` | `symbol` |
 | [Kalshi](../../venues/market-data/kalshi.md) | `kalshi_recorder` | `category`, `ticker` |

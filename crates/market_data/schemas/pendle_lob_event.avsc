@@ -1,0 +1,132 @@
+{
+  "type": "record",
+  "name": "MarketEvent",
+  "namespace": "com.pendlelob.marketdata.v1",
+  "doc": "Pendle Limit Order Book (PENDLELOB) Socket.IO market data event row stored in an Avro Object Container File.",
+  "fields": [
+    {
+      "name": "eventType",
+      "type": {
+        "type": "enum",
+        "name": "EventType",
+        "symbols": ["Reserved0", "Snapshot", "L2Update", "Trade"]
+      },
+      "doc": "Valid binary enum codes are Snapshot=1, L2Update=2, Trade=3. Reserved0 is invalid."
+    },
+    {
+      "name": "sequenceNumber",
+      "type": "long",
+      "doc": "Writer-local monotonic publisher sequence number per instrument."
+    },
+    {
+      "name": "timestampNs",
+      "type": "long",
+      "doc": "Event timestamp in Unix epoch nanoseconds. Equal to receivedTimestampNs because Pendle Socket.IO order-book pushes carry no server timestamp."
+    },
+    {
+      "name": "receivedTimestampNs",
+      "type": "long",
+      "doc": "Local socket-read receive time in Unix epoch nanoseconds."
+    },
+    {
+      "name": "symbol",
+      "type": "string",
+      "doc": "Normalized instrument symbol after the PENDLELOB. prefix (for example 143.PT_SUSDE_28JAN2027_9BF15C)."
+    },
+    {
+      "name": "precisionDecimal",
+      "type": "int",
+      "doc": "Pendle order-book implied-APY precision bucket (-3..=3, default 3 = 0.001% APY)."
+    },
+    {
+      "name": "payload",
+      "type": [
+        {
+          "type": "record",
+          "name": "SnapshotPayload",
+          "fields": [
+            {
+              "name": "bids",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotBidLevel",
+                  "fields": [
+                    { "name": "price", "type": "double" },
+                    { "name": "size", "type": "double" }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "asks",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotAskLevel",
+                  "fields": [
+                    { "name": "price", "type": "double" },
+                    { "name": "size", "type": "double" }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "L2UpdatePayload",
+          "fields": [
+            {
+              "name": "changes",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "LevelChange",
+                  "fields": [
+                    {
+                      "name": "side",
+                      "type": {
+                        "type": "enum",
+                        "name": "BookSide",
+                        "symbols": ["Reserved0", "Buy", "Sell"]
+                      }
+                    },
+                    { "name": "price", "type": "double" },
+                    {
+                      "name": "size",
+                      "type": "double",
+                      "doc": "Updated aggregate quantity at the price level. Zero removes the level."
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "TradePayload",
+          "fields": [
+            {
+              "name": "side",
+              "type": {
+                "type": "enum",
+                "name": "TradeSide",
+                "symbols": ["Reserved0", "Buy", "Sell"]
+              },
+              "doc": "Aggressor side for any archived limit-order trade print."
+            },
+            { "name": "price", "type": "double" },
+            { "name": "size", "type": "double" },
+            { "name": "tradeId", "type": "string" }
+          ]
+        }
+      ],
+      "doc": "Event-specific payload. The branch must agree with eventType."
+    }
+  ]
+}

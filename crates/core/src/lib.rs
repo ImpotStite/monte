@@ -46,7 +46,7 @@ const SPOT_QUOTES_ENDING_IN_P: &[&str] = &["GBP"];
 /// (`BTCUSDTP` in `BINANCE.BTCUSDTP`), names a perp. Naming rules end a
 /// perp's symbol in `P`, but on a venue that names spot by the raw pair
 /// (Binance, Bybit) a spot pair quoted in a currency ending in `P` does too;
-/// those are spot. `PENDLE.` and `POLYMARKET.` instruments and `OUTCOME.`
+/// those are spot. `PENDLE.`, `PENDLELOB.`, and `POLYMARKET.` instruments and `OUTCOME.`
 /// symbols/instruments (such as Hyperliquid HIP-4 outcomes) always return
 /// `false`.
 /// Kalshi uses the `PERP.` namespace for perps, even when an event ticker ends in `P`.
@@ -54,6 +54,7 @@ pub fn is_perp_symbol(symbol: &str) -> bool {
     if let Some((first, tail)) = symbol.split_once('.') {
         if first.eq_ignore_ascii_case("POLYMARKET")
             || first.eq_ignore_ascii_case("PENDLE")
+            || first.eq_ignore_ascii_case("PENDLELOB")
             || first.eq_ignore_ascii_case("OUTCOME")
             || tail
                 .split_once('.')
@@ -75,14 +76,17 @@ pub fn is_perp_symbol(symbol: &str) -> bool {
 }
 
 /// Whether a full `EXCHANGE.SYMBOL` instrument ID names a perpetual swap.
-/// Venues that never list perpetuals (such as `PENDLE` and `POLYMARKET`)
+/// Venues that never list perpetuals (such as `PENDLE`, `PENDLELOB`, and `POLYMARKET`)
 /// always return `false` regardless of the symbol suffix.
 /// Kalshi perpetuals use the `KALSHI.PERP.` namespace.
 pub fn is_perp_instrument(instrument: &str) -> bool {
     let Some((venue, symbol)) = instrument.split_once('.') else {
         return is_perp_symbol(instrument);
     };
-    if venue.eq_ignore_ascii_case("POLYMARKET") || venue.eq_ignore_ascii_case("PENDLE") {
+    if venue.eq_ignore_ascii_case("POLYMARKET")
+        || venue.eq_ignore_ascii_case("PENDLE")
+        || venue.eq_ignore_ascii_case("PENDLELOB")
+    {
         return false;
     }
     if venue.eq_ignore_ascii_case("KALSHI") {
@@ -431,6 +435,8 @@ mod is_perp_symbol_tests {
             ("KALSHI.PERP.BRENTUSDP", true),
             ("PENDLE.143.PT_SUSDE_28JAN2027_9BF15C", false),
             ("PENDLE.143.YT_SUSDE_28JAN2027_9BF15P", false),
+            ("PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C", false),
+            ("PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15P", false),
             ("OUTCOME.53892_YES", false),
             ("OUTCOME.70373_NOP", false),
             ("HYPERLIQUID.OUTCOME.70373_NOP", false),
@@ -455,6 +461,8 @@ mod is_perp_symbol_tests {
             ("KALSHI.PERP.XRPUSDP", true),
             ("PENDLE.143.PT_SUSDE_28JAN2027_9BF15C", false),
             ("PENDLE.143.YT_SUSDE_28JAN2027_9BF15P", false),
+            ("PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C", false),
+            ("PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15P", false),
         ] {
             assert_eq!(is_perp_instrument(instrument), perp, "{instrument}");
         }

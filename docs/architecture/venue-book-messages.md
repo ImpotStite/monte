@@ -62,6 +62,7 @@ message" does not mean "whole book"; see
 | KuCoin | UTA `obu` (`increment@10ms`) and `trade` | One 500-level venue snapshot on subscribe, then `O`/`C`-sequenced level updates every 10 ms; the recorder keeps the book and adds an image every minute | On subscribe and every minute | Up to 500 | Several |
 | Lighter | `order_book/{market_index}` and `trade/{market_index}` | One venue snapshot of the book, not capped by the subscription, then level deltas | On subscribe only | About 15 on ETH, 1 on MON | Several, with liquidations in the same message |
 | OKX | `books`, `bbo-tbt`, and `trades` (or VIP `books50-l2-tbt` / `books-l2-tbt` + `trades`) | One venue snapshot of 400 levels a side, then 100 ms level deltas with 10 ms `bbo-tbt` arbitrated over the touch (or 10 ms incremental depth on VIP channels), verified by `prevSeqId`. Before 2026-07-04 the recorder used `books5`: a venue snapshot of 5 levels a side every time | On subscribe and after a `prevSeqId` gap resubscribe | About 10 on ETH swap, 3 on MON swap (pre-`bbo-tbt`) | Several |
+| PENDLELOB | Socket.IO `/pendle-v2` room `market:<chain>-<addr>:order-book:precision-<p>` | Full pure limit-order (`includeAmm = false`) snapshot normalized into paired `PT` and `YT` books in `accountingAsset` | Every book message | About 0.2 per market (~5 s snapshot cadence) | None: Socket.IO sends no trades |
 | Polymarket | CLOB `market` channel (`book`, `price_change`, `last_trade_price`) | Full venue `book` snapshot on subscribe and after trade matches, plus absolute level changes (`price_change`) verified against reported `best_bid`/`best_ask` (coalescing same-timestamp multi-frame sweeps); the recorder adds an image of its book every minute | On subscribe, after matches, and every minute | About 400–660 on active 5m crypto markets | One |
 | Upbit | `orderbook` and `trade` | A venue snapshot of the top 30 levels a side, every time | Every book message | About 10 | One |
 | Databento | `MBP-1` (EQUS.MINI, IEXG.TOPS), `CMBP-1` (XNAS.BASIC), `MBP-10` (XNAS.ITCH, ARCX.PILLAR, BATS.PITCH, XNYS.PILLAR, EDGX.PITCH) + `Trades`; or `MBO` (XNAS.ITCH, ARCX.PILLAR, BATS.PITCH, XNYS.PILLAR, EDGX.PITCH) | A venue snapshot of the top 1 or 10 levels every time (`MBP-1`/`CMBP-1`/`MBP-10`), or order-by-order updates with minute recorder book snapshots (`MBO`) | Every book message (`MBO`: on start and every minute) | Not measured | One |
@@ -196,9 +197,10 @@ What the Engine keeps:
   (`XNAS.DBMBO.*`, `ARCX.DBMBO.*`, `BATS.DBMBO.*`, `XNYS.DBMBO.*`, `EDGX.DBMBO.*`) resolves to `SourceExchange::DatabentoMbo`: order-by-order,
   not capped, waits for a book snapshot, and applies no trade to its book.
 - Shallow or bounded-range level venues (HelloTrade, Hyperliquid, PENDLE,
-  Polymarket, Upbit): not capped, wait for a book image (HelloTrade also applies
-  leading trades; PENDLE draws ≤ 200 levels per side and `YT` prices near zero
-  would be over-trimmed by bps capping).
+  PENDLELOB, Polymarket, QFEX, Upbit): not capped, wait for a book image
+  (HelloTrade and QFEX also apply leading trades; PENDLE draws <= 200 levels per
+  side and `YT` prices near zero on PENDLE and PENDLELOB would be over-trimmed
+  by bps capping).
 - Pyth Pro resolves to `SourceExchange::Other`, as non-MBO Databento does: not
   capped, does not wait for a book image (every fresh quote is one), and has
   no trades to apply. The simulator refuses its instruments: they drive

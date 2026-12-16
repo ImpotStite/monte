@@ -25,7 +25,7 @@ On-chain yield-tokenization AMM feed for Pendle V2 markets (`PendleMarketV7` and
 - **Reserve accounting includes `netSyToReserve`:** On every `Swap`, `totalSy -= (netSyOut + netSyToReserve)` (the treasury skim leaves pool liquidity immediately).
 :::
 
-Shared on-chain recording behavior: [On-chain Recording Engine](../../reference/market-data-spec/onchain-engine.md).
+Shared on-chain recording behavior: [On-chain Recording Engine](../../reference/market-data-spec/onchain-engine.md). Off-chain Pendle limit orders on the same markets: [Pendle Limit Order Book (PENDLELOB)](pendle-lob.md).
 
 ## How the Feed Works
 

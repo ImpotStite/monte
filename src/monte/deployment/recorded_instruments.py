@@ -69,6 +69,7 @@ NATIVE_ID_RECORDERS: dict[str, dict[str, type]] = {
     "univ3_recorder": {"chain_id": int, "pool_address": str},
     "slipstream_recorder": {"chain_id": int, "pool_address": str},
     "pendle_recorder": {"chain_id": int, "market_address": str},
+    "pendle_lob_recorder": {"chain_id": int, "market_address": str},
     # A v4 pool's ID is its key's hash, so the key is listed with it.
     "univ4_recorder": {
         "chain_id": int,
@@ -119,18 +120,26 @@ EXPECTED_YT_INSTRUMENT_KEY = "expected_yt_instrument"
 FACTORY_ADDRESS_KEY = "factory_address"
 ROUTER_ADDRESS_KEY = "router_address"
 KIND_KEY = "kind"
+PRECISION_DECIMAL_KEY = "precision_decimal"
 POOL_MANAGER_ADDRESS_KEY = "pool_manager_address"
 _EXPECTED_INSTRUMENT_RECORDERS = {
     "univ3_recorder",
     "univ4_recorder",
     "slipstream_recorder",
     "pendle_recorder",
+    "pendle_lob_recorder",
 }
 _FACTORY_ADDRESS_RECORDERS = {"univ3_recorder", "slipstream_recorder", "pendle_recorder"}
 _POOL_MANAGER_ADDRESS_RECORDERS = {"univ4_recorder"}
 _PENDLE_EXTRA_KEYS = {
     KIND_KEY,
     ROUTER_ADDRESS_KEY,
+    EXPECTED_PT_INSTRUMENT_KEY,
+    EXPECTED_YT_INSTRUMENT_KEY,
+}
+_PENDLE_LOB_EXTRA_KEYS = {
+    KIND_KEY,
+    PRECISION_DECIMAL_KEY,
     EXPECTED_PT_INSTRUMENT_KEY,
     EXPECTED_YT_INSTRUMENT_KEY,
 }
@@ -160,6 +169,8 @@ def parse_instruments(name: str, binary: str, value: Any) -> tuple[Any, ...]:
         optional_keys.add(POOL_MANAGER_ADDRESS_KEY)
     if binary == "pendle_recorder":
         optional_keys.update(_PENDLE_EXTRA_KEYS)
+    elif binary == "pendle_lob_recorder":
+        optional_keys.update(_PENDLE_LOB_EXTRA_KEYS)
     instruments: list[Any] = []
     seen: list[dict[str, Any]] = []
     seen_pendle: set[tuple[int, str, str]] = set()
@@ -194,8 +205,11 @@ def parse_instruments(name: str, binary: str, value: Any) -> tuple[Any, ...]:
             _check_univ4_pool_id(name, item)
         elif binary == "slipstream_recorder":
             _check_slipstream_entry(name, item)
-        elif binary == "pendle_recorder":
-            _check_pendle_entry(name, item)
+        elif binary in ("pendle_recorder", "pendle_lob_recorder"):
+            if binary == "pendle_recorder":
+                _check_pendle_entry(name, item)
+            else:
+                _check_pendle_lob_entry(name, item)
             kind = item.get(KIND_KEY, "both")
             sides = ("pt", "yt") if kind == "both" else (kind,)
             addr_lower = item["market_address"].lower()
@@ -213,17 +227,20 @@ def parse_instruments(name: str, binary: str, value: Any) -> tuple[Any, ...]:
             raise ValueError(f"recorder {name}: instrument {market} is listed twice")
         seen.append(market)
         instruments.append(item)
-    # A recorder reads one chain, through one RPC.
-    chains = sorted({item["chain_id"] for item in instruments if "chain_id" in native_keys})
-    if len(chains) > 1:
-        raise ValueError(
-            f"recorder {name}: instruments name chains {chains}; one recorder records one chain"
-        )
+    # On-chain recorders read one chain through one RPC; pendle_lob_recorder
+    # reads Pendle's multi-chain off-chain API across chains in one unit.
+    if binary != "pendle_lob_recorder":
+        chains = sorted({item["chain_id"] for item in instruments if "chain_id" in native_keys})
+        if len(chains) > 1:
+            raise ValueError(
+                f"recorder {name}: instruments name chains {chains}; one recorder records one chain"
+            )
     return tuple(instruments)
 
 
 _SUPPORTED_SLIPSTREAM_CHAINS = frozenset({8453, 99901})
 _SUPPORTED_PENDLE_CHAINS = frozenset({143})
+_SUPPORTED_PENDLE_LOB_CHAINS = frozenset({1, 143, 999, 8453, 42161})
 _PENDLE_KINDS = frozenset({"pt", "yt", "both"})
 _EVM_ADDRESS_RE = re.compile(r"0x[0-9a-fA-F]{40}")
 
@@ -275,34 +292,42 @@ def _check_slipstream_entry(name: str, item: dict[str, Any]) -> None:
 
 
 def _check_pendle_expected(
-    name: str, item: dict[str, Any], field: str, expected: str, chain_id: int, prefix: str
+    name: str,
+    item: dict[str, Any],
+    field: str,
+    expected: str,
+    chain_id: int,
+    prefix: str,
+    *,
+    venue: str = "PENDLE",
 ) -> None:
     suffix = item["market_address"][2:8].upper()
     pattern = (
-        rf"PENDLE\.{chain_id}\.{prefix}_[A-Z0-9]+_"
+        rf"{venue}\.{chain_id}\.{prefix}_[A-Z0-9]+_"
         r"(?:0[1-9]|[12][0-9]|3[01])(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[0-9]{4}_"
         rf"{suffix}"
     )
     if re.fullmatch(pattern, expected) is None:
         raise ValueError(
             f"recorder {name}: invalid instrument {item!r}; {field} must match "
-            f"PENDLE.{chain_id}.{prefix}_<ASSET>_<DDMMMYYYY>_<ADDR6>"
+            f"{venue}.{chain_id}.{prefix}_<ASSET>_<DDMMMYYYY>_<ADDR6>"
         )
 
 
-def _check_pendle_entry(name: str, item: dict[str, Any]) -> None:
-    """Validate Pendle AMM deployment invariants."""
+def _check_pendle_common(
+    name: str,
+    item: dict[str, Any],
+    *,
+    venue: str,
+    supported_chains: frozenset[int],
+) -> None:
     chain_id = item["chain_id"]
-    if isinstance(chain_id, bool) or chain_id not in _SUPPORTED_PENDLE_CHAINS:
-        supported = ", ".join(str(cid) for cid in sorted(_SUPPORTED_PENDLE_CHAINS))
+    if isinstance(chain_id, bool) or chain_id not in supported_chains:
+        supported = ", ".join(str(cid) for cid in sorted(supported_chains))
         raise ValueError(
             f"recorder {name}: invalid instrument {item!r}; chain_id must be one of {supported}"
         )
     _check_evm_address(name, item, "market_address", item["market_address"])
-    for addr_field in (FACTORY_ADDRESS_KEY, ROUTER_ADDRESS_KEY):
-        val = item.get(addr_field)
-        if val is not None:
-            _check_evm_address(name, item, addr_field, val)
     kind = item.get(KIND_KEY, "both")
     if kind not in _PENDLE_KINDS:
         raise ValueError(
@@ -335,16 +360,59 @@ def _check_pendle_entry(name: str, item: dict[str, Any]) -> None:
         )
     if EXPECTED_INSTRUMENT_KEY in item:
         _check_pendle_expected(
-            name, item, EXPECTED_INSTRUMENT_KEY, item[EXPECTED_INSTRUMENT_KEY], chain_id, kind.upper()
+            name,
+            item,
+            EXPECTED_INSTRUMENT_KEY,
+            item[EXPECTED_INSTRUMENT_KEY],
+            chain_id,
+            kind.upper(),
+            venue=venue,
         )
     if EXPECTED_PT_INSTRUMENT_KEY in item:
         _check_pendle_expected(
-            name, item, EXPECTED_PT_INSTRUMENT_KEY, item[EXPECTED_PT_INSTRUMENT_KEY], chain_id, "PT"
+            name,
+            item,
+            EXPECTED_PT_INSTRUMENT_KEY,
+            item[EXPECTED_PT_INSTRUMENT_KEY],
+            chain_id,
+            "PT",
+            venue=venue,
         )
     if EXPECTED_YT_INSTRUMENT_KEY in item:
         _check_pendle_expected(
-            name, item, EXPECTED_YT_INSTRUMENT_KEY, item[EXPECTED_YT_INSTRUMENT_KEY], chain_id, "YT"
+            name,
+            item,
+            EXPECTED_YT_INSTRUMENT_KEY,
+            item[EXPECTED_YT_INSTRUMENT_KEY],
+            chain_id,
+            "YT",
+            venue=venue,
         )
+
+
+def _check_pendle_entry(name: str, item: dict[str, Any]) -> None:
+    """Validate Pendle AMM deployment invariants."""
+    _check_pendle_common(
+        name, item, venue="PENDLE", supported_chains=_SUPPORTED_PENDLE_CHAINS
+    )
+    for addr_field in (FACTORY_ADDRESS_KEY, ROUTER_ADDRESS_KEY):
+        val = item.get(addr_field)
+        if val is not None:
+            _check_evm_address(name, item, addr_field, val)
+
+
+def _check_pendle_lob_entry(name: str, item: dict[str, Any]) -> None:
+    """Validate Pendle Limit Order Book deployment invariants."""
+    _check_pendle_common(
+        name, item, venue="PENDLELOB", supported_chains=_SUPPORTED_PENDLE_LOB_CHAINS
+    )
+    if PRECISION_DECIMAL_KEY in item:
+        precision = item[PRECISION_DECIMAL_KEY]
+        if isinstance(precision, bool) or not isinstance(precision, int) or not -3 <= precision <= 3:
+            raise ValueError(
+                f"recorder {name}: invalid instrument {item!r}; "
+                "precision_decimal must be an integer between -3 and 3"
+            )
 
 
 def _check_univ4_pool_id(name: str, item: dict[str, Any]) -> None:

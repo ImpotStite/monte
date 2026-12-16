@@ -53,6 +53,7 @@ pub mod okx;
 mod okx_book_merger;
 mod onchain;
 pub mod pendle;
+pub mod pendle_lob;
 pub mod polymarket;
 pub mod process_lock;
 pub mod pyth;

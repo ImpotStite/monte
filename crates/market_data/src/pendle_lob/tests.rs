@@ -1,0 +1,463 @@
+use super::config::{RecordedMarket, expand_entries};
+use super::run_from_env;
+use crate::pendle::run::RecordedKind;
+use crate::recorder_common::now_timestamp_ns;
+use crate::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
+use crate::test_env::{
+    capturing_nats, run_until_done, segment_definition, segment_files, serve_json,
+    with_recorder_env,
+};
+use futures_util::{SinkExt, StreamExt};
+use monte_core::InstrumentId;
+use monte_venues::pendle_lob::{MarketDefinition, socket_room};
+use serde_json::{Value as JsonValue, json};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::net::TcpListener;
+use tokio::time::Duration;
+use tokio_tungstenite::tungstenite::Message;
+
+const SUSDE_MARKET: &str = "0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b";
+const USDAT_MARKET: &str = "0x88c5d8a908834e44b421cb67aec9a931782f9538";
+const SUSDE_PT: &str = "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C";
+const SUSDE_YT: &str = "PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15C";
+const USDAT_PT: &str = "PENDLELOB.143.PT_USDAT_14JAN2027_88C5D8";
+
+fn susde_api_json() -> JsonValue {
+    json!({
+        "chainId": 143,
+        "address": SUSDE_MARKET,
+        "expiry": "2027-01-28T00:00:00.000Z",
+        "pt": {
+            "address": "0x39148079bca3abf3f3b40f6f1c1b1ae1f2927d13",
+            "symbol": "PT-sUSDE-28JAN2027",
+            "decimals": 18
+        },
+        "yt": {
+            "address": "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd",
+            "symbol": "YT-sUSDE-28JAN2027",
+            "decimals": 18
+        },
+        "sy": {
+            "address": "0xd1279361528c3c4588506e1746f81175dfa5f64e",
+            "symbol": "SY-sUSDE",
+            "decimals": 18
+        },
+        "accountingAsset": {
+            "address": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+            "symbol": "USDe",
+            "decimals": 18
+        },
+        "isWhitelistedLimitOrder": true
+    })
+}
+
+fn usdat_api_json() -> JsonValue {
+    json!({
+        "chainId": 143,
+        "address": USDAT_MARKET,
+        "expiry": "2027-01-14T00:00:00.000Z",
+        "pt": {
+            "address": "0x1111111111111111111111111111111111111111",
+            "symbol": "PT-USDat-14JAN2027",
+            "decimals": 6
+        },
+        "yt": {
+            "address": "0x2222222222222222222222222222222222222222",
+            "symbol": "YT-USDat-14JAN2027",
+            "decimals": 6
+        },
+        "sy": {
+            "address": "0x3333333333333333333333333333333333333333",
+            "symbol": "SY-USDat",
+            "decimals": 6
+        },
+        "accountingAsset": {
+            "address": "0x4444444444444444444444444444444444444444",
+            "symbol": "USDat",
+            "decimals": 6
+        },
+        "isWhitelistedLimitOrder": true
+    })
+}
+
+#[derive(Clone)]
+struct RoomScript {
+    frames: Vec<String>,
+    close_after: bool,
+}
+
+async fn serve_fake_socketio(scripts: HashMap<String, RoomScript>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let ready = Arc::new(tokio::sync::Barrier::new(scripts.len().max(1)));
+    let scripts = Arc::new(scripts);
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let scripts = Arc::clone(&scripts);
+            let ready = Arc::clone(&ready);
+            tokio::spawn(async move {
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                socket
+                    .send(Message::Text(
+                        r#"0{"sid":"eio1","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":16384}"#
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+                let connect = socket.next().await.unwrap().unwrap();
+                assert_eq!(connect.into_text().unwrap().as_str(), "40/pendle-v2,");
+                socket
+                    .send(Message::Text(r#"40/pendle-v2,{"sid":"sio1"}"#.into()))
+                    .await
+                    .unwrap();
+                let sub = socket.next().await.unwrap().unwrap();
+                let sub_text = sub.into_text().unwrap();
+                let room_json = sub_text
+                    .strip_prefix("42/pendle-v2,")
+                    .expect("expected Socket.IO subscribe packet");
+                let parsed: Vec<String> = serde_json::from_str(room_json).unwrap();
+                assert_eq!(parsed[0], "subscribe");
+                let room = &parsed[1];
+
+                // Exercise Engine.IO heartbeat before delivering snapshots.
+                socket.send(Message::Text("2".into())).await.unwrap();
+                let pong = socket.next().await.unwrap().unwrap();
+                assert_eq!(pong.into_text().unwrap().as_str(), "3");
+
+                if let Some(script) = scripts.get(room) {
+                    for frame in &script.frames {
+                        socket
+                            .send(Message::Text(frame.clone().into()))
+                            .await
+                            .unwrap();
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    ready.wait().await;
+                    if script.close_after {
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        let _ = socket.send(Message::Close(None)).await;
+                    }
+                }
+                while socket.next().await.is_some() {}
+            });
+        }
+    });
+    url
+}
+
+fn susde_frame(pt_ask_notional: &str, pt_bid_notional: &str) -> String {
+    format!(
+        "42/pendle-v2,[\"order-book\",{{\
+         \"longYieldEntries\":[{{\"impliedApy\":0.0477,\"pySize\":\"1000000000000000000000\",\"notionalSize\":\"{pt_ask_notional}\"}}],\
+         \"shortYieldEntries\":[{{\"impliedApy\":0.0515,\"pySize\":\"2000000000000000000000\",\"notionalSize\":\"{pt_bid_notional}\"}}]\
+         }}]"
+    )
+}
+
+#[test]
+fn expand_entries_validates_kind_precision_duplicates_and_expected_fields() {
+    let valid = RecordedMarket {
+        chain_id: 143,
+        market_address: SUSDE_MARKET.to_owned(),
+        kind: RecordedKind::Both,
+        precision_decimal: 3,
+        expected_instrument: None,
+        expected_pt_instrument: Some(SUSDE_PT.to_owned()),
+        expected_yt_instrument: Some(SUSDE_YT.to_owned()),
+    };
+    let expanded = expand_entries(vec![valid]).unwrap();
+    assert_eq!(expanded.len(), 2);
+
+    // Reject kind="both" with expected_instrument.
+    assert!(
+        expand_entries(vec![RecordedMarket {
+            chain_id: 143,
+            market_address: SUSDE_MARKET.to_owned(),
+            kind: RecordedKind::Both,
+            precision_decimal: 3,
+            expected_instrument: Some(SUSDE_PT.to_owned()),
+            expected_pt_instrument: None,
+            expected_yt_instrument: None,
+        }])
+        .is_err()
+    );
+
+    // Reject kind="pt" with expected_yt_instrument.
+    assert!(
+        expand_entries(vec![RecordedMarket {
+            chain_id: 143,
+            market_address: SUSDE_MARKET.to_owned(),
+            kind: RecordedKind::Pt,
+            precision_decimal: 3,
+            expected_instrument: None,
+            expected_pt_instrument: None,
+            expected_yt_instrument: Some(SUSDE_YT.to_owned()),
+        }])
+        .is_err()
+    );
+
+    // Reject out-of-range precision_decimal.
+    assert!(
+        expand_entries(vec![RecordedMarket {
+            chain_id: 143,
+            market_address: SUSDE_MARKET.to_owned(),
+            kind: RecordedKind::Pt,
+            precision_decimal: 4,
+            expected_instrument: None,
+            expected_pt_instrument: None,
+            expected_yt_instrument: None,
+        }])
+        .is_err()
+    );
+
+    // Reject duplicate (chain_id, market_address, kind).
+    assert!(
+        expand_entries(vec![
+            RecordedMarket {
+                chain_id: 143,
+                market_address: SUSDE_MARKET.to_owned(),
+                kind: RecordedKind::Both,
+                precision_decimal: 3,
+                expected_instrument: None,
+                expected_pt_instrument: None,
+                expected_yt_instrument: None,
+            },
+            RecordedMarket {
+                chain_id: 143,
+                market_address: SUSDE_MARKET.to_ascii_uppercase(),
+                kind: RecordedKind::Pt,
+                precision_decimal: 3,
+                expected_instrument: None,
+                expected_pt_instrument: None,
+                expected_yt_instrument: None,
+            },
+        ])
+        .is_err()
+    );
+}
+
+#[test]
+fn live_packets_are_the_packets_replay_builds_and_chunk_splits_match() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let rest_url = runtime.block_on(serve_json(|target, _| match target {
+        "/v1/143/markets/0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b" => (200, susde_api_json()),
+        _ => (404, json!({"error": "not found"})),
+    }));
+
+    let susde_room = socket_room(143, SUSDE_MARKET, 3);
+    // 2 valid two-sided snapshots + 1 crossed snapshot (empty unseed) + 1 one-sided snapshot.
+    let crossed = susde_frame("990000000000000000000", "1990000000000000000000");
+    let one_sided = concat!(
+        "42/pendle-v2,[\"order-book\",{",
+        "\"longYieldEntries\":[{\"impliedApy\":0.0477,\"pySize\":\"500000000000000000000\",\"notionalSize\":\"497500000000000000000\"}],",
+        "\"shortYieldEntries\":[]}]"
+    )
+    .to_owned();
+    let mut scripts = HashMap::new();
+    scripts.insert(
+        susde_room,
+        RoomScript {
+            frames: vec![
+                susde_frame("995000000000000000000", "1988000000000000000000"),
+                crossed,
+                susde_frame("994800000000000000000", "1988400000000000000000"),
+                one_sided,
+            ],
+            close_after: true,
+        },
+    );
+    let ws_url = runtime.block_on(serve_fake_socketio(scripts));
+    let (nats_url, payloads) = capturing_nats();
+
+    with_recorder_env(
+        "pendle_lob_live_replay",
+        &[json!({
+            "chain_id": 143,
+            "market_address": SUSDE_MARKET,
+            "kind": "both",
+            "expected_pt_instrument": SUSDE_PT,
+            "expected_yt_instrument": SUSDE_YT
+        })],
+        &[
+            ("PENDLE_LOB_REST_URL", Some(rest_url.as_str())),
+            ("PENDLE_LOB_WS_URL", Some(ws_url.as_str())),
+            ("MARKET_DATA_NATS_URL", Some(nats_url.as_str())),
+        ],
+        |root| {
+            let before_ns = (now_timestamp_ns().unwrap() - 60_000_000_000) as u64;
+            run_until_done(&runtime, run_from_env).expect_err("closed by server");
+            let after_ns = (now_timestamp_ns().unwrap() + 60_000_000_000) as u64;
+            std::thread::sleep(Duration::from_millis(300));
+
+            let market_data = root.join("market_data");
+            let reader = HistoricalMarketDataReader::new(Some(market_data.clone())).unwrap();
+
+            for inst_name in [SUSDE_PT, SUSDE_YT] {
+                let instrument = InstrumentId::from(inst_name);
+                let envelopes: Vec<_> = payloads
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|payload| {
+                        crate::live_consume::parse_market_data_envelope(payload)
+                            .ok()
+                            .flatten()
+                    })
+                    .filter(|env| env.meta.instrument == instrument)
+                    .collect();
+                let sequences: Vec<_> = envelopes
+                    .iter()
+                    .map(|env| env.meta.publisher_sequence)
+                    .collect();
+                assert_eq!(
+                    sequences,
+                    vec![Some(0), Some(1), Some(2), Some(3)],
+                    "{inst_name}: crossed frame publishes an empty snapshot with no sequence hole"
+                );
+                let live_packets: Vec<_> =
+                    envelopes.into_iter().filter_map(|env| env.packet).collect();
+                let replayed = reader
+                    .load_packets(&instrument, before_ns, after_ns)
+                    .unwrap();
+                assert_eq!(replayed.len(), 4, "{inst_name} replay count");
+                let unseed = replayed[1].updates()[0].as_book_snapshot().unwrap();
+                assert!(
+                    unseed.bids.is_empty() && unseed.asks.is_empty(),
+                    "{inst_name}: crossed frame must unseed with an empty snapshot"
+                );
+                assert_eq!(
+                    live_packets, replayed,
+                    "{inst_name}: live envelopes must match Avro replay byte for byte"
+                );
+                for packet in &replayed {
+                    for update in packet.updates() {
+                        assert_eq!(update.header.venue_timestamp_ns, None);
+                    }
+                }
+
+                // Chunk-size invariance: splitting across the 2nd packet must match whole.
+                let chunk_ns = (replayed[1].timestamp() - before_ns).max(1);
+                let run = HistoricalReplayRun::new(
+                    reader.clone(),
+                    vec![instrument.clone()],
+                    before_ns,
+                    after_ns,
+                )
+                .unwrap();
+                let mut stream = run.load_continuous_packet_stream(chunk_ns).unwrap();
+                let chunked: Vec<_> = stream.by_ref().collect();
+                stream.take_error().unwrap();
+                assert_eq!(chunked, replayed, "{inst_name} chunk invariance");
+            }
+
+            // Exact PT/YT duality across every snapshot.
+            let pt = reader
+                .load_packets(&InstrumentId::from(SUSDE_PT), before_ns, after_ns)
+                .unwrap();
+            let yt = reader
+                .load_packets(&InstrumentId::from(SUSDE_YT), before_ns, after_ns)
+                .unwrap();
+            for (pt_pkt, yt_pkt) in pt.iter().zip(yt.iter()) {
+                let pt_snap = pt_pkt.updates()[0].as_book_snapshot().unwrap();
+                let yt_snap = yt_pkt.updates()[0].as_book_snapshot().unwrap();
+                assert_eq!(pt_snap.asks.len(), yt_snap.bids.len());
+                assert_eq!(pt_snap.bids.len(), yt_snap.asks.len());
+                for (pt_ask, yt_bid) in pt_snap.asks.iter().zip(yt_snap.bids.iter()) {
+                    assert_eq!(yt_bid.price, 1.0 - pt_ask.price);
+                    assert_eq!(yt_bid.quantity(), pt_ask.quantity());
+                }
+                for (pt_bid, yt_ask) in pt_snap.bids.iter().zip(yt_snap.asks.iter()) {
+                    assert_eq!(yt_ask.price, 1.0 - pt_bid.price);
+                    assert_eq!(yt_ask.quantity(), pt_bid.quantity());
+                }
+            }
+        },
+    );
+}
+
+#[test]
+fn multi_market_isolates_rooms_and_exits_when_any_connection_closes() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let rest_url = runtime.block_on(serve_json(|target, _| match target {
+        "/v1/143/markets/0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b" => (200, susde_api_json()),
+        "/v1/143/markets/0x88c5d8a908834e44b421cb67aec9a931782f9538" => (200, usdat_api_json()),
+        _ => (404, json!({"error": "not found"})),
+    }));
+
+    let mut scripts = HashMap::new();
+    // sUSDe stays open; USDat closes after sending one 6-decimal snapshot.
+    scripts.insert(
+        socket_room(143, SUSDE_MARKET, 3),
+        RoomScript {
+            frames: vec![susde_frame(
+                "995000000000000000000",
+                "1988000000000000000000",
+            )],
+            close_after: false,
+        },
+    );
+    scripts.insert(
+        socket_room(143, USDAT_MARKET, 3),
+        RoomScript {
+            frames: vec![
+                "42/pendle-v2,[\"order-book\",{\
+                 \"longYieldEntries\":[{\"impliedApy\":0.0701,\"pySize\":\"19728383941\",\"notionalSize\":\"19623929475\"}],\
+                 \"shortYieldEntries\":[{\"impliedApy\":0.0710,\"pySize\":\"2734440717\",\"notionalSize\":\"2719787700\"}]\
+                 }]"
+                .to_owned(),
+            ],
+            close_after: true,
+        },
+    );
+    let ws_url = runtime.block_on(serve_fake_socketio(scripts));
+
+    with_recorder_env(
+        "pendle_lob_multi_market",
+        &[
+            json!({"chain_id": 143, "market_address": SUSDE_MARKET, "kind": "pt"}),
+            json!({"chain_id": 143, "market_address": USDAT_MARKET, "kind": "pt"}),
+        ],
+        &[
+            ("PENDLE_LOB_REST_URL", Some(rest_url.as_str())),
+            ("PENDLE_LOB_WS_URL", Some(ws_url.as_str())),
+        ],
+        |root| {
+            let before_ns = (now_timestamp_ns().unwrap() - 60_000_000_000) as u64;
+            // Must fail fast as soon as USDat's connection closes even though sUSDe is still open.
+            run_until_done(&runtime, run_from_env)
+                .expect_err("closing one market connection must exit the recorder");
+            let after_ns = (now_timestamp_ns().unwrap() + 60_000_000_000) as u64;
+
+            let market_data = root.join("market_data");
+            let files = segment_files(&market_data.join("pendlelob"));
+            assert_eq!(files.len(), 2, "both segments finalized on exit: {files:?}");
+            for path in &files {
+                let def: MarketDefinition = segment_definition(path);
+                assert!(def.instrument == SUSDE_PT || def.instrument == USDAT_PT);
+            }
+
+            let reader = HistoricalMarketDataReader::new(Some(market_data)).unwrap();
+            let susde = reader
+                .load_packets(&InstrumentId::from(SUSDE_PT), before_ns, after_ns)
+                .unwrap();
+            let usdat = reader
+                .load_packets(&InstrumentId::from(USDAT_PT), before_ns, after_ns)
+                .unwrap();
+            assert_eq!(susde.len(), 1);
+            assert_eq!(usdat.len(), 1);
+
+            let susde_snap = susde[0].updates()[0].as_book_snapshot().unwrap();
+            assert!((susde_snap.bids[0].price - 0.994).abs() < 1e-9);
+            assert!((susde_snap.asks[0].price - 0.995).abs() < 1e-9);
+            assert!((susde_snap.bids[0].quantity() - 2000.0).abs() < 1e-9);
+
+            let usdat_snap = usdat[0].updates()[0].as_book_snapshot().unwrap();
+            assert!((usdat_snap.bids[0].quantity() - 2734.440717).abs() < 1e-6);
+            assert!((usdat_snap.asks[0].quantity() - 19728.383941).abs() < 1e-6);
+        },
+    );
+}

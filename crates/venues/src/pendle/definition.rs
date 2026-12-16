@@ -160,13 +160,21 @@ pub fn format_expiry_date(expiry_secs: u64) -> String {
 
 /// Extract the canonical uppercase asset token from a Pendle SY symbol
 /// (stripping leading `SY-` and trailing `-scaled18`), falling back to `pt_symbol`.
-fn canonical_asset_part(sy_symbol: &str, pt_symbol: &str) -> Result<String, String> {
+pub fn canonical_asset_part_for_venue(
+    venue: &str,
+    sy_symbol: &str,
+    pt_symbol: &str,
+) -> Result<String, String> {
     let symbol = sy_symbol.trim().to_ascii_uppercase();
     let trimmed = symbol.strip_prefix("SY-").unwrap_or(&symbol);
     let trimmed = trimmed.strip_suffix("-SCALED18").unwrap_or(trimmed);
     // Removing the affixes can expose internal separators in a valid SY symbol.
     let trimmed = trimmed.trim_matches(['.', '-', '_', ' ']);
-    symbol_part(VENUE, trimmed).or_else(|_| symbol_part(VENUE, pt_symbol))
+    symbol_part(venue, trimmed).or_else(|_| symbol_part(venue, pt_symbol))
+}
+
+fn canonical_asset_part(sy_symbol: &str, pt_symbol: &str) -> Result<String, String> {
+    canonical_asset_part_for_venue(VENUE, sy_symbol, pt_symbol)
 }
 
 /// Decode a signed two's-complement 32-byte `int256` word into `i128`.

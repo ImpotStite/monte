@@ -28,8 +28,9 @@ implied_apy     = libm::expm1(ln_implied_rate)
 ```
 
 Because `ImpliedApy` operates on any upstream price Signal, it works identically
-on Pendle AMM books ([`PENDLE`](../venues/market-data/pendle.md)), limit order
-books, BBO levels, depth walks (`PriceForNotional`), and trade prices.
+on Pendle AMM books ([`PENDLE`](../venues/market-data/pendle.md)), Pendle limit
+order books ([`PENDLELOB`](../venues/market-data/pendle-lob.md)), BBO levels,
+depth walks (`PriceForNotional`), and trade prices.
 
 ## Behavior And Validity
 

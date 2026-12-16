@@ -34,7 +34,7 @@ quantities across every venue without hardcoding venue quirks.
     is 1 without an entry. Hyperliquid, Binance spot and USD-M perpetuals,
     Bybit spot and linear perpetuals, CDC spot and perpetuals, Coinbase,
     Kraken, Lighter, Polymarket, Upbit, HelloTrade, Databento, Pyth, Kuru, KURU2, Crystal,
-    PENDLE, SLIPSTREAM, UNIV3, and UNIV4; each resolver refuses the markets that would size
+    PENDLE, PENDLELOB, SLIPSTREAM, UNIV3, and UNIV4; each resolver refuses the markets that would size
     otherwise.
   - `CONTRACT_SIZED_VENUES`: instruments that can size in contracts, each of
     which needs an entry. Gate USDT perpetuals, KuCoin linear perpetuals, and

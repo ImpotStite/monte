@@ -92,6 +92,7 @@ impl QueueModel {
             | SourceExchange::Kalshi
             | SourceExchange::Kucoin
             | SourceExchange::Pendle
+            | SourceExchange::PendleLob
             | SourceExchange::Slipstream
             | SourceExchange::Travix
             | SourceExchange::Upbit

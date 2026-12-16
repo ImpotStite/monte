@@ -434,6 +434,7 @@ const config = withMermaid({
               { text: "Lighter", link: "/venues/market-data/lighter" },
               { text: "OKX", link: "/venues/market-data/okx" },
               { text: "Pendle V2 AMM (PENDLE)", link: "/venues/market-data/pendle" },
+              { text: "Pendle Limit Order Book (PENDLELOB)", link: "/venues/market-data/pendle-lob" },
               { text: "Polymarket", link: "/venues/market-data/polymarket" },
               { text: "QFEX", link: "/venues/market-data/qfex" },
               { text: "Travix", link: "/venues/market-data/travix" },

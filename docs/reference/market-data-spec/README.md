@@ -142,6 +142,7 @@ nanoseconds:
 | **Lighter** — book (`order_book`) | `receivedTimestampNs` | `last_updated_at` (μs) | — (not archived separately) |
 | **Lighter** — trades (`trade`) | `receivedTimestampNs` | `transaction_time` (μs) | — (not archived separately) |
 | **OKX** — book & trades | `receivedTimestampNs` | `ts` (ms) | — (not archived separately) |
+| **PENDLELOB** — book (`order-book`) | `receivedTimestampNs` | None (no venue timestamp on Socket.IO frames; `timestampNs` stores `receivedTimestampNs`) | None |
 | **Polymarket** — book (`book`, `price_change`) | `receivedTimestampNs` | `timestamp` (ms; minute images use write time) | — (not archived separately) |
 | **Polymarket** — trades (`last_trade_price`) | `receivedTimestampNs` | `timestamp` (ms) | — (not archived separately) |
 | **QFEX** — book (`level2`) & trades (`trade`) | `receivedTimestampNs` | `time` (RFC3339 ns) | — (not archived separately) |

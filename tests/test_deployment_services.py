@@ -1086,6 +1086,96 @@ class DeploymentServicesTests(unittest.TestCase):
                     }
                 )
 
+    def test_pendle_lob_recorder_validates_multichain_precision_and_expected(self) -> None:
+        susde = {
+            "chain_id": 143,
+            "market_address": "0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b",
+        }
+        arb = {
+            "chain_id": 42161,
+            "market_address": "0xf86119a39f8654f38acbbd5488bd83f3f51983c8",
+            "precision_decimal": 2,
+            "kind": "pt",
+            "expected_instrument": "PENDLELOB.42161.PT_SUSDAI_25JUN2026_F86119",
+        }
+        config = DeploymentConfig.from_dict(
+            {
+                "repo_path": "/srv/monte",
+                "colo": "fal",
+                "recorders": [
+                    {
+                        "name": "pendle-lob",
+                        "binary": "pendle_lob_recorder",
+                        "instruments": [
+                            {
+                                **susde,
+                                "kind": "both",
+                                "precision_decimal": 3,
+                                "expected_pt_instrument": "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C",
+                                "expected_yt_instrument": "PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15C",
+                            },
+                            arb,
+                        ],
+                    }
+                ],
+            }
+        )
+        self.assertEqual(len(config.recorders), 1)
+        with self.assertRaisesRegex(ValueError, "listed twice"):
+            DeploymentConfig.from_dict(
+                {
+                    "repo_path": "/srv/monte",
+                    "colo": "fal",
+                    "recorders": [
+                        {
+                            "name": "pendle-lob-dup",
+                            "binary": "pendle_lob_recorder",
+                            "instruments": [susde, {**susde, "kind": "yt"}],
+                        }
+                    ],
+                }
+            )
+        for invalid_entry, expected_msg in (
+            ({**susde, "chain_id": 10143}, r"chain_id must be one of 1, 143, 999, 8453, 42161"),
+            ({**susde, "precision_decimal": 4}, r"precision_decimal must be an integer between -3 and 3"),
+            ({**susde, "precision_decimal": -4}, r"precision_decimal must be an integer between -3 and 3"),
+            ({**susde, "precision_decimal": True}, r"precision_decimal must be an integer between -3 and 3"),
+            (
+                {**susde, "expected_pt_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C"},
+                r"expected_pt_instrument must match PENDLELOB\.143\.PT_",
+            ),
+            (
+                {**susde, "expected_pt_instrument": "PENDLELOB.143.PT_SUSDE_28XYZ2027_9BF15C"},
+                r"expected_pt_instrument must match PENDLELOB\.143\.PT_",
+            ),
+            (
+                {**susde, "expected_pt_instrument": "PENDLELOB.143.PT_SUSDE_２８JAN2027_9BF15C"},
+                r"expected_pt_instrument must match PENDLELOB\.143\.PT_",
+            ),
+            (
+                {**susde, "expected_pt_instrument": "PENDLELOB.143.PT_SUSDE_28JAN2027_ABCDEF"},
+                r"expected_pt_instrument must match PENDLELOB\.143\.PT_",
+            ),
+            (
+                {**susde, "kind": "pt", "expected_yt_instrument": "PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15C"},
+                r"kind='pt' cannot set expected_yt_instrument",
+            ),
+        ):
+            with self.assertRaisesRegex(ValueError, expected_msg):
+                DeploymentConfig.from_dict(
+                    {
+                        "repo_path": "/srv/monte",
+                        "colo": "fal",
+                        "recorders": [
+                            {
+                                "name": "pendle-lob",
+                                "binary": "pendle_lob_recorder",
+                                "instruments": [invalid_entry],
+                            }
+                        ],
+                    }
+                )
+
     def test_config_rejects_recorded_instruments_in_extra_env(self) -> None:
         with self.assertRaisesRegex(ValueError, "set the recorded instruments with instruments"):
             DeploymentConfig.from_dict(

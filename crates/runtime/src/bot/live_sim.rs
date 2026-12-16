@@ -269,8 +269,7 @@ pub(super) fn live_sim_runtime(
     for instrument in &instruments {
         if !OrderBookExchangeSimulator::simulates(instrument) {
             return Err(CliError::Live(format!(
-                "cannot live-simulate {instrument}: the simulator models order-by-order and \
-                 level venues only"
+                "cannot live-simulate {instrument}: this venue has no fill model"
             )));
         }
         let spec = per_instrument.get(instrument).copied();

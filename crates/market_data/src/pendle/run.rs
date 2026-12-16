@@ -27,12 +27,71 @@ pub(crate) enum RecordedKind {
 }
 
 impl RecordedKind {
-    fn kinds(self) -> &'static [PendleTokenKind] {
+    pub(crate) fn kinds(self) -> &'static [PendleTokenKind] {
         match self {
             Self::Pt => &[PendleTokenKind::Pt],
             Self::Yt => &[PendleTokenKind::Yt],
             Self::Both => &[PendleTokenKind::Pt, PendleTokenKind::Yt],
         }
+    }
+}
+
+/// Validate mutual-exclusion rules for `expected_instrument`,
+/// `expected_pt_instrument`, and `expected_yt_instrument` against `kind`.
+pub(crate) fn validate_expected_fields(
+    venue: &str,
+    market_address: &str,
+    kind: RecordedKind,
+    expected_instrument: Option<&str>,
+    expected_pt_instrument: Option<&str>,
+    expected_yt_instrument: Option<&str>,
+) -> Result<()> {
+    match kind {
+        RecordedKind::Both => {
+            ensure!(
+                expected_instrument.is_none(),
+                "{venue} market {market_address} uses kind=\"both\": use expected_pt_instrument / \
+                 expected_yt_instrument instead of expected_instrument"
+            );
+        }
+        RecordedKind::Pt => {
+            ensure!(
+                expected_yt_instrument.is_none(),
+                "{venue} market {market_address} uses kind=\"pt\": expected_yt_instrument is only \
+                 valid with kind=\"yt\" or kind=\"both\""
+            );
+            ensure!(
+                !(expected_instrument.is_some() && expected_pt_instrument.is_some()),
+                "{venue} market {market_address} sets both expected_instrument and \
+                 expected_pt_instrument; set only one"
+            );
+        }
+        RecordedKind::Yt => {
+            ensure!(
+                expected_pt_instrument.is_none(),
+                "{venue} market {market_address} uses kind=\"yt\": expected_pt_instrument is only \
+                 valid with kind=\"pt\" or kind=\"both\""
+            );
+            ensure!(
+                !(expected_instrument.is_some() && expected_yt_instrument.is_some()),
+                "{venue} market {market_address} sets both expected_instrument and \
+                 expected_yt_instrument; set only one"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Select the expected instrument string applicable to `token_kind`.
+pub(crate) fn expected_for_kind<'a>(
+    token_kind: PendleTokenKind,
+    expected_instrument: Option<&'a str>,
+    expected_pt_instrument: Option<&'a str>,
+    expected_yt_instrument: Option<&'a str>,
+) -> Option<&'a str> {
+    match token_kind {
+        PendleTokenKind::Pt => expected_pt_instrument.or(expected_instrument),
+        PendleTokenKind::Yt => expected_yt_instrument.or(expected_instrument),
     }
 }
 
@@ -68,46 +127,14 @@ pub(crate) async fn resolve_entries(
     // Refuse duplicate `(market_address, token_kind)` pairs across entries.
     let mut keys = Vec::new();
     for entry in &entries {
-        match entry.kind {
-            RecordedKind::Both => {
-                ensure!(
-                    entry.expected_instrument.is_none(),
-                    "{VENUE} market {} uses kind=\"both\": use expected_pt_instrument / \
-                     expected_yt_instrument instead of expected_instrument",
-                    entry.market_address
-                );
-            }
-            RecordedKind::Pt => {
-                ensure!(
-                    entry.expected_yt_instrument.is_none(),
-                    "{VENUE} market {} uses kind=\"pt\": expected_yt_instrument is only valid \
-                     with kind=\"yt\" or kind=\"both\"",
-                    entry.market_address
-                );
-                ensure!(
-                    !(entry.expected_instrument.is_some()
-                        && entry.expected_pt_instrument.is_some()),
-                    "{VENUE} market {} sets both expected_instrument and expected_pt_instrument; \
-                     set only one",
-                    entry.market_address
-                );
-            }
-            RecordedKind::Yt => {
-                ensure!(
-                    entry.expected_pt_instrument.is_none(),
-                    "{VENUE} market {} uses kind=\"yt\": expected_pt_instrument is only valid \
-                     with kind=\"pt\" or kind=\"both\"",
-                    entry.market_address
-                );
-                ensure!(
-                    !(entry.expected_instrument.is_some()
-                        && entry.expected_yt_instrument.is_some()),
-                    "{VENUE} market {} sets both expected_instrument and expected_yt_instrument; \
-                     set only one",
-                    entry.market_address
-                );
-            }
-        }
+        validate_expected_fields(
+            VENUE,
+            &entry.market_address,
+            entry.kind,
+            entry.expected_instrument.as_deref(),
+            entry.expected_pt_instrument.as_deref(),
+            entry.expected_yt_instrument.as_deref(),
+        )?;
         let addr = entry.market_address.to_ascii_lowercase();
         for &kind in entry.kind.kinds() {
             keys.push((addr.clone(), kind));

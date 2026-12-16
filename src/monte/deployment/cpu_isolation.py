@@ -63,6 +63,7 @@ BUSY_POLL_RECORDERS = frozenset(
         "kucoin_recorder",
         "lighter_recorder",
         "okx_recorder",
+        "pendle_lob_recorder",
         "polymarket_recorder",
         "kalshi_recorder",
         "qfex_recorder",

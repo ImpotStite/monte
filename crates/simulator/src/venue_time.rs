@@ -41,6 +41,8 @@ use std::collections::BTreeMap;
 ///   on receive time (and KuCoin is not yet a simulation venue).
 /// - **Lighter:** some trades' venue time is seconds before they arrive, not
 ///   when they matched.
+/// - **Pendle LOB (`PENDLELOB`):** Socket.IO `"order-book"` snapshots carry no
+///   venue timestamp, so receive time is the only clock.
 /// - **Polymarket:** book updates (`price_change` and post-trade `book`) lead
 ///   `last_trade_price` whose `timestamp` reflects its later publish time (~24 ms
 ///   after match), so receive time is the common clock.
@@ -92,6 +94,7 @@ pub fn supports_venue_time(instrument: &InstrumentId) -> bool {
         | SourceExchange::Univ4
         | SourceExchange::Slipstream
         | SourceExchange::Pendle
+        | SourceExchange::PendleLob
         | SourceExchange::HelloTrade
         | SourceExchange::Travix
         | SourceExchange::Upbit

@@ -1219,6 +1219,16 @@ mod tests {
                 )),
             ),
             (
+                "pendlelob",
+                "143.PT_SUSDE_28JAN2027_9BF15C",
+                MarketDataUpdate::book_snapshot(BookSnapshot::new(
+                    T,
+                    InstrumentId::from("PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C"),
+                    vec![FeedBookLevel::aggregate(0.994158, 1_713_086.0)],
+                    vec![FeedBookLevel::aggregate(0.994577, 1_456_517.0)],
+                )),
+            ),
+            (
                 "pendle",
                 "143.YT_SUSDE_28JAN2027_9BF15C",
                 MarketDataUpdate::trade_update(
