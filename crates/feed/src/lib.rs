@@ -15,6 +15,7 @@ mod decimal_string;
 mod hex_bytes;
 mod level_batch;
 pub mod market_data;
+mod scalars;
 mod side_levels;
 mod source_exchange;
 mod stale_orders;
@@ -22,6 +23,7 @@ pub use aftermath_perps::*;
 pub use book_orders::BookOrders;
 pub use curve::{BookCurves, CurveRange, CurveTable, LevelCurve};
 pub use market_data::*;
+pub use scalars::{FeedScalarUpdate, FeedScalars, ScalarUpdate};
 pub use source_exchange::SourceExchange;
 pub use stale_orders::{OrderKeyedBook, remove_orders_crossed_by};
 
@@ -352,6 +354,7 @@ pub struct FeedSubscriptions(Arc<SubscriberLists>);
 struct SubscriberLists {
     book_update_subscribers: Vec<SignalId>,
     trade_update_subscribers: Vec<SignalId>,
+    scalar_update_subscribers: Vec<SignalId>,
     graph_id: Option<u64>,
     book_update_indices: Vec<usize>,
     trade_update_indices: Vec<usize>,
@@ -361,6 +364,7 @@ impl PartialEq for SubscriberLists {
     fn eq(&self, other: &Self) -> bool {
         self.book_update_subscribers == other.book_update_subscribers
             && self.trade_update_subscribers == other.trade_update_subscribers
+            && self.scalar_update_subscribers == other.scalar_update_subscribers
     }
 }
 
@@ -455,6 +459,15 @@ impl FeedSubscriptions {
         }
     }
 
+    pub fn subscribe_scalar_updates(&mut self, signal_id: impl Into<SignalId>) {
+        let signal_id = signal_id.into();
+        if !self.0.scalar_update_subscribers.contains(&signal_id) {
+            Arc::make_mut(&mut self.0)
+                .scalar_update_subscribers
+                .push(signal_id);
+        }
+    }
+
     pub fn book_update_subscribers(&self) -> &[SignalId] {
         &self.0.book_update_subscribers
     }
@@ -472,6 +485,16 @@ impl FeedSubscriptions {
         &self.0.trade_update_subscribers
     }
 
+    pub fn scalar_update_subscribers(&self) -> &[SignalId] {
+        &self.0.scalar_update_subscribers
+    }
+
+    pub fn contains_subscriber(&self, id: &SignalId) -> bool {
+        self.0.book_update_subscribers.contains(id)
+            || self.0.trade_update_subscribers.contains(id)
+            || self.0.scalar_update_subscribers.contains(id)
+    }
+
     pub fn trade_update_subscriber_indices_for_graph(&self, graph_id: u64) -> Option<&[usize]> {
         if self.0.trade_update_subscribers.is_empty() {
             return Some(&[]);
@@ -487,6 +510,10 @@ impl fmt::Debug for FeedSubscriptions {
         f.debug_struct("FeedSubscriptions")
             .field("book_update_subscribers", &self.0.book_update_subscribers)
             .field("trade_update_subscribers", &self.0.trade_update_subscribers)
+            .field(
+                "scalar_update_subscribers",
+                &self.0.scalar_update_subscribers,
+            )
             .finish()
     }
 }
@@ -497,13 +524,24 @@ pub struct Feed {
     buy_book: BuyBook,
     sell_book: SellBook,
     blockchain_attrs: Option<BlockchainAttrs>,
+    scalars: FeedScalars,
     subscriptions: FeedSubscriptions,
     valid: bool,
+    seen_book_snapshot: bool,
+    seen_finite_scalar: bool,
+    /// Whether a finite scalar update may seed this feed when no book updates
+    /// have arrived. Off by default; enabled only for scalar-only feeds with
+    /// no book/trade subscribers or actors reading their book.
+    seed_on_scalar: bool,
     level_updates: u32,
-    /// Whether `LEVEL_UPDATES_TO_SEED` level updates may seed this feed. False
+    /// Whether `level_updates_to_seed` level updates may seed this feed. False
     /// for a venue that has a whole book coming on its own, which waits for it
     /// instead: see `SourceExchange::feed_waits_for_a_snapshot`.
     level_updates_seed: bool,
+    /// Number of level updates required to seed when `level_updates_seed` is
+    /// true. Defaults to [`LEVEL_UPDATES_TO_SEED`]; `1` seeds immediately on
+    /// the first book update.
+    level_updates_to_seed: u32,
     /// `None` keeps every level, which is what an order feed always does:
     /// its levels carry the venue order ids the simulator queues against.
     max_book_depth_bps: Option<f64>,
@@ -516,10 +554,15 @@ impl Feed {
             buy_book: BuyBook::default(),
             sell_book: SellBook::default(),
             blockchain_attrs: None,
+            scalars: FeedScalars::default(),
             subscriptions: FeedSubscriptions::default(),
             valid: false,
+            seen_book_snapshot: false,
+            seen_finite_scalar: false,
+            seed_on_scalar: false,
             level_updates: 0,
             level_updates_seed: true,
+            level_updates_to_seed: LEVEL_UPDATES_TO_SEED,
             max_book_depth_bps: None,
         }
     }
@@ -534,6 +577,38 @@ impl Feed {
 
     pub fn level_updates_seed(&self) -> bool {
         self.level_updates_seed
+    }
+
+    /// How many level updates seed this feed when `level_updates_seed` is true
+    /// (clamped to at least 1). `1` seeds immediately on the first book update.
+    pub fn with_level_updates_to_seed(mut self, level_updates_to_seed: u32) -> Self {
+        self.level_updates_to_seed = level_updates_to_seed.max(1);
+        self
+    }
+
+    pub fn level_updates_to_seed(&self) -> u32 {
+        self.level_updates_to_seed
+    }
+
+    /// Update the feed's seeding policy in place.
+    pub fn set_seeding(&mut self, level_updates_seed: bool, level_updates_to_seed: u32) {
+        self.level_updates_seed = level_updates_seed;
+        self.level_updates_to_seed = level_updates_to_seed.max(1);
+    }
+
+    /// Whether a finite scalar update may seed this feed before any book data
+    /// arrives. Carried across a snapshot, which rebuilds the feed.
+    pub fn with_seed_on_scalar(mut self, seed_on_scalar: bool) -> Self {
+        self.seed_on_scalar = seed_on_scalar;
+        self
+    }
+
+    pub fn seed_on_scalar(&self) -> bool {
+        self.seed_on_scalar
+    }
+
+    pub fn set_seed_on_scalar(&mut self, seed_on_scalar: bool) {
+        self.seed_on_scalar = seed_on_scalar;
     }
 
     /// How far from the midpoint this feed keeps levels. `None` keeps every
@@ -570,10 +645,15 @@ impl Feed {
             buy_book: BuyBook::new(buy_levels),
             sell_book: SellBook::new(sell_levels),
             blockchain_attrs: None,
+            scalars: FeedScalars::default(),
             subscriptions: FeedSubscriptions::default(),
             valid,
+            seen_book_snapshot: true,
+            seen_finite_scalar: false,
+            seed_on_scalar: false,
             level_updates: 0,
             level_updates_seed: true,
+            level_updates_to_seed: LEVEL_UPDATES_TO_SEED,
             max_book_depth_bps: None,
         }
     }
@@ -704,12 +784,21 @@ impl Feed {
         )
     }
 
+    pub fn max_book_depth_bps(&self) -> Option<f64> {
+        self.max_book_depth_bps
+    }
+
     pub fn apply_book_update(&mut self, update: &BookUpdate) {
         self.apply_book_update_untrimmed(update);
         self.trim_to_depth();
     }
 
     fn apply_book_update_untrimmed(&mut self, update: &BookUpdate) {
+        self.apply_book_update_untrimmed_no_seed(update);
+        self.maybe_seed_after_level_updates();
+    }
+
+    fn apply_book_update_untrimmed_no_seed(&mut self, update: &BookUpdate) {
         self.record_level_update(update);
         match update.side {
             Side::Buy => {
@@ -726,11 +815,27 @@ impl Feed {
     /// What a level update does to the feed besides changing its level.
     fn record_level_update(&mut self, update: &BookUpdate) {
         self.level_updates = self.level_updates.saturating_add(1);
-        if self.level_updates_seed && self.level_updates >= LEVEL_UPDATES_TO_SEED {
+        if self.level_updates_seed
+            && self.level_updates_to_seed > 1
+            && self.level_updates >= self.level_updates_to_seed
+        {
             self.valid = true;
         }
         if let Some(attrs) = update.blockchain_attrs.clone() {
             self.blockchain_attrs = Some(attrs);
+        }
+    }
+
+    /// Immediate seeding (`level_updates_to_seed == 1`) requires at least one
+    /// resting level so a zero-quantity deletion on an empty book does not
+    /// mark an empty feed valid (matching `apply_order_book_update`).
+    fn maybe_seed_after_level_updates(&mut self) {
+        if self.level_updates_seed
+            && self.level_updates_to_seed == 1
+            && self.level_updates >= 1
+            && self.has_book_data()
+        {
+            self.valid = true;
         }
     }
 
@@ -748,7 +853,7 @@ impl Feed {
         let listed = level_batch::listed_orders(&update.updates);
         for level_update in &update.updates {
             match listed[level_batch::side_index(level_update.side)] {
-                ListedOrder::Unordered => self.apply_book_update_untrimmed(level_update),
+                ListedOrder::Unordered => self.apply_book_update_untrimmed_no_seed(level_update),
                 _ => self.record_level_update(level_update),
             }
         }
@@ -777,6 +882,7 @@ impl Feed {
                 ListedOrder::Unordered => {}
             }
         }
+        self.maybe_seed_after_level_updates();
         listed
     }
 
@@ -959,6 +1065,9 @@ impl Feed {
         if let Some(attrs) = book_update.blockchain_attrs.clone() {
             self.blockchain_attrs = Some(attrs);
         }
+        if self.level_updates_seed && self.level_updates_to_seed == 1 && self.has_book_data() {
+            self.valid = true;
+        }
     }
 
     /// Remove the orders `evidence` proves are no longer resting, which a
@@ -1081,8 +1190,15 @@ impl Feed {
     /// order rather than by level and go through `apply_order_book_update`.
     /// Those venues publish an internal snapshot every minute, so they have
     /// one to wait for.
+    /// Scalar-only feeds (with `seed_on_scalar` enabled and no book updates
+    /// seen) seed once at least one finite scalar update has arrived; a leading
+    /// `None` invalidation never seeds the feed.
     pub fn is_valid(&self) -> bool {
         self.valid
+            || (self.seed_on_scalar
+                && !self.seen_book_snapshot
+                && self.level_updates == 0
+                && self.seen_finite_scalar)
     }
 }
 
@@ -2522,6 +2638,52 @@ mod tests {
 
         assert!(feed.has_book_data());
         assert!(!feed.is_valid());
+    }
+
+    #[test]
+    fn immediate_seeding_marks_feed_valid_on_first_book_update() {
+        let mut feed = Feed::new("BINANCE.BTCUSDT")
+            .with_level_updates_seed(true)
+            .with_level_updates_to_seed(1);
+        assert!(!feed.is_valid());
+        feed.apply_book_update(&BookUpdate::new(1, Side::Buy, 100.0, 0.0, 1.0));
+        assert!(feed.is_valid());
+    }
+
+    #[test]
+    fn immediate_seeding_unordered_batch_netting_to_empty_stays_invalid() {
+        let mut feed = Feed::new("BINANCE.BTCUSDT")
+            .with_level_updates_seed(true)
+            .with_level_updates_to_seed(1);
+        let batch = MultiLevelBookUpdate::new(
+            1,
+            vec![
+                BookUpdate::new(1, Side::Buy, 100.0, 0.0, 5.0),
+                BookUpdate::new(1, Side::Buy, 102.0, 0.0, 0.0),
+                BookUpdate::new(1, Side::Buy, 100.0, 5.0, 0.0),
+            ],
+        );
+        feed.apply_multi_level_book_update(&batch);
+        assert!(!feed.has_book_data());
+        assert!(!feed.is_valid());
+    }
+
+    #[test]
+    fn feed_subscriptions_contains_subscriber_checks_all_update_kinds() {
+        let mut subs = FeedSubscriptions::new();
+        let book_id = SignalId::from("Midpoint:b");
+        let trade_id = SignalId::from("TradeAttrImpulse:t");
+        let scalar_id = SignalId::from("ExternalScalar:s");
+        let other_id = SignalId::from("Midpoint:other");
+
+        subs.subscribe_book_updates(book_id.clone());
+        subs.subscribe_trade_updates(trade_id.clone());
+        subs.subscribe_scalar_updates(scalar_id.clone());
+
+        assert!(subs.contains_subscriber(&book_id));
+        assert!(subs.contains_subscriber(&trade_id));
+        assert!(subs.contains_subscriber(&scalar_id));
+        assert!(!subs.contains_subscriber(&other_id));
     }
 
     #[test]

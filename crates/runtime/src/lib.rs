@@ -2,7 +2,8 @@ use monte_config::{ConfigError, KuruVenueConfig, RuntimeConfig, VenueConfig};
 use monte_core::{InstrumentId, InternalOrderId, VenueOrderId};
 use monte_engine::{
     EventLoopConfigError, MarketDataPacket, MarketDataUpdatePayload, SourceExchange,
-    TradeOrderUpdate,
+    TradeOrderUpdate, feed_policy_overrides_from_runtime, feed_policy_overrides_from_settings,
+    merge_feed_policy_overrides,
 };
 use monte_execution::{
     CancelOrderIdentifier, ExecutionVenue, FillLiquidity, LiveOrder, OrderEvent, OrderStatus,
@@ -29,6 +30,7 @@ pub mod hellotrade;
 pub mod hyperliquid;
 pub mod kraken;
 pub mod lighter;
+pub(crate) mod live_feed_health;
 pub mod markout_mark;
 pub mod okx;
 mod onchain;
@@ -37,6 +39,7 @@ pub mod output_access;
 pub mod polymarket;
 pub mod qfex;
 pub mod secrets_env;
+pub mod signal_runner;
 pub mod strategy_simulation;
 pub mod travix;
 pub mod univ3;
@@ -594,11 +597,19 @@ fn build_strategy_engine_inner(
     for (instrument, rules) in order_rules {
         options = options.with_order_rules(instrument, rules);
     }
-    Ok(StrategyEngine::from_config(
+    let mut engine = StrategyEngine::from_config(
         &markout_mark::with_markout_mark_signals(&config.strategy)?,
         &options,
         signal_registry,
-    )?)
+    )?;
+    if !config.feed_overrides.is_empty() {
+        let merged = merge_feed_policy_overrides(
+            feed_policy_overrides_from_settings(&config.strategy.feed_settings),
+            feed_policy_overrides_from_runtime(&config.feed_overrides),
+        );
+        engine.market_data.set_feed_policy_overrides(merged);
+    }
+    Ok(engine)
 }
 
 /// Where a strategy process writes its files when `--output-dir` is not

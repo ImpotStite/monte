@@ -19,6 +19,7 @@ from monte.signals import (
     Constant,
     EMA,
     Expression,
+    ExternalScalar,
     Hold,
     Invalid,
     LinearCombination,
@@ -36,6 +37,7 @@ from monte.signals import (
     deserialize_signal,
     deserialize_signal_closure,
 )
+from monte.signal_sampling import ClockSampler, SignalSamplingSpec
 from monte.strategy import Quoter, Strategy
 
 
@@ -132,6 +134,7 @@ class SignalSerializationTests(unittest.TestCase):
             trade_price,
             TradePacketAccumulatorImpulse("BINANCE.MONUSDTP", "quantity"),
             BlockchainAttr("KURU1.MONUSDC", "BlockNumber"),
+            ExternalScalar("EXT_SYNTH.MONUSDC", "fair_value"),
             MarketDataCounter("KURU1.MONUSDC", "packets"),
             Invalid(),
             time_clock,
@@ -211,6 +214,30 @@ class SignalSerializationTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "missing signal spec"):
             signal_from_dict(json.loads(json.dumps(payload)))
+
+    def test_signal_sampling_spec_serializes_archive_feed_settings(self) -> None:
+        mid = Midpoint("BINANCE.BTCUSDT")
+        spec = SignalSamplingSpec(
+            signals=[mid],
+            samplers=[ClockSampler(interval_ms=1000)],
+            output_signals=[mid],
+            feed_settings={
+                "BINANCE.BTCUSDT": {
+                    "archive_source": "external",
+                    "archive_channel": "bbo",
+                }
+            },
+        )
+        payload = json.loads(spec.to_json())
+        self.assertEqual(
+            payload["feed_settings"],
+            {
+                "BINANCE.BTCUSDT": {
+                    "archive_source": "external",
+                    "archive_channel": "bbo",
+                }
+            },
+        )
 
 
 if __name__ == "__main__":

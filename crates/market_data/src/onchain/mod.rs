@@ -9,6 +9,7 @@
 //! [`speculative`] publishes a second live stream channel from proposed
 //! blocks, with the same venue, to a book of its own.
 pub(crate) mod engine;
+pub(crate) mod event_stream;
 pub(crate) mod files;
 pub(crate) mod live;
 pub(crate) mod proposed_logs;

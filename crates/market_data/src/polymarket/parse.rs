@@ -57,26 +57,40 @@ pub(crate) enum ParsedEvent {
     Ignored,
 }
 
+/// NEX market-feed sequence cursor `(epoch, seq)` carried on `book` snapshots
+/// and `price_changes[]` entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FeedSequence {
+    pub(crate) epoch: String,
+    pub(crate) seq: u64,
+}
+
 #[derive(Debug)]
 pub(crate) struct BookSnapshotMsg {
     pub(crate) asset_id: String,
     pub(crate) timestamp_ns: i64,
     pub(crate) hash: Option<String>,
+    pub(crate) sequence: Option<FeedSequence>,
     pub(crate) tick_size: Option<String>,
     pub(crate) bids: Vec<Level>,
     pub(crate) asks: Vec<Level>,
+}
+
+/// Keep each level with its metadata until sequence validation accepts it.
+#[derive(Debug)]
+pub(crate) struct PriceChange {
+    pub(crate) level: LevelChange,
+    pub(crate) sequence: Option<FeedSequence>,
+    pub(crate) hash: Option<String>,
+    pub(crate) reported_best_bid: ReportedBbo,
+    pub(crate) reported_best_ask: ReportedBbo,
 }
 
 #[derive(Debug)]
 pub(crate) struct AssetPriceChanges {
     pub(crate) asset_id: String,
     pub(crate) timestamp_ns: i64,
-    pub(crate) hash: Option<String>,
-    /// Expected best bid after applying `changes`, as reported by the venue.
-    pub(crate) reported_best_bid: ReportedBbo,
-    /// Expected best ask after applying `changes`, as reported by the venue.
-    pub(crate) reported_best_ask: ReportedBbo,
-    pub(crate) changes: Vec<LevelChange>,
+    pub(crate) changes: Vec<PriceChange>,
 }
 
 #[derive(Debug)]
@@ -88,6 +102,63 @@ pub(crate) struct ParsedTrade {
     pub(crate) size: f64,
     pub(crate) trade_id: String,
     pub(crate) fee_rate_bps: Option<String>,
+}
+
+fn deserialize_opt_u64<'de, D>(deserializer: D) -> std::result::Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct OptU64Visitor;
+
+    impl<'de> serde::de::Visitor<'de> for OptU64Visitor {
+        type Value = Option<u64>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("null, unsigned integer, or stringified unsigned integer")
+        }
+
+        fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D2>(self, deserializer: D2) -> std::result::Result<Self::Value, D2::Error>
+        where
+            D2: serde::Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_u64<E>(self, v: u64) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+
+        fn visit_str<E>(self, s: &str) -> std::result::Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                trimmed.parse::<u64>().map(Some).map_err(E::custom)
+            }
+        }
+    }
+
+    deserializer.deserialize_option(OptU64Visitor)
+}
+
+fn parse_feed_sequence(epoch: Option<&str>, seq: Option<u64>) -> Option<FeedSequence> {
+    let epoch = epoch.map(str::trim).filter(|e| !e.is_empty())?;
+    let seq = seq?;
+    Some(FeedSequence {
+        epoch: epoch.to_string(),
+        seq,
+    })
 }
 
 #[derive(Deserialize)]
@@ -109,6 +180,10 @@ struct WsBookMsg<'a> {
     #[serde(default)]
     hash: Option<&'a str>,
     #[serde(default)]
+    epoch: Option<&'a str>,
+    #[serde(default, deserialize_with = "deserialize_opt_u64")]
+    seq: Option<u64>,
+    #[serde(default)]
     tick_size: Option<&'a str>,
     #[serde(default, borrow)]
     bids: Vec<WsBookLevel<'a>>,
@@ -124,6 +199,10 @@ struct WsPriceChangeEntry<'a> {
     side: &'a str,
     #[serde(default)]
     hash: Option<&'a str>,
+    #[serde(default)]
+    epoch: Option<&'a str>,
+    #[serde(default, deserialize_with = "deserialize_opt_u64")]
+    seq: Option<u64>,
     #[serde(default)]
     best_bid: Option<&'a str>,
     #[serde(default)]
@@ -214,6 +293,7 @@ fn parse_event_object(raw: &str) -> Result<ParsedEvent> {
                 asset_id: msg.asset_id.to_string(),
                 timestamp_ns,
                 hash: msg.hash.filter(|h| !h.is_empty()).map(str::to_string),
+                sequence: parse_feed_sequence(msg.epoch, msg.seq),
                 tick_size: msg
                     .tick_size
                     .map(str::trim)
@@ -239,6 +319,7 @@ fn parse_event_object(raw: &str) -> Result<ParsedEvent> {
                 let best_bid = parse_reported_bbo(entry.best_bid, "price_change best_bid")?;
                 let best_ask = parse_reported_bbo(entry.best_ask, "price_change best_ask")?;
                 let hash = entry.hash.filter(|h| !h.is_empty()).map(str::to_string);
+                let sequence = parse_feed_sequence(entry.epoch, entry.seq);
 
                 let bucket = grouped
                     .entry(entry.asset_id.to_string())
@@ -247,22 +328,16 @@ fn parse_event_object(raw: &str) -> Result<ParsedEvent> {
                         AssetPriceChanges {
                             asset_id: entry.asset_id.to_string(),
                             timestamp_ns,
-                            hash: None,
-                            reported_best_bid: ReportedBbo::Absent,
-                            reported_best_ask: ReportedBbo::Absent,
                             changes: Vec::new(),
                         }
                     });
-                if hash.is_some() {
-                    bucket.hash = hash;
-                }
-                if !matches!(best_bid, ReportedBbo::Absent) {
-                    bucket.reported_best_bid = best_bid;
-                }
-                if !matches!(best_ask, ReportedBbo::Absent) {
-                    bucket.reported_best_ask = best_ask;
-                }
-                bucket.changes.push(LevelChange { side, price, size });
+                bucket.changes.push(PriceChange {
+                    level: LevelChange { side, price, size },
+                    sequence,
+                    hash,
+                    reported_best_bid: best_bid,
+                    reported_best_ask: best_ask,
+                });
             }
             let events = order
                 .into_iter()

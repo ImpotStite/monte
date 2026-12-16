@@ -582,3 +582,69 @@ async fn a_proposal_applied_from_incomplete_receipts_resyncs_when_it_finalizes()
         .concat()
     );
 }
+
+#[tokio::test]
+async fn an_explicit_abandonment_resyncs_an_applied_proposal_and_drops_pending_ones() {
+    let mut harness = Harness::new("explicit_abandoned", chain(&[(101, 1)])).await;
+    harness.propose(101, "0xabandoned", &canonical_hash(100));
+    harness.apply_next(1);
+    harness.propose(101, &canonical_hash(101), &canonical_hash(100));
+    harness.propose(102, "0xpending_bad", &canonical_hash(101));
+
+    // Dropping an unapplied pending proposal does not resync.
+    harness
+        .speculator
+        .on_abandoned(&harness.engine, 102, "0xpending_bad");
+    assert_eq!(
+        harness.proposed_sent(),
+        [&STARTED[..], &["trade a 1", "trade b 1"]].concat()
+    );
+
+    // Abandoning an applied proposal immediately resyncs to the finalized base,
+    // leaving the winning pending proposal ready to apply.
+    harness
+        .speculator
+        .on_abandoned(&harness.engine, 101, "0xabandoned");
+    assert_eq!(
+        harness.proposed_sent(),
+        [
+            &STARTED[..],
+            &["trade a 1", "trade b 1"],
+            &["session", "snapshot a 0", "snapshot b 0"],
+        ]
+        .concat()
+    );
+    assert_eq!(
+        harness.speculator.next_fetch().map(|b| b.hash),
+        Some(canonical_hash(101))
+    );
+    harness.apply_next(1);
+    harness.finalize(101).await;
+    assert_eq!(
+        harness.proposed_sent(),
+        [
+            &STARTED[..],
+            &["trade a 1", "trade b 1"],
+            &["session", "snapshot a 0", "snapshot b 0"],
+            &["trade a 1", "trade b 1"],
+        ]
+        .concat(),
+        "winning proposal applied once and confirmed on finalize"
+    );
+}
+
+#[tokio::test]
+async fn on_proposed_and_give_up_compare_hashes_case_insensitively() {
+    let mut harness = Harness::new("case_insensitive_pending", chain(&[(101, 1)])).await;
+    let lower = "0x0000000000000000000000000000000000000000000000000000000000000abc";
+    let upper = "0x0000000000000000000000000000000000000000000000000000000000000ABC";
+    harness.propose(101, lower, &canonical_hash(100));
+    harness.propose(101, upper, &canonical_hash(100));
+    let mut next = harness.speculator.next_fetch().expect("pending proposal");
+    next.hash = upper.to_owned();
+    harness.speculator.give_up(&next);
+    assert!(
+        harness.speculator.next_fetch().is_none(),
+        "duplicate mixed-case proposal must be deduplicated and removed by give_up"
+    );
+}

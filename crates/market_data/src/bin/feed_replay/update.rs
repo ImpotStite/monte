@@ -75,6 +75,10 @@ pub(crate) fn update_to_string(update: &MarketDataUpdate) -> String {
         fields.push(("trade_price", format_quantity(update.price)));
         fields.push(("trade_size", format_quantity(update.size)));
     }
+    if let Some(update) = update.as_scalar_update() {
+        fields.push(("scalar_key", update.key.clone()));
+        fields.push(("scalar_value", optional_quantity(update.value)));
+    }
     append_source_leaf_fields(&mut fields, update);
 
     let mut lines: Vec<String> = fields
@@ -128,6 +132,7 @@ fn update_type(update: &MarketDataUpdate) -> &'static str {
         MarketDataUpdatePayload::TradeOrder(_) => "TradeOrderUpdate",
         MarketDataUpdatePayload::PublicTrade(_) => "PublicTradeUpdate",
         MarketDataUpdatePayload::AccountTrade(_) => "AccountTradeUpdate",
+        MarketDataUpdatePayload::Scalar(_) => "ScalarUpdate",
         MarketDataUpdatePayload::OrderLifecycle(_) => "OrderLifecycleUpdate",
     }
 }

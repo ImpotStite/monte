@@ -922,20 +922,36 @@ impl<V: LiveVenue> LiveRuntime<V> {
         // The packet's `now_ns`, cycles, feed checks and logs all read this
         // one time, not the recorder's clock the packet carries.
         let now = self.runner.engine.market_data.set_live_now_ns(received_ns);
+        let crossed_before = self.runner.engine.crossed_feeds().clone();
         // Marked before the packet is applied, so data the strategy cannot
         // trust never prices an order, and recovering releases the hold in the
-        // same cycle.
-        // A snapshot the filter below drops as not from its recorder, or a
-        // repeated/older off-chain timestamp (such as a synthetic minute book
-        // image), says nothing new about feed freshness, so it is left out.
-        let age_change = match !self.feed_silence.last_envelope_was_new(packet.instrument())
-            || is_unexpected_snapshot(&packet, &self.runner.engine.market_data)
-        {
-            true => None,
-            false => update_feed_age(&mut self.runner.engine.market_data, &packet, envelope, now),
+        // same cycle. Strictly older out-of-order off-chain packets are dropped
+        // before mutating the book, while repeated timestamps (minute images)
+        // and unexpected venue snapshots skip feed-age checks.
+        let (packet, age_change, unexpected_snapshots) = match self.feed_sequences.prepare_packet(
+            &mut self.runner.engine.market_data,
+            packet,
+            envelope,
+            now,
+            &mut self.feed_silence,
+        ) {
+            crate::live_feed_health::PreparePacketOutcome::DroppedOutOfOrder(report) => {
+                if let Some(drop) = report {
+                    let message = out_of_order_drop_message(&drop);
+                    println!("live {message}");
+                    self.strategy_log.warn(now, message);
+                }
+                return Ok(cycles);
+            }
+            crate::live_feed_health::PreparePacketOutcome::Processed {
+                packet,
+                age_change,
+                unexpected_snapshots,
+            } => (packet, age_change, unexpected_snapshots),
         };
-        let fresh_again = age_change.as_ref().is_some_and(|hold| !hold.holds);
-        if let Some(hold) = age_change
+        let age_hold = age_change.map(feed_age_change_to_hold);
+        let fresh_again = age_hold.as_ref().is_some_and(|hold| !hold.holds);
+        if let Some(hold) = age_hold
             && let Some(trigger) = report_feed_hold(
                 &hold,
                 "live",
@@ -950,15 +966,9 @@ impl<V: LiveVenue> LiveRuntime<V> {
                     .map_err(|error| CliError::Live(format!("{error:?}")))?,
             );
         }
-        let crossed_before = self.runner.engine.crossed_feeds().clone();
-        let packet = without_seeded_recorder_snapshots(
-            packet,
-            &self.runner.engine.market_data,
-            &mut self.feed_sequences,
-        );
-        if !self.feed_sequences.errors.is_empty() {
-            report_snapshot_errors(
-                &mut self.feed_sequences,
+        if !unexpected_snapshots.is_empty() {
+            report_snapshot_drops(
+                &unexpected_snapshots,
                 "live",
                 &mut self.strategy_log,
                 &mut self.status_dirty,
@@ -1039,7 +1049,7 @@ impl<V: LiveVenue> LiveRuntime<V> {
     /// for, then the cycle a released feed hold is owed, then a PnL-mark
     /// resume or trading hours boundary.
     #[cfg(test)]
-    fn on_timed_event(&mut self, now: u64) -> Result<Vec<StrategyEngineCycle>, CliError> {
+    pub(super) fn on_timed_event(&mut self, now: u64) -> Result<Vec<StrategyEngineCycle>, CliError> {
         self.on_timed_event_with_silence_check(now, true)
     }
 

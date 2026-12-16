@@ -36,7 +36,7 @@ use dotenvy::dotenv;
 use futures_util::{Sink, SinkExt, StreamExt};
 use monte_venues::polymarket;
 use parse::{
-    AssetPriceChanges, BookSnapshotMsg, ParsedEvent, ParsedTrade, PolymarketPayload,
+    AssetPriceChanges, BookSnapshotMsg, FeedSequence, ParsedEvent, ParsedTrade, PolymarketPayload,
     PolymarketTradeExtra, ReportedBbo, parse_message,
 };
 use serde_json::json;
@@ -259,6 +259,11 @@ impl App {
         for chunk in token_ids.chunks(SUBSCRIBE_CHUNK_SIZE) {
             self.send_asset_op(ws, chunk, "unsubscribe").await?;
             self.send_asset_op(ws, chunk, "subscribe").await?;
+            for id in chunk {
+                if let Some(market) = self.markets.get_mut(id) {
+                    market.sequence_resubscribe_pending = false;
+                }
+            }
         }
         Ok(())
     }
@@ -370,6 +375,26 @@ impl App {
         let Some(market) = self.markets.get_mut(&snap.asset_id) else {
             return;
         };
+        // Frames drained before sending a required sequence resubscription
+        // can predate the missed change, even if newer than our last cursor.
+        if market.sequence_resubscribe_pending {
+            return;
+        }
+        // Ignore stale book snapshots from the same NEX publisher epoch, even
+        // while `market.synced == false` (resyncing), so an already-in-flight
+        // stale snapshot cannot rewind the cursor or cancel the queued resubscribe.
+        if let (
+            BookCursor::Sequenced {
+                epoch: cur_epoch,
+                seq: cur_seq,
+            },
+            Some(snap_seq),
+        ) = (&market.cursor, &snap.sequence)
+            && cur_epoch == &snap_seq.epoch
+            && snap_seq.seq < *cur_seq
+        {
+            return;
+        }
         // A full venue snapshot supersedes any half-applied sweep and cancels a
         // queued mismatch resubscribe if an authoritative snapshot was already in
         // flight. `consecutive_mismatches` is intentionally left intact here so
@@ -378,6 +403,10 @@ impl App {
         market.pending = None;
         market.book.reset(&snap.bids, &snap.asks);
         market.synced = true;
+        market.cursor = match snap.sequence {
+            Some(FeedSequence { epoch, seq }) => BookCursor::Sequenced { epoch, seq },
+            None => BookCursor::Unsequenced,
+        };
         market.last_book_received_ns = Some(received_timestamp_ns);
         market.next_image_ns = Some(next_image_ns(received_timestamp_ns));
         if let Some(tick_size) = snap.tick_size {
@@ -401,9 +430,121 @@ impl App {
         let Some(market) = self.markets.get_mut(&delta.asset_id) else {
             return Ok(());
         };
-        if !market.synced {
+        // Apply NEX `(epoch, seq)` cursor validation to each change in order:
+        // drop duplicates (`seq <= cur_seq`), adopt the first sequenced entry
+        // after an unsequenced cached snapshot, and resync on epoch change,
+        // sequence gap, or unsequenced entry after a sequenced cursor.
+        // Derive batch BBO/hash strictly from accepted entries so dropped
+        // duplicates never pollute BBO verification.
+        let mut accepted = Vec::with_capacity(delta.changes.len());
+        let mut accepted_hash: Option<String> = None;
+        let mut accepted_best_bid = ReportedBbo::Absent;
+        let mut accepted_best_ask = ReportedBbo::Absent;
+        let mut resync: Option<(String, bool)> = None;
+        for change in delta.changes {
+            if !market.synced || resync.is_some() {
+                // Drop the rest of a gapped batch and subsequent updates, but
+                // remember how fresh a same-epoch recovery snapshot must be.
+                if let (BookCursor::Sequenced { epoch, seq }, Some(observed)) =
+                    (&mut market.cursor, change.sequence)
+                    && *epoch == observed.epoch
+                {
+                    *seq = (*seq).max(observed.seq);
+                }
+                continue;
+            }
+            let keep = match (&mut market.cursor, change.sequence) {
+                (BookCursor::Unsequenced, None) => true,
+                (BookCursor::Unsequenced, Some(FeedSequence { epoch, seq })) => {
+                    market.cursor = BookCursor::Sequenced { epoch, seq };
+                    true
+                }
+                (
+                    BookCursor::Sequenced {
+                        epoch: cur_epoch,
+                        seq: cur_seq,
+                    },
+                    None,
+                ) => {
+                    resync = Some((
+                        format!(
+                            "unsequenced price_change after sequenced cursor ({cur_epoch}:{cur_seq})"
+                        ),
+                        true,
+                    ));
+                    continue;
+                }
+                (
+                    BookCursor::Sequenced {
+                        epoch: cur_epoch,
+                        seq: cur_seq,
+                    },
+                    Some(FeedSequence { epoch, seq }),
+                ) => {
+                    if epoch != *cur_epoch {
+                        // Expected publisher restart: resync without counting a mismatch strike.
+                        resync = Some((
+                            format!(
+                                "NEX publisher epoch changed ({cur_epoch}:{cur_seq} -> {epoch}:{seq})"
+                            ),
+                            false,
+                        ));
+                        // A recovery snapshot from the new publisher must
+                        // cover the update that exposed the restart.
+                        *cur_epoch = epoch;
+                        *cur_seq = seq;
+                        continue;
+                    }
+                    if seq <= *cur_seq {
+                        false
+                    } else if seq == cur_seq.saturating_add(1) {
+                        *cur_seq = seq;
+                        true
+                    } else {
+                        resync = Some((
+                            format!(
+                                "NEX sequence gap on epoch {cur_epoch}: expected {}, got {seq}",
+                                cur_seq.saturating_add(1)
+                            ),
+                            true,
+                        ));
+                        // While unseeded, use the observed gap as a lower
+                        // bound for delayed same-epoch recovery snapshots.
+                        *cur_seq = seq;
+                        continue;
+                    }
+                }
+                (BookCursor::None, _) => {
+                    return Ok(());
+                }
+            };
+            if keep {
+                if change.hash.is_some() {
+                    accepted_hash = change.hash;
+                }
+                if !matches!(change.reported_best_bid, ReportedBbo::Absent) {
+                    accepted_best_bid = change.reported_best_bid;
+                }
+                if !matches!(change.reported_best_ask, ReportedBbo::Absent) {
+                    accepted_best_ask = change.reported_best_ask;
+                }
+                accepted.push(change.level);
+            }
+        }
+        if let Some((reason, count_strike)) = resync {
+            market.sequence_resubscribe_pending = true;
+            return self.trigger_resync(
+                &delta.asset_id,
+                delta.timestamp_ns,
+                received_timestamp_ns,
+                &reason,
+                count_strike,
+            );
+        }
+        if accepted.is_empty() {
             return Ok(());
         }
+
         // Polymarket emits multi-level sweeps and crossing matches as several
         // consecutive `price_change` frames carrying the same venue `timestamp`
         // and final post-match `best_bid`/`best_ask` (immediately followed by a
@@ -423,20 +564,20 @@ impl App {
             );
         }
 
-        market.book.apply(&delta.changes);
+        market.book.apply(&accepted);
         let matched = bbo_matches(
             market.book.best_bid(),
             market.book.best_ask(),
-            delta.reported_best_bid,
-            delta.reported_best_ask,
+            accepted_best_bid,
+            accepted_best_ask,
         );
         if matched {
             let (changes, book_hash) = match market.pending.take() {
                 Some(mut pending) => {
-                    pending.changes.extend(delta.changes);
-                    (pending.changes, delta.hash.or(pending.book_hash))
+                    pending.changes.extend(accepted);
+                    (pending.changes, accepted_hash.or(pending.book_hash))
                 }
-                None => (delta.changes, delta.hash),
+                None => (accepted, accepted_hash),
             };
             market.consecutive_mismatches = 0;
             market.last_book_received_ns = Some(received_timestamp_ns);
@@ -451,23 +592,23 @@ impl App {
 
         let overflowed = match market.pending.as_mut() {
             Some(pending) => {
-                pending.changes.extend(delta.changes);
-                pending.reported_best_bid = delta.reported_best_bid;
-                pending.reported_best_ask = delta.reported_best_ask;
-                if delta.hash.is_some() {
-                    pending.book_hash = delta.hash;
+                pending.changes.extend(accepted);
+                pending.reported_best_bid = accepted_best_bid;
+                pending.reported_best_ask = accepted_best_ask;
+                if accepted_hash.is_some() {
+                    pending.book_hash = accepted_hash;
                 }
                 pending.changes.len() > MAX_PENDING_CHANGES
             }
             None => {
-                let overflow = delta.changes.len() > MAX_PENDING_CHANGES;
+                let overflow = accepted.len() > MAX_PENDING_CHANGES;
                 market.pending = Some(PendingBatch {
                     timestamp_ns: delta.timestamp_ns,
                     received_timestamp_ns,
-                    book_hash: delta.hash,
-                    reported_best_bid: delta.reported_best_bid,
-                    reported_best_ask: delta.reported_best_ask,
-                    changes: delta.changes,
+                    book_hash: accepted_hash,
+                    reported_best_bid: accepted_best_bid,
+                    reported_best_ask: accepted_best_ask,
+                    changes: accepted,
                 });
                 overflow
             }
@@ -524,29 +665,52 @@ impl App {
         reported_best_bid: ReportedBbo,
         reported_best_ask: ReportedBbo,
     ) -> Result<()> {
+        let Some(market) = self.markets.get(asset_id) else {
+            return Ok(());
+        };
+        let reason = format!(
+            "BBO mismatch (local=({:?}, {:?}), reported=({reported_best_bid:?}, {reported_best_ask:?}))",
+            market.book.best_bid(),
+            market.book.best_ask(),
+        );
+        self.trigger_resync(asset_id, timestamp_ns, received_timestamp_ns, &reason, true)
+    }
+
+    fn trigger_resync(
+        &mut self,
+        asset_id: &str,
+        timestamp_ns: i64,
+        received_timestamp_ns: i64,
+        reason: &str,
+        count_strike: bool,
+    ) -> Result<()> {
         let Some(market) = self.markets.get_mut(asset_id) else {
             return Ok(());
         };
-        market.consecutive_mismatches += 1;
-        let local_bid = market.book.best_bid();
-        let local_ask = market.book.best_ask();
-        if market.consecutive_mismatches >= MAX_CONSECUTIVE_MISMATCHES {
-            bail!(
-                "Polymarket {} book hit {} consecutive BBO mismatches \
-                 (local=({local_bid:?}, {local_ask:?}), \
-                 reported=({reported_best_bid:?}, {reported_best_ask:?}))",
+        if count_strike {
+            market.consecutive_mismatches += 1;
+            if market.consecutive_mismatches >= MAX_CONSECUTIVE_MISMATCHES {
+                bail!(
+                    "Polymarket {} book hit {} consecutive resync failures ({reason})",
+                    market.config.instrument,
+                    market.consecutive_mismatches,
+                );
+            }
+            eprintln!(
+                "Polymarket {} book {reason} ({}/{}); resubscribing",
+                market.config.instrument, market.consecutive_mismatches, MAX_CONSECUTIVE_MISMATCHES,
+            );
+        } else {
+            eprintln!(
+                "Polymarket {} book {reason}; resubscribing",
                 market.config.instrument,
-                market.consecutive_mismatches,
             );
         }
-        eprintln!(
-            "Polymarket {} book BBO mismatch ({}/{}): local=({local_bid:?}, {local_ask:?}), \
-             reported=({reported_best_bid:?}, {reported_best_ask:?}); resubscribing",
-            market.config.instrument, market.consecutive_mismatches, MAX_CONSECUTIVE_MISMATCHES,
-        );
         market.book.clear();
         market.pending = None;
         market.synced = false;
+        // Preserve `market.cursor` while resyncing so `handle_book_snapshot`
+        // still rejects stale in-flight snapshots from the same epoch.
         market.next_image_ns = None;
         market.last_book_received_ns = None;
         // Emit an empty snapshot marker so live and replay consumers unseed
@@ -679,10 +843,25 @@ struct PendingBatch {
     changes: Vec<LevelChange>,
 }
 
+/// Per-asset NEX market-feed sequence cursor.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum BookCursor {
+    /// No book snapshot yet (or currently resyncing).
+    #[default]
+    None,
+    /// Snapshot received without `epoch`/`seq` (cached snapshot or legacy feed);
+    /// adopts the first sequenced `price_change` entry's `(epoch, seq)`.
+    Unsequenced,
+    /// Latest observed counter, also the snapshot floor during resync.
+    Sequenced { epoch: String, seq: u64 },
+}
+
 struct MarketRuntime {
     config: MarketConfig,
     book: LocalBook,
     synced: bool,
+    cursor: BookCursor,
+    sequence_resubscribe_pending: bool,
     pending: Option<PendingBatch>,
     consecutive_mismatches: u32,
     next_image_ns: Option<i64>,
@@ -742,6 +921,8 @@ impl MarketRuntime {
             config,
             book: LocalBook::default(),
             synced: false,
+            cursor: BookCursor::None,
+            sequence_resubscribe_pending: false,
             pending: None,
             consecutive_mismatches: 0,
             next_image_ns: None,

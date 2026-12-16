@@ -29,6 +29,7 @@ pub mod extended;
 mod extended_merger;
 pub mod feed_thread;
 pub mod gate;
+pub mod generic_archive;
 pub mod hellotrade;
 pub mod hyperliquid;
 pub mod instrument_list;

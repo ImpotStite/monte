@@ -8,8 +8,8 @@ use crate::{
 };
 use monte_actors::{ActorOrderEvent, ActorOrderEventKind, OrderIntent, StrategyMode};
 use monte_config::{PnlMarkSignalConfig, StrategyConfig};
+use monte_core::venue_capabilities::venue_capabilities_for_instrument;
 use monte_core::{ActorId, BookEvent, InstrumentId, SignalId, Timestamp};
-use monte_engine::max_book_depth_bps_from_settings;
 use monte_execution::{
     LiveOrder, OrderEvent, OrderManager, OrderManagerError, OrderRequest, actor_order_status,
 };
@@ -189,8 +189,11 @@ impl StrategyEngine {
             &config.feeds,
             signal_registry,
         )?;
-        market_data.set_max_book_depth_bps(max_book_depth_bps_from_settings(&config.feed_settings));
+        market_data.apply_feed_settings(&config.feed_settings);
         let strategy = StrategyRuntime::from_config(config, options)?;
+        for instrument in strategy.traded_instruments() {
+            market_data.set_feed_seed_on_scalar(&instrument, false);
+        }
         let pnl_mark_signals = pnl_mark_signals_for_config(config, options)?;
         if pnl_mark_signals.is_empty() {
             return Err(StrategyEngineBuildError::MissingPnlMarkSignal);
@@ -886,6 +889,22 @@ impl StrategyEngine {
     ) -> Result<(StrategyEngineOrderEventCycle, Option<ActorOrderEvent>), OrderManagerError> {
         let timestamp = event.timestamp();
         let response_order_event = event.clone();
+        // Applying a cancel rejection clears replaced_by. A venue refusal
+        // routed to a superseded version also identifies the surviving quote.
+        let shared_cancel_refused = matches!(
+            &event,
+            OrderEvent::CancelRejected {
+                reason: monte_execution::RejectReason::VenueError(_)
+                    | monte_execution::RejectReason::RateLimited(_),
+                ..
+            }
+        ) && self
+            .order_manager
+            .live_order(event.internal_order_id())
+            .is_some_and(|order| {
+                order.replaced_by.is_some()
+                    && venue_capabilities_for_instrument(&order.instrument).pipelines_modifies()
+            });
         let applied_order_event = self.order_manager.apply_order_event(event)?;
         let mut metrics = None;
         let mut fill_record = None;
@@ -958,10 +977,13 @@ impl StrategyEngine {
             // Marked before the Actors run, so a fill that takes drawdown past
             // a limit changes the mode they see.
             metrics = Some(self.mark_to_fair_value_from(fair_values, timestamp));
-            actor_order_event = Some(actor_order_event_from_execution(
-                applied_order_event,
-                &order,
-            ));
+            let mut actor_event = actor_order_event_from_execution(applied_order_event, &order);
+            if shared_cancel_refused {
+                // Only the Actor needs the recheck. Keep the actual refusal
+                // for rate-limit backoff, cancel policy and response records.
+                actor_event.event = ActorOrderEventKind::ModifyOvertaken;
+            }
+            actor_order_event = Some(actor_event);
         }
         let metrics =
             metrics.unwrap_or_else(|| self.mark_to_fair_value_from(fair_values, timestamp));
@@ -1841,6 +1863,10 @@ fn actor_order_event_kind(event: &OrderEvent) -> ActorOrderEventKind {
             reason: reason.to_string(),
         },
         OrderEvent::CancelAccepted { .. } => ActorOrderEventKind::CancelAccepted,
+        OrderEvent::CancelRejected {
+            reason: monte_execution::RejectReason::ModifyOvertaken,
+            ..
+        } => ActorOrderEventKind::ModifyOvertaken,
         OrderEvent::CancelRejected { reason, .. } => ActorOrderEventKind::CancelRejected {
             reason: reason.to_string(),
         },

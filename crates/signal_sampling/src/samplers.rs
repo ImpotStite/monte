@@ -152,8 +152,10 @@ impl BookSamplerState {
     fn on_market_data_cycle(&mut self, cycle: &MarketDataEngineCycle, bbo: &SampleBbo) -> bool {
         // A synthetic cycle, the book a trade has changed, by cleaning a level
         // or proving resting orders stale, is a book change like any other.
-        if matches!(cycle, MarketDataEngineCycle::Trade { .. })
-            || cycle.instrument() != &self.instrument
+        if !matches!(
+            cycle,
+            MarketDataEngineCycle::Book { .. } | MarketDataEngineCycle::MultiLevelBook { .. }
+        ) || cycle.instrument() != &self.instrument
         {
             return false;
         }

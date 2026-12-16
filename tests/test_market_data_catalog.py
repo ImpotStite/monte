@@ -480,6 +480,97 @@ class MarketDataCatalogTests(unittest.TestCase):
                     f"{exchange}.{symbol}",
                 )
 
+    def test_external_archive_partitions_resolve_and_preserve_channel(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            default_segment = self._write_avro(
+                market_data_root
+                / "external"
+                / "ext_synth"
+                / "monusdc"
+                / "default"
+                / "2026"
+                / "11"
+                / "23"
+                / "100_200.avro",
+                _avro_header(
+                    {
+                        "market_definition": json.dumps(
+                            {"instrument": "EXT_SYNTH.MONUSDC", "channel": "default"}
+                        ).encode()
+                    }
+                ),
+            )
+            bbo_segment = self._write_avro(
+                market_data_root
+                / "external"
+                / "ext_quote"
+                / "btcusdc"
+                / "bbo"
+                / "2026"
+                / "11"
+                / "23"
+                / "300_400.avro",
+                _avro_header(
+                    {
+                        "market_definition": json.dumps(
+                            {"instrument": "EXT_QUOTE.BTCUSDC", "channel": "bbo"}
+                        ).encode()
+                    }
+                ),
+            )
+
+            default_key, default_stream = classify_partition(
+                ("external", "ext_synth", "monusdc", "default"),
+                segment_path=default_segment,
+            )
+            self.assertEqual(default_key.instrument_id, "EXT_SYNTH.MONUSDC")
+            self.assertEqual(default_key.channel, "default")
+            self.assertEqual(default_stream, "events")
+
+            bbo_key, bbo_stream = classify_partition(
+                ("external", "ext_quote", "btcusdc", "bbo"),
+                segment_path=bbo_segment,
+            )
+            self.assertEqual(bbo_key.instrument_id, "EXT_QUOTE.BTCUSDC")
+            self.assertEqual(bbo_key.channel, "bbo")
+            self.assertEqual(bbo_stream, "events")
+
+            # Missing header or mismatched exchange must stay unresolved.
+            with self.assertRaises(UnresolvedMarketError):
+                classify_partition(("external", "ext_synth", "monusdc", "default"))
+            mismatched = self._write_avro(
+                root / "mismatch" / "external" / "ext_synth" / "monusdc" / "default"
+                / "2026" / "11" / "23" / "100_200.avro",
+                _avro_header(
+                    {"market_definition": json.dumps({"instrument": "OTHER.MONUSDC"}).encode()}
+                ),
+            )
+            with self.assertRaises(UnresolvedMarketError):
+                classify_partition(
+                    ("external", "ext_synth", "monusdc", "default"),
+                    segment_path=mismatched,
+                )
+
+            summary = build_catalog(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+            )
+            self.assertEqual(summary.scanned_files, 2)
+            self.assertEqual(summary.cataloged_segments, 2)
+            self.assertTrue(
+                (
+                    catalog_root / "EXT_SYNTH" / "MONUSDC" / "default" / "2026-11-23" / "manifest.json"
+                ).exists()
+            )
+            self.assertTrue(
+                (
+                    catalog_root / "EXT_QUOTE" / "BTCUSDC" / "bbo" / "2026-11-23" / "manifest.json"
+                ).exists()
+            )
+
     def test_header_symbol_reads_only_the_market_definition(self) -> None:
         with TemporaryDirectory() as tmp:
             path = self._write_avro(
@@ -521,6 +612,8 @@ class MarketDataCatalogTests(unittest.TestCase):
             "okx/swap/events/MON-USDT-SWAP": "OKX.MONUSDTP",
             "lighter/perp/events/BTC": "LIGHTER.BTCUSDCP",
             "binance/usdm/events/XAUTUSDT": "BINANCE.XAUTUSDTP",
+            "external/ext_synth/monusdc/default": "EXT_SYNTH.MONUSDC",
+            "external/ext_synth/macro/default": "EXT_SYNTH.MACRO",
             "slipstream/99901/incremental/0x97796d80b6a1db78632f7451196b04f307329eb6": "SLIPSTREAM.99901.HYPEUSDC_100",
             "slipstream/99901/snapshot/0x97796d80b6a1db78632f7451196b04f307329eb6": "SLIPSTREAM.99901.HYPEUSDC_100",
             "pendle/143/incremental/0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b_pt": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
@@ -534,6 +627,59 @@ class MarketDataCatalogTests(unittest.TestCase):
                 segment = sorted((fixtures / market_dir).rglob("*.avro"))[0]
                 key, _ = classify_partition(tuple(market_dir.split("/")), segment_path=segment)
                 self.assertEqual(key.instrument_id, instrument)
+
+    def test_external_builtin_venue_default_channel_does_not_collide_with_native(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            native_seg = self._write_avro(
+                market_data_root / "binance" / "usdm" / "events" / "BTCUSDT" / "2026" / "06" / "02"
+                / "100_200.avro",
+                _avro_header(
+                    {
+                        "market_definition": json.dumps(
+                            {"instrument": "BINANCE.BTCUSDT"}
+                        ).encode(),
+                    }
+                ),
+            )
+            ext_seg = self._write_avro(
+                market_data_root / "external" / "binance" / "btcusdt" / "default" / "2026" / "06"
+                / "02" / "100_200.avro",
+                _avro_header(
+                    {
+                        "market_definition": json.dumps(
+                            {"instrument": "binance.BTCUSDT"}
+                        ).encode(),
+                    }
+                ),
+            )
+            self.assertTrue(native_seg.exists() and ext_seg.exists())
+            escaped, _ = classify_partition(
+                ("external", "binance", "btcusdt", "external_default"),
+                segment_path=ext_seg,
+            )
+            self.assertEqual(escaped.channel, "external_external_default")
+
+            summary = build_catalog(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+            )
+
+            self.assertEqual(summary.manifests_written, 2)
+            self.assertTrue(
+                (
+                    catalog_root / "BINANCE" / "BTCUSDT" / "default" / "2026-06-02"
+                    / "manifest.json"
+                ).exists()
+            )
+            self.assertTrue(
+                (
+                    catalog_root / "BINANCE" / "BTCUSDT" / "external_default" / "2026-06-02"
+                    / "manifest.json"
+                ).exists()
+            )
 
     def test_tardis_markets_resolve_from_the_segment_header(self) -> None:
         with TemporaryDirectory() as tmp:

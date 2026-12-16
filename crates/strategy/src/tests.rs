@@ -467,6 +467,7 @@ fn runtime_price_collar_excludes_own_resting_orders_from_book_reference() {
                 quantity: 10.0,
                 status: ActorOrderStatus::Resting,
                 parent_internal_order_id: None,
+                modify_group: None,
             },
             RestingOrder {
                 internal_order_id: InternalOrderId::from("Strategy:s|Quoter:q1|buy|1"),
@@ -475,6 +476,7 @@ fn runtime_price_collar_excludes_own_resting_orders_from_book_reference() {
                 quantity: 5.0,
                 status: ActorOrderStatus::PendingCancel,
                 parent_internal_order_id: None,
+                modify_group: None,
             },
         ]);
     runtime.add_actor(slot);
@@ -1222,6 +1224,7 @@ fn runtime_short_limit_counts_a_sell_until_its_cancel_is_confirmed() {
             quantity: 100.0,
             status: ActorOrderStatus::Resting,
             parent_internal_order_id: None,
+            modify_group: None,
         }]),
     );
 
@@ -1314,6 +1317,7 @@ fn runtime_short_limit_counts_a_modify_in_flight_once() {
                 quantity: 100.0,
                 status: ActorOrderStatus::PendingCancel,
                 parent_internal_order_id: None,
+                modify_group: None,
             },
             RestingOrder {
                 internal_order_id: InternalOrderId::from("new-sell"),
@@ -1322,6 +1326,7 @@ fn runtime_short_limit_counts_a_modify_in_flight_once() {
                 quantity: 120.0,
                 status: ActorOrderStatus::PendingSubmit,
                 parent_internal_order_id: Some(InternalOrderId::from("old-sell")),
+                modify_group: None,
             },
         ]),
     );
@@ -1332,6 +1337,109 @@ fn runtime_short_limit_counts_a_modify_in_flight_once() {
         runtime.collect_actor_intents(fair_value(100.0, true), &books()),
         vec![submit]
     );
+}
+
+#[test]
+fn runtime_short_limit_groups_modifies_across_a_missing_parent() {
+    let instrument = InstrumentId::from("HYPERLIQUID.BTCUSDCP");
+    let actor = ActorId::from("Actor:test");
+    let modify = |price, quantity| OrderIntent::ModifyLimit {
+        actor_id: actor.clone(),
+        instrument: instrument.clone(),
+        side: Side::Sell,
+        price,
+        quantity,
+    };
+    let submit = OrderIntent::SubmitLimit {
+        actor_id: actor.clone(),
+        instrument: instrument.clone(),
+        side: Side::Sell,
+        price: 101.0,
+        quantity: 1.0,
+        post_only: true,
+    };
+    let mut manager = OrderManager::new("Strategy:test");
+    let mut ids = vec![];
+    for (i, intent) in [
+        submit.clone(),
+        modify(102., 2.),
+        modify(103., 1.),
+        modify(104., 1.),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let requests = manager.apply_intents([intent], 10 + i as u64).unwrap();
+        ids.push(requests[0].internal_order_id().clone());
+        if i == 0 || i == 3 {
+            manager
+                .apply_order_event(OrderEvent::Accepted {
+                    timestamp: 10 + i as u64,
+                    internal_order_id: ids[i].clone(),
+                    venue_order_id: VenueOrderId::from(format!("v-{i}")),
+                    transaction_hash: None,
+                })
+                .unwrap();
+        }
+    }
+    // A and C leave the book. Only B (unanswered) and D (resting)
+    // are visible. A separate sell on the same side counts independently.
+    for i in [0, 2] {
+        manager
+            .apply_order_event(OrderEvent::CancelAccepted {
+                timestamp: 15,
+                internal_order_id: ids[i].clone(),
+                transaction_hash: None,
+            })
+            .unwrap();
+    }
+    manager.apply_intents([submit], 16).unwrap();
+    let state = flat_state(DrawdownParams::new(500., 1500.)).with_max_short_position(3.);
+    let mut runtime = StrategyRuntime::new(state);
+    let reprice = modify(105., 2.);
+    runtime.add_actor(ActorSlot::new(
+        Box::new(StaticIntentActor::new("Actor:test", vec![reprice.clone()])),
+        "Midpoint:fair",
+        instrument.clone(),
+        0.01,
+    ));
+    runtime.sync_resting_orders(&manager);
+    assert_eq!(runtime.working_sell_quantity(), 3.);
+    let book = BookEvent::new(
+        instrument.clone(),
+        vec![BookLevel::new(99., 10.)],
+        vec![BookLevel::new(101., 10.)],
+    );
+    assert_eq!(
+        runtime.collect_actor_intents(
+            fair_value(100., true),
+            &BTreeMap::from([(instrument, book)])
+        ),
+        vec![reprice]
+    );
+
+    // D was partially filled before B landed. Keep D's reserve in
+    // addition to B until the fill arrives, even past the pruning window.
+    manager
+        .apply_order_event(OrderEvent::CancelRejected {
+            timestamp: 17,
+            internal_order_id: ids[3].clone(),
+            reason: RejectReason::ModifyFillPending,
+            transaction_hash: None,
+        })
+        .unwrap();
+    manager.apply_intents([], 130_000_000_000).unwrap();
+    runtime.sync_resting_orders(&manager);
+    assert_eq!(runtime.working_sell_quantity(), 4.);
+    manager
+        .apply_order_event(OrderEvent::Expired {
+            timestamp: 130_000_000_001,
+            internal_order_id: ids[3].clone(),
+            transaction_hash: None,
+        })
+        .unwrap();
+    runtime.sync_resting_orders(&manager);
+    assert_eq!(runtime.working_sell_quantity(), 3.);
 }
 
 #[test]
@@ -1363,6 +1471,7 @@ fn runtime_short_limit_for_modify_counts_only_added_sell_quantity() {
             quantity: 100.0,
             status: ActorOrderStatus::Resting,
             parent_internal_order_id: None,
+            modify_group: None,
         }]),
     );
 
@@ -1409,6 +1518,7 @@ fn runtime_short_limit_converts_blocked_modify_to_cancel() {
             quantity: 100.0,
             status: ActorOrderStatus::Resting,
             parent_internal_order_id: None,
+            modify_group: None,
         }]),
     );
 
@@ -1679,6 +1789,7 @@ fn a_side_valuation_turning_invalid_cancels_only_its_side() {
         quantity: 1000.0,
         status: ActorOrderStatus::Resting,
         parent_internal_order_id: None,
+        modify_group: None,
     };
     let ask = RestingOrder {
         internal_order_id: InternalOrderId::from("resting-sell"),
@@ -1687,6 +1798,7 @@ fn a_side_valuation_turning_invalid_cancels_only_its_side() {
         quantity: 1000.0,
         status: ActorOrderStatus::Resting,
         parent_internal_order_id: None,
+        modify_group: None,
     };
     let (runtime, fair_values) = side_valuation_runtime(101.0, false, vec![bid, ask]);
     // Only validity changed, which for `valuation` would go to
@@ -1880,6 +1992,7 @@ fn quoter_replenishes_fully_filled_side_on_fill_wakeup() {
             quantity: 1000.0,
             status: ActorOrderStatus::Resting,
             parent_internal_order_id: None,
+            modify_group: None,
         }]),
     );
     let fair_values = BTreeMap::from([(SignalId::from("Midpoint:fair"), fair_value(100.0, true))]);
@@ -5634,6 +5747,62 @@ fn a_modify_quoter_pipelines_reprices_only_where_the_venue_allows_it() {
                     .all(|parent| first_children.contains(parent)),
                 "{instrument}: a pipelined modify names the new order of the last one"
             );
+
+            // The second request lands first. The earlier price survives.
+            // Requote immediately, even without a third market update.
+            let OrderRequest::Replace(latest) = &second.order_requests[0] else {
+                panic!("expected pipelined modify");
+            };
+            let earlier = &latest.cancel.internal_order_id;
+            let original = first
+                .order_requests
+                .iter()
+                .find_map(|req| match req {
+                    OrderRequest::Replace(r) if &r.submit.internal_order_id == earlier => {
+                        Some(r.cancel.internal_order_id.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let mut updates = vec![OrderEvent::CancelAccepted {
+                timestamp: 9,
+                internal_order_id: original,
+                transaction_hash: None,
+            }];
+            for (i, id) in [&latest.submit.internal_order_id, earlier]
+                .into_iter()
+                .enumerate()
+            {
+                updates.push(OrderEvent::Accepted {
+                    timestamp: 10 + i as u64,
+                    internal_order_id: id.clone(),
+                    venue_order_id: VenueOrderId::from(format!("modify-{i}")),
+                    transaction_hash: None,
+                });
+            }
+            updates.push(OrderEvent::Expired {
+                timestamp: 12,
+                internal_order_id: latest.submit.internal_order_id.clone(),
+                transaction_hash: None,
+            });
+            runner.on_order_events(updates).unwrap();
+            let cycle = runner
+                .on_order_event(OrderEvent::CancelRejected {
+                    timestamp: 13,
+                    internal_order_id: earlier.clone(),
+                    reason: RejectReason::ModifyOvertaken,
+                    transaction_hash: None,
+                })
+                .unwrap();
+            assert!(
+                cycle.order_requests.iter().any(|request| matches!(
+                    request, OrderRequest::Replace(r) if &r.cancel.internal_order_id == earlier
+                        && r.submit.price == latest.submit.price
+                        && r.submit.quantity == latest.submit.quantity
+                )),
+                "missing corrective modify: {:?}",
+                cycle.order_requests
+            );
         } else {
             assert!(
                 second.order_requests.is_empty(),
@@ -6437,6 +6606,87 @@ fn mark_to_position_value_at_pauses_and_preserves_risk_state_on_non_finite_input
 }
 
 #[test]
+fn rejecting_a_shared_cancel_rechecks_the_survivor_while_reducing() {
+    let instrument = "HYPERLIQUID.MONUSDCP";
+    let mut runner = runner_with_quotes_on(
+        instrument,
+        RuntimeBuildOptions::new(0.01).with_starting_position(instrument, 400.0),
+        r#""price_change_mode": "modify", "post_only": true,"#,
+    );
+    let bid = runner
+        .venue
+        .requests()
+        .iter()
+        .find_map(|request| match request {
+            OrderRequest::Submit(s) if s.side == Side::Buy => Some(s.internal_order_id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let engine = &mut runner.engine;
+    let accepted = |id: &InternalOrderId, timestamp| OrderEvent::Accepted {
+        timestamp,
+        internal_order_id: id.clone(),
+        venue_order_id: VenueOrderId::from(format!("v-{timestamp}")),
+        transaction_hash: None,
+    };
+    let manager = &mut engine.order_manager;
+    manager.apply_order_event(accepted(&bid, 6)).unwrap();
+    let modify = |price| OrderIntent::ModifyLimit {
+        actor_id: ActorId::from("Quoter:runner"),
+        instrument: InstrumentId::from(instrument),
+        side: Side::Buy,
+        price,
+        quantity: 1000.,
+    };
+    let b = manager.apply_intents([modify(100.1)], 7).unwrap()[0]
+        .internal_order_id()
+        .clone();
+    let c = manager.apply_intents([modify(100.2)], 8).unwrap()[0]
+        .internal_order_id()
+        .clone();
+    manager.apply_order_event(accepted(&c, 9)).unwrap();
+    manager.apply_order_event(accepted(&b, 10)).unwrap();
+    engine
+        .strategy
+        .state
+        .set_mode(StrategyMode::ReducePosition, "operator");
+    let cancel = OrderIntent::CancelOrder {
+        actor_id: ActorId::from("Quoter:runner"),
+        instrument: InstrumentId::from(instrument),
+        internal_order_id: c.clone(),
+    };
+    assert_eq!(manager.apply_intents([cancel], 11).unwrap().len(), 1);
+    for id in [bid, c] {
+        manager
+            .apply_order_event(OrderEvent::CancelAccepted {
+                timestamp: 12,
+                internal_order_id: id,
+                transaction_hash: None,
+            })
+            .unwrap();
+    }
+    // The first rejection restores the survivor. The next is for
+    // its standalone retry, after the replacement link has cleared.
+    for timestamp in [13, 14] {
+        let refusal = OrderEvent::CancelRejected {
+            timestamp,
+            internal_order_id: b.clone(),
+            reason: RejectReason::VenueError("transient refusal".to_owned()),
+            transaction_hash: None,
+        };
+        let cycle = engine.on_order_event(refusal.clone()).unwrap();
+        assert_eq!(cycle.applied_order_event, Some(refusal));
+        assert!(
+            cycle.order_requests.iter().any(|request| matches!(request,
+                OrderRequest::Cancel(cancel) if cancel.internal_order_id == b
+            )),
+            "{:?}",
+            cycle.order_requests
+        );
+    }
+}
+
+#[test]
 fn cancel_only_modes_retry_venue_error_cancel_rejection() {
     for mode in [
         StrategyMode::Stopped,
@@ -6854,4 +7104,113 @@ fn runner_records_a_fill_while_the_quoted_book_is_empty() {
             assert_eq!(action.bbo, monte_post_trade::BboRecord::default());
         }
     }
+}
+
+#[test]
+fn actor_instrument_with_only_scalar_signal_waits_for_book_while_scalar_only_ref_seeds() {
+    let config = StrategyConfig::from_json(
+        r#"
+        {
+          "actors": [
+            {
+              "id": "Quoter:ext",
+              "type": "Quoter",
+              "valuation": "Expression:fair",
+              "instrument": "EXT_MIX.MONUSDC",
+              "quantity": 1000,
+              "iterations_widen": 50,
+              "iterations_max": 100,
+              "baseline_edge_bps": 2,
+              "prop_skew_entry": 0.5,
+              "prop_skew_exit": 0.25,
+              "prop_maintain": 0.3
+            }
+          ],
+          "signals": [
+            {
+              "id": "ExternalScalar:local",
+              "type": "ExternalScalar",
+              "instrument": "EXT_MIX.MONUSDC",
+              "key": "fair"
+            },
+            {
+              "id": "ExternalScalar:macro",
+              "type": "ExternalScalar",
+              "instrument": "EXT_MACRO.BIAS",
+              "key": "bias"
+            },
+            {
+              "id": "Expression:fair",
+              "type": "Expression",
+              "expression": "s0 + s1",
+              "signals": ["ExternalScalar:local", "ExternalScalar:macro"]
+            }
+          ],
+          "feeds": [
+            { "instrument": "EXT_MIX.MONUSDC" },
+            { "instrument": "EXT_MACRO.BIAS" }
+          ],
+          "pnl_monitor_params": {
+            "drawdown_reduce": 500,
+            "drawdown_shutdown": 1500,
+            "pnl_mark_resume_delay_seconds": 0
+          }
+        }
+        "#,
+    )
+    .unwrap();
+    let mut engine = StrategyEngine::from_config(
+        &config,
+        &RuntimeBuildOptions::new(0.01),
+        &SignalRegistry::with_builtins(),
+    )
+    .unwrap();
+
+    let actor_inst = InstrumentId::from("EXT_MIX.MONUSDC");
+    let macro_inst = InstrumentId::from("EXT_MACRO.BIAS");
+
+    assert!(!engine.market_data.feeds[&actor_inst].seed_on_scalar());
+    assert!(engine.market_data.feeds[&macro_inst].seed_on_scalar());
+
+    // Leading None on scalar-only reference feed must not seed it.
+    engine
+        .on_market_data_packet(MarketDataPacket::scalar_update(
+            monte_feed::ScalarUpdate::new(1, macro_inst.clone(), "bias", None),
+        ))
+        .unwrap();
+    assert!(!engine.market_data.feed_is_valid(&macro_inst));
+
+    // Finite scalar on the scalar-only reference feed seeds it.
+    engine
+        .on_market_data_packet(MarketDataPacket::scalar_update(
+            monte_feed::ScalarUpdate::new(2, macro_inst.clone(), "bias", Some(0.5)),
+        ))
+        .unwrap();
+    assert!(engine.market_data.feed_is_valid(&macro_inst));
+
+    // Finite scalar on the actor's instrument must NOT seed it before a book
+    // snapshot arrives, even though no book-subscribed signal watches it.
+    let cycle = engine
+        .on_market_data_packet(MarketDataPacket::scalar_update(
+            monte_feed::ScalarUpdate::new(3, actor_inst.clone(), "fair", Some(100.0)),
+        ))
+        .unwrap();
+    assert!(!engine.market_data.feed_is_valid(&actor_inst));
+    assert!(!engine.feeds_valid());
+    assert!(cycle.order_intents.is_empty());
+
+    // Once the actor's book snapshot arrives, all feeds become valid and quoting starts.
+    let seeded = engine
+        .on_market_data_packet(MarketDataPacket::new(vec![
+            monte_engine::MarketDataUpdate::book_snapshot(BookSnapshot::new(
+                4,
+                actor_inst.clone(),
+                vec![FeedBookLevel::aggregate(99.5, 10_000.0)],
+                vec![FeedBookLevel::aggregate(101.5, 10_000.0)],
+            )),
+        ]))
+        .unwrap();
+    assert!(engine.market_data.feed_is_valid(&actor_inst));
+    assert!(engine.feeds_valid());
+    assert_eq!(seeded.order_intents.len(), 2);
 }

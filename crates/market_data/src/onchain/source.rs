@@ -33,6 +33,11 @@ pub(crate) trait LogSource {
     /// again before the logs.
     fn remember_block(&self, _block: BlockRef) {}
 
+    /// Return a block header already cached in memory, without I/O.
+    fn cached_block(&self, _number: u64) -> Option<BlockRef> {
+        None
+    }
+
     /// A proposed block's logs matching any of `filters`, in chain order.
     /// `None` when they could not be had in time, or this source cannot read
     /// proposed blocks: the proposed channel then takes the block from the
@@ -234,6 +239,10 @@ impl LogSource for RpcLogSource {
         }
     }
 
+    fn cached_block(&self, number: u64) -> Option<BlockRef> {
+        self.blocks.borrow().get(&number).cloned()
+    }
+
     async fn proposed_logs(
         &self,
         filters: &[JsonValue],
@@ -374,6 +383,14 @@ impl LogSource for ClickHouseLogSource {
             self.load_headers(from, to).await?;
         }
         Ok(())
+    }
+
+    fn cached_block(&self, number: u64) -> Option<BlockRef> {
+        self.headers
+            .borrow()
+            .get(&number)
+            .cloned()
+            .or_else(|| self.blocks.cached_block(number))
     }
 }
 

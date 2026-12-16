@@ -168,6 +168,9 @@ each piece works underneath is in the internals sections below.
 - **Record market data**
   - [Live Recording Setup](operations/recorder-setup/README.md): recorder
     environment, per-venue settings, supervision, and repair.
+  - [External Feeds & Archiving](operations/external-feeds.md): publish
+    canonical envelopes from external producers, archive them with
+    `envelope_archiver`, and replay them in research and simulation.
   - [Data Backfill](operations/data-backfill/README.md): record a past range,
     build fixtures, and repair history.
   - [Data Dashboard](operations/dashboard.md): coverage and hourly stats.
@@ -176,6 +179,9 @@ each piece works underneath is in the internals sections below.
 - **Trade live**
   - [Running Live Strategies](operations/live-strategies.md): shadow mode,
     live mode, and pre-trade checks.
+  - [Headless Signal Runner](operations/signal-runner.md): stream live
+    `SignalGraph` outputs to external consumers over NATS, TCP, Unix sockets,
+    or stdout without trading.
   - [Using Testnets](operations/testnets.md): running order entry and recorders
     against testnet/staging deployments instead of mainnet.
   - [Order Entry](venues/order-entry/README.md): how each venue's order

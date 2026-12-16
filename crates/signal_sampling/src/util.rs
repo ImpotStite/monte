@@ -1,11 +1,33 @@
-use monte_config::SignalSamplingConfig;
+use monte_config::{ArchiveSource, FeedSettings, SignalSamplingConfig};
 use monte_core::{InstrumentId, Timestamp};
+use monte_market_data::replay::{HistoricalArchiveSource, HistoricalFeedSource};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::DateTime;
 use serde_json::Value as JsonValue;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const DEFAULT_INIT_LOOKBACK_NS: Timestamp = 10 * 1_000_000_000;
+
+pub(crate) fn feed_sources_from_settings(
+    feed_settings: &BTreeMap<InstrumentId, FeedSettings>,
+) -> BTreeMap<InstrumentId, HistoricalFeedSource> {
+    feed_settings
+        .iter()
+        .filter_map(|(instrument, settings)| {
+            let source = match settings.archive_source {
+                Some(ArchiveSource::Native) => HistoricalFeedSource {
+                    source: HistoricalArchiveSource::Native,
+                    channel: settings.archive_channel.clone(),
+                },
+                Some(ArchiveSource::External) => {
+                    HistoricalFeedSource::external(settings.archive_channel.clone())
+                }
+                None => HistoricalFeedSource::external(Some(settings.archive_channel.clone()?)),
+            };
+            Some((instrument.clone(), source))
+        })
+        .collect()
+}
 
 pub(crate) fn feed_instruments_from_config(
     config: &SignalSamplingConfig,

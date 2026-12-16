@@ -39,6 +39,9 @@ struct FakeClobState {
     open_orders: HashMap<String, Value>,
     order_statuses: HashMap<String, String>,
     trades: Vec<Value>,
+    trade_reads: usize,
+    trades_after: Option<u64>,
+    fail_trade_read: Option<usize>,
     conditional_balance_atoms: u128,
     collateral_balance_atoms: u128,
     reject_post_order_with: Option<(u16, String)>,
@@ -307,10 +310,29 @@ fn route_http(
                 .to_string(),
             )
         }
-        ("GET", "/data/trades") => (
-            200,
-            json!({ "data": st.trades, "next_cursor": "LTE=" }).to_string(),
-        ),
+        ("GET", "/data/trades") => {
+            st.trade_reads += 1;
+            if st.fail_trade_read == Some(st.trade_reads) {
+                return (503, json!({"errorMsg": "transient error"}).to_string());
+            }
+            st.trades_after = query
+                .split('&')
+                .find_map(|part| part.strip_prefix("after=")?.parse().ok());
+            let trades: Vec<_> = st
+                .trades
+                .iter()
+                .filter(|trade| {
+                    let matched = trade["match_time"].as_u64();
+                    matched
+                        .zip(st.trades_after)
+                        .is_none_or(|(time, after)| time > after)
+                })
+                .collect();
+            (
+                200,
+                json!({ "data": trades, "next_cursor": "LTE=" }).to_string(),
+            )
+        }
         ("POST", "/order") => {
             if let Some((code, msg)) = st.reject_post_order_with.take() {
                 return (code, json!({ "errorMsg": msg }).to_string());
@@ -394,6 +416,20 @@ fn route_http(
         }
         _ => (404, json!({ "error": format!("unhandled {method} {path}") }).to_string()),
     }
+}
+
+// Recovery can emit reconciled order events before the new socket opens.
+fn wait_for_connections(server: &FakeClobServer, venue: &mut crate::WorkerVenue, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.state.lock().unwrap().ws_connections < count {
+        venue.check_health().unwrap();
+        assert!(
+            Instant::now() < deadline,
+            "expected WebSocket connection {count}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    venue.check_health().unwrap();
 }
 
 fn wait_for_events(venue: &mut crate::WorkerVenue, min_count: usize) -> Vec<OrderEvent> {
@@ -652,8 +688,75 @@ fn reconnects_and_reconciles_missed_fill_and_canceled_order() {
         recovered.iter().any(|e| matches!(e, OrderEvent::Expired { .. })),
         "expected reconciled Expired for unsolicited cancel, got {recovered:?}"
     );
-    assert!(venue.check_health().is_ok());
-    assert!(server.state.lock().unwrap().ws_connections >= 2);
+    wait_for_connections(&server, &mut venue, 2);
+}
+
+#[test]
+fn reconnect_waits_for_individual_confirmations_when_failed_fills_offset() {
+    let mut initial = FakeClobState::default();
+    initial.conditional_balance_atoms = 10_000_000;
+    let server = FakeClobServer::start(initial);
+    let limits = RecoveryLimits {
+        reconnect: Duration::from_secs(5),
+        // The second poll falls outside normal settlement but within
+        // the grace period granted by the first FAILED trade.
+        settle: Duration::from_millis(10),
+        poll: Duration::from_millis(25),
+    };
+    let (mut venue, _) =
+        connect_polymarket_live_venue_with_limits(server.config(), limits).unwrap();
+    // Place both matches just inside the startup history window.
+    let matched_at = server.state.lock().unwrap().trades_after.unwrap() + 1;
+    for (id, side) in [("buy", Side::Buy), ("sell", Side::Sell)] {
+        venue
+            .submit(submit_req(id, side, 0.50, 5.0, OrderType::Limit, false))
+            .unwrap();
+        let accepted = wait_for_events(&mut venue, 1);
+        let OrderEvent::Accepted { venue_order_id, .. } = &accepted[0] else {
+            panic!("expected acceptance, got {accepted:?}");
+        };
+        let trade = json!({
+            "event_type": "trade", "id": id, "market": TEST_CONDITION_ID,
+            "asset_id": TEST_TOKEN_ID, "size": "5", "price": "0.50",
+            "status": "MATCHED", "match_time": matched_at, "taker_order_id": venue_order_id.as_str()
+        });
+        server.ws_tx.send(trade.to_string()).unwrap();
+        let fills = wait_for_events(&mut venue, 1);
+        assert!(matches!(fills[0], OrderEvent::Filled { .. }));
+        server.state.lock().unwrap().trades.push(trade);
+    }
+    // After a full second a fresh now-60 cutoff would hide both matches.
+    // Recover once with net zero and neither trade confirmed.
+    std::thread::sleep(Duration::from_secs(1));
+    server.drop_ws_tx.send(()).unwrap();
+    wait_for_connections(&server, &mut venue, 2);
+    for trade in &mut server.state.lock().unwrap().trades {
+        trade["status"] = json!("FAILED");
+    }
+    let reads = server.state.lock().unwrap().trade_reads;
+    server.state.lock().unwrap().fail_trade_read = Some(reads + 2);
+    server.drop_ws_tx.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        venue.check_health().unwrap();
+        {
+            let mut state = server.state.lock().unwrap();
+            assert_eq!(state.ws_connections, 2, "reconnected before confirmation");
+            if state.trade_reads >= reads + 3 {
+                for trade in &mut state.trades {
+                    trade["status"] = json!("CONFIRMED");
+                }
+                break;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected a retry after a transient trade read error"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    wait_for_connections(&server, &mut venue, 3);
+    assert!(venue.poll().is_empty(), "confirmation duplicated a fill");
 }
 
 #[test]
@@ -791,6 +894,49 @@ fn unmatched_ioc_emits_accepted_and_expired_and_local_rejects_work() {
 }
 
 #[test]
+fn ambiguous_submit_with_failed_complementary_maker_fill_cannot_report_not_sent() {
+    let mut initial = FakeClobState::default();
+    initial.reject_post_order_with = Some((500, "internal server error".to_owned()));
+    let server = FakeClobServer::start(initial);
+    let config = server.config();
+    let owner = config.credentials.api_key.clone();
+    let (mut venue, _) =
+        connect_polymarket_live_venue_with_limits(config, RecoveryLimits::default()).unwrap();
+    // The submission response was lost. Only the maker leg identifies our
+    // outcome, and settlement has not changed the balance yet.
+    server.state.lock().unwrap().trades.push(json!({
+        "id": "mint", "asset_id": "999999", "market": TEST_CONDITION_ID,
+        "taker_order_id": "other", "trader_side": "MAKER", "status": "FAILED",
+        "side": "BUY", "size": "5", "price": "0.50",
+        "maker_orders": [{"order_id": "unknown", "asset_id": TEST_TOKEN_ID,
+            "owner": owner, "side": "BUY", "matched_amount": "5", "price": "0.50"}]
+    }));
+    venue
+        .submit(submit_req(
+            "ambig",
+            Side::Buy,
+            0.50,
+            5.0,
+            OrderType::Limit,
+            false,
+        ))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(
+            venue.poll().is_empty(),
+            "unexpected outcome for ambiguous order"
+        );
+        if let Err(err) = venue.check_health() {
+            assert!(err.to_string().contains("mint"), "{err}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "expected an unknown fill error");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
 fn ambiguous_http_500_submit_triggers_recovery_and_emits_not_sent() {
     let mut initial = FakeClobState::default();
     initial.reject_post_order_with = Some((500, "internal server error".to_owned()));
@@ -814,9 +960,8 @@ fn ambiguous_http_500_submit_triggers_recovery_and_emits_not_sent() {
             ..
         } if internal_order_id.as_str() == "ambig-1"
     ));
-    assert!(venue.check_health().is_ok());
+    wait_for_connections(&server, &mut venue, 2);
     let st = server.state.lock().unwrap();
-    assert!(st.ws_connections >= 2, "expected recovery reconnect");
     assert!(
         st.cancel_market_orders_calls >= 1,
         "expected recovery cancel-market-orders sweep"
@@ -938,4 +1083,55 @@ fn rejects_invalid_builder_code_at_startup() {
         assert_eq!(st.http_requests, 0, "expected no HTTP calls for {bad:?}");
         assert_eq!(st.ws_connections, 0, "expected no WS calls for {bad:?}");
     }
+}
+
+#[test]
+fn nex_restart_rejects_do_not_trigger_ambiguous_disconnect_recovery() {
+    let server = FakeClobServer::start(FakeClobState::default());
+    let (mut venue, _) =
+        connect_polymarket_live_venue_with_limits(server.config(), RecoveryLimits::default())
+            .unwrap();
+    assert_eq!(server.state.lock().unwrap().ws_connections, 1);
+
+    // 1. HTTP 503 with post_only_mode is a definitive PostOnlyWouldCross reject,
+    // NOT an ambiguous 5xx that disconnects and runs cancel-market-orders recovery.
+    server.state.lock().unwrap().reject_post_order_with = Some((
+        503,
+        "post_only_mode: crossing orders rejected during restart window".to_owned(),
+    ));
+    venue
+        .submit(submit_req("nex-503", Side::Buy, 0.50, 5.0, OrderType::Limit, false))
+        .unwrap();
+    let evs = wait_for_events(&mut venue, 1);
+    assert!(matches!(
+        &evs[0],
+        OrderEvent::Rejected {
+            internal_order_id,
+            reason: RejectReason::PostOnlyWouldCross(_),
+            ..
+        } if internal_order_id.as_str() == "nex-503"
+    ));
+
+    // 2. HTTP 425 Too Early maps to RateLimited without disconnecting.
+    server.state.lock().unwrap().reject_post_order_with =
+        Some((425, "matching engine restarting".to_owned()));
+    venue
+        .submit(submit_req("nex-425", Side::Buy, 0.50, 5.0, OrderType::Limit, false))
+        .unwrap();
+    let evs2 = wait_for_events(&mut venue, 1);
+    assert!(matches!(
+        &evs2[0],
+        OrderEvent::Rejected {
+            internal_order_id,
+            reason: RejectReason::RateLimited(_),
+            ..
+        } if internal_order_id.as_str() == "nex-425"
+    ));
+
+    let st = server.state.lock().unwrap();
+    assert_eq!(st.ws_connections, 1, "expected no WS reconnect on 503 post_only_mode or 425");
+    assert_eq!(
+        st.cancel_market_orders_calls, 0,
+        "expected no recovery cancel-market-orders sweep"
+    );
 }

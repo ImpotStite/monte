@@ -16,14 +16,16 @@ use super::{
         SimulationRunSummary, SimulationSummary, final_pnl_marks, final_pnl_marks_from_snapshots,
     },
 };
-use monte_config::SignalConfig;
+use monte_config::{ArchiveSource, FeedSettings, SignalConfig};
 use monte_core::{InstrumentId, SignalId, Timestamp};
 use monte_engine::{
-    EventLoopClockConfig, MarketDataEngine, MarketDataPacket, VenueEventLoop,
+    EventLoopClockConfig, FeedPolicyOverride, MarketDataEngine, MarketDataPacket,
+    ResolvedFeedPolicy, VenueEventLoop, feed_policy_overrides_from_settings,
     max_book_depth_bps_from_settings,
 };
 use monte_market_data::replay::{
-    CONTINUOUS_REPLAY_WINDOW_NS, HistoricalMarketDataReader, HistoricalReplayRun,
+    CONTINUOUS_REPLAY_WINDOW_NS, HistoricalArchiveSource, HistoricalFeedSource,
+    HistoricalMarketDataReader, HistoricalReplayRun,
 };
 use monte_signals::SignalRegistry;
 use monte_simulator::{
@@ -232,6 +234,8 @@ fn run_multi_simulation(
 
     let init_ns = init_ns(spec);
     let signal_configs = combined_signal_configs(&spec.strategy_cases)?;
+    let feed_policy_overrides =
+        combined_feed_policy_overrides(&spec.strategy_cases, &spec.instruments)?;
     let mut market_data = MarketDataEngine::from_signal_configs(
         &signal_configs,
         spec.instruments.clone(),
@@ -240,18 +244,18 @@ fn run_multi_simulation(
     // The shared engine holds the books every case reads, so it has to keep
     // what the cases' feed configs ask it to keep.
     market_data.set_max_book_depth_bps(combined_max_book_depth_bps(&spec.strategy_cases));
+    market_data.set_feed_policy_overrides(feed_policy_overrides);
     #[cfg(feature = "profiling")]
-    let market_data = {
-        let mut market_data = market_data;
-        market_data.set_profiling_enabled(profile.enabled());
-        market_data
-    };
+    market_data.set_profiling_enabled(profile.enabled());
 
     let mut cases = Vec::with_capacity(spec.strategy_cases.len());
     for case in &spec.strategy_cases {
         let options = runtime_options(spec, case);
         let engine = StrategyEngine::from_config(&case.strategy, &options, registry)
             .with_context(|| format!("failed to build strategy case {}", case.name))?;
+        for instrument in engine.strategy.traded_instruments() {
+            market_data.set_feed_seed_on_scalar(&instrument, false);
+        }
         #[cfg(feature = "profiling")]
         let engine = {
             let mut engine = engine;
@@ -654,8 +658,10 @@ fn replay_from_spec(
     init_ns: Timestamp,
     end_ns: Timestamp,
 ) -> Result<HistoricalReplayRun> {
+    let feed_sources = combined_feed_sources(&spec.strategy_cases, &spec.instruments)?;
     Ok(HistoricalReplayRun::new(
-        HistoricalMarketDataReader::new(Some(spec.market_data_root.clone()))?,
+        HistoricalMarketDataReader::new(Some(spec.market_data_root.clone()))?
+            .with_feed_sources(feed_sources),
         spec.instruments.clone(),
         init_ns,
         end_ns,
@@ -773,4 +779,357 @@ fn combined_signal_configs(cases: &[SimulationStrategyCaseSpec]) -> Result<Vec<S
     let mut signals = keyed.into_values().collect::<Vec<_>>();
     signals.extend(unkeyed);
     Ok(signals)
+}
+
+/// Each instrument's feed policy overrides across multi-case simulations.
+/// All cases subscribing to the same instrument must resolve to the same
+/// effective `seeding_mode`, `trades_lead_the_book`, and `caps_book_depth`
+/// because they share one `MarketDataEngine`.
+fn combined_feed_policy_overrides(
+    cases: &[SimulationStrategyCaseSpec],
+    spec_instruments: &[InstrumentId],
+) -> Result<BTreeMap<InstrumentId, FeedPolicyOverride>> {
+    let mut seen: BTreeMap<InstrumentId, (&str, ResolvedFeedPolicy, FeedPolicyOverride)> =
+        BTreeMap::new();
+    for case in cases {
+        let mut case_instruments: BTreeSet<InstrumentId> = case
+            .strategy
+            .feeds
+            .iter()
+            .filter_map(|feed| {
+                feed.params
+                    .get("instrument")
+                    .and_then(serde_json::Value::as_str)
+                    .map(InstrumentId::from)
+            })
+            .collect();
+        if case_instruments.is_empty() {
+            case_instruments.extend(spec_instruments.iter().cloned());
+        } else {
+            case_instruments.extend(
+                case.strategy
+                    .actors
+                    .iter()
+                    .map(|actor| actor.instrument().clone()),
+            );
+            case_instruments.extend(case.strategy.signals.iter().filter_map(|signal| {
+                signal
+                    .params
+                    .get("instrument")
+                    .and_then(serde_json::Value::as_str)
+                    .map(InstrumentId::from)
+            }));
+            case_instruments.extend(case.strategy.feed_settings.keys().cloned());
+        }
+        let overrides = feed_policy_overrides_from_settings(&case.strategy.feed_settings);
+        for instrument in case_instruments {
+            let policy = overrides.get(&instrument).copied().unwrap_or_default();
+            let resolved = policy.resolve_for(&instrument);
+            match seen.entry(instrument.clone()) {
+                Entry::Vacant(entry) => {
+                    entry.insert((case.name.as_str(), resolved, policy));
+                }
+                Entry::Occupied(entry) => {
+                    let (first_name, first_resolved, _) = entry.get();
+                    if *first_resolved != resolved {
+                        bail!(
+                            "strategy case {} configures feed_settings policy for {instrument} \
+                             differently from strategy case {first_name}",
+                            case.name
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(seen
+        .into_iter()
+        .filter_map(|(instrument, (_, _, policy))| {
+            (!policy.is_empty()).then_some((instrument, policy))
+        })
+        .collect())
+}
+
+fn historical_feed_source_from_settings(settings: &FeedSettings) -> Option<HistoricalFeedSource> {
+    match settings.archive_source {
+        Some(ArchiveSource::Native) => Some(HistoricalFeedSource {
+            source: HistoricalArchiveSource::Native,
+            channel: settings.archive_channel.clone(),
+        }),
+        Some(ArchiveSource::External) => {
+            Some(HistoricalFeedSource::external(settings.archive_channel.clone()))
+        }
+        None => settings
+            .archive_channel
+            .clone()
+            .map(|channel| HistoricalFeedSource::external(Some(channel))),
+    }
+}
+
+fn combined_feed_sources(
+    cases: &[SimulationStrategyCaseSpec],
+    instruments: &[InstrumentId],
+) -> Result<BTreeMap<InstrumentId, HistoricalFeedSource>> {
+    let mut configured: BTreeMap<InstrumentId, Option<HistoricalFeedSource>> = BTreeMap::new();
+    for case in cases {
+        let mut case_instruments: BTreeSet<InstrumentId> = case
+            .strategy
+            .feeds
+            .iter()
+            .filter_map(|feed| feed.params.get("instrument").and_then(|v| v.as_str()))
+            .map(InstrumentId::from)
+            .collect();
+        if case_instruments.is_empty() {
+            case_instruments.extend(instruments.iter().cloned());
+        }
+        case_instruments.extend(case.strategy.actors.iter().map(|actor| actor.instrument().clone()));
+        case_instruments.extend(case.strategy.signals.iter().filter_map(|signal| {
+            signal.params.get("instrument").and_then(serde_json::Value::as_str).map(InstrumentId::from)
+        }));
+        case_instruments.extend(case.strategy.feed_settings.keys().cloned());
+        for instrument in case_instruments {
+            let source = case
+                .strategy
+                .feed_settings
+                .get(&instrument)
+                .and_then(historical_feed_source_from_settings);
+            match configured.entry(instrument.clone()) {
+                Entry::Vacant(entry) => {
+                    entry.insert(source);
+                }
+                Entry::Occupied(entry) if *entry.get() == source => {}
+                Entry::Occupied(_) => {
+                    bail!(
+                        "strategy case {} configures archive source for {instrument} differently from another case",
+                        case.name
+                    );
+                }
+            }
+        }
+    }
+    Ok(configured
+        .into_iter()
+        .filter_map(|(instrument, source)| source.map(|source| (instrument, source)))
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::strategy_simulation::spec::OutputSpec;
+    use monte_config::{FeedSeedingMode, StrategyConfig};
+    use monte_core::Side;
+    use monte_engine::BookSnapshot;
+    use monte_feed::{BookUpdate, FeedBookLevel, TradeUpdate};
+    use serde_json::json;
+
+    fn make_case(name: &str, feeds: &[&str], feed_settings: serde_json::Value) -> SimulationStrategyCaseSpec {
+        let mut signals = vec![json!({
+            "id": "Midpoint:kuru",
+            "type": "Midpoint",
+            "instrument": "KURU2.MONUSDC"
+        })];
+        for instr in feeds {
+            if *instr != "KURU2.MONUSDC" {
+                signals.push(json!({
+                    "id": format!("Midpoint:{}", instr.replace('.', "_")),
+                    "type": "Midpoint",
+                    "instrument": instr
+                }));
+            }
+        }
+        let strategy = StrategyConfig::from_json(
+            &json!({
+                "actors": [{
+                    "id": "Quoter:q1",
+                    "type": "Quoter",
+                    "instrument": "KURU2.MONUSDC",
+                    "valuation": "Midpoint:kuru",
+                    "baseline_edge_bps": 10.0,
+                    "quantity": 1.0,
+                    "iterations_max": 5,
+                    "iterations_widen": 3,
+                    "prop_skew_entry": 0.5,
+                    "prop_skew_exit": 0.25,
+                    "prop_skew_entry_widen": 0.0,
+                    "prop_maintain": 0.3
+                }],
+                "signals": signals,
+                "feeds": feeds.iter().map(|i| json!({"instrument": i})).collect::<Vec<_>>(),
+                "feed_settings": feed_settings,
+                "pnl_mark_signal": "Midpoint:kuru",
+                "pnl_monitor_params": {
+                    "drawdown_reduce": 100.0,
+                    "drawdown_shutdown": 200.0
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        SimulationStrategyCaseSpec {
+            name: name.to_owned(),
+            strategy,
+            output: OutputSpec::default(),
+            starting_positions: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn single_case_strategy_engine_applies_feed_settings_policies() {
+        let case = make_case(
+            "single",
+            &["KURU2.MONUSDC", "BINANCE.BTCUSDT"],
+            json!({
+                "BINANCE.BTCUSDT": {
+                    "seeding_mode": "immediate",
+                    "trades_lead_the_book": false,
+                    "caps_book_depth": false
+                }
+            }),
+        );
+        let options = RuntimeBuildOptions::new(0.01);
+        let mut engine =
+            StrategyEngine::from_config(&case.strategy, &options, &SignalRegistry::with_builtins())
+                .unwrap();
+
+        let btc = InstrumentId::from("BINANCE.BTCUSDT");
+        engine.market_data.on_book_update(
+            btc.clone(),
+            BookUpdate::new(100, Side::Buy, 100.0, 0.0, 5.0),
+        );
+        assert!(engine.market_data.feed_is_valid(&btc));
+
+        let bids: Vec<FeedBookLevel> = (0..30)
+            .map(|i| FeedBookLevel::aggregate(99.9 - i as f64 * 0.5, 10.0))
+            .collect();
+        let asks: Vec<FeedBookLevel> = (0..30)
+            .map(|i| FeedBookLevel::aggregate(100.1 + i as f64 * 0.5, 10.0))
+            .collect();
+        engine
+            .market_data
+            .on_book_snapshot(BookSnapshot::new(200, "BINANCE.BTCUSDT", bids, asks));
+        assert_eq!(engine.market_data.feeds[&btc].buy_book().levels().len(), 30);
+
+        engine.market_data.on_trade_update(
+            btc.clone(),
+            TradeUpdate::new(300, Side::Buy, 100.1, 4.0),
+        );
+        assert_eq!(
+            engine.market_data.feeds[&btc].best_ask().unwrap().quantity,
+            10.0
+        );
+    }
+
+    #[test]
+    fn combined_feed_policy_overrides_merges_consistent_cases_and_rejects_conflicts() {
+        let instruments = vec![
+            InstrumentId::from("KURU2.MONUSDC"),
+            InstrumentId::from("BINANCE.BTCUSDT"),
+        ];
+
+        // Consistent overrides across cases succeed.
+        let c1 = make_case(
+            "case_a",
+            &["KURU2.MONUSDC", "BINANCE.BTCUSDT"],
+            json!({
+                "BINANCE.BTCUSDT": {
+                    "seeding_mode": "immediate",
+                    "trades_lead_the_book": false,
+                    "caps_book_depth": false
+                }
+            }),
+        );
+        let c2 = make_case(
+            "case_b",
+            &["KURU2.MONUSDC", "BINANCE.BTCUSDT"],
+            json!({
+                "BINANCE.BTCUSDT": {
+                    "seeding_mode": "immediate",
+                    "trades_lead_the_book": false,
+                    "caps_book_depth": false
+                }
+            }),
+        );
+        let combined = combined_feed_policy_overrides(&[c1.clone(), c2], &instruments).unwrap();
+        assert_eq!(
+            combined[&InstrumentId::from("BINANCE.BTCUSDT")],
+            FeedPolicyOverride {
+                seeding_mode: Some(FeedSeedingMode::Immediate),
+                trades_lead_the_book: Some(false),
+                caps_book_depth: Some(false),
+            }
+        );
+
+        // Explicit venue default matches omitted policy cleanly.
+        let default_explicit = make_case(
+            "explicit_default",
+            &["KURU2.MONUSDC", "BINANCE.BTCUSDT"],
+            json!({
+                "BINANCE.BTCUSDT": {
+                    "seeding_mode": "wait_for_snapshot",
+                    "trades_lead_the_book": true,
+                    "caps_book_depth": true
+                }
+            }),
+        );
+        let default_omitted = make_case(
+            "omitted",
+            &["KURU2.MONUSDC", "BINANCE.BTCUSDT"],
+            json!({}),
+        );
+        assert!(
+            combined_feed_policy_overrides(&[default_explicit, default_omitted.clone()], &instruments)
+                .is_ok()
+        );
+
+        // A case that does not subscribe to BINANCE.BTCUSDT does not conflict with one that overrides it.
+        let disjoint = make_case("kuru_only", &["KURU2.MONUSDC"], json!({}));
+        let merged_disjoint =
+            combined_feed_policy_overrides(&[disjoint, c1.clone()], &instruments).unwrap();
+        assert_eq!(
+            merged_disjoint[&InstrumentId::from("BINANCE.BTCUSDT")].seeding_mode,
+            Some(FeedSeedingMode::Immediate)
+        );
+
+        // Conflicting policies on a shared instrument are rejected clearly.
+        let err = combined_feed_policy_overrides(&[c1.clone(), default_omitted], &instruments)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("BINANCE.BTCUSDT"), "{err}");
+        assert!(err.contains("case_a"), "{err}");
+        assert!(err.contains("omitted"), "{err}");
+
+        // A case referencing BINANCE.BTCUSDT only through strategy.signals also conflicts.
+        let mut signal_only = make_case("signal_only", &["KURU2.MONUSDC"], json!({}));
+        signal_only.strategy.signals.push(monte_config::SignalConfig {
+            id: Some("Midpoint:btc_mid".into()),
+            signal_type: Some("Midpoint".to_owned()),
+            params: serde_json::from_value(json!({"instrument": "BINANCE.BTCUSDT"})).unwrap(),
+        });
+        let err = combined_feed_policy_overrides(&[c1, signal_only], &instruments)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("BINANCE.BTCUSDT"), "{err}");
+        assert!(err.contains("case_a"), "{err}");
+        assert!(err.contains("signal_only"), "{err}");
+    }
+
+    #[test]
+    fn implicit_feeds_cannot_inherit_another_cases_archive() {
+        let instruments = [InstrumentId::from("BINANCE.BTCUSDT")];
+        for omitted in [true, false] {
+            let external = make_case("external", &["BINANCE.BTCUSDT"], json!({
+                "BINANCE.BTCUSDT": {"archive_source": "external"}
+            }));
+            let mut native = make_case("native", &["KURU2.MONUSDC", "BINANCE.BTCUSDT"], json!({}));
+            if omitted {
+                native.strategy.feeds.clear();
+                native.strategy.signals.truncate(1);
+            } else {
+                native.strategy.feeds.truncate(1);
+            }
+            let err = combined_feed_sources(&[external, native], &instruments).unwrap_err();
+            assert!(err.to_string().contains("BINANCE.BTCUSDT"));
+        }
+    }
 }

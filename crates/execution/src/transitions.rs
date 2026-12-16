@@ -55,7 +55,9 @@ pub(crate) fn apply_cancel_accepted(
     timestamp: Timestamp,
 ) -> Result<bool, OrderManagerError> {
     match order.status {
-        OrderStatus::PendingCancel | OrderStatus::PendingSubmitAndCancel => {
+        OrderStatus::PendingCancel
+        | OrderStatus::PendingSubmitAndCancel
+        | OrderStatus::PendingFill => {
             order.status = OrderStatus::Canceled;
             order.remaining_quantity = 0.0;
             order.updated_timestamp = timestamp;
@@ -78,6 +80,13 @@ pub(crate) fn apply_cancel_rejected(
     reason: &RejectReason,
 ) -> Result<bool, OrderManagerError> {
     match order.status {
+        OrderStatus::PendingCancel | OrderStatus::Resting
+            if *reason == RejectReason::ModifyFillPending =>
+        {
+            order.status = OrderStatus::PendingFill;
+            order.updated_timestamp = timestamp;
+            Ok(true)
+        }
         OrderStatus::PendingCancel => {
             order.status = if *reason == RejectReason::OrderAlreadyFilled {
                 OrderStatus::PendingFill

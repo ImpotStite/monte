@@ -712,7 +712,10 @@ impl<V: OnchainVenue> Engine<V> {
         blocks: BTreeMap<u64, Vec<RpcLog>>,
     ) -> Result<()> {
         for (number, logs) in blocks {
-            let block = match block_ref_from_logs(number, &logs) {
+            let block = match source
+                .cached_block(number)
+                .or_else(|| block_ref_from_logs(number, &logs))
+            {
                 Some(block) => block,
                 None => source.block(number).await?,
             };

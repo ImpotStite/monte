@@ -75,6 +75,9 @@ fn venues_resolving_base_unit_markets_need_no_entry() {
         "IEXG.DBMBP1.SPY",
         "EDGX.DBMBP10.SPY",
         "EDGX.DBMBO.SPY",
+        "EXT.MONUSDC",
+        "EXTERNAL.BTCUSD",
+        "EXT_MODEL.ETHUSDC",
     ] {
         assert_eq!(
             quantity_units(instrument).unwrap(),
@@ -106,6 +109,7 @@ fn a_venue_in_neither_list_is_an_error() {
         "{error:#}"
     );
     assert!(quantity_units("NODOT").is_err());
+    assert!(quantity_units("EXT_.FOO").is_err());
     for (venue, _) in CONTRACT_SIZED_VENUES {
         assert!(!BASE_UNIT_VENUES.contains(venue), "{venue} is in both");
     }

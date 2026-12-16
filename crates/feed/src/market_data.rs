@@ -6,7 +6,7 @@ pub use crate::source_exchange::SourceExchange;
 use monte_core::{InstrumentId, Side, Timestamp};
 use crate::{
     BookCurves, BookUpdate, CrossingEvidence, FeedBookLevel, MultiLevelBookUpdate, OrderBookUpdate,
-    TradeUpdate,
+    ScalarUpdate, TradeUpdate,
 };
 use serde::{Deserialize, Serialize};
 
@@ -65,6 +65,7 @@ pub enum GenericSourceEventType {
     OrderAdded,
     OrderChanged,
     OrderCanceled,
+    Scalar,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +168,7 @@ pub enum MarketDataUpdatePayload {
     PublicTrade(PublicTradeUpdate),
     AccountTrade(AccountTradeUpdate),
     OrderLifecycle(OrderLifecycleUpdate),
+    Scalar(ScalarUpdate),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -568,6 +570,15 @@ impl MarketDataUpdate {
         Self::new(header, MarketDataUpdatePayload::PublicTrade(update))
     }
 
+    pub fn scalar_update(update: ScalarUpdate) -> Self {
+        let header = MarketUpdateHeader::new(
+            update.timestamp,
+            update.instrument.clone(),
+            SourceEventType::Generic(GenericSourceEventType::Scalar),
+        );
+        Self::new(header, MarketDataUpdatePayload::Scalar(update))
+    }
+
     pub fn order_added(instrument: impl Into<InstrumentId>, update: OrderBookUpdate) -> Self {
         let instrument = instrument.into();
         let header = MarketUpdateHeader::new(
@@ -848,6 +859,9 @@ impl MarketDataUpdate {
             MarketDataUpdatePayload::AccountTrade(AccountTradeUpdate::TradeUpdate(update)) => {
                 update.timestamp = timestamp_ns;
             }
+            MarketDataUpdatePayload::Scalar(update) => {
+                update.timestamp = timestamp_ns;
+            }
             MarketDataUpdatePayload::OrderLifecycle(update) => match *update {},
         }
     }
@@ -1013,6 +1027,13 @@ impl MarketDataUpdate {
             _ => None,
         }
     }
+
+    pub fn as_scalar_update(&self) -> Option<&ScalarUpdate> {
+        match &self.payload {
+            MarketDataUpdatePayload::Scalar(update) => Some(update),
+            _ => None,
+        }
+    }
 }
 
 /// A collection of [`MarketDataUpdate`]s that share a single timestamp.
@@ -1065,6 +1086,10 @@ impl MarketDataPacket {
 
     pub fn trade_update(instrument: impl Into<InstrumentId>, update: TradeUpdate) -> Self {
         Self::single(MarketDataUpdate::trade_update(instrument, update))
+    }
+
+    pub fn scalar_update(update: ScalarUpdate) -> Self {
+        Self::single(MarketDataUpdate::scalar_update(update))
     }
 
     pub fn timestamp(&self) -> Timestamp {

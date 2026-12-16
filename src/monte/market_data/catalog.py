@@ -276,6 +276,8 @@ def classify_partition(
     if not prefix:
         return None
     exchange = prefix[0].lower()
+    if exchange == "external":
+        return _classify_external_partition(prefix, segment_path=segment_path)
     layout = MARKET_DIR_LAYOUTS.get(exchange)
     if layout is None:
         return None
@@ -309,6 +311,47 @@ def classify_partition(
             f"not a {venue} instrument"
         )
     return _key(venue, symbol), stream
+
+
+def _classify_external_partition(
+    prefix: tuple[str, ...],
+    *,
+    segment_path: Path | None = None,
+) -> tuple[PartitionKey, str] | None:
+    """Classify an `external/<exchange>/<instrument>/<channel>` partition."""
+    if len(prefix) != 4:
+        return None
+    _, exchange_dir, instrument_dir, channel = prefix
+    if not exchange_dir or not instrument_dir or not channel:
+        return None
+    instrument = header_instrument(segment_path) or _sidecar_instrument(segment_path)
+    if instrument is None:
+        market_dir = "/".join(prefix)
+        raise UnresolvedMarketError(
+            f"unresolved external market directory {market_dir}: no segment header "
+            f"market_definition and no {LEGACY_MARKET_FILE}"
+        )
+    found_venue, _, symbol = instrument.partition(".")
+    if found_venue.lower() != exchange_dir.lower() or not symbol:
+        raise UnresolvedMarketError(
+            f"external market directory {'/'.join(prefix)} names {instrument}, "
+            f"not a {exchange_dir.upper()} instrument"
+        )
+    catalog_channel = (
+        f"external_{channel}"
+        if exchange_dir.lower() in MARKET_DIR_LAYOUTS
+        and (channel == DEFAULT_CHANNEL or channel.startswith("external_"))
+        else channel
+    )
+    return (
+        PartitionKey(
+            exchange=found_venue.upper(),
+            instrument=symbol,
+            channel=catalog_channel,
+            date="",
+        ),
+        "events",
+    )
 
 
 def _sidecar_instrument(segment_path: Path | None) -> str | None:

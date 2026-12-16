@@ -89,6 +89,7 @@ fn arrival(at_ns: u64, packet: MarketDataPacket) -> Arrival {
                 exchange: exchange.to_owned(),
                 instrument,
                 channel: "default".to_owned(),
+                market_type: None,
                 publisher_sequence: None,
                 publisher_session_id: None,
                 event_ts_ns: None,
@@ -868,6 +869,82 @@ fn recorder_session_change_resets_packet_timestamp_watermark() {
         "session s2 packet must reset watermark and still trigger silence 30s later"
     );
     assert!(coinbase_changes[1].0 >= up_ns && !coinbase_changes[1].1);
+}
+
+/// Both `LiveRuntime` and `ShadowRuntime` share `live_feed_health`'s
+/// strictly-older off-chain packet guard with `monte_signal_runner`, dropping
+/// delayed BBO snapshots before and after a publisher restart so they cannot
+/// overwrite a fresher book.
+#[test]
+fn bot_drops_strictly_older_offchain_bbo_before_and_after_publisher_restart() {
+    let config = mon_config("");
+    let mut live = live_runtime(&config);
+    assert_bot_drops_older_bbo_across_restart(&mut live);
+
+    let sink = open_post_trade_sink(&config, &crate::bot::tests::test_output()).unwrap();
+    let mut shadow = ShadowRuntime::from_config(&config, sink, 0).unwrap();
+    shadow.apply_initial_mode(Some(StrategyMode::Normal));
+    assert_bot_drops_older_bbo_across_restart(&mut shadow);
+}
+
+fn assert_bot_drops_older_bbo_across_restart(runtime: &mut impl LiveLoop) {
+    let coinbase = InstrumentId::from("COINBASE.MONUSD");
+    let make_bbo = |ts_ns: u64, seq: u64, session: &str, bid: f64, ask: f64| {
+        let packet = MarketDataPacket::new(vec![monte_engine::MarketDataUpdate::book_snapshot(
+            monte_engine::BookSnapshot::new(
+                ts_ns,
+                coinbase.clone(),
+                vec![monte_feed::FeedBookLevel::aggregate(bid, 100.0)],
+                vec![monte_feed::FeedBookLevel::aggregate(ask, 100.0)],
+            ),
+        )]);
+        let mut env = arrival(ts_ns, packet).envelope;
+        env.meta.publisher_sequence = Some(seq);
+        env.meta.publisher_session_id = Some(session.to_owned());
+        env
+    };
+
+    let base = MON_START_NS;
+    // Session s1, seq 0: 1.00 / 1.02.
+    runtime.on_envelope(make_bbo(base, 0, "s1", 1.00, 1.02), base);
+    assert_eq!(
+        runtime.market_data().feeds[&coinbase]
+            .best_bid()
+            .map(|l| l.price),
+        Some(1.00)
+    );
+
+    // Session s1, seq 1: delayed 60s-old BBO 0.10 / 0.12 is dropped before book mutation.
+    let t1 = base + 10_000_000;
+    runtime.on_envelope(make_bbo(base - 60 * SECOND, 1, "s1", 0.10, 0.12), t1);
+    assert_eq!(
+        runtime.market_data().feeds[&coinbase]
+            .best_bid()
+            .map(|l| l.price),
+        Some(1.00)
+    );
+    assert!(!runtime.market_data().feed_is_stale(&coinbase));
+
+    // Session s2 restart, seq 0: 1.05 / 1.07 resets baseline and clears reseeding.
+    let t2 = base + 20_000_000;
+    runtime.on_envelope(make_bbo(t2, 0, "s2", 1.05, 1.07), t2);
+    assert_eq!(
+        runtime.market_data().feeds[&coinbase]
+            .best_bid()
+            .map(|l| l.price),
+        Some(1.05)
+    );
+
+    // Session s2, seq 1: strictly older post-restart BBO 0.20 / 0.22 is also dropped.
+    let t3 = base + 30_000_000;
+    runtime.on_envelope(make_bbo(base - 90 * SECOND, 1, "s2", 0.20, 0.22), t3);
+    assert_eq!(
+        runtime.market_data().feeds[&coinbase]
+            .best_bid()
+            .map(|l| l.price),
+        Some(1.05)
+    );
+    assert!(!runtime.market_data().feed_is_stale(&coinbase));
 }
 
 

@@ -978,7 +978,10 @@ impl SignalSamplingProcess {
         }
         // A synthetic cycle, the book a trade has cleaned, counts like any
         // other: the BBO it leaves is this packet's BBO change.
-        if matches!(cycle, MarketDataEngineCycle::Trade { .. }) {
+        if !matches!(
+            cycle,
+            MarketDataEngineCycle::Book { .. } | MarketDataEngineCycle::MultiLevelBook { .. }
+        ) {
             return;
         }
         let instrument = cycle.instrument().clone();

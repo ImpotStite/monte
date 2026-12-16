@@ -1,5 +1,9 @@
 //! Bounded and follow-mode runs of the engine, configured from the environment.
 use super::engine::{Engine, EngineSettings};
+use super::event_stream::{
+    ChainEventStream, DEFAULT_EVENT_STREAM_READ_TIMEOUT, EVENT_STREAM_READ_TIMEOUT_SECS_ENV,
+    EVENT_STREAM_URL_ENV, EventStreamEndpoint, follow_event_stream,
+};
 use super::files::codec_from_env;
 use super::live::{LiveSink, NatsLiveSink};
 use super::proposed_logs::ProposedBlock;
@@ -11,7 +15,7 @@ use crate::live_consume::PROPOSED_CHANNEL;
 use crate::monad_blocks::{BlockEvent, MonadBlockTracker, MonadHead};
 use anyhow::{Context, Result, bail, ensure};
 use apache_avro::Codec;
-use std::{env, future::Future, path::PathBuf, pin::Pin};
+use std::{env, future::Future, path::PathBuf, pin::Pin, time::Duration};
 
 const SECOND_NS: i64 = 1_000_000_000;
 const SNAPSHOT_SECONDS: i64 = 60;
@@ -24,6 +28,12 @@ pub(crate) struct RunConfig {
     pub start: Option<u64>,
     /// Inclusive; `None` follows finalized blocks indefinitely.
     pub end: Option<u64>,
+    /// Optional push-based chain event stream (`ONCHAIN_EVENT_STREAM_URL`),
+    /// active only in follow mode (`end.is_none()`).
+    pub event_stream: Option<EventStreamEndpoint>,
+    /// Maximum silent interval on the push chain event stream
+    /// (`ONCHAIN_EVENT_STREAM_READ_TIMEOUT_SECS`, default 60 s).
+    pub event_stream_read_timeout: Duration,
     segment_seconds: i64,
     batch: u64,
     codec: Codec,
@@ -42,10 +52,41 @@ fn env_u64(name: &str) -> Result<Option<u64>> {
         .transpose()
 }
 
+/// Read `ONCHAIN_EVENT_STREAM_URL` from the environment, treating blank values
+/// as unset so operators can opt out with `ONCHAIN_EVENT_STREAM_URL=`.
+fn event_stream_url_from_env() -> Option<String> {
+    env::var(EVENT_STREAM_URL_ENV)
+        .ok()
+        .map(|url| url.trim().to_string())
+        .filter(|url| !url.is_empty())
+}
+
+/// Read `ONCHAIN_EVENT_STREAM_READ_TIMEOUT_SECS` (positive integer seconds),
+/// defaulting to [`DEFAULT_EVENT_STREAM_READ_TIMEOUT`] when unset or blank.
+fn event_stream_read_timeout_from_env() -> Result<Duration> {
+    let Some(raw) = env::var(EVENT_STREAM_READ_TIMEOUT_SECS_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(DEFAULT_EVENT_STREAM_READ_TIMEOUT);
+    };
+    let secs: u64 = raw
+        .parse()
+        .with_context(|| format!("invalid {EVENT_STREAM_READ_TIMEOUT_SECS_ENV}: {raw:?}"))?;
+    ensure!(
+        secs > 0,
+        "{EVENT_STREAM_READ_TIMEOUT_SECS_ENV} must be positive, got 0"
+    );
+    Ok(Duration::from_secs(secs))
+}
+
 impl RunConfig {
     /// `MARKET_DATA_ROOT`, `START_BLOCK`, `END_BLOCK` / `FOLLOW`,
-    /// `SEGMENT_SECONDS` (default 900), `BATCH_BLOCKS` (default 100),
-    /// `AVRO_CODEC`, and `MARKET_DATA_SEGMENT_SPOOL`.
+    /// `ONCHAIN_EVENT_STREAM_URL`, `ONCHAIN_EVENT_STREAM_READ_TIMEOUT_SECS`
+    /// (default 60), `SEGMENT_SECONDS` (default 900),
+    /// `BATCH_BLOCKS` (default 100), `AVRO_CODEC`, and
+    /// `MARKET_DATA_SEGMENT_SPOOL`.
     ///
     /// `END_BLOCK` makes the run a bounded backfill; without it the writer
     /// follows, which is what every on-chain writer meant before the engine
@@ -81,6 +122,15 @@ impl RunConfig {
                 );
             }
         }
+        let event_stream = match event_stream_url_from_env() {
+            Some(url) if follow => Some(EventStreamEndpoint::parse(&url)?),
+            Some(_) => {
+                eprintln!("{EVENT_STREAM_URL_ENV} is ignored during bounded backfill");
+                None
+            }
+            None => None,
+        };
+        let event_stream_read_timeout = event_stream_read_timeout_from_env()?;
         let segment_seconds = env_u64("SEGMENT_SECONDS")?.unwrap_or(900);
         ensure!(
             segment_seconds > 0 && 86_400 % segment_seconds == 0 && segment_seconds % 60 == 0,
@@ -95,6 +145,8 @@ impl RunConfig {
             root,
             start,
             end,
+            event_stream,
+            event_stream_read_timeout,
             segment_seconds: segment_seconds as i64,
             batch,
             codec: codec_from_env()?,
@@ -183,13 +235,21 @@ pub(crate) async fn run_with_source<V: OnchainVenue>(
     // Report the mode the environment resolved to. A misspelled END_BLOCK
     // silently becomes a live run, which no amount of validation can catch,
     // so say plainly which one is starting.
-    match config.end {
-        Some(end) => eprintln!(
+    match (config.end, &config.event_stream) {
+        (Some(end), _) => eprintln!(
             "{}: bounded backfill of blocks {:?}..={end}",
             venue.exchange(),
             config.start
         ),
-        None => eprintln!(
+        (None, Some(endpoint)) => eprintln!(
+            "{}: following chain event stream {endpoint}, from {}",
+            venue.exchange(),
+            match config.start {
+                Some(start) => format!("block {start} if there is no checkpoint"),
+                None => "the checkpoint, else the finalized head".to_string(),
+            }
+        ),
+        (None, None) => eprintln!(
             "{}: following finalized blocks, from {}",
             venue.exchange(),
             match config.start {
@@ -225,6 +285,47 @@ pub(crate) async fn run_with_source<V: OnchainVenue>(
                 &format!("{session}-proposed"),
                 PROPOSED_CHANNEL,
             );
+            if let Some(endpoint) = &config.event_stream {
+                let (rpc_finalized, _) = rpc.finalized_head().await?;
+                let start = match config.start {
+                    Some(start) => start,
+                    None => {
+                        eprintln!(
+                            "{label}: no START_BLOCK; starting at finalized block {rpc_finalized}"
+                        );
+                        rpc_finalized
+                    }
+                };
+                let settings = config.settings(true);
+                let mut engine = Engine::open(venue, source, &settings, start).await?;
+                eprintln!(
+                    "{label} recording starting at block {}",
+                    engine.next_block()
+                );
+                if engine.next_block() <= rpc_finalized {
+                    engine
+                        .record_to(source, &settings, &mut sink, rpc_finalized)
+                        .await?;
+                    let (latest_finalized, _) = rpc.finalized_head().await?;
+                    if engine.next_block() <= latest_finalized {
+                        engine
+                            .record_to(source, &settings, &mut sink, latest_finalized)
+                            .await?;
+                    }
+                }
+                let mut stream = ChainEventStream::connect(endpoint)
+                    .await?
+                    .with_read_timeout(config.event_stream_read_timeout);
+                return follow_event_stream(
+                    &mut engine,
+                    source,
+                    &settings,
+                    &mut stream,
+                    &mut sink,
+                    proposed,
+                )
+                .await;
+            }
             let start = match config.start {
                 Some(start) => start,
                 None => {
@@ -448,11 +549,13 @@ mod tests {
         assert_eq!(announced_block(&head("", 0)), None);
     }
 
-    const BASE: [(&str, Option<&str>); 5] = [
+    const BASE: [(&str, Option<&str>); 7] = [
         ("MARKET_DATA_ROOT", Some("/tmp/onchain-run-tests")),
         ("START_BLOCK", None),
         ("END_BLOCK", None),
         ("FOLLOW", None),
+        ("ONCHAIN_EVENT_STREAM_URL", None),
+        ("ONCHAIN_EVENT_STREAM_READ_TIMEOUT_SECS", None),
         ("MARKET_DATA_SEGMENT_SPOOL", Some("none")),
     ];
 
@@ -526,5 +629,124 @@ mod tests {
             };
             assert!(error.contains("START_BLOCK is required"), "{error}");
         });
+    }
+
+    #[test]
+    fn event_stream_url_is_optional_and_blank_is_unset() {
+        with_env(&env_with(&[]), || {
+            assert_eq!(RunConfig::from_env().unwrap().event_stream, None);
+        });
+        with_env(
+            &env_with(&[("ONCHAIN_EVENT_STREAM_URL", Some("   "))]),
+            || {
+                assert_eq!(RunConfig::from_env().unwrap().event_stream, None);
+            },
+        );
+        with_env(
+            &env_with(&[("ONCHAIN_EVENT_STREAM_URL", Some("tcp://127.0.0.1:7172"))]),
+            || {
+                assert_eq!(
+                    RunConfig::from_env().unwrap().event_stream,
+                    Some(EventStreamEndpoint::Tcp("127.0.0.1:7172".into()))
+                );
+            },
+        );
+        with_env(
+            &env_with(&[(
+                "ONCHAIN_EVENT_STREAM_URL",
+                Some("unix:///run/monad-exec.sock"),
+            )]),
+            || {
+                assert_eq!(
+                    RunConfig::from_env().unwrap().event_stream,
+                    Some(EventStreamEndpoint::Unix(PathBuf::from(
+                        "/run/monad-exec.sock"
+                    )))
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn event_stream_url_is_validated_in_follow_mode_and_ignored_in_backfill() {
+        with_env(
+            &env_with(&[("ONCHAIN_EVENT_STREAM_URL", Some("http://127.0.0.1:7172"))]),
+            || {
+                let error = match RunConfig::from_env() {
+                    Err(error) => error.to_string(),
+                    Ok(_) => panic!("invalid scheme in follow mode must be rejected"),
+                };
+                assert!(
+                    error.contains("unsupported ONCHAIN_EVENT_STREAM_URL"),
+                    "{error}"
+                );
+            },
+        );
+        with_env(
+            &env_with(&[
+                ("START_BLOCK", Some("10")),
+                ("END_BLOCK", Some("20")),
+                ("ONCHAIN_EVENT_STREAM_URL", Some("tcp://127.0.0.1:7172")),
+            ]),
+            || {
+                let config = RunConfig::from_env().unwrap();
+                assert_eq!(config.event_stream, None);
+            },
+        );
+    }
+
+    #[test]
+    fn event_stream_read_timeout_defaults_when_unset_or_blank_and_validates_positive_secs() {
+        with_env(&env_with(&[]), || {
+            assert_eq!(
+                RunConfig::from_env().unwrap().event_stream_read_timeout,
+                DEFAULT_EVENT_STREAM_READ_TIMEOUT
+            );
+        });
+        for blank in ["", "   "] {
+            with_env(
+                &env_with(&[("ONCHAIN_EVENT_STREAM_READ_TIMEOUT_SECS", Some(blank))]),
+                || {
+                    assert_eq!(
+                        RunConfig::from_env().unwrap().event_stream_read_timeout,
+                        DEFAULT_EVENT_STREAM_READ_TIMEOUT
+                    );
+                },
+            );
+        }
+        with_env(
+            &env_with(&[("ONCHAIN_EVENT_STREAM_READ_TIMEOUT_SECS", Some(" 15 "))]),
+            || {
+                assert_eq!(
+                    RunConfig::from_env().unwrap().event_stream_read_timeout,
+                    Duration::from_secs(15)
+                );
+            },
+        );
+        with_env(
+            &env_with(&[("ONCHAIN_EVENT_STREAM_READ_TIMEOUT_SECS", Some("0"))]),
+            || {
+                let error = match RunConfig::from_env() {
+                    Err(error) => format!("{error:#}"),
+                    Ok(_) => panic!("zero timeout must be rejected"),
+                };
+                assert!(error.contains("must be positive"), "{error}");
+            },
+        );
+        for invalid in ["abc", "-5", "1.5"] {
+            with_env(
+                &env_with(&[("ONCHAIN_EVENT_STREAM_READ_TIMEOUT_SECS", Some(invalid))]),
+                || {
+                    let error = match RunConfig::from_env() {
+                        Err(error) => format!("{error:#}"),
+                        Ok(_) => panic!("non-numeric timeout {invalid:?} must be rejected"),
+                    };
+                    assert!(
+                        error.contains("invalid ONCHAIN_EVENT_STREAM_READ_TIMEOUT_SECS"),
+                        "{error}"
+                    );
+                },
+            );
+        }
     }
 }

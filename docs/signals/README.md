@@ -82,6 +82,7 @@ Signals that expose trades, completed candles, chain metadata, or packet/update 
 | [`AggressorTradeImpulse`](aggressor-trade-impulse.md) | Running-mode aggressor trade impulse combining multi-fill sweeps by venue aggressor key (`count`, `quantity`, `signed_quantity`, `average_price`, `notional`, `buy_notional`, `sell_notional`, `min_price`, `max_price`, `side`, `aggressor_key`). |
 | [`CandleField`](candle-field.md) | Open, high, low, close or base volume in historical candle replay. |
 | [`BlockchainAttr`](blockchain-attr.md) | Chain metadata carried by an on-chain feed (`BlockNumber`, `TransactionIndex`, `LogIndex`, `TransactionHash`). |
+| [`ExternalScalar`](external-scalar.md) | Keyed numeric scalar carried on an instrument's feed via `ScalarUpdate` events, with explicit invalidation. |
 | [`MarketDataCounter`](market-data-counter.md) | Cumulative count of subscribed packets or book/trade updates for an instrument. |
 
 ## Time And State Signals
@@ -197,6 +198,7 @@ Signals that read market data subscribe to the updates they need.
   [`TradePacketAccumulatorImpulse`](trade-packet-accumulator-impulse.md),
   [`PassiveOFIImpulse`](passive-ofi-impulse.md),
   [`MarketDataCounter`](market-data-counter.md).
+- **Scalar-update subscribers:** [`ExternalScalar`](external-scalar.md).
 - **Direct `MarketDataUpdate` subscribers:**
   [`AggressorTradeImpulse`](aggressor-trade-impulse.md) (reads raw trade
   updates before `Feed` applies them so it can access venue-specific aggressor

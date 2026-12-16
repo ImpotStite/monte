@@ -2,8 +2,8 @@ use crate::live_publish::market_data_subject;
 use crate::nats_auth;
 use monte_core::{InstrumentId, Side, Timestamp};
 use monte_engine::{BookSnapshot, MarketDataPacket, MarketDataUpdate, SourceExchange};
-use monte_feed::{BookUpdate, FeedBookLevel, MultiLevelBookUpdate, TradeUpdate};
-use anyhow::{Context, Result, anyhow, bail};
+use monte_feed::{BookUpdate, FeedBookLevel, MultiLevelBookUpdate, ScalarUpdate, TradeUpdate};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::Value as JsonValue;
@@ -53,6 +53,7 @@ pub struct EnvelopeMeta {
     pub exchange: String,
     pub instrument: InstrumentId,
     pub channel: String,
+    pub market_type: Option<String>,
     pub publisher_sequence: Option<u64>,
     pub publisher_session_id: Option<String>,
     pub event_ts_ns: Option<u64>,
@@ -77,6 +78,27 @@ pub struct NatsClient {
     current_read_timeout: Option<Option<Duration>>,
 }
 
+fn validate_nats_subject(subject: &str, label: &str) -> Result<()> {
+    anyhow::ensure!(
+        !subject.is_empty()
+            && !subject
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_ascii_control())
+            && subject.split('.').all(|token| !token.is_empty()),
+        "invalid NATS {label}: {subject:?}"
+    );
+    Ok(())
+}
+
+fn validate_nats_publish_subject(subject: &str, label: &str) -> Result<()> {
+    validate_nats_subject(subject, label)?;
+    anyhow::ensure!(
+        !subject.contains('*') && !subject.contains('>'),
+        "invalid NATS {label} (wildcards not allowed on publish): {subject:?}"
+    );
+    Ok(())
+}
+
 impl NatsClient {
     /// Connect to `addr`, `host:port` or `user:pass@host:port` /
     /// `token@host:port` as [`crate::live_publish::nats_addr_from_url`]
@@ -85,9 +107,77 @@ impl NatsClient {
     /// this waits for the server to accept the client, so a rejected identity
     /// fails here rather than on the first read.
     pub fn connect(addr: &str, client_name: &str, subjects: &[String]) -> Result<Self> {
+        Self::connect_inner(addr, client_name, subjects, None, None)
+    }
+
+    /// Like [`Self::connect`], but bounds total TCP connect time, initial
+    /// `INFO`/auth handshake, `answer_server` reads, and socket writes with
+    /// explicit timeouts.
+    pub fn connect_with_timeouts(
+        addr: &str,
+        client_name: &str,
+        subjects: &[String],
+        connect_timeout: Duration,
+        io_timeout: Duration,
+    ) -> Result<Self> {
+        Self::connect_inner(
+            addr,
+            client_name,
+            subjects,
+            Some(connect_timeout),
+            Some(io_timeout),
+        )
+    }
+
+    fn connect_inner(
+        addr: &str,
+        client_name: &str,
+        subjects: &[String],
+        connect_timeout: Option<Duration>,
+        io_timeout: Option<Duration>,
+    ) -> Result<Self> {
+        for subject in subjects {
+            validate_nats_subject(subject, "subject")?;
+        }
         let (auth, host) = nats_auth::split_nats_addr(addr).map_err(|error| anyhow!(error))?;
-        let stream =
-            TcpStream::connect(host).with_context(|| format!("failed to connect {host}"))?;
+        let stream = match connect_timeout {
+            Some(timeout) => {
+                use std::net::ToSocketAddrs;
+                let deadline = Instant::now() + timeout;
+                let mut last_err = None;
+                let mut connected = None;
+                for sock_addr in host
+                    .to_socket_addrs()
+                    .with_context(|| format!("failed to resolve {host}"))?
+                {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        last_err = Some(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            format!("timed out after {timeout:?} connecting to {host}"),
+                        ));
+                        break;
+                    }
+                    match TcpStream::connect_timeout(&sock_addr, remaining) {
+                        Ok(stream) => {
+                            connected = Some(stream);
+                            break;
+                        }
+                        Err(err) => last_err = Some(err),
+                    }
+                }
+                match connected {
+                    Some(stream) => stream,
+                    None => {
+                        return Err(last_err
+                            .map(anyhow::Error::from)
+                            .unwrap_or_else(|| anyhow!("resolved no socket addresses for {host}")))
+                        .with_context(|| format!("failed to connect {host}"));
+                    }
+                }
+            }
+            None => TcpStream::connect(host).with_context(|| format!("failed to connect {host}"))?,
+        };
         stream
             .set_nodelay(true)
             .context("failed to set TCP_NODELAY")?;
@@ -95,6 +185,11 @@ impl NatsClient {
         let writer = stream
             .try_clone()
             .context("failed to clone NATS TCP stream")?;
+        if let Some(timeout) = io_timeout {
+            writer
+                .set_write_timeout(Some(timeout))
+                .context("failed to set NATS write timeout")?;
+        }
         let mut client = Self {
             reader: BufReader::new(stream),
             writer,
@@ -102,11 +197,14 @@ impl NatsClient {
             payload_read_timeout: DEFAULT_PAYLOAD_READ_TIMEOUT,
             current_read_timeout: None,
         };
+        if let Some(timeout) = io_timeout {
+            client.set_read_timeout(Some(timeout))?;
+        }
         let info = client.read_info_line()?;
         let server = nats_auth::read_server_info(&info).map_err(|error| anyhow!(error))?;
         client.write_line(&nats_auth::connect_line(client_name, auth.as_ref()))?;
         if auth.is_some() || server.auth_required {
-            client.await_connect_accepted()?;
+            client.await_connect_accepted(io_timeout)?;
         }
         for (index, subject) in subjects.iter().enumerate() {
             client.write_line(&format!("SUB {subject} {}", index + 1))?;
@@ -118,21 +216,18 @@ impl NatsClient {
 
     /// Ping after `CONNECT` and wait for the `PONG`: a server that rejects
     /// the credentials answers `-ERR` instead and closes the connection.
-    fn await_connect_accepted(&mut self) -> Result<()> {
+    fn await_connect_accepted(&mut self, io_timeout: Option<Duration>) -> Result<()> {
         self.write_line("PING")?;
         self.flush()?;
-        self.set_read_timeout(Some(CONNECT_ACCEPT_TIMEOUT))?;
+        self.set_read_timeout(Some(io_timeout.unwrap_or(CONNECT_ACCEPT_TIMEOUT)))?;
         nats_auth::await_connect_accepted(&mut self.reader, &mut self.writer)
             .map_err(|error| anyhow!(error))?;
-        self.set_read_timeout(None)
+        self.set_read_timeout(io_timeout)
     }
 
     /// Add or remove a subscription without interrupting other instruments.
     pub fn subscribe(&mut self, subject: &str, sid: u64) -> Result<()> {
-        anyhow::ensure!(
-            !subject.is_empty() && !subject.chars().any(char::is_whitespace),
-            "invalid NATS subject"
-        );
+        validate_nats_subject(subject, "subject")?;
         self.write_line(&format!("SUB {subject} {sid}"))?;
         self.flush()
     }
@@ -265,10 +360,8 @@ impl NatsClient {
         idle_timeout: Option<Duration>,
     ) -> Result<Option<NatsMessage>> {
         loop {
-            if let Some(timeout) = idle_timeout
-                && !self.reader.buffer().contains(&b'\n')
-            {
-                self.set_read_timeout(Some(timeout))?;
+            if !self.reader.buffer().contains(&b'\n') {
+                self.set_read_timeout(idle_timeout)?;
             }
             let bytes = match self.reader.read_line(&mut self.pending_line) {
                 Ok(bytes) => bytes,
@@ -328,6 +421,10 @@ impl NatsClient {
         reply: Option<&str>,
         payload: &[u8],
     ) -> Result<()> {
+        validate_nats_publish_subject(subject, "subject")?;
+        if let Some(reply) = reply {
+            validate_nats_publish_subject(reply, "reply subject")?;
+        }
         match reply {
             Some(reply) => self.write_line(&format!("PUB {subject} {reply} {}", payload.len()))?,
             None => self.write_line(&format!("PUB {subject} {}", payload.len()))?,
@@ -383,8 +480,8 @@ impl NatsClient {
         header: MsgHeader,
         allow_idle_timeout: bool,
     ) -> Result<NatsMessage> {
-        if allow_idle_timeout && self.reader.buffer().len() < header.size.saturating_add(2) {
-            self.set_read_timeout(Some(self.payload_read_timeout))?;
+        if self.reader.buffer().len() < header.size.saturating_add(2) {
+            self.set_read_timeout(allow_idle_timeout.then_some(self.payload_read_timeout))?;
         }
         let mut payload = vec![0_u8; header.size];
         self.reader
@@ -637,6 +734,29 @@ pub fn parse_market_data_envelope(payload: &[u8]) -> Result<Option<ParsedEnvelop
     Ok(Some(envelope))
 }
 
+/// Parse a live envelope into normalized updates without applying consumer
+/// quantity scaling. Used by archivers so on-disk archives retain venue units
+/// and replay applies scaling exactly once.
+pub(crate) fn parse_unscaled_market_data_envelope(
+    payload: &[u8],
+) -> Result<Option<ParsedEnvelope>> {
+    let envelope = parse_venue_envelope(payload)?;
+    if let Some(ParsedEnvelope { meta, packet: Some(packet) }) = &envelope {
+        validate_archive_instrument(packet.updates(), &meta.instrument)?;
+    }
+    Ok(envelope)
+}
+
+// A native publisher may use a venue symbol as its envelope instrument.
+// External partitions, however, are keyed by the canonical instrument.
+fn validate_archive_instrument(updates: &[MarketDataUpdate], instrument: &InstrumentId) -> Result<()> {
+    ensure!(
+        updates.iter().all(|u| u.instrument() == instrument),
+        "market data envelope for {instrument} contains updates for another instrument"
+    );
+    Ok(())
+}
+
 /// The instrument an envelope is for, read from its header alone, or `None`
 /// for a heartbeat. It builds no packet, so it names the instrument of an
 /// envelope whose updates would not parse or scale.
@@ -701,9 +821,6 @@ fn venue_envelope(envelope: WireEnvelope<Vec<WireUpdate>>) -> Result<Option<Pars
     // ordering in production and another in research: the recorder's receive
     // time, for an on-chain venue too, whose recorder also archives it on each
     // row (see `replay::receive_time`). Block time is the fallback.
-    let source_exchange = SourceExchange::from_instrument(&InstrumentId::from(instrument.as_str()));
-    let onchain = source_exchange.is_onchain();
-    let seq_gated = source_exchange.trades_lead_the_book_by_sequence();
     let envelope_source_sequence = envelope.source.and_then(|source| source.source_sequence);
     // Match `replay::venue_time`: a recorder writes `received_ts_ns` as
     // `event_ts_ns` when the venue sent no timestamp (e.g. unseed snapshots).
@@ -722,6 +839,7 @@ fn venue_envelope(envelope: WireEnvelope<Vec<WireUpdate>>) -> Result<Option<Pars
         exchange,
         instrument: InstrumentId::from(instrument.as_str()),
         channel,
+        market_type: envelope.market_type,
         publisher_sequence: envelope.publisher_sequence,
         publisher_session_id: envelope.publisher_session_id,
         event_ts_ns,
@@ -734,6 +852,53 @@ fn venue_envelope(envelope: WireEnvelope<Vec<WireUpdate>>) -> Result<Option<Pars
         return Ok(Some(ParsedEnvelope { meta, packet: None }));
     }
 
+    let parsed_updates = decode_wire_update_list(updates, &meta.instrument, timestamp_ns, envelope_source_sequence, venue_ts_ns)?;
+    let packet = if let Some(first) = parsed_updates.first() {
+        let first_ts = first.timestamp();
+        anyhow::ensure!(
+            parsed_updates.iter().all(|update| update.timestamp() == first_ts),
+            "market data envelope for {} mixes update timestamps",
+            meta.instrument
+        );
+        Some(MarketDataPacket::new(parsed_updates))
+    } else {
+        None
+    };
+    Ok(Some(ParsedEnvelope { meta, packet }))
+}
+
+/// Decode a canonical `schema_version: 1` wire `updates` JSON array into
+/// unscaled domain updates using the exact same parser and delta-batching rules
+/// as live NATS consumption. Used by `GenericHistoricalSource` on replay.
+pub(crate) fn decode_wire_updates(
+    updates_json: &str,
+    instrument: &InstrumentId,
+    timestamp_ns: Timestamp,
+) -> Result<Vec<MarketDataUpdate>> {
+    let updates = if let Some(updates) = canonical::parse_updates(updates_json.as_bytes()) {
+        updates
+    } else {
+        match serde_json::from_str::<Vec<OnePassUpdate>>(updates_json) {
+            Ok(updates) => updates.into_iter().map(|update| update.0).collect(),
+            Err(_) => serde_json::from_str::<Vec<WireUpdate>>(updates_json)
+                .context("invalid canonical wire updates JSON")?,
+        }
+    };
+    let decoded = decode_wire_update_list(updates, instrument, timestamp_ns, None, None)?;
+    validate_archive_instrument(&decoded, instrument)?;
+    Ok(decoded)
+}
+
+fn decode_wire_update_list(
+    updates: Vec<WireUpdate>,
+    instrument: &InstrumentId,
+    timestamp_ns: Timestamp,
+    envelope_source_sequence: Option<u64>,
+    venue_ts_ns: Option<Timestamp>,
+) -> Result<Vec<MarketDataUpdate>> {
+    let source = SourceExchange::from_instrument(instrument);
+    let seq_gated = source.trades_lead_the_book_by_sequence();
+    let onchain = source.is_onchain();
     let mut parsed_updates = Vec::with_capacity(updates.len());
     let mut pending_book_updates = Vec::new();
     for update in updates {
@@ -766,7 +931,7 @@ fn venue_envelope(envelope: WireEnvelope<Vec<WireUpdate>>) -> Result<Option<Pars
                 trade_id_core_seq,
             }) => {
                 let mut u = MarketDataUpdate::trade_update(
-                    meta.instrument.clone(),
+                    instrument.clone(),
                     TradeUpdate::new(timestamp_ns, side, price, quantity),
                 );
                 if seq_gated {
@@ -778,7 +943,7 @@ fn venue_envelope(envelope: WireEnvelope<Vec<WireUpdate>>) -> Result<Option<Pars
             WireUpdate::Flat(FlatUpdate::BookSnapshot { bids, asks }) => {
                 let mut u = MarketDataUpdate::book_snapshot(BookSnapshot::new(
                     timestamp_ns,
-                    meta.instrument.clone(),
+                    instrument.clone(),
                     flat_levels(bids),
                     flat_levels(asks),
                 ));
@@ -788,13 +953,21 @@ fn venue_envelope(envelope: WireEnvelope<Vec<WireUpdate>>) -> Result<Option<Pars
                 }
                 vec![u]
             }
+            WireUpdate::Flat(FlatUpdate::Scalar { key, value }) => {
+                vec![MarketDataUpdate::scalar_update(ScalarUpdate::new(
+                    timestamp_ns,
+                    instrument.clone(),
+                    key,
+                    value,
+                ))]
+            }
             WireUpdate::Flat(FlatUpdate::Status | FlatUpdate::RowBoundary) => Vec::new(),
             WireUpdate::Legacy(value) => {
                 if update_type(&value)? == "bookdelta" {
                     pending_book_updates.push(book_update_from_value(&value, timestamp_ns)?);
                     continue;
                 }
-                let mut legacy = parse_normalized_update(&value, meta.instrument.clone(), timestamp_ns)?;
+                let mut legacy = parse_normalized_update(&value, instrument.clone(), timestamp_ns)?;
                 if seq_gated {
                     let trade_seq = value
                         .get("trade_id")
@@ -815,7 +988,7 @@ fn venue_envelope(envelope: WireEnvelope<Vec<WireUpdate>>) -> Result<Option<Pars
         flush_pending_book_updates(
             &mut parsed_updates,
             &mut pending_book_updates,
-            meta.instrument.clone(),
+            instrument.clone(),
             timestamp_ns,
             seq_gated.then_some((envelope_source_sequence, venue_ts_ns)),
         );
@@ -831,17 +1004,11 @@ fn venue_envelope(envelope: WireEnvelope<Vec<WireUpdate>>) -> Result<Option<Pars
     flush_pending_book_updates(
         &mut parsed_updates,
         &mut pending_book_updates,
-        meta.instrument.clone(),
+        instrument.clone(),
         timestamp_ns,
         seq_gated.then_some((envelope_source_sequence, venue_ts_ns)),
     );
-
-    let packet = if parsed_updates.is_empty() {
-        None
-    } else {
-        Some(MarketDataPacket::new(parsed_updates))
-    };
-    Ok(Some(ParsedEnvelope { meta, packet }))
+    Ok(parsed_updates)
 }
 
 fn flat_levels(levels: Vec<FlatLevel>) -> Vec<FeedBookLevel> {
@@ -913,6 +1080,19 @@ fn parse_normalized_update(
             );
             Ok(vec![MarketDataUpdate::trade_update(instrument, update)])
         }
+        "scalar" => {
+            let key = required_string(value, &["key"])?;
+            let scalar_value = match value.get("value") {
+                None | Some(JsonValue::Null) => None,
+                Some(_) => optional_f64(value, &["value"])?.filter(|v| v.is_finite()),
+            };
+            Ok(vec![MarketDataUpdate::scalar_update(ScalarUpdate::new(
+                timestamp_ns,
+                instrument,
+                key,
+                scalar_value,
+            ))])
+        }
         "status" | "rowboundary" => Ok(Vec::new()),
         other => bail!("unsupported normalized update type {other}"),
     }
@@ -933,11 +1113,16 @@ fn normalized_token(value: &str) -> String {
 }
 
 fn book_update_from_value(value: &JsonValue, timestamp_ns: Timestamp) -> Result<BookUpdate> {
+    let qty_before = optional_f64(value, &["qty_before", "qtyBefore"])?.unwrap_or(0.0);
+    ensure!(
+        qty_before.is_finite(),
+        "numeric field qty_before/qtyBefore must be finite"
+    );
     let mut update = BookUpdate::new(
         timestamp_ns,
         side_from_value(value, &["side"])?,
         required_f64(value, &["price"])?,
-        optional_f64(value, &["qty_before", "qtyBefore"])?.unwrap_or(0.0),
+        qty_before,
         required_f64(value, &["qty_after", "qtyAfter", "quantity", "qty", "size"])?,
     );
     if let Some(level) = optional_u64(value, &["level"])? {
@@ -999,7 +1184,14 @@ fn string_field(value: &JsonValue, keys: &[&str]) -> Option<String> {
 }
 
 fn required_f64(value: &JsonValue, keys: &[&str]) -> Result<f64> {
-    optional_f64(value, keys)?.ok_or_else(|| anyhow!("missing numeric field {}", keys.join("/")))
+    let parsed = optional_f64(value, keys)?
+        .ok_or_else(|| anyhow!("missing numeric field {}", keys.join("/")))?;
+    ensure!(
+        parsed.is_finite(),
+        "numeric field {} must be finite",
+        keys.join("/")
+    );
+    Ok(parsed)
 }
 
 fn optional_f64(value: &JsonValue, keys: &[&str]) -> Result<Option<f64>> {
@@ -1696,6 +1888,18 @@ mod tests {
     }
 
     #[test]
+    fn rejects_mixed_time_updates_before_building_packets() {
+        let payload = json!({
+            "exchange": "OKX", "instrument": "BTCUSDT", "received_ts_ns": 6,
+            "updates": [
+                {"type": "MarketDataUpdate", "update": trade_update_value()},
+                {"type": "BookDelta", "side": "buy", "price": 1.0, "qty_after": 2.0}
+            ]
+        });
+        assert!(parse_venue_envelope(payload.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
     fn a_heartbeat_needs_no_header() {
         for payload in [
             r#"{"packet_type":"Heartbeat"}"#,
@@ -1801,5 +2005,84 @@ mod tests {
         let dup_after_null = br#"{"exchange":"BINANCE","instrument":null,"instrument":"BTCUSDT","channel":"default","publisher_sequence":1,"publisher_session_id":"s","event_ts_ns":10,"received_ts_ns":10,"normalized_ts_ns":10,"published_ts_ns":10,"updates":[{"type":"RowBoundary"}]}"#;
         assert!(canonical::parse_envelope(dup_after_null).is_none());
         assert!(parse_market_data_envelope(dup_after_null).is_err());
+    }
+
+    #[test]
+    fn connect_with_timeouts_allows_blocking_next_message_past_io_timeout() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .write_all(b"INFO {\"server_id\":\"test\"}\r\n")
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            // Read CONNECT, SUB, PING and reply PONG.
+            loop {
+                line.clear();
+                let n = reader.read_line(&mut line).unwrap();
+                if n == 0 {
+                    return;
+                }
+                if line.starts_with("PING") {
+                    stream.write_all(b"PONG\r\n").unwrap();
+                    stream.flush().unwrap();
+                    break;
+                }
+            }
+            // Wait longer than client's 50ms io_timeout before sending a message.
+            std::thread::sleep(Duration::from_millis(120));
+            stream
+                .write_all(b"MSG md.test 1 2\r\nok\r\n")
+                .unwrap();
+            stream.flush().unwrap();
+        });
+
+        let mut client = NatsClient::connect_with_timeouts(
+            &format!("nats://{addr}"),
+            "test-client",
+            &["md.test".to_owned()],
+            Duration::from_secs(2),
+            Duration::from_millis(50),
+        )
+        .unwrap();
+        let msg = client.next_message().unwrap();
+        assert_eq!(msg.subject, "md.test");
+        assert_eq!(msg.payload, b"ok");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn rejects_non_finite_string_floats_except_scalar_coercion() {
+        let trade_nan = serde_json::json!({
+            "type": "trade",
+            "side": "buy",
+            "price": "NaN",
+            "quantity": "1.0"
+        });
+        assert!(parse_normalized_update(&trade_nan, InstrumentId::from("EXT_TEST.BTC"), 100).is_err());
+
+        let delta_inf = serde_json::json!({
+            "type": "book_delta",
+            "side": "bid",
+            "price": "100.0",
+            "qty_before": "inf",
+            "qty_after": "2.0"
+        });
+        assert!(parse_normalized_update(&delta_inf, InstrumentId::from("EXT_TEST.BTC"), 100).is_err());
+
+        let scalar_nan = serde_json::json!({
+            "type": "scalar",
+            "key": "alpha",
+            "value": "NaN"
+        });
+        let updates =
+            parse_normalized_update(&scalar_nan, InstrumentId::from("EXT_TEST.BTC"), 100).unwrap();
+        assert_eq!(updates.len(), 1);
+        let scalar = updates[0]
+            .as_scalar_update()
+            .expect("expected scalar update");
+        assert_eq!(scalar.value, None);
     }
 }

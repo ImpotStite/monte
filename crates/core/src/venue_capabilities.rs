@@ -27,10 +27,9 @@ pub enum ModifyPipelining {
     None,
     /// The venue applies a modify to whichever order holds the named client
     /// order ID when it arrives, but may apply modifies sent together out of
-    /// order (Hyperliquid, measured on testnet). With a new client order ID per
-    /// order, a modify that overtakes the one it names finds no order and is
-    /// refused, rather than leaving an older price resting. The simulator
-    /// applies them in the order sent.
+    /// order (Hyperliquid, measured on testnet). The adapter keeps the
+    /// client order ID across modifies and reconciles the surviving order.
+    /// The simulator applies them in the order sent.
     Unordered,
 }
 
@@ -177,10 +176,8 @@ pub fn venue_capabilities(venue: &str) -> VenueCapabilities {
             ..NO_ADAPTER
         },
         // Orders are named by client order ID (cloid), assigned before
-        // sending, and cancelled by it. A modify names the old order by cloid
-        // and gives the new one its own, so it finds the order an earlier
-        // unanswered modify created; one that overtakes the modify it names is
-        // refused rather than misapplied. A post-only replacement that would
+        // sending, and cancelled by it. Modifies share the original cloid
+        // and get distinct oids. A post-only replacement that would
         // cross cancels the old order and rests nothing (measured on testnet).
         // No cancel-all: `cancel` and `cancelByCloid` name each order, and
         // `scheduleCancel` is a dead man's switch, not an immediate cancel.

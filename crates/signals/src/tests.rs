@@ -19,6 +19,28 @@ fn builds_runtime_in_topological_order() {
 }
 
 #[test]
+fn reports_subscribed_and_transitive_required_instruments() {
+    let runtime = sample_runtime();
+    assert_eq!(
+        runtime.subscribed_instruments(),
+        vec![InstrumentId::from("EX.A"), InstrumentId::from("EX.B")]
+    );
+    assert_eq!(
+        runtime.required_instruments_for(&SignalId::from("Midpoint:a")),
+        BTreeSet::from([InstrumentId::from("EX.A")])
+    );
+    assert_eq!(
+        runtime.required_instruments_for(&SignalId::from("LinearCombination:fair")),
+        BTreeSet::from([InstrumentId::from("EX.A"), InstrumentId::from("EX.B")])
+    );
+    assert!(
+        runtime
+            .required_instruments_for(&SignalId::from("Missing:x"))
+            .is_empty()
+    );
+}
+
+#[test]
 fn builds_feed_local_book_subscriptions() {
     let mut runtime = sample_runtime();
 

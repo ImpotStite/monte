@@ -131,6 +131,7 @@ pub(crate) fn select(logs: Vec<RpcLog>, filters: &[JsonValue]) -> Vec<RpcLog> {
 pub(crate) fn matches(filter: &JsonValue, log: &RpcLog) -> bool {
     let address_ok = match &filter["address"] {
         JsonValue::Null => true,
+        JsonValue::Array(any) if any.is_empty() => true,
         wanted => log
             .address
             .as_deref()
@@ -234,6 +235,7 @@ mod tests {
             order,
             [("0x0", "0x3"), ("0x1", "0x1"), ("0x2", "0x0")].map(|(a, b)| (a.into(), b.into()))
         );
+        assert!(matches(&json!({"address": []}), &log("0x01", &[], 0, 0)));
     }
 
     fn bloom_hex(set: &[usize]) -> String {

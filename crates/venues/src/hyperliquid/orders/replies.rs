@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 use super::text;
+use super::modify::GroupCancel;
 use super::{
     Batch, CancelState, Cloid, EndKind, Ending, HyperliquidOrders, IOC_MISSED, ORDER_GONE, fatal,
     is_rate_limited, raw_text,
@@ -151,7 +152,7 @@ impl HyperliquidOrders {
                 "Hyperliquid post reply not understood ({error}): {data}"
             ))
         })?;
-        let Some(batch) = post.id.and_then(|id| self.in_flight.remove(&id)) else {
+        let Some((_, batch)) = post.id.and_then(|id| self.in_flight.remove(&id)) else {
             // A reply to a post this state no longer tracks, such as one
             // sent before a lost connection.
             return Ok(());
@@ -236,7 +237,7 @@ impl HyperliquidOrders {
         now: Timestamp,
         events: &mut Vec<VenueEvent>,
     ) -> Result<(), ExecutionError> {
-        let Some(batch) = data["id"]
+        let Some((_, batch)) = data["id"]
             .as_u64()
             .and_then(|id| self.in_flight.remove(&id))
         else {
@@ -298,9 +299,9 @@ impl HyperliquidOrders {
                     self.on_place_status(*cloid, status_at(i), timestamp, events)?;
                 }
             }
-            Batch::Cancel(cloids) => {
-                for (i, cloid) in cloids.iter().enumerate() {
-                    self.on_cancel_status(*cloid, status_at(i), timestamp, events);
+            Batch::Cancel(targets) => {
+                for (i, target) in targets.iter().enumerate() {
+                    self.on_cancel_status(target.wire, target.key, status_at(i), timestamp, events);
                 }
             }
             Batch::Modify(pairs) => {
@@ -377,21 +378,27 @@ impl HyperliquidOrders {
 
     fn on_cancel_status(
         &mut self,
+        wire: Cloid,
         cloid: Cloid,
         status: StatusView<'_>,
         now: Timestamp,
         events: &mut Vec<VenueEvent>,
     ) {
-        let Some(order) = self.orders.get_mut(&cloid) else {
-            return;
-        };
+        let target = self
+            .orders
+            .get_mut(&cloid)
+            .filter(|order| order.ending.is_none());
         let StatusView::Error(reason) = status else {
-            // "success": the order's update ends it.
-            order.cancel_early = false;
+            // Success covers the shared cloid until its terminal update.
+            if let Some(order) = target {
+                order.cancel_early = false;
+            }
             return;
         };
         if reason.contains(ORDER_GONE) {
-            if order.cancel_early && order.ending.is_none() {
+            if let Some(order) = target
+                && order.cancel_early
+            {
                 // Sent before the placement was acknowledged, the cancel may
                 // have reached the venue ahead of it: send it once more, now
                 // if the order is acknowledged, else when it is. A cancel
@@ -401,23 +408,40 @@ impl HyperliquidOrders {
                     order.cancel = CancelState::Deferred;
                 } else {
                     order.cancel = CancelState::Queued;
-                    self.queued_cancels.push(cloid);
+                    self.queued_cancels.push(super::CancelTarget {
+                        wire,
+                        key: cloid,
+                        request_id: None,
+                    });
                 }
             }
             // Otherwise the cancel raced a fill or another cancel; that ends
             // the order.
             return;
         }
+        let reason = if is_rate_limited(&reason) {
+            RejectReason::RateLimited(format!("Hyperliquid: {reason}"))
+        } else {
+            RejectReason::VenueError(format!("Hyperliquid: {reason}"))
+        };
+        let Some(order) = target else {
+            // A displaced version cannot be restored. Its survivor may
+            // still be waiting for the reply that identifies its oid.
+            if let Some(group) = self.groups.get_mut(&wire) {
+                group.cancel = GroupCancel::Refused(reason);
+                self.changed_groups.insert(wire);
+            }
+            return;
+        };
+        if let Some(group) = self.groups.get_mut(&wire) {
+            group.cancel = GroupCancel::None;
+        }
         order.cancel_early = false;
         order.cancel = CancelState::None;
         events.push(VenueEvent::local(OrderEvent::CancelRejected {
             timestamp: now,
             internal_order_id: order.internal_order_id.clone(),
-            reason: if is_rate_limited(&reason) {
-                RejectReason::RateLimited(format!("Hyperliquid: {reason}"))
-            } else {
-                RejectReason::VenueError(format!("Hyperliquid: {reason}"))
-            },
+            reason,
             transaction_hash: None,
         }));
     }

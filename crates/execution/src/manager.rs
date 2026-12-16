@@ -20,6 +20,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 /// pruned, or a long run would keep every order it ever placed.
 pub const PRUNED_ORDER_RETENTION_NS: Timestamp = 120 * 1_000_000_000;
 
+/// Bound outstanding modifies on each Actor side, including requests
+/// still waiting for replies after a newer modify was acknowledged.
+pub const MAX_PIPELINED_MODIFY_DEPTH: usize = 8;
+
 pub struct OrderManager {
     strategy_id: StrategyId,
     next_nonce: u64,
@@ -116,8 +120,18 @@ impl OrderManager {
     ) -> Vec<RestingOrder> {
         self.resting_order_ids(actor_id, instrument)
             .filter_map(|internal_order_id| self.orders.get(internal_order_id))
-            .map(resting_order_from_live_order)
+            .map(|order| self.resting_order_for_actor(order))
             .collect()
+    }
+
+    fn resting_order_for_actor(&self, order: &LiveOrder) -> RestingOrder {
+        let mut resting = resting_order_from_live_order(order);
+        // A full fill consumes the shared cloid. A cancel or reject of
+        // one version alone says nothing about later pending modifies.
+        if self.is_doomed_modify(order) {
+            resting.status = ActorOrderStatus::PendingCancel;
+        }
+        resting
     }
 
     /// This strategy's orders on `instrument` that the venue's book shows:
@@ -549,7 +563,18 @@ impl OrderManager {
         undo_log: &mut Vec<OrderUndo>,
     ) -> SubmitOrderRequest {
         let internal_order_id = self.next_internal_order_id(&draft.actor_id, draft.side);
+        let modify_root = parent_internal_order_id
+            .as_ref()
+            .filter(|_| venue_capabilities_for_instrument(&draft.instrument).pipelines_modifies())
+            .map(|parent| {
+                self.orders[parent]
+                    .modify_root
+                    .as_ref()
+                    .unwrap_or(parent)
+                    .clone()
+            });
         let order = LiveOrder {
+            modify_root,
             internal_order_id: internal_order_id.clone(),
             venue_order_id: None,
             strategy_id: self.strategy_id.clone(),
@@ -812,59 +837,67 @@ impl OrderManager {
         ))
     }
 
-    /// A replace cancels its parent, so the parent must be cancelable too: a
-    /// venue that cancels by venue order ID needs the ack first.
-    ///
-    /// On a venue that pipelines modifies (the venue capability table), the
-    /// new order of a modify can be modified again before the venue answers:
-    /// the venue applies the second modify to whichever order the first one
-    /// left, as long as that chain still leads to an order on the book (see
-    /// [`Self::chain_reaches_the_book`]). Any other order must be resting.
     fn is_replaceable(&self, order: &LiveOrder) -> bool {
-        let modifiable = order.is_modifiable()
-            || (order.status == OrderStatus::PendingSubmit
-                && order.order_type == OrderType::Limit
-                && order.time_in_force == TimeInForce::Gtc
-                && venue_capabilities_for_instrument(&order.instrument).pipelines_modifies()
-                && self.chain_reaches_the_book(order));
-        modifiable && self.is_cancelable(order)
+        if !self.is_cancelable(order) {
+            return false;
+        }
+        if !venue_capabilities_for_instrument(&order.instrument).pipelines_modifies() {
+            return order.is_modifiable();
+        }
+        // An ack for the most recent request does not retire earlier ones.
+        // Count all unanswered modifies, even across gaps in the replies.
+        let pending = self
+            .resting_order_ids(&order.actor_id, &order.instrument)
+            .filter_map(|id| self.orders.get(id))
+            .filter(|other| {
+                other.side == order.side
+                    && other.parent_internal_order_id.is_some()
+                    && matches!(
+                        other.status,
+                        OrderStatus::PendingSubmit | OrderStatus::PendingSubmitAndCancel
+                    )
+            })
+            .count();
+        if pending >= MAX_PIPELINED_MODIFY_DEPTH {
+            return false;
+        }
+        if order.is_modifiable() {
+            return true;
+        }
+        if order.status != OrderStatus::PendingSubmit || order.order_type != OrderType::Limit {
+            return false;
+        }
+        // A fresh placement needs an ack. Pause further repricing if the
+        // last confirmed order ended while the modifies were outstanding.
+        matches!(
+            self.pipeline_parent_status(order),
+            Some(OrderStatus::Resting | OrderStatus::PendingCancel)
+        )
     }
 
-    /// Whether the unanswered modifies `order` ends still lead to an order on
-    /// the book: walking up through parents the venue has not answered, the
-    /// first answered one is still resting (with its own modify in flight, or
-    /// not).
-    ///
-    /// Once that order has filled, been rejected, or otherwise left the book,
-    /// the modify naming it fails, and so does every modify chained on that
-    /// one: each names an order that never rests. Modifying the newest of
-    /// them again only adds another reject, and in a fast market an Actor
-    /// requoting on every update can extend such a chain until the strategy
-    /// stops on its reject limit. So the chain is left to fail; once its
-    /// rejects arrive the Actor has no order and submits a fresh one.
-    fn chain_reaches_the_book(&self, order: &LiveOrder) -> bool {
+    fn pipeline_parent_status(&self, order: &LiveOrder) -> Option<OrderStatus> {
         let mut parent = order.parent_internal_order_id.as_ref();
-        while let Some(internal_order_id) = parent {
-            let Some(ancestor) = self.orders.get(internal_order_id) else {
-                return false;
-            };
-            match ancestor.status {
-                OrderStatus::PendingSubmit | OrderStatus::PendingSubmitAndCancel => {
-                    parent = ancestor.parent_internal_order_id.as_ref();
-                }
-                OrderStatus::Resting | OrderStatus::PendingCancel => return true,
-                OrderStatus::Filled
-                | OrderStatus::PendingFill
-                | OrderStatus::Canceled
-                | OrderStatus::Rejected
-                | OrderStatus::Expired => return false,
+        while let Some(ancestor) = parent.and_then(|id| self.orders.get(id)) {
+            if ancestor.status != OrderStatus::PendingSubmitAndCancel {
+                return Some(ancestor.status);
             }
+            parent = ancestor.parent_internal_order_id.as_ref();
         }
-        false
+        None
+    }
+
+    fn is_doomed_modify(&self, order: &LiveOrder) -> bool {
+        order.status == OrderStatus::PendingSubmit
+            && match self.pipeline_parent_status(order) {
+                Some(OrderStatus::Filled) => true,
+                Some(OrderStatus::PendingFill) => order.modify_root.is_none(),
+                _ => false,
+            }
     }
 
     fn is_cancelable(&self, order: &LiveOrder) -> bool {
-        order.is_cancelable_with(self.cancel_identifier_for(&order.instrument))
+        !self.is_doomed_modify(order)
+            && order.is_cancelable_with(self.cancel_identifier_for(&order.instrument))
     }
 
     fn resting_order_ids(
@@ -1010,6 +1043,16 @@ fn resting_order_from_live_order(order: &LiveOrder) -> RestingOrder {
         quantity: order.remaining_quantity,
         status: actor_order_status(order.status),
         parent_internal_order_id: order.parent_internal_order_id.clone(),
+        modify_group: if order.status == OrderStatus::PendingFill
+            && venue_capabilities_for_instrument(&order.instrument).pipelines_modifies()
+        {
+            Some(monte_actors::ModifyGroup::AwaitingFill)
+        } else {
+            order
+                .modify_root
+                .clone()
+                .map(monte_actors::ModifyGroup::Shared)
+        },
     }
 }
 

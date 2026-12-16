@@ -203,9 +203,9 @@ impl SubmitRejectPolicy {
     /// identical submit, the side after a burst, and the strategy after a
     /// run of one kind with nothing accepted, or after a burst of rejects
     /// other than expected ones on the actor. A replace whose parent had
-    /// already left the book holds nothing back, but counts toward the run
-    /// of expected rejects. A venue's rate limit is left to the rate-limit
-    /// backoff, which mutes the whole venue.
+    /// already left the book or was not yet live on the venue holds nothing
+    /// back, but counts toward the run of expected rejects. A venue's rate
+    /// limit is left to the rate-limit backoff, which mutes the whole venue.
     pub fn record_rejected_order(
         &mut self,
         order: &LiveOrder,
@@ -232,7 +232,10 @@ impl SubmitRejectPolicy {
                     order.actor_id, order.side, order.instrument
                 )
             });
-        if *reason == RejectReason::ReplacedOrderGone {
+        if matches!(
+            reason,
+            RejectReason::ReplacedOrderGone | RejectReason::OrderNotLive(_)
+        ) {
             return SubmitRejectPolicyAction { stop_reason };
         }
 
@@ -723,6 +726,23 @@ mod tests {
             assert!(policy.allows_intent(&intent, attempt));
         }
         let action = policy.record_rejected_order(&order, &RejectReason::ReplacedOrderGone, 50);
+        assert!(action.stop_reason.is_some());
+    }
+
+    #[test]
+    fn order_not_live_does_not_hold_back_but_counts_toward_expected_run() {
+        let mut policy = policy();
+        let order = live_order(Side::Buy, 100.0, 10.0);
+        let intent = modify(Side::Buy, 100.0, 10.0);
+        let reason = RejectReason::OrderNotLive("parent has not been sent yet".to_owned());
+
+        for attempt in 1..50 {
+            let action = policy.record_rejected_order(&order, &reason, attempt);
+            assert!(action.stop_reason.is_none());
+            assert!(policy.allows_intent(&intent, attempt));
+            assert!(policy.blocked_sides(attempt).is_empty());
+        }
+        let action = policy.record_rejected_order(&order, &reason, 50);
         assert!(action.stop_reason.is_some());
     }
 

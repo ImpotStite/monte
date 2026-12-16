@@ -1,6 +1,9 @@
 use crate::{
     formatting::{format_signal_value, signal_labels_from_config, timestamp_iso},
-    util::{feed_instruments_from_config, init_ns_from_config, required_timestamp_ns},
+    util::{
+        feed_instruments_from_config, feed_sources_from_settings, init_ns_from_config,
+        required_timestamp_ns,
+    },
 };
 use monte_config::SignalSamplingConfig;
 use monte_core::{BookEvent, BookLevel, InstrumentId, SignalId, Timestamp};
@@ -111,6 +114,10 @@ pub(crate) struct TraceUpdate {
     pub(crate) trade_price: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) trade_quantity: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) scalar_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) scalar_value: Option<f64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -180,10 +187,12 @@ impl HistoricalSignalTraceRun {
             end_ns,
             EventLoopClockConfig::from_signal_configs(&config.signals)?,
         )?;
-        let market_data =
+        let mut market_data =
             MarketDataEngine::from_signal_configs(&config.signals, instruments.clone(), registry)?;
+        market_data.apply_feed_settings(&config.feed_settings);
         let replay = HistoricalReplayRun::new(
-            HistoricalMarketDataReader::new(market_data_root)?,
+            HistoricalMarketDataReader::new(market_data_root)?
+                .with_feed_sources(feed_sources_from_settings(&config.feed_settings)),
             instruments,
             init_ns,
             end_ns,
@@ -482,6 +491,7 @@ fn trace_update(update: &MarketDataUpdate, market_data: &MarketDataEngine) -> Tr
     let multi_level_book_update = update.as_multi_level_book_update();
     let order_update = update.as_order_book_update();
     let trade_update = update.as_trade_update();
+    let scalar_update = update.as_scalar_update();
     let instrument = update.instrument();
     let update_type = if update.as_book_snapshot().is_some() {
         "book_snapshot"
@@ -495,6 +505,8 @@ fn trace_update(update: &MarketDataUpdate, market_data: &MarketDataEngine) -> Tr
         "order_book"
     } else if book_update.is_some() {
         "book"
+    } else if scalar_update.is_some() {
+        "scalar"
     } else {
         "other"
     };
@@ -541,6 +553,8 @@ fn trace_update(update: &MarketDataUpdate, market_data: &MarketDataEngine) -> Tr
         trade_side: trade_update.map(|update| update.side.as_str()),
         trade_price: trade_update.map(|update| update.price),
         trade_quantity: trade_update.map(|update| update.size),
+        scalar_key: scalar_update.map(|update| update.key.clone()),
+        scalar_value: scalar_update.and_then(|update| update.finite_value()),
     }
 }
 
@@ -566,6 +580,8 @@ pub(crate) fn trace_end_of_packet_update(
         trade_side: None,
         trade_price: None,
         trade_quantity: None,
+        scalar_key: None,
+        scalar_value: None,
     }
 }
 
@@ -588,6 +604,8 @@ fn trace_time_clock_update() -> TraceUpdate {
         trade_side: None,
         trade_price: None,
         trade_quantity: None,
+        scalar_key: None,
+        scalar_value: None,
     }
 }
 

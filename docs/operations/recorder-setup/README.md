@@ -9,6 +9,10 @@
 Related docs:
 - [Recording](../../architecture/recording.md) — why the recording contract is
   shaped this way.
+- [On-chain Venue Recording](onchain.md) — shared setup for KURU2, Crystal,
+  SLIPSTREAM, UNIV3, and UNIV4 recorders.
+- [Chain Event Stream Integration](chain-event-stream.md) — connecting a
+  custom block-and-log listener via `ONCHAIN_EVENT_STREAM_URL`.
 - [Finalizer And Repair](repair.md) — recovering files left open by a crash.
 - [Data Backfill](../data-backfill/README.md) — backfilling on-chain venues,
   Databento, and Pyth Pro.
@@ -127,6 +131,10 @@ segments fall back to `legacy-market.json`; see
 | [Upbit](../../venues/market-data/upbit.md) | `upbit_recorder` | `market` |
 | [Databento](../../venues/market-data/databento.md) / [NASDAQ](../../venues/market-data/nasdaq.md) / [NYSE](../../venues/market-data/nyse.md) / [NYSE Arca](../../venues/market-data/arca.md) / [Cboe BZX (BATS)](../../venues/market-data/bats.md) / [Cboe EDGX](../../venues/market-data/edgx.md) / [IEX](../../venues/market-data/iex.md) | `databento_recorder` | `raw_symbol` |
 | [Pyth Pro](../../venues/market-data/pyth.md) | `pyth_recorder` | `pyth_lazer_id` |
+
+Shared settings for on-chain venues (Crystal, KURU2, SLIPSTREAM, UNIV3, UNIV4) live
+in [On-chain Venue Recording](onchain.md) and
+[Chain Event Stream Integration](chain-event-stream.md).
 
 ## Build And Smoke Test
 

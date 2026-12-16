@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
 import unittest
 
 from monte.fit_signals import SpreadFilteredMidpointFitSignal
-from monte.strategy import Aggressor, LinearProjector, Quoter
-from monte.signals import LinearCombination, Midpoint, PriceForSize
-from monte.strategy import Strategy, StrategyRun, TradingHours
+from monte.signal_sampling import SignalSampling, SignalSamplingSpec, TradeSampler
+from monte.signals import BookField, LinearCombination, Midpoint, PriceForSize
+from monte.strategy import Aggressor, LinearProjector, Quoter, Strategy, StrategyRun, TradingHours
 
 
 class StrategyDefinitionTests(unittest.TestCase):
@@ -698,6 +701,141 @@ class StrategyDefinitionTests(unittest.TestCase):
         self.assertEqual(payload["end_ts"], "2026-06-03T09:49:58 GMT")
         self.assertEqual(payload["strategy"]["actors"][0]["valuation"], midpoint.id)
         self.assertNotIn("init_ts", payload["strategy"])
+
+    def test_feed_settings_policy_fields_serialize_and_validate_on_strategy_and_sampling(
+        self,
+    ) -> None:
+        valuation = Midpoint("BINANCE.MONUSDTP")
+        quoter = Quoter(
+            valuation=valuation,
+            instrument="KURU1.MONUSDC",
+            quantity=1000,
+            iterations_widen=100,
+            iterations_max=100,
+            baseline_edge_bps=2,
+            prop_skew_entry=0.5,
+            prop_skew_exit=0.25,
+            prop_maintain=0.3,
+        )
+        valid_settings = {
+            "BINANCE.MONUSDTP": {
+                "max_book_depth_bps": 500,
+                "archive_source": "external",
+                "archive_channel": "bbo",
+                "seeding_mode": "immediate",
+                "trades_lead_the_book": False,
+                "caps_book_depth": False,
+            },
+            "KURU.MONUSDC": {
+                "seeding_mode": "wait_for_snapshot",
+                "trades_lead_the_book": None,
+            },
+        }
+        expected_serialized = {
+            "BINANCE.MONUSDTP": {
+                "max_book_depth_bps": 500,
+                "archive_source": "external",
+                "archive_channel": "bbo",
+                "seeding_mode": "immediate",
+                "trades_lead_the_book": False,
+                "caps_book_depth": False,
+            },
+            "KURU1.MONUSDC": {
+                "seeding_mode": "wait_for_snapshot",
+            },
+        }
+
+        strategy_dict = Strategy(
+            actors=[quoter],
+            pnl_monitor_params={},
+            feed_settings=valid_settings,
+        ).to_dict()
+        self.assertEqual(strategy_dict["feed_settings"], expected_serialized)
+
+        sampling_dict = SignalSamplingSpec(
+            signals=[valuation],
+            samplers=[TradeSampler("BINANCE.MONUSDTP")],
+            output_signals=[valuation],
+            feed_settings=valid_settings,
+        ).to_dict()
+        self.assertEqual(sampling_dict["feed_settings"], expected_serialized)
+
+        bad_cases = [
+            {"BINANCE.MONUSDTP": {"channel": "bbo"}},
+            {"BINANCE.MONUSDTP": {"archive_source": "native", "archive_channel": "bbo"}},
+            {"BINANCE.MONUSDTP": {"archive_channel": "_bbo"}},
+            {"BINANCE.MONUSDTP": {"archive_source": "invalid"}},
+            {"BINANCE.MONUSDTP": {"seeding_mode": "fast"}},
+            {"BINANCE.MONUSDTP": {"seeding_mode": 1}},
+            {"BINANCE.MONUSDTP": {"trades_lead_the_book": 0}},
+            {"BINANCE.MONUSDTP": {"caps_book_depth": "false"}},
+            {"BINANCE.MONUSDTP": {"max_book_depth_bps": -1}},
+            {"BINANCE.MONUSDTP": {"max_book_depth_bps": True}},
+            {"BINANCE.MONUSDTP": {"max_book_depth_bps": float("nan")}},
+            {"BINANCE.MONUSDTP": {"max_book_depth_bps": float("inf")}},
+            {"": {"seeding_mode": "immediate"}},
+        ]
+        for bad in bad_cases:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    Strategy(actors=[quoter], pnl_monitor_params={}, feed_settings=bad)
+                with self.assertRaises(ValueError):
+                    SignalSamplingSpec(
+                        signals=[valuation],
+                        samplers=[TradeSampler("BINANCE.MONUSDTP")],
+                        output_signals=[valuation],
+                        feed_settings=bad,
+                    )
+
+    def test_signal_sampling_feed_settings_trades_lead_the_book_parity(self) -> None:
+        if shutil.which("cargo") is None:
+            self.skipTest("cargo is required to run signal_sampling")
+        fixture_root = Path(__file__).parent / "fixtures/market_data"
+        bid_qty = BookField("BINANCE.MONUSDTP", "bid", "quantity", 0)
+        ask_qty = BookField("BINANCE.MONUSDTP", "ask", "quantity", 0)
+        signals = [bid_qty, ask_qty]
+        window = {
+            "init_ts": 1796396390000000000,
+            "start_ts": 1796396400000000000,
+            "end_ts": 1796396460000000000,
+        }
+        with TemporaryDirectory() as tmpdir:
+            default_out = Path(tmpdir) / "default.csv"
+            override_out = Path(tmpdir) / "override.csv"
+            SignalSampling.run(
+                SignalSamplingSpec(
+                    signals=signals,
+                    samplers=[TradeSampler("BINANCE.MONUSDTP")],
+                    output_signals=signals,
+                    output_path=default_out,
+                    output_format="csv",
+                    **window,
+                ),
+                env={"MARKET_DATA_ROOT": fixture_root},
+            )
+            SignalSampling.run(
+                SignalSamplingSpec(
+                    signals=signals,
+                    samplers=[TradeSampler("BINANCE.MONUSDTP")],
+                    output_signals=signals,
+                    output_path=override_out,
+                    output_format="csv",
+                    feed_settings={
+                        "BINANCE.MONUSDTP": {
+                            "seeding_mode": "immediate",
+                            "trades_lead_the_book": False,
+                            "caps_book_depth": False,
+                        }
+                    },
+                    **window,
+                ),
+                env={"MARKET_DATA_ROOT": fixture_root},
+            )
+            default_csv = default_out.read_text(encoding="utf-8")
+            override_csv = override_out.read_text(encoding="utf-8")
+            self.assertGreater(len(default_csv.splitlines()), 2)
+            # Disabling trades_lead_the_book leaves touch quantities untouched on trade prints.
+            self.assertNotEqual(default_csv, override_csv)
 
 
 if __name__ == "__main__":

@@ -2,11 +2,14 @@
 use crate::profile::profiling_enabled_from_env;
 use crate::{
     process::{SampleTableCsvHandler, SignalSamplingProcess, sampling_event_loop_clock_config},
-    util::{feed_instruments_from_config, init_ns_from_config, required_timestamp_ns},
+    util::{
+        feed_instruments_from_config, feed_sources_from_settings, init_ns_from_config,
+        required_timestamp_ns,
+    },
 };
 use monte_config::SignalSamplingConfig;
 use monte_core::Timestamp;
-use monte_engine::{MarketDataEngine, VenueEventLoop, max_book_depth_bps_from_settings};
+use monte_engine::{MarketDataEngine, VenueEventLoop};
 use monte_market_data::replay::{
     CONTINUOUS_REPLAY_WINDOW_NS, HistoricalMarketDataReader, HistoricalReplayRun,
 };
@@ -56,9 +59,9 @@ impl HistoricalSignalSamplingRun {
         let profiling_enabled = profiling_enabled_from_env();
         let mut market_data =
             MarketDataEngine::from_signal_configs(&config.signals, instruments.clone(), registry)?;
-        // A sampling spec carries feeds like a strategy does, so a sample is
-        // taken against the same book depth the strategy would price against.
-        market_data.set_max_book_depth_bps(max_book_depth_bps_from_settings(&config.feed_settings));
+        // A sampling spec carries feed_settings like a strategy does, so a sample
+        // runs with the same book depth and feed policies as simulation and live.
+        market_data.apply_feed_settings(&config.feed_settings);
         #[cfg(feature = "profiling")]
         let market_data = {
             let mut market_data = market_data;
@@ -75,7 +78,8 @@ impl HistoricalSignalSamplingRun {
             signal_sampling
         };
         let replay = HistoricalReplayRun::new(
-            HistoricalMarketDataReader::new(market_data_root)?,
+            HistoricalMarketDataReader::new(market_data_root)?
+                .with_feed_sources(feed_sources_from_settings(&config.feed_settings)),
             instruments,
             init_ns,
             end_ns,

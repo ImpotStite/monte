@@ -1730,6 +1730,7 @@ dependencies = [
  "monte-venues",
  "serde",
  "serde_json",
+ "socket2",
  "tikv-jemallocator",
  "tokio",
 ]

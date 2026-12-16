@@ -43,6 +43,9 @@ use std::collections::BTreeMap;
 /// a backlog while finalized blocks stop arriving.
 const PENDING_HEIGHTS: usize = 64;
 
+/// Maximum distinct competing proposals retained at a single block height.
+const MAX_PENDING_PER_HEIGHT: usize = 16;
+
 /// One packet the finalized path published for a block, kept for the
 /// proposed channel to check its own against, or to forward if it never
 /// applied that block.
@@ -215,11 +218,17 @@ impl<V: OnchainVenue, S: LiveSink> Speculator<V, S> {
             return;
         }
         let competing = self.pending.entry(block.number).or_default();
-        if !competing.iter().any(|seen| seen.hash == block.hash) {
+        if !competing
+            .iter()
+            .any(|seen| seen.hash.eq_ignore_ascii_case(&block.hash))
+        {
+            if competing.len() >= MAX_PENDING_PER_HEIGHT {
+                competing.remove(0);
+            }
             competing.push(block);
         }
         while self.pending.len() > PENDING_HEIGHTS {
-            self.pending.pop_first();
+            self.pending.pop_last();
         }
     }
 
@@ -242,7 +251,32 @@ impl<V: OnchainVenue, S: LiveSink> Speculator<V, S> {
     /// Its receipts never arrived in time: the finalized path supplies it.
     pub(crate) fn give_up(&mut self, block: &ProposedBlock) {
         if let Some(competing) = self.pending.get_mut(&block.number) {
-            competing.retain(|seen| seen.hash != block.hash);
+            competing.retain(|seen| !seen.hash.eq_ignore_ascii_case(&block.hash));
+            if competing.is_empty() {
+                self.pending.remove(&block.number);
+            }
+        }
+    }
+
+    /// Handle an explicit notice that a proposed block was abandoned before
+    /// finalization. Drops it if still pending; if it was already applied to
+    /// the proposed channel's book, resyncs immediately from the engine's
+    /// finalized book on a new publisher session.
+    pub(crate) fn on_abandoned(&mut self, engine: &Engine<V>, number: u64, hash: &str) {
+        if let Some(competing) = self.pending.get_mut(&number) {
+            competing.retain(|seen| !seen.hash.eq_ignore_ascii_case(hash));
+            if competing.is_empty() {
+                self.pending.remove(&number);
+            }
+        }
+        let applied = self.book.as_ref().is_some_and(|book| {
+            book.chain
+                .iter()
+                .any(|entry| entry.number == number && entry.hash.eq_ignore_ascii_case(hash))
+        });
+        if applied {
+            let reason = format!("proposed block {number} ({hash}) was abandoned");
+            self.resync(engine, &reason);
         }
     }
 

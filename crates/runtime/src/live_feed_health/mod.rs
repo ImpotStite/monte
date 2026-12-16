@@ -1,0 +1,827 @@
+//! Shared live feed-health tracking and subject validation used by both
+//! `monte_bot` and `monte_signal_runner`.
+//!
+//! Covers arriving-data staleness and recovery hysteresis, silence timeouts,
+//! strictly-older off-chain out-of-order packet guards, publisher-sequence gap
+//! holds, publisher-session reseeding, and recorder snapshot filtering.
+//!
+//! See `docs/architecture/feed-validity.md`.
+
+pub(crate) mod subjects;
+
+use monte_config::DEFAULT_STALE_FEED_AGE_SECONDS;
+use monte_core::InstrumentId;
+use monte_engine::{MarketDataEngine, MarketDataPacket, MarketDataUpdate, SourceExchange};
+use monte_market_data::live_consume::{EnvelopeMeta, ParsedEnvelope};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) use subjects::{
+    FeedSubjectOverride, ResolvedSubjects, SubjectCheckPolicy, resolve_subjects,
+};
+
+/// Standard age threshold after which arriving data marks a feed stale (30 s).
+pub(crate) const DEFAULT_STALE_FEED_AGE_NS: u64 =
+    (DEFAULT_STALE_FEED_AGE_SECONDS as u64) * 1_000_000_000;
+
+/// Age threshold under which a stale feed becomes fresh again (2 s), so a
+/// recorder working through a backlog stays stale until it has caught up.
+/// On-chain venues stamp whole-second block times and publish finalized blocks,
+/// so their data arrives up to about 2 s old even when caught up.
+pub(crate) const FRESH_FEED_AGE_NS: u64 = 2_000_000_000;
+
+/// How long a feed stays held invalid after skipped publisher sequences (10 s).
+pub(crate) const DEFAULT_FEED_GAP_HOLD_NS: u64 = 10_000_000_000;
+
+/// On-chain recorder minute book snapshot cadence added to the silence limit.
+pub(crate) const ONCHAIN_SNAPSHOT_INTERVAL_NS: u64 = 60_000_000_000;
+
+/// Per-feed arriving-data staleness policy and unified recovery hysteresis.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FeedAgePolicy {
+    default_stale_age_ns: u64,
+    per_feed_stale_age_ns: BTreeMap<InstrumentId, u64>,
+}
+
+impl Default for FeedAgePolicy {
+    fn default() -> Self {
+        Self {
+            default_stale_age_ns: DEFAULT_STALE_FEED_AGE_NS,
+            per_feed_stale_age_ns: BTreeMap::new(),
+        }
+    }
+}
+
+impl FeedAgePolicy {
+    pub(crate) fn new(
+        default_stale_age_ns: u64,
+        per_feed_stale_age_ns: BTreeMap<InstrumentId, u64>,
+    ) -> Self {
+        Self {
+            default_stale_age_ns: default_stale_age_ns.max(1),
+            per_feed_stale_age_ns: per_feed_stale_age_ns
+                .into_iter()
+                .map(|(instrument, limit_ns)| (instrument, limit_ns.max(1)))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn stale_limit_ns(&self, instrument: &InstrumentId) -> u64 {
+        self.per_feed_stale_age_ns
+            .get(instrument)
+            .copied()
+            .unwrap_or(self.default_stale_age_ns)
+    }
+
+    /// Per-feed stale limit and unified recovery hysteresis
+    /// `FRESH_FEED_AGE_NS.min(stale_limit_ns / 2).max(1)`.
+    pub(crate) fn stale_and_fresh_limits_ns(&self, instrument: &InstrumentId) -> (u64, u64) {
+        let stale_ns = self.stale_limit_ns(instrument);
+        let fresh_ns = FRESH_FEED_AGE_NS.min(stale_ns / 2).max(1);
+        (stale_ns, fresh_ns)
+    }
+}
+
+/// A feed transitioning between stale and fresh on arriving data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FeedAgeChange {
+    Stale {
+        instrument: InstrumentId,
+        age_ns: u64,
+        stale_limit_ns: u64,
+    },
+    Fresh {
+        instrument: InstrumentId,
+        age_ns: u64,
+        fresh_limit_ns: u64,
+    },
+}
+
+/// Mark the packet's feed stale or fresh by how old its data is on arrival:
+/// wall clock minus the time the data describes. That is the recorder's
+/// receive time, the packet's timestamp, for off-chain venues, and the
+/// envelope's block time (`event_ts_ns`) for on-chain venues.
+pub(crate) fn update_feed_age(
+    market_data: &mut MarketDataEngine,
+    packet: &MarketDataPacket,
+    envelope: Option<&EnvelopeMeta>,
+    now_ns: u64,
+    policy: &FeedAgePolicy,
+) -> Option<FeedAgeChange> {
+    let instrument = packet.instrument().clone();
+    let block_ns = envelope
+        .filter(|_| SourceExchange::from_instrument(&instrument).is_onchain())
+        .and_then(|meta| meta.event_ts_ns);
+    let age_ns = now_ns.saturating_sub(block_ns.unwrap_or(packet.timestamp()));
+    let (stale_limit_ns, fresh_limit_ns) = policy.stale_and_fresh_limits_ns(&instrument);
+    let stale = if market_data.feed_is_stale(&instrument) {
+        age_ns >= fresh_limit_ns
+    } else {
+        age_ns > stale_limit_ns
+    };
+    if !market_data.set_feed_stale(&instrument, stale) {
+        return None;
+    }
+    Some(if stale {
+        FeedAgeChange::Stale {
+            instrument,
+            age_ns,
+            stale_limit_ns,
+        }
+    } else {
+        FeedAgeChange::Fresh {
+            instrument,
+            age_ns,
+            fresh_limit_ns,
+        }
+    })
+}
+
+/// Names a publisher session for gap log messages.
+pub(crate) fn session_clause(session: Option<&str>) -> String {
+    session.map_or(String::new(), |id| format!(" on publisher_session_id {id}"))
+}
+
+/// Event emitted when observing a publisher sequence on a tracked feed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SequenceEvent {
+    SessionChanged {
+        instrument: InstrumentId,
+        previous_session: Option<String>,
+        session: Option<String>,
+    },
+    Gap {
+        instrument: InstrumentId,
+        missing: u64,
+        from_sequence: Option<u64>,
+        sequence: u64,
+        session: Option<String>,
+        hold_ns: u64,
+        validity_changed: bool,
+    },
+}
+
+/// A feed whose publisher-sequence gap hold expired.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GapHoldReleased {
+    pub(crate) instrument: InstrumentId,
+    pub(crate) hold_ns: u64,
+}
+
+/// Power-of-two report when a seeded order-by-order feed drops a non-recorder
+/// venue book snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UnexpectedSnapshotDrop {
+    pub(crate) instrument: InstrumentId,
+    pub(crate) count: u64,
+}
+
+/// Watches every feed's publisher sequence for messages lost between the
+/// recorder and this process, tracks publisher-session reseeding, and counts
+/// dropped unexpected venue snapshots on seeded order-by-order feeds.
+#[derive(Debug, Default)]
+pub(crate) struct FeedSequences {
+    feeds: BTreeMap<InstrumentId, FeedSequence>,
+    /// Feeds whose publisher session changed, until the new session's first
+    /// recorder book snapshot (or non-empty level-venue snapshot) re-seeds them.
+    pub(crate) reseeding: BTreeSet<InstrumentId>,
+    /// How many book snapshots not from their recorder each order-by-order
+    /// feed has dropped; reported on the 1st, 2nd, 4th, 8th, ...
+    unexpected_snapshots: BTreeMap<InstrumentId, u64>,
+}
+
+#[derive(Debug)]
+struct FeedSequence {
+    session: Option<String>,
+    last_sequence: u64,
+    hold_until_ns: Option<u64>,
+}
+
+impl FeedSequences {
+    /// Account for `envelope` on its own feed, holding it invalid for
+    /// `gap_hold_ns` when its sequence skipped.
+    pub(crate) fn observe(
+        &mut self,
+        market_data: &mut MarketDataEngine,
+        envelope: &EnvelopeMeta,
+        now_ns: u64,
+        gap_hold_ns: u64,
+    ) -> Option<SequenceEvent> {
+        let sequence = envelope.publisher_sequence?;
+        let session = envelope.publisher_session_id.as_deref();
+        let instrument = &envelope.instrument;
+        let Some(tracked) = self.feeds.get_mut(instrument) else {
+            self.feeds.insert(
+                instrument.clone(),
+                FeedSequence {
+                    session: session.map(str::to_owned),
+                    last_sequence: sequence,
+                    hold_until_ns: None,
+                },
+            );
+            return None;
+        };
+        let restarted = tracked.session.as_deref() != session;
+        let last_sequence = tracked.last_sequence;
+        let previous_session = restarted.then(|| tracked.session.clone()).flatten();
+        if restarted {
+            tracked.session = session.map(str::to_owned);
+            self.reseeding.insert(instrument.clone());
+        }
+        tracked.last_sequence = if restarted {
+            sequence
+        } else {
+            last_sequence.max(sequence)
+        };
+        let (missing, from_sequence) = match restarted {
+            true => (sequence, None),
+            false if sequence <= last_sequence => return None,
+            false => (sequence - last_sequence - 1, Some(last_sequence)),
+        };
+        if !market_data.feeds.contains_key(instrument) {
+            return None;
+        }
+        if missing == 0 {
+            if restarted {
+                return Some(SequenceEvent::SessionChanged {
+                    instrument: instrument.clone(),
+                    previous_session,
+                    session: session.map(str::to_owned),
+                });
+            }
+            return None;
+        }
+        tracked.hold_until_ns = Some(now_ns.saturating_add(gap_hold_ns));
+        let validity_changed = market_data.set_feed_gapped(instrument, true);
+        Some(SequenceEvent::Gap {
+            instrument: instrument.clone(),
+            missing,
+            from_sequence,
+            sequence,
+            session: session.map(str::to_owned),
+            hold_ns: gap_hold_ns,
+            validity_changed,
+        })
+    }
+
+    /// Earliest deadline at which a gap hold runs out, so the loop wakes for it.
+    pub(crate) fn next_hold_expiry_ns(&self) -> Option<u64> {
+        self.feeds
+            .values()
+            .filter_map(|tracked| tracked.hold_until_ns)
+            .min()
+    }
+
+    /// Release every feed whose gap hold has expired by `now_ns`.
+    pub(crate) fn release_expired(
+        &mut self,
+        market_data: &mut MarketDataEngine,
+        now_ns: u64,
+        gap_hold_ns: u64,
+    ) -> Vec<GapHoldReleased> {
+        let mut released = Vec::new();
+        for (instrument, tracked) in &mut self.feeds {
+            if tracked.hold_until_ns.is_none_or(|until| now_ns < until) {
+                continue;
+            }
+            tracked.hold_until_ns = None;
+            if market_data.set_feed_gapped(instrument, false) {
+                released.push(GapHoldReleased {
+                    instrument: instrument.clone(),
+                    hold_ns: gap_hold_ns,
+                });
+            }
+        }
+        released
+    }
+
+    /// Cancel any active timer hold for `instrument` (used during backlog
+    /// recovery, which manages gap release directly).
+    pub(crate) fn clear_hold(&mut self, instrument: &InstrumentId) {
+        if let Some(tracked) = self.feeds.get_mut(instrument) {
+            tracked.hold_until_ns = None;
+        }
+    }
+
+    /// Forget sequence history for `instrument` so the next envelope starts a
+    /// fresh sequence baseline (used on deliberate backlog resynchronization).
+    pub(crate) fn reset_instrument(&mut self, instrument: &InstrumentId) {
+        self.feeds.remove(instrument);
+    }
+
+    /// Mark `instrument` as expecting a re-seeding snapshot.
+    pub(crate) fn mark_reseeding(&mut self, instrument: InstrumentId) {
+        self.reseeding.insert(instrument);
+    }
+}
+
+/// Temporal ordering of an off-chain envelope's packet timestamp relative to
+/// the highest timestamp already observed in the current publisher session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PacketTimeOrder {
+    New,
+    RepeatedTimestamp,
+    StrictlyOlder,
+}
+
+/// Power-of-two report when a strictly older off-chain non-recorder packet is
+/// dropped before mutating the order book.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OutOfOrderDrop {
+    pub(crate) instrument: InstrumentId,
+    pub(crate) packet_ts_ns: u64,
+    pub(crate) last_packet_ts_ns: u64,
+    pub(crate) count: u64,
+}
+
+/// Decision for whether an incoming packet should proceed or be dropped as
+/// strictly older out-of-order data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PacketOrderDecision {
+    Keep,
+    DropOutOfOrder(Option<OutOfOrderDrop>),
+}
+
+/// A feed newly marked stale after exceeding its silence limit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SilentFeedHold {
+    pub(crate) instrument: InstrumentId,
+    pub(crate) silence_ns: u64,
+    pub(crate) limit_ns: u64,
+}
+
+/// Tracks when each live feed was last heard from and guards off-chain feeds
+/// against repeated synthetic minute-image timestamps and strictly older
+/// out-of-order packets within the same publisher session.
+#[derive(Debug, Default)]
+pub(crate) struct FeedSilence {
+    age_policy: FeedAgePolicy,
+    explicit_limits_ns: BTreeMap<InstrumentId, u64>,
+    feeds: BTreeMap<InstrumentId, HeardFeed>,
+    out_of_order_drops: BTreeMap<InstrumentId, u64>,
+}
+
+#[derive(Debug)]
+struct HeardFeed {
+    last_heard_ns: u64,
+    /// Publisher session of the last envelope seen, so a recorder restart
+    /// onto a host with an earlier clock resets `last_packet_ts_ns`.
+    session: Option<String>,
+    /// Highest `packet.timestamp()` seen on this feed in `session` (off-chain
+    /// only), so a synthetic minute book image repeating the last venue book
+    /// update's receive time does not reset `last_heard_ns` or clear `silent`,
+    /// and strictly older packets are dropped before book mutation.
+    last_packet_ts_ns: Option<u64>,
+    last_packet_order: PacketTimeOrder,
+    limit_ns: u64,
+    silent: bool,
+}
+
+impl FeedSilence {
+    pub(crate) fn new(
+        age_policy: FeedAgePolicy,
+        explicit_limits_ns: BTreeMap<InstrumentId, u64>,
+    ) -> Self {
+        Self {
+            age_policy,
+            explicit_limits_ns,
+            feeds: BTreeMap::new(),
+            out_of_order_drops: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn from_seconds(
+        age_policy: FeedAgePolicy,
+        explicit_limits_seconds: &BTreeMap<InstrumentId, f64>,
+    ) -> Self {
+        let explicit_limits_ns = explicit_limits_seconds
+            .iter()
+            .map(|(instrument, seconds)| (instrument.clone(), ((seconds * 1e9).round() as u64).max(1)))
+            .collect();
+        Self::new(age_policy, explicit_limits_ns)
+    }
+
+    pub(crate) fn stale_limit_ns(&self, instrument: &InstrumentId) -> u64 {
+        self.age_policy.stale_limit_ns(instrument)
+    }
+
+    /// Maximum time `instrument` may go without a fresh envelope before being
+    /// marked stale. Off-chain defaults to `stale_limit_ns`; on-chain defaults
+    /// to `60s + stale_limit_ns`; explicit overrides win for either.
+    pub(crate) fn limit_ns(&self, instrument: &InstrumentId) -> u64 {
+        self.explicit_limits_ns
+            .get(instrument)
+            .copied()
+            .unwrap_or_else(|| {
+                let stale_ns = self.age_policy.stale_limit_ns(instrument);
+                if SourceExchange::from_instrument(instrument).is_onchain() {
+                    ONCHAIN_SNAPSHOT_INTERVAL_NS.saturating_add(stale_ns)
+                } else {
+                    stale_ns
+                }
+            })
+    }
+
+    pub(crate) fn last_packet_order(&self, instrument: &InstrumentId) -> PacketTimeOrder {
+        self.feeds
+            .get(instrument)
+            .map_or(PacketTimeOrder::New, |feed| feed.last_packet_order)
+    }
+
+    /// Whether the most recent envelope for `instrument` carried new data
+    /// whose age should be checked by [`update_feed_age`]. Returns `true`
+    /// before any envelope has been observed via [`Self::heard_envelope`].
+    pub(crate) fn last_envelope_was_new(&self, instrument: &InstrumentId) -> bool {
+        self.last_packet_order(instrument) == PacketTimeOrder::New
+    }
+
+    /// Whether the most recent envelope for `instrument` carried a strictly
+    /// older off-chain packet timestamp within the same publisher session.
+    pub(crate) fn last_envelope_was_strictly_older(&self, instrument: &InstrumentId) -> bool {
+        self.last_packet_order(instrument) == PacketTimeOrder::StrictlyOlder
+    }
+
+    pub(crate) fn last_packet_ts_ns(&self, instrument: &InstrumentId) -> Option<u64> {
+        self.feeds
+            .get(instrument)
+            .and_then(|feed| feed.last_packet_ts_ns)
+    }
+
+    /// Reset the per-session off-chain packet timestamp baseline for
+    /// `instrument` (used on deliberate backlog full-snapshot resync).
+    pub(crate) fn reset_packet_ts(&mut self, instrument: &InstrumentId) {
+        if let Some(feed) = self.feeds.get_mut(instrument) {
+            feed.last_packet_ts_ns = None;
+            feed.last_packet_order = PacketTimeOrder::New;
+        }
+    }
+
+    /// Account for an arriving envelope at `now_ns`. For off-chain envelopes
+    /// carrying a packet, silence resets only when `packet.timestamp()`
+    /// advances past the highest timestamp seen in the current publisher
+    /// session; a publisher session change resets that watermark once.
+    pub(crate) fn heard_envelope(
+        &mut self,
+        market_data: &MarketDataEngine,
+        envelope: &ParsedEnvelope,
+        now_ns: u64,
+    ) {
+        let instrument = &envelope.meta.instrument;
+        if envelope
+            .packet
+            .as_ref()
+            .is_some_and(|packet| is_unexpected_snapshot(packet, market_data))
+        {
+            if let Some(feed) = self.feeds.get_mut(instrument) {
+                feed.last_packet_order = PacketTimeOrder::New;
+            }
+            return;
+        }
+        let session = envelope.meta.publisher_session_id.as_deref();
+        let packet_ts_ns = envelope
+            .packet
+            .as_ref()
+            .filter(|_| !SourceExchange::from_instrument(instrument).is_onchain())
+            .map(MarketDataPacket::timestamp);
+        if let Some(feed) = self.feeds.get_mut(instrument) {
+            if feed.session.as_deref() != session {
+                feed.session = session.map(str::to_owned);
+                feed.last_packet_ts_ns = None;
+            }
+            if let Some(ts) = packet_ts_ns {
+                if let Some(prev) = feed.last_packet_ts_ns {
+                    match ts.cmp(&prev) {
+                        Ordering::Less => {
+                            feed.last_packet_order = PacketTimeOrder::StrictlyOlder;
+                            return;
+                        }
+                        Ordering::Equal => {
+                            feed.last_packet_order = PacketTimeOrder::RepeatedTimestamp;
+                            return;
+                        }
+                        Ordering::Greater => {}
+                    }
+                }
+                feed.last_packet_ts_ns = Some(ts);
+            }
+            feed.last_packet_order = PacketTimeOrder::New;
+            feed.last_heard_ns = now_ns;
+            feed.silent = false;
+            return;
+        }
+        if !market_data.feeds.contains_key(instrument) {
+            return;
+        }
+        let limit_ns = self.limit_ns(instrument);
+        let initial_heard_ns = packet_ts_ns.map_or(now_ns, |ts| now_ns.min(ts));
+        self.feeds.insert(
+            instrument.clone(),
+            HeardFeed {
+                last_heard_ns: initial_heard_ns,
+                session: session.map(str::to_owned),
+                last_packet_ts_ns: packet_ts_ns,
+                last_packet_order: PacketTimeOrder::New,
+                limit_ns,
+                silent: false,
+            },
+        );
+    }
+
+    /// Reject strictly older non-empty, non-recorder `BookSnapshot`s on
+    /// already-seeded off-chain feeds within the same publisher session before
+    /// they can overwrite a newer book. Unseeded feeds, empty `BookSnapshot`
+    /// unseed markers, incremental deltas, trades, and synthetic 1-minute
+    /// recorder snapshots are preserved.
+    pub(crate) fn check_packet_order(
+        &mut self,
+        packet: &MarketDataPacket,
+        feed_is_seeded: bool,
+    ) -> PacketOrderDecision {
+        if !feed_is_seeded {
+            return PacketOrderDecision::Keep;
+        }
+        let instrument = packet.instrument();
+        let is_non_empty_non_recorder_snapshot = !packet.updates().is_empty()
+            && packet.updates().iter().all(|u| {
+                u.as_book_snapshot()
+                    .is_some_and(|s| !s.bids.is_empty() || !s.asks.is_empty())
+                    && !u.is_recorder_book_snapshot()
+            });
+        if self.last_envelope_was_strictly_older(instrument) && is_non_empty_non_recorder_snapshot {
+            let count = self
+                .out_of_order_drops
+                .entry(instrument.clone())
+                .or_default();
+            *count += 1;
+            let count = *count;
+            let report = count.is_power_of_two().then(|| OutOfOrderDrop {
+                instrument: instrument.clone(),
+                packet_ts_ns: packet.timestamp(),
+                last_packet_ts_ns: self.last_packet_ts_ns(instrument).unwrap_or(0),
+                count,
+            });
+            return PacketOrderDecision::DropOutOfOrder(report);
+        }
+        PacketOrderDecision::Keep
+    }
+
+    /// Earliest timestamp at which a feed outlasts its silence limit, so the
+    /// live loop wakes to check.
+    pub(crate) fn next_check_ns(&self) -> Option<u64> {
+        self.feeds
+            .values()
+            .filter(|feed| !feed.silent)
+            .map(|feed| {
+                feed.last_heard_ns
+                    .saturating_add(feed.limit_ns)
+                    .saturating_add(1)
+            })
+            .min()
+    }
+
+    /// Mark stale every feed that has gone longer than its silence limit by
+    /// `now_ns`.
+    pub(crate) fn hold_silent(
+        &mut self,
+        market_data: &mut MarketDataEngine,
+        now_ns: u64,
+    ) -> Vec<SilentFeedHold> {
+        let mut holds = Vec::new();
+        for (instrument, feed) in &mut self.feeds {
+            let silence_ns = now_ns.saturating_sub(feed.last_heard_ns);
+            if feed.silent || silence_ns <= feed.limit_ns {
+                continue;
+            }
+            feed.silent = true;
+            if market_data.set_feed_stale(instrument, true) {
+                holds.push(SilentFeedHold {
+                    instrument: instrument.clone(),
+                    silence_ns,
+                    limit_ns: feed.limit_ns,
+                });
+            }
+        }
+        holds
+    }
+}
+
+/// Whether `packet` opens with a venue book snapshot that
+/// [`without_seeded_recorder_snapshots`] will drop as not from its recorder: a
+/// venue snapshot of a seeded order-by-order feed.
+pub(crate) fn is_unexpected_snapshot(
+    packet: &MarketDataPacket,
+    market_data: &MarketDataEngine,
+) -> bool {
+    let Some(first) = packet.updates().first() else {
+        return false;
+    };
+    first.as_book_snapshot().is_some()
+        && !first.is_recorder_book_snapshot()
+        && SourceExchange::instrument_is_order_by_order(first.instrument())
+        && market_data.feed_is_seeded_order_by_order(first.instrument())
+}
+
+/// Drop recorders' book snapshots for already-valid seeded feeds and drop
+/// unexpected venue book snapshots on seeded order-by-order feeds.
+///
+/// Feeds in `sequences.reseeding` accept the new session's first recorder book
+/// snapshot, or—for non-order-by-order (level) venues—the first non-empty
+/// venue `BookSnapshot` / BBO, clearing `reseeding` so later periodic recorder
+/// snapshots do not overwrite live state.
+pub(crate) fn without_seeded_recorder_snapshots(
+    packet: MarketDataPacket,
+    market_data: &MarketDataEngine,
+    sequences: &mut FeedSequences,
+) -> (Option<MarketDataPacket>, Vec<UnexpectedSnapshotDrop>) {
+    let needs_a_look = |update: &MarketDataUpdate| {
+        update.is_recorder_book_snapshot()
+            || (update.as_book_snapshot().is_some()
+                && (SourceExchange::instrument_is_order_by_order(update.instrument())
+                    || (!sequences.reseeding.is_empty()
+                        && sequences.reseeding.contains(update.instrument()))))
+    };
+    if !packet.updates().iter().any(needs_a_look) {
+        return (Some(packet), Vec::new());
+    }
+    let mut reseeded = Vec::new();
+    let mut kept = Vec::with_capacity(packet.updates().len());
+    let mut unexpected_drops = Vec::new();
+    for update in packet.into_updates() {
+        if update.is_recorder_book_snapshot() {
+            let instrument = update.instrument();
+            if sequences.reseeding.contains(instrument) {
+                reseeded.push(instrument.clone());
+            } else if market_data.feed_is_valid(instrument) {
+                continue;
+            }
+        } else if let Some(snapshot) = update.as_book_snapshot() {
+            let instrument = update.instrument();
+            if market_data.feed_is_seeded_order_by_order(instrument) {
+                let count = sequences
+                    .unexpected_snapshots
+                    .entry(instrument.clone())
+                    .or_default();
+                *count += 1;
+                let count = *count;
+                if count.is_power_of_two() {
+                    unexpected_drops.push(UnexpectedSnapshotDrop {
+                        instrument: instrument.clone(),
+                        count,
+                    });
+                }
+                continue;
+            }
+            if !SourceExchange::instrument_is_order_by_order(instrument)
+                && (!snapshot.bids.is_empty() || !snapshot.asks.is_empty())
+                && sequences.reseeding.contains(instrument)
+            {
+                reseeded.push(instrument.clone());
+            }
+        }
+        kept.push(update);
+    }
+    for instrument in reseeded {
+        sequences.reseeding.remove(&instrument);
+    }
+    let packet = (!kept.is_empty()).then(|| MarketDataPacket::new(kept));
+    (packet, unexpected_drops)
+}
+
+/// Result of applying the shared live packet-preparation pipeline.
+#[derive(Debug)]
+pub(crate) enum PreparePacketOutcome {
+    /// Packet dropped before age check and book mutation because its timestamp
+    /// was strictly older than the highest timestamp already seen on this
+    /// off-chain feed in the current publisher session.
+    DroppedOutOfOrder(Option<OutOfOrderDrop>),
+    /// Packet evaluated for staleness/recovery and filtered for seeded
+    /// recorder / unexpected venue snapshots.
+    Processed {
+        packet: Option<MarketDataPacket>,
+        age_change: Option<FeedAgeChange>,
+        unexpected_snapshots: Vec<UnexpectedSnapshotDrop>,
+    },
+}
+
+/// Apply the shared live packet-preparation pipeline in order:
+/// 1. Reject strictly older out-of-order off-chain non-recorder packets.
+/// 2. Check arriving-data age/recovery unless skipped (repeated off-chain
+///    timestamp or unexpected venue snapshot on a seeded order-by-order feed).
+/// 3. Filter seeded recorder snapshots and unexpected venue snapshots.
+pub(crate) fn prepare_packet(
+    market_data: &mut MarketDataEngine,
+    packet: MarketDataPacket,
+    envelope: Option<&EnvelopeMeta>,
+    now_ns: u64,
+    sequences: &mut FeedSequences,
+    silence: &mut FeedSilence,
+) -> PreparePacketOutcome {
+    let feed_is_seeded = market_data
+        .feeds
+        .get(packet.instrument())
+        .is_some_and(monte_feed::Feed::is_valid);
+    if let PacketOrderDecision::DropOutOfOrder(report) =
+        silence.check_packet_order(&packet, feed_is_seeded)
+    {
+        return PreparePacketOutcome::DroppedOutOfOrder(report);
+    }
+    let skip_age = !silence.last_envelope_was_new(packet.instrument())
+        || is_unexpected_snapshot(&packet, market_data);
+    let age_change = (!skip_age)
+        .then(|| update_feed_age(market_data, &packet, envelope, now_ns, &silence.age_policy))
+        .flatten();
+    let (packet, unexpected_snapshots) =
+        without_seeded_recorder_snapshots(packet, market_data, sequences);
+    PreparePacketOutcome::Processed {
+        packet,
+        age_change,
+        unexpected_snapshots,
+    }
+}
+
+/// Combined live feed-health state machine bundling [`FeedAgePolicy`],
+/// [`FeedSequences`], [`FeedSilence`], and gap-hold duration.
+#[derive(Debug)]
+pub(crate) struct LiveFeedHealth {
+    gap_hold_ns: u64,
+    sequences: FeedSequences,
+    silence: FeedSilence,
+}
+
+impl LiveFeedHealth {
+    pub(crate) fn new(
+        age_policy: FeedAgePolicy,
+        explicit_silence_limits_seconds: &BTreeMap<InstrumentId, f64>,
+        gap_hold_ns: u64,
+    ) -> Self {
+        let silence = FeedSilence::from_seconds(age_policy, explicit_silence_limits_seconds);
+        Self {
+            gap_hold_ns,
+            sequences: FeedSequences::default(),
+            silence,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_gap_hold_ns(&mut self, gap_hold_ns: u64) {
+        self.gap_hold_ns = gap_hold_ns;
+    }
+
+    pub(crate) fn observe_envelope(
+        &mut self,
+        market_data: &mut MarketDataEngine,
+        envelope: &ParsedEnvelope,
+        now_ns: u64,
+    ) -> Option<SequenceEvent> {
+        let event = self
+            .sequences
+            .observe(market_data, &envelope.meta, now_ns, self.gap_hold_ns);
+        self.silence.heard_envelope(market_data, envelope, now_ns);
+        event
+    }
+
+    pub(crate) fn prepare_packet(
+        &mut self,
+        market_data: &mut MarketDataEngine,
+        packet: MarketDataPacket,
+        envelope: Option<&EnvelopeMeta>,
+        now_ns: u64,
+    ) -> PreparePacketOutcome {
+        prepare_packet(
+            market_data,
+            packet,
+            envelope,
+            now_ns,
+            &mut self.sequences,
+            &mut self.silence,
+        )
+    }
+
+    pub(crate) fn release_expired_holds(
+        &mut self,
+        market_data: &mut MarketDataEngine,
+        now_ns: u64,
+    ) -> Vec<GapHoldReleased> {
+        self.sequences
+            .release_expired(market_data, now_ns, self.gap_hold_ns)
+    }
+
+    pub(crate) fn hold_silent_feeds(
+        &mut self,
+        market_data: &mut MarketDataEngine,
+        now_ns: u64,
+    ) -> Vec<SilentFeedHold> {
+        self.silence.hold_silent(market_data, now_ns)
+    }
+
+    pub(crate) fn next_hold_expiry_ns(&self) -> Option<u64> {
+        self.sequences.next_hold_expiry_ns()
+    }
+
+    pub(crate) fn next_silence_check_ns(&self) -> Option<u64> {
+        self.silence.next_check_ns()
+    }
+}
+
+#[cfg(test)]
+mod tests;

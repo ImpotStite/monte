@@ -12,9 +12,8 @@
 //! updates, and fills into order events. Nothing paces requests here: one over
 //! the venue's limits comes back as a rejection like any other.
 //!
-//! A replace is one `batchModify` entry that names the old order by cloid and
-//! gives the new order its own cloid: the venue cancels the one and rests the
-//! other, the order manager's parent and child (see [`super::orders`]).
+//! Each `batchModify` entry keeps the original cloid. Its reply gives
+//! the oid used to route subsequent fills and updates (see [`super::orders`]).
 //!
 //! Hyperliquid drops connections without notice, so a lost or silent one is
 //! recovered: the worker reconnects, cancels every order, and settles them
@@ -73,6 +72,9 @@ const DEAD_MAN_REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
 /// No frame at all for this long, pongs included, means the connection is
 /// dead.
 const SILENCE_LIMIT: Duration = Duration::from_secs(50);
+/// An unanswered post can leave fills waiting for an oid even on a
+/// healthy socket. Reconnect and settle it from history after 15 seconds.
+const POST_TIMEOUT_NS: u64 = 15_000_000_000;
 /// How long a closing cancel-all waits for its reply.
 const CANCEL_ALL_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -335,15 +337,27 @@ impl Session {
             let now = now_timestamp_ns();
             self.orders.release_due_venue_times(now);
             self.emit_venue_times();
-            let accept_due = self.orders.next_accept_due();
-            let accept_wait = async move {
-                match accept_due {
+            let post_due = self
+                .orders
+                .oldest_post_sent()
+                .map(|sent| sent.saturating_add(POST_TIMEOUT_NS));
+            if post_due.is_some_and(|due| now >= due) {
+                return disconnected("Hyperliquid post reply timed out".to_owned());
+            }
+            let next_due = self
+                .orders
+                .next_accept_due()
+                .into_iter()
+                .chain(post_due)
+                .min();
+            let deadline = async move {
+                match next_due {
                     Some(due) => sleep(Duration::from_nanos(due.saturating_sub(now))).await,
                     None => std::future::pending().await,
                 }
             };
             tokio::select! {
-                () = accept_wait => {}
+                () = deadline => {}
                 frame = self.socket.next() => {
                     if let Err(end) = self.on_frame(frame).await {
                         return end;
@@ -354,7 +368,27 @@ impl Session {
                         self.on_command(command);
                         // Take whatever else is already queued, so requests
                         // the strategy sent together go out as one batch.
+                        // Flush first if a buffered replace targets an order
+                        // still waiting to be sent, so pipelined replaces do
+                        // not reject their own unsent parent while in-flight
+                        // capacity is available.
                         while let Ok(command) = self.commands.try_recv() {
+                            if matches!(
+                                &command,
+                                WorkerCommand::Replace(req)
+                                    if self.orders.has_unsent_order(&req.cancel.internal_order_id)
+                            ) && let Err(end) = self.flush().await
+                            {
+                                self.output.answered_locally(&command);
+                                self.output.emit_all(command.rejected(
+                                    now_timestamp_ns(),
+                                    monte_execution::RejectReason::NotSent(
+                                        "Hyperliquid connection lost before replace was sent"
+                                            .to_owned(),
+                                    ),
+                                ));
+                                return end;
+                            }
                             self.on_command(command);
                         }
                     }
@@ -568,17 +602,20 @@ impl Session {
         }
     }
 
-    /// Cancel every open order over the socket and wait for the reply.
+    /// Cancel every open order over the socket and wait for each reply.
     async fn cancel_all_on_socket(&mut self) -> Result<(), String> {
-        let Some((id, post)) = self.orders.cancel_all_post(now_timestamp_ns())? else {
-            return Ok(());
-        };
-        send_text(&mut self.socket, post).await?;
-        let reply = expect_post_reply(&mut self.socket, id, CANCEL_ALL_TIMEOUT).await?;
-        if reply["response"]["payload"]["status"] != "ok" {
-            return Err(format!("Hyperliquid cancel-all failed: {reply}"));
+        let mut first_error = None;
+        for (id, post) in self.orders.cancel_all_posts(now_timestamp_ns())? {
+            send_text(&mut self.socket, post).await?;
+            let reply = expect_post_reply(&mut self.socket, id, CANCEL_ALL_TIMEOUT).await?;
+            if reply["response"]["payload"]["status"] != "ok" && first_error.is_none() {
+                first_error = Some(format!("Hyperliquid cancel-all failed: {reply}"));
+            }
         }
-        Ok(())
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 
@@ -871,7 +908,9 @@ impl Rest {
     }
 
     /// Cancel `oids` on the coin by the venue's order IDs. An order already
-    /// gone is not an error.
+    /// gone is not an error. Every chunk is attempted even if an earlier chunk
+    /// reports an error, so a single failure does not leave later chunks
+    /// resting on the book.
     async fn cancel_oids(
         &self,
         orders: &mut HyperliquidOrders,
@@ -881,26 +920,41 @@ impl Rest {
             return Ok(());
         }
         let asset = u64::from(orders.units().asset);
-        let cancels = oids
-            .iter()
-            .map(|oid| Wire::Map(vec![("a", Wire::UInt(asset)), ("o", Wire::UInt(*oid))]))
-            .collect();
-        let action = Wire::Map(vec![
-            ("type", Wire::str("cancel")),
-            ("cancels", Wire::Array(cancels)),
-        ]);
-        let response = self.exchange(orders, action).await?;
-        if let Some(statuses) = response["data"]["statuses"].as_array() {
-            for status in statuses {
-                if let Some(error) = status["error"].as_str()
-                    && !error.contains("already canceled")
-                    && !error.contains("never placed")
-                {
-                    return Err(format!("Hyperliquid cancel failed: {error}"));
+        let mut first_error = None;
+        for chunk in oids.chunks(super::orders::MAX_BATCH_SIZE) {
+            let cancels = chunk
+                .iter()
+                .map(|oid| Wire::Map(vec![("a", Wire::UInt(asset)), ("o", Wire::UInt(*oid))]))
+                .collect();
+            let action = Wire::Map(vec![
+                ("type", Wire::str("cancel")),
+                ("cancels", Wire::Array(cancels)),
+            ]);
+            let response = match self.exchange(orders, action).await {
+                Ok(response) => response,
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                    continue;
+                }
+            };
+            if let Some(statuses) = response["data"]["statuses"].as_array() {
+                for status in statuses {
+                    if let Some(error) = status["error"].as_str()
+                        && !error.contains("already canceled")
+                        && !error.contains("never placed")
+                        && first_error.is_none()
+                    {
+                        first_error = Some(format!("Hyperliquid cancel failed: {error}"));
+                    }
                 }
             }
         }
-        Ok(())
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     /// Cancel everything the account rests on the coin.

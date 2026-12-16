@@ -98,6 +98,18 @@ pub enum QuantityUnits {
     Contracts,
 }
 
+/// Whether `venue` is an explicit external venue prefix (`EXT`, `EXTERNAL`, or
+/// `EXT_<NAME>`). External feeds archived through `envelope_archiver` and
+/// replayed via `GenericHistoricalSource` always state quantities in base
+/// units, while arbitrary unknown venue names remain rejected to catch typos.
+pub fn is_external_venue(venue: &str) -> bool {
+    venue == "EXT"
+        || venue == "EXTERNAL"
+        || venue
+            .strip_prefix("EXT_")
+            .is_some_and(|rest| !rest.is_empty())
+}
+
 /// How `instrument`'s venue states its quantities, or an error for a venue in
 /// neither [`BASE_UNIT_VENUES`] nor [`CONTRACT_SIZED_VENUES`].
 pub fn quantity_units(instrument: &str) -> Result<QuantityUnits> {
@@ -106,7 +118,10 @@ pub fn quantity_units(instrument: &str) -> Result<QuantityUnits> {
     let (venue, symbol) = instrument
         .split_once('.')
         .with_context(|| format!("invalid instrument ID {instrument}"))?;
-    if BASE_UNIT_VENUES.contains(&venue) || monte_venues::databento::is_venue(venue) {
+    if BASE_UNIT_VENUES.contains(&venue)
+        || monte_venues::databento::is_venue(venue)
+        || is_external_venue(venue)
+    {
         return Ok(QuantityUnits::Base);
     }
     let (_, sizes_in_contracts) = CONTRACT_SIZED_VENUES

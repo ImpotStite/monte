@@ -1,0 +1,67 @@
+{
+  "type": "record",
+  "name": "CanonicalMarketEvent",
+  "namespace": "xyz.monad.monte.marketdata.external",
+  "doc": "Canonical archived live market-data envelope.",
+  "fields": [
+    {
+      "name": "packetTimestampNs",
+      "type": "long",
+      "doc": "UTC epoch nanoseconds used for segmentation and replay."
+    },
+    {
+      "name": "receivedTimestampNs",
+      "type": "long",
+      "doc": "UTC epoch timestamp in nanoseconds when the envelope was received."
+    },
+    {
+      "name": "eventTimestampNs",
+      "type": "long",
+      "doc": "UTC epoch timestamp in nanoseconds reported by the source event."
+    },
+    {
+      "name": "normalizedTimestampNs",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "Optional normalized UTC epoch timestamp in nanoseconds carried on the live envelope."
+    },
+    {
+      "name": "exchange",
+      "type": "string",
+      "doc": "Canonical uppercase exchange or external venue name."
+    },
+    {
+      "name": "instrument",
+      "type": "string",
+      "doc": "Canonical instrument ID (<EXCHANGE>.<SYMBOL>)."
+    },
+    {
+      "name": "channel",
+      "type": "string",
+      "doc": "Live stream channel name (for example, default)."
+    },
+    {
+      "name": "marketType",
+      "type": ["null", "string"],
+      "default": null,
+      "doc": "Optional market type tag carried on the live envelope."
+    },
+    {
+      "name": "publisherSequence",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "Optional per-session publisher sequence number carried on the live envelope."
+    },
+    {
+      "name": "publisherSessionId",
+      "type": ["null", "string"],
+      "default": null,
+      "doc": "Optional publisher session identifier carried on the live envelope."
+    },
+    {
+      "name": "updatesJson",
+      "type": "string",
+      "doc": "Canonical schema_version 1 JSON array of LiveMarketDataUpdate wire objects (BookSnapshot, BookDelta, Trade, Scalar, RowBoundary, Status, or lossless MarketDataUpdate fallback) in unscaled venue units."
+    }
+  ]
+}

@@ -102,9 +102,7 @@ fn live_envelope_cost() {
             SignalGraph::from_configs(&[], &registry).unwrap(),
             instruments.iter().cloned(),
         );
-        bare.set_max_book_depth_bps(monte_engine::max_book_depth_bps_from_settings(
-            &config.feed_settings,
-        ));
+        bare.apply_feed_settings(&config.feed_settings);
         let mut timed = 0;
         for (index, record) in capture.iter().enumerate() {
             let start = Instant::now();

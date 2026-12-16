@@ -127,9 +127,7 @@ fn parses_book_array_price_change_trade_pong_and_ignored_events() {
         other => panic!("expected BookSnapshot, got {other:?}"),
     }
 
-    // Sibling tokens grouped in first-seen order; multiple entries for one asset
-    // coalesce with the latest reported BBO (including empty/zero -> Empty and
-    // omitted -> Absent).
+    // Preserve asset and entry order, including empty and omitted BBO fields.
     let pc = format!(
         r#"{{"event_type":"price_change","market":"{CONDITION_ID}","timestamp":"1796974838017","price_changes":[{{"asset_id":"{NO_TOKEN}","price":"0.65","size":"33290.39","side":"BUY","hash":"aaa","best_bid":"0"}},{{"asset_id":"{YES_TOKEN}","price":"0.35","size":"33290.39","side":"SELL","hash":"bbb","best_bid":"0.31","best_ask":"0.32"}},{{"asset_id":"{YES_TOKEN}","price":"0.32","size":"0","side":"SELL","hash":"ccc","best_bid":"0.30","best_ask":""}}]}}"#
     );
@@ -139,19 +137,24 @@ fn parses_book_array_price_change_trade_pong_and_ignored_events() {
         ParsedEvent::PriceChanges(groups) => {
             assert_eq!(groups.len(), 2);
             assert_eq!(groups[0].asset_id, NO_TOKEN);
-            assert_eq!(groups[0].reported_best_bid, ReportedBbo::Empty);
-            assert_eq!(groups[0].reported_best_ask, ReportedBbo::Absent);
+            let no = &groups[0].changes[0];
+            assert_eq!(no.reported_best_bid, ReportedBbo::Empty);
+            assert_eq!(no.reported_best_ask, ReportedBbo::Absent);
 
             assert_eq!(groups[1].asset_id, YES_TOKEN);
-            assert_eq!(groups[1].hash.as_deref(), Some("ccc"));
-            assert_eq!(groups[1].reported_best_bid, ReportedBbo::Price(0.30));
-            assert_eq!(groups[1].reported_best_ask, ReportedBbo::Empty);
-            assert_eq!(groups[1].changes.len(), 2);
-            assert_eq!(groups[1].changes[0].side, Side::Sell);
-            assert_eq!(groups[1].changes[0].price, 0.35);
-            assert_eq!(groups[1].changes[0].size, 33290.39);
-            assert_eq!(groups[1].changes[1].price, 0.32);
-            assert_eq!(groups[1].changes[1].size, 0.0);
+            let yes = &groups[1].changes;
+            assert_eq!(yes.len(), 2);
+            assert_eq!(yes[0].hash.as_deref(), Some("bbb"));
+            assert_eq!(yes[0].reported_best_bid, ReportedBbo::Price(0.31));
+            assert_eq!(yes[0].reported_best_ask, ReportedBbo::Price(0.32));
+            assert_eq!(yes[0].level.side, Side::Sell);
+            assert_eq!(yes[0].level.price, 0.35);
+            assert_eq!(yes[0].level.size, 33290.39);
+            assert_eq!(yes[1].hash.as_deref(), Some("ccc"));
+            assert_eq!(yes[1].reported_best_bid, ReportedBbo::Price(0.30));
+            assert_eq!(yes[1].reported_best_ask, ReportedBbo::Empty);
+            assert_eq!(yes[1].level.price, 0.32);
+            assert_eq!(yes[1].level.size, 0.0);
         }
         other => panic!("expected PriceChanges, got {other:?}"),
     }
@@ -285,7 +288,8 @@ fn bbo_mismatch_unseeds_resubscribes_and_three_mismatches_bail() {
         .handle_text(&next_pc(now_ms + 11), recv_ns + 602_000_000)
         .unwrap_err();
     assert!(
-        err.to_string().contains("3 consecutive BBO mismatches"),
+        err.to_string().contains("3 consecutive resync failures")
+            && err.to_string().contains("BBO mismatch"),
         "{err}"
     );
 
@@ -1561,6 +1565,187 @@ fn initial_lookback_drops_stale_trades_and_keeps_recent_trades() {
         .expect("fresh trade");
     assert_eq!(trade.price, 0.51);
     assert_eq!(trade.size, 20.0);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn nex_epoch_and_seq_tracking_handles_duplicates_stale_books_gaps_and_restarts() {
+    let dir = temp_test_dir("nex_epoch_seq");
+    let market = test_market(YES_TOKEN, "nex-seq-test", "Yes");
+    let config = Config {
+        data_dir: dir.join("polymarket"),
+        ws_url: "ws://127.0.0.1:1".to_string(),
+        run_seconds: None,
+        segment_duration: Some(Duration::from_secs(900)),
+        initial_lookback: Duration::from_secs(5),
+        avro_codec: AvroCodecChoice::Null,
+        markets: vec![market],
+    };
+    let mut app = test_app(config);
+    let now_ms = unix_ms();
+    let recv_ns = now_ms * 1_000_000;
+
+    // 1. Cached initial book snapshot without epoch/seq (and empty hash as after Dec 29).
+    let cached_snap = format!(
+        r#"{{"event_type":"book","market":"{CONDITION_ID}","asset_id":"{YES_TOKEN}","timestamp":"{now_ms}","hash":"","bids":[{{"price":"0.31","size":"100"}}],"asks":[{{"price":"0.32","size":"100"}}]}}"#
+    );
+    app.handle_text(&cached_snap, recv_ns).expect("cached snap");
+    assert_eq!(app.markets[YES_TOKEN].cursor, BookCursor::Unsequenced);
+
+    // 2. First sequenced price_change adopts (epoch-1, seq=10) and applies.
+    let pc_10 = format!(
+        r#"{{"event_type":"price_change","market":"{CONDITION_ID}","timestamp":"{}","price_changes":[{{"asset_id":"{YES_TOKEN}","price":"0.30","size":"50.123456","side":"BUY","hash":"","epoch":"epoch-1","seq":10,"best_bid":"0.31","best_ask":"0.32"}}]}}"#,
+        now_ms + 1
+    );
+    app.handle_text(&pc_10, recv_ns + 1_000_000).expect("pc 10");
+    assert_eq!(
+        app.markets[YES_TOKEN].cursor,
+        BookCursor::Sequenced {
+            epoch: "epoch-1".to_string(),
+            seq: 10
+        }
+    );
+
+    // 3. Consecutive seq=11 (including string-encoded seq) applies; mixed-seq frame
+    // with accepted seq=12 followed by stale duplicate seq=10 carrying old BBO does
+    // not pollute BBO verification (F11).
+    let pc_11 = format!(
+        r#"{{"event_type":"price_change","market":"{CONDITION_ID}","timestamp":"{}","price_changes":[{{"asset_id":"{YES_TOKEN}","price":"0.29","size":"25","side":"BUY","hash":"","epoch":"epoch-1","seq":"11","best_bid":"0.31","best_ask":"0.32"}}]}}"#,
+        now_ms + 2
+    );
+    app.handle_text(&pc_11, recv_ns + 2_000_000).expect("pc 11");
+    app.handle_text(&pc_11, recv_ns + 3_000_000)
+        .expect("dup 11 ignored");
+    let pc_mixed = format!(
+        r#"{{"event_type":"price_change","market":"{CONDITION_ID}","timestamp":"{}","price_changes":[{{"asset_id":"{YES_TOKEN}","price":"0.315","size":"15","side":"BUY","hash":"","epoch":"epoch-1","seq":12,"best_bid":"0.315","best_ask":"0.32"}},{{"asset_id":"{YES_TOKEN}","price":"0.30","size":"50","side":"BUY","hash":"","epoch":"epoch-1","seq":10,"best_bid":"0.31","best_ask":"0.32"}}]}}"#,
+        now_ms + 3
+    );
+    app.handle_text(&pc_mixed, recv_ns + 4_000_000)
+        .expect("mixed seq=12 + dup seq=10");
+    assert!(app.resubscribe.is_empty());
+    assert_eq!(app.markets[YES_TOKEN].book.best_bid(), Some(0.315));
+    assert_eq!(
+        app.markets[YES_TOKEN].cursor,
+        BookCursor::Sequenced {
+            epoch: "epoch-1".to_string(),
+            seq: 12
+        }
+    );
+
+    // 4. Stale book snapshot from the same epoch (seq=9 < 12) is ignored.
+    let stale_snap = format!(
+        r#"{{"event_type":"book","market":"{CONDITION_ID}","asset_id":"{YES_TOKEN}","timestamp":"{}","hash":"","epoch":"epoch-1","seq":9,"bids":[{{"price":"0.10","size":"1"}}],"asks":[{{"price":"0.90","size":"1"}}]}}"#,
+        now_ms + 4
+    );
+    app.handle_text(&stale_snap, recv_ns + 5_000_000)
+        .expect("stale snap ignored");
+    assert_eq!(app.markets[YES_TOKEN].book.best_bid(), Some(0.315));
+    assert_eq!(
+        app.markets[YES_TOKEN].cursor,
+        BookCursor::Sequenced {
+            epoch: "epoch-1".to_string(),
+            seq: 12
+        }
+    );
+
+    // 5. A gap unseeds the book. A delayed snapshot below the last observed seq must
+    // neither cancel the request nor seed the book after we send it.
+    let pc_gap = format!(
+        r#"{{"event_type":"price_change","market":"{CONDITION_ID}","timestamp":"{}","price_changes":[{{"asset_id":"{YES_TOKEN}","price":"0.28","size":"10","side":"BUY","hash":"","epoch":"epoch-1","seq":14,"best_bid":"0.315","best_ask":"0.32"}},{{"asset_id":"{YES_TOKEN}","price":"0.27","size":"5","side":"BUY","epoch":"epoch-1","seq":15,"best_bid":"0.315","best_ask":"0.32"}}]}}"#,
+        now_ms + 5
+    );
+    app.handle_text(&pc_gap, recv_ns + 6_000_000)
+        .expect("gap triggers resync");
+    assert!(!app.markets[YES_TOKEN].synced);
+    assert_eq!(
+        app.markets[YES_TOKEN].cursor,
+        BookCursor::Sequenced {
+            epoch: "epoch-1".to_string(),
+            seq: 15
+        }
+    );
+    assert_eq!(app.resubscribe, vec![YES_TOKEN.to_string()]);
+
+    let stale_inflight_snap = format!(
+        r#"{{"event_type":"book","market":"{CONDITION_ID}","asset_id":"{YES_TOKEN}","timestamp":"{}","hash":"","epoch":"epoch-1","seq":11,"bids":[{{"price":"0.10","size":"1"}}],"asks":[{{"price":"0.90","size":"1"}}]}}"#,
+        now_ms + 6
+    );
+    app.handle_text(&stale_inflight_snap, recv_ns + 6_500_000)
+        .expect("stale in-flight snap ignored during resync");
+    assert!(!app.markets[YES_TOKEN].synced);
+    assert_eq!(app.resubscribe, vec![YES_TOKEN.to_string()]);
+
+    let newer = stale_inflight_snap.replace(r#""seq":11"#, r#""seq":13"#);
+    app.handle_text(&newer, recv_ns + 6_600_000).unwrap();
+    assert!(!app.markets[YES_TOKEN].synced);
+    assert_eq!(app.resubscribe, vec![YES_TOKEN.to_string()]);
+    let mut ws = futures_util::sink::unfold((), |(), _: Message| {
+        futures_util::future::ready(Ok::<_, WsError>(()))
+    });
+    app.resubscribe_lost_books(&mut ws).await.unwrap();
+    let behind_batch = stale_inflight_snap.replace(r#""seq":11"#, r#""seq":14"#);
+    app.handle_text(&behind_batch, recv_ns + 6_700_000).unwrap();
+    assert!(!app.markets[YES_TOKEN].synced);
+
+    // A separate frame while waiting raises the floor without applying depth.
+    let dropped = pc_11.replace(r#""seq":"11""#, r#""seq":16"#);
+    app.handle_text(&dropped, recv_ns + 6_800_000).unwrap();
+    assert_eq!(app.markets[YES_TOKEN].book.best_bid(), None);
+    let behind_frame = stale_inflight_snap.replace(r#""seq":11"#, r#""seq":15"#);
+    app.handle_text(&behind_frame, recv_ns + 6_900_000).unwrap();
+    assert!(!app.markets[YES_TOKEN].synced);
+
+    // 6. Re-seed with sequenced snapshot (epoch-1, seq=16), then 3 consecutive
+    // publisher restarts (epoch-2, epoch-3, epoch-4) without intervening
+    // price_change do NOT bail the recorder (F12).
+    let reseed_snap = format!(
+        r#"{{"event_type":"book","market":"{CONDITION_ID}","asset_id":"{YES_TOKEN}","timestamp":"{}","hash":"","epoch":"epoch-1","seq":16,"bids":[{{"price":"0.31","size":"100"}}],"asks":[{{"price":"0.32","size":"100"}}]}}"#,
+        now_ms + 7
+    );
+    app.handle_text(&reseed_snap, recv_ns + 7_000_000)
+        .expect("reseed");
+    assert!(app.markets[YES_TOKEN].synced);
+    assert!(app.resubscribe.is_empty());
+
+    for (idx, next_epoch) in ["epoch-2", "epoch-3", "epoch-4"].iter().enumerate() {
+        let offset = (idx as i64) * 2;
+        let pc_new_epoch = format!(
+            r#"{{"event_type":"price_change","market":"{CONDITION_ID}","timestamp":"{}","price_changes":[{{"asset_id":"{YES_TOKEN}","price":"0.30","size":"10","side":"BUY","hash":"","epoch":"{next_epoch}","seq":10,"best_bid":"0.31","best_ask":"0.32"}}]}}"#,
+            now_ms + 8 + offset
+        );
+        app.handle_text(&pc_new_epoch, recv_ns + (8 + offset) * 1_000_000)
+            .expect("epoch restart should not bail");
+        assert!(!app.markets[YES_TOKEN].synced);
+        assert_eq!(app.resubscribe, vec![YES_TOKEN.to_string()]);
+
+        app.handle_text(&reseed_snap, recv_ns + (8 + offset) * 1_000_000)
+            .unwrap();
+        assert!(!app.markets[YES_TOKEN].synced);
+        app.resubscribe_lost_books(&mut ws).await.unwrap();
+        let snap_new_epoch = format!(
+            r#"{{"event_type":"book","market":"{CONDITION_ID}","asset_id":"{YES_TOKEN}","timestamp":"{}","hash":"","epoch":"{next_epoch}","seq":10,"bids":[{{"price":"0.31","size":"100"}}],"asks":[{{"price":"0.32","size":"100"}}]}}"#,
+            now_ms + 9 + offset
+        );
+        let older = snap_new_epoch.replace(r#""seq":10"#, r#""seq":9"#);
+        app.handle_text(&older, recv_ns + (8 + offset) * 1_000_000)
+            .unwrap();
+        assert!(!app.markets[YES_TOKEN].synced);
+        app.handle_text(&snap_new_epoch, recv_ns + (9 + offset) * 1_000_000)
+            .expect("reseed on new epoch");
+        assert!(app.markets[YES_TOKEN].synced);
+        assert!(app.resubscribe.is_empty());
+    }
+
+    // 7. Unsequenced price_change after Sequenced cursor triggers resync.
+    let pc_unseq = format!(
+        r#"{{"event_type":"price_change","market":"{CONDITION_ID}","timestamp":"{}","price_changes":[{{"asset_id":"{YES_TOKEN}","price":"0.30","size":"10","side":"BUY","best_bid":"0.31","best_ask":"0.32"}}]}}"#,
+        now_ms + 20
+    );
+    app.handle_text(&pc_unseq, recv_ns + 20_000_000)
+        .expect("unsequenced after sequenced triggers resync");
+    assert!(!app.markets[YES_TOKEN].synced);
+    assert_eq!(app.resubscribe, vec![YES_TOKEN.to_string()]);
 
     let _ = fs::remove_dir_all(&dir);
 }

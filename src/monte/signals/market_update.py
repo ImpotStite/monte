@@ -89,8 +89,39 @@ class MarketDataCounter(Signal):
         return {self.instrument}
 
 
+@dataclass(frozen=True)
+class ExternalScalar(Signal):
+    """Signal reading a keyed numeric scalar from an instrument's market-data feed."""
+
+    def __init__(self, instrument: str, key: str) -> None:
+        if not isinstance(instrument, str) or not instrument.strip():
+            raise ValueError("instrument must be a non-empty string")
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("key must be a non-empty string")
+        super().__init__(
+            name="ExternalScalar",
+            params={"instrument": instrument, "key": key},
+        )
+
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def key(self) -> str:
+        return str(self.params["key"])
+
+    def _readable_str(self) -> str:
+        return f"ExternalScalar({self.instrument}, {self.key})"
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return {self.instrument}
+
+
 __all__ = [
     "BlockchainAttr",
+    "ExternalScalar",
     "CandleField",
     "MarketDataCounter",
 ]

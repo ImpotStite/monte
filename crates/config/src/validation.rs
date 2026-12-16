@@ -1,7 +1,8 @@
 use crate::{
-    ActorConfig, ActorFields, FeedConfig, FeedSettings, GlobalPositionProjectorConfig,
-    LookaheadConfig, PnlMarkSignalConfig, PnlMonitorParams, PostTradeConfig, PriceChangeMode,
-    QuoterConfig, SamplerConfig, SignalConfig, StrategyConfig, VenueConfig,
+    ActorConfig, ActorFields, ArchiveSource, FeedConfig, FeedSettings,
+    GlobalPositionProjectorConfig, LookaheadConfig, PnlMarkSignalConfig, PnlMonitorParams,
+    PostTradeConfig, PriceChangeMode, QuoterConfig, SamplerConfig, SignalConfig, StrategyConfig,
+    VenueConfig,
 };
 use monte_core::venue_capabilities::{ModifySupport, venue_capabilities};
 use monte_core::{InstrumentId, SignalId, StrategyId};
@@ -108,6 +109,7 @@ impl Default for ValidationRegistry {
             "CandleField",
             "PassiveOFIImpulse",
             "BlockchainAttr",
+            "ExternalScalar",
             "TradeAttrImpulse",
             "TradePacketAccumulatorImpulse",
             "AggressorTradeImpulse",
@@ -924,6 +926,26 @@ pub(crate) fn validate_feed_settings(
                 "must be a non-negative number of basis points, or 0 to keep every level",
             ));
         }
+        if let Some(channel) = &settings.archive_channel {
+            let valid = !channel.is_empty()
+                && !channel.starts_with('_')
+                && !channel.ends_with('_')
+                && channel.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
+                });
+            if !valid {
+                errors.push(ValidationError::new(
+                    format!("{owner}.archive_channel"),
+                    "must be a non-empty lowercase ASCII token ([a-z0-9_-]) without leading or trailing underscores",
+                ));
+            }
+            if settings.archive_source == Some(ArchiveSource::Native) {
+                errors.push(ValidationError::new(
+                    format!("{owner}.archive_channel"),
+                    "cannot be set when archive_source is \"native\"",
+                ));
+            }
+        }
     }
 }
 
@@ -932,7 +954,7 @@ pub(crate) fn validate_feed_settings(
 /// The longest `max_feed_silence_seconds` a feed may set: a day. A limit is a
 /// wall-clock deadline the live loop wakes for, so it must stay far from
 /// overflowing nanoseconds.
-const MAX_FEED_SILENCE_SECONDS: f64 = 86_400.0;
+pub(crate) const MAX_FEED_SILENCE_SECONDS: f64 = 86_400.0;
 
 pub(crate) fn validate_max_feed_silence(
     max_feed_silence_seconds: &BTreeMap<InstrumentId, f64>,

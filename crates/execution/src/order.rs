@@ -15,8 +15,8 @@ pub enum OrderStatus {
     PendingCancel,
     /// A cancel sent before the venue acknowledged the submit.
     PendingSubmitAndCancel,
-    /// Off the book: the venue refused its cancel because it already filled
-    /// (`ORDER_ALREADY_FILLED_REASON`), and that fill has not arrived yet.
+    /// Off the book, awaiting a full fill or the outstanding partial
+    /// fills of a canceled modify version.
     /// It cannot be cancelled or modified, and its fills still apply.
     PendingFill,
     Canceled,
@@ -59,6 +59,9 @@ pub struct LiveOrder {
     /// The order this one replaces: a modify cancels the parent and submits
     /// this order in one venue request.
     pub parent_internal_order_id: Option<InternalOrderId>,
+    /// Original submit for modifies that share one client order ID. This
+    /// survives gaps in the open orders when replies arrive out of order.
+    pub modify_root: Option<InternalOrderId>,
     /// The order replacing this one, while a modify of it is outstanding. A
     /// rejected cancel clears it: that modify failed and left this one resting.
     pub replaced_by: Option<InternalOrderId>,

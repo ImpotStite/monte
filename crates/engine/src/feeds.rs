@@ -6,6 +6,7 @@
 //! [`FeedIndex`]. Whatever it needs about the feed's venue on every update is
 //! decided once, when the feed is built, rather than parsed from the ID again.
 
+use crate::feed_policy::ResolvedFeedPolicy;
 use crate::market_data::{MarketUpdateHeader, SourceExchange};
 use monte_core::{InstrumentId, Timestamp};
 use monte_feed::Feed;
@@ -217,6 +218,16 @@ impl Feeds {
         }
     }
 
+    pub(crate) fn set_trade_policy_at(
+        &mut self,
+        index: FeedIndex,
+        policy: ResolvedFeedPolicy,
+    ) {
+        let slot = &mut self.slots[index.get()];
+        slot.trades_lead_the_book = policy.trades_lead_the_book;
+        slot.trades_lead_the_book_by_sequence = policy.trades_lead_the_book_by_sequence;
+    }
+
     /// Whether the mark changed.
     pub(crate) fn set_stale_at(&mut self, index: FeedIndex, stale: bool) -> bool {
         let slot = &mut self.slots[index.get()];
@@ -235,7 +246,11 @@ impl Feeds {
 
     /// Build a feed for a new instrument, after every existing one. The
     /// caller checks it has none yet.
-    pub(crate) fn push(&mut self, feed: Feed) -> FeedIndex {
+    pub(crate) fn push(
+        &mut self,
+        feed: Feed,
+        policy: ResolvedFeedPolicy,
+    ) -> FeedIndex {
         let source = SourceExchange::from_instrument(feed.instrument());
         let index = FeedIndex(
             u32::try_from(self.slots.len()).expect("an engine holds fewer than 2^32 feeds"),
@@ -255,8 +270,8 @@ impl Feeds {
             stale: false,
             gapped: false,
             order_by_order: source.is_order_by_order(),
-            trades_lead_the_book: source.trades_lead_the_book(),
-            trades_lead_the_book_by_sequence: source.trades_lead_the_book_by_sequence(),
+            trades_lead_the_book: policy.trades_lead_the_book,
+            trades_lead_the_book_by_sequence: policy.trades_lead_the_book_by_sequence,
             last_book_source_sequence: None,
             last_book_venue_timestamp_ns: None,
         });
@@ -302,7 +317,24 @@ mod tests {
     #[test]
     fn atlas_sequence_gated_trade_cleaning_respects_sequence_venue_time_and_unseed_resets() {
         let mut feeds = Feeds::default();
-        let idx = feeds.push(Feed::new("ATLAS.BTCUSDTP"));
+        let instrument = InstrumentId::from("ATLAS.BTCUSDTP");
+        let default = crate::FeedPolicyOverride::default().resolve_for(&instrument);
+        let disabled = crate::FeedPolicyOverride {
+            trades_lead_the_book: Some(false),
+            ..Default::default()
+        }.resolve_for(&instrument);
+        assert_ne!(disabled, default);
+        let idx = feeds.push(Feed::new(instrument), disabled);
+        let trade = header("ATLAS.BTCUSDTP", Some(105), Some(1020));
+        feeds.note_book_snapshot_header_at(
+            idx, true, Some(&header("ATLAS.BTCUSDTP", Some(100), Some(1000))),
+        );
+        assert!(!feeds.should_apply_trade_impact_at(idx, Some(&trade)));
+        feeds.set_trade_policy_at(idx, default);
+        assert!(feeds.should_apply_trade_impact_at(idx, Some(&trade)));
+        feeds.set_trade_policy_at(idx, disabled);
+        assert!(!feeds.should_apply_trade_impact_at(idx, Some(&trade)));
+        feeds.set_trade_policy_at(idx, default);
 
         // Missing header or missing source_sequence never cleans.
         assert!(!feeds.should_apply_trade_impact_at(idx, None));

@@ -58,7 +58,7 @@ strategy simulation.
 | `actors` | no | Actor configs. Each Actor has `type`, usually `instrument`, usually `valuation`, and actor-specific parameters. |
 | `signals` | no | Signal graph definitions used by Actors, PnL mark, and any composed Signals. |
 | `feeds` | no | Feed subscriptions. Python `Strategy` normally infers these from Actors and Signals. |
-| `feed_settings` | no | Instrument-to-settings map: what each feed does with its market data, such as `max_book_depth_bps`. See [Feed settings](../concepts/strategies/config.md#feed-settings). |
+| `feed_settings` | no | Instrument-to-settings map: per-instrument Engine book depth and feed policies (`max_book_depth_bps`, `seeding_mode`, `trades_lead_the_book`, `caps_book_depth`), applied uniformly across `signal_sampling`, `strategy_simulation`, and `monte_bot`. See [Feed settings](../concepts/strategies/config.md#feed-settings). |
 | `global_position_projectors` | no | Projectors that convert instrument positions into equivalent positions for actors, combining exposure across correlated or multi-venue instruments into one common unit so actors can skew and cap aggregate risk. |
 | `max_short_position` | no | Optional per-instrument short limit (e.g. with a limit of `100` and a long position of `+50`, up to `150` of working and new sells is allowed because `150 - 50 = 100` net short exposure). When an instrument's working and new sell quantity, less its position, would exceed it, a blocked sell submit is dropped and a blocked sell `ModifyLimit` is converted to a `Cancel` of the stale resting sell order. Working sells are every sell that could still fill: resting, cancel pending until confirmed, and unanswered IOCs. |
 | `max_order_price_deviation_bps` | no | Optional instrument-to-basis-points (`1 bps = 0.01%`) price collar (a hard band around the market price to block fat-finger or stale-model orders). When set for an instrument, `SubmitLimit`, `SubmitIoc`, and `ModifyLimit` intents whose price deviates further than this from the instrument's own book `Microprice` (opposite-size-weighted BBO midpoint, excluding own resting orders; falling back to best bid or ask when one-sided) are blocked, with a blocked `ModifyLimit` converted to a `Cancel`. Fails closed if the book has no valid external reference price. |
@@ -71,6 +71,19 @@ the account (see [Position At Startup](../operations/live-strategies.md#position
 and a simulation sets `starting_positions` in its spec. The removed
 `starting_position` and `starting_positions` fields still load at `0`, with a
 warning to delete them; any other value is rejected.
+
+`feed_settings.<instrument>` takes only these fields (unknown fields are rejected; every instrument must be one of the strategy's feeds):
+
+| Field | Meaning |
+| --- | --- |
+| `max_book_depth_bps` | Non-negative finite number of basis points from the midpoint kept on depth-capped level venues (`200` default; `0` keeps every level). |
+| `archive_source` | Select `native` or `external` archives for replay. |
+| `archive_channel` | Select an external archive channel. Implies `external` and cannot be combined with `native`. |
+| `seeding_mode` | Override how the feed becomes valid: `default` (venue default), `immediate` (seed on the first book update or non-empty book snapshot), or `wait_for_snapshot` (require a non-empty book snapshot). |
+| `trades_lead_the_book` | Boolean overriding `SourceExchange::trades_lead_the_book` for this instrument. |
+| `caps_book_depth` | Boolean overriding `SourceExchange::caps_book_depth` (whether `max_book_depth_bps` trimming applies to this instrument). |
+
+In live runs (`--live`, `--shadow-live`, `--live-sim`), `runtime.json` `feed_overrides.<instrument>` merges field-by-field on top of `strategy.json` `feed_settings.<instrument>`, which in turn overrides `SourceExchange` defaults.
 
 `pnl_monitor_params` takes only these fields:
 
@@ -104,7 +117,83 @@ must not contain `strategy` or `strategy_path`.
 | `venues` | one of `venue`, `venues` | A list of venue configs, for a strategy trading several venues: one per instrument its actors trade. Errors name each as `venues[i]`. See [Several Venues](../operations/live-strategies.md#several-venues). |
 | `onchain_blocks` | no | Which blocks on-chain feeds follow: `finalized` (the default) or `proposed`, on the live stream's proposed channel. See [Proposed Channel](market-data-spec/onchain-engine.md#proposed-channel). |
 | `post_trade` | no | Post-trade writer settings: `async_queue_capacity`. Output paths are not config; `monte_bot` writes to `--output-dir` (see [Output Files](../operations/live-strategies.md#output-files)), and `jsonl_path`, `actions_csv_path`, and `responses_csv_path` are rejected. |
-| `max_feed_silence_seconds` | no | Instrument-to-seconds map: how long a feed may go without an envelope before the live runtime marks it stale, for feeds that should not use the default of 30 s (90 s for an on-chain feed). Each instrument must be one of the strategy's feeds, and each limit positive. See [Silent Feeds](../architecture/feed-validity.md#silent-feeds). |
+| `max_feed_silence_seconds` | no | Backwards-compatible instrument-to-seconds map: how long a feed may go without an envelope before the live runtime marks it stale, for feeds that should not use the default of 30 s (90 s for an on-chain feed). May instead be set per instrument inside `feed_overrides.<instrument>.max_feed_silence_seconds` (cannot be set in both places for the same instrument). Each instrument must be one of the strategy's feeds, and each limit finite positive (at most `86400`). See [Silent Feeds](../architecture/feed-validity.md#silent-feeds). |
+| `feed_overrides` | no | Instrument-to-override map: per-feed live runtime overrides for NATS subject/channel routing, seeding policy, trade-impact behavior, book depth capping, arriving-data staleness limits, and silence timeouts. Policy fields merge field-by-field over `strategy.json` `feed_settings.<instrument>`. Each instrument must be one of the strategy's feeds. |
+
+`feed_overrides.<instrument>` takes only these fields (unknown fields are rejected):
+
+| Field | Meaning |
+| --- | --- |
+| `channel` | Override the channel token in `md.<venue>.<symbol>.<channel>` (for example `"bbo"`, `"proposed"`, or `"default"`). Must be a non-empty lowercase ASCII token matching `[a-z0-9_]` without leading or trailing `_`. Mutually exclusive with `subject`. |
+| `subject` | Explicit full NATS subject override (non-empty dot-separated ASCII tokens without whitespace or wildcards). Mutually exclusive with `channel`. |
+| `seeding_mode` | Override how the feed becomes valid (`default`, `immediate`, or `wait_for_snapshot`), taking precedence over `strategy.json` `feed_settings.<instrument>.seeding_mode`. Setting `"default"` explicitly reverts a strategy-level override to the venue default. |
+| `trades_lead_the_book` | Boolean overriding `strategy.json` `feed_settings.<instrument>.trades_lead_the_book` and `SourceExchange::trades_lead_the_book`. |
+| `caps_book_depth` | Boolean overriding `strategy.json` `feed_settings.<instrument>.caps_book_depth` and `SourceExchange::caps_book_depth`. |
+| `stale_age_seconds` | Finite positive number of seconds (at most `86400`) overriding the live arriving-data staleness limit (`30` s by default). Recovery requires arriving data younger than `min(2 s, stale_age_seconds / 2)`. When neither `feed_overrides.<instrument>.max_feed_silence_seconds` nor top-level `max_feed_silence_seconds` sets this instrument, its silence timeout also derives from `stale_age_seconds` (`stale_age_seconds` off-chain, `60 s + stale_age_seconds` on-chain). |
+| `max_feed_silence_seconds` | Finite positive number of seconds (at most `86400`) overriding how long this feed may go without an envelope before the live runtime marks it stale. Equivalent to top-level `max_feed_silence_seconds.<instrument>` and mutually exclusive with it for the same instrument; always takes precedence over `stale_age_seconds` silence derivation. |
+
+Example `runtime.json` combining three common `feed_overrides` patterns:
+
+```json
+{
+  "strategy_id": "Strategy:btc_example",
+  "venue": {
+    "type": "Binance",
+    "instrument": "BINANCE.BTCUSDTP",
+    "tick_size": 0.1,
+    "symbol": "BTCUSDT",
+    "leverage": 5
+  },
+  "feed_overrides": {
+    "BINANCE.BTCUSDTP": {
+      "channel": "bbo",
+      "seeding_mode": "immediate",
+      "trades_lead_the_book": false,
+      "caps_book_depth": false,
+      "stale_age_seconds": 2.0
+    },
+    "BINANCE.BTCUSDT": {
+      "subject": "custom.gateway.btcusdt.bbo",
+      "seeding_mode": "immediate",
+      "stale_age_seconds": 1.0
+    },
+    "OKX.BTCUSDTP": {
+      "stale_age_seconds": 1.0,
+      "max_feed_silence_seconds": 10.0
+    }
+  }
+}
+```
+
+- **Custom channel override (`BINANCE.BTCUSDTP`):** subscribes to an
+  external publisher on `md.binance.btcusdtp.bbo`, seeds immediately on the
+  first book update or non-empty book snapshot, disables trade-to-book
+  adjustment and book-depth capping, and marks arriving data stale after `2.0` s
+  (recovering under `1.0` s; silence timeout also derives to `2.0` s). Monte's
+  native Binance recorder already arbitrates `@bookTicker` / Spot SBE
+  `@bestBidAsk` onto the `.default` channel; see
+  [Binance Market Data](../venues/market-data/binance.md).
+- **External gateway on a custom subject (`BINANCE.BTCUSDT`):** subscribes
+  directly to `custom.gateway.btcusdt.bbo`, seeds immediately, and tightens
+  arriving-data staleness and derived silence limits to `1.0` s (recovering
+  under `0.5` s).
+- **Decoupled staleness and silence (`OKX.BTCUSDTP`):** enforces a `1.0` s
+  arriving-data staleness limit (`stale_age_seconds`) while allowing up to
+  `10.0` s between envelopes via `max_feed_silence_seconds` inside the same
+  `feed_overrides` entry (existing configs using top-level
+  `max_feed_silence_seconds` remain supported).
+
+**Out-of-order off-chain packet guard:** within a publisher session on an
+already-seeded off-chain feed, `monte_bot` drops non-empty, non-recorder
+`BookSnapshot` packets (such as full-book/BBO replacement quotes) whose
+timestamp is strictly older than the highest packet timestamp already seen in
+that session before mutating the book (logging a power-of-two rate-limited
+warning). Incremental book updates, trades, empty `BookSnapshot` unseed
+markers, synthetic 1-minute recorder book images, snapshots on unseeded feeds,
+and distinct updates sharing the latest timestamp remain preserved, and a new
+`publisher_session_id` resets the session watermark. See
+[Per-Feed Overrides And Custom Feeds](../operations/live-strategies.md#per-feed-overrides-and-custom-feeds)
+for subject-resolution rules and validation commands.
 
 Every venue type also takes `private_key_env`, the environment variable its
 signing key is read from (default `STRATEGY_PRIVATE_KEY`), except `Okx`,
@@ -240,7 +329,7 @@ configuration.
 | `samplers` | no | Samplers that decide when a sample is written, such as `BookSampler`, `TradeSampler`, `ClockSampler`, `EOPSignalSampler`, `ImpulseSampler`, and `EndSampler`. |
 | `lookaheads` | no | Lookahead columns: a signal's value at a later time, added to each sample. |
 | `feeds` | no | Feed instruments. Python helpers infer these from Signals, samplers, and lookaheads. |
-| `feed_settings` | no | Instrument-to-settings map, as in the strategy config. |
+| `feed_settings` | no | Instrument-to-settings map (`max_book_depth_bps`, `seeding_mode`, `trades_lead_the_book`, `caps_book_depth`), matching the strategy config so offline sampling shares the same Engine feed policies as simulation and live runs. |
 | `init_ts` | no | Warmup start timestamp. Market data before `start_ts` updates Signals but does not write rows. |
 | `start_ts` | no | Sampling start timestamp. |
 | `end_ts` | no | Sampling end timestamp. |

@@ -51,3 +51,23 @@ Each file lists the venue's native IDs, and nothing else:
 `START_BLOCK` and `END_BLOCK` choose between following the chain and a
 bounded backfill: see the
 [supervision checklist](README.md#supervision-checklist).
+
+## Chain event stream
+
+Follow-mode on-chain recorders can opt into a push-based block and log stream
+with `ONCHAIN_EVENT_STREAM_URL` (`tcp://host:port`, bare `host:port`, or
+`unix:///path/to.sock`; empty opts out), and tune the silent-stream read timeout
+with `ONCHAIN_EVENT_STREAM_READ_TIMEOUT_SECS` (positive integer seconds,
+default `60`; empty uses the default). When `ONCHAIN_EVENT_STREAM_URL` is unset,
+recorders follow `monadNewHeads` and query JSON-RPC as before; bounded backfills
+ignore `ONCHAIN_EVENT_STREAM_URL`. Incomplete pushed finalized blocks
+(`logs_complete: false`) verify the canonical block hash and returned log hashes
+against the fallback RPC before applying.
+
+- **Connecting your own listener:** follow the
+  [Chain Event Stream Integration Guide](chain-event-stream.md) for architecture,
+  integration patterns, a runnable producer example, wire-frame templates, and
+  troubleshooting.
+- **Engine specification:** see
+  [On-chain Recording Engine — Chain Event Stream](../../reference/market-data-spec/onchain-engine.md#chain-event-stream)
+  for internal engine integration details, RPC fallback, and fail-fast rules.

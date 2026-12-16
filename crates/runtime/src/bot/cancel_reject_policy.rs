@@ -40,12 +40,15 @@ impl CancelRejectPolicy {
     pub(in crate::bot) fn record_applied_order_event(&mut self, event: &OrderEvent) {
         match event {
             OrderEvent::CancelRejected {
-                reason: RejectReason::BatchRolledBack | RejectReason::RateLimited(_),
+                reason:
+                    RejectReason::BatchRolledBack
+                    | RejectReason::ModifyOvertaken
+                    | RejectReason::RateLimited(_),
                 ..
             } => {}
             OrderEvent::CancelRejected {
                 internal_order_id,
-                reason: RejectReason::OrderAlreadyFilled,
+                reason: RejectReason::OrderAlreadyFilled | RejectReason::ModifyFillPending,
                 ..
             } => {
                 self.filled_unconfirmed_since

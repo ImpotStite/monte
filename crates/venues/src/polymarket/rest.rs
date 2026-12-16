@@ -332,6 +332,13 @@ impl PolymarketRestClient {
         market: Option<&str>,
         asset_id: Option<&str>,
     ) -> Result<Vec<OpenOrderRecord>, RestError> {
+        if asset_id.is_some() && market.is_none() {
+            return Err(RestError {
+                status: None,
+                message: "Polymarket GET /data/orders requires market when filtering by asset_id"
+                    .to_owned(),
+            });
+        }
         let mut all = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_PAGINATION_PAGES {
@@ -563,12 +570,24 @@ impl PolymarketRestClient {
 
 fn extract_error_message(body: &str) -> String {
     if let Ok(val) = serde_json::from_str::<Value>(body) {
-        for key in ["errorMsg", "error", "message"] {
-            if let Some(s) = val.get(key).and_then(Value::as_str)
-                && !s.trim().is_empty()
-            {
-                return s.trim().to_owned();
+        let code = val
+            .get("code")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let msg = ["errorMsg", "error", "message"].into_iter().find_map(|key| {
+            val.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+        match (code, msg) {
+            (Some(c), Some(m)) if !m.eq_ignore_ascii_case(c) => {
+                return format!("{c}: {m}");
             }
+            (_, Some(m)) => return m.to_owned(),
+            (Some(c), None) => return c.to_owned(),
+            (None, None) => {}
         }
     }
     let trimmed = body.trim();
@@ -579,14 +598,39 @@ fn extract_error_message(body: &str) -> String {
     }
 }
 
+/// Whether an HTTP error response from `POST /order` guarantees the order was
+/// not accepted by Polymarket NEX (so it can be rejected directly rather than
+/// entering ambiguous-submit disconnect recovery).
+///
+/// All 4xx responses (including `425 Too Early` during engine restarts) are
+/// definitive rejections, as is `503 Service Unavailable` with `post_only_mode`
+/// during the post-restart post-only window.
+pub fn is_definitive_submit_reject(status: StatusCode, message: &str) -> bool {
+    if status.is_client_error() {
+        return true;
+    }
+    if status == StatusCode::SERVICE_UNAVAILABLE {
+        // An upstream timeout can also mention a post-only order.
+        let lower = message.trim().to_ascii_lowercase();
+        return lower == "post_only_mode"
+            || lower.starts_with("post_only_mode:")
+            || lower == "service temporarily in post-only mode";
+    }
+    false
+}
+
 /// Map a Polymarket CLOB submit error message (and optional HTTP status) to a
 /// specific [`RejectReason`].
 pub fn classify_submit_reject(status: Option<StatusCode>, message: &str) -> RejectReason {
     let lower = message.to_ascii_lowercase();
-    if status == Some(StatusCode::TOO_MANY_REQUESTS) || lower.contains("rate limit") {
+    if status == Some(StatusCode::TOO_MANY_REQUESTS)
+        || status == Some(StatusCode::TOO_EARLY)
+        || lower.contains("rate limit")
+    {
         return RejectReason::RateLimited(message.to_owned());
     }
-    if lower.contains("post-only")
+    if lower.contains("post_only_mode")
+        || lower.contains("post-only")
         || lower.contains("post only")
         || lower.contains("crosses book")
         || lower.contains("would cross")
@@ -626,7 +670,10 @@ pub fn classify_submit_reject(status: Option<StatusCode>, message: &str) -> Reje
 /// specific [`RejectReason`].
 pub fn classify_cancel_reject(status: Option<StatusCode>, message: &str) -> RejectReason {
     let lower = message.to_ascii_lowercase();
-    if status == Some(StatusCode::TOO_MANY_REQUESTS) || lower.contains("rate limit") {
+    if status == Some(StatusCode::TOO_MANY_REQUESTS)
+        || status == Some(StatusCode::TOO_EARLY)
+        || lower.contains("rate limit")
+    {
         return RejectReason::RateLimited(message.to_owned());
     }
     if lower.contains("already matched") || lower.contains("already filled") {
@@ -652,6 +699,65 @@ mod tests {
     fn classifies_polymarket_submit_and_cancel_rejects() {
         assert!(matches!(
             classify_submit_reject(Some(StatusCode::TOO_MANY_REQUESTS), "slow down"),
+            RejectReason::RateLimited(_)
+        ));
+        assert!(matches!(
+            classify_submit_reject(Some(StatusCode::TOO_EARLY), "matching engine restarting"),
+            RejectReason::RateLimited(_)
+        ));
+        assert!(matches!(
+            classify_submit_reject(
+                Some(StatusCode::SERVICE_UNAVAILABLE),
+                "post_only_mode: crossing orders rejected"
+            ),
+            RejectReason::PostOnlyWouldCross(_)
+        ));
+        assert!(is_definitive_submit_reject(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &extract_error_message(
+                r#"{"code":"post_only_mode","message":"Engine is in post_only_mode"}"#
+            )
+        ));
+        for message in [
+            "upstream_timeout: timed out processing post-only order",
+            "service unavailable outside post only mode",
+            "unknown error checking post_only_mode",
+        ] {
+            assert!(!is_definitive_submit_reject(
+                StatusCode::SERVICE_UNAVAILABLE,
+                message
+            ));
+        }
+        assert!(is_definitive_submit_reject(
+            StatusCode::TOO_EARLY,
+            "matching engine restarting"
+        ));
+        assert!(is_definitive_submit_reject(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "post_only_mode"
+        ));
+        assert!(is_definitive_submit_reject(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Service temporarily in post-only mode"
+        ));
+        assert!(!is_definitive_submit_reject(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "upstream unavailable"
+        ));
+        assert!(!is_definitive_submit_reject(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not process order"
+        ));
+        assert_eq!(
+            extract_error_message(r#"{"code":"post_only_mode","message":"Service unavailable"}"#),
+            "post_only_mode: Service unavailable"
+        );
+        assert!(is_definitive_submit_reject(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &extract_error_message(r#"{"code":"post_only_mode","message":"Service unavailable"}"#)
+        ));
+        assert!(matches!(
+            classify_cancel_reject(Some(StatusCode::TOO_EARLY), "matching engine restarting"),
             RejectReason::RateLimited(_)
         ));
         assert!(matches!(

@@ -1,5 +1,8 @@
 use crate::filter::EventTypeFilter;
-use monte_market_data::recorder_common::env_var_any;
+use monte_market_data::{
+    recorder_common::env_var_any,
+    replay::{HistoricalArchiveSource, HistoricalFeedSource},
+};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
 use std::path::PathBuf;
@@ -12,6 +15,8 @@ pub(crate) struct Args {
     pub(crate) stop_time: NaiveTime,
     pub(crate) event_filter: EventTypeFilter,
     pub(crate) market_data_root: PathBuf,
+    pub(crate) archive_source: Option<HistoricalArchiveSource>,
+    pub(crate) archive_channel: Option<String>,
 }
 
 impl Args {
@@ -26,6 +31,8 @@ impl Args {
         let mut event_filter = EventTypeFilter::empty();
         let mut saw_event_type = false;
         let mut market_data_root = None;
+        let mut archive_source = None;
+        let mut archive_channel = None;
 
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -55,12 +62,43 @@ impl Args {
                         "--market-data-root",
                     )?));
                 }
+                "--archive-source" => {
+                    let value = required_arg(&mut args, "--archive-source")?;
+                    archive_source = Some(match value.as_str() {
+                        "native" => HistoricalArchiveSource::Native,
+                        "external" => HistoricalArchiveSource::External,
+                        _ => bail!(
+                            "invalid --archive-source {value:?}; expected \"native\" or \"external\""
+                        ),
+                    });
+                }
+                "--archive-channel" => {
+                    let value = required_arg(&mut args, "--archive-channel")?;
+                    let valid = !value.is_empty()
+                        && !value.starts_with('_')
+                        && !value.ends_with('_')
+                        && value.bytes().all(|b| {
+                            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
+                        });
+                    if !valid {
+                        bail!(
+                            "invalid --archive-channel {value:?}; must be a non-empty lowercase ASCII token ([a-z0-9_-]) without leading or trailing underscores"
+                        );
+                    }
+                    archive_channel = Some(value);
+                }
                 "--help" | "-h" => {
                     print_usage();
                     std::process::exit(0);
                 }
                 other => bail!("unknown argument {other}"),
             }
+        }
+
+        if matches!(archive_source, Some(HistoricalArchiveSource::Native))
+            && archive_channel.is_some()
+        {
+            bail!("--archive-channel cannot be used with --archive-source native");
         }
 
         let market_data_root = market_data_root
@@ -78,7 +116,20 @@ impl Args {
                 EventTypeFilter::all()
             },
             market_data_root,
+            archive_source,
+            archive_channel,
         })
+    }
+
+    pub(crate) fn feed_source(&self) -> Option<HistoricalFeedSource> {
+        match (self.archive_source, &self.archive_channel) {
+            (Some(HistoricalArchiveSource::Native), _) => Some(HistoricalFeedSource::native()),
+            (Some(HistoricalArchiveSource::External), channel) => {
+                Some(HistoricalFeedSource::external(channel.clone()))
+            }
+            (None, Some(channel)) => Some(HistoricalFeedSource::external(Some(channel.clone()))),
+            (None, None) => None,
+        }
     }
 
     pub(crate) fn start_stop_ns(&self) -> Result<(i64, i64)> {
@@ -96,7 +147,7 @@ impl Args {
 
 fn print_usage() {
     eprintln!(
-        "usage: feed_replay --instrument EXCHANGE.SYMBOL --date YYYY-MM-DD --start-time HH:MM[:SS[.frac]] --stop-time HH:MM[:SS[.frac]] [--type trade|trades|bbo|bbo_quantity|bbo_price|all]... [--market-data-root PATH]"
+        "usage: feed_replay --instrument EXCHANGE.SYMBOL --date YYYY-MM-DD --start-time HH:MM[:SS[.frac]] --stop-time HH:MM[:SS[.frac]] [--type trade|trades|bbo|bbo_quantity|bbo_price|all]... [--market-data-root PATH] [--archive-source native|external] [--archive-channel CHANNEL]"
     );
     eprintln!();
     eprintln!("book output:");
@@ -167,5 +218,44 @@ mod tests {
                 bbo_price: true,
             }
         );
+    }
+
+    #[test]
+    fn args_parse_archive_source_and_channel_and_reject_native_with_channel() {
+        let external = parse_args(&["--archive-source", "external", "--archive-channel", "bbo"]);
+        assert_eq!(
+            external.feed_source(),
+            Some(HistoricalFeedSource::external(Some("bbo".to_owned())))
+        );
+
+        let channel_only = parse_args(&["--archive-channel", "bbo"]);
+        assert_eq!(
+            channel_only.feed_source(),
+            Some(HistoricalFeedSource::external(Some("bbo".to_owned())))
+        );
+
+        let native = parse_args(&["--archive-source", "native"]);
+        assert_eq!(native.feed_source(), Some(HistoricalFeedSource::native()));
+
+        let err = Args::parse(
+            [
+                "--instrument",
+                "BINANCE.BTCUSDT",
+                "--date",
+                "2026-05-26",
+                "--start-time",
+                "00:00:00",
+                "--stop-time",
+                "00:01:00",
+                "--archive-source",
+                "native",
+                "--archive-channel",
+                "bbo",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("--archive-channel"));
     }
 }

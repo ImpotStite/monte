@@ -38,6 +38,7 @@ INSTRUMENT_KEYED_FIELDS = frozenset(
         "gas",
         "starting_positions",
         "feed_settings",
+        "feed_overrides",
         "max_order_price_deviation_bps",
         "pnl_mark_signal",
     }

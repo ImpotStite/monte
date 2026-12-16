@@ -152,7 +152,10 @@ impl Serialize for Source {
 /// serializing them key by key cost about twice as much. The bytes are
 /// `serde_json`'s: the same keys in the same order, numbers as it writes them
 /// (see [`write_f64`]), and strings and `MarketDataUpdate`s through it.
-fn write_updates(out: &mut Vec<u8>, updates: &[LiveMarketDataUpdate]) -> serde_json::Result<()> {
+pub(super) fn write_updates(
+    out: &mut Vec<u8>,
+    updates: &[LiveMarketDataUpdate],
+) -> serde_json::Result<()> {
     out.push(b'[');
     for (index, update) in updates.iter().enumerate() {
         if index > 0 {
@@ -220,6 +223,16 @@ fn write_update(out: &mut Vec<u8>, update: &LiveMarketDataUpdate) -> serde_json:
                 serde_json::to_writer(&mut *out, trade_id)?;
             }
             out.extend_from_slice(br#","type":"Trade"}"#);
+        }
+        LiveMarketDataUpdate::Scalar { key, value } => {
+            out.extend_from_slice(br#"{"key":"#);
+            serde_json::to_writer(&mut *out, key)?;
+            out.extend_from_slice(br#","type":"Scalar""#);
+            if let Some(value) = value {
+                out.extend_from_slice(br#","value":"#);
+                write_f64(out, *value);
+            }
+            out.push(b'}');
         }
         LiveMarketDataUpdate::Status { message } => {
             out.extend_from_slice(br#"{"message":"#);
@@ -403,6 +416,15 @@ mod tests {
                     }
                     JsonValue::Object(value)
                 }
+                LiveMarketDataUpdate::Scalar { key, value } => {
+                    let mut map = serde_json::Map::new();
+                    map.insert("key".to_string(), json!(key));
+                    map.insert("type".to_string(), json!("Scalar"));
+                    if let Some(value) = value {
+                        map.insert("value".to_string(), json!(value));
+                    }
+                    JsonValue::Object(map)
+                }
                 LiveMarketDataUpdate::Status { message } => json!({
                     "type": "Status",
                     "message": message,
@@ -465,7 +487,7 @@ mod tests {
     }
 
     fn update(rng: &mut StdRng) -> LiveMarketDataUpdate {
-        match rng.random_range(0..6) {
+        match rng.random_range(0..7) {
             0 => LiveMarketDataUpdate::BookDelta {
                 side: side(rng),
                 price: float(rng),
@@ -485,6 +507,10 @@ mod tests {
             },
             3 => LiveMarketDataUpdate::Status { message: text(rng) },
             4 => LiveMarketDataUpdate::RowBoundary,
+            5 => LiveMarketDataUpdate::Scalar {
+                key: text(rng),
+                value: rng.random_bool(0.5).then(|| float(rng)),
+            },
             _ => {
                 let update = BookUpdate::new(
                     11,
