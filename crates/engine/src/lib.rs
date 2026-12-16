@@ -1,3 +1,4 @@
+pub mod candles;
 pub mod event_loop;
 pub mod feeds;
 pub mod market_data_engine;

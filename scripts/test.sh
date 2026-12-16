@@ -47,12 +47,14 @@ echo "==> Building binaries for Python tests"
 cargo build --workspace --locked \
     --bin signal_sampling \
     --bin strategy_simulation \
+    --bin candle_replay \
     --bin hellotrade_recorder
 
 echo "==> Python lint & tests"
 export PYTHONPATH=src
 export MONTE_SIGNAL_SAMPLING_BINARY="$REPO_ROOT/target/debug/signal_sampling"
 export MONTE_STRATEGY_SIMULATION_BINARY="$REPO_ROOT/target/debug/strategy_simulation"
+export MONTE_CANDLE_REPLAY_BINARY="$REPO_ROOT/target/debug/candle_replay"
 export MONTE_HELLOTRADE_RECORDER_BINARY="$REPO_ROOT/target/debug/hellotrade_recorder"
 
 PYTHON="${PYTHON:-python3}"

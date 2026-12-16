@@ -619,10 +619,9 @@ impl MarketDataEngine {
         feed_instruments: impl IntoIterator<Item = InstrumentId>,
         signal_registry: &SignalRegistry,
     ) -> Result<Self, SignalGraphBuildError> {
-        Ok(Self::new(
-            SignalGraph::from_configs(configs, signal_registry)?,
-            feed_instruments,
-        ))
+        let graph = SignalGraph::from_configs(configs, signal_registry)?;
+        graph.validate_tick_inputs()?;
+        Ok(Self::new(graph, feed_instruments))
     }
 
     fn insert_empty_feed(&mut self, instrument: InstrumentId) {

@@ -181,6 +181,7 @@ Every callback follows the same topological-order rule; they differ only in
 | Raw, venue-specific update payload *before* local `Feed` state updates | `market_data_update_subscriptions()` + `market_data_update_filter()` | `on_market_data_update` | `AggressorTradeImpulse` |
 | Normalized order-book state *after* local `Feed` updates | `book_update_subscriptions()` | `on_book_update`; optionally `on_multi_level_book_update` | `Midpoint`, `BookField`, `PriceForSize`, `PriceForNotional` |
 | Normalized trade prints | `trade_update_subscriptions()` | `on_trade_update` | `TradeAttrImpulse`, trade counters |
+| Completed candles during [historical candle replay](../core-workflow/candle-replay.md) | `candle_instrument()` | `on_candle` | [`CandleField`](../signals/candle-field.md) |
 | Outputs of other Signals in the graph | `dependencies()` and `resolve_dependencies()` | `on_signal_update`, often `on_signal_valid_update` | `Expression`, `LinearCombination`, `Hold`, `EMA` |
 | A batch-final value after all updates in the packet finish | `before_end_of_packet_subscribed()`, plus `dependencies()` | `on_before_end_of_packet` | `Accumulator` |
 | Resetting a one-shot impulse *after* consumers read the packet | `after_packet_subscribed()` (optionally `after_packet_only_when_updated()`) | `on_after_packet` | `TradeAttrImpulse`, `TradePacketAccumulatorImpulse`, `AggressorTradeImpulse` |
@@ -296,6 +297,10 @@ order and packet-tail shape:
   on a fixed time grid (for example, `EMA`'s `clock` input).
 - Multiple intervals interleave as described in
   [Clock Ticks](../architecture/packet-lifecycle.md#clock-ticks).
+- [Candle replay](../core-workflow/candle-replay.md) resets `TimeClock` and
+  advances `PreviousPacket` together after sampling. If a custom Signal needs
+  to observe the reset, implement `on_after_packet_signal_changed`. The reset
+  does not trigger `on_signal_update` or `on_signal_valid_update`.
 
 ## Event Time
 
@@ -308,6 +313,8 @@ being processed. Read it via `ctx.now_ns()` inside callbacks (or
   the process's receive time (and never steps backward). It stays fixed from a
   packet's first update through its after-packet cleanup. See
   [Timestamps](timestamps.md).
+- Candle replay sets `now_ns` to the exclusive end of each candle before
+  calling `on_candle`.
 - **`now_subscribed()` nodes run first:** whenever `now_ns` advances, subscribed
   Signals receive `on_now_changed` (in topological order, with downstream
   propagation) *before* the packet's updates are applied.

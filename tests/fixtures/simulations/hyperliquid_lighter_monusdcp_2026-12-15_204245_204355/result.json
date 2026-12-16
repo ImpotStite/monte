@@ -1,0 +1,38 @@
+{
+  "closed_usd": -149.0461273,
+  "instr_stats": {
+    "HYPERLIQUID.MONUSDCP": {
+      "aggr_volume": 0.0,
+      "ending_mark_price": 0.007449,
+      "ending_position": -2000.0,
+      "max_position": 0.0,
+      "min_position": -2000.0,
+      "num_cancel_attempts": 15,
+      "num_cancel_rejects": 0,
+      "num_cancel_successes": 15,
+      "num_fills": 1,
+      "num_submit_attempts": 18,
+      "num_submit_rejects": 1,
+      "num_submit_successes": 17,
+      "pass_volume": 2000.0,
+      "volume": 2000.0
+    },
+    "LIGHTER.MONUSDCP": {
+      "aggr_volume": 22000.0,
+      "ending_mark_price": 0.007449,
+      "ending_position": 22000.0,
+      "max_position": 22000.0,
+      "min_position": 0.0,
+      "num_cancel_attempts": 0,
+      "num_cancel_rejects": 0,
+      "num_cancel_successes": 0,
+      "num_fills": 11,
+      "num_submit_attempts": 11,
+      "num_submit_rejects": 0,
+      "num_submit_successes": 11,
+      "pass_volume": 0.0,
+      "volume": 22000.0
+    }
+  },
+  "pnl": -0.06612730000000511
+}

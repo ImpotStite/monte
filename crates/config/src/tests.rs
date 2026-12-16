@@ -1252,6 +1252,24 @@ fn sampling_json(overrides: Value) -> String {
     config.to_string()
 }
 
+#[test]
+fn candles_are_only_available_in_candle_replay() {
+    let signals: Vec<SignalConfig> = serde_json::from_str(
+        r#"[{"type":"CandleField","id":"CandleField:c","instrument":"EX.A","field":"close"}]"#,
+    )
+    .unwrap();
+    let registry = ValidationRegistry::default();
+    registry.validate_candle_signals(&signals).unwrap();
+    let mut errors = Vec::new();
+    validate_signals(&signals, &registry, &mut errors);
+    assert_eq!(errors.len(), 1);
+    assert!(
+        errors[0]
+            .message
+            .contains("requires historical candle replay")
+    );
+}
+
 /// Signal sampling configs each guard rejects: a label (the test the row
 /// replaced), the config, and the error it must report.
 #[test]

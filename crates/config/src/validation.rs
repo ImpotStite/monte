@@ -55,6 +55,12 @@ impl ValidationRegistry {
         Self::new(signal_types, Self::DEFAULT_SAMPLER_TYPES.iter().copied())
     }
 
+    pub fn validate_candle_signals(&self, signals: &[SignalConfig]) -> Result<(), ConfigError> {
+        let mut errors = Vec::new();
+        validate_signal_graph(signals, self, &mut errors);
+        finish_validation(errors)
+    }
+
     pub fn register_signal_type(&mut self, signal_type: impl Into<String>) {
         self.signal_types.insert(signal_type.into());
     }
@@ -99,6 +105,7 @@ impl Default for ValidationRegistry {
             "Hold",
             "PreviousPacket",
             "BookField",
+            "CandleField",
             "PassiveOFIImpulse",
             "BlockchainAttr",
             "TradeAttrImpulse",
@@ -178,7 +185,24 @@ pub(crate) struct SignalGraph {
     pub(crate) dependencies: BTreeMap<SignalId, BTreeSet<SignalId>>,
 }
 
+/// Strategy and signal sampling configs consume tick feeds.
 pub(crate) fn validate_signals(
+    signals: &[SignalConfig],
+    registry: &ValidationRegistry,
+    errors: &mut Vec<ValidationError>,
+) -> SignalGraph {
+    for (index, signal) in signals.iter().enumerate() {
+        if signal.signal_type.as_deref() == Some("CandleField") {
+            errors.push(ValidationError::new(
+                format!("signals[{index}].type"),
+                "CandleField requires historical candle replay",
+            ));
+        }
+    }
+    validate_signal_graph(signals, registry, errors)
+}
+
+fn validate_signal_graph(
     signals: &[SignalConfig],
     registry: &ValidationRegistry,
     errors: &mut Vec<ValidationError>,

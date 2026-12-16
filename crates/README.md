@@ -156,7 +156,7 @@ coupling fills across cases.
 
 Live/runtime assembly. It turns `RuntimeConfig` into a configured strategy
 runner, venue adapter, feed, and post-trade sink. Its binaries are
-`monte_bot` (the strategy process), `strategy_simulation`, and
+`monte_bot` (the strategy process), `strategy_simulation`, `candle_replay`, and
 `kuru2_onboard`. Runtime should wire venue adapters,
 strategy runners, post-trade sinks, and `engine::VenueEventLoop`; it should not
 own packet ordering rules itself.

@@ -6,6 +6,7 @@
 //!
 //! The queue and fill rules are in `docs/concepts/simulator-fill-model/README.md`.
 
+pub mod candles;
 mod config;
 mod multi;
 mod orders;

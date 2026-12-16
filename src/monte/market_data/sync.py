@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import csv
 from dataclasses import dataclass
 import json
+import logging
 from pathlib import Path
 import subprocess
 import sys
@@ -42,6 +44,8 @@ from monte._subprocess import run_checked as _run_checked
 from monte._config import read_json as _read_json
 from monte.market_data import colo as colo_layout
 
+logger = logging.getLogger(__name__)
+
 JsonObject = dict[str, Any]
 DEFAULT_UPLOAD_STATUSES = ("closed_local", "upload_pending", "uploading")
 # Each status update is a round trip to a remote database and each copy is an
@@ -49,6 +53,7 @@ DEFAULT_UPLOAD_STATUSES = ("closed_local", "upload_pending", "uploading")
 # parallel; one at a time it managed about 2,000 files an hour.
 DEFAULT_UPLOAD_BATCH_SIZE = 500
 DEFAULT_UPLOAD_CONCURRENCY = 16
+DEFAULT_UPLOAD_STATE_FLUSH_INTERVAL = 64
 
 
 @dataclass(frozen=True)
@@ -211,18 +216,25 @@ class UploadState:
                 for remote_path, segment in sorted(self.segments.items())
             },
         }
-        with tempfile.NamedTemporaryFile(
-            "w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            json.dump(payload, handle, indent=2, sort_keys=True)
-            handle.write("\n")
-            tmp_path = Path(handle.name)
-        tmp_path.replace(path)
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
+                tmp_path = Path(handle.name)
+                json.dump(payload, handle, indent=2, sort_keys=True)
+                handle.write("\n")
+            tmp_path.replace(path)
+        except BaseException:
+            if tmp_path is not None:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink(missing_ok=True)
+            raise
 
 
 @dataclass(frozen=True)
@@ -378,36 +390,76 @@ def execute_upload_plan(
     runner: Runner | None = None,
     upload_state: UploadState | None = None,
     upload_state_path: str | Path | None = None,
+    flush_interval: int = DEFAULT_UPLOAD_STATE_FLUSH_INTERVAL,
 ) -> list[subprocess.CompletedProcess[str]]:
+    """Execute upload actions, checkpointing upload_state every `flush_interval` segments.
+
+    Python exceptions flush pending state in `finally:` without masking the primary
+    error. Hard termination (`SIGTERM`/`SIGKILL`) can lose up to `flush_interval - 1`
+    checkpoints, which are safely re-uploaded on the next run since `rclone copyto`
+    is idempotent for immutable closed segments.
+    """
+    if flush_interval < 1:
+        raise ValueError("flush_interval must be >= 1")
     runner = runner or _run_checked
     results: list[subprocess.CompletedProcess[str]] = []
-    state_dirty = False
-    with tempfile.TemporaryDirectory(prefix="monte-upload-manifests-") as tmpdir:
-        tmp_root = Path(tmpdir)
-        for action in plan.actions:
-            if action.kind == "upload_segment":
-                results.append(
-                    runner([rclone_bin, "copyto", action.local_path, action.remote_path])
-                )
-                if upload_state is not None:
-                    upload_state.mark_uploaded(action)
-                    state_dirty = True
-                    if upload_state_path is not None:
-                        upload_state.write(upload_state_path)
-                        state_dirty = False
-            elif action.kind == "upload_manifest":
-                if action.partition is None:
-                    raise ValueError("manifest action missing partition")
-                tmp_path = resolve_contained_path(tmp_root, f"{action.partition}/manifest.json")
-                tmp_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp_path.write_bytes(_manifest_bytes(plan.manifest_payloads[action.partition]))
-                results.append(
-                    runner([rclone_bin, "copyto", str(tmp_path), action.remote_path])
-                )
+    dirty_since_flush = 0
+    in_flight_error = False
+    flush_failed = False
+    try:
+        with tempfile.TemporaryDirectory(prefix="monte-upload-manifests-") as tmpdir:
+            tmp_root = Path(tmpdir)
+            for action in plan.actions:
+                if action.kind == "upload_segment":
+                    results.append(
+                        runner([rclone_bin, "copyto", action.local_path, action.remote_path])
+                    )
+                    if upload_state is not None:
+                        upload_state.mark_uploaded(action)
+                        if action.byte_size is not None and action.sha256 is not None:
+                            dirty_since_flush += 1
+                            if (
+                                upload_state_path is not None
+                                and dirty_since_flush >= flush_interval
+                            ):
+                                try:
+                                    upload_state.write(upload_state_path)
+                                except BaseException:
+                                    flush_failed = True
+                                    raise
+                                dirty_since_flush = 0
+                elif action.kind == "upload_manifest":
+                    if action.partition is None:
+                        raise ValueError("manifest action missing partition")
+                    tmp_path = resolve_contained_path(tmp_root, f"{action.partition}/manifest.json")
+                    tmp_path.parent.mkdir(parents=True, exist_ok=True)
+                    tmp_path.write_bytes(_manifest_bytes(plan.manifest_payloads[action.partition]))
+                    results.append(
+                        runner([rclone_bin, "copyto", str(tmp_path), action.remote_path])
+                    )
+                else:
+                    raise ValueError(f"unsupported upload action {action.kind}")
+    except BaseException:
+        in_flight_error = True
+        raise
+    finally:
+        if (
+            dirty_since_flush > 0
+            and not flush_failed
+            and upload_state is not None
+            and upload_state_path is not None
+        ):
+            if in_flight_error:
+                try:
+                    upload_state.write(upload_state_path)
+                except Exception as exc:
+                    logger.warning(
+                        "failed to flush upload state to %s after upload error: %s",
+                        upload_state_path,
+                        exc,
+                    )
             else:
-                raise ValueError(f"unsupported upload action {action.kind}")
-    if state_dirty and upload_state is not None and upload_state_path is not None:
-        upload_state.write(upload_state_path)
+                upload_state.write(upload_state_path)
     return results
 
 

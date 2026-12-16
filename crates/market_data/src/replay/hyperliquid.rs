@@ -139,11 +139,78 @@ pub(crate) enum HyperliquidRawEventKind {
         side: Side,
         price: f64,
         size: f64,
-        #[serde(default)]
-        hash: Option<String>,
-        #[serde(default)]
-        users: Option<Vec<String>>,
+        #[serde(default, deserialize_with = "deserialize_opt_hex_32")]
+        hash: Option<[u8; 32]>,
+        #[serde(default, deserialize_with = "deserialize_trade_users")]
+        users: TradeUsers,
     },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TradeUsers {
+    pub(crate) buyer: Option<[u8; 20]>,
+    pub(crate) seller: Option<[u8; 20]>,
+}
+
+struct HexBytes<const N: usize>(Option<[u8; N]>);
+
+impl<'de, const N: usize> Deserialize<'de> for HexBytes<N> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct HexVisitor<const M: usize>;
+        impl<const M: usize> serde::de::Visitor<'_> for HexVisitor<M> {
+            type Value = HexBytes<M>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a hex string")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+                Ok(HexBytes(super::parse_hex_bytes::<M>(v)))
+            }
+        }
+        deserializer.deserialize_str(HexVisitor::<N>)
+    }
+}
+
+impl<'de> Deserialize<'de> for TradeUsers {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct UsersSeqVisitor;
+        impl<'de> serde::de::Visitor<'de> for UsersSeqVisitor {
+            type Value = TradeUsers;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a sequence of user hex strings")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let Some(HexBytes(buyer)) = seq.next_element::<HexBytes<20>>()? else {
+                    return Ok(TradeUsers::default());
+                };
+                let Some(HexBytes(seller)) = seq.next_element::<HexBytes<20>>()? else {
+                    return Ok(TradeUsers {
+                        buyer,
+                        seller: None,
+                    });
+                };
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(TradeUsers { buyer, seller })
+            }
+        }
+        deserializer.deserialize_seq(UsersSeqVisitor)
+    }
+}
+
+fn deserialize_opt_hex_32<'de, D>(deserializer: D) -> std::result::Result<Option<[u8; 32]>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<HexBytes<32>>::deserialize(deserializer)?.and_then(|h| h.0))
+}
+
+fn deserialize_trade_users<'de, D>(deserializer: D) -> std::result::Result<TradeUsers, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<TradeUsers>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 use crate::live_publish::{LiveBookLevel, LiveMarketDataUpdate, LiveSide};
@@ -407,15 +474,8 @@ impl HyperliquidBookState {
                 hash,
                 users,
             } => {
-                let tx_hash = hash.as_deref().and_then(super::parse_hex_bytes::<32>);
-                let buyer = users
-                    .as_ref()
-                    .and_then(|u| u.first())
-                    .and_then(|s| super::parse_hex_bytes::<20>(s));
-                let seller = users
-                    .as_ref()
-                    .and_then(|u| u.get(1))
-                    .and_then(|s| super::parse_hex_bytes::<20>(s));
+                let tx_hash = hash;
+                let TradeUsers { buyer, seller } = users;
                 Ok(vec![MarketDataUpdate::public_trade_update(
                     instrument,
                     monte_feed::PublicTradeUpdate::Hyperliquid(monte_feed::HyperliquidTradeUpdate {
@@ -1288,5 +1348,281 @@ mod tests {
             )
             .unwrap();
         assert!(negative_noop.is_empty());
+    }
+
+    fn write_hyperliquid_avro(schema_json: &str, records: Vec<apache_avro::types::Value>) -> Vec<u8> {
+        let schema = apache_avro::Schema::parse_str(schema_json).unwrap();
+        let mut writer = apache_avro::Writer::new(&schema, Vec::new());
+        for record in records {
+            writer.append(record).unwrap();
+        }
+        writer.into_inner().unwrap()
+    }
+
+    fn trade_record(
+        seq: i64,
+        ts_ns: i64,
+        hash: &str,
+        users: &[&str],
+    ) -> apache_avro::types::Value {
+        use apache_avro::types::Value;
+        let payload = Value::Record(vec![
+            ("side".into(), Value::Enum(1, "Buy".into())),
+            ("price".into(), Value::Double(100.5)),
+            ("size".into(), Value::Double(2.5)),
+            ("hash".into(), Value::String(hash.into())),
+            ("tradeId".into(), Value::String(seq.to_string())),
+            (
+                "users".into(),
+                Value::Array(
+                    users
+                        .iter()
+                        .map(|u| Value::String((*u).into()))
+                        .collect(),
+                ),
+            ),
+        ]);
+        Value::Record(vec![
+            ("eventType".into(), Value::Enum(3, "Trade".into())),
+            ("sequenceNumber".into(), Value::Long(seq)),
+            ("timestampNs".into(), Value::Long(ts_ns)),
+            ("receivedTimestampNs".into(), Value::Long(ts_ns)),
+            ("payload".into(), Value::Union(2, Box::new(payload))),
+        ])
+    }
+
+    #[test]
+    fn trade_avro_decode_parses_hash_and_users_across_lengths_and_malformed_hex() {
+        let schema_json = include_str!("../../schemas/hyperliquid_market_event.avsc");
+        let hash_hex = format!("0x{}", "ab".repeat(32));
+        let hash_no_prefix = "cd".repeat(32);
+        let buyer_hex = format!("0x{}", "11".repeat(20));
+        let seller_hex = format!("0x{}", "22".repeat(20));
+        let extra_hex = format!("0x{}", "33".repeat(20));
+
+        let bytes = write_hyperliquid_avro(
+            schema_json,
+            vec![
+                // Valid 0x-prefixed hash + 2 users (buyer, seller)
+                trade_record(1, 1_000, &hash_hex, &[&buyer_hex, &seller_hex]),
+                // Valid unprefixed hash + 0 users
+                trade_record(2, 2_000, &hash_no_prefix, &[]),
+                // Malformed hash + 1 valid user
+                trade_record(3, 3_000, "0x1", &[&buyer_hex]),
+                // Valid hash + 3 users (3rd drained cleanly, stream remains aligned)
+                trade_record(4, 4_000, &hash_hex, &[&buyer_hex, &seller_hex, &extra_hex]),
+                // Invalid buyer + valid seller, followed by another record to confirm alignment
+                trade_record(5, 5_000, "", &["not-hex", &seller_hex]),
+                // Valid buyer + invalid seller
+                trade_record(6, 6_000, &hash_no_prefix, &[&buyer_hex, "0xdead"]),
+            ],
+        );
+
+        let dir = std::env::temp_dir().join(format!("hl_trade_hex_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("trades.avro");
+        fs::write(&path, bytes).unwrap();
+        let records: Vec<ArchivedRecord> = crate::avro_decode::read_all(&path).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(records.len(), 6);
+
+        let mut book = HyperliquidBookState::default();
+        let inst = InstrumentId::from("HYPERLIQUID.BTCUSDCP");
+        let decoded: Vec<_> = records
+            .into_iter()
+            .map(|rec| {
+                let updates = book
+                    .apply_to_updates(
+                        HyperliquidRawEvent {
+                            timestamp_ns: rec.received_timestamp_ns,
+                            venue_timestamp_ns: None,
+                            kind: rec.payload,
+                        },
+                        inst.clone(),
+                    )
+                    .unwrap();
+                match &updates[0].payload {
+                    monte_engine::MarketDataUpdatePayload::PublicTrade(
+                        monte_feed::PublicTradeUpdate::Hyperliquid(t),
+                    ) => (t.tx_hash, t.buyer, t.seller),
+                    other => panic!("expected hyperliquid trade update, got {other:?}"),
+                }
+            })
+            .collect();
+
+        assert_eq!(
+            decoded,
+            vec![
+                (Some([0xab; 32]), Some([0x11; 20]), Some([0x22; 20])),
+                (Some([0xcd; 32]), None, None),
+                (None, Some([0x11; 20]), None),
+                (Some([0xab; 32]), Some([0x11; 20]), Some([0x22; 20])),
+                (None, None, Some([0x22; 20])),
+                (Some([0xcd; 32]), Some([0x11; 20]), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn trade_avro_decode_supports_omitted_and_nullable_hash_and_users() {
+        use apache_avro::types::Value;
+
+        // Legacy schema omitting hash and users fields altogether.
+        let omitted_schema = r#"{
+            "type": "record",
+            "name": "MarketEvent",
+            "fields": [
+                {"name": "timestampNs", "type": "long"},
+                {"name": "receivedTimestampNs", "type": "long"},
+                {"name": "payload", "type": [
+                    {"type": "record", "name": "L2BookPayload", "fields": [
+                        {"name": "bids", "type": {"type": "array", "items": {"type": "record", "name": "L", "fields": [{"name": "price", "type": "double"}, {"name": "size", "type": "double"}, {"name": "numOrders", "type": "long"}]}}},
+                        {"name": "asks", "type": {"type": "array", "items": "L"}}
+                    ]},
+                    {"type": "record", "name": "BboPayload", "fields": [
+                        {"name": "bid", "type": ["null", "L"], "default": null},
+                        {"name": "ask", "type": ["null", "L"], "default": null}
+                    ]},
+                    {"type": "record", "name": "TradePayload", "fields": [
+                        {"name": "side", "type": {"type": "enum", "name": "TradeSide", "symbols": ["Reserved0", "Buy", "Sell"]}},
+                        {"name": "price", "type": "double"},
+                        {"name": "size", "type": "double"}
+                    ]}
+                ]}
+            ]
+        }"#;
+        let omitted_payload = Value::Record(vec![
+            ("side".into(), Value::Enum(2, "Sell".into())),
+            ("price".into(), Value::Double(50.0)),
+            ("size".into(), Value::Double(1.0)),
+        ]);
+        let omitted_bytes = write_hyperliquid_avro(
+            omitted_schema,
+            vec![Value::Record(vec![
+                ("timestampNs".into(), Value::Long(1_000)),
+                ("receivedTimestampNs".into(), Value::Long(1_000)),
+                ("payload".into(), Value::Union(2, Box::new(omitted_payload))),
+            ])],
+        );
+
+        // Nullable union schema with both null and Some values.
+        let nullable_schema = r#"{
+            "type": "record",
+            "name": "MarketEvent",
+            "fields": [
+                {"name": "timestampNs", "type": "long"},
+                {"name": "receivedTimestampNs", "type": "long"},
+                {"name": "payload", "type": [
+                    {"type": "record", "name": "L2BookPayload", "fields": [
+                        {"name": "bids", "type": {"type": "array", "items": {"type": "record", "name": "L", "fields": [{"name": "price", "type": "double"}, {"name": "size", "type": "double"}, {"name": "numOrders", "type": "long"}]}}},
+                        {"name": "asks", "type": {"type": "array", "items": "L"}}
+                    ]},
+                    {"type": "record", "name": "BboPayload", "fields": [
+                        {"name": "bid", "type": ["null", "L"], "default": null},
+                        {"name": "ask", "type": ["null", "L"], "default": null}
+                    ]},
+                    {"type": "record", "name": "TradePayload", "fields": [
+                        {"name": "side", "type": {"type": "enum", "name": "TradeSide", "symbols": ["Reserved0", "Buy", "Sell"]}},
+                        {"name": "price", "type": "double"},
+                        {"name": "size", "type": "double"},
+                        {"name": "hash", "type": ["null", "string"], "default": null},
+                        {"name": "users", "type": ["null", {"type": "array", "items": "string"}], "default": null}
+                    ]}
+                ]}
+            ]
+        }"#;
+        let hash_hex = format!("0x{}", "ef".repeat(32));
+        let buyer_hex = format!("0x{}", "aa".repeat(20));
+        let seller_hex = format!("0x{}", "bb".repeat(20));
+        let null_payload = Value::Record(vec![
+            ("side".into(), Value::Enum(1, "Buy".into())),
+            ("price".into(), Value::Double(51.0)),
+            ("size".into(), Value::Double(2.0)),
+            ("hash".into(), Value::Union(0, Box::new(Value::Null))),
+            ("users".into(), Value::Union(0, Box::new(Value::Null))),
+        ]);
+        let some_payload = Value::Record(vec![
+            ("side".into(), Value::Enum(2, "Sell".into())),
+            ("price".into(), Value::Double(52.0)),
+            ("size".into(), Value::Double(3.0)),
+            (
+                "hash".into(),
+                Value::Union(1, Box::new(Value::String(hash_hex))),
+            ),
+            (
+                "users".into(),
+                Value::Union(
+                    1,
+                    Box::new(Value::Array(vec![
+                        Value::String(buyer_hex),
+                        Value::String(seller_hex),
+                    ])),
+                ),
+            ),
+        ]);
+        let nullable_bytes = write_hyperliquid_avro(
+            nullable_schema,
+            vec![
+                Value::Record(vec![
+                    ("timestampNs".into(), Value::Long(2_000)),
+                    ("receivedTimestampNs".into(), Value::Long(2_000)),
+                    ("payload".into(), Value::Union(2, Box::new(null_payload))),
+                ]),
+                Value::Record(vec![
+                    ("timestampNs".into(), Value::Long(3_000)),
+                    ("receivedTimestampNs".into(), Value::Long(3_000)),
+                    ("payload".into(), Value::Union(2, Box::new(some_payload))),
+                ]),
+            ],
+        );
+
+        let dir = std::env::temp_dir().join(format!("hl_trade_null_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let omitted_path = dir.join("omitted.avro");
+        let nullable_path = dir.join("nullable.avro");
+        fs::write(&omitted_path, omitted_bytes).unwrap();
+        fs::write(&nullable_path, nullable_bytes).unwrap();
+
+        let inst = InstrumentId::from("HYPERLIQUID.BTCUSDCP");
+        let mut book = HyperliquidBookState::default();
+        let extract = |book: &mut HyperliquidBookState, path: &Path| {
+            crate::avro_decode::read_all::<ArchivedRecord>(path)
+                .unwrap()
+                .into_iter()
+                .map(|rec| {
+                    let updates = book
+                        .apply_to_updates(
+                            HyperliquidRawEvent {
+                                timestamp_ns: rec.received_timestamp_ns,
+                                venue_timestamp_ns: None,
+                                kind: rec.payload,
+                            },
+                            inst.clone(),
+                        )
+                        .unwrap();
+                    match &updates[0].payload {
+                        monte_engine::MarketDataUpdatePayload::PublicTrade(
+                            monte_feed::PublicTradeUpdate::Hyperliquid(t),
+                        ) => (t.tx_hash, t.buyer, t.seller),
+                        other => panic!("expected hyperliquid trade update, got {other:?}"),
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let omitted_decoded = extract(&mut book, &omitted_path);
+        let nullable_decoded = extract(&mut book, &nullable_path);
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(omitted_decoded, vec![(None, None, None)]);
+        assert_eq!(
+            nullable_decoded,
+            vec![
+                (None, None, None),
+                (Some([0xef; 32]), Some([0xaa; 20]), Some([0xbb; 20])),
+            ]
+        );
     }
 }

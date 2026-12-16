@@ -18,6 +18,7 @@ from monte.signal_sampling.historical_research import (
     HistoricalResearchConfig,
     RemoteHistoricalResearchClient,
     RemoteHistoricalResearchConfig,
+    _concatenate_csv_shards,
     _run_checked,
     partitions_for_range,
 )
@@ -1204,6 +1205,121 @@ class ColoResearchConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 RemoteHistoricalResearchConfig.from_deployment_files(
                     root / "host.json", root / "services.json", colo="fal"
+                )
+
+
+class ConcatenateCsvShardsTests(unittest.TestCase):
+    def test_concatenate_csv_shards_handles_quotes_multiline_crlf_cr_and_blank_lines(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shard0 = root / "shard-0000.csv"
+            shard1 = root / "shard-0001.csv"
+            shard2 = root / "shard-0002.csv"
+            out = root / "combined.csv"
+
+            # Empty shard is skipped cleanly.
+            shard0.write_bytes(b"")
+            # Multiline quoted header + CRLF, blank lines (\n, \r\n, \r), quoted &
+            # unquoted CRLF/CR rows, and a multiline quoted cell whose continuation
+            # starts with a timestamp inside the shard window.
+            shard1.write_bytes(
+                b'timestamp,"note\ncol",val\r\n'
+                b"\r\n"
+                b"\n"
+                b"\r"
+                b'10,"a,b",1\r\n'
+                b"12,plain_crlf,10\r\n"
+                b'15,"say ""hi""",2\r'
+                b"17,plain_cr,20\r"
+                b'20,"line1\n25,fake",3\n'
+                b"30,out_of_range,4"
+            )
+            # Second shard without trailing newline and header-matched.
+            shard2.write_bytes(
+                b'timestamp,"note\ncol",val\n'
+                b"30,kept,5\n"
+                b"35,no_eof_nl,6"
+            )
+
+            rows_written = _concatenate_csv_shards(
+                [
+                    (shard0, 0, 10),
+                    (shard1, 10, 30),
+                    (shard2, 30, 40),
+                ],
+                output_path=out,
+            )
+
+            self.assertEqual(rows_written, 7)
+            self.assertEqual(
+                out.read_bytes(),
+                (
+                    b'timestamp,"note\ncol",val\n'
+                    b'10,"a,b",1\n'
+                    b"12,plain_crlf,10\n"
+                    b'15,"say ""hi""",2\n'
+                    b"17,plain_cr,20\n"
+                    b'20,"line1\n25,fake",3\n'
+                    b"30,kept,5\n"
+                    b"35,no_eof_nl,6\n"
+                ),
+            )
+
+    def test_concatenate_csv_shards_handles_non_zero_timestamp_index_and_single_column(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shard_a = root / "a.csv"
+            shard_b = root / "b.csv"
+            out_multi = root / "multi.csv"
+            shard_a.write_text("sig,timestamp\n1.5,100\n2.5,200\n", encoding="utf-8")
+            shard_b.write_text("sig,timestamp\n3.5,200\n4.5,250", encoding="utf-8")
+
+            count = _concatenate_csv_shards(
+                [(shard_a, 100, 200), (shard_b, 200, 300)],
+                output_path=out_multi,
+            )
+            self.assertEqual(count, 3)
+            self.assertEqual(
+                out_multi.read_text(encoding="utf-8"),
+                "sig,timestamp\n1.5,100\n3.5,200\n4.5,250\n",
+            )
+
+            shard_one = root / "one.csv"
+            out_one = root / "one_out.csv"
+            shard_one.write_text("timestamp\n10\n20\n30\n", encoding="utf-8")
+            self.assertEqual(
+                _concatenate_csv_shards([(shard_one, 10, 25)], output_path=out_one),
+                2,
+            )
+            self.assertEqual(out_one.read_text(encoding="utf-8"), "timestamp\n10\n20\n")
+
+    def test_concatenate_csv_shards_rejects_missing_timestamp_empty_or_header_mismatch(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            empty = root / "empty.csv"
+            empty.write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "no CSV headers"):
+                _concatenate_csv_shards([(empty, 0, 10)], output_path=root / "o0.csv")
+
+            bad = root / "bad.csv"
+            bad.write_text("a,b\n1,2\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "missing timestamp column"):
+                _concatenate_csv_shards([(bad, 0, 10)], output_path=root / "o1.csv")
+
+            s1 = root / "s1.csv"
+            s2 = root / "s2.csv"
+            s1.write_text("timestamp,a\n1,2\n", encoding="utf-8")
+            s2.write_text("timestamp,b\n5,6\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "header changed"):
+                _concatenate_csv_shards(
+                    [(s1, 0, 5), (s2, 5, 10)],
+                    output_path=root / "o2.csv",
                 )
 
 

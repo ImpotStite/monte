@@ -41,6 +41,27 @@ class BlockchainAttr(Signal):
 
 
 @dataclass(frozen=True)
+class CandleField(Signal):
+    """A field of the latest completed candle in historical candle replay."""
+
+    def __init__(self, instrument: str, field: str) -> None:
+        if field not in {"open", "high", "low", "close", "volume"}:
+            raise ValueError(f"unsupported candle field {field!r}")
+        super().__init__(name="CandleField", params={"instrument": instrument, "field": field})
+
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def field(self) -> str:
+        return str(self.params["field"])
+
+    def _readable_str(self) -> str:
+        return f"CandleField({self.instrument}, {self.field})"
+
+
+@dataclass(frozen=True)
 class MarketDataCounter(Signal):
     """Signal counting packets or updates observed for one instrument."""
 
@@ -70,5 +91,6 @@ class MarketDataCounter(Signal):
 
 __all__ = [
     "BlockchainAttr",
+    "CandleField",
     "MarketDataCounter",
 ]

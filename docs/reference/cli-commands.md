@@ -22,9 +22,9 @@ flags.
 | Variable | Used by | Meaning |
 | --- | --- | --- |
 | `PYTHONPATH=src` | Python scripts/tests | Makes the local `monte` package importable without installing it. |
-| `MONTE_CARGO_PROFILE` | Python wrappers (`signal_sampling`, `strategy_simulation`) | Set to `release` for research runs (5–7× faster, identical output); leave unset (`dev`) for tests. |
+| `MONTE_CARGO_PROFILE` | Python wrappers (`signal_sampling`, `strategy_simulation`, `candle_replay`) | Set to `release` for research runs (5–7× faster, identical output); leave unset (`dev`) for tests. |
 | `MONTE_CARGO_MANIFEST_PATH` | Python wrappers, `build-release.sh` | Path to an extension repo's `Cargo.toml`; see [Extension Repo](../core-workflow/extension-repo.md). |
-| `MONTE_SIGNAL_SAMPLING_BINARY`, `MONTE_STRATEGY_SIMULATION_BINARY` | Python wrappers | Prebuilt binary path overrides for `signal_sampling` / `strategy_simulation`. |
+| `MONTE_SIGNAL_SAMPLING_BINARY`, `MONTE_STRATEGY_SIMULATION_BINARY`, `MONTE_CANDLE_REPLAY_BINARY` | Python wrappers | Prebuilt binary paths for signal sampling, strategy simulation and [candle replay](../core-workflow/candle-replay.md). |
 | `MONTE_SIGNAL_MODULES` | `monte.signals.serde` | Comma-separated Python module names to auto-import for custom Signal deserialization. |
 | `MARKET_DATA_ROOT` | replay, signal sampling, viewer, stats | Local root containing normalized historical market-data files. |
 | `SIGNAL_SAMPLING_ROOT` | `SignalSamplingSpec(name=...)` | Root for named sampling runs when `output_path` is omitted. |
@@ -39,6 +39,7 @@ and call `target/release/<binary>` directly:
 ```sh
 cargo build --release -p monte-signal-sampling --bin signal_sampling
 cargo build --release -p monte-runtime --bin strategy_simulation
+cargo build --release -p monte-runtime --bin candle_replay
 ```
 
 ## Fixture Checks

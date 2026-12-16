@@ -302,6 +302,7 @@ const config = withMermaid({
         text: "Research Workflow",
         collapsed: true,
         items: [
+          { text: "Historical Candle Replay", link: "/core-workflow/candle-replay" },
           { text: "Sample Signals", link: "/core-workflow/signal-sampling" },
           { text: "Signal Viewer", link: "/core-workflow/signal-viewer" },
           { text: "Fit a Model", link: "/core-workflow/fitting-a-model" },
@@ -347,6 +348,7 @@ const config = withMermaid({
                 text: "TradePacketAccumulatorImpulse",
                 link: "/signals/trade-packet-accumulator-impulse",
               },
+              { text: "CandleField", link: "/signals/candle-field" },
               { text: "BlockchainAttr", link: "/signals/blockchain-attr" },
               { text: "MarketDataCounter", link: "/signals/market-data-counter" },
             ],

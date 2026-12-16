@@ -73,13 +73,14 @@ instrument's order book.
 
 ## Trade And Metadata Signals
 
-Feed subscribers that expose trades, chain metadata, or packet/update counts.
+Signals that expose trades, completed candles, chain metadata, or packet/update counts.
 
 | Signal | Description |
 | --- | --- |
 | [`TradeAttrImpulse`](trade-attr-impulse.md) | Per-trade impulse emitting `side`, `price`, `quantity`, or `signed_quantity`. |
 | [`TradePacketAccumulatorImpulse`](trade-packet-accumulator-impulse.md) | Packet-local trade aggregate impulse (`count`, `quantity`, `signed_quantity`, `average_price`, `notional`, `buy_notional`, `sell_notional`, `min_price`, `max_price`). |
 | [`AggressorTradeImpulse`](aggressor-trade-impulse.md) | Running-mode aggressor trade impulse combining multi-fill sweeps by venue aggressor key (`count`, `quantity`, `signed_quantity`, `average_price`, `notional`, `buy_notional`, `sell_notional`, `min_price`, `max_price`, `side`, `aggressor_key`). |
+| [`CandleField`](candle-field.md) | Open, high, low, close or base volume in historical candle replay. |
 | [`BlockchainAttr`](blockchain-attr.md) | Chain metadata carried by an on-chain feed (`BlockNumber`, `TransactionIndex`, `LogIndex`, `TransactionHash`). |
 | [`MarketDataCounter`](market-data-counter.md) | Cumulative count of subscribed packets or book/trade updates for an instrument. |
 
@@ -181,7 +182,7 @@ The same construction is available as `SpreadFilteredMidpointFitSignal` in
 
 ## Subscriptions, Dependencies, And Impulses
 
-Signals that read directly from market data explicitly subscribe to a feed:
+Signals that read market data subscribe to the updates they need.
 
 - **Book-update subscribers:** [`Midpoint`](midpoint.md),
   [`Microprice`](microprice.md), [`PriceForSize`](price-for-size.md),
@@ -200,6 +201,7 @@ Signals that read directly from market data explicitly subscribe to a feed:
   [`AggressorTradeImpulse`](aggressor-trade-impulse.md) (reads raw trade
   updates before `Feed` applies them so it can access venue-specific aggressor
   identifiers).
+- [`CandleField`](candle-field.md) subscribes to completed candles during historical replay.
 - **Signal-dependency Signals:** [`Cond`](cond.md),
   [`Accumulator`](accumulator.md), [`Aggregate`](aggregate.md),
   [`Hold`](hold.md), [`PreviousPacket`](previous-packet.md),

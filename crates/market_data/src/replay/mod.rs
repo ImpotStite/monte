@@ -10,6 +10,7 @@ mod binance;
 pub(crate) mod binance_book;
 mod bitget;
 mod bybit;
+pub mod candles;
 mod cdc;
 mod coinbase;
 pub(crate) mod continuation;

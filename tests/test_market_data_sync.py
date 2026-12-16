@@ -16,6 +16,7 @@ from monte.market_data.sync import (
     DatabaseSegmentRow,
     ObjectStore,
     SyncAction,
+    UploadPlan,
     UploadState,
     build_database_upload_plan,
     build_fetch_partition_plan,
@@ -300,6 +301,235 @@ class MarketDataSyncTests(unittest.TestCase):
             reloaded = UploadState.load(state_path)
             self.assertTrue(reloaded.has_uploaded(plan.actions[0]))
             self.assertFalse(reloaded.has_uploaded(plan.actions[1]))
+
+    def test_execute_upload_plan_batches_state_writes_and_flushes_remainder(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            state_path = root / "upload-state.json"
+            segments = []
+            for idx in range(5):
+                seg = self._write_file(
+                    market_data_root
+                    / "coinbase"
+                    / "events"
+                    / "MON-USD"
+                    / "2026"
+                    / "06"
+                    / "20"
+                    / f"{idx * 100}_{(idx + 1) * 100}.avro",
+                    f"seg-{idx}".encode("utf-8"),
+                )
+                segments.append(
+                    self._segment(market_data_root, seg, idx * 100, (idx + 1) * 100, True)
+                )
+            self._write_manifest(
+                catalog_root / "COINBASE" / "MONUSD" / "default" / "2026-06-20" / "manifest.json",
+                segments,
+            )
+            state = UploadState()
+            plan = build_upload_plan(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+                store=ObjectStore.for_colo("hetzner:team-bucket", "fal"),
+                upload_state=state,
+            )
+
+            write_counts: list[int] = []
+            original_write = state.write
+
+            def tracked_write(path: str | Path) -> None:
+                write_counts.append(len(state.segments))
+                original_write(path)
+
+            state.write = tracked_write  # type: ignore[method-assign]
+
+            execute_upload_plan(
+                plan,
+                runner=lambda argv: subprocess.CompletedProcess(argv, 0, "", ""),
+                upload_state=state,
+                upload_state_path=state_path,
+                flush_interval=2,
+            )
+
+            # 5 segments with flush_interval=2 -> writes at 2, 4, and final remainder 5.
+            self.assertEqual(write_counts, [2, 4, 5])
+            reloaded = UploadState.load(state_path)
+            for action in plan.actions:
+                if action.kind == "upload_segment":
+                    self.assertTrue(reloaded.has_uploaded(action))
+
+    def test_execute_upload_plan_does_not_double_write_or_mask_primary_error(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            state_path = root / "upload-state.json"
+            first = self._write_file(
+                market_data_root / "coinbase" / "events" / "MON-USD" / "2026" / "06" / "20" / "100_200.avro",
+                b"first",
+            )
+            second = self._write_file(
+                market_data_root / "coinbase" / "events" / "MON-USD" / "2026" / "06" / "20" / "200_300.avro",
+                b"second",
+            )
+            self._write_manifest(
+                catalog_root / "COINBASE" / "MONUSD" / "default" / "2026-06-20" / "manifest.json",
+                [
+                    self._segment(market_data_root, first, 100, 200, True),
+                    self._segment(market_data_root, second, 200, 300, True),
+                ],
+            )
+            plan = build_upload_plan(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+                store=ObjectStore.for_colo("hetzner:team-bucket", "fal"),
+            )
+
+            # 1) Periodic flush failure must not trigger a second write in finally:.
+            state_fail_write = UploadState()
+            write_calls = 0
+
+            def failing_write(_path: str | Path) -> None:
+                nonlocal write_calls
+                write_calls += 1
+                raise OSError("disk full")
+
+            state_fail_write.write = failing_write  # type: ignore[method-assign]
+            with self.assertRaisesRegex(OSError, "disk full"):
+                execute_upload_plan(
+                    plan,
+                    runner=lambda argv: subprocess.CompletedProcess(argv, 0, "", ""),
+                    upload_state=state_fail_write,
+                    upload_state_path=state_path,
+                    flush_interval=2,
+                )
+            self.assertEqual(write_calls, 1)
+
+            # 2) Runner error must not be masked if finally: flush also raises OSError.
+            state_mask = UploadState()
+            state_mask.write = failing_write  # type: ignore[method-assign]
+            calls = 0
+
+            def failing_second(argv: list[str]) -> subprocess.CompletedProcess[str]:
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise subprocess.CalledProcessError(1, argv)
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            with self.assertLogs("monte.market_data.sync", level="WARNING") as logs:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    execute_upload_plan(
+                        plan,
+                        runner=failing_second,
+                        upload_state=state_mask,
+                        upload_state_path=state_path,
+                        flush_interval=64,
+                    )
+            self.assertTrue(any("disk full" in line for line in logs.output))
+            self.assertEqual(write_calls, 2)
+
+    def test_execute_upload_plan_validates_flush_interval_exact_multiple_and_noop_mark(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            state_path = root / "upload-state.json"
+            segments = []
+            for idx in range(4):
+                seg = self._write_file(
+                    market_data_root
+                    / "coinbase"
+                    / "events"
+                    / "MON-USD"
+                    / "2026"
+                    / "06"
+                    / "20"
+                    / f"{idx * 100}_{(idx + 1) * 100}.avro",
+                    f"seg-{idx}".encode("utf-8"),
+                )
+                segments.append(
+                    self._segment(market_data_root, seg, idx * 100, (idx + 1) * 100, True)
+                )
+            self._write_manifest(
+                catalog_root / "COINBASE" / "MONUSD" / "default" / "2026-06-20" / "manifest.json",
+                segments,
+            )
+            state = UploadState()
+            plan = build_upload_plan(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+                store=ObjectStore.for_colo("hetzner:team-bucket", "fal"),
+                upload_state=state,
+            )
+
+            with self.assertRaisesRegex(ValueError, "flush_interval must be >= 1"):
+                execute_upload_plan(plan, flush_interval=0)
+
+            # Exact multiple (4 segments, flush_interval=2) writes twice with no redundant finally write.
+            write_counts: list[int] = []
+            original_write = state.write
+
+            def tracked_write(path: str | Path) -> None:
+                write_counts.append(len(state.segments))
+                original_write(path)
+
+            state.write = tracked_write  # type: ignore[method-assign]
+            execute_upload_plan(
+                plan,
+                runner=lambda argv: subprocess.CompletedProcess(argv, 0, "", ""),
+                upload_state=state,
+                upload_state_path=state_path,
+                flush_interval=2,
+            )
+            self.assertEqual(write_counts, [2, 4])
+
+            # Actions lacking byte_size/sha256 are no-ops for mark_uploaded and do not flush.
+            noop_state = UploadState()
+            noop_writes = 0
+
+            def count_write(_path: str | Path) -> None:
+                nonlocal noop_writes
+                noop_writes += 1
+
+            noop_state.write = count_write  # type: ignore[method-assign]
+            noop_plan = UploadPlan(
+                actions=(
+                    SyncAction(
+                        kind="upload_segment",
+                        local_path=str(segments[0]["path"]),
+                        remote_path="hetzner:team-bucket/fal/x.avro",
+                        byte_size=None,
+                        sha256=None,
+                    ),
+                ),
+                manifest_payloads={},
+                skipped_active_segments=0,
+            )
+            execute_upload_plan(
+                noop_plan,
+                runner=lambda argv: subprocess.CompletedProcess(argv, 0, "", ""),
+                upload_state=noop_state,
+                upload_state_path=state_path,
+                flush_interval=1,
+            )
+            self.assertEqual(noop_writes, 0)
+
+    def test_upload_state_write_cleans_up_temp_file_on_replace_failure(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Pointing path at an existing directory forces Path.replace() to fail.
+            target_dir = root / "upload-state.json"
+            target_dir.mkdir()
+            state = UploadState()
+            with self.assertRaises(OSError):
+                state.write(target_dir)
+            leftover = [p.name for p in root.iterdir() if p.name.endswith(".tmp")]
+            self.assertEqual(leftover, [])
 
     def test_database_upload_plan_uses_object_keys_and_skips_bad_local_files(self) -> None:
         with TemporaryDirectory() as tmp:

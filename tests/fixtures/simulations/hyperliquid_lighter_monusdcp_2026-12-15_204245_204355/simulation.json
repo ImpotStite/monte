@@ -1,0 +1,36 @@
+{
+  "default_tick_size": 1e-06,
+  "end_ns": 1797367435000000000,
+  "init_ns": 1797367362621122000,
+  "instruments": [
+    "HYPERLIQUID.MONUSDCP",
+    "LIGHTER.MONUSDCP"
+  ],
+  "market_data_root": "tests/fixtures/market_data",
+  "output": {
+    "actions_csv": "tests/fixtures/simulations/hyperliquid_lighter_monusdcp_2026-12-15_204245_204355/actions.csv",
+    "fills_csv": "tests/fixtures/simulations/hyperliquid_lighter_monusdcp_2026-12-15_204245_204355/fills.csv",
+    "responses_csv": "tests/fixtures/simulations/hyperliquid_lighter_monusdcp_2026-12-15_204245_204355/responses.csv",
+    "states_csv": "tests/fixtures/simulations/hyperliquid_lighter_monusdcp_2026-12-15_204245_204355/states.csv"
+  },
+  "simulators": [
+    {
+      "cancel_latency_to_md_ms": 50,
+      "fill_delta_vs_md_ms": 0,
+      "instrument": "HYPERLIQUID.MONUSDCP",
+      "submit_latency_to_md_ms": 50
+    },
+    {
+      "cancel_latency_to_md_ms": 50,
+      "fill_delta_vs_md_ms": 0,
+      "instrument": "LIGHTER.MONUSDCP",
+      "submit_latency_to_md_ms": 50
+    }
+  ],
+  "start_ns": 1797367365000000000,
+  "strategy_path": "strategy.json",
+  "tick_sizes": {
+    "HYPERLIQUID.MONUSDCP": 1e-06,
+    "LIGHTER.MONUSDCP": 1e-05
+  }
+}

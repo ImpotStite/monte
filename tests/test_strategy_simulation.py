@@ -519,6 +519,136 @@ class StrategySimulationTests(unittest.TestCase):
                 self.assertNotEqual(instr_stats[instrument]["ending_position"], 0)
                 self.assertEqual(instr_stats[instrument]["aggr_volume"], 0)
 
+    def test_hyperliquid_lighter_monusdcp_global_position_simulation_matches_fixtures(
+        self,
+    ) -> None:
+        """Multi-instrument model trading HYPERLIQUID.MONUSDCP (post-only
+        `modify` Quoter) and LIGHTER.MONUSDCP (IOC Aggressor) with a simple
+        Midpoint("HYPERLIQUID.MONUSDCP") valuation and a shared 1:1
+        LinearProjector over live 2026-12-15 20:42:45-20:43:55 UTC recordings.
+
+        The Aggressor buys Lighter up to the 20,000 global position limit;
+        a 2,000 passive sell fill on Hyperliquid opens room for one more
+        2,000 buy on Lighter, ending at -2,000 Hyperliquid / +22,000 Lighter
+        (net +20,000).
+        """
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+
+        expected_dir = (
+            self.FIXTURES
+            / "simulations/hyperliquid_lighter_monusdcp_2026-12-15_204245_204355"
+        )
+        expected_config = json.loads((expected_dir / "simulation.json").read_text())
+        expected_strategy = json.loads((expected_dir / "strategy.json").read_text())
+        self.assertEqual(expected_config["start_ns"], 1_797_367_365_000_000_000)
+        self.assertEqual(expected_config["end_ns"], 1_797_367_435_000_000_000)
+        self.assertEqual(
+            [simulator["instrument"] for simulator in expected_config["simulators"]],
+            ["HYPERLIQUID.MONUSDCP", "LIGHTER.MONUSDCP"],
+        )
+        self.assertEqual(
+            expected_strategy["global_position_projectors"][0]["instruments"],
+            ["HYPERLIQUID.MONUSDCP", "LIGHTER.MONUSDCP"],
+        )
+        self.assertEqual(
+            expected_strategy["global_position_projectors"][0]["weights"],
+            [1, 1],
+        )
+        self.assertEqual(
+            [actor["type"] for actor in expected_strategy["actors"]],
+            ["Quoter", "Aggressor"],
+        )
+
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            config = json.loads(json.dumps(expected_config))
+            config["market_data_root"] = str(self.FIXTURES / "market_data")
+            config["strategy_path"] = str(expected_dir / "strategy.json")
+            config["output"] = {
+                "actions_csv": str(tmp_path / "actions.csv"),
+                "responses_csv": str(tmp_path / "responses.csv"),
+                "states_csv": str(tmp_path / "states.csv"),
+                "fills_csv": str(tmp_path / "fills.csv"),
+            }
+            config_path = tmp_path / "simulation.json"
+            config_path.write_text(
+                json.dumps(config, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+
+            completed = run_strategy_simulation_binary(
+                config_path, self.REPO_ROOT, cargo=cargo
+            )
+            self.assertEqual(
+                completed.returncode,
+                0,
+                "strategy simulation failed\n"
+                f"stdout:\n{completed.stdout}\n"
+                f"stderr:\n{completed.stderr}",
+            )
+
+            expected_result = self.load_result_fixture(expected_dir, completed.stdout)
+            self.assert_summary_pnl_identity(expected_result)
+            instr_stats = expected_result["instr_stats"]
+            self.assertEqual(
+                set(instr_stats),
+                {"HYPERLIQUID.MONUSDCP", "LIGHTER.MONUSDCP"},
+            )
+            self.assertEqual(
+                {
+                    instrument: stats["num_fills"]
+                    for instrument, stats in instr_stats.items()
+                },
+                {"HYPERLIQUID.MONUSDCP": 1, "LIGHTER.MONUSDCP": 11},
+            )
+            self.assertEqual(instr_stats["HYPERLIQUID.MONUSDCP"]["pass_volume"], 2000.0)
+            self.assertEqual(instr_stats["HYPERLIQUID.MONUSDCP"]["aggr_volume"], 0.0)
+            self.assertEqual(instr_stats["LIGHTER.MONUSDCP"]["pass_volume"], 0.0)
+            self.assertEqual(instr_stats["LIGHTER.MONUSDCP"]["aggr_volume"], 22000.0)
+            self.assertEqual(
+                {
+                    instrument: stats["ending_position"]
+                    for instrument, stats in instr_stats.items()
+                },
+                {"HYPERLIQUID.MONUSDCP": -2000.0, "LIGHTER.MONUSDCP": 22000.0},
+            )
+            self.assertAlmostEqual(expected_result["pnl"], -0.06612730000000511)
+            self.assert_matches_fixture(tmp_path, expected_dir, "actions.csv")
+            self.assert_matches_fixture(tmp_path, expected_dir, "responses.csv")
+            self.assert_matches_fixture(tmp_path, expected_dir, "fills.csv")
+            self.assert_matches_fixture(tmp_path, expected_dir, "states.csv")
+
+            with (tmp_path / "actions.csv").open() as handle:
+                action_rows = list(csv.DictReader(handle))
+            self.assertEqual(
+                {row["instrument"] for row in action_rows},
+                {"HYPERLIQUID.MONUSDCP", "LIGHTER.MONUSDCP"},
+            )
+            self.assertEqual(
+                {row["actor_type"] for row in action_rows},
+                {"Quoter", "Aggressor"},
+            )
+            self.assertIn(
+                "modify",
+                {
+                    row["action_type"]
+                    for row in action_rows
+                    if row["instrument"] == "HYPERLIQUID.MONUSDCP"
+                },
+            )
+            response_rows = self.read_responses_and_fills(tmp_path)
+            fill_instruments = {
+                row["instrument"]
+                for row in response_rows
+                if row["response_type"] == "fill"
+            }
+            self.assertEqual(
+                fill_instruments,
+                {"HYPERLIQUID.MONUSDCP", "LIGHTER.MONUSDCP"},
+            )
+
     def test_a_simulation_output_names_only_known_csvs(self) -> None:
         output = SimulationOutput(Path("/runs/a"), ["fills", "states"])
         self.assertEqual(output.fills_csv, Path("/runs/a/fills.csv"))

@@ -208,6 +208,18 @@ id_type!(VenueOrderId, allocated_id);
 /// Event timestamp in nanoseconds since the Unix epoch.
 pub type Timestamp = u64;
 
+/// One completed interval. Prices are in quote per base and volume is in base.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Candle {
+    pub start_ns: Timestamp,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionLifecycleTimestamps {
     pub source_event_ts: Option<Timestamp>,

@@ -130,6 +130,7 @@ and process layout.
   [Fit Signals](signals/fit-signals.md) (fit-ready feature Signals for model fitting),
   [Write a New Signal](core-workflow/writing-a-new-signal.md),
   [Sample Signals](core-workflow/signal-sampling.md),
+  [Historical Candle Replay](core-workflow/candle-replay.md),
   [Use Signal Viewer](core-workflow/signal-viewer.md)
 - Models and strategies:
   [Signal Research Best Practices](core-workflow/signal-research-best-practices.md),

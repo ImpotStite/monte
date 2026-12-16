@@ -9,9 +9,9 @@ with identical output.
 Downstream builds with private custom signals can point Python wrappers at
 either:
 - `MONTE_CARGO_MANIFEST_PATH`: a downstream `Cargo.toml` defining custom
-  `signal_sampling` / `strategy_simulation` binaries, or
-- `MONTE_SIGNAL_SAMPLING_BINARY` / `MONTE_STRATEGY_SIMULATION_BINARY`: paths to
-  prebuilt binaries.
+  `signal_sampling`, `strategy_simulation` or `candle_replay` binaries, or
+- `MONTE_SIGNAL_SAMPLING_BINARY`, `MONTE_STRATEGY_SIMULATION_BINARY` or
+  `MONTE_CANDLE_REPLAY_BINARY` for a prebuilt binary.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ CARGO_PROFILE_ENV = "MONTE_CARGO_PROFILE"
 CARGO_MANIFEST_PATH_ENV = "MONTE_CARGO_MANIFEST_PATH"
 SIGNAL_SAMPLING_BINARY_ENV = "MONTE_SIGNAL_SAMPLING_BINARY"
 STRATEGY_SIMULATION_BINARY_ENV = "MONTE_STRATEGY_SIMULATION_BINARY"
+CANDLE_REPLAY_BINARY_ENV = "MONTE_CANDLE_REPLAY_BINARY"
 DEFAULT_CARGO_PROFILE = "dev"
 
 
