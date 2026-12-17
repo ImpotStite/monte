@@ -546,7 +546,7 @@ fn canonical_scalar_envelopes_parse_on_fast_path_and_match_serde() {
     ])
     .unwrap();
     assert!(
-        canonical::parse_updates(wire_json.as_bytes()).is_some(),
+        canonical::parse_updates(wire_json.as_bytes(), false).is_some(),
         "expected canonical::parse_updates to accept {wire_json}"
     );
     // Non-canonical key-order Scalar falls back to serde without flagging an unexpected fallback.

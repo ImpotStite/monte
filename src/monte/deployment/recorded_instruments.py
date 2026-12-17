@@ -173,6 +173,7 @@ def parse_instruments(name: str, binary: str, value: Any) -> tuple[Any, ...]:
         optional_keys.update(_PENDLE_LOB_EXTRA_KEYS)
     instruments: list[Any] = []
     seen: list[dict[str, Any]] = []
+    lob_precisions: dict[tuple[int, str], int] = {}
     seen_pendle: set[tuple[int, str, str]] = set()
     for item in value:
         extra_keys = set(item) - set(native_keys) if isinstance(item, dict) else set()
@@ -213,6 +214,12 @@ def parse_instruments(name: str, binary: str, value: Any) -> tuple[Any, ...]:
             kind = item.get(KIND_KEY, "both")
             sides = ("pt", "yt") if kind == "both" else (kind,)
             addr_lower = item["market_address"].lower()
+            if binary == "pendle_lob_recorder":
+                precision = item.get(PRECISION_DECIMAL_KEY, 3)
+                if lob_precisions.setdefault((item["chain_id"], addr_lower), precision) != precision:
+                    raise ValueError(
+                        f"recorder {name}: Pendle market {addr_lower} must use one precision_decimal"
+                    )
             for side in sides:
                 pair = (item["chain_id"], addr_lower, side)
                 if pair in seen_pendle:

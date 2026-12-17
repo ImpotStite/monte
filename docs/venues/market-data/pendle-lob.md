@@ -19,9 +19,9 @@ Live-only off-chain limit order book for Pendle V2 markets over Pendle's public 
 
 ::: warning Watch out
 - **Pure limit orders only (`includeAmm = false`):** `PENDLELOB` carries only off-chain Pendle limit orders and excludes on-chain AMM liquidity. Combine `PENDLELOB.*` with [`PENDLE.*`](pendle.md) when you need both the limit order book and the on-chain AMM curve side by side without double-counting depth.
-- **One Socket.IO connection per market room:** Pendle's `order-book` Socket.IO event payload (`{"longYieldEntries":[...],"shortYieldEntries":[...]}`) contains no `market` or `chainId` field. To guarantee zero cross-market misattribution, `pendle_lob_recorder` opens one dedicated Socket.IO connection per unique `(chain_id, market_address, precision_decimal)` room (shared across paired `PT` and `YT`) and exits immediately if any single connection closes, errors, or goes silent so systemd restarts it and the gap shows in segment names.
+- **Run one service for all markets.** Each `order-book` event omits the market and chain, so the recorder opens one socket per market. PT and YT share that socket. A connection failure restarts all markets together. A venue-wide archive lock prevents a second writer.
 - **No trades and no venue timestamp:** Pendle's Socket.IO stream pushes book images only and carries no server timestamp. On-chain `PendleLimitRouter` (`OrderFilledV2`) fills settle on chain separately and are not mixed into this off-chain stream.
-- **One-sided, empty, and crossed books:** One-sided limit books (common on active Pendle markets where only long-yield or short-yield makers rest) are valid and seed the Feed. A completely empty book emits an empty book snapshot that unseeds the Feed (`valid = false`) until liquidity returns. A crossed raw book (`best_bid > best_ask`, the same test as `Feed::is_crossed`) logs a warning and emits an empty book snapshot rather than publishing a crossed book. A locked book (`best_bid == best_ask`) is published as-is.
+- **Book validity.** Pendle can publish a locked book (`best_bid == best_ask`). The recorder preserves both sides and their quantities, and the Feed stays valid. This also applies when rounding locks only the YT book. A crossed PT book (`best_bid > best_ask`) triggers a warning and an empty snapshot for each configured side, which unseeds the Feed until the next non-empty valid image.
 - **`caps_book_depth` is `false`:** `YT` tokens trade near zero (e.g. `~0.0056 USDe` on Monad `sUSDe`), where bps-based depth capping would drop most resting `YT` levels.
 - **Book snapshots are not order-flow impulses:** every frame is a full `BookSnapshot`. `PassiveOFIImpulse` treats a book snapshot as a resync and does not score it as passive flow, so on `PENDLELOB` that signal stays at 0 when the resting book changes. Book-state signals (`Midpoint`, `Microprice`, `PriceForNotional`, `ImpliedApy`, `TimeToExpiry`) update on each image.
 - **Live-only:** a stopped recorder leaves a permanent gap that cannot be backfilled from Pendle's API.
@@ -56,7 +56,7 @@ Each instrument ID follows the form `PENDLELOB.<chain_id>.<PT|YT>_<ASSET>_<DDMMM
 
 Startup validation checks:
 
-- **Chain allowlist:** `chain_id` must be one of `1` (Ethereum), `143` (Monad), `999` (HyperEVM), `8453` (Base), or `42161` (Arbitrum One). A single `pendle_lob_recorder` process can record markets from multiple chains simultaneously.
+- **Chain allowlist:** `chain_id` must be one of `1` (Ethereum), `143` (Monad), `999` (HyperEVM), `8453` (Base), or `42161` (Arbitrum One). One unit can record markets on multiple chains.
 - **Limit-order whitelist:** `isWhitelistedLimitOrder` must be `true` in the REST market response.
 - **Decimals check:** `pt.decimals`, `yt.decimals`, and `accountingAsset.decimals` must agree (and be at most `38`), matching Pendle's wire convention where `pySize` and `notionalSize` both use raw scale `10^pt_decimals`.
 - **Precision check:** `precision_decimal` must be an integer in `-3..=3` (default `3`, corresponding to `0.001%` = `0.1 bp` implied-APY bucket resolution). The instrument ID does not include it, so a second precision on the same market is refused.
@@ -66,7 +66,7 @@ Startup validation checks:
 
 Each unique `(chain_id, market_address, precision_decimal)` room connects to `wss://api-v2.pendle.finance/socket.io/?EIO=4&transport=websocket`, joins namespace `/pendle-v2`, and sends `["subscribe","market:<chain_id>-<market_address>:order-book:precision-<precision_decimal>"]`.
 
-Every incoming `order-book` snapshot carries two arrays of raw integer decimal strings:
+Each `order-book` snapshot must include at least one of the following arrays. An explicit empty array counts as a snapshot. An event missing both fields is malformed and ends the recorder.
 
 - `shortYieldEntries`: makers offering to buy `PT` (equivalently sell `YT`).
 - `longYieldEntries`: makers offering to sell `PT` (equivalently buy `YT`).
@@ -83,7 +83,7 @@ size     = pySize / 10^pt_decimals
   - On `PT`: `shortYieldEntries` form **Bids** (sorted strictly descending by price) and `longYieldEntries` form **Asks** (sorted strictly ascending by price).
   - On `YT`: `longYieldEntries` form **Bids** (sorted strictly descending by price) and `shortYieldEntries` form **Asks** (sorted strictly ascending by price).
 - **Exact PT/YT duality:** `P_YT_bid = 1 - P_PT_ask` and `P_YT_ask = 1 - P_PT_bid` with identical level sizes at every price level. One Socket.IO frame publishes two envelopes at the same `receivedTimestampNs`, one for `PT` and one for `YT`.
-- **Duplicate prices & edge entries:** distinct wire entries that normalize to the same `f64` price have their quantities summed into a single level. Entries with zero size, or with `notionalSize >= pySize` (price at or above 1), are skipped. A ratio that is strictly below 1 in integers but rounds up to 1 in `f64` is kept at the last price below 1, so the paired price stays positive and the two prices still sum to 1.
+- **Duplicate prices & edge entries:** the recorder rounds the integer ratio once so equal prices stay equal at different sizes. Distinct wire entries that normalize to the same `f64` price have their quantities summed into a single level. Entries with zero size, or with `notionalSize >= pySize` (price at or above 1), are skipped. A ratio that is strictly below 1 in integers but rounds up to 1 in `f64` is kept at the last price below 1, so the paired price stays positive and the two prices still sum to 1. If a tiny PT price produces a YT price that rounds to 1, both books omit the level. The recorder checks for a crossed PT book before calculating YT prices so rounding cannot hide a cross on YT.
 - **Live stream subjects:** publishes normalized envelopes on `md.pendlelob.<symbol>.default` (with `.` replaced by `_`, e.g. `md.pendlelob.143_pt_susde_28jan2027_9bf15c.default`).
 
 ### Trades and book alignment
@@ -96,10 +96,40 @@ size     = pySize / 10^pt_decimals
 - **Replay clock:** `receivedTimestampNs` (recorder socket-read time).
 - **Venue time:** absent on Socket.IO frames. Archived rows write `timestampNs = receivedTimestampNs`, so replay leaves `venue_timestamp_ns` as `None` and `supports_venue_time` is `false`. See [Clock field per venue](../../reference/market-data-spec/README.md#clock-field-per-venue).
 
+::: details Socket.IO and REST comparison
+
+On 17 December 2026 we subscribed to the Monad USDat market expiring 14 January 2027 and polled `GET /core/v2/limit-orders/book/143` once a second for five minutes from the same host. Both feeds used precision 3 and excluded AMM orders. REST requested the maximum 200 entries. We compared ordered APY and size pairs on both sides using the same monotonic clock.
+
+| Measurement | Socket.IO | REST |
+|---|---|---|
+| Responses | 60 snapshots | 300 successful requests |
+| Time to first book | 5.18 s | 0.91 s |
+| Median / p95 | 4.22 / 8.90 s between snapshots | 60 / 393 ms request time |
+| First observation of the changed book | 144.660 s | 145.361 s |
+
+Both feeds showed the same two states. Socket.IO exposed the only observed change 701 ms earlier. One change cannot establish a general latency advantage. Request time measures a round trip, not book freshness. The recorder uses Socket.IO because it supplies both `pySize` and `notionalSize`. REST supplied `limitOrderSize` and bucketed implied APY without the notional needed to reproduce the price.
+:::
+
+::: details Replay and wire parser measurements
+
+We replayed both books for Monad USDat and sUSDe from 16:41:30 to 16:46:30 UTC on 17 December 2026, with 17 seconds of warmup. A one-second `ClockSampler` sampled midpoint, microprice excluding own orders, top-of-book imbalance, price for notional (25 bps), passive OFI, trade flow imbalance and cumulative trade volume. There were no trades. The release build processed 252 snapshots including warmup and wrote 299 rows.
+
+| Measurement | Result |
+| --- | ---: |
+| Callgrind instructions, release with debug info and profiling disabled | 17,322,557 |
+| Wall time with profiling enabled, median of 11 warm runs | 5.97 ms |
+| Avro read / packet normalization, cumulative | 1.969 / 0.132 ms |
+| Feed apply / mutate, cumulative | 0.107 / 0.059 ms |
+| Parse one WebSocket frame and normalize PT and YT, excluding I/O | 5.7–7.2 µs |
+
+Counters overlap. The largest costs included comparisons and Avro schema parsing. All three runs (plain, Callgrind and profiled) produced byte-identical CSVs. The separate optimized wire benchmark repeated 60 captured USDat frames 1,000 times per run over six runs.
+:::
+
 ## Gaps and Validity
 
 - **Seeding:** `feed_waits_for_a_snapshot` is `true`; consumers seed on the first non-empty `BookSnapshot` (typically within a few seconds of connecting).
-- **Heartbeats & fail-fast disconnects:** each room connection answers Engine.IO pings (`"2"` -> `"3"`). After the Engine.IO open frame, the read deadline is the server's `pingInterval + pingTimeout`, raised to at least 15 s and cut at `PENDLE_LOB_SILENCE_SECONDS` (default `60`). A configured maximum below 15 s is used as-is. Before that open frame, the same configured maximum is the deadline. If the handshake does not finish within 15 s (Engine.IO open, namespace join, and the subscribe send), or any room then disconnects, errors, or goes silent, the recorder exits with an error so systemd restarts it cleanly and the gap shows in segment names.
+- **Startup.** The recorder opens up to 16 WebSockets concurrently and services each as soon as it connects. Each connection has 15 s to complete the WebSocket upgrade and another 15 s to join the namespace and send the subscription. Control writes time out after at most 15 s.
+- **Heartbeats and snapshots** have separate deadlines per room. The recorder answers Engine.IO pings (`"2"` → `"3"`). After the Engine.IO open frame, the read deadline is the server's `pingInterval + pingTimeout`, raised to at least 15 s and capped at `PENDLE_LOB_SILENCE_SECONDS` (default 60). Each room must also deliver its first and subsequent book snapshots within `PENDLE_LOB_SILENCE_SECONDS`. An empty snapshot counts. Heartbeats cannot extend this deadline. A disconnect, error or missed deadline ends the recorder so systemd restarts it.
 - **Quiet or empty books:** a valid one-sided book keeps the Feed valid; an empty book unseeds the Feed until an order rests again.
 - **Feed validity** (unseeded, stale, crossed, gapped) follows [Feed Validity](../../architecture/feed-validity.md).
 
@@ -130,6 +160,8 @@ Shared recorder runtime settings, supervision, and spool rules: [Live Recording 
   }
   ```
 
+  To add another market, append its object to the same `instruments` array. Use one precision per market for both PT and YT.
+
   `"kind"` defaults to `"both"` (`"pt"`, `"yt"`, or `"both"`); `"precision_decimal"` defaults to `3` (`-3..=3`); `"comment"` is optional and ignored by the recorder; `"expected_instrument"` (for single-side entries) and `"expected_pt_instrument"` / `"expected_yt_instrument"` assert resolved instrument IDs at startup. For manual runs, pass the same `{"instruments": [...]}` JSON via `MARKET_DATA_RECORDED_INSTRUMENTS`. Restart `monte-recorder-<name>` after editing `instruments`.
 
 - **Environment variables:**
@@ -138,7 +170,7 @@ Shared recorder runtime settings, supervision, and spool rules: [Live Recording 
   | --- | --- | --- |
   | `PENDLE_LOB_REST_URL` | `https://api-v2.pendle.finance/core` | REST base URL for `/v1/{chain_id}/markets/{address}` startup resolution |
   | `PENDLE_LOB_WS_URL` | `wss://api-v2.pendle.finance/socket.io/?EIO=4&transport=websocket` | Engine.IO v4 / Socket.IO v4 WebSocket URL |
-  | `PENDLE_LOB_SILENCE_SECONDS` | `60` | Maximum read silence, in seconds, before a room connection is treated as dead. The deadline is `pingInterval + pingTimeout` (at least 15 s) capped by this value. Set below 15 to use that tighter bound as-is. Must be at least 1 |
+  | `PENDLE_LOB_SILENCE_SECONDS` | `60` | Maximum seconds without an order-book snapshot per subscribed room. Also caps read silence. The deadline is `pingInterval + pingTimeout` (at least 15 s) capped by this value. Set below 15 to use that tighter bound as-is. Must be at least 1 |
 
 ::: details Local smoke-test command
 ```bash
@@ -163,4 +195,4 @@ MARKET_DATA_ROOT/pendlelob/events/<chain_id>_<market_address>_{pt,yt}/YYYY/MM/DD
 ### Venue documentation
 
 - [Pendle Hosted SDK & Limit Order Book API](https://api-v2.pendle.finance/core/docs)
-- [Pendle Limit Order Documentation](https://docs.pendle.finance/pendle-v2/Developers/LimitOrders/LimitOrderOverview)
+- [Pendle Limit Order Documentation](https://docs.pendle.finance/pendle-v2-dev/LimitOrder/Overview)

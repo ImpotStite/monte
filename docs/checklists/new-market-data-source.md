@@ -14,11 +14,13 @@
   earlier segment where that run stopped and starts a new one where the restart
   began, so the gap shows in the names. Recorders finalize their open segments on SIGINT and
   SIGTERM, and on start finalize any segment a crashed run left open.
-- A recorder must exit with an error whenever a connection it records from
-  ends, including on a websocket Close frame, so the service manager restarts
-  it. Do not run several connections in one process where one can end while
-  another keeps the process alive: give each its own unit, as Binance, Bitget,
-  Bybit, Gate, KuCoin, and OKX do per category.
+- A live-only recorder must exit with an error when any required connection
+  closes (including a WebSocket Close frame), fails or times out. Multiple
+  sockets may share a process if each has independent liveness checks and any
+  failure stops the whole recorder. Test that closing one socket while another
+  remains healthy ends the process and finalizes all open segments. Use
+  separate units when independent restarts matter. See
+  [Connections](../architecture/recording.md#connections).
 - Order-by-order venues must also write a full book snapshot every minute,
   in their own snapshot stream (so also one segment per window), so replay can
   seed close to any start time.
@@ -146,9 +148,12 @@
   - timestamps: `timestamp` is monotonic in the right unit (nanoseconds) and
     `venue_timestamp` is populated where the venue provides one;
   - book state and updates: both sides populate promptly with plausible depth
-    and spreads, the book is never locked or crossed (`best_bid < best_ask`),
-    `qty_before`/`qty_after` match the book transition, and zero-quantity
-    levels are removed;
+    and spreads. Investigate crosses (`best_bid > best_ask`) and locks
+    (`best_bid == best_ask`). Preserve locks when the venue legitimately
+    publishes them, as [Pendle LOB](../venues/market-data/pendle-lob.md) does.
+    Document the exception and test that the Feed stays valid. Check that
+    `qty_before`/`qty_after` match the transition and zero-quantity levels
+    are removed;
   - units and trades: prices, book quantities, and `trade_size` are in the
     expected quote/base units (e.g. contract multipliers applied), and
     `trade_side` is the aggressor side (`Buy` near/at ask, `Sell` near/at bid,
@@ -162,7 +167,7 @@
   When reporting back to the user on the integration, include a few packets of
   `feed_replay` output so the normalized updates and resulting book can be
   reviewed directly. Confirm deterministic replay and book/trade invariants (no
-  crossed or locked books, strictly ordered price levels with bids descending
+  crossed books or unexplained locks, strictly ordered levels with bids descending
   and asks ascending, trade notional/size reconciliation), and add a
   `tests/test_<venue>_signal_sampling.py` fixture test.
 - Profile the new parser and replay path before opening a PR: run a 5-minute

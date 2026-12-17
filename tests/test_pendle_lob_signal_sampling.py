@@ -174,6 +174,9 @@ class PendleLobSignalSamplingTests(unittest.TestCase):
 
             if row[COL_CLOCK_SAMPLER] == "1":
                 clock_rows += 1
+                # Both halves of a frame have arrived by the clock sample.
+                self.assertEqual(row[COL_SUSDE_PT_BID_QTY], row[COL_SUSDE_YT_ASK_QTY], ts)
+                self.assertEqual(row[COL_SUSDE_PT_ASK_QTY], row[COL_SUSDE_YT_BID_QTY], ts)
                 self.assertAlmostEqual(s_pt_bid + s_yt_ask, 1.0, places=12, msg=ts)
                 self.assertAlmostEqual(s_pt_ask + s_yt_bid, 1.0, places=12, msg=ts)
                 self.assertAlmostEqual(

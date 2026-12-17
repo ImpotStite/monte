@@ -927,7 +927,8 @@ pub(crate) fn decode_wire_updates(
     instrument: &InstrumentId,
     timestamp_ns: Timestamp,
 ) -> Result<Vec<MarketDataUpdate>> {
-    let updates = if let Some(updates) = canonical::parse_updates(updates_json.as_bytes()) {
+    let exact_levels = instrument.as_str().starts_with("PENDLELOB.");
+    let updates = if let Some(updates) = canonical::parse_updates(updates_json.as_bytes(), exact_levels) {
         updates
     } else {
         match serde_json::from_str::<Vec<OnePassUpdate>>(updates_json) {

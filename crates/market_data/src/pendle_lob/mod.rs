@@ -31,6 +31,7 @@ use anyhow::{Context, Result, bail};
 use apache_avro::{Codec, Schema, types::Value};
 use config::{Config, InstrumentConfig};
 use dotenvy::dotenv;
+use futures_util::{Stream, StreamExt, stream};
 use monte_venues::pendle_lob::VENUE;
 use parse::{
     NormalizedBook, WireFrame, namespace_connect_packet, normalize_book, parse_wire_frame,
@@ -152,7 +153,8 @@ impl App {
 
     async fn run_loop(&mut self) -> Result<()> {
         let mut shutdown = ShutdownSignal::new()?;
-        let mut connections = self.open_connections().await?;
+        let mut opening = self.open_connections().fuse();
+        let mut connections = Vec::new();
         let stop_at = self
             .config
             .run_seconds
@@ -175,6 +177,8 @@ impl App {
                         std::future::pending::<()>().await;
                     }
                 } => break,
+                // Service completed rooms while other upgrades are in flight.
+                Some(result) = opening.next() => connections.push(result?),
                 (conn_idx, first_msg) = AnyConnection {
                     connections: &mut connections,
                     start: poll_start,
@@ -182,55 +186,65 @@ impl App {
                     poll_start = (conn_idx + 1) % connections.len();
                     let conn = &mut connections[conn_idx];
                     conn.last_inbound = Instant::now();
-                    let mut outbound: Vec<String> = Vec::new();
-                    let label = conn.label.clone();
-                    let room = conn.room.clone();
-                    let targets = conn.targets.clone();
-                    let instruments = &mut self.instruments;
-                    let mut state = conn.state;
-                    let mut silence_update: Option<(u64, u64)> = None;
+                    // Bound the whole batch, including WebSocket pongs inside
+                    // drain_ready_frames and Socket.IO writes after the drain.
+                    let deadline = match conn.state {
+                        HandshakeState::Subscribed { .. } => conn.last_inbound + HANDSHAKE_TIMEOUT,
+                        _ => conn.connected_at + HANDSHAKE_TIMEOUT,
+                    };
+                    tokio::time::timeout_at(deadline, async {
+                        let mut outbound: Vec<String> = Vec::new();
+                        let label = conn.label.clone();
+                        let room = conn.room.clone();
+                        let targets = conn.targets.clone();
+                        let instruments = &mut self.instruments;
+                        let mut state = conn.state;
+                        let mut silence_update: Option<(u64, u64)> = None;
 
-                    drain_ready_frames(
-                        &mut conn.ws,
-                        &conn.clock,
-                        first_msg,
-                        VENUE,
-                        |text, received_ns| {
-                            handle_text(
-                                &label,
-                                &room,
-                                &targets,
-                                instruments,
-                                &mut state,
-                                &mut silence_update,
-                                &mut outbound,
-                                text,
-                                received_ns,
-                            )
-                        },
-                    )
-                    .await?;
+                        drain_ready_frames(
+                            &mut conn.ws,
+                            &conn.clock,
+                            first_msg,
+                            VENUE,
+                            |text, received_ns| {
+                                handle_text(
+                                    &label,
+                                    &room,
+                                    &targets,
+                                    instruments,
+                                    &mut state,
+                                    conn.last_inbound,
+                                    &mut silence_update,
+                                    &mut outbound,
+                                    text,
+                                    received_ns,
+                                )
+                            },
+                        )
+                        .await?;
 
-                    conn.state = state;
-                    if let Some((ping_interval_ms, ping_timeout_ms)) = silence_update {
-                        conn.update_silence_from_open(ping_interval_ms, ping_timeout_ms);
-                    }
-                    // Publish live envelopes before releasing held Avro rows so
-                    // waking the writer thread never delays live publication.
-                    flush_targets(&targets, &mut self.instruments)?;
-                    for reply in outbound {
-                        conn.send_text(reply).await?;
-                    }
+                        conn.state = state;
+                        if let Some((ping_interval_ms, ping_timeout_ms)) = silence_update {
+                            conn.update_silence_from_open(ping_interval_ms, ping_timeout_ms);
+                        }
+                        // Publish live envelopes before releasing held Avro rows so
+                        // waking the writer thread never delays live publication.
+                        flush_targets(&targets, &mut self.instruments)?;
+                        for reply in outbound {
+                            conn.send_text(reply).await?;
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    }).await.with_context(|| format!("{VENUE} ({}) control write timed out", conn.label))??;
                 }
             }
         }
         Ok(())
     }
 
-    async fn open_connections(&self) -> Result<Vec<MarketConnection>> {
+    fn open_connections(&self) -> impl Stream<Item = Result<MarketConnection>> + use<> {
         // Group instruments by unique `(chain_id, market_address, precision_decimal)`
         // room so paired PT/YT share one Socket.IO connection while separate
-        // markets (or separate precisions) stay cleanly isolated.
+        // markets stay isolated.
         let mut by_room: BTreeMap<(u64, String, i8), (String, Vec<usize>)> = BTreeMap::new();
         for (idx, inst) in self.instruments.iter().enumerate() {
             let key = (
@@ -244,20 +258,16 @@ impl App {
                 .1
                 .push(idx);
         }
-        let mut connections = Vec::with_capacity(by_room.len());
-        for ((chain_id, market_address, precision_decimal), (room, targets)) in by_room {
-            let label = format!("{chain_id}:{market_address}:p{precision_decimal}");
-            let conn = ws::connect(
-                &self.config.ws_url,
-                label,
-                room,
-                targets,
-                self.config.silence_limit,
-            )
-            .await?;
-            connections.push(conn);
-        }
-        Ok(connections)
+        const MAX_CONNECTING: usize = 16;
+        let ws_url = self.config.ws_url.clone();
+        let silence_limit = self.config.silence_limit;
+        stream::iter(by_room)
+            .map(move |((chain_id, address, precision), (room, targets))| {
+                let label = format!("{chain_id}:{address}:p{precision}");
+                let url = ws_url.clone();
+                async move { ws::connect(&url, label, room, targets, silence_limit).await }
+            })
+            .buffer_unordered(MAX_CONNECTING)
     }
 
     fn flush_all(&mut self) -> Result<()> {
@@ -293,9 +303,15 @@ impl App {
 
 fn check_liveness(connections: &[MarketConnection]) -> Result<()> {
     for conn in connections {
-        if conn.state != HandshakeState::Subscribed
-            && conn.connected_at.elapsed() > HANDSHAKE_TIMEOUT
-        {
+        if let HandshakeState::Subscribed { last_book } = conn.state {
+            if last_book.elapsed() > conn.max_silence {
+                bail!(
+                    "{VENUE} ({}) no order-book snapshot for {:?}",
+                    conn.label,
+                    last_book.elapsed()
+                );
+            }
+        } else if conn.connected_at.elapsed() > HANDSHAKE_TIMEOUT {
             bail!(
                 "{VENUE} ({}) Socket.IO handshake did not complete within {}s",
                 conn.label,
@@ -320,6 +336,7 @@ fn handle_text(
     targets: &[usize],
     instruments: &mut [InstrumentRuntime],
     state: &mut HandshakeState,
+    inbound: Instant,
     silence_update: &mut Option<(u64, u64)>,
     outbound: &mut Vec<String>,
     text: &str,
@@ -338,7 +355,7 @@ fn handle_text(
         }
         WireFrame::NamespaceConnected => {
             if *state == HandshakeState::WaitingNamespace {
-                *state = HandshakeState::Subscribed;
+                *state = HandshakeState::Subscribed { last_book: inbound };
                 outbound.push(subscribe_packet(room));
             }
         }
@@ -356,12 +373,16 @@ fn handle_text(
         }
         WireFrame::Ignored => {}
         WireFrame::OrderBook(payload) => {
+            let HandshakeState::Subscribed { last_book } = state else {
+                bail!("{VENUE} ({label}) order-book before subscription");
+            };
+            *last_book = inbound;
             for &idx in targets {
                 let inst = &mut instruments[idx];
                 match normalize_book(&payload, inst.config.pt_decimals, inst.config.token_kind)? {
                     NormalizedBook::Crossed { best_bid, best_ask } => {
                         eprintln!(
-                            "{VENUE} {}: crossed snapshot (best_bid={best_bid}, best_ask={best_ask}); publishing an empty book so consumers unseed",
+                            "{VENUE} {}: crossed snapshot (PT best_bid={best_bid}, PT best_ask={best_ask}); publishing an empty book so consumers unseed",
                             inst.config.instrument_symbol
                         );
                         record_snapshot(inst, received_ns, Vec::new(), Vec::new());

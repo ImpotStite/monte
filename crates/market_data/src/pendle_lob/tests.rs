@@ -87,6 +87,43 @@ struct RoomScript {
     close_after: bool,
 }
 
+async fn accept_room(
+    stream: tokio::net::TcpStream,
+) -> (
+    tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    String,
+) {
+    let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+    socket
+        .send(Message::Text(
+            r#"0{"sid":"eio1","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":16384}"#
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let connect = socket.next().await.unwrap().unwrap();
+    assert_eq!(connect.into_text().unwrap().as_str(), "40/pendle-v2,");
+    socket
+        .send(Message::Text(r#"40/pendle-v2,{"sid":"sio1"}"#.into()))
+        .await
+        .unwrap();
+    let sub = socket.next().await.unwrap().unwrap();
+    let sub_text = sub.into_text().unwrap();
+    let room_json = sub_text
+        .strip_prefix("42/pendle-v2,")
+        .expect("expected Socket.IO subscribe packet");
+    let parsed: Vec<String> = serde_json::from_str(room_json).unwrap();
+    assert_eq!(parsed[0], "subscribe");
+    let room = &parsed[1];
+
+    // Exercise Engine.IO heartbeat before delivering snapshots.
+    socket.send(Message::Text("2".into())).await.unwrap();
+    let pong = socket.next().await.unwrap().unwrap();
+    assert_eq!(pong.into_text().unwrap().as_str(), "3");
+
+    (socket, room.clone())
+}
+
 async fn serve_fake_socketio(scripts: HashMap<String, RoomScript>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -100,35 +137,8 @@ async fn serve_fake_socketio(scripts: HashMap<String, RoomScript>) -> String {
             let scripts = Arc::clone(&scripts);
             let ready = Arc::clone(&ready);
             tokio::spawn(async move {
-                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-                socket
-                    .send(Message::Text(
-                        r#"0{"sid":"eio1","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":16384}"#
-                            .into(),
-                    ))
-                    .await
-                    .unwrap();
-                let connect = socket.next().await.unwrap().unwrap();
-                assert_eq!(connect.into_text().unwrap().as_str(), "40/pendle-v2,");
-                socket
-                    .send(Message::Text(r#"40/pendle-v2,{"sid":"sio1"}"#.into()))
-                    .await
-                    .unwrap();
-                let sub = socket.next().await.unwrap().unwrap();
-                let sub_text = sub.into_text().unwrap();
-                let room_json = sub_text
-                    .strip_prefix("42/pendle-v2,")
-                    .expect("expected Socket.IO subscribe packet");
-                let parsed: Vec<String> = serde_json::from_str(room_json).unwrap();
-                assert_eq!(parsed[0], "subscribe");
-                let room = &parsed[1];
-
-                // Exercise Engine.IO heartbeat before delivering snapshots.
-                socket.send(Message::Text("2".into())).await.unwrap();
-                let pong = socket.next().await.unwrap().unwrap();
-                assert_eq!(pong.into_text().unwrap().as_str(), "3");
-
-                if let Some(script) = scripts.get(room) {
+                let (mut socket, room) = accept_room(stream).await;
+                if let Some(script) = scripts.get(&room) {
                     for frame in &script.frames {
                         socket
                             .send(Message::Text(frame.clone().into()))
@@ -249,7 +259,7 @@ fn live_packets_are_the_packets_replay_builds_and_chunk_splits_match() {
     }));
 
     let susde_room = socket_room(143, SUSDE_MARKET, 3);
-    // 2 valid two-sided snapshots + 1 crossed snapshot (empty unseed) + 1 one-sided snapshot.
+    // 2 valid two-sided snapshots + 1 locked, 1 crossed (empty unseed) + 1 one-sided snapshot.
     let crossed = susde_frame("990000000000000000000", "1990000000000000000000");
     let one_sided = concat!(
         "42/pendle-v2,[\"order-book\",{",
@@ -264,7 +274,9 @@ fn live_packets_are_the_packets_replay_builds_and_chunk_splits_match() {
             frames: vec![
                 susde_frame("995000000000000000000", "1988000000000000000000"),
                 crossed,
-                susde_frame("994800000000000000000", "1988400000000000000000"),
+                susde_frame("995000000000000000000", "1990000000000000000000"),
+                // The YT bid (1 - 0.99) must round-trip exactly through JSON.
+                susde_frame("990000000000000000000", "1978400000000000000000"),
                 one_sided,
             ],
             close_after: true,
@@ -294,7 +306,13 @@ fn live_packets_are_the_packets_replay_builds_and_chunk_splits_match() {
             std::thread::sleep(Duration::from_millis(300));
 
             let market_data = root.join("market_data");
-            let reader = HistoricalMarketDataReader::new(Some(market_data.clone())).unwrap();
+            let files = segment_files(&market_data.join("pendlelob"));
+            assert_eq!(files.len(), 2);
+            for file in files {
+                let def: MarketDefinition = segment_definition(&file);
+                assert!(def.instrument == SUSDE_PT || def.instrument == SUSDE_YT);
+            }
+            let reader = HistoricalMarketDataReader::new(Some(market_data)).unwrap();
 
             for inst_name in [SUSDE_PT, SUSDE_YT] {
                 let instrument = InstrumentId::from(inst_name);
@@ -315,7 +333,7 @@ fn live_packets_are_the_packets_replay_builds_and_chunk_splits_match() {
                     .collect();
                 assert_eq!(
                     sequences,
-                    vec![Some(0), Some(1), Some(2), Some(3)],
+                    vec![Some(0), Some(1), Some(2), Some(3), Some(4)],
                     "{inst_name}: crossed frame publishes an empty snapshot with no sequence hole"
                 );
                 let live_packets: Vec<_> =
@@ -323,7 +341,15 @@ fn live_packets_are_the_packets_replay_builds_and_chunk_splits_match() {
                 let replayed = reader
                     .load_packets(&instrument, before_ns, after_ns)
                     .unwrap();
-                assert_eq!(replayed.len(), 4, "{inst_name} replay count");
+                assert_eq!(replayed.len(), 5, "{inst_name} replay count");
+                let locked = replayed[2].updates()[0].as_book_snapshot().unwrap();
+                assert_eq!(locked.bids[0].price, locked.asks[0].price);
+                let feed = monte_feed::Feed::from_levels(
+                    instrument.clone(),
+                    locked.bids.to_vec(),
+                    locked.asks.to_vec(),
+                );
+                assert!(feed.is_valid() && !feed.is_crossed());
                 let unseed = replayed[1].updates()[0].as_book_snapshot().unwrap();
                 assert!(
                     unseed.bids.is_empty() && unseed.asks.is_empty(),
@@ -460,4 +486,208 @@ fn multi_market_isolates_rooms_and_exits_when_any_connection_closes() {
             assert!((usdat_snap.asks[0].quantity() - 19728.383941).abs() < 1e-6);
         },
     );
+}
+
+#[test]
+fn separate_sides_must_use_the_same_effective_precision() {
+    let sides = |precision| {
+        serde_json::from_value(json!([
+            {"chain_id":143, "market_address": SUSDE_MARKET, "kind":"pt"},
+            {"chain_id":143, "market_address": SUSDE_MARKET.replace("bf", "BF"), "kind":"yt", "precision_decimal":precision}
+        ])).unwrap()
+    };
+    assert_eq!(expand_entries(sides(3)).unwrap().len(), 2);
+    assert!(
+        expand_entries(sides(1))
+            .unwrap_err()
+            .to_string()
+            .contains("precision_decimal")
+    );
+}
+
+#[test]
+fn malformed_socket_type_returns_an_error() {
+    assert!(super::parse::parse_wire_frame("4é").is_err());
+}
+
+#[test]
+fn rounding_cannot_hide_a_cross_or_drop_only_one_side_of_a_pair() {
+    use super::parse::{NormalizedBook, WireFrame, normalize_book, parse_wire_frame};
+    use monte_venues::pendle::definition::PendleTokenKind::{Pt, Yt};
+    // Distinct PT prices round to the same YT price of 0.7.
+    let crossed = r#"42/pendle-v2,["order-book",{"shortYieldEntries":[{"pySize":"1000000000000000000","notionalSize":"300000000000000064"}],"longYieldEntries":[{"pySize":"1000000000000000000","notionalSize":"300000000000000000"}]}]"#;
+    let tiny = r#"42/pendle-v2,["order-book",{"shortYieldEntries":[{"pySize":"1000000000000000000","notionalSize":"1"}]}]"#;
+    // Reverse the spread so only YT is locked after rounding.
+    let locked_yt = crossed
+        .replace("shortYieldEntries", "temp")
+        .replace("longYieldEntries", "shortYieldEntries")
+        .replace("temp", "longYieldEntries");
+    for kind in [Yt, Pt] {
+        let WireFrame::OrderBook(payload) = parse_wire_frame(crossed).unwrap() else {
+            panic!()
+        };
+        assert!(matches!(
+            normalize_book(&payload, 18, kind).unwrap(),
+            NormalizedBook::Crossed { .. }
+        ));
+        let WireFrame::OrderBook(payload) = parse_wire_frame(&locked_yt).unwrap() else {
+            panic!()
+        };
+        let NormalizedBook::Valid { bids, asks } = normalize_book(&payload, 18, kind).unwrap()
+        else {
+            panic!("a lock from YT rounding must keep both books valid")
+        };
+        match kind {
+            Pt => assert!(bids[0].price < asks[0].price),
+            Yt => assert_eq!(bids[0].price, asks[0].price),
+        }
+        let WireFrame::OrderBook(payload) = parse_wire_frame(tiny).unwrap() else {
+            panic!()
+        };
+        assert!(
+            matches!(normalize_book(&payload, 18, kind).unwrap(), NormalizedBook::Valid {bids, asks} if bids.is_empty() && asks.is_empty())
+        );
+    }
+}
+
+#[test]
+fn a_stalled_upgrade_does_not_block_another_subscription() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let rest = runtime.block_on(serve_json(|target, _| match target {
+        "/v1/143/markets/0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b" => (200, susde_api_json()),
+        _ => (200, usdat_api_json()),
+    }));
+    let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let (subscribed, mut observed) = tokio::sync::oneshot::channel();
+    runtime.spawn(async move {
+        let (first, _) = listener.accept().await.unwrap();
+        let (_stalled, _) = listener.accept().await.unwrap();
+        let (_socket, _) = accept_room(first).await;
+        subscribed.send(()).unwrap();
+        std::future::pending::<()>().await;
+    });
+    with_recorder_env(
+        "pendle_lob_upgrade",
+        &[
+            json!({"chain_id":143,"market_address":SUSDE_MARKET}),
+            json!({"chain_id":143,"market_address":USDAT_MARKET}),
+        ],
+        &[
+            ("PENDLE_LOB_REST_URL", Some(&rest)),
+            ("PENDLE_LOB_WS_URL", Some(&url)),
+            ("PENDLE_LOB_SILENCE_SECONDS", Some("10")),
+        ],
+        |_| {
+            let err = run_until_done(&runtime, run_from_env).unwrap_err();
+            assert!(
+                err.to_string().contains("websocket connection timed out"),
+                "{err:#}"
+            );
+            observed
+                .try_recv()
+                .expect("first room must finish subscribing");
+        },
+    );
+}
+
+#[test]
+fn heartbeats_cannot_keep_a_stalled_book_alive() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let rest = runtime.block_on(serve_json(|_, _| (200, susde_api_json())));
+    let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    runtime.spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = accept_room(stream).await;
+        for _ in 0..60 {
+            if socket.send(Message::Text("2".into())).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    with_recorder_env(
+        "pendle_lob_ping",
+        &[json!({"chain_id":143,"market_address":SUSDE_MARKET})],
+        &[
+            ("PENDLE_LOB_REST_URL", Some(&rest)),
+            ("PENDLE_LOB_WS_URL", Some(&url)),
+            ("PENDLE_LOB_SILENCE_SECONDS", Some("2")),
+        ],
+        |_| {
+            let err = run_until_done(&runtime, run_from_env).unwrap_err();
+            assert!(err.to_string().contains("no order-book"), "{err:#}");
+        },
+    );
+}
+
+#[test]
+fn a_book_requires_at_least_one_explicit_array() {
+    use super::parse::{WireFrame, parse_wire_frame};
+    for invalid in [
+        r#"{}"#,
+        r#"[[],[]]"#,
+        r#"{"shortYieldEntries":[["100","99"]]}"#,
+        r#"{"error":"unavailable"}"#,
+        r#"{"shortYieldEntries":null,"longYieldEntries":[]}"#,
+    ] {
+        assert!(parse_wire_frame(&format!(r#"42/pendle-v2,["order-book",{invalid}]"#)).is_err());
+    }
+    assert!(matches!(
+        parse_wire_frame(r#"42/pendle-v2,["order-book",{"shortYieldEntries":[]}]"#).unwrap(),
+        WireFrame::OrderBook(_)
+    ));
+}
+
+#[test]
+fn adjacent_notionals_preserve_the_spread_direction() {
+    use super::parse::{NormalizedBook, WireFrame, normalize_book, parse_wire_frame};
+    use monte_venues::pendle::definition::PendleTokenKind::{Pt, Yt};
+
+    // Reducing each fraction and casting its terms to f64 before dividing
+    // reverses these two prices. Rounding the quotient preserves their order.
+    let low = 989_999_999_999_999_824_u64;
+    let high = low + 1;
+    for (bid, ask) in [(low, high), (high, low), (low, low)] {
+        let book = json!({
+            "shortYieldEntries": [{"pySize": "1000000000000000000", "notionalSize": bid.to_string()}],
+            "longYieldEntries": [{"pySize": "1000000000000000000", "notionalSize": ask.to_string()}],
+        });
+        let frame = format!(r#"42/pendle-v2,["order-book",{book}]"#);
+        let WireFrame::OrderBook(payload) = parse_wire_frame(&frame).unwrap() else {
+            panic!("expected order book")
+        };
+        for kind in [Pt, Yt] {
+            match normalize_book(&payload, 18, kind).unwrap() {
+                NormalizedBook::Valid { bids, asks } => {
+                    assert_eq!(
+                        bids[0].price.partial_cmp(&asks[0].price),
+                        Some(bid.cmp(&ask))
+                    );
+                    assert!(bids[0].price <= asks[0].price);
+                }
+                NormalizedBook::Crossed { .. } => assert_eq!((bid, ask), (high, low)),
+            }
+        }
+    }
+}
+
+#[test]
+fn equal_ratios_at_different_sizes_keep_both_books_locked() {
+    use super::parse::{NormalizedBook, WireFrame, normalize_book, parse_wire_frame};
+    use monte_venues::pendle::definition::PendleTokenKind::{Pt, Yt};
+    let frame = r#"42/pendle-v2,["order-book",{
+        "shortYieldEntries":[{"pySize":"597000000000000000000","notionalSize":"591030000000000000000"}],
+        "longYieldEntries":[{"pySize":"1000000000000000000","notionalSize":"990000000000000000"}]
+    }]"#;
+    let WireFrame::OrderBook(payload) = parse_wire_frame(frame).unwrap() else {
+        panic!()
+    };
+    for kind in [Pt, Yt] {
+        assert!(matches!(
+            normalize_book(&payload, 18, kind).unwrap(),
+            NormalizedBook::Valid { bids, asks } if bids[0].price == asks[0].price
+        ));
+    }
 }

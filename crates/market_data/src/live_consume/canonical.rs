@@ -26,8 +26,9 @@
 //! fits a `u32`, and `P` and `Q` are non-negative
 //! JSON numbers serde reads in one exact step (see [`Reader::number`]).
 //! Anything else, down to a space between tokens, and the caller parses the
-//! envelope with serde instead, so the result is always what that parse
-//! gives. The top-level header is parsed in the same pass, falling back to
+//! envelope with serde instead. PENDLELOB snapshots use round-trip parsing
+//! for level prices and quantities to match archived floats exactly.
+//! The top-level header is parsed in the same pass, falling back to
 //! serde on any duplicate known key, escaped string, whitespace, or malformed
 //! value.
 use super::wire::{FlatLevel, FlatUpdate, WireEnvelope, WireUpdate};
@@ -55,12 +56,12 @@ pub(super) fn parse_envelope(payload: &[u8]) -> Option<WireEnvelope<Vec<WireUpda
 }
 
 /// A standalone canonical `updates` JSON array, or `None` to fall back to serde.
-pub(super) fn parse_updates(payload: &[u8]) -> Option<Vec<WireUpdate>> {
+pub(super) fn parse_updates(payload: &[u8], exact_levels: bool) -> Option<Vec<WireUpdate>> {
     let mut reader = Reader {
         bytes: payload,
         at: 0,
     };
-    let updates = reader.updates()?;
+    let updates = reader.updates(exact_levels)?;
     (reader.at == payload.len()).then_some(updates)
 }
 
@@ -223,7 +224,9 @@ impl<'a> Reader<'a> {
             match key {
                 b"updates" => {
                     mark_seen(&mut seen, 1 << 0)?;
-                    updates = Some(self.updates()?);
+                    // The recorder writes exchange before updates.
+                    let exact_levels = exchange.as_deref() == Some("PENDLELOB");
+                    updates = Some(self.updates(exact_levels)?);
                 }
                 b"packet_type" => {
                     mark_seen(&mut seen, 1 << 1)?;
@@ -504,14 +507,14 @@ impl<'a> Reader<'a> {
         Some(())
     }
 
-    fn updates(&mut self) -> Option<Vec<WireUpdate>> {
+    fn updates(&mut self, exact_levels: bool) -> Option<Vec<WireUpdate>> {
         self.eat(b"[")?;
         let mut updates = Vec::new();
         if self.eat(b"]").is_some() {
             return Some(updates);
         }
         loop {
-            updates.push(WireUpdate::Flat(self.update()?));
+            updates.push(WireUpdate::Flat(self.update(exact_levels)?));
             if self.eat(b",").is_none() {
                 self.eat(b"]")?;
                 return Some(updates);
@@ -519,11 +522,11 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn update(&mut self) -> Option<FlatUpdate> {
+    fn update(&mut self, exact_levels: bool) -> Option<FlatUpdate> {
         if self.eat(b"{\"asks\":").is_some() {
-            let asks = self.levels()?;
+            let asks = self.levels(exact_levels)?;
             self.eat(b",\"bids\":")?;
-            let bids = self.levels()?;
+            let bids = self.levels(exact_levels)?;
             self.eat(b",\"type\":\"BookSnapshot\"}")?;
             return Some(FlatUpdate::BookSnapshot { bids, asks });
         }
@@ -603,7 +606,23 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn levels(&mut self) -> Option<Vec<FlatLevel>> {
+    // Pendle ratios and complements can need all 17 significant digits.
+    // Rounding the significand and then dividing can move the archived
+    // price by one ULP. Parse the original token once for these snapshots.
+    fn level_number(&mut self, exact_levels: bool) -> Option<f64> {
+        if !exact_levels {
+            return self.number();
+        }
+        let start = self.at;
+        self.skip_json_number()?;
+        let value = std::str::from_utf8(&self.bytes[start..self.at])
+            .ok()?
+            .parse::<f64>()
+            .ok()?;
+        (value.is_finite() && value >= 0.0).then_some(value)
+    }
+
+    fn levels(&mut self, exact_levels: bool) -> Option<Vec<FlatLevel>> {
         self.eat(b"[")?;
         if self.eat(b"]").is_some() {
             return Some(Vec::new());
@@ -625,9 +644,9 @@ impl<'a> Reader<'a> {
                     None
                 }
             };
-            let price = self.number()?;
+            let price = self.level_number(exact_levels)?;
             self.eat(b",\"quantity\":")?;
-            let quantity = self.number()?;
+            let quantity = self.level_number(exact_levels)?;
             self.eat(b"}")?;
             levels.push(FlatLevel {
                 price,

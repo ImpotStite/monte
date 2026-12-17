@@ -1086,6 +1086,15 @@ class DeploymentServicesTests(unittest.TestCase):
                     }
                 )
 
+    def test_pendle_lob_split_sides_share_precision(self) -> None:
+        from monte.deployment.recorded_instruments import parse_instruments
+
+        pt = {"chain_id": 143, "market_address": "0x" + "ab" * 20, "kind": "pt"}
+        yt = {**pt, "market_address": "0x" + "AB" * 20, "kind": "yt", "precision_decimal": 3}
+        self.assertEqual(len(parse_instruments("lob", "pendle_lob_recorder", [pt, yt])), 2)
+        with self.assertRaisesRegex(ValueError, "precision_decimal"):
+            parse_instruments("lob", "pendle_lob_recorder", [pt, {**yt, "precision_decimal": 1}])
+
     def test_pendle_lob_recorder_validates_multichain_precision_and_expected(self) -> None:
         susde = {
             "chain_id": 143,
@@ -1116,11 +1125,24 @@ class DeploymentServicesTests(unittest.TestCase):
                             },
                             arb,
                         ],
-                    }
+                    },
                 ],
             }
         )
-        self.assertEqual(len(config.recorders), 1)
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual(validate_deployment(config, repo_root=root), [])
+        duplicate = DeploymentConfig.from_dict(
+            {
+                "repo_path": "/srv/monte",
+                "colo": "fal",
+                "recorders": [
+                    {"name": "lob-monad", "binary": "pendle_lob_recorder", "instruments": [susde]},
+                    {"name": "lob-arb", "binary": "pendle_lob_recorder", "instruments": [arb]},
+                ],
+            }
+        )
+        errors = validate_deployment(duplicate, repo_root=root)
+        self.assertTrue(any("both record PENDLELOB" in error for error in errors), errors)
         with self.assertRaisesRegex(ValueError, "listed twice"):
             DeploymentConfig.from_dict(
                 {

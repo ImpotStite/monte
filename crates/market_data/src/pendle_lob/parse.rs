@@ -17,7 +17,10 @@ use crate::recorder_common::WsStr;
 use anyhow::{Context, Result, bail};
 use monte_venues::pendle::definition::PendleTokenKind;
 use monte_venues::pendle_lob::{SOCKET_IO_NAMESPACE, VENUE};
+use num_rational::Ratio;
+use num_traits::ToPrimitive;
 use serde::Deserialize;
+use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use std::collections::BTreeMap;
 
 /// Parsed Engine.IO v4 / Socket.IO v4 frame from Pendle's WebSocket.
@@ -50,13 +53,44 @@ struct EngineIoOpen {
     ping_timeout: u64,
 }
 
+// Serde also accepts positional arrays for named structs. Require named
+// fields on the wire so an array cannot masquerade as a book or a level.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        deserializer.deserialize_map(ObjectVisitor(std::marker::PhantomData))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct OrderBookPayload<'a> {
-    #[serde(default, borrow)]
-    pub(super) long_yield_entries: Vec<OrderBookEntry<'a>>,
-    #[serde(default, borrow)]
-    pub(super) short_yield_entries: Vec<OrderBookEntry<'a>>,
+    #[serde(default, borrow, deserialize_with = "present_array")]
+    long_yield_entries: Option<Vec<Object<OrderBookEntry<'a>>>>,
+    #[serde(default, borrow, deserialize_with = "present_array")]
+    short_yield_entries: Option<Vec<Object<OrderBookEntry<'a>>>>,
+}
+
+// Missing sides are allowed. A present side must be an array, even when empty.
+fn present_array<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Vec::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -102,7 +136,7 @@ fn parse_socket_io_frame(rest: &str) -> Result<WireFrame<'_>> {
     let Some(sio_type) = rest.as_bytes().first().copied() else {
         return Ok(WireFrame::Ignored);
     };
-    let after_type = &rest[1..];
+    let after_type = rest.get(1..).context("non-ASCII Socket.IO packet type")?;
     match sio_type {
         b'0' => {
             if after_type.starts_with(SOCKET_IO_NAMESPACE) {
@@ -153,8 +187,11 @@ fn parse_socket_io_event<'a>(json: &'a str) -> Result<WireFrame<'a>> {
         let Some(payload_json) = payload_and_close.strip_suffix(']') else {
             bail!("bad {VENUE} order-book event missing closing bracket: {json}");
         };
-        let payload: OrderBookPayload<'a> = serde_json::from_str(payload_json)
+        let Object(payload): Object<OrderBookPayload<'a>> = serde_json::from_str(payload_json)
             .with_context(|| format!("bad {VENUE} order-book payload: {json}"))?;
+        if payload.long_yield_entries.is_none() && payload.short_yield_entries.is_none() {
+            bail!("{VENUE} order-book payload contains neither side");
+        }
         return Ok(WireFrame::OrderBook(payload));
     }
     Ok(WireFrame::Ignored)
@@ -169,44 +206,56 @@ pub(super) fn normalize_book(
     token_kind: PendleTokenKind,
 ) -> Result<NormalizedBook> {
     let scale = 10_f64.powi(i32::from(pt_decimals));
-    let (raw_bids, raw_asks, is_yt) = match token_kind {
-        PendleTokenKind::Pt => (
-            &payload.short_yield_entries,
-            &payload.long_yield_entries,
-            false,
-        ),
-        PendleTokenKind::Yt => (
-            &payload.long_yield_entries,
-            &payload.short_yield_entries,
-            true,
-        ),
-    };
-    let bids = normalize_side(raw_bids, scale, is_yt, true)?;
-    let asks = normalize_side(raw_asks, scale, is_yt, false)?;
-    // `Feed::is_crossed` is strict (`best bid > best ask`). A locked book
-    // (`best_bid == best_ask`) is a real resting state and stays publishable.
-    if let (Some(best_bid), Some(best_ask)) = (bids.first(), asks.first())
-        && best_bid.price > best_ask.price
+    // Check the PT book before projecting either side. Two different PT
+    // prices may round to the same YT price, masking a cross.
+    let mut bids = normalize_side(
+        payload.short_yield_entries.as_deref().unwrap_or_default(),
+        scale,
+        true,
+    )?;
+    let mut asks = normalize_side(
+        payload.long_yield_entries.as_deref().unwrap_or_default(),
+        scale,
+        false,
+    )?;
+    // Pendle can publish a locked book. Only a strict cross invalidates it.
+    if let (Some(bid), Some(ask)) = (bids.first(), asks.first())
+        && bid.price > ask.price
     {
         return Ok(NormalizedBook::Crossed {
-            best_bid: best_bid.price,
-            best_ask: best_ask.price,
+            best_bid: bid.price,
+            best_ask: ask.price,
         });
+    }
+    if token_kind == PendleTokenKind::Yt {
+        std::mem::swap(&mut bids, &mut asks);
+        for side in [&mut bids, &mut asks] {
+            for level in side.iter_mut() {
+                level.price = 1.0 - level.price;
+            }
+            // Complementing reverses price order, keeping equal buckets adjacent.
+            side.dedup_by(|next, previous| {
+                if next.price != previous.price {
+                    return false;
+                }
+                previous.size += next.size;
+                true
+            });
+        }
     }
     Ok(NormalizedBook::Valid { bids, asks })
 }
 
 fn normalize_side(
-    entries: &[OrderBookEntry<'_>],
+    entries: &[Object<OrderBookEntry<'_>>],
     scale: f64,
-    is_yt: bool,
     descending: bool,
 ) -> Result<Vec<Level>> {
     // Key by ordered f64 bit representation so identical prices aggregate
     // cleanly without duplicate levels. Every valid price is finite and in (0, 1),
     // so IEEE-754 u64 bit order equals numeric order.
     let mut by_price: BTreeMap<u64, f64> = BTreeMap::new();
-    for entry in entries {
+    for Object(entry) in entries {
         let py_str = entry.py_size.0.as_ref().trim();
         let notional_str = entry.notional_size.0.as_ref().trim();
         let py_raw: u128 = py_str
@@ -222,15 +271,15 @@ fn normalize_side(
         // Integers already require `notional < py`, so the true price is in
         // `(0, 1)`. f64 can still round a near-par ratio up to 1 and drop the
         // level. Keep it at the last price below 1 so `1 - pt_price` stays
-        // positive and the paired book still sums to 1. A ratio that rounds
-        // to 0 is skipped on both sides (`PT` at 0, `YT` at 1), which keeps
-        // that pair absent together.
-        let mut pt_price = (notional_raw as f64) / (py_raw as f64);
-        if !pt_price.is_finite() || pt_price >= 1.0 {
-            pt_price = 1.0f64.next_down();
-        }
-        let price = if is_yt { 1.0 - pt_price } else { pt_price };
-        if !size.is_finite() || size <= 0.0 || !price.is_finite() || price <= 0.0 || price >= 1.0 {
+        // positive. At the other extreme, drop a pair together when its
+        // YT price would round to 1.
+        // Round the ratio once. Rounding each integer first can turn two
+        // exact 99/100 prices at different sizes into a crossed book.
+        let price = Ratio::new_raw(notional_raw, py_raw)
+            .to_f64()
+            .context("invalid Pendle limit price")?
+            .min(1.0f64.next_down());
+        if 1.0 - price == 1.0 {
             continue;
         }
         *by_price.entry(price.to_bits()).or_insert(0.0) += size;
@@ -386,7 +435,6 @@ mod tests {
         assert!((asks[0].size - 3.0).abs() < 1e-12);
 
         // Crossed book: shortYield PT price (0.995) > longYield PT price (0.990).
-        // A locked book (equal prices) stays valid, matching `Feed::is_crossed`.
         let crossed_frame = concat!(
             "42/pendle-v2,[\"order-book\",{",
             "\"longYieldEntries\":[{\"pySize\":\"1000000\",\"notionalSize\":\"990000\"}],",
@@ -412,13 +460,12 @@ mod tests {
         let WireFrame::OrderBook(locked) = parse_wire_frame(locked_frame).unwrap() else {
             panic!("expected OrderBook");
         };
-        assert!(
-            matches!(
-                normalize_book(&locked, 6, PendleTokenKind::Pt).unwrap(),
-                NormalizedBook::Valid { .. }
-            ),
-            "a locked book is published; only best_bid > best_ask unseeds"
-        );
+        for kind in [PendleTokenKind::Pt, PendleTokenKind::Yt] {
+            assert!(matches!(
+                normalize_book(&locked, 6, kind).unwrap(),
+                NormalizedBook::Valid { bids, asks } if bids[0].price == asks[0].price
+            ));
+        }
 
         // 2^80 is exactly representable. 2^80 - 1 rounds to the same f64, so
         // the ratio is 1.0 even though notional < py. The level must stay, at

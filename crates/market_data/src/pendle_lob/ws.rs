@@ -51,7 +51,7 @@ pub(super) fn silence_after_open(
 pub(super) enum HandshakeState {
     WaitingOpen,
     WaitingNamespace,
-    Subscribed,
+    Subscribed { last_book: Instant },
 }
 
 /// One dedicated Socket.IO connection subscribed to one Pendle market room.
@@ -97,8 +97,9 @@ pub(super) async fn connect(
     request
         .headers_mut()
         .insert("Origin", HeaderValue::from_static(PENDLE_ORIGIN));
-    let (ws, clock) = connect_websocket(request)
+    let (ws, clock) = tokio::time::timeout(HANDSHAKE_TIMEOUT, connect_websocket(request))
         .await
+        .with_context(|| format!("{VENUE} ({label}) websocket connection timed out"))?
         .with_context(|| format!("failed to connect {VENUE} websocket {ws_url} ({label})"))?;
     let now = Instant::now();
     Ok(MarketConnection {

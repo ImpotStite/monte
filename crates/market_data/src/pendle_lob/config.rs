@@ -16,6 +16,7 @@ use monte_venues::pendle_lob::{
     MarketRequest, VENUE,
 };
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tokio::time::Duration;
 
@@ -84,6 +85,7 @@ pub(crate) fn expand_entries(entries: Vec<RecordedMarket>) -> Result<Vec<MarketR
         !entries.is_empty(),
         "{VENUE} recorded instruments must contain at least one market"
     );
+    let mut precisions = BTreeMap::new();
     let mut keys = Vec::new();
     let mut requests = Vec::with_capacity(entries.len() * 2);
     for entry in &entries {
@@ -101,6 +103,14 @@ pub(crate) fn expand_entries(entries: Vec<RecordedMarket>) -> Result<Vec<MarketR
             &parse_contract_address(&entry.market_address).map_err(|err| {
                 anyhow!("{VENUE} market_address {:?}: {err}", entry.market_address)
             })?,
+        );
+        let precision = precisions
+            .entry((entry.chain_id, addr_lower.clone()))
+            .or_insert(entry.precision_decimal);
+        ensure!(
+            *precision == entry.precision_decimal,
+            "{VENUE} market {}:{addr_lower} must use one precision_decimal",
+            entry.chain_id
         );
         for &token_kind in entry.kind.kinds() {
             keys.push((entry.chain_id, addr_lower.clone(), token_kind));
