@@ -34,7 +34,7 @@ pub(super) fn feed_age_change_to_hold(change: FeedAgeChange) -> FeedHold {
             message: format!(
                 "feed {instrument} stale: data arrived {:.1}s old (limit {}s); cancelling open orders and holding until it is fresh",
                 age_ns as f64 / 1e9,
-                stale_limit_ns / 1_000_000_000
+                stale_limit_ns as f64 / 1e9
             ),
             holds: true,
             trigger: ActionTriggerType::StaleFeed,
@@ -47,7 +47,7 @@ pub(super) fn feed_age_change_to_hold(change: FeedAgeChange) -> FeedHold {
             message: format!(
                 "feed {instrument} fresh again: data arrived {:.1}s old (under {}s)",
                 age_ns as f64 / 1e9,
-                fresh_limit_ns / 1_000_000_000
+                fresh_limit_ns as f64 / 1e9
             ),
             holds: false,
             trigger: ActionTriggerType::StaleFeed,
