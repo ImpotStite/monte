@@ -225,8 +225,51 @@ pub const DEFAULT_PRIVATE_KEY_ENV: &str = "STRATEGY_PRIVATE_KEY";
 mod key_use;
 pub use key_use::KeyUse;
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum VenueConfig {
+// Keep the accepted type names and the configs they select in one list.
+macro_rules! venue_configs {
+    ($($(#[$attr:meta])* $name:ident($config:ty),)*) => {
+        #[derive(Clone, Debug, PartialEq)]
+        pub enum VenueConfig {
+            $($(#[$attr])* $name($config),)*
+        }
+
+        #[derive(Clone, Copy)]
+        enum VenueType {
+            $($name,)*
+        }
+
+        impl VenueType {
+            fn parse(name: &str) -> Result<Self, String> {
+                match name {
+                    $(stringify!($name) => Ok(Self::$name),)*
+                    _ => Err(format!("unknown venue type {name}")),
+                }
+            }
+
+            fn name(self) -> &'static str {
+                match self {
+                    $(Self::$name => stringify!($name),)*
+                }
+            }
+
+            fn parse_config(self, body: Value) -> serde_json::Result<VenueConfig> {
+                match self {
+                    $(Self::$name => serde_json::from_value(body).map(VenueConfig::$name),)*
+                }
+            }
+        }
+
+        impl VenueConfig {
+            pub fn venue_type(&self) -> &'static str {
+                match self {
+                    $(Self::$name(_) => VenueType::$name.name(),)*
+                }
+            }
+        }
+    };
+}
+
+venue_configs! {
     AftermathPerps(AftermathPerpsVenueConfig),
     /// An ATLAS perp, traded with an instruction key bound to the account.
     Atlas(AtlasVenueConfig),
@@ -272,35 +315,9 @@ impl<'de> Deserialize<'de> for VenueConfig {
         let venue_type = venue_type
             .as_str()
             .ok_or_else(|| de::Error::custom("venue.type: must be a string"))?;
+        let venue_type = VenueType::parse(venue_type).map_err(de::Error::custom)?;
         reject_fee_fields(venue_type, object).map_err(de::Error::custom)?;
-        let body = Value::Object(object.clone());
-        match venue_type {
-            "AftermathPerps" => serde_json::from_value(body).map(Self::AftermathPerps),
-            "Atlas" => serde_json::from_value(body).map(Self::Atlas),
-            "Based" => serde_json::from_value(body).map(Self::Based),
-            "Kuru2" => serde_json::from_value(body).map(Self::Kuru2),
-            "Crystal" => serde_json::from_value(body).map(Self::Crystal),
-            "EdgeX" => serde_json::from_value(body).map(Self::EdgeX),
-            "Extended" => serde_json::from_value(body).map(Self::Extended),
-            "HelloTrade" => serde_json::from_value(body).map(Self::HelloTrade),
-            "Hyperliquid" => serde_json::from_value(body).map(Self::Hyperliquid),
-            "Kalshi" => serde_json::from_value(body).map(Self::Kalshi),
-            "Kraken" => serde_json::from_value(body).map(Self::Kraken),
-            "Lighter" => serde_json::from_value(body).map(Self::Lighter),
-            "Okx" => serde_json::from_value(body).map(Self::Okx),
-            "Coinbase" => serde_json::from_value(body).map(Self::Coinbase),
-            "Binance" => serde_json::from_value(body).map(Self::Binance),
-            "Bitget" => serde_json::from_value(body).map(Self::Bitget),
-            "Bybit" => serde_json::from_value(body).map(Self::Bybit),
-            "Ondo" => serde_json::from_value(body).map(Self::Ondo),
-            "Qfex" => serde_json::from_value(body).map(Self::Qfex),
-            "Travix" => serde_json::from_value(body).map(Self::Travix),
-            "Polymarket" => serde_json::from_value(body).map(Self::Polymarket),
-            "Univ3" => serde_json::from_value(body).map(Self::Univ3),
-            "Univ4" => serde_json::from_value(body).map(Self::Univ4),
-            other => return Err(de::Error::custom(format!("unknown venue type {other}"))),
-        }
-        .map_err(de::Error::custom)
+        venue_type.parse_config(value).map_err(de::Error::custom)
     }
 }
 
@@ -310,7 +327,7 @@ impl<'de> Deserialize<'de> for VenueConfig {
 /// nothing, and whoever set it would think it did. HelloTrade's fees were
 /// once fractions of notional and are now bps, so an old name is refused
 /// rather than read 10,000 times too small.
-fn reject_fee_fields(venue_type: &str, venue: &Map<String, Value>) -> Result<(), String> {
+fn reject_fee_fields(venue_type: VenueType, venue: &Map<String, Value>) -> Result<(), String> {
     let set = [
         "maker_fee_bps",
         "taker_fee_bps",
@@ -325,10 +342,11 @@ fn reject_fee_fields(venue_type: &str, venue: &Map<String, Value>) -> Result<(),
     // A venue type is its venue ID in another case: `Kuru2` trades `KURU2`
     // (except `AftermathPerps`, whose venue ID is `AFPERPS`).
     let venue_id = match venue_type {
-        "AftermathPerps" => "AFPERPS",
-        other => other,
+        VenueType::AftermathPerps => "AFPERPS".to_owned(),
+        other => other.name().to_ascii_uppercase(),
     };
-    if venue_capabilities(&venue_id.to_ascii_uppercase()).fills_report_fees {
+    if venue_capabilities(&venue_id).fills_report_fees {
+        let venue_type = venue_type.name();
         return Err(format!(
             "venue.{field}: {venue_type} fills report their own fee, so it is not configurable"
         ));
@@ -342,34 +360,6 @@ fn reject_fee_fields(venue_type: &str, venue: &Map<String, Value>) -> Result<(),
 }
 
 impl VenueConfig {
-    pub fn venue_type(&self) -> &'static str {
-        match self {
-            Self::AftermathPerps(_) => "AftermathPerps",
-            Self::Atlas(_) => "Atlas",
-            Self::Kuru2(_) => "Kuru2",
-            Self::Crystal(_) => "Crystal",
-            Self::EdgeX(_) => "EdgeX",
-            Self::Extended(_) => "Extended",
-            Self::HelloTrade(_) => "HelloTrade",
-            Self::Hyperliquid(_) => "Hyperliquid",
-            Self::Kraken(_) => "Kraken",
-            Self::Lighter(_) => "Lighter",
-            Self::Okx(_) => "Okx",
-            Self::Coinbase(_) => "Coinbase",
-            Self::Based(_) => "Based",
-            Self::Binance(_) => "Binance",
-            Self::Bitget(_) => "Bitget",
-            Self::Bybit(_) => "Bybit",
-            Self::Ondo(_) => "Ondo",
-            Self::Qfex(_) => "Qfex",
-            Self::Kalshi(_) => "Kalshi",
-            Self::Travix(_) => "Travix",
-            Self::Polymarket(_) => "Polymarket",
-            Self::Univ3(_) => "Univ3",
-            Self::Univ4(_) => "Univ4",
-        }
-    }
-
     pub fn instrument(&self) -> Option<&InstrumentId> {
         match self {
             Self::AftermathPerps(config) => config.instrument.as_ref(),
