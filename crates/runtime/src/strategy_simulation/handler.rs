@@ -7,7 +7,7 @@ use monte_core::{BookEvent, InstrumentId, SignalId, Timestamp};
 use monte_engine::{ClockTick, EventLoopHandler, MarketDataEngine, MarketDataPacket};
 use monte_execution::{ExecutionVenue, OrderEvent, OrderRequest};
 use monte_post_trade::ActionTriggerType;
-use monte_signals::SignalSnapshot;
+use monte_signals::{SignalNotification, SignalSnapshot};
 use monte_simulator::{MultiInstrumentOrderBookExchangeSimulator, SimulatorTimeline};
 use monte_strategy::{
     StrategyEngineCycle, StrategyEngineOrderEventCycle, StrategyMetrics, StrategyRunner,
@@ -562,6 +562,7 @@ pub(crate) struct MultiSimulationReplayHandler {
     actor_instruments: Vec<InstrumentId>,
     // Case configuration stays fixed for the lifetime of a replay.
     share_pnl_marks: bool,
+    share_actor_notifications: bool,
     warmup_started: bool,
     pending_warmup_marks: Option<BTreeMap<InstrumentId, f64>>,
     // Only venue-time replays have one common cutoff. None disables skipping,
@@ -605,10 +606,26 @@ impl MultiSimulationReplayHandler {
             && cases.iter().skip(1).all(|case| {
                 case.runner.engine.pnl_mark_signals == cases[0].runner.engine.pnl_mark_signals
             });
+        // Compare exactly the IDs used by the notification filter. A shared
+        // PnL mark alone does not imply identical Actor valuations.
+        fn valuations(case: &SimulationStrategyCase) -> impl Iterator<Item = &SignalId> {
+            case.runner
+                .engine
+                .strategy
+                .actors()
+                .iter()
+                .flat_map(|actor| actor.valuations())
+        }
+        let share_actor_notifications = cases.len() > 1
+            && cases
+                .iter()
+                .skip(1)
+                .all(|case| valuations(case).eq(valuations(&cases[0])));
         Self {
             market_data,
             cases,
             share_pnl_marks,
+            share_actor_notifications,
             warmup_started: false,
             pending_warmup_marks: None,
             next_venue_work: only_venue_time.then_some(0),
@@ -826,6 +843,23 @@ impl MultiSimulationReplayHandler {
 }
 
 impl MultiSimulationReplayHandler {
+    fn batch_feeds<'a>(
+        data: &'a MarketDataEngine,
+        cases: &[SimulationStrategyCase],
+        share_actor_notifications: bool,
+        notifications: &[SignalNotification],
+        marks: Option<&'a BTreeMap<InstrumentId, f64>>,
+    ) -> monte_strategy::SharedFeeds<'a> {
+        let mut feeds = monte_strategy::SharedFeeds::for_batch(data);
+        if share_actor_notifications {
+            feeds = feeds.with_actor_notifications(&cases[0].runner.engine.strategy, notifications);
+        }
+        if let Some(marks) = marks {
+            feeds = feeds.with_pnl_marks(marks);
+        }
+        feeds
+    }
+
     fn shared_marks(
         &self,
         snapshots: &BTreeMap<SignalId, SignalSnapshot>,
@@ -895,10 +929,13 @@ impl MultiSimulationReplayHandler {
         let fair_values = self.snapshots();
         let books = self.books();
         let marks = self.shared_marks(&fair_values);
-        let feeds = monte_strategy::SharedFeeds::for_batch(&self.market_data);
-        let feeds = marks
-            .as_ref()
-            .map_or(feeds, |marks| feeds.with_pnl_marks(marks));
+        let feeds = Self::batch_feeds(
+            &self.market_data,
+            &self.cases,
+            self.share_actor_notifications,
+            &signal_notifications,
+            marks.as_ref(),
+        );
         let mut cycles = Vec::with_capacity(self.cases.len());
         for case in &mut self.cases {
             let cycle = case
@@ -955,10 +992,13 @@ impl MultiSimulationReplayHandler {
         let fair_values = self.snapshots();
         let books = self.books();
         let marks = self.shared_marks(&fair_values);
-        let feeds = monte_strategy::SharedFeeds::for_batch(&self.market_data);
-        let feeds = marks
-            .as_ref()
-            .map_or(feeds, |marks| feeds.with_pnl_marks(marks));
+        let feeds = Self::batch_feeds(
+            &self.market_data,
+            &self.cases,
+            self.share_actor_notifications,
+            &signal_notifications,
+            marks.as_ref(),
+        );
         let mut cycles = Vec::with_capacity(self.cases.len());
         for case in &mut self.cases {
             let cycle = case

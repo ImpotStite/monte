@@ -7078,6 +7078,35 @@ fn an_accept_and_fill_polled_together_run_the_actors_once_after_both() {
 }
 
 #[test]
+fn shared_actor_notifications_match_per_case_decisions() {
+    let shared = &runner_with_two_resting_quotes(true).0.engine.market_data;
+    let mut ordinary = runner_with_two_resting_quotes(true).0.engine;
+    let mut batch = runner_with_two_resting_quotes(true).0.engine;
+    let mut snapshots = shared.signal_snapshots_for(ordinary.fair_value_signal_ids());
+    let books = shared.aggregate_books_for(ordinary.actor_instruments());
+    let feeds = SharedFeeds::for_batch(shared);
+    snapshots.insert(SignalId::from("Midpoint:fair"), fair_value(105.0, true));
+    for (time, id) in [(10, "TimeClock:1s"), (11, "Midpoint:fair")] {
+        let notifications = [SignalNotification {
+            id: SignalId::from(id),
+            update: SignalUpdate {
+                value_dirty: true,
+                validity_changed: false,
+            },
+        }];
+        let cached = feeds.with_actor_notifications(&ordinary.strategy, &notifications);
+        let expected = ordinary
+            .on_shared_market_data_cycle(time, 0, &notifications, &snapshots, &books, feeds)
+            .unwrap();
+        let actual = batch
+            .on_shared_market_data_cycle(time, 0, &notifications, &snapshots, &books, cached)
+            .unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.order_requests.is_empty(), time == 10);
+    }
+}
+
+#[test]
 fn borrowed_batch_marks_preserve_independent_inventory_and_cycle_outputs() {
     let shared = &runner_with_two_resting_quotes(true).0.engine.market_data;
     let mut ordinary = runner_with_two_resting_quotes(true).0.engine;

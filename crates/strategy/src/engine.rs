@@ -30,6 +30,7 @@ use std::fmt;
 pub struct SharedFeeds<'a> {
     data: &'a MarketDataEngine,
     all_valid: bool,
+    actor_valuation_changed: Option<bool>,
     marks: Option<&'a BTreeMap<InstrumentId, f64>>,
 }
 
@@ -40,7 +41,21 @@ impl<'a> SharedFeeds<'a> {
             data,
             all_valid,
             marks: None,
+            actor_valuation_changed: None,
         }
+    }
+
+    /// Compute the batch wake-up check once. Only use for cycles with the
+    /// same notifications and Actor valuation IDs (including both sides).
+    /// Individual Actors still receive the original notifications.
+    pub fn with_actor_notifications(
+        mut self,
+        strategy: &StrategyRuntime,
+        notifications: &[SignalNotification],
+    ) -> Self {
+        self.actor_valuation_changed =
+            Some(strategy.actor_valuation_notifications_changed(notifications));
+        self
     }
 
     /// Borrow marks already resolved for this snapshot. Only use for cases
@@ -58,6 +73,7 @@ impl<'a> From<&'a MarketDataEngine> for SharedFeeds<'a> {
             data,
             all_valid: false,
             marks: None,
+            actor_valuation_changed: None,
         }
     }
 }
@@ -1161,9 +1177,9 @@ impl StrategyEngine {
         #[cfg(feature = "profiling")]
         let cycle_start = profile_start(self.profile.enabled());
         let prior_mode = self.strategy.state.mode;
-        let shared_marks = match &books {
-            CycleBooks::Shared { feeds, .. } => feeds.marks,
-            CycleBooks::Deferred => None,
+        let (shared_marks, actor_valuation_changed) = match &books {
+            CycleBooks::Shared { feeds, .. } => (feeds.marks, feeds.actor_valuation_changed),
+            CycleBooks::Deferred => (None, None),
         };
         let pnl_mark_values = if shared_marks.is_some() {
             None
@@ -1223,9 +1239,10 @@ impl StrategyEngine {
         if !feeds_valid
             || (!force_all
                 && first_books.is_empty()
-                && !self
-                    .strategy
-                    .actor_valuation_notifications_changed(notifications))
+                && !actor_valuation_changed.unwrap_or_else(|| {
+                    self.strategy
+                        .actor_valuation_notifications_changed(notifications)
+                }))
         {
             // An invalid feed keeps Actors from running, so a cancel-only or
             // `ReducePosition` mode must cancel open orders here rather than
