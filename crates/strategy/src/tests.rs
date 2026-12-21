@@ -7107,6 +7107,29 @@ fn shared_actor_notifications_match_per_case_decisions() {
 }
 
 #[test]
+fn a_single_mark_must_cover_every_position() {
+    let shared = &runner_with_two_resting_quotes(true).0.engine.market_data;
+    let mut engine = runner_with_two_resting_quotes(true).0.engine;
+    let snapshots = shared.signal_snapshots_for(engine.fair_value_signal_ids());
+    let books = shared.aggregate_books_for(engine.actor_instruments());
+    let marks = engine.pnl_mark_values_from(&snapshots).unwrap();
+    assert_eq!(marks.len(), 1);
+    let feeds = SharedFeeds::for_batch(shared).with_pnl_marks(&marks);
+    engine
+        .strategy
+        .set_position_for_instrument("REF.MONUSDC", 1.0);
+    for at in [10, 11] {
+        let cycle = engine
+            .on_shared_market_data_cycle(at, 0, &[], &snapshots, &books, feeds)
+            .unwrap();
+        assert!(cycle.metrics.is_none());
+        engine
+            .strategy
+            .set_position_for_instrument("KURU1.MONUSDC", 2.0);
+    }
+}
+
+#[test]
 fn borrowed_batch_marks_preserve_independent_inventory_and_cycle_outputs() {
     let shared = &runner_with_two_resting_quotes(true).0.engine.market_data;
     let mut ordinary = runner_with_two_resting_quotes(true).0.engine;

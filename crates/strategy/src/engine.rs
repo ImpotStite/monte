@@ -1571,9 +1571,28 @@ impl StrategyEngine {
         #[cfg(feature = "profiling")]
         let mark_start = profile_start(self.profile.enabled());
         let metrics = if let Some(valuations) = pnl_mark_values {
-            let position_value = self.strategy.position_value(valuations)?;
-            let starting_position_value = self.strategy.starting_position_value(valuations)?;
-            let representative_fair_value = self.representative_pnl_mark(valuations)?;
+            let (instrument, &representative_fair_value) = valuations.first_key_value()?;
+            let (position_value, starting_position_value) = if valuations.len() == 1 {
+                let value = |positions: &BTreeMap<InstrumentId, f64>| {
+                    match positions.first_key_value() {
+                        None => Some(0.0),
+                        Some((id, quantity)) if positions.len() == 1 && id == instrument => {
+                            // Preserve the signed-zero behavior of the general sum.
+                            Some(0.0 + quantity * representative_fair_value)
+                        }
+                        _ => None,
+                    }
+                };
+                (
+                    value(self.strategy.positions_by_instrument())?,
+                    value(self.strategy.starting_positions_by_instrument())?,
+                )
+            } else {
+                (
+                    self.strategy.position_value(valuations)?,
+                    self.strategy.starting_position_value(valuations)?,
+                )
+            };
             self.strategy.state.mark_to_position_value_at(
                 representative_fair_value,
                 position_value,
@@ -1624,13 +1643,6 @@ impl StrategyEngine {
             valuations.insert(instrument.clone(), value);
         }
         Some(valuations)
-    }
-
-    fn representative_pnl_mark(&self, valuations: &BTreeMap<InstrumentId, f64>) -> Option<f64> {
-        valuations
-            .keys()
-            .next()
-            .and_then(|instrument| valuations.get(instrument).copied())
     }
 
     fn signal_snapshots(&mut self) -> BTreeMap<SignalId, SignalSnapshot> {

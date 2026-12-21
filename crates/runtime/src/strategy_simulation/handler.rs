@@ -19,6 +19,16 @@ fn update_last_marks(
     last: &mut Option<BTreeMap<InstrumentId, f64>>,
     valuations: &BTreeMap<InstrumentId, f64>,
 ) {
+    if let Some(previous) = last
+        && previous.len() == 1
+        && valuations.len() == 1
+        && let Some(mut entry) = previous.first_entry()
+        && let Some((instrument, value)) = valuations.first_key_value()
+        && entry.key() == instrument
+    {
+        *entry.get_mut() = *value;
+        return;
+    }
     match last {
         Some(last) if last.keys().eq(valuations.keys()) => {
             for (last, value) in last.values_mut().zip(valuations.values()) {
