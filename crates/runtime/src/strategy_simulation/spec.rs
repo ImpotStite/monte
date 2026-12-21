@@ -1192,15 +1192,14 @@ mod tests {
     }
 
     /// NEWVENUE is a venue this build has no `SourceExchange` for.
-    /// Databento sends only the top of the book. Pendle books are level
-    /// books with no fill model.
+    /// Databento sends only the top of the book. Pendle LOB is book-only
+    /// with no fill model yet.
     #[test]
     fn rejects_a_simulator_on_a_venue_it_cannot_queue_on() {
         for instrument in [
             "NEWVENUE.MONUSD",
             "DB.EQUSM.SPY",
             "PYTH.METAL.XAUUSD",
-            "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
             "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C",
         ] {
             let message = simulation_error(instrument);
@@ -1248,6 +1247,8 @@ mod tests {
             "ONDO.BTCUSDP",
             "UNIV3.143.MONUSDC_3000",
             "UNIV4.143.MONUSDC_500",
+            "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+            "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
         ] {
             assert!(simulation_spec(instrument).is_ok(), "{instrument}");
         }
@@ -1329,7 +1330,11 @@ mod tests {
         ] {
             on_venue_time(instrument).unwrap();
         }
-        for instrument in ["CRYSTAL.MONUSDC", "HELLOTRADE.BTCUSDCP"] {
+        for instrument in [
+            "CRYSTAL.MONUSDC",
+            "HELLOTRADE.BTCUSDCP",
+            "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+        ] {
             let message = on_venue_time(instrument).unwrap_err().to_string();
             assert!(
                 message.contains(&format!("cannot simulate {instrument} on venue time")),

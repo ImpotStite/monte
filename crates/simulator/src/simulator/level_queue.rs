@@ -28,6 +28,11 @@ pub(super) enum QueueModel {
     /// double-charged), and resting range orders fill pro-rata / on crossing
     /// with no FIFO queue ahead of them.
     Clmm,
+    /// Pendle V2 AMM pool: drawn PT/YT books already include the time-varying
+    /// swap fee in each marginal telescoping level price. IOC swaps walk the
+    /// level book directly, and passive/resting orders are rejected because
+    /// the AMM holds no resting limit orders.
+    PendleAmm,
 }
 
 impl QueueModel {
@@ -122,9 +127,9 @@ impl QueueModel {
                 crossing_spares_canceling: true,
             })),
             SourceExchange::Univ3 | SourceExchange::Univ4 => Some(Self::Clmm),
+            SourceExchange::Pendle => Some(Self::PendleAmm),
             // Slipstream has dynamic fees, while Clmm assumes a static rate.
-            SourceExchange::Pendle
-            | SourceExchange::PendleLob
+            SourceExchange::PendleLob
             | SourceExchange::Slipstream
             | SourceExchange::DatabentoMbo(_)
             | SourceExchange::Other(_) => None,

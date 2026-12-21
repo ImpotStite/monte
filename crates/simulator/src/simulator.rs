@@ -220,7 +220,9 @@ impl OrderBookExchangeSimulator {
             queue_model,
             level_book: LevelBook::new(match queue_model {
                 QueueModel::Levels(feed) => feed,
-                QueueModel::OrderByOrder | QueueModel::Clmm => LevelFeed::default(),
+                QueueModel::OrderByOrder | QueueModel::Clmm | QueueModel::PendleAmm => {
+                    LevelFeed::default()
+                }
             }),
             instrument,
             config,
@@ -610,7 +612,10 @@ impl OrderBookExchangeSimulator {
             }
             return;
         }
-        if matches!(self.queue_model, QueueModel::Levels(_) | QueueModel::Clmm) {
+        if matches!(
+            self.queue_model,
+            QueueModel::Levels(_) | QueueModel::Clmm | QueueModel::PendleAmm
+        ) {
             match &update.payload {
                 // Off-book prints neither consume depth nor cross resting orders.
                 MarketDataUpdatePayload::PublicTrade(
@@ -651,7 +656,10 @@ impl OrderBookExchangeSimulator {
             return;
         }
         self.advance_to(snapshot.timestamp);
-        if matches!(self.queue_model, QueueModel::Levels(_) | QueueModel::Clmm) {
+        if matches!(
+            self.queue_model,
+            QueueModel::Levels(_) | QueueModel::Clmm | QueueModel::PendleAmm
+        ) {
             self.apply_level_image(snapshot, monte_feed::GenericSourceEventType::BookSnapshot);
             return;
         }
@@ -687,6 +695,11 @@ impl OrderBookExchangeSimulator {
         }
         self.advance_to(update.timestamp);
         let resting_side = opposite_side(update.side);
+        if matches!(self.queue_model, QueueModel::PendleAmm) {
+            // Pendle AMM holds no resting simulated orders; the swap's
+            // MultiLevelBookUpdate updates `level_book` in the same packet.
+            return;
+        }
         if matches!(self.queue_model, QueueModel::Levels(_) | QueueModel::Clmm) {
             let price = if matches!(self.queue_model, QueueModel::Clmm) {
                 level_venue::clmm_degross_price(resting_side, update.price, self.clmm_fee_rate())
@@ -1330,6 +1343,12 @@ impl OrderBookExchangeSimulator {
         if self.level_book.feed().is_kraken_futures && order.price * order.size > 20_000_000.0 {
             rejection = Some(RejectReason::MaximumOrderNotional);
         }
+        if rejection.is_none()
+            && matches!(self.queue_model, QueueModel::PendleAmm)
+            && (!pending.immediate_or_cancel || pending.post_only)
+        {
+            rejection = Some(RejectReason::PassiveOrderUnsupported);
+        }
         if rejection.is_none() && pending.post_only {
             rejection = self
                 .crossed_liquidity(order.side, order.price)
@@ -1463,7 +1482,7 @@ impl OrderBookExchangeSimulator {
                         )
                     },
                 ),
-                QueueModel::Levels(_) => {
+                QueueModel::Levels(_) | QueueModel::PendleAmm => {
                     self.level_book
                         .next_crossed_level(side, limit_price)
                         .map(|(key, available)| {
@@ -1579,7 +1598,7 @@ impl OrderBookExchangeSimulator {
     ) -> Option<CrossedRealLiquidity> {
         match self.queue_model {
             QueueModel::OrderByOrder => self.crossed_real_liquidity(taker_side, limit_price),
-            QueueModel::Levels(_) | QueueModel::Clmm => {
+            QueueModel::Levels(_) | QueueModel::Clmm | QueueModel::PendleAmm => {
                 self.level_book.crossed_liquidity(taker_side, limit_price)
             }
         }
@@ -1603,7 +1622,9 @@ impl OrderBookExchangeSimulator {
                     self.level_book.visible_quantity(key),
                 )),
             ),
-            QueueModel::Clmm => (None, Some(LevelQueuePosition::cleared())),
+            QueueModel::Clmm | QueueModel::PendleAmm => {
+                (None, Some(LevelQueuePosition::cleared()))
+            }
         }
     }
 

@@ -3906,6 +3906,318 @@ fn clmm_ioc_degrosses_fee_and_resting_limit_fills_without_queue_ahead() {
 }
 
 #[test]
+fn pendle_amm_ioc_walks_fee_inclusive_levels_and_rejects_passive_orders() {
+    let instrument = "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C";
+    assert!(OrderBookExchangeSimulator::simulates(&InstrumentId::from(
+        instrument
+    )));
+    assert!(OrderBookExchangeSimulator::simulates(&InstrumentId::from(
+        "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C"
+    )));
+
+    let mut simulator = OrderBookExchangeSimulator::new(
+        instrument,
+        OrderBookExchangeSimulatorConfig::new(0, 0)
+            .with_fees(monte_execution::FeeBps::new(0.0, 0.0).unwrap()),
+    );
+    simulator.on_book_snapshot(&BookSnapshot {
+        instrument: InstrumentId::from(instrument),
+        timestamp: 1,
+        bids: vec![
+            monte_core::BookLevel::new(0.9942, 150.0).into(),
+            monte_core::BookLevel::new(0.9939, 300.0).into(),
+        ],
+        asks: vec![
+            monte_core::BookLevel::new(0.9945, 100.0).into(),
+            monte_core::BookLevel::new(0.9948, 200.0).into(),
+        ],
+        curves: None,
+    });
+
+    // IOC buy walks multiple fee-inclusive marginal levels without de-grossing
+    // and without double-charging fees; remainder beyond limit_price expires.
+    let ioc_buy = InternalOrderId::from("pendle-ioc-buy");
+    simulator
+        .submit(SubmitOrderRequest {
+            timestamp: 2,
+            internal_order_id: ioc_buy.clone(),
+            actor_id: ActorId::from("Aggressor:a1"),
+            instrument: InstrumentId::from(instrument),
+            side: Side::Buy,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price: 0.9948,
+            quantity: 350.0,
+            post_only: false,
+            reference_price: None,
+        })
+        .unwrap();
+    simulator.advance_to(2);
+    let buy_events = simulator.poll_order_events();
+    let fills: Vec<(f64, f64, f64)> = buy_events
+        .iter()
+        .filter_map(|e| match e {
+            OrderEvent::Filled {
+                price,
+                quantity,
+                fee_quote,
+                ..
+            } => Some((*price, *quantity, *fee_quote)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills.len(), 2, "{buy_events:?}");
+    assert!((fills[0].0 - 0.9945).abs() < 1e-12);
+    assert!((fills[0].1 - 100.0).abs() < 1e-9);
+    assert_eq!(fills[0].2, 0.0);
+    assert!((fills[1].0 - 0.9948).abs() < 1e-12);
+    assert!((fills[1].1 - 200.0).abs() < 1e-9);
+    assert_eq!(fills[1].2, 0.0);
+    assert!(
+        buy_events
+            .iter()
+            .any(|e| matches!(e, OrderEvent::Expired { internal_order_id, .. } if *internal_order_id == ioc_buy)),
+        "unfilled IOC remainder must expire: {buy_events:?}"
+    );
+
+    // A second IOC at the same pool state cannot re-consume the exhausted ask levels.
+    let ioc_repeat = InternalOrderId::from("pendle-ioc-repeat");
+    simulator
+        .submit(SubmitOrderRequest {
+            timestamp: 2,
+            internal_order_id: ioc_repeat.clone(),
+            actor_id: ActorId::from("Aggressor:a1"),
+            instrument: InstrumentId::from(instrument),
+            side: Side::Buy,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price: 0.9948,
+            quantity: 50.0,
+            post_only: false,
+            reference_price: None,
+        })
+        .unwrap();
+    simulator.advance_to(2);
+    let repeat_events = simulator.poll_order_events();
+    assert!(
+        !repeat_events
+            .iter()
+            .any(|e| matches!(e, OrderEvent::Filled { .. })),
+        "exhausted AMM levels must not double-fill before pool redraw: {repeat_events:?}"
+    );
+    assert!(
+        repeat_events.iter().any(|e| matches!(
+            e,
+            OrderEvent::Expired { internal_order_id, .. } if *internal_order_id == ioc_repeat
+        )),
+        "{repeat_events:?}"
+    );
+
+    // Passive GTC and PostOnly orders must be rejected on Pendle AMM.
+    for (id_str, post_only) in [("pendle-gtc", false), ("pendle-post-only", true)] {
+        let id = InternalOrderId::from(id_str);
+        simulator
+            .submit(SubmitOrderRequest {
+                timestamp: 3,
+                internal_order_id: id.clone(),
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from(instrument),
+                side: Side::Buy,
+                order_type: OrderType::Limit,
+                time_in_force: TimeInForce::Gtc,
+                price: 0.9940,
+                quantity: 10.0,
+                post_only,
+                reference_price: None,
+            })
+            .unwrap();
+        simulator.advance_to(3);
+        let events = simulator.poll_order_events();
+        assert!(
+            matches!(
+                events.as_slice(),
+                [OrderEvent::Rejected {
+                    internal_order_id,
+                    reason: monte_execution::RejectReason::InvalidOrder(reason),
+                    ..
+                }] if *internal_order_id == id && reason == "passive_order_unsupported"
+            ),
+            "{events:?}"
+        );
+    }
+
+    // Public trades on Pendle AMM are a no-op; IOC sell still walks bid levels.
+    simulator.on_trade_update(
+        &InstrumentId::from(instrument),
+        &TradeUpdate::new(4, Side::Sell, 0.9942, 50.0),
+    );
+    assert!(simulator.poll_order_events().is_empty());
+
+    let ioc_sell = InternalOrderId::from("pendle-ioc-sell");
+    simulator
+        .submit(SubmitOrderRequest {
+            timestamp: 5,
+            internal_order_id: ioc_sell.clone(),
+            actor_id: ActorId::from("Aggressor:a1"),
+            instrument: InstrumentId::from(instrument),
+            side: Side::Sell,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price: 0.9942,
+            quantity: 50.0,
+            post_only: false,
+            reference_price: None,
+        })
+        .unwrap();
+    simulator.advance_to(5);
+    let sell_events = simulator.poll_order_events();
+    assert!(
+        sell_events.iter().any(|e| matches!(
+            e,
+            OrderEvent::Filled {
+                internal_order_id,
+                price,
+                quantity,
+                fee_quote,
+                ..
+            } if *internal_order_id == ioc_sell
+                && (*price - 0.9942).abs() < 1e-12
+                && (*quantity - 50.0).abs() < 1e-9
+                && *fee_quote == 0.0
+        )),
+        "{sell_events:?}"
+    );
+
+    // Next-block MultiLevelBookUpdate redraw replenishes liquidity at new prices.
+    simulator.on_market_data_update(&MarketDataUpdate::multi_level_book_update(
+        instrument,
+        MultiLevelBookUpdate::new(
+            6,
+            vec![
+                BookUpdate::new(6, Side::Sell, 0.9945, 100.0, 0.0),
+                BookUpdate::new(6, Side::Sell, 0.9948, 200.0, 0.0),
+                BookUpdate::new(6, Side::Sell, 0.9946, 0.0, 120.0),
+            ],
+        ),
+    ));
+    let ioc_redraw = InternalOrderId::from("pendle-ioc-redraw");
+    simulator
+        .submit(SubmitOrderRequest {
+            timestamp: 7,
+            internal_order_id: ioc_redraw.clone(),
+            actor_id: ActorId::from("Aggressor:a1"),
+            instrument: InstrumentId::from(instrument),
+            side: Side::Buy,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price: 0.9946,
+            quantity: 60.0,
+            post_only: false,
+            reference_price: None,
+        })
+        .unwrap();
+    simulator.advance_to(7);
+    let redraw_events = simulator.poll_order_events();
+    assert!(
+        redraw_events.iter().any(|e| matches!(
+            e,
+            OrderEvent::Filled {
+                internal_order_id,
+                price,
+                quantity,
+                fee_quote,
+                ..
+            } if *internal_order_id == ioc_redraw
+                && (*price - 0.9946).abs() < 1e-12
+                && (*quantity - 60.0).abs() < 1e-9
+                && *fee_quote == 0.0
+        )),
+        "{redraw_events:?}"
+    );
+
+    // At maturity, an empty BookSnapshot clears the book so IOC swaps expire with 0 fills.
+    simulator.on_book_snapshot(&BookSnapshot {
+        instrument: InstrumentId::from(instrument),
+        timestamp: 8,
+        bids: vec![],
+        asks: vec![],
+        curves: None,
+    });
+    let ioc_expired = InternalOrderId::from("pendle-ioc-expired");
+    simulator
+        .submit(SubmitOrderRequest {
+            timestamp: 9,
+            internal_order_id: ioc_expired.clone(),
+            actor_id: ActorId::from("Aggressor:a1"),
+            instrument: InstrumentId::from(instrument),
+            side: Side::Buy,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price: 0.9999,
+            quantity: 10.0,
+            post_only: false,
+            reference_price: None,
+        })
+        .unwrap();
+    simulator.advance_to(9);
+    let expired_events = simulator.poll_order_events();
+    assert!(
+        !expired_events
+            .iter()
+            .any(|e| matches!(e, OrderEvent::Filled { .. })),
+        "expired market must not fill: {expired_events:?}"
+    );
+
+    // Explicit non-zero taker fee override applies cleanly on top of level prices.
+    let mut fee_sim = OrderBookExchangeSimulator::new(
+        instrument,
+        OrderBookExchangeSimulatorConfig::new(0, 0)
+            .with_fees(monte_execution::FeeBps::new(0.0, 2.0).unwrap()),
+    );
+    fee_sim.on_book_snapshot(&BookSnapshot {
+        instrument: InstrumentId::from(instrument),
+        timestamp: 1,
+        bids: vec![],
+        asks: vec![monte_core::BookLevel::new(0.995, 100.0).into()],
+        curves: None,
+    });
+    let ioc_fee = InternalOrderId::from("pendle-ioc-fee");
+    fee_sim
+        .submit(SubmitOrderRequest {
+            timestamp: 2,
+            internal_order_id: ioc_fee.clone(),
+            actor_id: ActorId::from("Aggressor:a1"),
+            instrument: InstrumentId::from(instrument),
+            side: Side::Buy,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price: 0.995,
+            quantity: 100.0,
+            post_only: false,
+            reference_price: None,
+        })
+        .unwrap();
+    fee_sim.advance_to(2);
+    let fee_events = fee_sim.poll_order_events();
+    assert!(
+        fee_events.iter().any(|e| matches!(
+            e,
+            OrderEvent::Filled {
+                internal_order_id,
+                price,
+                quantity,
+                fee_quote,
+                ..
+            } if *internal_order_id == ioc_fee
+                && (*price - 0.995).abs() < 1e-12
+                && (*quantity - 100.0).abs() < 1e-9
+                && (*fee_quote - 0.995 * 100.0 * 0.0002).abs() < 1e-9
+        )),
+        "{fee_events:?}"
+    );
+}
+
+#[test]
 fn only_shared_latency_adds_lighter_speed_bumps() {
     let premium = Some(LighterAccountType::Premium);
     let base = OrderBookExchangeSimulatorConfig::new(12, 12);

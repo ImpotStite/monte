@@ -2499,6 +2499,10 @@ fn strategy_validation_applies_each_actors_venue_rules() {
         "actors[0].post_only: CRYSTAL only accepts post-only resting orders",
     );
     StrategyConfig::from_json(&on("CRYSTAL.MONUSDC", ", \"post_only\": true")).unwrap();
+    assert_validation_message_contains(
+        StrategyConfig::from_json(&on("PENDLE.143.PT_SUSDE_28JAN2027_9BF15C", "")),
+        "actors[0]: PENDLE is an AMM pool that only accepts IOC swaps and does not support a Quoter",
+    );
 }
 
 /// The error a rejected config must report: which path (validation or JSON
