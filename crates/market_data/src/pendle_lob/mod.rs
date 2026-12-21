@@ -61,7 +61,17 @@ struct InstrumentRuntime {
     config: InstrumentConfig,
     live: LiveBatcher,
     writer: BackgroundAvroWriter,
-    last_received_ns: i64,
+    receive_floor_ns: i64,
+}
+
+impl InstrumentRuntime {
+    fn flush(&mut self) -> Result<()> {
+        self.live.flush();
+        // Replay groups rows by receive time. Preserve ties within a batch,
+        // but never merge an older queued fill into a published envelope.
+        self.receive_floor_ns = self.receive_floor_ns.saturating_add(1);
+        self.writer.release()
+    }
 }
 
 fn new_background(
@@ -142,7 +152,7 @@ impl App {
                 config: inst.clone(),
                 live,
                 writer,
-                last_received_ns: 0,
+                receive_floor_ns: 0,
             });
         }
         Ok(Self {
@@ -198,7 +208,7 @@ impl App {
                     let min_received_ns = self.last_rotation_ns;
                     for item in batch {
                         let inst = &mut self.instruments[item.target_index];
-                        record_trade(inst, item.received_ns, min_received_ns, item.fill);
+                        record_trade(inst, item.received_ns, min_received_ns, item.block_ns, item.fill);
                         if !touched.contains(&item.target_index) {
                             touched.push(item.target_index);
                         }
@@ -302,8 +312,7 @@ impl App {
 
     fn flush_all(&mut self) -> Result<()> {
         for inst in &mut self.instruments {
-            inst.live.flush();
-            inst.writer.release()?;
+            inst.flush()?;
         }
         Ok(())
     }
@@ -438,15 +447,22 @@ fn record_snapshot(
 ) {
     let received_ns = raw_received_ns
         .max(min_received_ns)
-        .max(inst.last_received_ns);
-    inst.last_received_ns = received_ns;
+        .max(inst.receive_floor_ns);
+    inst.receive_floor_ns = received_ns;
     let payload: PendleLobPayload = LevelPayload::Snapshot { bids, asks };
     let updates = payload.live_updates(ArchivedTradeSide::Aggressor);
     let sequence_number = inst.live.add(received_ns, received_ns, None, updates);
     let symbol = inst.config.instrument_symbol.clone();
     let precision = i32::from(inst.config.precision_decimal);
     inst.writer.hold_with(received_ns, move || {
-        encode_avro_event(sequence_number, received_ns, &symbol, precision, payload)
+        encode_avro_event(
+            sequence_number,
+            received_ns,
+            received_ns,
+            &symbol,
+            precision,
+            payload,
+        )
     });
 }
 
@@ -454,12 +470,13 @@ fn record_trade(
     inst: &mut InstrumentRuntime,
     raw_received_ns: i64,
     min_received_ns: i64,
+    block_ns: i64,
     fill: fills::NormalizedFill,
 ) {
     let received_ns = raw_received_ns
         .max(min_received_ns)
-        .max(inst.last_received_ns);
-    inst.last_received_ns = received_ns;
+        .max(inst.receive_floor_ns);
+    inst.receive_floor_ns = received_ns;
     let payload: PendleLobPayload = LevelPayload::Trade {
         side: fill.side,
         price: fill.price,
@@ -467,26 +484,40 @@ fn record_trade(
         trade_id: fill.trade_id,
         extra: (),
     };
-    let updates = payload.live_updates(ArchivedTradeSide::Aggressor);
-    let sequence_number = inst.live.add(received_ns, received_ns, None, updates);
+    // One envelope can hold fills from several blocks. Preserve each
+    // trade's own pricing time even when they share a receive timestamp.
+    let mut update = monte_engine::MarketDataUpdate::trade_update(
+        inst.live.instrument_id().clone(),
+        monte_feed::TradeUpdate::new(received_ns as u64, fill.side, fill.price, fill.size),
+    );
+    update.header.venue_timestamp_ns = (block_ns != received_ns).then_some(block_ns as u64);
+    let updates = crate::live_publish::live_updates_from_market_data_updates(vec![update]);
+    let sequence_number = inst.live.add(block_ns, received_ns, None, updates);
     let symbol = inst.config.instrument_symbol.clone();
     let precision = i32::from(inst.config.precision_decimal);
     inst.writer.hold_with(received_ns, move || {
-        encode_avro_event(sequence_number, received_ns, &symbol, precision, payload)
+        encode_avro_event(
+            sequence_number,
+            block_ns,
+            received_ns,
+            &symbol,
+            precision,
+            payload,
+        )
     });
 }
 
 fn flush_targets(targets: &[usize], instruments: &mut [InstrumentRuntime]) -> Result<()> {
     for &idx in targets {
         let inst = &mut instruments[idx];
-        inst.live.flush();
-        inst.writer.release()?;
+        inst.flush()?;
     }
     Ok(())
 }
 
 fn encode_avro_event(
     sequence_number: i64,
+    event_ns: i64,
     received_ns: i64,
     symbol: &str,
     precision_decimal: i32,
@@ -495,7 +526,7 @@ fn encode_avro_event(
     Value::Record(vec![
         ("eventType".to_owned(), payload.event_type()),
         ("sequenceNumber".to_owned(), Value::Long(sequence_number)),
-        ("timestampNs".to_owned(), Value::Long(received_ns)),
+        ("timestampNs".to_owned(), Value::Long(event_ns)),
         ("receivedTimestampNs".to_owned(), Value::Long(received_ns)),
         ("symbol".to_owned(), Value::String(symbol.to_owned())),
         ("precisionDecimal".to_owned(), Value::Int(precision_decimal)),

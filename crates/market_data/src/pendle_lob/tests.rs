@@ -714,7 +714,6 @@ fn onchain_order_filled_v2_streams_live_and_replays_matching_nats_byte_for_byte(
     )])));
 
     let yt_addr = "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd";
-    let yt_word = format!("0x000000000000000000000000{}", &yt_addr[2..]);
     let fill_topic = order_filled_v2_topic().to_owned();
     let index_topic = yt_new_interest_index_topic().to_owned();
     let head_calls = Arc::new(AtomicU64::new(0));
@@ -732,7 +731,8 @@ fn onchain_order_filled_v2_streams_live_and_replays_matching_nats_byte_for_byte(
     //   SY_FOR_PT OrderFilledV2 at logIndex 0x4 (900 SY -> 990 accountingAsset, 1000 PT -> 0.99).
     // - Block 102: no NewInterestIndex in block (simulating an off-watch AMM bump),
     //   eth_call refreshes pyIndex to 1.20e18, PT_FOR_SY OrderFilledV2 (800 SY -> 960 accountingAsset,
-    //   1000 PT -> 0.96).
+    //   1000 PT -> 0.96). Block 103 repeats the fill in the same poll,
+    //   with a distinct block timestamp but the same receive time.
     let rpc_url = runtime.block_on(serve_json(move |_, body| {
         let method = body
             .get("method")
@@ -740,7 +740,7 @@ fn onchain_order_filled_v2_streams_live_and_replays_matching_nats_byte_for_byte(
             .unwrap_or_default();
         let id = body.get("id").cloned().unwrap_or(json!(1));
         if method == "eth_getLogs"
-            && body["params"][0]["fromBlock"].as_str() == Some("0x65")
+            && body["params"][0]["blockHash"].as_str().is_some_and(|h| h.ends_with("0101"))
             && body["params"][0]["topics"][0]
                 .as_str()
                 .is_some_and(|t| t.eq_ignore_ascii_case(&fill_topic))
@@ -766,9 +766,10 @@ fn onchain_order_filled_v2_streams_live_and_replays_matching_nats_byte_for_byte(
                 let h100 = "0x0000000000000000000000000000000000000000000000000000000000000100";
                 let h101 = "0x0000000000000000000000000000000000000000000000000000000000000101";
                 let h102 = "0x0000000000000000000000000000000000000000000000000000000000000102";
+                let h103 = "0x0000000000000000000000000000000000000000000000000000000000000103";
                 let h99 = "0x0000000000000000000000000000000000000000000000000000000000000099";
                 let hdr = |num: &str, hash: &str, parent: &str| {
-                    json!({"number": num, "hash": hash, "parentHash": parent})
+                    json!({"number": num, "hash": hash, "parentHash": parent, "timestamp": num})
                 };
                 match tag {
                     "latest" => {
@@ -776,87 +777,56 @@ fn onchain_order_filled_v2_streams_live_and_replays_matching_nats_byte_for_byte(
                         match n {
                             0 => hdr("0x64", h100, h99), // 100
                             1 | 2 => hdr("0x65", h101, h100), // 101 (twice so transient -32602 retries)
-                            _ => hdr("0x66", h102, h101), // 102
+                            _ => hdr("0x67", h103, h102), // 102 and 103 together
                         }
                     }
                     "0x64" => hdr("0x64", h100, h99),
                     "0x65" => hdr("0x65", h101, h100),
                     "0x66" => hdr("0x66", h102, h101),
+                    "0x67" => hdr("0x67", h103, h102),
                     _ => JsonValue::Null,
                 }
             }
             "eth_call" => {
                 let n = eth_calls_rpc.fetch_add(1, Ordering::SeqCst);
-                let idx = if n == 0 {
-                    1_000_000_000_000_000_000u128
-                } else {
-                    1_200_000_000_000_000_000u128
+                if n == 1 {
+                    // Historical state is temporarily unavailable. A retry at
+                    // latest would see a future index of 1.25 instead of 1.20.
+                    return (200, json!({"jsonrpc":"2.0","id":id,"error":{
+                        "code": -32000, "message":"state temporarily unavailable"
+                    }}));
+                }
+                let idx = match body["params"][1].as_str() {
+                    Some("latest") if n == 0 => 1_000_000_000_000_000_000u128,
+                    _ if body["params"][1]["blockHash"].as_str().is_some_and(|h| h.ends_with("0102"))
+                        && body["params"][1]["requireCanonical"] == true => 1_200_000_000_000_000_000,
+                    _ => 1_250_000_000_000_000_000,
                 };
                 json!(format!("0x{idx:064x}"))
             }
             "eth_getLogs" => {
                 let filter = &body["params"][0];
-                let from_block = filter["fromBlock"].as_str().unwrap_or_default();
+                let hash = filter["blockHash"].as_str().unwrap();
                 let topic0 = filter["topics"][0].as_str().unwrap_or_default();
-                let word = |v: u128| format!("{v:064x}");
-                let addr = |s: &str| format!("{:0>64}", s.trim_start_matches("0x"));
                 if topic0.eq_ignore_ascii_case(&fill_topic) {
-                    if from_block == "0x65" {
-                        let data = format!(
-                            "0x{}{}{}{}{}{}{}",
-                            addr("0xd1279361528c3c4588506e1746f81175dfa5f64e"),
-                            word(900_000_000_000_000_000_000),   // netInputFromMaker
-                            word(1_000_000_000_000_000_000_000), // netOutputToMaker (PT)
-                            word(1_000_000_000_000_000_000),     // feeAmount
-                            word(900_000_000_000_000_000_000),   // notionalVolume (SY)
-                            addr("0x1111111111111111111111111111111111111111"),
-                            addr("0x888888888889758f76e7103c6cbf23abbf58f946"),
-                        );
-                        json!([{
-                            "address": monte_venues::pendle_lob::LIMIT_ROUTER,
-                            "topics": [
-                                fill_topic,
-                                format!("0x{:064x}", 1u64),
-                                format!("0x{:064x}", 0u64), // SY_FOR_PT -> PT Sell / YT Buy
-                                yt_word,
-                            ],
-                            "data": data,
-                            "blockNumber": "0x65",
-                            "transactionIndex": "0x0",
-                            "logIndex": "0x4",
-                            "transactionHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                            "removed": false,
-                        }])
-                    } else if from_block == "0x66" {
-                        let data = format!(
-                            "0x{}{}{}{}{}{}{}",
-                            addr("0xd1279361528c3c4588506e1746f81175dfa5f64e"),
-                            word(1_000_000_000_000_000_000_000), // netInputFromMaker (PT)
-                            word(800_000_000_000_000_000_000),   // netOutputToMaker
-                            word(1_000_000_000_000_000_000),     // feeAmount
-                            word(800_000_000_000_000_000_000),   // notionalVolume (SY)
-                            addr("0x1111111111111111111111111111111111111111"),
-                            addr("0x888888888889758f76e7103c6cbf23abbf58f946"),
-                        );
-                        json!([{
-                            "address": monte_venues::pendle_lob::LIMIT_ROUTER,
-                            "topics": [
-                                fill_topic,
-                                format!("0x{:064x}", 2u64),
-                                format!("0x{:064x}", 1u64), // PT_FOR_SY -> PT Buy / YT Sell
-                                yt_word,
-                            ],
-                            "data": data,
-                            "blockNumber": "0x66",
-                            "transactionIndex": "0x0",
-                            "logIndex": "0x1",
-                            "transactionHash": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                            "removed": false,
-                        }])
+                    let amount = 1_000_000_000_000_000_000_000;
+                    if hash.ends_with("0101") {
+                        json!([make_susde_fill_log(
+                            "0x65", hash, &format!("0x{}", "a".repeat(64)), "0x4", 0,
+                            900_000_000_000_000_000_000, amount, 900_000_000_000_000_000_000,
+                        )])
                     } else {
-                        json!([])
+                        let (number, tx) = if hash.ends_with("0102") {
+                            ("0x66", "b")
+                        } else {
+                            ("0x67", "c")
+                        };
+                        json!([make_susde_fill_log(
+                            number, hash, &format!("0x{}", tx.repeat(64)), "0x1", 1,
+                            amount, 800_000_000_000_000_000_000, 800_000_000_000_000_000_000,
+                        )])
                     }
-                } else if topic0.eq_ignore_ascii_case(&index_topic) && from_block == "0x65" {
+                } else if topic0.eq_ignore_ascii_case(&index_topic) && hash.ends_with("0101") {
                     // pyIndex updated to 1.10e18 BEFORE logIndex 0x4 on block 101 only
                     json!([{
                         "address": yt_addr,
@@ -903,8 +873,22 @@ fn onchain_order_filled_v2_streams_live_and_replays_matching_nats_byte_for_byte(
             let reader = HistoricalMarketDataReader::new(Some(root.join("market_data"))).unwrap();
 
             for (inst_name, expected_trades) in [
-                (SUSDE_PT, vec![(Side::Sell, 0.99_f64), (Side::Buy, 0.96_f64)]),
-                (SUSDE_YT, vec![(Side::Buy, 0.01_f64), (Side::Sell, 0.04_f64)]),
+                (
+                    SUSDE_PT,
+                    vec![
+                        (Side::Sell, 0.99_f64),
+                        (Side::Buy, 0.96_f64),
+                        (Side::Buy, 0.96_f64),
+                    ],
+                ),
+                (
+                    SUSDE_YT,
+                    vec![
+                        (Side::Buy, 0.01_f64),
+                        (Side::Sell, 0.04_f64),
+                        (Side::Sell, 0.04_f64),
+                    ],
+                ),
             ] {
                 let instrument = InstrumentId::from(inst_name);
                 let live_packets: Vec<_> = payloads
@@ -926,6 +910,23 @@ fn onchain_order_filled_v2_streams_live_and_replays_matching_nats_byte_for_byte(
                     live_packets, replayed,
                     "{inst_name}: live envelopes must match Avro replay byte for byte"
                 );
+                let block_times: Vec<_> = replayed
+                    .iter()
+                    .flat_map(|p| p.updates())
+                    .filter(|u| u.as_trade_update().is_some())
+                    .map(|u| {
+                        assert!(u.timestamp() >= before_ns);
+                        u.header.venue_timestamp_ns
+                    })
+                    .collect();
+                assert_eq!(
+                    block_times,
+                    [
+                        Some(101_000_000_000),
+                        Some(102_000_000_000),
+                        Some(103_000_000_000)
+                    ]
+                );
                 let trades: Vec<_> = replayed
                     .iter()
                     .flat_map(|p| p.updates())
@@ -937,6 +938,7 @@ fn onchain_order_filled_v2_streams_live_and_replays_matching_nats_byte_for_byte(
                     "{inst_name}: expected {} replayed fills, got {trades:?}",
                     expected_trades.len()
                 );
+                assert_eq!(trades[1].timestamp, trades[2].timestamp);
                 for (trade, (expected_side, expected_price)) in
                     trades.iter().zip(expected_trades.iter())
                 {
@@ -1129,6 +1131,7 @@ fn delayed_fill_across_segment_rotation_does_not_reopen_finalized_segment() {
         &mut app.instruments[0],
         stale_fill_ts,
         app.last_rotation_ns,
+        stale_fill_ts,
         NormalizedFill {
             side: Side::Sell,
             price: 0.99,
@@ -1186,7 +1189,7 @@ fn delayed_fill_across_segment_rotation_does_not_reopen_finalized_segment() {
         let h99 = "0x0000000000000000000000000000000000000000000000000000000000000099";
         let h100 = "0x0000000000000000000000000000000000000000000000000000000000000100";
         let h101 = "0x0000000000000000000000000000000000000000000000000000000000000101";
-        let hdr = |n: &str, h: &str, p: &str| json!({"number": n, "hash": h, "parentHash": p});
+        let hdr = |n: &str, h: &str, p: &str| json!({"number": n, "hash": h, "parentHash": p, "timestamp": n});
         let result = match method {
             "eth_chainId" => json!("0x8f"),
             "eth_getCode" => json!("0x60806040"),
@@ -1205,8 +1208,8 @@ fn delayed_fill_across_segment_rotation_does_not_reopen_finalized_segment() {
             },
             "eth_getLogs" => {
                 let topic0 = body["params"][0]["topics"][0].as_str().unwrap_or_default();
-                let from_block = body["params"][0]["fromBlock"].as_str().unwrap_or_default();
-                if topic0.eq_ignore_ascii_case(&fill_topic) && from_block == "0x65" {
+                let hash = body["params"][0]["blockHash"].as_str().unwrap_or_default();
+                if topic0.eq_ignore_ascii_case(&fill_topic) && hash == h101 {
                     json!([make_susde_fill_log(
                         "0x65",
                         h101,
@@ -1217,7 +1220,7 @@ fn delayed_fill_across_segment_rotation_does_not_reopen_finalized_segment() {
                         1_000_000_000_000_000_000_000,
                         980_000_000_000_000_000_000,
                     )])
-                } else if topic0.eq_ignore_ascii_case(&index_topic) && from_block == "0x65" {
+                } else if topic0.eq_ignore_ascii_case(&index_topic) && hash == h101 {
                     // Delay index fetch across the 1-second segment rotation boundary.
                     std::thread::sleep(Duration::from_millis(1_300));
                     json!([make_susde_index_log(
@@ -1244,6 +1247,9 @@ fn delayed_fill_across_segment_rotation_does_not_reopen_finalized_segment() {
             ("PENDLE_LOB_FILLS_POLL_MS", Some("50")),
             ("RPC_URL", Some(&rpc_url)),
             ("RPC_WEBSOCKET_URL", None),
+            // The mock sends one image. Keep the book watchdog beyond the
+            // two-second run so it cannot race the rotation test's shutdown.
+            ("PENDLE_LOB_SILENCE_SECONDS", Some("5")),
             ("SEGMENT_SECONDS", Some("1")),
             ("RUN_SECONDS", Some("2")),
         ],
@@ -1323,7 +1329,7 @@ fn unacknowledged_ws_subscribe_falls_back_to_http_polling_without_stalling_fills
         let h99 = "0x0000000000000000000000000000000000000000000000000000000000000099";
         let h100 = "0x0000000000000000000000000000000000000000000000000000000000000100";
         let h101 = "0x0000000000000000000000000000000000000000000000000000000000000101";
-        let hdr = |n: &str, h: &str, p: &str| json!({"number": n, "hash": h, "parentHash": p});
+        let hdr = |n: &str, h: &str, p: &str| json!({"number": n, "hash": h, "parentHash": p, "timestamp": n});
         let result = match method {
             "eth_chainId" => json!("0x8f"),
             "eth_getCode" => json!("0x60806040"),
@@ -1342,8 +1348,8 @@ fn unacknowledged_ws_subscribe_falls_back_to_http_polling_without_stalling_fills
             },
             "eth_getLogs" => {
                 let topic0 = body["params"][0]["topics"][0].as_str().unwrap_or_default();
-                let from_block = body["params"][0]["fromBlock"].as_str().unwrap_or_default();
-                if topic0.eq_ignore_ascii_case(&fill_topic) && from_block == "0x65" {
+                let hash = body["params"][0]["blockHash"].as_str().unwrap_or_default();
+                if topic0.eq_ignore_ascii_case(&fill_topic) && hash == h101 {
                     json!([make_susde_fill_log(
                         "0x65",
                         h101,
@@ -1354,7 +1360,7 @@ fn unacknowledged_ws_subscribe_falls_back_to_http_polling_without_stalling_fills
                         1_000_000_000_000_000_000_000,
                         970_000_000_000_000_000_000,
                     )])
-                } else if topic0.eq_ignore_ascii_case(&index_topic) && from_block == "0x65" {
+                } else if topic0.eq_ignore_ascii_case(&index_topic) && hash == h101 {
                     json!([make_susde_index_log(
                         "0x65",
                         "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
@@ -1438,7 +1444,7 @@ fn same_height_replacement_block_rescans_canonical_fills_and_deduplicates() {
         let h101b = "0x000000000000000000000000000000000000000000000000000000000001010b";
         let tx_a = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let tx_b = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        let hdr = |n: &str, h: &str, p: &str| json!({"number": n, "hash": h, "parentHash": p});
+        let hdr = |n: &str, h: &str, p: &str| json!({"number": n, "hash": h, "parentHash": p, "timestamp": n});
         let result = match method {
             "eth_chainId" => json!("0x8f"),
             "eth_getCode" => json!("0x60806040"),
@@ -1464,46 +1470,27 @@ fn same_height_replacement_block_rescans_canonical_fills_and_deduplicates() {
             },
             "eth_getLogs" => {
                 let topic0 = body["params"][0]["topics"][0].as_str().unwrap_or_default();
-                let from_block = body["params"][0]["fromBlock"].as_str().unwrap_or_default();
-                let cur_phase = phase_rpc.load(Ordering::SeqCst);
-                if topic0.eq_ignore_ascii_case(&fill_topic) && from_block == "0x65" {
-                    if cur_phase <= 2 {
-                        json!([make_susde_fill_log(
-                            "0x65",
-                            h101a,
-                            tx_a,
-                            "0x4",
-                            0,
-                            990_000_000_000_000_000_000,
-                            1_000_000_000_000_000_000_000,
-                            990_000_000_000_000_000_000,
-                        )])
+                let hash = body["params"][0]["blockHash"].as_str().unwrap_or_default();
+                if topic0.eq_ignore_ascii_case(&fill_topic) && [h101a, h101b].contains(&hash) {
+                    // Two identical events in tx_a are legitimate. Both shift by
+                    // one log in the replacement, which also includes tx_b.
+                    let fill_a = |idx: &str| make_susde_fill_log(
+                        "0x65", hash, tx_a, idx, 0,
+                        990_000_000_000_000_000_000,
+                        1_000_000_000_000_000_000_000,
+                        990_000_000_000_000_000_000,
+                    );
+                    if hash == h101a {
+                        json!([fill_a("0x4"), fill_a("0x5")])
                     } else {
-                        // Replacement block 101b keeps tx_a (must deduplicate) and adds tx_b.
-                        json!([
-                            make_susde_fill_log(
-                                "0x65",
-                                h101b,
-                                tx_a,
-                                "0x4",
-                                0,
-                                990_000_000_000_000_000_000,
-                                1_000_000_000_000_000_000_000,
-                                990_000_000_000_000_000_000,
-                            ),
-                            make_susde_fill_log(
-                                "0x65",
-                                h101b,
-                                tx_b,
-                                "0x6",
-                                1,
-                                1_000_000_000_000_000_000_000,
-                                970_000_000_000_000_000_000,
-                                970_000_000_000_000_000_000,
-                            )
-                        ])
+                        json!([fill_a("0x5"), fill_a("0x6"), make_susde_fill_log(
+                            "0x65", hash, tx_b, "0x7", 1,
+                            1_000_000_000_000_000_000_000,
+                            970_000_000_000_000_000_000,
+                            970_000_000_000_000_000_000,
+                        )])
                     }
-                } else if topic0.eq_ignore_ascii_case(&index_topic) && from_block == "0x65" {
+                } else if topic0.eq_ignore_ascii_case(&index_topic) && [h101a, h101b].contains(&hash) {
                     json!([make_susde_index_log(
                         "0x65",
                         tx_a,
@@ -1546,11 +1533,12 @@ fn same_height_replacement_block_rescans_canonical_fills_and_deduplicates() {
                 .collect();
             assert_eq!(
                 trades.len(),
-                2,
+                3,
                 "replacement block fill must be captured and duplicate tx_a skipped: {trades:?}"
             );
             assert!((trades[0].price - 0.99).abs() < 1e-12);
-            assert!((trades[1].price - 0.97).abs() < 1e-12);
+            assert!((trades[1].price - 0.99).abs() < 1e-12);
+            assert!((trades[2].price - 0.97).abs() < 1e-12);
         },
     );
 }
@@ -1619,12 +1607,10 @@ fn ws_ahead_of_http_empty_logs_does_not_skip_block() {
     let index_topic = yt_new_interest_index_topic().to_owned();
     let block101_calls = Arc::new(AtomicU64::new(0));
     let block101_calls_rpc = block101_calls.clone();
-    // Simulate both kinds of Geth head skew:
-    // 1. Initially HTTP latest is 100 while WS already announced 101 (and
-    //    eth_getLogs for 101 would return Ok([]) with no error).
-    // 2. On the first poll after HTTP latest reaches 101, eth_getLogs hits a
-    //    lagging replica returning Ok([]) and eth_getBlockByNumber("0x65")
-    //    returns null; the cursor must NOT advance to 101 until verified.
+    let missing_header = AtomicBool::new(true);
+    // After one missing header a fresh replica serves every header.
+    // A lagging replica would return
+    // an empty range, but reports an unknown block for a hash-bound request.
     let rpc_url = runtime.block_on(serve_json(move |_, body| {
         let method = body
             .get("method")
@@ -1635,7 +1621,7 @@ fn ws_ahead_of_http_empty_logs_does_not_skip_block() {
         let h100 = "0x0000000000000000000000000000000000000000000000000000000000000100";
         let h101 = "0x0000000000000000000000000000000000000000000000000000000000000101";
         let tx_c = "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
-        let hdr = |n: &str, h: &str, p: &str| json!({"number": n, "hash": h, "parentHash": p});
+        let hdr = |n: &str, h: &str, p: &str| json!({"number": n, "hash": h, "parentHash": p, "timestamp": n});
         let caught_up = http_caught_up_rpc.load(Ordering::SeqCst);
         let result = match method {
             "eth_chainId" => json!("0x8f"),
@@ -1651,7 +1637,7 @@ fn ws_ahead_of_http_empty_logs_does_not_skip_block() {
                 }
                 "0x64" => hdr("0x64", h100, h99),
                 "0x65" => {
-                    if caught_up && block101_calls_rpc.load(Ordering::SeqCst) >= 2 {
+                    if caught_up && !missing_header.swap(false, Ordering::SeqCst) {
                         hdr("0x65", h101, h100)
                     } else {
                         JsonValue::Null
@@ -1661,12 +1647,13 @@ fn ws_ahead_of_http_empty_logs_does_not_skip_block() {
             },
             "eth_getLogs" => {
                 let topic0 = body["params"][0]["topics"][0].as_str().unwrap_or_default();
-                let from_block = body["params"][0]["fromBlock"].as_str().unwrap_or_default();
-                if topic0.eq_ignore_ascii_case(&fill_topic) && from_block == "0x65" {
+                let hash = body["params"][0]["blockHash"].as_str().unwrap_or_default();
+                if topic0.eq_ignore_ascii_case(&fill_topic) && hash == h101 {
                     let call = block101_calls_rpc.fetch_add(1, Ordering::SeqCst) + 1;
                     if !caught_up || call == 1 {
-                        // Silent Geth-style empty response while lagging!
-                        json!([])
+                        return (200, json!({"jsonrpc":"2.0","id":id,"error":{
+                            "code": -32000, "message":"unknown block"
+                        }}));
                     } else {
                         json!([make_susde_fill_log(
                             "0x65",
@@ -1679,7 +1666,7 @@ fn ws_ahead_of_http_empty_logs_does_not_skip_block() {
                             980_000_000_000_000_000_000,
                         )])
                     }
-                } else if topic0.eq_ignore_ascii_case(&index_topic) && from_block == "0x65" {
+                } else if topic0.eq_ignore_ascii_case(&index_topic) && hash == h101 {
                     json!([make_susde_index_log(
                         "0x65",
                         tx_c,
@@ -1710,6 +1697,7 @@ fn ws_ahead_of_http_empty_logs_does_not_skip_block() {
         |root| {
             let before_ns = (now_timestamp_ns().unwrap() - 60_000_000_000) as u64;
             run_until_done(&runtime, run_from_env).unwrap();
+            assert_eq!(block101_calls.load(Ordering::SeqCst), 2);
             let after_ns = (now_timestamp_ns().unwrap() + 60_000_000_000) as u64;
             let reader = HistoricalMarketDataReader::new(Some(root.join("market_data"))).unwrap();
             let replayed = reader
@@ -1727,5 +1715,363 @@ fn ws_ahead_of_http_empty_logs_does_not_skip_block() {
             );
             assert!((trades[0].price - 0.98).abs() < 1e-12);
         },
+    );
+}
+
+#[tokio::test]
+async fn advancing_http_cursor_stays_live_behind_ws_then_times_out_when_stalled() {
+    use super::fills::{ChainFillConfig, WatchedTarget, spawn_fill_watchers};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        socket.next().await.unwrap().unwrap();
+        for msg in [
+            json!({"jsonrpc":"2.0","id":1,"result":"0xsub1"}),
+            json!({"jsonrpc":"2.0","method":"eth_subscription","params":{
+                "subscription":"0xsub1","result":{"number":"0x200"}
+            }}),
+        ] {
+            socket
+                .send(Message::Text(msg.to_string().into()))
+                .await
+                .unwrap();
+        }
+        while socket.next().await.is_some() {}
+    });
+    let height = Arc::new(AtomicU64::new(100));
+    let next = height.clone();
+    let http_url = serve_json(move |_, body| {
+        let result = match body["method"].as_str().unwrap() {
+            "eth_chainId" => json!("0x8f"),
+            "eth_getCode" => json!("0x6080"),
+            "eth_call" => json!(format!("0x{:064x}", 1_000_000_000_000_000_000u128)),
+            "eth_getBlockByNumber" => {
+                let tag = body["params"][0].as_str().unwrap();
+                let n = if tag == "latest" {
+                    next.fetch_add(1, Ordering::SeqCst).min(116)
+                } else {
+                    u64::from_str_radix(&tag[2..], 16).unwrap()
+                };
+                json!({"number": format!("0x{n:x}"), "timestamp": format!("0x{n:x}"),
+                    "hash":format!("0x{n:064x}"), "parentHash":format!("0x{:064x}",n-1)})
+            }
+            "eth_getLogs" => json!([]),
+            method => panic!("unexpected {method}"),
+        };
+        (200, json!({"jsonrpc":"2.0","id":1,"result":result}))
+    })
+    .await;
+    let mut rx = spawn_fill_watchers(vec![ChainFillConfig {
+        chain_id: 143,
+        limit_router: monte_venues::pendle_lob::LIMIT_ROUTER.to_owned(),
+        http_url,
+        ws_url: Some(ws_url),
+        poll_interval: Duration::from_millis(50),
+        max_block_range: 100,
+        silence_limit: Duration::from_millis(400),
+        ws_subscribe_timeout: Duration::from_secs(1),
+        targets: vec![WatchedTarget {
+            target_index: 0,
+            sy_address: "0xd1279361528c3c4588506e1746f81175dfa5f64e".to_owned(),
+            yt_address: "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd".to_owned(),
+            pt_decimals: 18,
+            token_kind: monte_venues::pendle::definition::PendleTokenKind::Pt,
+        }],
+    }])
+    .unwrap();
+    let err = tokio::time::timeout(Duration::from_secs(4), rx.recv())
+        .await
+        .expect("a stalled cursor must time out")
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        height.load(Ordering::SeqCst) > 116,
+        "watcher failed while advancing: {err:#}"
+    );
+    assert!(
+        err.to_string().contains("silent") || err.to_string().contains("lagged"),
+        "{err:#}"
+    );
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Probe {
+    Fork,
+    Index,
+    Stall,
+    Quiet,
+}
+
+async fn run_probe(case: Probe) {
+    use super::fills::{
+        ChainFillConfig, WatchedTarget, order_filled_v2_topic, spawn_fill_watchers,
+    };
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let ws_url = if case == Probe::Quiet {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.next().await.unwrap().unwrap();
+            ws.send(Message::Text(
+                json!({"jsonrpc":"2.0","id":1,"result":"0xsub1"})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+            while ws.next().await.is_some() {}
+        });
+        Some(url)
+    } else {
+        None
+    };
+    let calls = Arc::new(AtomicU64::new(0));
+    let scans = Arc::new(AtomicU64::new(0));
+    let c = calls.clone();
+    let l = scans.clone();
+    let ancestor_probes = AtomicU64::new(0);
+    let http_url = serve_json(move |_, body| {
+        let id = body["id"].clone();
+        let hash = |n: u64, fork: u64| format!("0x{:064x}", fork * 1000 + n);
+        let hdr = |n: u64, fork: u64| {
+            json!({"number":format!("0x{n:x}"), "timestamp":format!("0x{n:x}"),
+                "hash":hash(n,fork),"parentHash":hash(n-1,if n==100 {0}else{fork})})
+        };
+        let result = match body["method"].as_str().unwrap() {
+            "eth_chainId" => json!("0x8f"),
+            "eth_getCode" => json!("0x6080"),
+            "eth_call" => {
+                // The number-only call is routed to fork A. Branch B has a different index.
+                let wrong = case == Probe::Index
+                    && body["params"][1] != json!({"blockHash":hash(101,1),"requireCanonical":true});
+                let idx = if wrong {
+                    1_100_000_000_000_000_000u128
+                } else {
+                    1_000_000_000_000_000_000
+                };
+                json!(format!("0x{idx:064x}"))
+            }
+            "eth_getBlockByNumber" => {
+                let tag = body["params"][0].as_str().unwrap();
+                if tag == "latest" {
+                    let i = c.fetch_add(1, Ordering::SeqCst);
+                    match case {
+                        Probe::Fork => match i {
+                            0 => hdr(99, 0),
+                            1 => hdr(100, 0),
+                            _ => hdr(102, 1),
+                        },
+                        Probe::Stall => hdr(100 + i % 2, 0),
+                        Probe::Index => hdr(100 + i.min(1), 1),
+                        Probe::Quiet => hdr(100, 0),
+                    }
+                } else {
+                    let n = u64::from_str_radix(&tag[2..], 16).unwrap();
+                    // First two number reads return A100 for the original scan and stale ancestor check.
+                    let fork = match case {
+                        Probe::Fork
+                            if n == 100 && ancestor_probes.fetch_add(1, Ordering::SeqCst) < 2 =>
+                        {
+                            0
+                        }
+                        Probe::Fork if n >= 100 => 1,
+                        Probe::Index => 1,
+                        _ => 0,
+                    };
+                    hdr(n, fork)
+                }
+            }
+            "eth_getLogs" => {
+                l.fetch_add(1, Ordering::SeqCst);
+                if case == Probe::Stall {
+                    return (
+                        200,
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"block unavailable"}}),
+                    );
+                }
+                let n = if case == Probe::Fork { 100 } else { 101 };
+                let target = hash(n, 1);
+                if body["params"][0]["blockHash"] == target
+                    && body["params"][0]["topics"][0] == order_filled_v2_topic()
+                {
+                    let fill = make_susde_fill_log(
+                        &format!("0x{n:x}"),
+                        &target,
+                        &hash(888, 1),
+                        "0x4",
+                        0,
+                        900_000_000_000_000_000_000,
+                        1_000_000_000_000_000_000_000,
+                        900_000_000_000_000_000_000,
+                    );
+                    json!([fill])
+                } else {
+                    json!([])
+                }
+            }
+            x => panic!("unexpected {x}"),
+        };
+        (200, json!({"jsonrpc":"2.0","id":id,"result":result}))
+    })
+    .await;
+    let mut rx = spawn_fill_watchers(vec![ChainFillConfig {
+        chain_id: 143,
+        limit_router: monte_venues::pendle_lob::LIMIT_ROUTER.into(),
+        http_url,
+        ws_url,
+        poll_interval: Duration::from_millis(if case == Probe::Quiet { 1200 } else { 50 }),
+        silence_limit: Duration::from_secs(1),
+        ws_subscribe_timeout: Duration::from_secs(1),
+        max_block_range: 100,
+        targets: vec![WatchedTarget {
+            target_index: 0,
+            sy_address: "0xd1279361528c3c4588506e1746f81175dfa5f64e".into(),
+            yt_address: "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd".into(),
+            pt_decimals: 18,
+            token_kind: monte_venues::pendle::definition::PendleTokenKind::Pt,
+        }],
+    }])
+    .unwrap();
+    let msg = tokio::time::timeout(Duration::from_millis(1800), rx.recv()).await;
+    let heads = calls.load(Ordering::SeqCst);
+    let logs = scans.load(Ordering::SeqCst);
+    match case {
+        Probe::Fork | Probe::Index => {
+            let batch = msg
+                .unwrap_or_else(|_| {
+                    panic!("missed fill after {heads} heads and {logs} log queries")
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(batch[0].fill.price, 0.9);
+        }
+        Probe::Stall => assert!(
+            matches!(msg, Ok(Some(Err(_)))),
+            "no timeout after {heads} heads and {logs} failed scans"
+        ),
+        Probe::Quiet => assert!(
+            msg.is_err(),
+            "healthy provider stopped after {heads} heads: {msg:?}"
+        ),
+    }
+}
+#[tokio::test]
+async fn stale_ancestor_cannot_skip_a_replacement_block() {
+    run_probe(Probe::Fork).await
+}
+#[tokio::test]
+async fn historical_index_uses_the_fill_fork() {
+    run_probe(Probe::Index).await
+}
+#[tokio::test]
+async fn stale_http_heads_do_not_reset_stalled_scan_timeout() {
+    run_probe(Probe::Stall).await
+}
+#[tokio::test]
+async fn quiet_ws_allows_http_poll_after_silence_limit() {
+    run_probe(Probe::Quiet).await
+}
+#[test]
+fn separately_flushed_snapshot_and_delayed_trade_replay_separately() {
+    use super::fills::NormalizedFill;
+
+    use monte_core::Side;
+
+    let tmp = std::env::temp_dir().join(format!(
+        "monte_pendle_lob_rotation_clamp_{}",
+        now_timestamp_ns().unwrap()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let schema = Box::leak(Box::new(
+        apache_avro::Schema::parse_str(include_str!("../../schemas/pendle_lob_event.avsc"))
+            .unwrap(),
+    ));
+    let def = MarketDefinition {
+        schema_version: 1,
+        instrument: SUSDE_PT.to_owned(),
+        chain_id: 143,
+        token_kind: monte_venues::pendle::definition::PendleTokenKind::Pt,
+        market_address: SUSDE_MARKET.to_owned(),
+        sy_address: "0xd1279361528c3c4588506e1746f81175dfa5f64e".to_owned(),
+        pt_address: "0x39148079bca3abf3f3b40f6f1c1b1ae1f2927d13".to_owned(),
+        yt_address: "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd".to_owned(),
+        accounting_asset_address: "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34".to_owned(),
+        pt_symbol: "PT-sUSDE-28JAN2027".to_owned(),
+        sy_symbol: "SY-sUSDE".to_owned(),
+        accounting_asset_symbol: "USDe".to_owned(),
+        pt_decimals: 18,
+        sy_decimals: 18,
+        accounting_asset_decimals: 18,
+        expiry: 1_801_094_400,
+        precision_decimal: 3,
+    };
+    let inst_cfg = super::config::InstrumentConfig::from_definition(&def).unwrap();
+    let cfg = super::config::Config {
+        data_dir: tmp.join("pendlelob"),
+        ws_url: "ws://127.0.0.1:1".to_owned(),
+        run_seconds: None,
+        segment_duration: Some(Duration::from_secs(1)),
+        avro_codec: crate::recorder_common::AvroCodecChoice::Null,
+        silence_limit: Duration::from_secs(5),
+        instruments: vec![inst_cfg],
+        fill_chains: Vec::new(),
+    };
+    let mut app = super::App::from_config_with_publisher(
+        cfg,
+        schema,
+        crate::live_publish::BestEffortNatsPublisher::disabled(),
+    )
+    .unwrap();
+    let base_ns = (now_timestamp_ns().unwrap() / 1_000_000_000 + 2) * 1_000_000_000;
+    let snap_ts = base_ns + 100_000_000;
+    let stale_fill_ts = snap_ts - 1;
+    super::record_snapshot(
+        &mut app.instruments[0],
+        snap_ts,
+        app.last_rotation_ns,
+        vec![crate::level_events::Level {
+            price: 0.99,
+            size: 100.0,
+        }],
+        vec![crate::level_events::Level {
+            price: 0.995,
+            size: 100.0,
+        }],
+    );
+    app.flush_all().unwrap();
+    super::record_trade(
+        &mut app.instruments[0],
+        stale_fill_ts,
+        app.last_rotation_ns,
+        stale_fill_ts,
+        NormalizedFill {
+            side: Side::Sell,
+            price: 0.99,
+            size: 50.0,
+            trade_id: "0xstale:0".to_owned(),
+        },
+    );
+    app.flush_all().unwrap();
+    app.close_writers().unwrap();
+    let reader = HistoricalMarketDataReader::new(Some(tmp.clone())).unwrap();
+    let replayed = reader
+        .load_packets(
+            &InstrumentId::from(SUSDE_PT),
+            (base_ns - 1_000_000_000) as u64,
+            (base_ns + 5_000_000_000) as u64,
+        )
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert_eq!(app.instruments[0].live.sequences_taken(), 2);
+    assert_eq!(
+        replayed.len(),
+        2,
+        "two separately flushed envelopes should replay as two packets"
     );
 }

@@ -24,6 +24,8 @@
 //!   fill of each block, so watching `NewInterestIndex` on fill blocks keeps
 //!   `pyIndex` exact with zero per-fill `eth_call`s.
 
+mod blocks;
+
 use crate::evm_rpc::{EvmRpcClient, RpcLog, parse_hex_u64, parse_new_head_message};
 use crate::onchain::resolve::RpcViews;
 use crate::pendle::events::yt_new_interest_index_topic;
@@ -42,7 +44,7 @@ use num_traits::{ToPrimitive, Zero};
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use tokio::sync::mpsc;
 use tokio::time::{Duration, Instant, interval};
 
@@ -55,7 +57,7 @@ static ORDER_FILLED_V2_TOPIC: LazyLock<String> = LazyLock::new(|| {
 static SCALE_1E18: LazyLock<BigUint> =
     LazyLock::new(|| BigUint::from(1_000_000_000_000_000_000u128));
 
-/// Bounded `(tx_hash, log_index)` deduplication ring against shallow reorgs.
+/// Number of recently published fill identities retained across shallow reorgs.
 const DEDUP_CAPACITY: usize = 4_096;
 /// Maximum canonical block history retained for shallow reorg detection.
 const REORG_LOOKBACK: usize = 16;
@@ -133,6 +135,7 @@ pub(crate) struct NormalizedFill {
 pub(super) struct DispatchedFill {
     pub(super) target_index: usize,
     pub(super) received_ns: i64,
+    pub(super) block_ns: i64,
     pub(super) fill: NormalizedFill,
 }
 
@@ -163,6 +166,7 @@ pub(super) struct ChainFillConfig {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RpcBlockHeader {
+    timestamp: String,
     number: String,
     hash: String,
     parent_hash: String,
@@ -170,6 +174,7 @@ struct RpcBlockHeader {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct BlockHeader {
+    timestamp_ns: i64,
     number: u64,
     hash: String,
     parent_hash: String,
@@ -377,9 +382,21 @@ pub(crate) fn normalize_fill(
     }))
 }
 
+// A reorg can move a transaction behind unrelated logs. Match the event
+// content within the transaction, including its occurrence number when a
+// transaction emits identical fills. Keep the block log index for tradeId.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct FillEvent {
+    tx_hash: String,
+    topics: Vec<String>,
+    data: String,
+}
+
+type FillIdentity = (Arc<FillEvent>, usize);
+
 struct Deduplicator {
-    order: VecDeque<(String, u64)>,
-    seen: HashSet<(String, u64)>,
+    order: VecDeque<FillIdentity>,
+    seen: HashSet<FillIdentity>,
 }
 
 impl Deduplicator {
@@ -390,8 +407,7 @@ impl Deduplicator {
         }
     }
 
-    fn insert(&mut self, tx_hash: String, log_index: u64) -> bool {
-        let key = (tx_hash, log_index);
+    fn insert(&mut self, key: FillIdentity) -> bool {
         if !self.seen.insert(key.clone()) {
             return false;
         }
@@ -407,7 +423,7 @@ impl Deduplicator {
 
 enum BlockLog {
     NewIndex { yt: String, py_index: BigUint },
-    Fill(RawOrderFilledV2),
+    Fill(RawOrderFilledV2, FillIdentity),
 }
 
 enum FillPollError {
@@ -462,6 +478,10 @@ async fn fetch_block_header(
         return Ok(None);
     };
     Ok(Some(BlockHeader {
+        timestamp_ns: parse_hex_u64(&raw.timestamp)?
+            .checked_mul(1_000_000_000)
+            .and_then(|ns| i64::try_from(ns).ok())
+            .context("invalid block timestamp")?,
         number: parse_hex_u64(&raw.number)?,
         hash: raw.hash.to_ascii_lowercase(),
         parent_hash: raw.parent_hash.to_ascii_lowercase(),
@@ -620,7 +640,7 @@ async fn watch_chain_fills(
     let mut py_indices = seed_py_indices(&rpc, cfg.chain_id, &yt_addresses).await?;
     let mut dedup = Deduplicator::new();
     let mut last_rpc_ok = Instant::now();
-    let mut pending_ws_head: Option<u64> = None;
+    let mut pending_head: Option<u64> = None;
 
     let mut ws_sub = if rpc.has_websocket() {
         match tokio::time::timeout(
@@ -655,16 +675,9 @@ async fn watch_chain_fills(
     loop {
         let should_poll = if let Some((ws, sub_id)) = ws_sub.as_mut() {
             tokio::select! {
-                _ = poll.tick() => {
-                    if last_rpc_ok.elapsed() > cfg.silence_limit {
-                        bail!(
-                            "{VENUE} chain {} fill RPC silent for {:?}",
-                            cfg.chain_id,
-                            last_rpc_ok.elapsed()
-                        );
-                    }
-                    true
-                }
+                // A quiet socket is normal. Give HTTP a chance to report
+                // progress before deciding whether outstanding work stalled.
+                _ = poll.tick() => true,
                 frame = ws.next() => {
                     let parsed = match frame {
                         Some(Ok(msg)) => parse_new_head_message(msg, sub_id),
@@ -679,7 +692,7 @@ async fn watch_chain_fills(
                     };
                     match parsed {
                         Ok(Some(ws_head)) => {
-                            pending_ws_head = Some(pending_ws_head.map_or(ws_head, |cur| cur.max(ws_head)));
+                            pending_head = Some(pending_head.map_or(ws_head, |cur| cur.max(ws_head)));
                             true
                         }
                         Ok(None) => false,
@@ -724,6 +737,10 @@ async fn watch_chain_fills(
             }
         };
 
+        // Remember work announced by either transport. A stale HTTP
+        // replica returning the committed height cannot erase a failed scan.
+        pending_head = Some(pending_head.map_or(http_head.number, |n| n.max(http_head.number)));
+
         let scan_plan = match resolve_scan_start(
             &rpc,
             cfg.chain_id,
@@ -744,18 +761,18 @@ async fn watch_chain_fills(
         };
 
         let Some((scan_from, mut rewind_ancestor)) = scan_plan else {
-            if pending_ws_head.is_some_and(|w| w > http_head.number) {
+            if pending_head.is_some_and(|w| w > http_head.number) {
                 if last_rpc_ok.elapsed() > cfg.silence_limit {
                     bail!(
-                        "{VENUE} chain {} HTTP head {} lagged WS head {:?} past silence limit {:?}",
+                        "{VENUE} chain {} HTTP head {} lagged observed head {:?} past silence limit {:?}",
                         cfg.chain_id,
                         http_head.number,
-                        pending_ws_head,
+                        pending_head,
                         cfg.silence_limit
                     );
                 }
             } else {
-                pending_ws_head = None;
+                pending_head = None;
                 last_rpc_ok = Instant::now();
             }
             continue;
@@ -765,6 +782,11 @@ async fn watch_chain_fills(
         let mut applied_rewind = false;
         while from <= http_head.number {
             let to = (from + cfg.max_block_range - 1).min(http_head.number);
+            let expected_parent = canonical_blocks
+                .iter()
+                .rev()
+                .find(|(height, _)| height.checked_add(1) == Some(from))
+                .map(|(_, hash)| hash.as_str());
             let expected_to_hash = (to == http_head.number).then_some(http_head.hash.as_str());
             match fetch_range_fills(
                 &rpc,
@@ -776,6 +798,7 @@ async fn watch_chain_fills(
                 &mut dedup,
                 from,
                 to,
+                expected_parent,
                 expected_to_hash,
             )
             .await
@@ -790,9 +813,11 @@ async fn watch_chain_fills(
                         to_header.number,
                         to_header.hash,
                     );
-                    if pending_ws_head.is_none_or(|w| to_header.number >= w) {
-                        pending_ws_head = None;
-                        last_rpc_ok = Instant::now();
+                    // A moving WS head can stay ahead even as every scan
+                    // succeeds. Only a lack of cursor progress is silence.
+                    last_rpc_ok = Instant::now();
+                    if pending_head.is_some_and(|w| to_header.number >= w) {
+                        pending_head = None;
                     }
                     if !fills.is_empty() && tx.send(Ok(fills)).await.is_err() {
                         return Ok(());
@@ -816,9 +841,9 @@ async fn fetch_py_index(
     rpc: &EvmRpcClient,
     chain_id: u64,
     yt: &str,
-    block_tag: &str,
+    block_tag: JsonValue,
 ) -> Result<BigUint> {
-    let views = RpcViews::new(rpc.clone(), JsonValue::String(block_tag.to_owned()));
+    let views = RpcViews::new(rpc.clone(), block_tag.clone());
     let raw = view(&views, yt, "pyIndexCurrent()", &[])
         .await
         .map_err(|err| anyhow!("{VENUE} chain {chain_id} YT {yt} pyIndexCurrent({block_tag}): {err}"))?;
@@ -842,7 +867,10 @@ async fn seed_py_indices(
 ) -> Result<HashMap<String, BigUint>> {
     let mut out = HashMap::with_capacity(yt_addresses.len());
     for yt in yt_addresses {
-        out.insert(yt.clone(), fetch_py_index(rpc, chain_id, yt, "latest").await?);
+        out.insert(
+            yt.clone(),
+            fetch_py_index(rpc, chain_id, yt, json!("latest")).await?,
+        );
     }
     Ok(out)
 }
@@ -858,105 +886,78 @@ async fn fetch_range_fills(
     dedup: &mut Deduplicator,
     from_block: u64,
     to_block: u64,
+    expected_parent: Option<&str>,
     expected_to_hash: Option<&str>,
 ) -> std::result::Result<(Vec<DispatchedFill>, BlockHeader), FillPollError> {
-    let fill_logs: Vec<RpcLog> = rpc
-        .rpc(
-            "eth_getLogs",
-            json!([{
-                "address": limit_router,
-                "fromBlock": format!("0x{from_block:x}"),
-                "toBlock": format!("0x{to_block:x}"),
-                "topics": [order_filled_v2_topic(), JsonValue::Null, JsonValue::Null, yt_topic_words],
-            }]),
-        )
-        .await
-        .with_context(|| {
-            format!(
-                "{VENUE} chain {chain_id} eth_getLogs(OrderFilledV2) {from_block}..={to_block} failed"
-            )
-        })
-        .map_err(FillPollError::Transient)?;
+    let headers = blocks::headers(
+        rpc,
+        chain_id,
+        from_block,
+        to_block,
+        expected_parent,
+        expected_to_hash,
+    )
+    .await
+    .map_err(FillPollError::Transient)?;
+    let to_header = headers[&to_block].clone();
+    let fill_logs = blocks::logs(
+        rpc,
+        chain_id,
+        &headers,
+        from_block..=to_block,
+        json!({
+            "address": limit_router,
+            "topics": [order_filled_v2_topic(), JsonValue::Null, JsonValue::Null, yt_topic_words],
+        }),
+    )
+    .await
+    .map_err(FillPollError::Transient)?;
 
-    // Confirm the HTTP endpoint actually has `to_block` on the expected chain
-    // before committing the cursor: Geth can answer `eth_getLogs` with an empty
-    // array instead of an error when a header is missing during head skew.
-    let to_tag = format!("0x{to_block:x}");
-    let Some(to_header) = fetch_block_header(rpc, chain_id, &to_tag)
-        .await
-        .map_err(FillPollError::Transient)?
-    else {
-        return Err(FillPollError::Transient(anyhow!(
-            "{VENUE} chain {chain_id} HTTP endpoint has not reached block {to_block}"
-        )));
-    };
-    if let Some(expected) = expected_to_hash
-        && to_header.hash != expected
-    {
-        return Err(FillPollError::Transient(anyhow!(
-            "{VENUE} chain {chain_id} block {to_block} hash changed during fill scan ({expected} -> {})",
-            to_header.hash
-        )));
-    }
-
+    let mut occurrences = HashMap::new();
+    let mut positions = HashSet::new();
     let mut raw_fills = Vec::new();
     let mut min_block = u64::MAX;
     let mut max_block = 0u64;
     let mut fill_yts = HashSet::new();
-    for log in &fill_logs {
-        if log.removed == Some(true) {
-            continue;
-        }
-        let raw = decode_order_filled_v2(log)?;
-        if raw.block_number == to_block
-            && let Some(log_hash) = log.block_hash.as_deref()
-            && !log_hash.eq_ignore_ascii_case(&to_header.hash)
+    for log in fill_logs {
+        let raw = decode_order_filled_v2(&log)?;
+        if !targets_by_yt.contains_key(&raw.yt_address)
+            || !positions.insert((raw.block_number, raw.log_index))
         {
-            return Err(FillPollError::Transient(anyhow!(
-                "{VENUE} chain {chain_id} block {to_block} log blockHash {log_hash} disagreed with canonical {}",
-                to_header.hash
-            )));
-        }
-        if !targets_by_yt.contains_key(&raw.yt_address) {
             continue;
         }
+        let event = Arc::new(FillEvent {
+            tx_hash: raw.tx_hash.clone(),
+            topics: log.topics.iter().map(|s| s.to_ascii_lowercase()).collect(),
+            data: log.data.to_ascii_lowercase(),
+        });
+        let count = occurrences.entry(event.clone()).or_insert(0);
+        *count += 1;
         min_block = min_block.min(raw.block_number);
         max_block = max_block.max(raw.block_number);
         fill_yts.insert(raw.yt_address.clone());
-        raw_fills.push(raw);
+        raw_fills.push((raw, (event, *count)));
     }
     if raw_fills.is_empty() {
         return Ok((Vec::new(), to_header));
     }
 
-    // Fetch YT.NewInterestIndex logs only on blocks that actually had fills,
-    // keeping pyIndex exact with zero per-fill eth_call overhead.
+    // Include intervening blocks: the index can change between fills.
     let mut yt_list: Vec<String> = fill_yts.into_iter().collect();
     yt_list.sort();
-    let index_logs: Vec<RpcLog> = rpc
-        .rpc(
-            "eth_getLogs",
-            json!([{
-                "address": yt_list,
-                "fromBlock": format!("0x{min_block:x}"),
-                "toBlock": format!("0x{max_block:x}"),
-                "topics": [yt_new_interest_index_topic()],
-            }]),
-        )
-        .await
-        .with_context(|| {
-            format!(
-                "{VENUE} chain {chain_id} eth_getLogs(NewInterestIndex) {min_block}..={max_block} failed"
-            )
-        })
-        .map_err(FillPollError::Transient)?;
+    let index_logs = blocks::logs(
+        rpc,
+        chain_id,
+        &headers,
+        min_block..=max_block,
+        json!({"address": yt_list, "topics": [yt_new_interest_index_topic()]}),
+    )
+    .await
+    .map_err(FillPollError::Transient)?;
 
     let mut merged: Vec<((u64, u64, u64), BlockLog)> =
         Vec::with_capacity(raw_fills.len() + index_logs.len());
     for log in &index_logs {
-        if log.removed == Some(true) {
-            continue;
-        }
         let block_number = parse_hex_u64(&log.block_number)?;
         let tx_index = parse_hex_u64(&log.transaction_index)?;
         let log_index = parse_hex_u64(&log.log_index)?;
@@ -966,9 +967,9 @@ async fn fetch_range_fills(
             BlockLog::NewIndex { yt, py_index },
         ));
     }
-    for raw in raw_fills {
+    for (raw, identity) in raw_fills {
         let key = (raw.block_number, raw.transaction_index, raw.log_index);
-        merged.push((key, BlockLog::Fill(raw)));
+        merged.push((key, BlockLog::Fill(raw, identity)));
     }
     merged.sort_by_key(|(pos, _)| *pos);
 
@@ -980,7 +981,7 @@ async fn fetch_range_fills(
     let mut first_index_pos: HashMap<&str, (u64, u64, u64)> = HashMap::new();
     for (pos, event) in &merged {
         match event {
-            BlockLog::Fill(raw) => {
+            BlockLog::Fill(raw, _) => {
                 first_fill_pos.entry(raw.yt_address.as_str()).or_insert(*pos);
             }
             BlockLog::NewIndex { yt, .. } => {
@@ -995,24 +996,18 @@ async fn fetch_range_fills(
         let index_pos = first_index_pos.get(yt.as_str()).copied();
         let needs_refresh = index_pos.is_none_or(|idx_pos| fill_pos < idx_pos);
         if needs_refresh {
-            let preferred_block = if index_pos.is_some() && min_block > 0 {
-                Some(min_block - 1)
+            // Use the same fork as the logs. If an index update follows
+            // this fill, read state before the first block in the range.
+            let first = &headers[&min_block];
+            let hash = if index_pos.is_some() && min_block > 0 {
+                &first.parent_hash
             } else {
-                Some(min_block)
+                &first.hash
             };
-            let refreshed = if let Some(target_block) = preferred_block {
-                let tag = format!("0x{target_block:x}");
-                match fetch_py_index(rpc, chain_id, yt, &tag).await {
-                    Ok(idx) => idx,
-                    Err(_) => fetch_py_index(rpc, chain_id, yt, "latest")
-                        .await
-                        .map_err(FillPollError::Transient)?,
-                }
-            } else {
-                fetch_py_index(rpc, chain_id, yt, "latest")
-                    .await
-                    .map_err(FillPollError::Transient)?
-            };
+            let tag = json!({"blockHash": hash, "requireCanonical": true});
+            let refreshed = fetch_py_index(rpc, chain_id, yt, tag)
+                .await
+                .map_err(FillPollError::Transient)?;
             py_indices.insert(yt.clone(), refreshed);
         }
     }
@@ -1026,8 +1021,8 @@ async fn fetch_range_fills(
             BlockLog::NewIndex { yt, py_index } => {
                 py_indices.insert(yt, py_index);
             }
-            BlockLog::Fill(raw) => {
-                if !dedup.insert(raw.tx_hash.clone(), raw.log_index) {
+            BlockLog::Fill(raw, identity) => {
+                if !dedup.insert(identity) {
                     continue;
                 }
                 let py_index = py_indices.get(&raw.yt_address).ok_or_else(|| {
@@ -1050,6 +1045,7 @@ async fn fetch_range_fills(
                         dispatched.push(DispatchedFill {
                             target_index: target.target_index,
                             received_ns,
+                            block_ns: headers[&raw.block_number].timestamp_ns,
                             fill,
                         });
                     }

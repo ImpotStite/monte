@@ -271,6 +271,14 @@ to the shared level-image queue engine:
   cached image so unchanged levels never drift across bucket boundaries and
   replenish consumed liquidity; once prices shift on a refresh, `pricing_ts`
   advances to the new snapshot timestamp.
+- **Trade pricing and priority:** Replay schedules trades on receive time. The simulator uses the recorded block time to recover trade APY, falling back to receive time for older rows. Within a bucket, it projects resting limits to the trade clock for prints and to the current pricing clock for crossing snapshots. Only marketable orders fill, best price first and FIFO at equal prices.
+- **Queue depth and refreshes:** Each snapshot replaces the full book, including
+  omitted levels beyond the deepest displayed price. Orders join behind public
+  quantity at their exact price. A print clears better depth and consumes up to
+  its size at the printed price. A print outside an order’s limit leaves its
+  queue unchanged. When the pricing clock changes, the simulator matches
+  unchanged and projected prices first. If the remaining slice counts agree
+  within a bucket, it pairs them in price order to allow for clock uncertainty.
 - **Monotonic canonical key:** the bucket maps to `1 / (1 + apy_q)` on `PT`
   and `apy_q / (1 + apy_q)` on `YT`, strictly preserving price ordering in
   `(0, 1)` on both sides while keeping `LevelBook` invariant across clock

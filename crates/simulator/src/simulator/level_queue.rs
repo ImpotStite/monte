@@ -500,6 +500,15 @@ impl LevelBook {
     }
 
     pub(super) fn apply_image_with_origin(&mut self, snapshot: &BookSnapshot, recorder: bool) {
+        self.apply_snapshot(snapshot, recorder, self.feed.images);
+    }
+
+    pub(super) fn apply_snapshot(
+        &mut self,
+        snapshot: &BookSnapshot,
+        recorder: bool,
+        partial: bool,
+    ) {
         // A recorder image repeats the latest book, which can still lag
         // prints. An invalidation already resets the book before reseeding.
         if recorder && self.feed.is_kalshi {
@@ -516,7 +525,7 @@ impl LevelBook {
         // what trades took from it since, until an image reaches it again. A
         // venue that sends changes has no such edge: its snapshot is the
         // whole book, so every level it holds is covered.
-        let images = self.feed.images;
+        let images = partial;
         let past_the_edge =
             move |key: &LevelKey| images && !image_reaches(*key, deepest_bid, deepest_ask);
         if self.feed.book_lead_ns > 0 {
@@ -767,6 +776,18 @@ impl LevelBook {
         if quantity <= QTY_EPSILON {
             return;
         }
+        self.apply_print_depth(timestamp, resting_side, price, quantity, batch);
+    }
+
+    // A valid print can clear better levels even if its exact price has no depth.
+    pub(super) fn apply_print_depth(
+        &mut self,
+        timestamp: Timestamp,
+        resting_side: Side,
+        price: f64,
+        quantity: f64,
+        batch: Option<Timestamp>,
+    ) {
         let mut inserted_traded = false;
         let may_have_better = match resting_side {
             Side::Buy => self.best_bid_bound.is_some_and(|b| b > price),
@@ -794,7 +815,7 @@ impl LevelBook {
             }
         }
         let key = LevelKey::new(resting_side, price);
-        if batch.is_some() || self.quantities.contains_key(&key) {
+        if quantity > QTY_EPSILON && (batch.is_some() || self.quantities.contains_key(&key)) {
             self.traded
                 .entry(key)
                 .or_default()

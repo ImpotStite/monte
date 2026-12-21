@@ -41,6 +41,8 @@ pub struct SimulatedOrder {
     /// every price-keyed venue, and holds the time-invariant canonical APY key
     /// on `PENDLELOB`.
     pub(crate) queue_price: f64,
+    /// Exact public price tracked through Pendle clock refreshes.
+    pub(crate) queue_slice_price: f64,
     /// Pricing clock timestamp active when `queue_price` was computed (used on
     /// `PENDLELOB` to project resting quotes at constant implied APY across
     /// Socket.IO clock refreshes).

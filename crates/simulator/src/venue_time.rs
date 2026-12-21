@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 /// whether the recording's clock quality suits their simulation.
 pub fn supports_venue_time(instrument: &InstrumentId) -> bool {
     // Chain replay uses block or checkpoint time only as a replay clock.
-    // HelloTrade and PENDLELOB record receive time alone.
+    // HelloTrade has no venue clock. PENDLELOB uses block time only for
+    // trade pricing because the book has no corresponding clock.
     let source = SourceExchange::from_instrument(instrument);
     !source.is_onchain()
         && !matches!(source, SourceExchange::HelloTrade | SourceExchange::PendleLob)

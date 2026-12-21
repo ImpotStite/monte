@@ -21,7 +21,7 @@
     {
       "name": "timestampNs",
       "type": "long",
-      "doc": "Event timestamp in Unix epoch nanoseconds. Equal to receivedTimestampNs because Socket.IO snapshots carry no server timestamp and on-chain OrderFilledV2 fills are timestamped when observed."
+      "doc": "Event timestamp in Unix epoch nanoseconds. Socket.IO snapshots use receivedTimestampNs. OrderFilledV2 fills use the block timestamp for price conversion. Replay schedules both by receivedTimestampNs."
     },
     {
       "name": "receivedTimestampNs",

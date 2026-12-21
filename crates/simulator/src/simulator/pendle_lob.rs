@@ -180,9 +180,17 @@ impl PendleLobModel {
 /// One exact-price depth slice inside an APY bucket.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct RealPriceSlice {
+    previous_price: Option<f64>,
     price: f64,
     quantity: f64,
     aggressed: f64,
+}
+
+impl RealPriceSlice {
+    fn carry_from(&mut self, old: &Self) {
+        self.previous_price = Some(old.price);
+        self.aggressed = old.aggressed.min(self.quantity);
+    }
 }
 
 /// Exact-price depth slices sharing one APY `LevelKey`, ordered best-to-worst
@@ -273,8 +281,8 @@ impl PendleLobState {
         &mut self,
         model: PendleLobModel,
         snapshot: &BookSnapshot,
-        level_book: &LevelBook,
     ) -> BookSnapshot {
+        let old_ts = self.pricing_timestamp(snapshot.timestamp);
         let (pricing_ts, clock_advanced) = self.update_pricing_timestamp(snapshot);
         let prev_buckets = std::mem::take(&mut self.buckets);
 
@@ -294,53 +302,62 @@ impl PendleLobState {
             &mut new_buckets,
         );
 
-        let mut prev_exact_aggressed: BTreeMap<(u8, u64), f64> = BTreeMap::new();
-        for (&key, prev) in &prev_buckets {
-            let side_rank = u8::from(key.side() == Side::Sell);
-            for slice in &prev.slices {
-                if slice.aggressed > QTY_EPSILON {
-                    *prev_exact_aggressed
-                        .entry((side_rank, slice.price.to_bits()))
-                        .or_insert(0.0) += slice.aggressed;
+        // Reserve unchanged prices first, including unconsumed ones. A surviving
+        // sibling must never inherit the consumption of a deleted slice.
+        let mut previous = BTreeMap::new();
+        for (&key, bucket) in &prev_buckets {
+            for slice in &bucket.slices {
+                previous.insert((key.side() == Side::Sell, slice.price.to_bits()), slice);
+            }
+        }
+        for (&key, bucket) in &mut new_buckets {
+            for slice in &mut bucket.slices {
+                if let Some(old) =
+                    previous.remove(&(key.side() == Side::Sell, slice.price.to_bits()))
+                {
+                    slice.carry_from(old);
                 }
             }
         }
-
-        for (&key, bucket) in &mut new_buckets {
-            let side_rank = u8::from(key.side() == Side::Sell);
-            if !clock_advanced {
-                for slice in &mut bucket.slices {
-                    let bits = slice.price.to_bits();
-                    if let Some(&prev_agg) = prev_exact_aggressed.get(&(side_rank, bits)) {
-                        slice.aggressed = prev_agg.min(slice.quantity);
+        if clock_advanced {
+            for (&key, bucket) in &mut new_buckets {
+                let Some(prev) = prev_buckets.get(&key) else {
+                    continue;
+                };
+                let mut unmatched: Vec<_> = prev
+                    .slices
+                    .iter()
+                    .filter(|old| {
+                        previous.contains_key(&(key.side() == Side::Sell, old.price.to_bits()))
+                    })
+                    .collect();
+                for slice in bucket
+                    .slices
+                    .iter_mut()
+                    .filter(|s| s.previous_price.is_none())
+                {
+                    if let Some(i) = unmatched.iter().position(|old| {
+                        (model.implied_price_at(old.price, old_ts, pricing_ts) - slice.price).abs()
+                            <= f64::EPSILON
+                    }) {
+                        slice.carry_from(unmatched.remove(i));
                     }
                 }
-            } else {
-                // First carry over exact unchanged prices (even if a tiny level
-                // shifted bucket), then distribute remaining bucket-level
-                // consumption across refreshed prices.
-                let mut carried_exact = 0.0;
-                for slice in &mut bucket.slices {
-                    let bits = slice.price.to_bits();
-                    if let Some(&prev_agg) = prev_exact_aggressed.get(&(side_rank, bits)) {
-                        let take = prev_agg.min(slice.quantity);
-                        slice.aggressed = take;
-                        carried_exact += take;
+                // Receipt time only approximates the backend clock. Constant-rate
+                // projection preserves rank when the remaining counts agree.
+                let remaining = bucket
+                    .slices
+                    .iter_mut()
+                    .filter(|s| s.previous_price.is_none());
+                if remaining.count() == unmatched.len() {
+                    for (slice, old) in bucket
+                        .slices
+                        .iter_mut()
+                        .filter(|s| s.previous_price.is_none())
+                        .zip(unmatched)
+                    {
+                        slice.carry_from(old);
                     }
-                }
-                let prev_aggressed = prev_buckets
-                    .get(&key)
-                    .map(|prev| prev.slices.iter().map(|s| s.aggressed).sum::<f64>())
-                    .unwrap_or_else(|| level_book.aggressed_at(key));
-                let mut carry = (prev_aggressed - carried_exact).max(0.0);
-                for slice in &mut bucket.slices {
-                    if carry <= QTY_EPSILON {
-                        break;
-                    }
-                    let room = (slice.quantity - slice.aggressed).max(0.0);
-                    let take = carry.min(room);
-                    slice.aggressed += take;
-                    carry -= take;
                 }
             }
         }
@@ -353,6 +370,72 @@ impl PendleLobState {
             asks,
             curves: None,
         }
+    }
+
+    // A full image establishes zero depth even beyond the last occupied price.
+    pub(super) fn queue_depth(&self, book: &LevelBook, key: LevelKey, price: f64) -> Option<f64> {
+        if book.awaiting_seed(key.side()) {
+            return None;
+        }
+        let Some(bucket) = self.buckets.get(&key) else {
+            return Some(0.0);
+        };
+        let mut skip = bucket.total_quantity - book.visible_quantity(key).unwrap_or_default();
+        for slice in &bucket.slices {
+            if slice.price == price {
+                return Some((slice.quantity - skip.max(0.0)).max(0.0));
+            }
+            skip -= slice.quantity;
+        }
+        Some(0.0)
+    }
+
+    pub(super) fn refreshed_price(&self, key: LevelKey, previous: f64, projected: f64) -> f64 {
+        let Some(bucket) = self.buckets.get(&key) else {
+            return projected;
+        };
+        bucket
+            .slices
+            .iter()
+            .find(|s| s.previous_price == Some(previous))
+            .or_else(|| {
+                bucket
+                    .slices
+                    .iter()
+                    .find(|s| (s.price - projected).abs() <= f64::EPSILON)
+            })
+            .map_or(projected, |s| s.price)
+    }
+
+    /// LevelBook accounts for prints as a best-first prefix. Remove everything
+    /// better than the print, but never spend excess volume on a worse slice.
+    pub(super) fn print_depletion(
+        &self,
+        book: &LevelBook,
+        key: LevelKey,
+        model: PendleLobModel,
+        print: f64,
+        ts: Timestamp,
+        size: f64,
+    ) -> (f64, Option<f64>) {
+        let Some(bucket) = self.buckets.get(&key) else {
+            return (0.0, None);
+        };
+        let mut skip = bucket.total_quantity - book.visible_quantity(key).unwrap_or_default();
+        let mut removed = 0.0;
+        for slice in &bucket.slices {
+            let visible = (slice.quantity - skip.max(0.0)).max(0.0);
+            skip -= slice.quantity;
+            let projected = model.implied_price_at(slice.price, self.pricing_timestamp(ts), ts);
+            if slice.price == print || (projected - print).abs() <= f64::EPSILON {
+                return (removed + size.min(visible), Some(slice.price));
+            }
+            if !limit_price_crosses_resting(key.side(), projected, print) {
+                break;
+            }
+            removed += visible;
+        }
+        (removed, None)
     }
 
     /// Record aggressive or passive-crossing consumption against one exact slice.
@@ -439,6 +522,7 @@ fn map_side(
                 price,
                 quantity,
                 aggressed: 0.0,
+                previous_price: None,
             })
             .collect();
         match side {
