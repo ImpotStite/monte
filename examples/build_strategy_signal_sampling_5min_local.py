@@ -56,7 +56,7 @@ def main() -> int:
 
     before = time.perf_counter()
     subprocess.run(
-        [str(SIGNAL_SAMPLING_BINARY), "--spec", str(SPEC_PATH)],
+        [str(SIGNAL_SAMPLING_BINARY), "--spec", str(SPEC_PATH), "--output-path", str(OUTPUT_PATH)],
         cwd=REPO_ROOT,
         env=env,
         text=True,

@@ -141,7 +141,7 @@ def main() -> int:
 
     signal_sampling_command = _join_remote_commands_in_dir(
         str(remote_sampling.config.repo_path),
-        [remote_sampling._remote_signal_sampling_command(remote_spec_path)],
+        [remote_sampling._remote_signal_sampling_command(remote_spec_path, remote_output_path)],
     )
     _, timing = run_phase(
         "remote_signal_sampling",
