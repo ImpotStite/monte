@@ -1044,17 +1044,24 @@ fn another_accounts_liquidation_filling_our_order_is_an_ordinary_fill() {
 fn a_lost_connection_rejects_what_never_went_out_and_settles_the_rest() {
     let mut orders = orders();
     let first = resting(&mut orders, "o1", 281_474_976_710_700);
-    orders
-        .submit(&submit("o2", Side::Buy, 0.0097, 2500.0), NOW)
-        .unwrap();
+    // A full burst of queued placements must not count toward a strategy stop.
+    for n in 2..=7 {
+        orders
+            .submit(&submit(&format!("o{n}"), Side::Buy, 0.0097, 2500.0), NOW)
+            .unwrap();
+    }
     let lost = orders.lose_connection(NOW);
-    assert!(matches!(
-        lost.as_slice(),
-        [OrderEvent::Rejected {
-            reason: RejectReason::NotSent(_),
-            ..
-        }]
-    ));
+    assert_eq!(lost.len(), 6);
+    for (n, event) in (2..=7).zip(&lost) {
+        assert!(matches!(
+            event,
+            OrderEvent::Rejected {
+                internal_order_id,
+                reason: RejectReason::Reconnecting(_),
+                ..
+            } if internal_order_id.as_str() == format!("o{n}")
+        ));
+    }
     assert!(orders.needs_nonce());
     orders.set_next_nonce(50);
     let cancel_all = orders.cancel_all_batch(0, NOW).unwrap();
@@ -3034,7 +3041,14 @@ fn split_keys_taker_saturation_does_not_block_maker_cancel() {
     o.cancel(&cancel("alo"));
     let batch = take(&mut o);
     assert_eq!(txs(&batch)[0].1["Nonce"], 41);
-    assert_eq!(o.lose_connection(NOW).len(), 1);
+    assert!(matches!(
+        o.lose_connection(NOW).as_slice(),
+        [OrderEvent::Rejected {
+            internal_order_id,
+            reason: RejectReason::Reconnecting(_),
+            ..
+        }] if internal_order_id.as_str() == "held"
+    ));
     assert!(!o.has_in_flight());
     assert!(!o.has_queued_requests());
 }

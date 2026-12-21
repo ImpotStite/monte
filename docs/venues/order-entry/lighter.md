@@ -100,7 +100,7 @@ Shutdown:
 | **Applied tx error** (duplicate cloid, invalid price) | Reject | Consumes nonce and rejects order |
 | **Rate limits / Volume Quota** (WS `23000`, HTTP `429`) | Backoff | `rate_limited` → strategy backoff |
 | **6-hour connection renewal** | Seamless | Only the subscribed primary renews its token. The taker socket stays open |
-| **Lost/silent WS or unknown send outcome** | Recoverable | Rejects submits meanwhile, reconnects, re-reads `nextNonce`, cancels by client ID on split keys or uses `CancelAllOrders` on a single key, settles open orders from active/inactive orders + trade history, and verifies position against trades |
+| **Lost/silent WS or unknown send outcome** | Recoverable | Rejects queued unsent placements and new submits during recovery as `Reconnecting` (cooldowns only), reconnects, re-reads `nextNonce`, cancels by client ID on split keys or uses `CancelAllOrders` on a single key, settles open orders from active/inactive orders + trade history, and verifies position against trades |
 | **Unknown fill or unexplained update/trade** | Fatal | Re-reads `nextNonce`, sends `CancelAllOrders` for the market, and stops |
 | **Account liquidation or deleverage** | Fatal | Sends `CancelAllOrders` and stops (fills against another account's liquidation are normal) |
 | **WS error or refused signature** | Fatal | Sends `CancelAllOrders` and stops |
