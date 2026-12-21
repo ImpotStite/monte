@@ -5523,7 +5523,14 @@ fn a_shared_cycle_holds_for_a_crossed_feed_the_shared_books_omit() {
             "the shared map holds a book only for the instrument the Quoter quotes"
         );
         engine
-            .on_shared_market_data_cycle(timestamp, 0, &[], &fair_values, &books, shared)
+            .on_shared_market_data_cycle(
+                timestamp,
+                0,
+                &[],
+                &fair_values,
+                &books,
+                SharedFeeds::for_batch(shared),
+            )
             .unwrap()
     };
 
@@ -5559,6 +5566,51 @@ fn a_shared_cycle_holds_for_a_crossed_feed_the_shared_books_omit() {
         crossed.order_requests
     );
     assert_eq!(crossed.order_requests.len(), 2);
+
+    // Return to the all-valid fast path. It must clear the prior crossing,
+    // including when another strategy's previously invalid feed recovers.
+    for instrument in ["REF.MONUSDC", "OTHER.MONUSDC"] {
+        shared.on_book_snapshot(BookSnapshot::new(
+            5,
+            instrument,
+            [FeedBookLevel::aggregate(99.0, 10_000.0)],
+            [FeedBookLevel::aggregate(101.0, 10_000.0)],
+        ));
+    }
+    shared_cycle(&mut engine, 6, &shared);
+    assert!(engine.crossed_feeds().is_empty());
+}
+
+#[test]
+fn batch_validity_does_not_approve_a_missing_reference_feed() {
+    let config = quoter_with_reference_feed_config("");
+    let options = RuntimeBuildOptions::new(0.01).with_strategy_id("Strategy:shared");
+    let registry = SignalRegistry::with_builtins();
+    let mut engine = StrategyEngine::from_config(&config, &options, &registry).unwrap();
+    let mut shared = MarketDataEngine::from_signal_configs(
+        &[],
+        [InstrumentId::from("KURU1.MONUSDC")],
+        &registry,
+    )
+    .unwrap();
+    shared.on_book_snapshot(BookSnapshot::new(
+        1,
+        "KURU1.MONUSDC",
+        [FeedBookLevel::aggregate(99.0, 10_000.0)],
+        [FeedBookLevel::aggregate(101.0, 10_000.0)],
+    ));
+    let books = shared.aggregate_books();
+    engine
+        .on_shared_time_clock_cycle(
+            2,
+            0,
+            &[],
+            &BTreeMap::new(),
+            &books,
+            SharedFeeds::for_batch(&shared),
+        )
+        .unwrap();
+    assert!(engine.held_for_unseeded_feeds);
 }
 
 /// [`quoter_with_reference_feed_config`] with the traded feed's settings
@@ -5818,7 +5870,14 @@ fn a_shared_cycle_quotes_an_empty_book_the_strategy_does_not_need() {
         let books = shared.aggregate_books_for(engine.actor_instruments());
         assert!(books.is_empty(), "the traded book has no levels");
         engine
-            .on_shared_market_data_cycle(timestamp, 0, notifications, &fair_values, &books, shared)
+            .on_shared_market_data_cycle(
+                timestamp,
+                0,
+                notifications,
+                &fair_values,
+                &books,
+                SharedFeeds::for_batch(shared),
+            )
             .unwrap()
     };
 

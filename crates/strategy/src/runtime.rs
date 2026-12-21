@@ -537,12 +537,10 @@ impl StrategyRuntime {
         force_all: bool,
         first_books: &[InstrumentId],
     ) -> Vec<OrderIntent> {
-        let mut projected_sell_quantities = self.working_sell_quantities();
         let mut intents = Vec::new();
 
         self.collect_actor_intents_phase(
             books,
-            &mut projected_sell_quantities,
             &mut intents,
             |signal_id| fair_values.get(signal_id).cloned(),
             |slot, ctx| {
@@ -598,12 +596,10 @@ impl StrategyRuntime {
             return Vec::new();
         }
 
-        let mut projected_sell_quantities = self.working_sell_quantities();
         let mut intents = Vec::new();
 
         self.collect_actor_intents_phase(
             books,
-            &mut projected_sell_quantities,
             &mut intents,
             |signal_id| fair_values.get(signal_id).cloned(),
             |slot, ctx| {
@@ -641,7 +637,6 @@ impl StrategyRuntime {
         events: &[ActorOrderEvent],
         mode_changed: bool,
     ) -> Vec<OrderIntent> {
-        let mut projected_sell_quantities = self.working_sell_quantities();
         let mut intents = Vec::new();
         let evaluate_all = mode_changed
             || events
@@ -651,7 +646,6 @@ impl StrategyRuntime {
 
         self.collect_actor_intents_phase(
             books,
-            &mut projected_sell_quantities,
             &mut intents,
             |signal_id| fair_values.get(signal_id).cloned(),
             |slot, ctx| {
@@ -700,16 +694,9 @@ impl StrategyRuntime {
         snapshot_for: impl Fn(&SignalId) -> Option<SignalSnapshot>,
         actor_intents: impl FnMut(&ActorSlot, &ActorContext) -> Vec<OrderIntent>,
     ) -> Vec<OrderIntent> {
-        let mut projected_sell_quantities = self.working_sell_quantities();
         let mut intents = Vec::new();
 
-        self.collect_actor_intents_phase(
-            books,
-            &mut projected_sell_quantities,
-            &mut intents,
-            snapshot_for,
-            actor_intents,
-        );
+        self.collect_actor_intents_phase(books, &mut intents, snapshot_for, actor_intents);
 
         intents
     }
@@ -717,11 +704,11 @@ impl StrategyRuntime {
     fn collect_actor_intents_phase(
         &self,
         books: &BTreeMap<InstrumentId, BookEvent>,
-        projected_sell_quantities: &mut BTreeMap<InstrumentId, f64>,
         intents: &mut Vec<OrderIntent>,
         snapshot_for: impl Fn(&SignalId) -> Option<SignalSnapshot>,
         mut actor_intents: impl FnMut(&ActorSlot, &ActorContext) -> Vec<OrderIntent>,
     ) {
+        let mut projected_sell_quantities = None;
         // In cancel-only modes, still evaluate Actors when the book is empty or
         // the valuation has no snapshot, so Quoters can cancel resting orders
         // (for example, orders accepted before public book depth arrives).
@@ -771,11 +758,14 @@ impl StrategyRuntime {
                 submits_muted: self
                     .submit_muted_venues
                     .contains(crate::rate_limit_backoff::venue_of(&slot.instrument)),
-                side_submits_muted: self
-                    .submit_muted_sides
-                    .get(&(slot.actor.id().clone(), slot.instrument.clone()))
-                    .copied()
-                    .unwrap_or([false, false]),
+                side_submits_muted: if self.submit_muted_sides.is_empty() {
+                    [false, false]
+                } else {
+                    self.submit_muted_sides
+                        .get(&(slot.actor.id().clone(), slot.instrument.clone()))
+                        .copied()
+                        .unwrap_or([false, false])
+                },
             };
 
             for intent in actor_intents(slot, &ctx) {
@@ -783,7 +773,7 @@ impl StrategyRuntime {
                     continue;
                 };
                 if let Some(intent) =
-                    self.gate_short_capacity(intent, slot, projected_sell_quantities)
+                    self.gate_short_capacity(intent, slot, &mut projected_sell_quantities)
                 {
                     intents.push(intent);
                 }
@@ -861,7 +851,7 @@ impl StrategyRuntime {
         &self,
         intent: OrderIntent,
         slot: &ActorSlot,
-        projected_sell_quantities: &mut BTreeMap<InstrumentId, f64>,
+        projected_sell_quantities: &mut Option<BTreeMap<InstrumentId, f64>>,
     ) -> Option<OrderIntent> {
         let Some(max_short_position) = self.state.max_short_position else {
             return Some(intent);
@@ -889,7 +879,10 @@ impl StrategyRuntime {
             _ => return Some(intent),
         };
 
+        // Only the first capacity-checked sell needs the working-order scan.
+        // Later Actors must see earlier reservations from this same phase.
         let projected_sell_quantity = projected_sell_quantities
+            .get_or_insert_with(|| self.working_sell_quantities())
             .entry(slot.instrument.clone())
             .or_insert(0.0);
         let next_projected_sell_quantity = *projected_sell_quantity + sell_quantity;

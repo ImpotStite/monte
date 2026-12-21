@@ -40,6 +40,8 @@ pub(crate) struct FeedIndices {
     /// while handling an order event.
     first_books: Vec<InstrumentId>,
     shared: Option<(u64, Box<[Option<FeedIndex>]>)>,
+    /// All strategy feeds exist in the most recently indexed shared engine.
+    pub(crate) shared_complete: bool,
 }
 
 /// The indices into `market_data`: `own` for the strategy's own engine, or
@@ -76,6 +78,7 @@ impl FeedIndices {
             requires_book,
             shown_book_data: own.feeds.indices().map(|_| false).collect(),
             shared: None,
+            shared_complete: false,
         }
     }
 
@@ -156,11 +159,12 @@ impl FeedIndices {
         {
             return;
         }
-        let indices = own
+        let indices: Box<[_]> = own
             .feeds
             .indices()
             .map(|index| shared.feeds.index_of(own.feeds.at(index).instrument()))
             .collect();
+        self.shared_complete = indices.iter().all(Option::is_some);
         self.shared = Some((shared.id(), indices));
     }
 

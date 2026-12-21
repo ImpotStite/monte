@@ -24,6 +24,36 @@ use monte_signals::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+/// Feed checks shared by a batch for one immutable market snapshot.
+/// A false flag leaves each case to check its own required and optional feeds.
+#[derive(Clone, Copy)]
+pub struct SharedFeeds<'a> {
+    data: &'a MarketDataEngine,
+    all_valid: bool,
+}
+
+impl<'a> SharedFeeds<'a> {
+    pub fn for_batch(data: &'a MarketDataEngine) -> Self {
+        let all_valid = data.feeds.indices().all(|i| data.feeds.is_valid_at(i));
+        Self { data, all_valid }
+    }
+}
+
+impl<'a> From<&'a MarketDataEngine> for SharedFeeds<'a> {
+    fn from(data: &'a MarketDataEngine) -> Self {
+        Self {
+            data,
+            all_valid: false,
+        }
+    }
+}
+
+impl<'a> From<&'a mut MarketDataEngine> for SharedFeeds<'a> {
+    fn from(data: &'a mut MarketDataEngine) -> Self {
+        Self::from(&*data)
+    }
+}
+
 pub struct StrategyEngine {
     pub market_data: MarketDataEngine,
     pub strategy: StrategyRuntime,
@@ -131,7 +161,7 @@ enum CycleNotifications<'a> {
 enum CycleBooks<'a> {
     Shared {
         books: &'a BTreeMap<InstrumentId, BookEvent>,
-        market_data: &'a MarketDataEngine,
+        feeds: SharedFeeds<'a>,
     },
     Deferred,
 }
@@ -466,14 +496,14 @@ impl StrategyEngine {
         }
     }
 
-    pub fn on_shared_market_data_cycle(
+    pub fn on_shared_market_data_cycle<'a>(
         &mut self,
         timestamp: Timestamp,
         start_ns: Timestamp,
         signal_notifications: &[SignalNotification],
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,
-        shared_market_data: &MarketDataEngine,
+        shared_market_data: impl Into<SharedFeeds<'a>>,
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
         if timestamp < start_ns {
             return Ok(StrategyEngineCycle {
@@ -488,8 +518,10 @@ impl StrategyEngine {
         }
 
         let force_actor_evaluation = !self.strategy.state.launch_fair_value_initialized;
-        self.index_feeds_in(shared_market_data);
-        let feeds_valid = self.feeds_valid_with(shared_market_data);
+        let feeds = shared_market_data.into();
+        self.index_feeds_in(feeds.data);
+        let feeds_valid = (feeds.all_valid && self.feed_indices.shared_complete)
+            || self.feeds_valid_with(feeds.data);
         let with_empty = self.with_empty_books(books);
         let books = &*with_empty;
         self.collect_cycle_from(
@@ -498,22 +530,19 @@ impl StrategyEngine {
             force_actor_evaluation,
             ActionTriggerType::MarketData,
             fair_values,
-            CycleBooks::Shared {
-                books,
-                market_data: shared_market_data,
-            },
+            CycleBooks::Shared { books, feeds },
             feeds_valid,
         )
     }
 
-    pub fn on_shared_time_clock_cycle(
+    pub fn on_shared_time_clock_cycle<'a>(
         &mut self,
         timestamp: Timestamp,
         start_ns: Timestamp,
         signal_notifications: &[SignalNotification],
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,
-        shared_market_data: &MarketDataEngine,
+        shared_market_data: impl Into<SharedFeeds<'a>>,
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
         if timestamp < start_ns {
             return Ok(StrategyEngineCycle {
@@ -528,8 +557,10 @@ impl StrategyEngine {
         }
 
         let force_actor_evaluation = !self.strategy.state.launch_fair_value_initialized;
-        self.index_feeds_in(shared_market_data);
-        let feeds_valid = self.feeds_valid_with(shared_market_data);
+        let feeds = shared_market_data.into();
+        self.index_feeds_in(feeds.data);
+        let feeds_valid = (feeds.all_valid && self.feed_indices.shared_complete)
+            || self.feeds_valid_with(feeds.data);
         let with_empty = self.with_empty_books(books);
         let books = &*with_empty;
         self.collect_cycle_from(
@@ -538,10 +569,7 @@ impl StrategyEngine {
             force_actor_evaluation,
             ActionTriggerType::TimeClock,
             fair_values,
-            CycleBooks::Shared {
-                books,
-                market_data: shared_market_data,
-            },
+            CycleBooks::Shared { books, feeds },
             feeds_valid,
         )
     }
@@ -746,7 +774,13 @@ impl StrategyEngine {
         books: &CycleBooks<'_>,
     ) -> Result<CycleActions, OrderManagerError> {
         let market_data = match books {
-            CycleBooks::Shared { market_data, .. } => *market_data,
+            // A formerly crossed feed still needs the transition back to uncrossed.
+            CycleBooks::Shared { feeds, .. }
+                if feeds.all_valid && self.crossed_feeds.is_empty() =>
+            {
+                return Ok(CycleActions::default());
+            }
+            CycleBooks::Shared { feeds, .. } => feeds.data,
             CycleBooks::Deferred => &self.market_data,
         };
         let mut changed = false;

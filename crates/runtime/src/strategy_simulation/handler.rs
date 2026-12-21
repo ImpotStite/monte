@@ -422,7 +422,7 @@ impl SimulationStrategyCase {
     fn record_strategy_cycle(
         &mut self,
         timestamp: Timestamp,
-        cycle: &StrategyEngineCycle,
+        cycle: &mut StrategyEngineCycle,
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
     ) {
         record_latest_metrics_and_state(
@@ -432,7 +432,13 @@ impl SimulationStrategyCase {
             &mut self.last_metrics,
             &mut self.state_records,
         );
-        self.record_latest_pnl_marks_from(fair_values);
+        // The engine has already resolved the marks, including any signal tail.
+        // Warmup cycles can be empty even with valid snapshots.
+        if let Some(marks) = cycle.pnl_mark_values.take() {
+            self.last_pnl_marks = Some(marks);
+        } else {
+            self.record_latest_pnl_marks_from(fair_values);
+        }
         count_order_requests(
             &cycle.order_requests,
             &mut self.submitted_orders,
@@ -702,7 +708,7 @@ impl MultiSimulationReplayHandler {
                 continue;
             }
             let trigger = case.runner.engine.deadline_trigger_at(timestamp);
-            let cycle = case
+            let mut cycle = case
                 .runner
                 .on_shared_deadline_cycle(
                     timestamp,
@@ -718,7 +724,7 @@ impl MultiSimulationReplayHandler {
                         case.name
                     )
                 })?;
-            case.record_strategy_cycle(timestamp, &cycle, &fair_values);
+            case.record_strategy_cycle(timestamp, &mut cycle, &fair_values);
         }
         Ok(())
     }
@@ -726,10 +732,10 @@ impl MultiSimulationReplayHandler {
     fn record_strategy_cycles(
         &mut self,
         timestamp: Timestamp,
-        cycles: &[StrategyEngineCycle],
+        cycles: &mut [StrategyEngineCycle],
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
     ) {
-        for (case, cycle) in self.cases.iter_mut().zip(cycles.iter()) {
+        for (case, cycle) in self.cases.iter_mut().zip(cycles.iter_mut()) {
             #[cfg(feature = "profiling")]
             let record_start = profile_start(self.profile.enabled());
             case.record_strategy_cycle(timestamp, cycle, fair_values);
@@ -752,7 +758,7 @@ impl MultiSimulationReplayHandler {
             {
                 self.profile.empty_signal_tails += 1;
             }
-            self.record_strategy_cycles(timestamp, &cycles, &fair_values);
+            self.record_strategy_cycles(timestamp, &mut cycles, &fair_values);
         } else {
             let tail_fair_values = self.snapshots();
             let tail_books = self.books();
@@ -775,7 +781,7 @@ impl MultiSimulationReplayHandler {
                         )
                     })?;
             }
-            self.record_strategy_cycles(timestamp, &cycles, &tail_fair_values);
+            self.record_strategy_cycles(timestamp, &mut cycles, &tail_fair_values);
         }
         Ok(())
     }
@@ -792,6 +798,7 @@ impl MultiSimulationReplayHandler {
             .on_time_clock(tick.timestamp_ns, &tick.time_clock_intervals_ns);
         let fair_values = self.snapshots();
         let books = self.books();
+        let feeds = monte_strategy::SharedFeeds::for_batch(&self.market_data);
         let mut cycles = Vec::with_capacity(self.cases.len());
         for case in &mut self.cases {
             let cycle = case
@@ -802,7 +809,7 @@ impl MultiSimulationReplayHandler {
                     &signal_notifications,
                     &fair_values,
                     &books,
-                    &self.market_data,
+                    feeds,
                 )
                 .map_err(|error| {
                     anyhow!(
@@ -840,6 +847,7 @@ impl MultiSimulationReplayHandler {
         let signal_notifications = self.market_data.on_packet_signal_notifications(packet);
         let fair_values = self.snapshots();
         let books = self.books();
+        let feeds = monte_strategy::SharedFeeds::for_batch(&self.market_data);
         let mut cycles = Vec::with_capacity(self.cases.len());
         for case in &mut self.cases {
             let cycle = case
@@ -850,7 +858,7 @@ impl MultiSimulationReplayHandler {
                     &signal_notifications,
                     &fair_values,
                     &books,
-                    &self.market_data,
+                    feeds,
                 )
                 .map_err(|error| {
                     anyhow!(
