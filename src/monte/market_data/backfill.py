@@ -232,6 +232,8 @@ class BackfillRequest:
                 )
         if self.remote is not None and self.catalog_root is None:
             raise ValueError("catalog_root is required when remote upload is configured")
+        if self.remote is not None and self.colo is None:
+            raise ValueError("colo is required when remote upload is configured")
 
 
 @dataclass(frozen=True)

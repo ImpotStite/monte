@@ -36,6 +36,23 @@ class MarketDataBackfillTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "seed-checkpoint or --replay-start-block"):
                 build_backfill_plan(request)
 
+    def test_remote_upload_requires_colo(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            request = BackfillRequest(
+                exchange="tardis",
+                write_start_ns=100,
+                write_end_ns=200,
+                market_data_root=root / "market_data",
+                staging_root=root / "staging",
+                repo_root=Path("."),
+                catalog_root=root / "catalog",
+                remote="remote:bucket",
+            )
+
+            with self.assertRaisesRegex(ValueError, "colo is required"):
+                request.validate()
+
     def test_plan_without_end_block_stops_at_the_finalized_head(self) -> None:
         class FakeRpc(RpcClient):
             """One block per second; latest is 90, finalized is 80."""
