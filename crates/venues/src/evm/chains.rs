@@ -63,6 +63,7 @@ pub struct ChainSpec {
     pub slipstream_storage: Option<crate::univ3::PoolStorageLayout>,
     pub pendle_market_factory: Option<&'static str>,
     pub pendle_router: Option<&'static str>,
+    pub pendle_limit_router: Option<&'static str>,
     pub http_rpc_env: &'static str,
     pub ws_rpc_env: &'static str,
     pub default_http_rpc: Option<&'static str>,
@@ -85,6 +86,7 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         slipstream_storage: None,
         pendle_market_factory: None,
         pendle_router: None,
+        pendle_limit_router: Some(crate::pendle_lob::LIMIT_ROUTER),
         http_rpc_env: "ETHEREUM_RPC_URL",
         ws_rpc_env: "ETHEREUM_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://ethereum-rpc.publicnode.com"),
@@ -104,6 +106,7 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         slipstream_storage: None,
         pendle_market_factory: Some(crate::pendle::MONAD_MARKET_FACTORY),
         pendle_router: Some(crate::pendle::MONAD_ROUTER),
+        pendle_limit_router: Some(crate::pendle_lob::LIMIT_ROUTER),
         http_rpc_env: "RPC_URL",
         ws_rpc_env: "RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://rpc.monad.xyz"),
@@ -123,6 +126,7 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         slipstream_storage: None,
         pendle_market_factory: None,
         pendle_router: None,
+        pendle_limit_router: None,
         http_rpc_env: "MONAD_TESTNET_RPC_URL",
         ws_rpc_env: "MONAD_TESTNET_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://testnet-rpc.monad.xyz"),
@@ -142,6 +146,7 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         slipstream_storage: None,
         pendle_market_factory: None,
         pendle_router: None,
+        pendle_limit_router: Some(crate::pendle_lob::LIMIT_ROUTER),
         http_rpc_env: "HYPEREVM_RPC_URL",
         ws_rpc_env: "HYPEREVM_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://rpc.hyperliquid.xyz/evm"),
@@ -161,6 +166,7 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         slipstream_storage: Some(crate::slipstream::BASE_SLIPSTREAM_STORAGE),
         pendle_market_factory: None,
         pendle_router: None,
+        pendle_limit_router: Some(crate::pendle_lob::LIMIT_ROUTER),
         http_rpc_env: "BASE_RPC_URL",
         ws_rpc_env: "BASE_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://mainnet.base.org"),
@@ -180,6 +186,7 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         slipstream_storage: None,
         pendle_market_factory: None,
         pendle_router: None,
+        pendle_limit_router: Some(crate::pendle_lob::LIMIT_ROUTER),
         http_rpc_env: "ARBITRUM_RPC_URL",
         ws_rpc_env: "ARBITRUM_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://arb1.arbitrum.io/rpc"),
@@ -199,6 +206,7 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         slipstream_storage: Some(crate::slipstream::ELYSIUM_SLIPSTREAM_STORAGE),
         pendle_market_factory: None,
         pendle_router: None,
+        pendle_limit_router: None,
         http_rpc_env: "ELYSIUM_RPC_URL",
         ws_rpc_env: "ELYSIUM_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://rpc.elysium.kinetiq.xyz"),
@@ -255,6 +263,18 @@ mod tests {
             Some(crate::pendle::MONAD_MARKET_FACTORY)
         );
         assert_eq!(monad.pendle_router, Some(crate::pendle::MONAD_ROUTER));
+        assert_eq!(
+            monad.pendle_limit_router,
+            Some(crate::pendle_lob::LIMIT_ROUTER)
+        );
+        for cid in crate::pendle_lob::SUPPORTED_CHAINS {
+            assert_eq!(
+                require_chain("PENDLELOB", *cid)
+                    .unwrap()
+                    .pendle_limit_router,
+                Some(crate::pendle_lob::LIMIT_ROUTER)
+            );
+        }
         let testnet = require_chain("EVM", MONAD_TESTNET_CHAIN_ID).unwrap();
         assert!(testnet.is_testnet);
         assert_eq!(testnet.http_rpc_env, "MONAD_TESTNET_RPC_URL");

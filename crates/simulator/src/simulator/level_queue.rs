@@ -33,6 +33,11 @@ pub(super) enum QueueModel {
     /// level book directly, and passive/resting orders are rejected because
     /// the AMM holds no resting limit orders.
     PendleAmm,
+    /// Pendle Limit Order Book (`PENDLELOB`): resting limit orders live at
+    /// fixed implied APY rather than fixed PT/YT price, so `LevelBook` keys
+    /// levels, trades, and resting queues by canonical APY bucket while
+    /// executing fills at real `accountingAsset` prices.
+    PendleLob(super::pendle_lob::PendleLobModel),
 }
 
 impl QueueModel {
@@ -128,9 +133,20 @@ impl QueueModel {
             })),
             SourceExchange::Univ3 | SourceExchange::Univ4 => Some(Self::Clmm),
             SourceExchange::Pendle => Some(Self::PendleAmm),
+            SourceExchange::PendleLob => super::pendle_lob::PendleLobModel::from_instrument(
+                instrument,
+                LevelFeed {
+                    images: true,
+                    is_kalshi: false,
+                    book_lead_ns: PENDLE_LOB_BOOK_LEAD_NS,
+                    drop_merge_ns: PENDLE_LOB_BOOK_LEAD_NS,
+                    is_kraken_futures: false,
+                    crossing_spares_canceling: false,
+                },
+            )
+            .map(Self::PendleLob),
             // Slipstream has dynamic fees, while Clmm assumes a static rate.
-            SourceExchange::PendleLob
-            | SourceExchange::Slipstream
+            SourceExchange::Slipstream
             | SourceExchange::DatabentoMbo(_)
             | SourceExchange::Other(_) => None,
         }
@@ -149,6 +165,10 @@ const COINBASE_BOOK_LEAD_NS: Timestamp = 100 * NS_PER_MS;
 /// rather than the 380-645 ms perp trade-lag tail so a 20 ms book does not
 /// misclassify genuine cancels as shown trades.
 const GATE_BOOK_LEAD_NS: Timestamp = 200 * NS_PER_MS;
+/// Pendle Limit Order Book publishes Socket.IO book snapshots on a ~4-5 s
+/// cadence while on-chain `OrderFilledV2` logs arrive within ~1 s of block
+/// inclusion, so trades lead the book snapshots (`0` ns book lead).
+const PENDLE_LOB_BOOK_LEAD_NS: Timestamp = 0;
 /// How long a trade on a venue that sends level changes stands in for the
 /// change that will show it. Changes follow their trades within 150 ms on
 /// Bybit, OKX and Lighter, 4 ms on Kraken, and 600 ms on Coinbase. One that never comes was
@@ -900,6 +920,13 @@ impl LevelBook {
             self.earliest_traded_ts = self.traded.values().map(|t| t.at).min();
         }
         self.shown_drops.expire(timestamp, self.feed.book_lead_ns);
+    }
+
+    /// The level's remaining real quantity after subtracting both trades and
+    /// our own aggressive fills.
+    pub(super) fn available_quantity(&self, key: LevelKey) -> f64 {
+        self.level(key)
+            .map_or(0.0, |quantity| (quantity - self.aggressed_at(key)).max(0.0))
     }
 
     /// The best level `taker_side` at `limit_price` crosses that still has

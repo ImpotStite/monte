@@ -22,6 +22,9 @@ use std::collections::BTreeMap;
 
 /// The instrument ID prefix for Pendle Limit Order Book markets.
 pub const VENUE: &str = "PENDLELOB";
+/// Deterministic CREATE2 `PendleLimitRouter` contract address across Ethereum,
+/// Monad, HyperEVM, Base, and Arbitrum One.
+pub const LIMIT_ROUTER: &str = "0x000000000000c9b3e2c3ec88b1b4c0cd853f4321";
 /// Default Pendle V2 Core REST base URL.
 pub const DEFAULT_REST_URL: &str = "https://api-v2.pendle.finance/core";
 /// Default Pendle V2 Engine.IO v4 / Socket.IO WebSocket URL.
@@ -125,6 +128,59 @@ pub fn socket_room(chain_id: u64, market_address: &str, precision_decimal: i8) -
         "market:{chain_id}-{}:order-book:precision-{precision_decimal}",
         market_address.to_ascii_lowercase()
     )
+}
+
+/// Parse the token kind (`PT` or `YT`) and `00:00:00 UTC` expiry timestamp (in
+/// Unix seconds) encoded in a `PENDLELOB.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>`
+/// instrument ID.
+pub fn parse_instrument_expiry_and_kind(instrument: &str) -> Option<(PendleTokenKind, u64)> {
+    let rest = instrument.strip_prefix("PENDLELOB.")?;
+    let (chain_str, body) = rest.split_once('.')?;
+    if chain_str.is_empty() || !chain_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (kind_str, after_kind) = body.split_once('_')?;
+    let kind = match kind_str {
+        "PT" => PendleTokenKind::Pt,
+        "YT" => PendleTokenKind::Yt,
+        _ => return None,
+    };
+    let (before_addr, addr6) = after_kind.rsplit_once('_')?;
+    if addr6.len() != 6 || !addr6.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let (asset, date_str) = before_addr.rsplit_once('_')?;
+    if asset.is_empty() {
+        return None;
+    }
+    let expiry_s = parse_ddmmmyyyy_utc_seconds(date_str)?;
+    Some((kind, expiry_s))
+}
+
+fn parse_ddmmmyyyy_utc_seconds(raw: &str) -> Option<u64> {
+    if raw.len() != 9 || !raw.is_ascii() {
+        return None;
+    }
+    let day: u32 = raw[0..2].parse().ok()?;
+    let month: u32 = match &raw[2..5] {
+        "JAN" => 1,
+        "FEB" => 2,
+        "MAR" => 3,
+        "APR" => 4,
+        "MAY" => 5,
+        "JUN" => 6,
+        "JUL" => 7,
+        "AUG" => 8,
+        "SEP" => 9,
+        "OCT" => 10,
+        "NOV" => 11,
+        "DEC" => 12,
+        _ => return None,
+    };
+    let year: i32 = raw[5..9].parse().ok()?;
+    let date = chrono::NaiveDate::from_ymd_opt(year, month, day)?;
+    let dt = date.and_hms_opt(0, 0, 0)?;
+    u64::try_from(dt.and_utc().timestamp()).ok()
 }
 
 /// Check that `chain_id` is one of [`SUPPORTED_CHAINS`] and registered in `KNOWN_CHAINS`.
@@ -537,6 +593,40 @@ mod tests {
         map.insert("extra".to_owned(), serde_json::Value::Bool(true));
         assert!(
             serde_json::from_value::<MarketDefinition>(serde_json::Value::Object(map)).is_err()
+        );
+    }
+
+    #[test]
+    fn parses_instrument_expiry_and_kind_and_rejects_invalid_ids() {
+        assert_eq!(
+            parse_instrument_expiry_and_kind("PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C"),
+            Some((PendleTokenKind::Pt, 1_801_094_400))
+        );
+        assert_eq!(
+            parse_instrument_expiry_and_kind("PENDLELOB.1.YT_REUSD_20MAY2027_081E16"),
+            Some((PendleTokenKind::Yt, 1_810_771_200))
+        );
+        assert_eq!(
+            parse_instrument_expiry_and_kind("PENDLELOB.1.PT_WETH_29FEB2028_ABCDEF"),
+            Some((PendleTokenKind::Pt, 1_835_395_200))
+        );
+        // Invalid calendar date (2027 is not a leap year)
+        assert_eq!(
+            parse_instrument_expiry_and_kind("PENDLELOB.1.PT_WETH_29FEB2027_ABCDEF"),
+            None
+        );
+        // Wrong venue or malformed suffix
+        assert_eq!(
+            parse_instrument_expiry_and_kind("PENDLE.143.PT_SUSDE_28JAN2027_9BF15C"),
+            None
+        );
+        assert_eq!(
+            parse_instrument_expiry_and_kind("PENDLELOB.143.PT_SUSDE_28JAN2027_123"),
+            None
+        );
+        assert_eq!(
+            parse_instrument_expiry_and_kind("PENDLELOB.143.LP_SUSDE_28JAN2027_9BF15C"),
+            None
         );
     }
 }

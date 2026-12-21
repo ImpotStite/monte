@@ -1,5 +1,6 @@
 mod level_queue;
 mod level_venue;
+mod pendle_lob;
 mod traits;
 
 use crate::{
@@ -163,6 +164,9 @@ pub struct OrderBookExchangeSimulator {
     queue_model: QueueModel,
     /// The venue's levels, on a level venue. Empty otherwise.
     level_book: LevelBook,
+    /// Exact current `accountingAsset` prices per canonical APY `LevelKey` on
+    /// `PENDLELOB`, kept empty on all price-keyed venues.
+    pendle_lob_prices: BTreeMap<LevelKey, f64>,
     /// Whether the venue is order-by-order, so updates remove the real orders
     /// they prove stale, as the strategy's feed does.
     removes_stale_orders: bool,
@@ -220,10 +224,12 @@ impl OrderBookExchangeSimulator {
             queue_model,
             level_book: LevelBook::new(match queue_model {
                 QueueModel::Levels(feed) => feed,
+                QueueModel::PendleLob(model) => model.feed,
                 QueueModel::OrderByOrder | QueueModel::Clmm | QueueModel::PendleAmm => {
                     LevelFeed::default()
                 }
             }),
+            pendle_lob_prices: BTreeMap::new(),
             instrument,
             config,
             next_request_sequence: 1,
@@ -614,7 +620,10 @@ impl OrderBookExchangeSimulator {
         }
         if matches!(
             self.queue_model,
-            QueueModel::Levels(_) | QueueModel::Clmm | QueueModel::PendleAmm
+            QueueModel::Levels(_)
+                | QueueModel::Clmm
+                | QueueModel::PendleAmm
+                | QueueModel::PendleLob(_)
         ) {
             match &update.payload {
                 // Off-book prints neither consume depth nor cross resting orders.
@@ -658,7 +667,10 @@ impl OrderBookExchangeSimulator {
         self.advance_to(snapshot.timestamp);
         if matches!(
             self.queue_model,
-            QueueModel::Levels(_) | QueueModel::Clmm | QueueModel::PendleAmm
+            QueueModel::Levels(_)
+                | QueueModel::Clmm
+                | QueueModel::PendleAmm
+                | QueueModel::PendleLob(_)
         ) {
             self.apply_level_image(snapshot, monte_feed::GenericSourceEventType::BookSnapshot);
             return;
@@ -698,6 +710,13 @@ impl OrderBookExchangeSimulator {
         if matches!(self.queue_model, QueueModel::PendleAmm) {
             // Pendle AMM holds no resting simulated orders; the swap's
             // MultiLevelBookUpdate updates `level_book` in the same packet.
+            return;
+        }
+        if let QueueModel::PendleLob(model) = self.queue_model {
+            let Some(apy_key) = model.apy_key(update.price, update.timestamp) else {
+                return;
+            };
+            self.fill_level_trade(update.timestamp, resting_side, apy_key, update.size, batch);
             return;
         }
         if matches!(self.queue_model, QueueModel::Levels(_) | QueueModel::Clmm) {
@@ -989,7 +1008,7 @@ impl OrderBookExchangeSimulator {
         trade_price: f64,
     ) -> Vec<(LevelKey, InternalOrderId)> {
         self.orders_best_first(resting_side, |order| {
-            trade_price_crosses_order(order.side, trade_price, order.price)
+            trade_price_crosses_order(order.side, trade_price, order.queue_price)
         })
     }
 
@@ -1006,7 +1025,7 @@ impl OrderBookExchangeSimulator {
             .filter(|(_, order)| order.side == side && include(order))
             .map(|(local_order_id, order)| {
                 (
-                    LevelKey::new(order.side, order.price),
+                    LevelKey::new(order.side, order.queue_price),
                     order.sequence,
                     local_order_id.clone(),
                 )
@@ -1392,14 +1411,16 @@ impl OrderBookExchangeSimulator {
             return;
         }
         let exchange_order_id = self.next_exchange_order_id();
+        let queue_price = self.queue_price_for(pending.order.price, pending.visible_timestamp);
         let (attached_behind_order_id, level_queue) =
-            self.queue_back(LevelKey::new(pending.order.side, pending.order.price));
+            self.queue_back(LevelKey::new(pending.order.side, queue_price));
         let order = SimulatedOrder {
             post_only: pending.post_only,
             local_order_id: pending.order.local_order_id.clone(),
             exchange_order_id: exchange_order_id.clone(),
             side: pending.order.side,
             price: pending.order.price,
+            queue_price,
             size: pending.order.size,
             remaining_size: pending.order.size,
             unreported_fills: Vec::new(),
@@ -1492,6 +1513,9 @@ impl OrderBookExchangeSimulator {
                         })
                 }
                 QueueModel::Clmm => self.aggress_clmm_level(side, limit_price, remaining_size),
+                QueueModel::PendleLob(_) => {
+                    self.aggress_pendle_lob_level(side, limit_price, remaining_size)
+                }
             };
             let Some((fill_quantity, resting_price)) = fill else {
                 break;
@@ -1591,6 +1615,16 @@ impl OrderBookExchangeSimulator {
         None
     }
 
+    fn queue_price_for(&self, price: f64, timestamp: Timestamp) -> f64 {
+        match self.queue_model {
+            QueueModel::PendleLob(model) => model.apy_key(price, timestamp).unwrap_or(price),
+            QueueModel::OrderByOrder
+            | QueueModel::Levels(_)
+            | QueueModel::Clmm
+            | QueueModel::PendleAmm => price,
+        }
+    }
+
     fn crossed_liquidity(
         &self,
         taker_side: Side,
@@ -1601,6 +1635,7 @@ impl OrderBookExchangeSimulator {
             QueueModel::Levels(_) | QueueModel::Clmm | QueueModel::PendleAmm => {
                 self.level_book.crossed_liquidity(taker_side, limit_price)
             }
+            QueueModel::PendleLob(_) => self.pendle_lob_crossed_liquidity(taker_side, limit_price),
         }
     }
 
@@ -1616,7 +1651,7 @@ impl OrderBookExchangeSimulator {
                     .and_then(|queue| queue.back().cloned()),
                 None,
             ),
-            QueueModel::Levels(_) => (
+            QueueModel::Levels(_) | QueueModel::PendleLob(_) => (
                 None,
                 Some(LevelQueuePosition::joining(
                     self.level_book.visible_quantity(key),
@@ -1810,14 +1845,16 @@ impl OrderBookExchangeSimulator {
             .remove(&replace.parent.local_order_id)
             .unwrap();
         self.remove_pending_cancels_for(&replace.parent.local_order_id);
+        let queue_price = self.queue_price_for(replace.order.price, timestamp);
         let (attached_behind_order_id, level_queue) =
-            self.queue_back(LevelKey::new(replace.order.side, replace.order.price));
+            self.queue_back(LevelKey::new(replace.order.side, queue_price));
         let order = SimulatedOrder {
             post_only: pending.post_only,
             local_order_id: replace.order.local_order_id.clone(),
             exchange_order_id: exchange_order_id.clone(),
             side: replace.order.side,
             price: replace.order.price,
+            queue_price,
             size: replace.order.size,
             remaining_size: if exhausted { 0.0 } else { remaining_size },
             unreported_fills: parent.unreported_fills,

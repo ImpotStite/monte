@@ -2,7 +2,7 @@
   "type": "record",
   "name": "MarketEvent",
   "namespace": "com.pendlelob.marketdata.v1",
-  "doc": "Pendle Limit Order Book (PENDLELOB) Socket.IO market data event row stored in an Avro Object Container File.",
+  "doc": "Pendle Limit Order Book (PENDLELOB) market data event row (Socket.IO order-book snapshots and on-chain PendleLimitRouter OrderFilledV2 fills) stored in an Avro Object Container File.",
   "fields": [
     {
       "name": "eventType",
@@ -21,12 +21,12 @@
     {
       "name": "timestampNs",
       "type": "long",
-      "doc": "Event timestamp in Unix epoch nanoseconds. Equal to receivedTimestampNs because Pendle Socket.IO order-book pushes carry no server timestamp."
+      "doc": "Event timestamp in Unix epoch nanoseconds. Equal to receivedTimestampNs because Socket.IO snapshots carry no server timestamp and on-chain OrderFilledV2 fills are timestamped when observed."
     },
     {
       "name": "receivedTimestampNs",
       "type": "long",
-      "doc": "Local socket-read receive time in Unix epoch nanoseconds."
+      "doc": "Local receive time in Unix epoch nanoseconds, held monotonic per instrument across book snapshots and on-chain fills."
     },
     {
       "name": "symbol",
@@ -118,7 +118,7 @@
                 "name": "TradeSide",
                 "symbols": ["Reserved0", "Buy", "Sell"]
               },
-              "doc": "Aggressor side for any archived limit-order trade print."
+              "doc": "Aggressor (taker) side for an on-chain PendleLimitRouter OrderFilledV2 fill."
             },
             { "name": "price", "type": "double" },
             { "name": "size", "type": "double" },

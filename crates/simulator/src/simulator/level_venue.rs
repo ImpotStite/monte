@@ -39,19 +39,34 @@ impl OrderBookExchangeSimulator {
     ) {
         use monte_feed::GenericSourceEventType::{EmptyBookSeed, RecorderBookSnapshot};
         let recorder = origin == RecorderBookSnapshot;
-        if matches!(self.queue_model, QueueModel::Levels(_))
-            && !matches!(origin, RecorderBookSnapshot | EmptyBookSeed)
+        if matches!(
+            self.queue_model,
+            QueueModel::Levels(_) | QueueModel::PendleLob(_)
+        ) && !matches!(origin, RecorderBookSnapshot | EmptyBookSeed)
             && snapshot.bids.is_empty()
             && snapshot.asks.is_empty()
         {
             self.level_book.invalidate();
+            self.pendle_lob_prices.clear();
             for order in self.live_orders.values_mut() {
                 order.level_queue = Some(LevelQueuePosition::OutOfView);
             }
             return;
         }
         self.level_book.next_order_sequence = self.next_order_sequence;
-        if matches!(self.queue_model, QueueModel::Clmm) {
+        if let QueueModel::PendleLob(model) = self.queue_model {
+            if snapshot.timestamp >= model.expiry_ns {
+                self.level_book.invalidate();
+                self.pendle_lob_prices.clear();
+                for order in self.live_orders.values_mut() {
+                    order.level_queue = Some(LevelQueuePosition::OutOfView);
+                }
+                return;
+            }
+            let (mapped, real_prices) = model.map_snapshot(snapshot);
+            self.pendle_lob_prices = real_prices;
+            self.level_book.apply_image(&mapped);
+        } else if matches!(self.queue_model, QueueModel::Clmm) {
             let fee = self.clmm_fee_rate();
             let mut degrossed = snapshot.clone();
             for level in &mut degrossed.bids {
@@ -102,7 +117,7 @@ impl OrderBookExchangeSimulator {
             self.level_book
                 .apply_changes_at(timestamp, changes, batch, |key, size| {
                     for order in self.live_orders.values_mut() {
-                        if LevelKey::new(order.side, order.price) == key
+                        if LevelKey::new(order.side, order.queue_price) == key
                             && let Some(position) = order.level_queue.as_mut()
                         {
                             position.on_level(size, exponent, timestamp, feed, batch);
@@ -125,7 +140,7 @@ impl OrderBookExchangeSimulator {
             };
             if let Some(quantity) = self
                 .level_book
-                .visible_quantity(LevelKey::new(order.side, order.price))
+                .visible_quantity(LevelKey::new(order.side, order.queue_price))
             {
                 position.on_level(quantity, exponent, timestamp, feed, batch);
             }
@@ -157,21 +172,21 @@ impl OrderBookExchangeSimulator {
                 !(spare_canceling && self.cancel_in_flight(&order.local_order_id))
                     && self
                         .level_book
-                        .nearest_level_crossing(side, order.price)
+                        .nearest_level_crossing(side, order.queue_price)
                         .is_some()
             });
             for (key, local_order_id) in crossed {
-                while let Some(remaining) = self
+                while let Some((remaining, order_price)) = self
                     .live_orders
                     .get(&local_order_id)
-                    .map(|order| order.remaining_size)
+                    .map(|order| (order.remaining_size, order.price))
                     && let Some((level, available)) =
                         self.level_book.nearest_level_crossing(side, key.price())
                 {
                     let filled = self.fill_simulated_order(
                         timestamp,
                         &local_order_id,
-                        key.price(),
+                        order_price,
                         available.min(remaining),
                         FillLiquidity::Passive,
                     );
@@ -221,14 +236,17 @@ impl OrderBookExchangeSimulator {
             }
         }
         let mut remaining = quantity;
-        for (key, local_order_id) in crossed {
+        for (_key, local_order_id) in crossed {
             if remaining <= QTY_EPSILON {
                 break;
             }
+            let Some(order_price) = self.live_orders.get(&local_order_id).map(|o| o.price) else {
+                continue;
+            };
             remaining -= self.fill_simulated_order(
                 timestamp,
                 &local_order_id,
-                key.price(),
+                order_price,
                 remaining,
                 FillLiquidity::Passive,
             );
@@ -260,7 +278,7 @@ impl OrderBookExchangeSimulator {
         let mut at_price = self
             .live_orders
             .iter()
-            .filter(|(_, order)| LevelKey::new(order.side, order.price) == key)
+            .filter(|(_, order)| LevelKey::new(order.side, order.queue_price) == key)
             .map(|(id, order)| (order.sequence, id.clone(), 0.0))
             .collect::<Vec<_>>();
         at_price.sort_by_key(|(sequence, _, _)| *sequence);
@@ -280,23 +298,32 @@ impl OrderBookExchangeSimulator {
                 if cutoff.is_some_and(|limit| *sequence >= limit) {
                     break;
                 }
-                let Some(position) = self
+                let Some((order_price, reached)) = self
                     .live_orders
                     .get_mut(id)
-                    .and_then(|order| order.level_queue.as_mut())
+                    .and_then(|order| {
+                        let px = order.price;
+                        order
+                            .level_queue
+                            .as_mut()
+                            .map(|pos| (px, pos.on_trade(part, shown, timestamp, book_lead_ns, batch)))
+                    })
                 else {
                     continue;
                 };
-                let reached = position.on_trade(part, shown, timestamp, book_lead_ns, batch);
                 // Queue depth counts only real orders. If earlier fills of
                 // ours exceed the volume reaching this order, deduct the
                 // difference from later parts of this same print.
                 let available = reached.min(part) - (*prior_fills + filled);
                 *prior_fills = (-available).max(0.0);
+                let fill_price = match self.queue_model {
+                    QueueModel::PendleLob(_) => order_price,
+                    _ => price,
+                };
                 filled += self.fill_simulated_order(
                     timestamp,
                     id,
-                    price,
+                    fill_price,
                     available.max(0.0),
                     FillLiquidity::Passive,
                 );

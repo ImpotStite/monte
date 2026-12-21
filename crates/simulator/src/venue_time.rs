@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 /// whether the recording's clock quality suits their simulation.
 pub fn supports_venue_time(instrument: &InstrumentId) -> bool {
     // Chain replay uses block or checkpoint time only as a replay clock.
-    // HelloTrade records receive time alone.
+    // HelloTrade and PENDLELOB record receive time alone.
     let source = SourceExchange::from_instrument(instrument);
     !source.is_onchain()
-        && source != SourceExchange::HelloTrade
+        && !matches!(source, SourceExchange::HelloTrade | SourceExchange::PendleLob)
         && crate::OrderBookExchangeSimulator::simulates(instrument)
 }
 
@@ -146,6 +146,8 @@ mod tests {
             "SLIPSTREAM.99901.HYPEUSDC_100",
             "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
             "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
+            "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C",
+            "PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15C",
         ] {
             assert!(!supported(instrument), "{instrument}");
         }

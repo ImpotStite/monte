@@ -13,6 +13,7 @@
 //! live updates match `LevelArchive` replay byte for byte.
 
 pub(crate) mod config;
+pub(crate) mod fills;
 mod parse;
 mod ws;
 
@@ -60,6 +61,7 @@ struct InstrumentRuntime {
     config: InstrumentConfig,
     live: LiveBatcher,
     writer: BackgroundAvroWriter,
+    last_received_ns: i64,
 }
 
 fn new_background(
@@ -136,6 +138,7 @@ impl App {
                 config: inst.clone(),
                 live,
                 writer,
+                last_received_ns: 0,
             });
         }
         Ok(Self {
@@ -155,6 +158,7 @@ impl App {
         let mut shutdown = ShutdownSignal::new()?;
         let mut opening = self.open_connections().fuse();
         let mut connections = Vec::new();
+        let mut fill_rx = fills::spawn_fill_watchers(self.config.fill_chains.clone());
         let stop_at = self
             .config
             .run_seconds
@@ -177,6 +181,24 @@ impl App {
                         std::future::pending::<()>().await;
                     }
                 } => break,
+                fill_msg = async {
+                    match fill_rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let batch = fill_msg
+                        .ok_or_else(|| anyhow::anyhow!("{VENUE} on-chain fill watcher stopped unexpectedly"))??;
+                    let mut touched = Vec::new();
+                    for item in batch {
+                        let inst = &mut self.instruments[item.target_index];
+                        record_trade(inst, item.received_ns, item.fill);
+                        if !touched.contains(&item.target_index) {
+                            touched.push(item.target_index);
+                        }
+                    }
+                    flush_targets(&touched, &mut self.instruments)?;
+                }
                 // Service completed rooms while other upgrades are in flight.
                 Some(result) = opening.next() => connections.push(result?),
                 (conn_idx, first_msg) = AnyConnection {
@@ -399,11 +421,32 @@ fn handle_text(
 
 fn record_snapshot(
     inst: &mut InstrumentRuntime,
-    received_ns: i64,
+    raw_received_ns: i64,
     bids: Vec<crate::level_events::Level>,
     asks: Vec<crate::level_events::Level>,
 ) {
+    let received_ns = raw_received_ns.max(inst.last_received_ns);
+    inst.last_received_ns = received_ns;
     let payload: PendleLobPayload = LevelPayload::Snapshot { bids, asks };
+    let updates = payload.live_updates(ArchivedTradeSide::Aggressor);
+    let sequence_number = inst.live.add(received_ns, received_ns, None, updates);
+    let symbol = inst.config.instrument_symbol.clone();
+    let precision = i32::from(inst.config.precision_decimal);
+    inst.writer.hold_with(received_ns, move || {
+        encode_avro_event(sequence_number, received_ns, &symbol, precision, payload)
+    });
+}
+
+fn record_trade(inst: &mut InstrumentRuntime, raw_received_ns: i64, fill: fills::NormalizedFill) {
+    let received_ns = raw_received_ns.max(inst.last_received_ns);
+    inst.last_received_ns = received_ns;
+    let payload: PendleLobPayload = LevelPayload::Trade {
+        side: fill.side,
+        price: fill.price,
+        size: fill.size,
+        trade_id: fill.trade_id,
+        extra: (),
+    };
     let updates = payload.live_updates(ArchivedTradeSide::Aggressor);
     let sequence_number = inst.live.add(received_ns, received_ns, None, updates);
     let symbol = inst.config.instrument_symbol.clone();

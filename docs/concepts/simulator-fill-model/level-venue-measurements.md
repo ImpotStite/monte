@@ -37,6 +37,7 @@ Each venue's book messages and book lead are set in
 | Kraken Futures | Changes | Mixed, book leads by up to 52.314 ms | 53 ms |
 | Lighter | Changes | Trades first | none |
 | OKX (spot, swap) | Changes every 100 ms | Trades first | none |
+| Pendle LOB | Full APY-keyed limit-order images (~5 s) | Unmeasured | none (provisional) |
 | Polymarket (prediction market) | Changes (`price_change`) + post-match `book` | Book first (90–95% of trades, p50 21.6 ms, p90 39.5 ms) | 50 ms |
 | Ondo Perps | Image of 100 levels per side | Trades first | none |
 | QFEX | Image of 20 levels a side, every 500 ms | Trades first | none |
@@ -272,6 +273,12 @@ cancel risk came from the busiest hour, 14:00 UTC.
   before that block's trades, for all 205 matched BTC trades.
 - **Depth.** 20 levels a side, in whole dollars on BTC.
 - **Book lead:** 5 ms.
+
+### Pendle LOB
+
+Pendle's Socket.IO stream pushes full pure limit-order snapshots (`includeAmm = false`) every ~5 s, while limit-order fills settle on chain through `PendleLimitRouter.OrderFilledV2` and are observed over RPC (`PENDLE_LOB_FILLS_POLL_MS`, default 1 s). Across the checked-in 5-minute Monad recording (`2026-12-16`, `sUSDe` 18 decimals and `USDat` 6 decimals) and a 6-minute multi-chain live capture across 11 Ethereum markets plus Monad `sUSDe` (`2026-12-21`, 3,400 snapshots across 24 instruments, 0 on-chain fills in the 6-minute window; 23 fills observed over the preceding 8 hours on Ethereum), Pendle's Socket.IO server refreshes its cached clock roughly every 3 minutes, shifting every `PT` level upward and every `YT` level downward at fixed implied APY.
+
+The simulator uses `QueueModel::PendleLob` (full images keyed by `0.001%` quantized implied-APY buckets) with `book_lead_ns = 0` (provisional) and `trades_lead_the_book = false` pending a longer multi-hour live capture with matched on-chain fills and Socket.IO depth drops.
 
 ### Polymarket
 

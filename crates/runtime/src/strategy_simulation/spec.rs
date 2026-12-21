@@ -318,8 +318,8 @@ impl SimulationSpec {
         }
         // The simulator queues behind venue order ids on an order-by-order
         // venue, and behind a level's quantity on a level venue that has a
-        // fill model. A venue without one, including a level book such as
-        // PENDLELOB, is refused: an order there would join an empty queue.
+        // fill model. A venue without one, including a dynamic-fee pool such as
+        // SLIPSTREAM, is refused: an order there would join an empty queue.
         if let Some(simulator) = self
             .simulators
             .iter()
@@ -1192,15 +1192,15 @@ mod tests {
     }
 
     /// NEWVENUE is a venue this build has no `SourceExchange` for.
-    /// Databento sends only the top of the book. Pendle LOB is book-only
-    /// with no fill model yet.
+    /// Databento sends only the top of the book. Malformed Pendle LOB symbols
+    /// have no fill model.
     #[test]
     fn rejects_a_simulator_on_a_venue_it_cannot_queue_on() {
         for instrument in [
             "NEWVENUE.MONUSD",
             "DB.EQUSM.SPY",
             "PYTH.METAL.XAUUSD",
-            "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C",
+            "PENDLELOB.143.INVALID",
         ] {
             let message = simulation_error(instrument);
             assert!(
@@ -1291,6 +1291,85 @@ mod tests {
             let spec = SimulationSpec::from_path(&simulation_path);
             std::fs::remove_dir_all(dir).unwrap();
             assert!(spec.is_ok(), "{instrument} simulator spec failed: {spec:?}");
+        }
+    }
+
+    #[test]
+    fn accepts_pendle_lob_with_explicit_fees_and_refuses_missing_fees_or_venue_time() {
+        for instrument in [
+            "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C",
+            "PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15C",
+        ] {
+            // Missing fees_bps is refused because PENDLELOB taker fees scale with T and implied rate.
+            let missing_fee = simulation_error(instrument);
+            assert!(
+                missing_fee.contains(&format!("{instrument} has no default maker fee")),
+                "{missing_fee}"
+            );
+
+            // Receive time with explicit fees_bps is accepted.
+            let dir = test_dir("pendle-lob-explicit-fees");
+            let strategy_path = dir.join("strategy.json");
+            let simulation_path = dir.join("simulation.json");
+            std::fs::write(&strategy_path, minimal_strategy_json()).unwrap();
+            std::fs::write(
+                &simulation_path,
+                format!(
+                    r#"{{
+                  "strategy_path": "strategy.json",
+                  "market_data_root": "/data/market_data",
+                  "instruments": ["KURU1.MONUSDC", "{instrument}"],
+                  "start_ns": 1,
+                  "end_ns": 2,
+                  "default_tick_size": 0.000001,
+                  "fees_bps": {{"{instrument}": {{"maker": 0, "taker": 5}}}},
+                  "simulators": [
+                    {{"instrument": "KURU1.MONUSDC", "submit_latency_to_md_ms": 0, "cancel_latency_to_md_ms": 0}},
+                    {{"instrument": "{instrument}", "submit_latency_to_md_ms": 0, "cancel_latency_to_md_ms": 0}}
+                  ],
+                  "output": {{
+                    "actions_csv": "actions.csv",
+                    "responses_csv": "responses.csv"
+                  }}
+                }}"#
+                ),
+            )
+            .unwrap();
+            let spec = SimulationSpec::from_path(&simulation_path);
+            assert!(spec.is_ok(), "{instrument} simulator spec failed: {spec:?}");
+
+            // Venue time is refused even when explicit fees_bps are provided.
+            std::fs::write(
+                &simulation_path,
+                format!(
+                    r#"{{
+                  "strategy_path": "strategy.json",
+                  "market_data_root": "/data/market_data",
+                  "instruments": ["KURU1.MONUSDC", "{instrument}"],
+                  "start_ns": 1,
+                  "end_ns": 2,
+                  "default_tick_size": 0.000001,
+                  "fees_bps": {{"{instrument}": {{"maker": 0, "taker": 5}}}},
+                  "simulators": [
+                    {{"instrument": "KURU1.MONUSDC", "submit_latency_to_md_ms": 0, "cancel_latency_to_md_ms": 0}},
+                    {{"instrument": "{instrument}", "submit_latency_ms": 0, "cancel_latency_ms": 0, "clock": "venue", "response_latency_ms": 3}}
+                  ],
+                  "output": {{
+                    "actions_csv": "actions.csv",
+                    "responses_csv": "responses.csv"
+                  }}
+                }}"#
+                ),
+            )
+            .unwrap();
+            let venue_err = SimulationSpec::from_path(&simulation_path)
+                .unwrap_err()
+                .to_string();
+            std::fs::remove_dir_all(dir).unwrap();
+            assert!(
+                venue_err.contains(&format!("cannot simulate {instrument} on venue time")),
+                "{venue_err}"
+            );
         }
     }
 

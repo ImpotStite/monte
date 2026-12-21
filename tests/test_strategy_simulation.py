@@ -2788,6 +2788,173 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertAlmostEqual(stats["aggr_volume"], 1100.0)
         self.assertEqual(stats["num_submit_rejects"], 46)
 
+    def test_pendle_lob_monad_pt_and_yt_simulation(self) -> None:
+        """PENDLELOB PT (6 decimals, USDat) and YT (18 decimals, sUSDe) over
+        live 2026-12-16 Monad Socket.IO snapshots: requires explicit fees_bps,
+        refuses venue time, and simulates APY-keyed queues across Pendle's
+        3-minute clock refresh with real accountingAsset fill prices and fees.
+        """
+        cargo = shutil.which("cargo")
+        if cargo is None and not os.environ.get("MONTE_STRATEGY_SIMULATION_BINARY"):
+            self.skipTest("cargo is required to run the Rust simulation backend")
+
+        usdat_pt = "PENDLELOB.143.PT_USDAT_14JAN2027_88C5D8"
+        susde_yt = "PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15C"
+        init_ns = 1_797_428_020_000_000_000
+        start_ns = 1_797_428_031_000_000_000
+        end_ns = 1_797_428_313_000_000_000
+
+        def make_sim(
+            root: Path,
+            instrument: str,
+            *,
+            fees_bps: dict[str, dict[str, float]] | None,
+            clock: str = "receive",
+            skew_exit: float = 100.0,
+            starting_pos: float = 500.0,
+        ) -> StrategySimulation:
+            val = Midpoint(instrument)
+            quoter = Quoter(
+                valuation=val,
+                instrument=instrument,
+                quantity=100.0,
+                iterations_widen=5,
+                iterations_max=5,
+                baseline_edge_bps=2.0,
+                prop_skew_entry=0,
+                prop_skew_exit=0,
+                prop_maintain=0.5,
+                price_change_mode="cancel_and_submit",
+                post_only=True,
+            )
+            aggressor = Aggressor(
+                valuation=val,
+                instrument=instrument,
+                quantity=100.0,
+                iterations_max=5,
+                baseline_edge_bps=1.0,
+                prop_skew_entry=0,
+                prop_skew_exit=skew_exit,
+            )
+            strategy = Strategy(
+                actors=[quoter, aggressor],
+                pnl_mark_signal=val,
+                pnl_monitor_params={
+                    "drawdown_reduce": 500,
+                    "drawdown_shutdown": 1000,
+                    "pnl_mark_resume_delay_seconds": 0,
+                },
+                max_short_position=1000.0,
+            )
+            sim_cfg = (
+                SimulatorConfig(
+                    instrument,
+                    submit_latency_ms=10,
+                    cancel_latency_ms=10,
+                    clock="venue",
+                    response_latency_ms=5,
+                )
+                if clock == "venue"
+                else SimulatorConfig(
+                    instrument,
+                    submit_latency_to_md_ms=10,
+                    cancel_latency_to_md_ms=10,
+                )
+            )
+            return StrategySimulation(
+                strategy=strategy,
+                market_data_root=self.FIXTURES / "market_data",
+                init_ns=init_ns,
+                start_ns=start_ns,
+                end_ns=end_ns,
+                output=SimulationOutput(root, SIMULATION_CSVS),
+                simulator=sim_cfg,
+                instruments=[instrument],
+                tick_sizes={instrument: 1e-6},
+                fees_bps=fees_bps or {},
+                starting_positions={instrument: starting_pos},
+            )
+
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1. Missing fees_bps must be refused before replay.
+            no_fees_dir = tmp_path / "no_fees"
+            no_fees_dir.mkdir()
+            sim_no_fees = make_sim(no_fees_dir, usdat_pt, fees_bps=None)
+            with self.assertRaisesRegex(RuntimeError, "has no default maker fee"):
+                sim_no_fees.run(self.REPO_ROOT, cargo=cargo or "cargo")
+
+            # 2. Venue time must be refused even when fees_bps is set.
+            venue_dir = tmp_path / "venue_time"
+            venue_dir.mkdir()
+            sim_venue = make_sim(
+                venue_dir,
+                usdat_pt,
+                fees_bps={usdat_pt: {"maker": 0.0, "taker": 5.0}},
+                clock="venue",
+            )
+            with self.assertRaisesRegex(
+                RuntimeError, f"cannot simulate {usdat_pt} on venue time"
+            ):
+                sim_venue.run(self.REPO_ROOT, cargo=cargo or "cargo")
+
+            # 3. Real 6-decimal PT simulation across BBO moves and clock refresh.
+            pt_dir = tmp_path / "pt"
+            pt_dir.mkdir()
+            sim_pt = make_sim(
+                pt_dir,
+                usdat_pt,
+                fees_bps={usdat_pt: {"maker": 0.0, "taker": 5.0}},
+                skew_exit=100.0,
+            )
+            pt_run = sim_pt.run(self.REPO_ROOT, cargo=cargo or "cargo")
+            self.assert_summary_pnl_identity(pt_run.summary)
+            pt_stats = pt_run.summary["instr_stats"][usdat_pt]
+            self.assertGreater(pt_stats["aggr_volume"], 0.0)
+            self.assertGreater(pt_stats["num_fills"], 0)
+            self.assertGreater(pt_stats["num_submit_successes"], 0)
+            pt_rows = self.read_responses_and_fills(pt_dir)
+            pt_fills = [r for r in pt_rows if r["response_type"] == "fill"]
+            self.assertEqual(len(pt_fills), pt_stats["num_fills"])
+            for fill in pt_fills:
+                price = float(fill["price"])
+                qty = float(fill["quantity"])
+                fee = float(fill["fee_quote"])
+                self.assertTrue(0.95 < price < 1.0, fill)
+                if fill["actor_type"] == "Aggressor":
+                    self.assertAlmostEqual(fee, price * qty * 5e-4, places=9)
+                else:
+                    self.assertAlmostEqual(fee, 0.0, places=12)
+
+            # 4. Real 18-decimal YT simulation at small prices (~0.0056 USDe).
+            yt_dir = tmp_path / "yt"
+            yt_dir.mkdir()
+            sim_yt = make_sim(
+                yt_dir,
+                susde_yt,
+                fees_bps={susde_yt: {"maker": 0.0, "taker": 50.0}},
+                skew_exit=1500.0,
+            )
+            yt_run = sim_yt.run(self.REPO_ROOT, cargo=cargo or "cargo")
+            self.assert_summary_pnl_identity(yt_run.summary)
+            yt_stats = yt_run.summary["instr_stats"][susde_yt]
+            self.assertGreater(yt_stats["aggr_volume"], 0.0)
+            self.assertGreater(yt_stats["num_fills"], 0)
+            self.assertGreater(yt_stats["num_submit_successes"], 0)
+            yt_rows = self.read_responses_and_fills(yt_dir)
+            yt_fills = [r for r in yt_rows if r["response_type"] == "fill"]
+            self.assertEqual(len(yt_fills), yt_stats["num_fills"])
+            for fill in yt_fills:
+                price = float(fill["price"])
+                qty = float(fill["quantity"])
+                fee = float(fill["fee_quote"])
+                self.assertTrue(0.0 < price < 0.05, fill)
+                if fill["actor_type"] == "Aggressor":
+                    self.assertAlmostEqual(fee, price * qty * 5e-3, places=9)
+                else:
+                    self.assertAlmostEqual(fee, 0.0, places=12)
+
     def test_kuru2_monusdc_20261204_simulation_rejects_cutoff_tail(self) -> None:
         cargo = shutil.which("cargo")
         if cargo is None:

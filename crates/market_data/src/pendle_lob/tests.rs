@@ -297,6 +297,7 @@ fn live_packets_are_the_packets_replay_builds_and_chunk_splits_match() {
         &[
             ("PENDLE_LOB_REST_URL", Some(rest_url.as_str())),
             ("PENDLE_LOB_WS_URL", Some(ws_url.as_str())),
+            ("PENDLE_LOB_ENABLE_FILLS", Some("false")),
             ("MARKET_DATA_NATS_URL", Some(nats_url.as_str())),
         ],
         |root| {
@@ -450,6 +451,7 @@ fn multi_market_isolates_rooms_and_exits_when_any_connection_closes() {
         &[
             ("PENDLE_LOB_REST_URL", Some(rest_url.as_str())),
             ("PENDLE_LOB_WS_URL", Some(ws_url.as_str())),
+            ("PENDLE_LOB_ENABLE_FILLS", Some("false")),
         ],
         |root| {
             let before_ns = (now_timestamp_ns().unwrap() - 60_000_000_000) as u64;
@@ -576,6 +578,7 @@ fn a_stalled_upgrade_does_not_block_another_subscription() {
         &[
             ("PENDLE_LOB_REST_URL", Some(&rest)),
             ("PENDLE_LOB_WS_URL", Some(&url)),
+            ("PENDLE_LOB_ENABLE_FILLS", Some("false")),
             ("PENDLE_LOB_SILENCE_SECONDS", Some("10")),
         ],
         |_| {
@@ -613,6 +616,7 @@ fn heartbeats_cannot_keep_a_stalled_book_alive() {
         &[
             ("PENDLE_LOB_REST_URL", Some(&rest)),
             ("PENDLE_LOB_WS_URL", Some(&url)),
+            ("PENDLE_LOB_ENABLE_FILLS", Some("false")),
             ("PENDLE_LOB_SILENCE_SECONDS", Some("2")),
         ],
         |_| {
@@ -690,4 +694,281 @@ fn equal_ratios_at_different_sizes_keep_both_books_locked() {
             NormalizedBook::Valid { bids, asks } if bids[0].price == asks[0].price
         ));
     }
+}
+
+#[test]
+fn onchain_order_filled_v2_streams_live_and_replays_matching_nats_byte_for_byte() {
+    use super::fills::order_filled_v2_topic;
+    use crate::pendle::events::yt_new_interest_index_topic;
+    use monte_core::Side;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let rest = runtime.block_on(serve_json(|_, _| (200, susde_api_json())));
+    let ws_url = runtime.block_on(serve_fake_socketio(HashMap::from([(
+        socket_room(143, SUSDE_MARKET, 3),
+        RoomScript {
+            frames: vec![susde_frame("994500000000000000000", "1988200000000000000000")],
+            close_after: false,
+        },
+    )])));
+
+    let yt_addr = "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd";
+    let yt_word = format!("0x000000000000000000000000{}", &yt_addr[2..]);
+    let fill_topic = order_filled_v2_topic().to_owned();
+    let index_topic = yt_new_interest_index_topic().to_owned();
+    let head_calls = Arc::new(AtomicU64::new(0));
+    let head_calls_rpc = head_calls.clone();
+    let eth_calls = Arc::new(AtomicU64::new(0));
+    let eth_calls_rpc = eth_calls.clone();
+    let block101_logs_calls = Arc::new(AtomicU64::new(0));
+    let block101_logs_calls_rpc = block101_logs_calls.clone();
+
+    // Mock JSON-RPC:
+    // - Block 100 (startup): YT.pyIndexCurrent() = 1.00e18
+    // - Block 101: first eth_getLogs returns transient RPC -32602 head skew
+    //   (testing retry without advancing last_block), second returns
+    //   NewInterestIndex (pyIndex = 1.10e18) at logIndex 0x2 followed by
+    //   SY_FOR_PT OrderFilledV2 at logIndex 0x4 (900 SY -> 990 accountingAsset, 1000 PT -> 0.99).
+    // - Block 102: no NewInterestIndex in block (simulating an off-watch AMM bump),
+    //   eth_call refreshes pyIndex to 1.20e18, PT_FOR_SY OrderFilledV2 (800 SY -> 960 accountingAsset,
+    //   1000 PT -> 0.96).
+    let rpc_url = runtime.block_on(serve_json(move |_, body| {
+        let method = body
+            .get("method")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default();
+        let id = body.get("id").cloned().unwrap_or(json!(1));
+        if method == "eth_getLogs"
+            && body["params"][0]["fromBlock"].as_str() == Some("0x65")
+            && body["params"][0]["topics"][0]
+                .as_str()
+                .is_some_and(|t| t.eq_ignore_ascii_case(&fill_topic))
+            && block101_logs_calls_rpc.fetch_add(1, Ordering::SeqCst) == 0
+        {
+            return (
+                200,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32602,
+                        "message": "block range extends beyond current head block"
+                    }
+                }),
+            );
+        }
+        let result = match method {
+            "eth_chainId" => json!("0x8f"), // 143
+            "eth_getCode" => json!("0x60806040"),
+            "eth_blockNumber" => {
+                let n = head_calls_rpc.fetch_add(1, Ordering::SeqCst);
+                match n {
+                    0 => json!("0x64"), // 100
+                    1 | 2 => json!("0x65"), // 101 (twice so transient -32602 retries on 101)
+                    _ => json!("0x66"), // 102
+                }
+            }
+            "eth_call" => {
+                let n = eth_calls_rpc.fetch_add(1, Ordering::SeqCst);
+                let idx = if n == 0 {
+                    1_000_000_000_000_000_000u128
+                } else {
+                    1_200_000_000_000_000_000u128
+                };
+                json!(format!("0x{idx:064x}"))
+            }
+            "eth_getLogs" => {
+                let filter = &body["params"][0];
+                let from_block = filter["fromBlock"].as_str().unwrap_or_default();
+                let topic0 = filter["topics"][0].as_str().unwrap_or_default();
+                let word = |v: u128| format!("{v:064x}");
+                let addr = |s: &str| format!("{:0>64}", s.trim_start_matches("0x"));
+                if topic0.eq_ignore_ascii_case(&fill_topic) {
+                    if from_block == "0x65" {
+                        let data = format!(
+                            "0x{}{}{}{}{}{}{}",
+                            addr("0xd1279361528c3c4588506e1746f81175dfa5f64e"),
+                            word(900_000_000_000_000_000_000),   // netInputFromMaker
+                            word(1_000_000_000_000_000_000_000), // netOutputToMaker (PT)
+                            word(1_000_000_000_000_000_000),     // feeAmount
+                            word(900_000_000_000_000_000_000),   // notionalVolume (SY)
+                            addr("0x1111111111111111111111111111111111111111"),
+                            addr("0x888888888889758f76e7103c6cbf23abbf58f946"),
+                        );
+                        json!([{
+                            "address": monte_venues::pendle_lob::LIMIT_ROUTER,
+                            "topics": [
+                                fill_topic,
+                                format!("0x{:064x}", 1u64),
+                                format!("0x{:064x}", 0u64), // SY_FOR_PT -> PT Sell / YT Buy
+                                yt_word,
+                            ],
+                            "data": data,
+                            "blockNumber": "0x65",
+                            "transactionIndex": "0x0",
+                            "logIndex": "0x4",
+                            "transactionHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            "removed": false,
+                        }])
+                    } else if from_block == "0x66" {
+                        let data = format!(
+                            "0x{}{}{}{}{}{}{}",
+                            addr("0xd1279361528c3c4588506e1746f81175dfa5f64e"),
+                            word(1_000_000_000_000_000_000_000), // netInputFromMaker (PT)
+                            word(800_000_000_000_000_000_000),   // netOutputToMaker
+                            word(1_000_000_000_000_000_000),     // feeAmount
+                            word(800_000_000_000_000_000_000),   // notionalVolume (SY)
+                            addr("0x1111111111111111111111111111111111111111"),
+                            addr("0x888888888889758f76e7103c6cbf23abbf58f946"),
+                        );
+                        json!([{
+                            "address": monte_venues::pendle_lob::LIMIT_ROUTER,
+                            "topics": [
+                                fill_topic,
+                                format!("0x{:064x}", 2u64),
+                                format!("0x{:064x}", 1u64), // PT_FOR_SY -> PT Buy / YT Sell
+                                yt_word,
+                            ],
+                            "data": data,
+                            "blockNumber": "0x66",
+                            "transactionIndex": "0x0",
+                            "logIndex": "0x1",
+                            "transactionHash": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                            "removed": false,
+                        }])
+                    } else {
+                        json!([])
+                    }
+                } else if topic0.eq_ignore_ascii_case(&index_topic) && from_block == "0x65" {
+                    // pyIndex updated to 1.10e18 BEFORE logIndex 0x4 on block 101 only
+                    json!([{
+                        "address": yt_addr,
+                        "topics": [
+                            index_topic,
+                            format!("0x{:064x}", 1_100_000_000_000_000_000u128),
+                        ],
+                        "data": "0x",
+                        "blockNumber": "0x65",
+                        "transactionIndex": "0x0",
+                        "logIndex": "0x2",
+                        "transactionHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "removed": false,
+                    }])
+                } else {
+                    json!([])
+                }
+            }
+            other => panic!("unexpected rpc method {other}"),
+        };
+        (200, json!({"jsonrpc": "2.0", "id": id, "result": result}))
+    }));
+
+    let (nats_url, payloads) = capturing_nats();
+    with_recorder_env(
+        "pendle_lob_fills_live_replay",
+        &[json!({"chain_id":143,"market_address":SUSDE_MARKET,"kind":"both"})],
+        &[
+            ("PENDLE_LOB_REST_URL", Some(&rest)),
+            ("PENDLE_LOB_WS_URL", Some(&ws_url)),
+            ("PENDLE_LOB_ENABLE_FILLS", Some("true")),
+            ("PENDLE_LOB_FILLS_POLL_MS", Some("50")),
+            ("RPC_URL", Some(&rpc_url)),
+            ("RPC_WEBSOCKET_URL", None),
+            ("MARKET_DATA_NATS_URL", Some(&nats_url)),
+            ("RUN_SECONDS", Some("1")),
+        ],
+        |root| {
+            let before_ns = (now_timestamp_ns().unwrap() - 60_000_000_000) as u64;
+            run_until_done(&runtime, run_from_env).unwrap();
+            let after_ns = (now_timestamp_ns().unwrap() + 60_000_000_000) as u64;
+            std::thread::sleep(Duration::from_millis(300));
+
+            let reader = HistoricalMarketDataReader::new(Some(root.join("market_data"))).unwrap();
+
+            for (inst_name, expected_trades) in [
+                (SUSDE_PT, vec![(Side::Sell, 0.99_f64), (Side::Buy, 0.96_f64)]),
+                (SUSDE_YT, vec![(Side::Buy, 0.01_f64), (Side::Sell, 0.04_f64)]),
+            ] {
+                let instrument = InstrumentId::from(inst_name);
+                let live_packets: Vec<_> = payloads
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|payload| {
+                        crate::live_consume::parse_market_data_envelope(payload)
+                            .ok()
+                            .flatten()
+                    })
+                    .filter(|env| env.meta.instrument == instrument)
+                    .filter_map(|env| env.packet)
+                    .collect();
+                let replayed = reader
+                    .load_packets(&instrument, before_ns, after_ns)
+                    .unwrap();
+                assert_eq!(
+                    live_packets, replayed,
+                    "{inst_name}: live envelopes must match Avro replay byte for byte"
+                );
+                let trades: Vec<_> = replayed
+                    .iter()
+                    .flat_map(|p| p.updates())
+                    .filter_map(|u| u.as_trade_update())
+                    .collect();
+                assert_eq!(
+                    trades.len(),
+                    expected_trades.len(),
+                    "{inst_name}: expected {} replayed fills, got {trades:?}",
+                    expected_trades.len()
+                );
+                for (trade, (expected_side, expected_price)) in
+                    trades.iter().zip(expected_trades.iter())
+                {
+                    assert_eq!(trade.side, *expected_side);
+                    assert!(
+                        (trade.price - *expected_price).abs() < 1e-12,
+                        "{inst_name}: got {}, expected {expected_price}",
+                        trade.price
+                    );
+                    assert!((trade.size - 1000.0).abs() < 1e-9);
+                }
+            }
+        },
+    );
+}
+
+#[test]
+fn fill_watcher_fails_closed_on_chain_id_mismatch() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let rest = runtime.block_on(serve_json(|_, _| (200, susde_api_json())));
+    let ws_url = runtime.block_on(serve_fake_socketio(HashMap::from([(
+        socket_room(143, SUSDE_MARKET, 3),
+        RoomScript {
+            frames: vec![susde_frame("994500000000000000000", "1988200000000000000000")],
+            close_after: false,
+        },
+    )])));
+    // Wrong chainId (1 instead of 143)
+    let bad_rpc = runtime.block_on(serve_json(|_, body| {
+        let id = body.get("id").cloned().unwrap_or(json!(1));
+        (200, json!({"jsonrpc": "2.0", "id": id, "result": "0x1"}))
+    }));
+    with_recorder_env(
+        "pendle_lob_bad_chain",
+        &[json!({"chain_id":143,"market_address":SUSDE_MARKET,"kind":"pt"})],
+        &[
+            ("PENDLE_LOB_REST_URL", Some(&rest)),
+            ("PENDLE_LOB_WS_URL", Some(&ws_url)),
+            ("PENDLE_LOB_ENABLE_FILLS", Some("true")),
+            ("RPC_URL", Some(&bad_rpc)),
+            ("RPC_WEBSOCKET_URL", None),
+        ],
+        |_| {
+            let err = run_until_done(&runtime, run_from_env).unwrap_err();
+            assert!(
+                err.to_string().contains("chainId 1, expected 143"),
+                "{err:#}"
+            );
+        },
+    );
 }

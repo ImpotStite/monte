@@ -39,6 +39,8 @@ refresh immediately from the cleaned `Feed`.
   `GATE` (see [Gate](../venues/market-data/gate.md#trades-and-book-alignment)),
   `HYPERLIQUID`, `KUCOIN` (see
   [KuCoin](../venues/market-data/kucoin.md#trades-and-book-alignment)),
+  `PENDLELOB` (see
+  [Pendle Limit Order Book](../venues/market-data/pendle-lob.md#trades-and-book-alignment)),
   `POLYMARKET` (see [Polymarket](#polymarket)), `TRAVIX` (unmeasured pending live
   production volume), and `UPBIT` (see [Upbit](#upbit)), where the observed
   relationship is less consistently a clean leading-trade pattern (or the book
@@ -46,10 +48,6 @@ refresh immediately from the cleaned `Feed`.
 - **Not needed** for order-by-order venues such as `KURU1`, `KURU2`, `CRYSTAL`,
   and `AFPERPS`, where normalized order events already carry the book-state
   changes from the source event.
-- **No public trades** for `PENDLELOB` (see
-  [Pendle Limit Order Book](../venues/market-data/pendle-lob.md#trades-and-book-alignment)):
-  the Socket.IO feed publishes book snapshots only, so `trades_lead_the_book`
-  stays `false` with nothing to measure.
 
 ## Observed Trade And Book Timing
 
