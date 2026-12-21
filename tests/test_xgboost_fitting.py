@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from monte.fitting import load_signal, save_signal, xgboost_to_signal
-from monte.signals import Constant, Midpoint, TreeEnsemble, deserialize_signal
+from monte.signals import Constant, Midpoint, TimeClock, TreeEnsemble, deserialize_signal
 from monte.strategy import Quoter, Strategy
 
 
@@ -100,6 +100,30 @@ class FakeEstimator:
 
 
 class XgboostFittingTests(unittest.TestCase):
+    def test_clock_round_trips_as_a_dependency(self) -> None:
+        clock = TimeClock(0.1)
+        sig = xgboost_to_signal(
+            _sample_xgb_json(feature_names=[]),
+            [Constant(1), Constant(2), Constant(3)],
+            clock=clock,
+        )
+        self.assertIn(clock, sig.dependencies())
+        self.assertEqual(sig.to_json()["clock"], clock.id)
+        rebuilt = deserialize_signal(sig.id, [s.to_json() for s in sig.closure()])
+        self.assertEqual(rebuilt.clock, clock)
+
+    def test_clock_contributes_required_instruments(self) -> None:
+        sig = TreeEnsemble(
+            signals=[Midpoint("KURU2.MONUSDC")],
+            trees=[],
+            clock=Midpoint("COINBASE.MONUSD"),
+        )
+        self.assertEqual(sig.required_instruments, {"KURU2.MONUSDC", "COINBASE.MONUSD"})
+
+    def test_rejects_serialized_clock(self) -> None:
+        with self.assertRaisesRegex(TypeError, "clock must be a Signal or None"):
+            TreeEnsemble(signals=[], trees=[], clock=TimeClock(0.1).to_json())
+
     def test_prunes_unused_features_and_remaps_split_indices(self) -> None:
         s_a = Midpoint("KURU2.MONUSDC")
         s_unused = Midpoint("BINANCE.MONUSDTP")

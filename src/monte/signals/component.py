@@ -891,6 +891,7 @@ class TreeEnsemble(Signal):
         base_margin: int | float = 0.0,
         link: str = "identity",
         allow_missing: bool = False,
+        clock: Signal | None = None,
     ) -> None:
         if isinstance(base_margin, bool) or not isinstance(base_margin, int | float):
             raise ValueError("base_margin must be a finite number")
@@ -918,6 +919,10 @@ class TreeEnsemble(Signal):
             params["link"] = link
         if allow_missing:
             params["allow_missing"] = True
+        if clock is not None:
+            if not isinstance(clock, Signal):
+                raise TypeError("clock must be a Signal or None")
+            params["clock"] = clock
         super().__init__(name="TreeEnsemble", params=params)
 
     @property
@@ -940,6 +945,10 @@ class TreeEnsemble(Signal):
     def allow_missing(self) -> bool:
         return bool(self.params.get("allow_missing", False))
 
+    @property
+    def clock(self) -> Signal | None:
+        return self.params.get("clock")
+
     def _readable_str(self) -> str:
         extras = []
         if self.base_margin != 0.0:
@@ -958,9 +967,12 @@ class TreeEnsemble(Signal):
 
     @property
     def required_instruments(self) -> set[str]:
-        if not self.signals:
-            return set()
-        return set.union(*[signal.required_instruments for signal in self.signals])
+        insts: set[str] = set()
+        for signal in self.signals:
+            insts.update(signal.required_instruments)
+        if self.clock is not None:
+            insts.update(self.clock.required_instruments)
+        return insts
 
 
 __all__ = [

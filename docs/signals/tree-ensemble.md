@@ -11,7 +11,7 @@ Each internal node compares its input Signal value (cast to `f32`, matching
 XGBoost) with strict `<` against the node's `split_conditions` threshold. Leaf
 weights are stored in `f32` and summed into `base_margin` in `f64`.
 
-- **Dependencies:** all Signals listed in `signals`
+- **Dependencies:** all Signals listed in `signals`, plus `clock` when supplied
 - **Impulse:** no
 
 ## Parameters
@@ -22,20 +22,25 @@ weights are stored in `f32` and summed into `base_margin` in `f64`.
 | `trees` | `Sequence[Mapping[str, Any]]` | required | Each tree must be acyclic with equal-length arrays `split_indices`, `split_conditions` (finite in `f32`), `left_children`, `right_children`, `default_left` (`>= 1` node; leaves have `left_children[i] == right_children[i] == -1`, internal children must be in `0..n_nodes - 1`). |
 | `base_margin` | `int \| float` | `0.0` | Finite offset added in raw margin space before `link`. |
 | `link` | `str` | `"identity"` | One of `"identity"`, `"logistic"`, or `"exp"`. |
-| `allow_missing` | `bool` | `False` | When `False`, any invalid or non-finite input makes the output invalid. When `True`, invalid or non-finite inputs are treated as missing and follow `default_left`. |
+| `allow_missing` | `bool` | `False` | When `False`, an invalid or non-finite input at evaluation time makes the output invalid. When `True`, invalid or non-finite inputs are treated as missing and follow `default_left`. |
+| `clock` | `Signal \| None` | `None` | Pass a Signal instance such as `TimeClock(0.1)`. A clock is active when its value is valid, finite, and nonzero. |
 
 ## Behavior And Validity
 
-- Recomputes whenever any dependency in `signals` updates its value or validity,
-  including during after-packet cleanup.
-- Evaluates splits in `f32` with strict `<` (`x < threshold ? left : right`),
-  matching XGBoost's native split evaluation.
-- Initializes immediately when `signals` is empty or `allow_missing=True`
-  (evaluating the all-missing path).
-- **Invalid when:**
-  - `allow_missing=False` and any dependency in `signals` is invalid or
-    non-finite.
-  - The accumulated margin or final output after `link(...)` is non-finite.
+Without a clock, the ensemble recomputes whenever a feature changes value or
+validity, including during after-packet cleanup. It evaluates immediately at
+initialization if `signals` is empty or `allow_missing=True` (using the
+all-missing path).
+
+With a clock, the ensemble starts invalid, even when `signals` is empty or
+`allow_missing=True`. A feature or clock update triggers evaluation only while
+the clock is active. While inactive, the ensemble holds both its last value
+and its validity, even if a feature becomes invalid. For example, with
+`clock=TimeClock(0.1)`, the ensemble evaluates the latest features every 100 ms.
+
+An evaluation produces an invalid output if any feature is invalid or
+non-finite with `allow_missing=False`, or if the accumulated margin or final
+output after `link(...)` is non-finite.
 
 ## Python Usage
 
@@ -61,6 +66,7 @@ valuation = baseline + delta_signal
 - **`prune_unused_features=True`** (default): drops input Signals never split on
   so the runtime only subscribes to active features.
 - **`allow_missing=False`** (default): forwarded to `TreeEnsemble`.
+- **`clock=None`** (default): optional clock Signal forwarded to `TreeEnsemble`.
 - **`output_margin=False`** (default): when `True`, emits raw margin before the
   objective's link function (matching `booster.predict(..., output_margin=True)`).
 - **`iteration_range=None`** (default): when `None` and the model was fit with

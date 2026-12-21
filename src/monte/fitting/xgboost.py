@@ -225,6 +225,7 @@ def xgboost_to_signal(
     prune_unused_features: bool = True,
     output_margin: bool = False,
     iteration_range: tuple[int, int] | None = None,
+    clock: Signal | None = None,
 ) -> TreeEnsemble:
     """Convert a fitted XGBoost model into a runtime `TreeEnsemble` Signal.
 
@@ -397,4 +398,5 @@ def xgboost_to_signal(
         base_margin=base_margin,
         link=link,
         allow_missing=allow_missing,
+        clock=clock,
     )

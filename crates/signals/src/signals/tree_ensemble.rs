@@ -33,7 +33,7 @@ use monte_config::SignalConfig;
 use monte_core::SignalId;
 use serde_json::Value;
 
-use super::PropagationGate;
+use super::{PropagationGate, clock_active};
 use crate::{
     BuildError, Dependency, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue,
     optional_bool_param, optional_f64_param, required_id, required_signal_id_array_param,
@@ -101,6 +101,7 @@ impl TreeNode {
 struct TreeEnsembleSignal {
     id: SignalId,
     inputs: Vec<Dependency>,
+    clock: Option<Dependency>,
     dependencies: Vec<SignalId>,
     nodes: Vec<TreeNode>,
     tree_roots: Vec<usize>,
@@ -125,6 +126,9 @@ impl Signal for TreeEnsembleSignal {
     fn resolve_dependencies(&mut self, ctx: &SignalContext) {
         for input in &mut self.inputs {
             input.resolve(ctx);
+        }
+        if let Some(clock) = &mut self.clock {
+            clock.resolve(ctx);
         }
     }
 
@@ -184,6 +188,11 @@ impl TreeEnsembleSignal {
     }
 
     fn recompute(&mut self, ctx: &SignalContext) -> SignalUpdate {
+        if let Some(clock) = &self.clock {
+            if !clock_active(ctx, clock) {
+                return SignalUpdate::none();
+            }
+        }
         for (slot, input) in self.feature_buf.iter_mut().zip(&self.inputs) {
             match ctx.valid_finite_number(input) {
                 Some(value) => *slot = Some(value as f32),
@@ -366,7 +375,7 @@ pub(crate) fn build_tree_ensemble_signal(
     config: &SignalConfig,
 ) -> Result<Box<dyn Signal>, BuildError> {
     let id = required_id(config)?;
-    let dependencies = required_signal_id_array_param(config, "signals")?;
+    let mut dependencies = required_signal_id_array_param(config, "signals")?;
     let base_margin = optional_f64_param(config, "base_margin")?.unwrap_or(0.0);
     if !base_margin.is_finite() {
         return Err(invalid_field(
@@ -510,9 +519,21 @@ pub(crate) fn build_tree_ensemble_signal(
 
     let feature_buf = vec![None; num_features];
     let inputs = dependencies.iter().cloned().map(Dependency::new).collect();
+    let clock = match config.params.get("clock") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => {
+            let clock_id = SignalId::from(raw.as_str());
+            dependencies.push(clock_id.clone());
+            Some(Dependency::new(clock_id))
+        }
+        Some(_) => {
+            return Err(invalid_field(config, "clock", "must be a signal id string"));
+        }
+    };
     let mut signal = TreeEnsembleSignal {
         id,
         inputs,
+        clock,
         dependencies,
         nodes,
         tree_roots,
@@ -525,10 +546,9 @@ pub(crate) fn build_tree_ensemble_signal(
         is_valid: false,
     };
 
-    // Initialize immediately when there are no feature dependencies (constant
-    // ensemble) or when missing inputs are allowed (all-missing initial path),
-    // matching runtime evaluation when all inputs are invalid.
-    if signal.dependencies.is_empty() || signal.allow_missing {
+    // Initialize immediately when ungated and there are no feature dependencies
+    // (constant ensemble) or when missing inputs are allowed.
+    if signal.clock.is_none() && (signal.inputs.is_empty() || signal.allow_missing) {
         let initial = signal.evaluate_features(&signal.feature_buf);
         signal.set_number_and_validity(initial);
     }
@@ -567,6 +587,60 @@ mod tests {
                 "default_left": [true, false, false]
             }
         ])
+    }
+
+    #[test]
+    fn clock_gates_tree_evaluation() {
+        let mut runtime = SignalGraph::from_configs(
+            &[
+                signal_config(
+                    "Midpoint:a",
+                    "Midpoint",
+                    vec![("instrument", Value::String("EX.A".to_owned()))],
+                ),
+                signal_config(
+                    "Midpoint:b",
+                    "Midpoint",
+                    vec![("instrument", Value::String("EX.B".to_owned()))],
+                ),
+                signal_config(
+                    "TimeClock:t",
+                    "TimeClock",
+                    vec![("interval_seconds", Value::from(0.1))],
+                ),
+                signal_config(
+                    "TreeEnsemble:gated",
+                    "TreeEnsemble",
+                    vec![
+                        ("signals", json!(["Midpoint:a", "Midpoint:b"])),
+                        ("trees", sample_two_tree_param()),
+                        ("clock", Value::String("TimeClock:t".to_owned())),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        let id = SignalId::from("TreeEnsemble:gated");
+        // Book updates without clock tick should NOT evaluate the ensemble.
+        apply_book(&mut runtime, "EX.A", 8.0, 10.0); // mid = 9.0
+        apply_book(&mut runtime, "EX.B", 18.0, 20.0); // mid = 19.0
+        assert!(!runtime.is_valid(&id));
+
+        // Clock tick evaluates trees: f0=9 < 10 -> 1.5, f0=9 < 12 -> -0.5 => 1.0
+        runtime.on_time_clock(100_000_000, &[100_000_000]);
+        assert!(runtime.is_valid(&id));
+        assert_signal_number_close(&runtime, "TreeEnsemble:gated", 1.0);
+        runtime.on_time_clock_cleanup();
+
+        // Subsequent book update holds previous output until next clock tick.
+        apply_book(&mut runtime, "EX.A", 14.0, 16.0); // mid = 15.0
+        assert_signal_number_close(&runtime, "TreeEnsemble:gated", 1.0);
+
+        // Next clock tick recomputes: f0=15 >= 10, f1=19 < 20 -> 2.5; f0=15 >= 12 -> 0.25 => 2.75
+        runtime.on_time_clock(200_000_000, &[100_000_000]);
+        assert_signal_number_close(&runtime, "TreeEnsemble:gated", 2.75);
     }
 
     #[test]
