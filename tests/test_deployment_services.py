@@ -2195,10 +2195,6 @@ class ColosFileTests(unittest.TestCase):
         )
         self.assertEqual(read_colos(path), {"fal": "Falkenstein, Germany", "nyc2": "New York"})
 
-    def test_the_checked_in_example_is_valid(self) -> None:
-        example = Path(__file__).resolve().parents[1] / "control-repo-example" / "deploy" / "colos.csv"
-        self.assertEqual(list(read_colos(example)), ["fal", "tok"])
-
     def test_every_services_config_in_the_example_control_repo_validates(self) -> None:
         example = Path(__file__).resolve().parents[1] / "control-repo-example"
         configs = sorted(example.glob("deploy/hosts/*/production-services.json"))

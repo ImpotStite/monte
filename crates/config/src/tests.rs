@@ -659,6 +659,14 @@ fn rejects_invalid_runtime_and_venue_configs() {
             Json("unknown venue type OtherVenue"),
         ),
         (
+            "reports_unknown_venue_type_before_fee_settings",
+            valid_runtime_json().replace(
+                "\"type\": \"Kuru2\"",
+                "\"type\": \"OtherVenue\", \"maker_fee_bps\": 1.0",
+            ),
+            Json("unknown venue type OtherVenue"),
+        ),
+        (
             "rejects_runtime_actor_instrument_that_does_not_match_single_venue",
             valid_runtime_json_with_strategy(&VALID_STRATEGY.replacen(
                 "\"instrument\": \"KURU2.MONUSDC\",\n          \"quantity\": 1000",
@@ -2401,20 +2409,6 @@ fn venues_whose_fills_report_fees_refuse_fee_settings() {
             &format!("{venue_type} fills report their own fee, so it is not configurable"),
         );
     }
-}
-
-#[test]
-fn an_unknown_venue_type_with_a_fee_setting_is_reported_as_unknown() {
-    let runtime_json = valid_runtime_json().replace(
-        DEFAULT_VENUE,
-        &format!(
-            "\"venue\": {{\n    \"type\": \"HeloTrade\",\n{KURU2_VENUE},\n    \"maker_fee_bps\": 1.0\n  }}"
-        ),
-    );
-    assert_json_error_contains(
-        RuntimeConfig::from_json(&runtime_json),
-        "unknown venue type HeloTrade",
-    );
 }
 
 /// The valid runtime JSON trading KURU2, with `venue` as the venue body.

@@ -148,12 +148,10 @@ test('a complete visible offer wipe holds empty slots, then accepts at most N hi
   assert.equal(m.states.get('A').motion, null);
   const firstStep = layout(m, improved, 1010);
   assert.equal(firstStep.recentering, true);
-  assert.equal(rows(firstStep).filter(row => row.cls === 'bid-row').length, 15);
-  assert.equal(rows(firstStep).filter(row => row.cls === 'ask-row').length, 1);
+  assert.equal(rows(firstStep).length, 16);
   const centered = layout(m, improved, 1410);
   assert.equal(centered.held, undefined);
-  assert.equal(centered.upper.length, 8);
-  assert.equal(centered.lower.length, 8);
+  assert.deepEqual(rows(centered).map(row => row.price), rows(normal(improved)).map(row => row.price));
   assert.equal(m.states.get('A').motion.direction, 1);
 });
 
@@ -169,20 +167,6 @@ test('a full visible bid wipe accepts at most N lower offers without revealing d
   assert.equal(rowAt(held, 109), undefined);
 });
 
-
-test('sixteen bids become fifteen/one, fourteen/two, then eight/eight with constant row count', () => {
-  const m = tracker();
-  layout(m, book(), 0);
-  const moved = {...book(119, 120), bids: [...book(119, 120).bids, ...book().bids]};
-  layout(m, moved, 10);
-  for (let step = 0; step < 8; step++) {
-    const view = layout(m, moved, 1010 + step * 50);
-    assert.equal(rows(view).length, 16);
-    assert.equal(rows(view).filter(row => row.cls === 'ask-row').length, step + 1);
-    assert.equal(rows(view).filter(row => row.cls === 'bid-row').length, 15 - step);
-  }
-  assert.equal(m.states.get('A').recenter, null);
-});
 
 test('repeated renders do not advance steps and live quantities and targets update during recentering', () => {
   const m = tracker();

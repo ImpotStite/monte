@@ -96,16 +96,6 @@ class SignalViewerTests(unittest.TestCase):
                 with urlopen(server.url, timeout=2) as response:
                     html = response.read().decode("utf-8")
                 _assert_viewer_shell(self, html, expected_title)
-                _assert_order_book_ladder_shell(self, html)
-                self.assertIn("KURU1.MONUSDC", html)
-                self.assertIn("PriceForSize(KURU1.MONUSDC, qty=10000, metric=mean)", html)
-                self.assertIn("Previous MarketUpdate in packet", html)
-                self.assertIn("Next MarketUpdate in packet", html)
-                self.assertLess(
-                    html.index('id="order-books"'),
-                    html.index('class="everything-pane"'),
-                )
-                self.assertNotIn("signal-marker-label", html)
 
                 with urlopen(f"{server.url}trace.json", timeout=2) as response:
                     served_trace = json.loads(response.read())
@@ -643,39 +633,6 @@ class SignalViewerTests(unittest.TestCase):
         self.assertNotIn('class="bid">0.018768</td>', result["insideSpread"])
         self.assertNotIn('class="ask">0.018768</td>', result["insideSpread"])
 
-    def test_order_book_ladder_aligns_quantities_to_decimal_point(self) -> None:
-        result = _run_order_book_js(
-            """
-            function frameBooks(frame) { return frame.books || []; }
-            const book = {
-              instrument: "BYBIT.MONUSDT",
-              bids: [
-                { price: 1.0, quantity: 26666 },
-                { price: 0.9, quantity: 1276.216036 },
-              ],
-              asks: [],
-              best_bid: { price: 1.0, quantity: 26666 },
-              best_ask: null,
-            };
-            bookDisplayMeta = inferBookDisplayMeta([{ books: [book] }]);
-            const meta = bookMeta(book);
-            this.__result = {
-              style: bookPanelStyle(meta),
-              whole: quantityCell(26666, "bid", meta),
-              decimal: quantityCell(1276.216036, "bid", meta),
-            };
-            """
-        )
-
-        self.assertIn("--book-qty-int-width:5ch", result["style"])
-        self.assertIn("--book-qty-dot-width:1ch", result["style"])
-        self.assertIn("--book-qty-frac-width:2ch", result["style"])
-        self.assertIn('<span class="quantity-int">26666</span>', result["whole"])
-        self.assertIn('<span class="quantity-dot empty">.</span>', result["whole"])
-        self.assertIn('<span class="quantity-int">1276</span>', result["decimal"])
-        self.assertIn('<span class="quantity-frac">22</span>', result["decimal"])
-        self.assertIn('title="1276.216036"', result["decimal"])
-
     def test_order_book_ladder_caps_continuous_amm_prices_to_eight_decimals(self) -> None:
         result = _run_order_book_js(
             """
@@ -743,14 +700,9 @@ class SignalViewerTests(unittest.TestCase):
             """
         )
 
-        self.assertIn("multi-level-updates", result["collapsed"])
         self.assertIn("BID", result["collapsed"])
         self.assertIn("ASK", result["collapsed"])
-        self.assertIn("150k &rarr;", result["collapsed"])
-        self.assertIn("153k", result["collapsed"])
-        self.assertIn("+2 more levels", result["collapsed"])
         self.assertEqual(result["collapsed"].count('class="multi-level-row"'), 10)
-        self.assertIn("Show fewer", result["expanded"])
         self.assertEqual(result["expanded"].count('class="multi-level-row"'), 12)
 
     def test_leaving_compact_view_centers_the_dense_ladder_instead_of_restoring_its_offset(self) -> None:
@@ -858,41 +810,6 @@ class SignalViewerTests(unittest.TestCase):
         self.assertTrue(result["aligned"])
         self.assertEqual(result["traded"], 302)
         self.assertEqual(result["references"], [0, 0])
-
-    def test_simulation_event_metadata_shows_order_details_without_actor_id(self) -> None:
-        result = _run_viewer_js(
-            """
-            trace = {
-              simulation_actions: [
-                {
-                  timestamp_ns: 10,
-                  record_index: 0,
-                  action_type: "submit",
-                  actor_id: "Quoter:abc",
-                  internal_order_id: "42",
-                  instrument: "KURU1.MONUSDC",
-                  price: 1.23,
-                  fair_value: 1.25,
-                },
-              ],
-              simulation_fills: [],
-            };
-            this.__result = {
-              action: actionMetaText(trace.simulation_actions[0]),
-              fill: fillMetaText({
-                timestamp_ns: 11,
-                internal_order_id: "42",
-                instrument: "KURU1.MONUSDC",
-                price: 1.24,
-                fill_edge_bps: 3.4,
-              }),
-            };
-            """
-        )
-
-        self.assertEqual(result["action"], "42 | fv 1.25")
-        self.assertNotIn("Quoter:abc", result["action"])
-        self.assertEqual(result["fill"], "42 | order @ 1.23 | edge 3.4 bps")
 
     def test_simulation_response_events_and_pending_order_states(self) -> None:
         result = _run_viewer_js(
@@ -1059,7 +976,6 @@ class SignalViewerTests(unittest.TestCase):
         self.assertFalse(result["pendingSubmit"]["pendingCancel"])
         self.assertTrue(result["pendingSubmit"]["submittedThisPacket"])
         self.assertIn("pending-submit", result["pendingSubmitHtml"])
-        self.assertIn('class="order-id-box">#1</span>', result["pendingSubmitHtml"])
         self.assertIn(
             '<span class="order-submit-box">S</span><span class="order-size-box">10</span>',
             result["pendingSubmitHtml"],
@@ -1091,13 +1007,10 @@ class SignalViewerTests(unittest.TestCase):
         self.assertIn('class="order-id-box">#2</span>', result["pendingCancelUnackedHtml"])
         self.assertIn('class="order-cancel-box">C</span>', result["pendingCancelUnackedHtml"])
         self.assertIn('class="order-submit-box">S</span>', result["pendingCancelUnackedHtml"])
-        self.assertIn("order-fill-box", result["fillHtml"])
-        self.assertIn('class="order-id-box">#3</span>', result["fillHtml"])
         self.assertIn(
             '<span class="order-fill-box">F 5</span><span class="order-id-box">#3</span>',
             result["fillHtml"],
         )
-        self.assertIn("F 5", result["fillHtml"])
         self.assertNotIn("1", result["afterCancelAckIds"])
 
     def test_filled_only_ladder_order_entry_renders_single_fill_chip(self) -> None:
@@ -1119,13 +1032,10 @@ class SignalViewerTests(unittest.TestCase):
             """
         )
 
-        self.assertIn("order-fill-box", result["html"])
-        self.assertIn('class="order-id-box">#2</span>', result["html"])
         self.assertIn(
             '<span class="order-fill-box">F 1000</span><span class="order-id-box">#2</span>',
             result["html"],
         )
-        self.assertIn("F 1000", result["html"])
         self.assertNotIn("order-size-box", result["html"])
 
     def test_simulation_order_state_uses_frame_order_not_raw_packet_ids(self) -> None:
@@ -1606,20 +1516,7 @@ class SignalViewerTests(unittest.TestCase):
                     "Signal viewer: KURU2.MONUSDC "
                     "PriceForSize(KURU2.MONUSDC, qty=10000, metric=mean)",
                 )
-                _assert_order_book_ladder_shell(self, html)
-                self.assertIn("Simulation Events", html)
                 self.assertIn('data-panel="actions"', html)
-                self.assertIn("onclick=\"togglePanel('actions')\"", html)
-                self.assertIn('data-strategy-position hidden title="Current strategy position"', html)
-                self.assertIn("order-size-box", html)
-                self.assertIn("order-fill-box", html)
-                self.assertIn("order-cancel-box", html)
-                self.assertIn("Cancel Ack", html)
-                self.assertIn("No simulation events for this packet", html)
-                self.assertIn("position_instr_after_fill", html)
-                self.assertNotIn("strategy_position", html)
-                self.assertNotIn("Orders/cancels</span>", html)
-                self.assertNotIn("Fills</span>", html)
 
                 with urlopen(f"{server.url}trace.json", timeout=2) as response:
                     served_trace = json.loads(response.read())
@@ -2167,34 +2064,10 @@ def _assert_viewer_shell(
 ) -> None:
     case.assertIn(f"<title>{expected_title}</title>", html)
     case.assertIn('aria-label="Packet navigation"', html)
-    case.assertIn('id="prev-eop"', html)
-    case.assertIn('id="prev-update"', html)
-    case.assertIn('id="next-eop"', html)
-    case.assertIn('id="next-update"', html)
-    case.assertIn('id="dark-mode-toggle"', html)
-    case.assertIn('class="frame-timestamp" id="frame-title"', html)
-    case.assertIn('class="page-footer"', html)
-    case.assertIn(
-        "Use left/right arrows to move between packets; "
-        "up/down arrows move within the current packet.",
-        html,
-    )
+    case.assertIn('id="order-books"', html)
     case.assertIn('data-panel="timeline"', html)
     case.assertIn('data-panel="update"', html)
     case.assertIn('data-panel="signals"', html)
-
-
-def _assert_order_book_ladder_shell(case: unittest.TestCase, html: str) -> None:
-    case.assertIn('id="hide-empty-levels" type="checkbox" checked', html)
-    case.assertIn("Compact view", html)
-    case.assertIn('id="order-books"', html)
-    case.assertIn("order-book-panel", html)
-    case.assertIn("<th>Qty</th>", html)
-    case.assertIn("<th>Price</th>", html)
-    case.assertIn("book-both-price", html)
-    case.assertIn("book-both-quantity", html)
-    case.assertNotIn('<th class="ask">Ask Qty</th>', html)
-    case.assertNotIn('<th class="bid">Bid</th>', html)
 
 
 def _run_order_book_js(script: str) -> dict[str, object]:

@@ -245,55 +245,34 @@ mod tests {
     }
 
     #[test]
-    fn price_for_size_rejects_unknown_metric() {
-        let error = SignalGraph::from_configs(
-            &[signal_config(
-                "PriceForSize:depth",
-                "PriceForSize",
-                vec![
-                    ("instrument", Value::String("EX.A".to_owned())),
-                    ("target_qty", Value::from(7)),
-                    ("metric", Value::String("mid".to_owned())),
-                ],
-            )],
-            &SignalRegistry::with_builtins(),
-        )
-        .unwrap_err();
+    fn price_for_size_rejects_invalid_parameters() {
+        for (field, value, message) in [
+            ("metric", "mid", "must be 'bid', 'ask', or 'mean'"),
+            ("invalid_if_out_of_size", "false", "must be a boolean"),
+        ] {
+            let error = SignalGraph::from_configs(
+                &[signal_config(
+                    "PriceForSize:depth",
+                    "PriceForSize",
+                    vec![
+                        ("instrument", Value::from("EX.A")),
+                        ("target_qty", Value::from(7)),
+                        (field, Value::from(value)),
+                    ],
+                )],
+                &SignalRegistry::with_builtins(),
+            )
+            .unwrap_err();
 
-        assert_eq!(
-            error,
-            BuildError::InvalidField {
-                signal: Some(SignalId::from("PriceForSize:depth")),
-                field: "metric".to_owned(),
-                message: "must be 'bid', 'ask', or 'mean'".to_owned(),
-            }
-        );
-    }
-
-    #[test]
-    fn price_for_size_rejects_non_bool_out_of_size_param() {
-        let error = SignalGraph::from_configs(
-            &[signal_config(
-                "PriceForSize:depth",
-                "PriceForSize",
-                vec![
-                    ("instrument", Value::String("EX.A".to_owned())),
-                    ("target_qty", Value::from(7)),
-                    ("invalid_if_out_of_size", Value::String("false".to_owned())),
-                ],
-            )],
-            &SignalRegistry::with_builtins(),
-        )
-        .unwrap_err();
-
-        assert_eq!(
-            error,
-            BuildError::InvalidField {
-                signal: Some(SignalId::from("PriceForSize:depth")),
-                field: "invalid_if_out_of_size".to_owned(),
-                message: "must be a boolean".to_owned(),
-            }
-        );
+            assert_eq!(
+                error,
+                BuildError::InvalidField {
+                    signal: Some(SignalId::from("PriceForSize:depth")),
+                    field: field.to_owned(),
+                    message: message.to_owned(),
+                }
+            );
+        }
     }
 
     #[test]

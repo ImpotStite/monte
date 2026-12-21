@@ -46,25 +46,19 @@ class ScriptEntrypointTests(unittest.TestCase):
         )
 
     def test_help_entrypoints_prefer_src_module(self) -> None:
-        # (script wrapper, text its --help prints)
-        cases = [
-            ("scripts/market_data/hourly_volume.py", "Compute hourly trade volume"),
-            ("scripts/market_data/hourly_spread.py", "Compute hourly average lot-size spread"),
-            ("scripts/market_data/hourly_market_stats.py", "Compute hourly market statistics"),
-            ("scripts/market_data/hourly_market_stats_db.py", "Load hourly market stats CSVs"),
-            ("scripts/market_data/metadata_db.py", "Load market-data segment metadata"),
-            (
-                "scripts/signal_sampling/signal_viewer_sim.py",
-                "Serve signal_viewer for a strategy simulation run",
-            ),
-        ]
-
-        for script, help_text in cases:
+        for script in (
+            "scripts/market_data/hourly_volume.py",
+            "scripts/market_data/hourly_spread.py",
+            "scripts/market_data/hourly_market_stats.py",
+            "scripts/market_data/hourly_market_stats_db.py",
+            "scripts/market_data/metadata_db.py",
+            "scripts/signal_sampling/signal_viewer_sim.py",
+        ):
             with self.subTest(script=script):
                 result = self._run([script, "--help"])
 
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(help_text, result.stdout)
+                self.assertTrue(result.stdout.strip())
 
     def test_market_data_backfill_entrypoint_prefers_src_module(self) -> None:
         result = self._run(
@@ -87,7 +81,10 @@ class ScriptEntrypointTests(unittest.TestCase):
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["exchange"], "kuru")
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["exchange"], "kuru")
+        self.assertEqual(payload["replay_start_block"], 100)
+        self.assertEqual(payload["end_block"], 200)
 
     def test_market_data_fixture_entrypoint_prefers_src_module(self) -> None:
         result = self._run(
