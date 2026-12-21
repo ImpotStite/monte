@@ -1,0 +1,50 @@
+# Updating the changelog
+
+The [changelog](../changelog.md) summarizes what changed for monte users each day.
+
+## Select changes
+
+1. Check the latest entry and review the first-parent history of the current
+   `origin/main`. Include the latest listed day in your review so you catch
+   changes merged later that day. Check existing links to avoid duplicates.
+2. Use the merge or squash commit’s date on main (`%cs` in Git). For example,
+   `git log --first-parent --format='%cs %h %s' origin/main` lists dates and
+   summaries. Read the diff or linked docs to verify what users can do.
+3. Include new capabilities, behavior changes, important fixes, meaningful
+   performance improvements, and required migrations. Skip routine tests,
+   CI, refactors, and copy edits unless they affect users. Leave out unmerged
+   work and details of individual production strategies.
+
+## Organize each day
+
+Use one `## YYYY-MM-DD` heading per day, newest first. Separate days with
+`---`. Use only these `###` headings, in this order, and omit empty sections.
+
+| Heading | What belongs here |
+| --- | --- |
+| Venues & Order Entry | New trading venues, supported products, order handling, risk checks, and reconciliation |
+| Market Data & Signals | Data-only sources, recorders, feeds, Signals, and signal sampling |
+| Replay & Simulation | Historical replay, strategy simulation, fill models, and simulated latency |
+| Runtime & Tools | Strategy configuration, live operations, dashboards, CLI tools, and deployment |
+
+Place each change where users would look for it. For example, put a new
+trading venue with both market data and order entry under **Venues & Order
+Entry**. Put a later recorder fix under **Market Data & Signals**. Group
+related changes on the same day and split unrelated changes into separate
+bullets. Keep performance improvements with the feature they affect.
+
+## Write and verify
+
+- Start each bullet with a **bold subject** and explain the effect in one or
+  two sentences. State any action users need to take. Use the
+  [glossary](../glossary.md) and put identifiers and flags in backticks.
+- Link to relevant docs using paths relative to `docs/changelog.md`. End
+  each bullet with the supporting pull request links in parentheses, separated
+  by commas when there are several. Follow this example from the changelog.
+
+  ```md
+  - **[`PassiveOFIImpulse`](signals/passive-ofi-impulse.md)** now matches trades to book reductions at the execution price ([#901](https://github.com/monad-xyz/monte/pull/901)).
+  ```
+
+- Check dates, heading order, links, and the diff for unintended changes to
+  earlier entries. Run `npm --prefix apps/docs run build` from the repo root.

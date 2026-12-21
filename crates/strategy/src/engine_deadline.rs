@@ -112,7 +112,7 @@ impl StrategyEngine {
             fair_values,
             CycleBooks::Shared {
                 books,
-                market_data: shared_market_data,
+                feeds: shared_market_data.into(),
             },
             feeds_valid,
         )

@@ -465,7 +465,7 @@ impl Session {
             WorkerCommand::Submit(_) | WorkerCommand::Replace(_) => {
                 self.output.emit_all(command.rejected(
                     now,
-                    RejectReason::NotSent("Hyperliquid is reconnecting".to_owned()),
+                    RejectReason::Reconnecting("Hyperliquid is reconnecting".to_owned()),
                 ));
             }
         }

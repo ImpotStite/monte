@@ -67,6 +67,7 @@ fn test_app(root: &Path, book_stream: BookStream) -> CategoryApp {
         category: Some(Category::Perp),
         markets: vec![MarketConfig::new(test_definition(Category::Perp, "BTCUSDT")).unwrap()],
     };
+    let _env = crate::test_env::recorder_env();
     let mut apps = CategoryApp::from_config(config, schema).unwrap();
     let mut app = apps.remove(0);
     app.min_event_timestamp_ns = 0;

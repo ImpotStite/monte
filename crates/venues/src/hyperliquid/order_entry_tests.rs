@@ -3423,7 +3423,7 @@ fn a_lost_connection_reconnects_and_settles_the_missed_fills() {
             event,
             OrderEvent::Rejected { internal_order_id, reason, .. }
                 if internal_order_id.as_str() == "o2"
-                    && matches!(reason, RejectReason::NotSent(text) if text.contains("reconnecting"))
+                    && matches!(reason, RejectReason::Reconnecting(text) if text.contains("reconnecting"))
         )),
         "{settled:?}"
     );
@@ -3503,7 +3503,7 @@ fn commands_queued_during_recovery_are_timed() {
             event,
             OrderEvent::Rejected { internal_order_id, reason, .. }
                 if internal_order_id.as_str() == "o2"
-                    && matches!(reason, RejectReason::NotSent(text) if text.contains("reconnecting"))
+                    && matches!(reason, RejectReason::Reconnecting(text) if text.contains("reconnecting"))
         )),
         "{settled:?}"
     );
@@ -4943,9 +4943,9 @@ fn submits_queued_during_dead_man_rearm_are_refused_and_fresh_quote_succeeds() {
                 event,
                 OrderEvent::Rejected { internal_order_id, reason, .. }
                     if internal_order_id.as_str() == id
-                        && matches!(reason, RejectReason::NotSent(text) if text.contains("reconnecting"))
+                        && matches!(reason, RejectReason::Reconnecting(text) if text.contains("reconnecting"))
             )),
-            "expected NotSent(reconnecting) for {id}, got {events:?}"
+            "expected Reconnecting(reconnecting) for {id}, got {events:?}"
         );
     }
     let mut timings = crate::worker::wait_for_timings(&mut venue, 2);
@@ -5001,7 +5001,7 @@ fn submits_queued_during_dead_man_rearm_are_refused_and_fresh_quote_succeeds() {
 }
 
 /// A replacement queued while `recover()` is awaiting the dead-man switch
-/// re-arm reply must be refused as `NotSent("Hyperliquid is reconnecting")`
+/// re-arm reply must be refused as `Reconnecting("Hyperliquid is reconnecting")`
 /// rather than reaching normal modify validation (`OrderNotLive`).
 #[test]
 fn replace_queued_during_dead_man_rearm_is_refused_as_not_sent() {
@@ -5041,9 +5041,9 @@ fn replace_queued_during_dead_man_rearm_is_refused_as_not_sent() {
             event,
             OrderEvent::Rejected { internal_order_id, reason, .. }
                 if internal_order_id.as_str() == "child_stale"
-                    && matches!(reason, RejectReason::NotSent(text) if text.contains("reconnecting"))
+                    && matches!(reason, RejectReason::Reconnecting(text) if text.contains("reconnecting"))
         )),
-        "expected NotSent(reconnecting) for child_stale, got {events:?}"
+        "expected Reconnecting(reconnecting) for child_stale, got {events:?}"
     );
     assert_eq!(
         crate::worker::wait_for_timings(&mut venue, 1),
@@ -6048,7 +6048,7 @@ fn previous_session_open_after_startup_blocks_quotes_until_reconciled() {
         .unwrap();
     let rejected = wait_for(&mut venue, |events| !events.is_empty());
     assert!(matches!(rejected.as_slice(), [OrderEvent::Rejected {
-        internal_order_id, reason: RejectReason::NotSent(_), ..
+        internal_order_id, reason: RejectReason::Reconnecting(_), ..
     }] if internal_order_id.as_str() == "blocked"));
     assert!(
         socket

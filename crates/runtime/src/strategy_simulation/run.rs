@@ -317,8 +317,13 @@ fn run_multi_simulation(
         spec.end_ns,
         EventLoopClockConfig::from_signal_configs(&signal_configs)?,
     )?;
-    let mut handler =
-        MultiSimulationReplayHandler::new(market_data, cases, spec.start_ns, profile_enabled);
+    let mut handler = MultiSimulationReplayHandler::new(
+        market_data,
+        cases,
+        spec.start_ns,
+        profile_enabled,
+        timelines.only_venue_time(),
+    );
     let run_summary = if timelines.only_receive_time_without_lookahead() {
         #[cfg(feature = "profiling")]
         let replay_load_start = profile_start(profile.enabled());

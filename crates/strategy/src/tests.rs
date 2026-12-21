@@ -5523,7 +5523,14 @@ fn a_shared_cycle_holds_for_a_crossed_feed_the_shared_books_omit() {
             "the shared map holds a book only for the instrument the Quoter quotes"
         );
         engine
-            .on_shared_market_data_cycle(timestamp, 0, &[], &fair_values, &books, shared)
+            .on_shared_market_data_cycle(
+                timestamp,
+                0,
+                &[],
+                &fair_values,
+                &books,
+                SharedFeeds::for_batch(shared),
+            )
             .unwrap()
     };
 
@@ -5559,6 +5566,51 @@ fn a_shared_cycle_holds_for_a_crossed_feed_the_shared_books_omit() {
         crossed.order_requests
     );
     assert_eq!(crossed.order_requests.len(), 2);
+
+    // Return to the all-valid fast path. It must clear the prior crossing,
+    // including when another strategy's previously invalid feed recovers.
+    for instrument in ["REF.MONUSDC", "OTHER.MONUSDC"] {
+        shared.on_book_snapshot(BookSnapshot::new(
+            5,
+            instrument,
+            [FeedBookLevel::aggregate(99.0, 10_000.0)],
+            [FeedBookLevel::aggregate(101.0, 10_000.0)],
+        ));
+    }
+    shared_cycle(&mut engine, 6, &shared);
+    assert!(engine.crossed_feeds().is_empty());
+}
+
+#[test]
+fn batch_validity_does_not_approve_a_missing_reference_feed() {
+    let config = quoter_with_reference_feed_config("");
+    let options = RuntimeBuildOptions::new(0.01).with_strategy_id("Strategy:shared");
+    let registry = SignalRegistry::with_builtins();
+    let mut engine = StrategyEngine::from_config(&config, &options, &registry).unwrap();
+    let mut shared = MarketDataEngine::from_signal_configs(
+        &[],
+        [InstrumentId::from("KURU1.MONUSDC")],
+        &registry,
+    )
+    .unwrap();
+    shared.on_book_snapshot(BookSnapshot::new(
+        1,
+        "KURU1.MONUSDC",
+        [FeedBookLevel::aggregate(99.0, 10_000.0)],
+        [FeedBookLevel::aggregate(101.0, 10_000.0)],
+    ));
+    let books = shared.aggregate_books();
+    engine
+        .on_shared_time_clock_cycle(
+            2,
+            0,
+            &[],
+            &BTreeMap::new(),
+            &books,
+            SharedFeeds::for_batch(&shared),
+        )
+        .unwrap();
+    assert!(engine.held_for_unseeded_feeds);
 }
 
 /// [`quoter_with_reference_feed_config`] with the traded feed's settings
@@ -5818,7 +5870,14 @@ fn a_shared_cycle_quotes_an_empty_book_the_strategy_does_not_need() {
         let books = shared.aggregate_books_for(engine.actor_instruments());
         assert!(books.is_empty(), "the traded book has no levels");
         engine
-            .on_shared_market_data_cycle(timestamp, 0, notifications, &fair_values, &books, shared)
+            .on_shared_market_data_cycle(
+                timestamp,
+                0,
+                notifications,
+                &fair_values,
+                &books,
+                SharedFeeds::for_batch(shared),
+            )
             .unwrap()
     };
 
@@ -7019,6 +7078,68 @@ fn an_accept_and_fill_polled_together_run_the_actors_once_after_both() {
 }
 
 #[test]
+fn shared_actor_notifications_match_per_case_decisions() {
+    let shared = &runner_with_two_resting_quotes(true).0.engine.market_data;
+    let mut ordinary = runner_with_two_resting_quotes(true).0.engine;
+    let mut batch = runner_with_two_resting_quotes(true).0.engine;
+    let mut snapshots = shared.signal_snapshots_for(ordinary.fair_value_signal_ids());
+    let books = shared.aggregate_books_for(ordinary.actor_instruments());
+    let feeds = SharedFeeds::for_batch(shared);
+    snapshots.insert(SignalId::from("Midpoint:fair"), fair_value(105.0, true));
+    for (time, id) in [(10, "TimeClock:1s"), (11, "Midpoint:fair")] {
+        let notifications = [SignalNotification {
+            id: SignalId::from(id),
+            update: SignalUpdate {
+                value_dirty: true,
+                validity_changed: false,
+            },
+        }];
+        let cached = feeds.with_actor_notifications(&ordinary.strategy, &notifications);
+        let expected = ordinary
+            .on_shared_market_data_cycle(time, 0, &notifications, &snapshots, &books, feeds)
+            .unwrap();
+        let actual = batch
+            .on_shared_market_data_cycle(time, 0, &notifications, &snapshots, &books, cached)
+            .unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.order_requests.is_empty(), time == 10);
+    }
+}
+
+#[test]
+fn borrowed_batch_marks_preserve_independent_inventory_and_cycle_outputs() {
+    let shared = &runner_with_two_resting_quotes(true).0.engine.market_data;
+    let mut ordinary = runner_with_two_resting_quotes(true).0.engine;
+    let mut borrowed = runner_with_two_resting_quotes(true).0.engine;
+    let snapshots = shared.signal_snapshots_for(ordinary.fair_value_signal_ids());
+    let books = shared.aggregate_books_for(ordinary.actor_instruments());
+    let marks = ordinary.pnl_mark_values_from(&snapshots).unwrap();
+    let feeds = SharedFeeds::for_batch(shared);
+    for (time, position) in [(10, 0.0), (11, 10.0), (12, -10.0)] {
+        for engine in [&mut ordinary, &mut borrowed] {
+            engine
+                .strategy
+                .set_position_for_instrument("KURU1.MONUSDC", position);
+        }
+        let mut expected = ordinary
+            .on_shared_market_data_cycle(time, 0, &[], &snapshots, &books, feeds)
+            .unwrap();
+        let actual = borrowed
+            .on_shared_market_data_cycle(
+                time,
+                0,
+                &[],
+                &snapshots,
+                &books,
+                feeds.with_pnl_marks(&marks),
+            )
+            .unwrap();
+        assert_eq!(expected.pnl_mark_values.take().as_ref(), Some(&marks));
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
 fn pnl_mark_values_from_rejects_non_finite_marks() {
     let config = StrategyConfig::from_json(
         r#"
@@ -7836,4 +7957,142 @@ fn group_fill_applies_inventory_and_fee_once_and_records_ambiguous_attribution()
             .position_for_instrument(&InstrumentId::from(instrument)),
         10.
     );
+}
+
+#[test]
+fn batch_quote_hold_requires_current_orders_position_mode_and_valuation() {
+    let order = |side, price| RestingOrder {
+        internal_order_id: InternalOrderId::from(format!("resting-{price}")),
+        side,
+        price,
+        remaining_quantity: 500.0,
+        filled_quantity: 500.0,
+        status: ActorOrderStatus::Resting,
+        parent_internal_order_id: None,
+        modify_group: None,
+    };
+    let (mut runtime, mut values) = side_valuation_runtime(
+        100.0,
+        true,
+        vec![order(Side::Buy, 99.98), order(Side::Sell, 100.02)],
+    );
+    assert!(!runtime.holds_quotes(&values));
+    runtime.actors_mut()[0].ask_valuation = None;
+    assert!(runtime.holds_quotes(&values));
+    let id = SignalId::from("Midpoint:fair");
+    values.insert(id.clone(), fair_value(100.001, true));
+    assert!(runtime.holds_quotes(&values));
+    values.insert(id.clone(), fair_value(100.001, false));
+    assert!(!runtime.holds_quotes(&values));
+    values.insert(id.clone(), fair_value(101.0, true));
+    assert!(!runtime.holds_quotes(&values));
+    values.insert(id, fair_value(100.0, true));
+    assert!(runtime.holds_quotes(&values));
+    runtime.state.mode = StrategyMode::Stopped;
+    assert!(!runtime.holds_quotes(&values));
+    runtime.state.mode = StrategyMode::Normal;
+    runtime.set_position_for_instrument("KURU1.MONUSDC", 100_000.0);
+    assert!(!runtime.holds_quotes(&values));
+    runtime.set_position_for_instrument("KURU1.MONUSDC", 0.0);
+    assert!(runtime.holds_quotes(&values));
+    runtime.sync_resting_orders(&OrderManager::new("test"));
+    assert!(!runtime.holds_quotes(&values));
+}
+
+fn unchanged_batch_cycle(engine: &mut StrategyEngine, at: u64) -> StrategyEngineCycle {
+    let shared = &runner_with_two_resting_quotes(true).0.engine.market_data;
+    let fair_values = shared.signal_snapshots_for(engine.fair_value_signal_ids());
+    let books = shared.aggregate_books_for(engine.actor_instruments());
+    let notification = SignalNotification {
+        id: SignalId::from("Midpoint:fair"),
+        update: SignalUpdate {
+            value_dirty: true,
+            validity_changed: false,
+        },
+    };
+    let cycle = engine
+        .on_shared_market_data_cycle(at, 0, &[notification], &fair_values, &books, shared)
+        .unwrap();
+    assert!(cycle.order_intents.is_empty());
+    cycle
+}
+
+#[test]
+fn empty_batch_prunes_ended_orders_on_the_retention_boundary() {
+    let mut engine = runner_with_two_resting_quotes(true).0.engine;
+    let manager = &mut engine.order_manager;
+    let requests = manager
+        .apply_intents([quoter_submit(Side::Buy, 90.0)], 7)
+        .unwrap();
+    let id = requests[0].internal_order_id().clone();
+    manager
+        .apply_order_event(OrderEvent::Rejected {
+            timestamp: 8,
+            internal_order_id: id.clone(),
+            reason: RejectReason::Reverted("reverted".into()),
+            transaction_hash: None,
+        })
+        .unwrap();
+    let due = 8 + monte_execution::PRUNED_ORDER_RETENTION_NS;
+    for at in [due - 1, due] {
+        let cycle = unchanged_batch_cycle(&mut engine, at);
+        assert!(cycle.order_requests.is_empty());
+        assert!(cycle.action_records.is_empty());
+        assert_eq!(engine.order_manager.live_order(&id).is_some(), at < due);
+    }
+}
+
+#[test]
+fn empty_batch_retries_rolled_back_and_rate_limited_cancels() {
+    for reason in [
+        RejectReason::BatchRolledBack,
+        RejectReason::RateLimited("wait".into()),
+    ] {
+        let (runner, ids) = runner_with_two_resting_quotes(true);
+        let mut engine = runner.engine;
+        let id = &ids[0];
+        let event = OrderEvent::CancelRejected {
+            timestamp: 7,
+            internal_order_id: id.clone(),
+            reason,
+            transaction_hash: None,
+        };
+        engine
+            .cancel_recovery
+            .record_event(&event, &engine.order_manager);
+        let order = engine.order_manager.live_order(id).unwrap();
+        engine
+            .rate_limit_backoff
+            .record_event(&event, order, 7, false);
+        let cycle = unchanged_batch_cycle(&mut engine, 250_000_007);
+        assert!(matches!(cycle.order_requests.as_slice(),
+            [OrderRequest::Cancel(request)] if &request.internal_order_id == id));
+        assert_eq!(cycle.action_records.len(), 1);
+    }
+}
+
+#[cfg(feature = "profiling")]
+#[test]
+fn empty_batch_skips_order_processing_after_submit_backoff() {
+    let (runner, ids) = runner_with_two_resting_quotes(true);
+    let mut engine = runner.engine;
+    let id = &ids[0];
+    let event = OrderEvent::Rejected {
+        timestamp: 7,
+        internal_order_id: id.clone(),
+        reason: RejectReason::RateLimited("wait".into()),
+        transaction_hash: None,
+    };
+    let order = engine.order_manager.live_order(id).unwrap();
+    engine
+        .rate_limit_backoff
+        .record_event(&event, order, 7, false);
+    let due = engine.rate_limit_backoff.next_deadline_ns().unwrap();
+    unchanged_batch_cycle(&mut engine, due);
+
+    engine.set_profiling_enabled(true);
+    let cycle = unchanged_batch_cycle(&mut engine, due + 1);
+    assert!(cycle.order_requests.is_empty());
+    assert_eq!(engine.profile.collect_cycle.count, 1);
+    assert_eq!(engine.profile.order_manager_apply_intents.count, 0);
 }

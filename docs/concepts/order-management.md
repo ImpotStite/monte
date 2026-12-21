@@ -14,6 +14,9 @@ trading, shadow trading, and simulation.
   that must rest passively as maker and reject if they would cross the opposite
   BBO). Live validation, the order manager, and the simulator all read it so
   simulation matches live behavior.
+- **Post-only and IOC are mutually exclusive.** A post-only order must rest
+  on the book, while an IOC order must execute immediately or expire. If a
+  replacement requests both, execution rejects it before canceling the parent.
 - **At most one cancel in flight per order:** nothing is queued behind an
   unanswered cancel (except where a venue explicitly supports pipelined
   modifies).
@@ -312,7 +315,7 @@ four kinds:
 | Local check | Refused before anything was sent. The same order fails the same way every time. | `InvalidPrice`, `InvalidSize`, `BelowMinimumValue`, `InvalidOrder` |
 | Expected | What a moving market does to orders — for example, a post-only order (maker-only limit) arriving after the opposite BBO moved across its price (`PostOnlyWouldCross`). Routine, though a long run of them means the venue or our view of it is wrong. | `PostOnlyWouldCross`, `OrderAlreadyFilled`, `OrderNotLive`, `ReplacedOrderGone`, `BatchRolledBack`, `NoFreeSlot` |
 | Unexpected | The venue refused for another reason. | `Reverted`, `RateLimited`, `VenueError` |
-| Unknown outcome | Not known to have reached the venue. | `NotSent` |
+| Unknown outcome | Unsent or without a confirmed outcome. | `NotSent`, `Reconnecting` |
 
 ### Submit rejects
 
@@ -324,15 +327,15 @@ below):
 | --- | --- | --- | --- |
 | Hold the identical order | The same submit or modify is held back for 5 s; a held modify cancels the side's resting order. | Every submit reject except `ReplacedOrderGone`, `OrderNotLive`, and `RateLimited` | Time |
 | Block the side | 3 rejects on one Actor's side within 10 s block submits on that side for 30 s; Quoters cancel stale resting orders on that side while blocked and re-quote when the block ends. | Every submit reject except `ReplacedOrderGone`, `OrderNotLive`, and `RateLimited` | Time |
-| Run stop, per kind | Rejects of one kind in a row on one Actor's side stop the strategy: **3 local checks, 50 expected, 25 unexpected, or 10 of unknown outcome.** | Every submit reject, each in its kind's own count | Only a submit accepted on that side |
-| Burst stop | 6 rejects for one Actor and instrument within 10 s stop the strategy. | Local check, unexpected, and unknown-outcome rejects. **Not expected ones.** | Time |
+| Run stop, per kind | Rejects of one kind in a row on one Actor's side stop the strategy: **3 local checks, 50 expected, 25 unexpected, or 10 of unknown outcome.** | Every submit reject except `RateLimited` and `Reconnecting`, grouped by kind | Only a submit accepted on that side |
+| Burst stop | 6 rejects for one Actor and instrument within 10 s stop the strategy. | Local check, unexpected, and unknown-outcome rejects except `RateLimited` and `Reconnecting` | Time |
 
 How the rules relate:
 
 - **Only the run stop is per kind.** It keeps a separate count for each kind
   on each Actor's side. The hold and the side block apply to most expected
   rejects, including post-only orders that would cross. The burst stop
-  counts every kind except expected.
+  excludes expected rejects, rate limits, and local recovery refusals.
 - **Kinds do not reset each other.** Two local checks with crosses between
   them still stop the strategy at the third local check. Only an accepted
   submit on that side resets that side's counts.
@@ -346,6 +349,11 @@ How the rules relate:
 - **`ReplacedOrderGone` and `OrderNotLive`** skip both cooldowns. A modify
   can receive either when its parent has already left the book or has yet
   to reach the venue. Both count toward the run of 50 expected rejects.
+- **`Reconnecting`** means the venue worker refused a new request locally
+  during connection recovery. These submit rejects trigger both cooldowns
+  and neither advance nor clear either stop counter. Once recovery succeeds
+  and cooldowns expire, the Actor can submit fresh quotes. Orders with
+  uncertain outcomes still count under `NotSent`.
 - **`RateLimited`** counts toward none of the rules: the strategy's
   [rate-limit backoff](../architecture/prod-strategy-architecture.md#rate-limits)
   mutes the venue's submits instead.

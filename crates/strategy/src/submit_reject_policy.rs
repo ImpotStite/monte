@@ -217,6 +217,12 @@ impl SubmitRejectPolicy {
         }
         let fingerprint = self.fingerprint_for_order(order);
         let side_key = SubmitSideKey::from(&fingerprint);
+        // A recovery refusal throttles retries without advancing or clearing
+        // either stop counter. Only an accepted submit clears a run.
+        if matches!(reason, RejectReason::Reconnecting(_)) {
+            self.apply_cooldowns(fingerprint, side_key, timestamp);
+            return SubmitRejectPolicyAction::default();
+        }
         let kind = reason.kind();
         let consecutive = self
             .consecutive_rejects
@@ -240,18 +246,7 @@ impl SubmitRejectPolicy {
         }
 
         let actor_key = SubmitActorInstrumentKey::from(&fingerprint);
-        self.same_intent_blocked_until.insert(
-            fingerprint,
-            timestamp.saturating_add(self.config.same_intent_cooldown_ns),
-        );
-        let side_rejects = self.side_rejects.entry(side_key.clone()).or_default();
-        push_recent(side_rejects, timestamp, self.config.side_reject_window_ns);
-        if side_rejects.len() >= self.config.side_reject_threshold {
-            self.side_blocked_until.insert(
-                side_key,
-                timestamp.saturating_add(self.config.side_cooldown_ns),
-            );
-        }
+        self.apply_cooldowns(fingerprint, side_key, timestamp);
         // Expected rejects come in bursts in a fast market with nothing
         // wrong, so they stop the strategy only by their own run limit.
         if kind == RejectKind::Expected {
@@ -274,6 +269,26 @@ impl SubmitRejectPolicy {
             ));
         }
         SubmitRejectPolicyAction { stop_reason }
+    }
+
+    fn apply_cooldowns(
+        &mut self,
+        fingerprint: SubmitFingerprint,
+        side_key: SubmitSideKey,
+        timestamp: Timestamp,
+    ) {
+        self.same_intent_blocked_until.insert(
+            fingerprint,
+            timestamp.saturating_add(self.config.same_intent_cooldown_ns),
+        );
+        let side_rejects = self.side_rejects.entry(side_key.clone()).or_default();
+        push_recent(side_rejects, timestamp, self.config.side_reject_window_ns);
+        if side_rejects.len() >= self.config.side_reject_threshold {
+            self.side_blocked_until.insert(
+                side_key,
+                timestamp.saturating_add(self.config.side_cooldown_ns),
+            );
+        }
     }
 
     fn fingerprint_for_intent(&self, intent: &OrderIntent) -> Option<SubmitFingerprint> {
@@ -541,6 +556,59 @@ mod tests {
     }
 
     #[test]
+    fn recovery_refusals_neither_advance_nor_reset_stop_counters() {
+        let mut policy = policy();
+        let order = live_order(Side::Buy, 100.0, 1.0);
+        let recovering = RejectReason::Reconnecting("venue is reconnecting".into());
+        let unknown = RejectReason::NotSent("order outcome unknown".into());
+        for timestamp in 0..5 {
+            assert!(
+                policy
+                    .record_rejected_order(&order, &unknown, timestamp)
+                    .stop_reason
+                    .is_none()
+            );
+        }
+        for timestamp in 5..25 {
+            assert!(
+                policy
+                    .record_rejected_order(&order, &recovering, timestamp)
+                    .stop_reason
+                    .is_none()
+            );
+        }
+        // The five genuine rejects still count. The sixth trips the burst stop.
+        assert!(
+            policy
+                .record_rejected_order(&order, &unknown, 25)
+                .stop_reason
+                .is_some()
+        );
+        // After the burst expires, four more reach the original run limit of ten.
+        for attempt in 7..=10 {
+            let action =
+                policy.record_rejected_order(&order, &unknown, attempt * 60 * NANOS_PER_SECOND);
+            assert_eq!(action.stop_reason.is_some(), attempt == 10);
+        }
+    }
+
+    #[test]
+    fn recovery_refusals_keep_both_cooldowns_and_release_the_side() {
+        let mut policy = policy();
+        let order = live_order(Side::Buy, 100.0, 1.0);
+        let reason = RejectReason::Reconnecting("venue is reconnecting".into());
+        let same = submit(Side::Buy, 100.0, 1.0);
+        let changed = submit(Side::Buy, 101.0, 1.0);
+        policy.record_rejected_order(&order, &reason, 0);
+        assert!(!policy.allows_intent(&same, 1));
+        assert!(policy.allows_intent(&changed, 1));
+        policy.record_rejected_order(&order, &reason, 2);
+        policy.record_rejected_order(&order, &reason, 3);
+        assert!(!policy.allows_intent(&changed, 4));
+        assert!(policy.allows_intent(&same, 30 * NANOS_PER_SECOND + 3));
+    }
+
+    #[test]
     fn repeated_actor_rejects_request_strategy_stop() {
         let mut policy = policy();
         let mut action = SubmitRejectPolicyAction::default();
@@ -591,7 +659,7 @@ mod tests {
                 25,
             ),
             (
-                RejectReason::NotSent("HelloTrade is reconnecting".to_owned()),
+                RejectReason::NotSent("order outcome unknown".to_owned()),
                 10,
             ),
         ] {

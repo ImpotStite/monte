@@ -40,41 +40,23 @@ class AwaitUploadsTests(unittest.TestCase):
         self.assertEqual(env["PGPASSWORD"], "secret")
         self.assertEqual(env["PGHOST"], "db.example.com")
 
-    def test_waits_until_nothing_is_left_to_upload(self) -> None:
-        psql = FakePsql([5, 2, 0])
-        sleeps: list[float] = []
+    def test_polling_stops_on_completion_or_after_the_last_attempt_without_sleeping(self) -> None:
+        for counts, attempts, expected in [([5, 2, 0], 5, 0), ([4, 4, 1], 3, 1)]:
+            with self.subTest(counts=counts, attempts=attempts):
+                sleeps: list[float] = []
+                with contextlib.redirect_stderr(io.StringIO()):
+                    remaining = await_uploads(
+                        database_url=URL,
+                        colo="fal",
+                        day=date(2026, 11, 22),
+                        attempts=attempts,
+                        interval_seconds=60,
+                        runner=FakePsql(counts),
+                        sleep=sleeps.append,
+                    )
 
-        with contextlib.redirect_stderr(io.StringIO()):
-            remaining = await_uploads(
-                database_url=URL,
-                colo="fal",
-                day=date(2026, 11, 22),
-                attempts=5,
-                interval_seconds=60,
-                runner=psql,
-                sleep=sleeps.append,
-            )
-
-        self.assertEqual(remaining, 0)
-        self.assertEqual(sleeps, [60, 60])
-
-    def test_gives_up_after_its_attempts_without_a_last_sleep(self) -> None:
-        psql = FakePsql([4, 4, 1])
-        sleeps: list[float] = []
-
-        with contextlib.redirect_stderr(io.StringIO()):
-            remaining = await_uploads(
-                database_url=URL,
-                colo="fal",
-                day=date(2026, 11, 22),
-                attempts=3,
-                interval_seconds=60,
-                runner=psql,
-                sleep=sleeps.append,
-            )
-
-        self.assertEqual(remaining, 1)
-        self.assertEqual(sleeps, [60, 60])
+                self.assertEqual(remaining, expected)
+                self.assertEqual(sleeps, [60, 60])
 
 
 if __name__ == "__main__":

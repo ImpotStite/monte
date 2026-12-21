@@ -76,8 +76,6 @@ markets to record, by native ID. There is no "all".
 - **No recorder reads a market config**, so `backfill.py` takes none.
 - **`backfill.py` passes its own environment through** to the recorder, so
   set the variable there.
-- **`backpopulate_missing_kuru_data.py`** reads the same file to choose the
-  markets it checks.
 
 ## Common Flow
 

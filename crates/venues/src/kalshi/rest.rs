@@ -396,6 +396,18 @@ impl KalshiRestClient {
         params: &KalshiCreateOrderParams<'_>,
         now_ns: fn() -> u64,
     ) -> (Option<(u64, Option<u64>)>, Result<KalshiCreateOrderResponse, KalshiHttpError>) {
+        if params.post_only && params.time_in_force.eq_ignore_ascii_case("immediate_or_cancel") {
+            return (
+                None,
+                Err(KalshiHttpError {
+                    status: 0,
+                    code: "invalid_parameters".to_owned(),
+                    message: "Kalshi IOC order cannot be post_only".to_owned(),
+                    details: String::new(),
+                    transport_error: None,
+                }),
+            );
+        }
         let rel_path = match category {
             KalshiCategory::Event => "/portfolio/events/orders",
             KalshiCategory::Perp => "/margin/orders",
@@ -1322,6 +1334,38 @@ struct MarginSubaccountBalance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn post_only_ioc_is_refused_before_signing() {
+        let client = KalshiRestClient::new("http://localhost", None).unwrap();
+        let params = KalshiCreateOrderParams {
+            ticker: "KXTEST",
+            client_order_id: "test",
+            side: Side::Buy,
+            count: "1.00".into(),
+            price: "0.5000".into(),
+            time_in_force: "immediate_or_cancel",
+            self_trade_prevention: SelfTradePrevention::default(),
+            post_only: true,
+            cancel_order_on_pause: false,
+            reduce_only: false,
+            subaccount: None,
+            exchange_index: None,
+            market_version: None,
+        };
+        for category in [KalshiCategory::Event, KalshiCategory::Perp] {
+            let (timing, result) = client
+                .create_order_timed(category, &params, || panic!("unexpected send"))
+                .await;
+            let error = result.unwrap_err();
+            assert_eq!(timing, None);
+            assert!(!error.is_ambiguous());
+            assert!(matches!(
+                classify_kalshi_error(&error),
+                RejectReason::InvalidOrder(_)
+            ));
+        }
+    }
 
     #[test]
     fn classifies_kalshi_reject_codes() {

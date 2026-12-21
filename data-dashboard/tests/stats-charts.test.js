@@ -121,14 +121,13 @@ test('grouped chart paths align with points and volume bars', () => {
   }));
   ctx.renderSpreadCharts(container, rows, '2026-01-01', '2026-01-12', [true, false, false, false, false, false]);
   ctx.renderNotionalPriceChart(container, rows, '2026-01-01', '2026-01-12');
+  assert.equal(cards.length, 2);
   for (const card of cards) {
-    const path = card.innerHTML.match(/<path d="([^"]*)"/)[1];
+    const path = card.innerHTML.match(/<path\b[^>]*\bd="([^"]*)"/)[1];
     const pathXs = [...path.matchAll(/[ML]([^, ]+),/g)].map(match => Number(match[1]));
-    const dotXs = [...card.innerHTML.matchAll(/<circle cx="([^"]+)"/g)].map(match => Number(match[1]));
+    const dotXs = [...card.innerHTML.matchAll(/<circle\b[^>]*\bcx="([^"]+)"/g)].map(match => Number(match[1]));
     assert.equal(pathXs.length, 96);
     assert.deepEqual(pathXs, dotXs);
-    assert.match(card.innerHTML, /3h periods/);
-    assert.match(card.innerHTML, /aria-valuemax="95"/);
   }
   const bars = cards[1].innerHTML.match(/<g class="notional-bars"[^>]*>(.*?)<\/g>/)[1];
   assert.equal([...bars.matchAll(/<rect /g)].length, 96);

@@ -82,6 +82,7 @@ impl Gateway for OrderBookExchangeSimulator {
 impl ExecutionVenue for OrderBookExchangeSimulator {
     fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError> {
         ensure_instrument(&self.instrument, &request.instrument)?;
+        request.validate_post_only()?;
         match (request.order_type, request.time_in_force) {
             (OrderType::Limit, TimeInForce::Gtc) => {
                 self.submit_with_mode(

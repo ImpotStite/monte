@@ -10,6 +10,11 @@
 - Explain both what changed and why when the context is not obvious.
 - Bias toward brevity. Less-important changes should be more brief.
 
+## Changelog
+
+- Before updating `docs/changelog.md`, read and follow the
+  [changelog checklist](docs/checklists/updating-the-changelog.md).
+
 ## Terminology
 
 - Use the terms in `docs/glossary.md` in code, docs, config, and commit

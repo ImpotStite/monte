@@ -1268,8 +1268,9 @@ output_path.write_text("timestamp,value\\n1,2\\n")
 
             self.assert_matches_fixture(output_path.read_text(), fixture_stem)
 
-    def test_hyperliquid_mon_bbo_csv_signal_sampling_uses_rust_engine(self) -> None:
-        instrument = "HYPERLIQUID.MONUSDCP"
+    def _check_bbo_sampling(
+        self, instrument: str, start_ts: str, end_ts: str, fixture_stem: str
+    ) -> str:
         fields = [
             BookField(instrument, "bid", "price", 0),
             BookField(instrument, "bid", "quantity", 0),
@@ -1282,7 +1283,6 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             TradeAttrImpulse(instrument, "price"),
             TradeAttrImpulse(instrument, "signed_quantity"),
         ]
-        fixture_stem = "hyperliquid_mon_bbo_2026-06-02_165726_165732"
 
         with TemporaryDirectory() as tmpdir:
             output_path = Path(tmpdir) / "samples.csv"
@@ -1294,8 +1294,8 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                     BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
                     TradeSampler(instrument=instrument, intra_packet=True),
                 ],
-                start_ts="2026-06-02T16:57:26 GMT",
-                end_ts="2026-06-02T16:57:32 GMT",
+                start_ts=start_ts,
+                end_ts=end_ts,
                 output_path=str(output_path),
                 output_format="csv",
             )
@@ -1307,95 +1307,39 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 },
             )
 
-            self.assert_matches_fixture(output_path.read_text(), fixture_stem)
+            produced = output_path.read_text()
+        self.assert_matches_fixture(produced, fixture_stem)
+        return produced
+
+    def test_hyperliquid_mon_bbo_csv_signal_sampling_uses_rust_engine(self) -> None:
+        self._check_bbo_sampling(
+            "HYPERLIQUID.MONUSDCP",
+            "2026-06-02T16:57:26 GMT",
+            "2026-06-02T16:57:32 GMT",
+            "hyperliquid_mon_bbo_2026-06-02_165726_165732",
+        )
 
     def test_lighter_mon_bbo_csv_signal_sampling_uses_rust_engine(self) -> None:
-        instrument = "LIGHTER.MONUSDCP"
-        fields = [
-            BookField(instrument, "bid", "price", 0),
-            BookField(instrument, "bid", "quantity", 0),
-            BookField(instrument, "ask", "price", 0),
-            BookField(instrument, "ask", "quantity", 0),
-            Midpoint(instrument),
-            PriceForNotional(
-                instrument, target_notional=1000, invalid_if_out_of_size=True
-            ),
-            TradeAttrImpulse(instrument, "price"),
-            TradeAttrImpulse(instrument, "signed_quantity"),
-        ]
-        fixture_stem = "lighter_mon_bbo_2026-06-23_142839_142847"
-
-        with TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "samples.csv"
-            spec = SignalSamplingSpec(
-                signals=fields,
-                output_signals=fields,
-                samplers=[
-                    BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
-                    BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
-                    TradeSampler(instrument=instrument, intra_packet=True),
-                ],
-                start_ts="2026-06-23T14:28:39 GMT",
-                end_ts="2026-06-23T14:28:47 GMT",
-                output_path=str(output_path),
-                output_format="csv",
-            )
-
-            SignalSampling.run(
-                spec,
-                env={
-                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                },
-            )
-
-            self.assert_matches_fixture(output_path.read_text(), fixture_stem)
+        self._check_bbo_sampling(
+            "LIGHTER.MONUSDCP",
+            "2026-06-23T14:28:39 GMT",
+            "2026-06-23T14:28:47 GMT",
+            "lighter_mon_bbo_2026-06-23_142839_142847",
+        )
 
     def test_lighter_mon_bbo_csv_signal_sampling_around_live_timestamp(self) -> None:
-        instrument = "LIGHTER.MONUSDCP"
-        fields = [
-            BookField(instrument, "bid", "price", 0),
-            BookField(instrument, "bid", "quantity", 0),
-            BookField(instrument, "ask", "price", 0),
-            BookField(instrument, "ask", "quantity", 0),
-            Midpoint(instrument),
-            PriceForNotional(
-                instrument, target_notional=1000, invalid_if_out_of_size=True
-            ),
-            TradeAttrImpulse(instrument, "price"),
-            TradeAttrImpulse(instrument, "signed_quantity"),
-        ]
-        fixture_stem = "lighter_mon_bbo_2026-06-23_143616_143618"
-
-        with TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "samples.csv"
-            spec = SignalSamplingSpec(
-                signals=fields,
-                output_signals=fields,
-                samplers=[
-                    BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
-                    BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
-                    TradeSampler(instrument=instrument, intra_packet=True),
-                ],
-                start_ts="2026-06-23T14:36:16 GMT",
-                end_ts="2026-06-23T14:36:18 GMT",
-                output_path=str(output_path),
-                output_format="csv",
-            )
-
-            SignalSampling.run(
-                spec,
-                env={
-                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                },
-            )
-
-            self.assert_matches_fixture(output_path.read_text(), fixture_stem)
-            # The receive time of the L2Update whose exchange time is
-            # 1782225376789117000, 74ms earlier. Live and replay both stamp
-            # off-chain packets with receive time, so a timestamp seen on the
-            # live stream has to appear in the sample table.
-            self.assertIn("1782225376863303000", output_path.read_text())
-            self.assertNotIn("1782225376789117000", output_path.read_text())
+        produced = self._check_bbo_sampling(
+            "LIGHTER.MONUSDCP",
+            "2026-06-23T14:36:16 GMT",
+            "2026-06-23T14:36:18 GMT",
+            "lighter_mon_bbo_2026-06-23_143616_143618",
+        )
+        # The receive time of the L2Update whose exchange time is
+        # 1782225376789117000, 74ms earlier. Live and replay both stamp
+        # off-chain packets with receive time, so a timestamp seen on the
+        # live stream has to appear in the sample table.
+        self.assertIn("1782225376863303000", produced)
+        self.assertNotIn("1782225376789117000", produced)
 
     def test_coinbase_monusd_bbo_csv_signal_sampling_uses_rust_engine(self) -> None:
         instrument = "COINBASE.MONUSD"
@@ -1576,51 +1520,9 @@ output_path.write_text("timestamp,value\\n1,2\\n")
 
         for instrument, fixture_stem in cases:
             with self.subTest(instrument=instrument):
-                fields = [
-                    BookField(instrument, "bid", "price", 0),
-                    BookField(instrument, "bid", "quantity", 0),
-                    BookField(instrument, "ask", "price", 0),
-                    BookField(instrument, "ask", "quantity", 0),
-                    Midpoint(instrument),
-                    PriceForNotional(
-                        instrument, target_notional=1000, invalid_if_out_of_size=True
-                    ),
-                    TradeAttrImpulse(instrument, "price"),
-                    TradeAttrImpulse(instrument, "signed_quantity"),
-                ]
-
-                with TemporaryDirectory() as tmpdir:
-                    output_path = Path(tmpdir) / "samples.csv"
-                    spec = SignalSamplingSpec(
-                        signals=fields,
-                        output_signals=fields,
-                        samplers=[
-                            BookSampler(
-                                instrument=instrument,
-                                bbo_price_only=True,
-                                intra_packet=True,
-                            ),
-                            BookSampler(
-                                instrument=instrument,
-                                bbo_quantity_only=True,
-                                intra_packet=True,
-                            ),
-                            TradeSampler(instrument=instrument, intra_packet=True),
-                        ],
-                        start_ts="2026-06-04T14:51:00 GMT",
-                        end_ts="2026-06-04T14:51:02 GMT",
-                        output_path=str(output_path),
-                        output_format="csv",
-                    )
-
-                    SignalSampling.run(
-                        spec,
-                        env={
-                            "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                        },
-                    )
-
-                    self.assert_matches_fixture(output_path.read_text(), fixture_stem)
+                self._check_bbo_sampling(
+                    instrument, "2026-06-04T14:51:00 GMT", "2026-06-04T14:51:02 GMT", fixture_stem
+                )
 
     def test_binance_bbo_csv_signal_sampling_uses_rust_engine(self) -> None:
         cases = [
@@ -2226,51 +2128,9 @@ output_path.write_text("timestamp,value\\n1,2\\n")
 
         for instrument, fixture_stem in cases:
             with self.subTest(instrument=instrument):
-                fields = [
-                    BookField(instrument, "bid", "price", 0),
-                    BookField(instrument, "bid", "quantity", 0),
-                    BookField(instrument, "ask", "price", 0),
-                    BookField(instrument, "ask", "quantity", 0),
-                    Midpoint(instrument),
-                    PriceForNotional(
-                        instrument, target_notional=1000, invalid_if_out_of_size=True
-                    ),
-                    TradeAttrImpulse(instrument, "price"),
-                    TradeAttrImpulse(instrument, "signed_quantity"),
-                ]
-
-                with TemporaryDirectory() as tmpdir:
-                    output_path = Path(tmpdir) / "samples.csv"
-                    spec = SignalSamplingSpec(
-                        signals=fields,
-                        output_signals=fields,
-                        samplers=[
-                            BookSampler(
-                                instrument=instrument,
-                                bbo_price_only=True,
-                                intra_packet=True,
-                            ),
-                            BookSampler(
-                                instrument=instrument,
-                                bbo_quantity_only=True,
-                                intra_packet=True,
-                            ),
-                            TradeSampler(instrument=instrument, intra_packet=True),
-                        ],
-                        start_ts="2026-06-04T18:29:21 GMT",
-                        end_ts="2026-06-04T18:32:21 GMT",
-                        output_path=str(output_path),
-                        output_format="csv",
-                    )
-
-                    SignalSampling.run(
-                        spec,
-                        env={
-                            "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                        },
-                    )
-
-                    self.assert_matches_fixture(output_path.read_text(), fixture_stem)
+                self._check_bbo_sampling(
+                    instrument, "2026-06-04T18:29:21 GMT", "2026-06-04T18:32:21 GMT", fixture_stem
+                )
 
     def test_kuru_monusdc_trade_csv_signal_sampling_uses_rust_engine(self) -> None:
         instrument = "KURU1.MONUSDC"

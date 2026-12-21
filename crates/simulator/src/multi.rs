@@ -125,6 +125,14 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         }
     }
 
+    /// First activation or response delivery across instruments on a common clock.
+    pub fn next_work_timestamp(&self) -> Option<Timestamp> {
+        self.simulators
+            .values()
+            .filter_map(OrderBookExchangeSimulator::next_work_timestamp)
+            .min()
+    }
+
     /// Earliest scheduled timestamp across all simulated instruments, or
     /// `Some(0)` if any instrument already has an event ready to poll.
     pub fn next_event_timestamp(&self) -> Option<Timestamp> {
@@ -215,6 +223,15 @@ impl MultiInstrumentOrderBookExchangeSimulator {
             .values()
             .map(OrderBookExchangeSimulator::fill_count)
             .sum()
+    }
+
+    /// Check only emitted events. Scheduled actions become visible when
+    /// the replay advances their simulator. No cutoff means a full poll.
+    pub fn has_pollable_events(&self, until: Option<Timestamp>) -> bool {
+        self.simulators.values().any(|simulator| match until {
+            Some(timestamp) => simulator.has_events_until(timestamp),
+            None => simulator.has_pending_events(),
+        })
     }
 
     pub fn poll_until(&mut self, timestamp: Timestamp) -> Vec<OrderEvent> {

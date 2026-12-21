@@ -434,6 +434,10 @@ impl KalshiOrderTracker {
         &mut self,
         request: &ReplaceOrderRequest,
     ) -> Result<PreparedAmend, RejectReason> {
+        request
+            .submit
+            .validate_post_only()
+            .map_err(|error| RejectReason::InvalidOrder(error.message().to_owned()))?;
         let new_price_ticks = self.rules.validate_price(request.submit.price)?;
         let new_resting_qty_lots = self.rules.validate_qty(request.submit.quantity)?;
         let replacement = request.replacement();

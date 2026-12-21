@@ -270,6 +270,12 @@ impl PolymarketRestClient {
 
     /// `POST /order`
     pub async fn post_order(&self, body: &PostOrderBody) -> Result<PostOrderResponse, RestError> {
+        if body.post_only == Some(true) && body.order_type.eq_ignore_ascii_case("FAK") {
+            return Err(RestError {
+                status: None,
+                message: "Polymarket FAK (IOC) order cannot be post_only".to_owned(),
+            });
+        }
         let serialized = serde_json::to_string(body).map_err(|e| RestError {
             status: None,
             message: format!("failed to serialize POST /order body: {e}"),

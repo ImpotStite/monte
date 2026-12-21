@@ -29,7 +29,6 @@ Keep these direct entrypoints working:
 - `scripts/market_data/check_instrument_metadata.py`
 - `scripts/market_data/fixture.py`
 - `scripts/market_data/sync.py`
-- `scripts/market_data/backpopulate_missing_kuru_data.py`
 - `scripts/market_data/hourly_market_stats.py`
 - `scripts/market_data/hourly_market_stats_db.py`
 - `scripts/market_data/hourly_spread.py`

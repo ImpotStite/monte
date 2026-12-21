@@ -2254,6 +2254,84 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertGreaterEqual(stats["num_submit_successes"], 2)
             self.assertEqual(stats["num_submit_rejects"], 0)
 
+    def test_batch_retains_last_valid_warmup_mark(self) -> None:
+        from tests.fixtures.market_data.external.generate_synthetic import (
+            _book_snapshot, _canonical_row, _write_avro_ocf,
+        )
+
+        if not shutil.which("cargo"):
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        fixture = self.FIXTURES / "simulations/bybit_btcusdtp_venue_time_2026-10-26_023020_023120"
+        config = json.loads((fixture / "simulation.json").read_text())
+        strategy = json.loads((fixture / "strategy.json").read_text())
+        instrument = "BYBIT.BTCUSDTP"
+        strategy["feed_settings"] = {instrument: {"archive_source": "external"}}
+        init = config["init_ns"]
+        start = config["start_ns"]
+        end = start + 500_000_000
+        # The second warmup midpoint replaces the first. A one-sided book
+        # invalidates it before trading starts and stays invalid through the end.
+        rows = [
+            _canonical_row(
+                timestamp, "BYBIT", instrument, "default", seq,
+                [_book_snapshot([(bid, 1)], [(bid + 2, 1)] if two_sided else [])],
+            )
+            for seq, (timestamp, bid, two_sided) in enumerate([
+                (init + 1_000_000, 78999, True),
+                (start - 3_000_000, 79999, True),
+                (start - 2_000_000, 79999, False),
+                (start + 1_000_000, 79999, False),
+            ])
+        ]
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            day = root / "external/bybit/btcusdtp/default/2026/10/26"
+            _write_avro_ocf(day / f"{init}_{end}.avro", {}, rows)
+            (root / "strategy.json").write_text(json.dumps(strategy))
+            config.pop("output")
+            strategy_path = config.pop("strategy_path")
+            config.update(market_data_root=tmp, end_ns=end, strategy_cases=[
+                {"name": name, "strategy_path": strategy_path, "output": {}}
+                for name in ("first", "second")
+            ])
+            path = root / "simulation.json"
+            path.write_text(json.dumps(config))
+            result = run_strategy_simulation_binary(path, self.REPO_ROOT)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for summary in json.loads(result.stdout)["strategies"].values():
+                self.assertEqual(summary["instr_stats"][instrument]["ending_mark_price"], 80000)
+
+    def test_batch_venue_deadlines_match_single_case_replay(self) -> None:
+        """Delayed acknowledgements and fill-triggered requotes keep their exact timing."""
+        if not shutil.which("cargo"):
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        fixture = self.FIXTURES / "simulations/bybit_btcusdtp_venue_time_2026-10-26_023020_023120"
+        config = json.loads((fixture / "simulation.json").read_text())
+        config["market_data_root"] = str(self.FIXTURES / "market_data")
+        strategy = fixture / config.pop("strategy_path")
+        outputs = config.pop("output")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config["strategy_cases"] = [
+                {
+                    "name": name,
+                    "strategy_path": str(strategy),
+                    "output": {
+                        key: str(root / name / Path(path).name)
+                        for key, path in outputs.items()
+                    },
+                }
+                for name in ("first", "second")
+            ]
+            path = root / "simulation.json"
+            path.write_text(json.dumps(config))
+            result = run_strategy_simulation_binary(path, self.REPO_ROOT)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for case in config["strategy_cases"]:
+                for output in case["output"].values():
+                    actual = Path(output)
+                    self.assertEqual(actual.read_bytes(), (fixture / actual.name).read_bytes())
+
     def test_bybit_btcusdtp_venue_time_simulation_matches_fixtures(self) -> None:
         """The BYBIT.BTCUSDTP Quoter on venue time: the simulator matches on
         Bybit's matching engine time, requests reach it 45 ms after they are

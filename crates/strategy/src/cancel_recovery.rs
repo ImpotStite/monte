@@ -13,6 +13,10 @@ pub(crate) struct CancelRecovery {
 }
 
 impl CancelRecovery {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.orders.is_empty()
+    }
+
     pub fn record_event(&mut self, event: &OrderEvent, manager: &OrderManager) {
         if let OrderEvent::CancelRejected {
             internal_order_id,

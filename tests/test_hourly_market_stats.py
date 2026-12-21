@@ -6,7 +6,6 @@ import io
 import json
 import os
 from pathlib import Path
-import shlex
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -14,16 +13,12 @@ from unittest import mock
 
 from monte.market_stats.hourly_market_stats import (
     DEFAULT_WARMUP_SECONDS,
-    default_catalog_root,
-    default_market_data_root,
     HOUR_NS,
     MIDPOINT_EXPRESSION,
     SPREAD_BPS_EXPRESSION,
     STAT_NAMES,
-    arg_parser,
     compute_daily_hourly_market_stats,
     main,
-    remote_hourly_market_stats_command,
     render_csv,
 )
 from monte.signal_sampling.historical_research import HistoricalResearchClient
@@ -329,108 +324,6 @@ class HourlyMarketStatsTests(unittest.TestCase):
                 "COINBASE.MONUSD,2026-06-21,7,7,4,12,5,7,20.00,30.00,40.00,50.00,55.00,58.00,,2.000,3.000,4.000,5,8\n",
                 text,
             )
-
-    def test_remote_command_runs_hourly_market_stats_on_ssh_host(self) -> None:
-        args = arg_parser().parse_args(
-            [
-                "--remote-host",
-                "hetzner",
-                "--colo",
-                "fal",
-                "--date",
-                "2026-06-21",
-                "--instrument",
-                "KURU1.MONUSDC",
-                "--format",
-                "csv",
-            ]
-        )
-        # As main does: without --market-data-root, the colo's default trees.
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("MARKET_DATA_ROOT", None)
-            os.environ.pop("CATALOG_ROOT", None)
-            args.market_data_root = default_market_data_root(args.colo)
-            args.catalog_root = default_catalog_root(args.colo)
-
-        command = remote_hourly_market_stats_command(args, DAY)
-
-        self.assertEqual(command[:2], ["ssh", "hetzner"])
-        wrapped = shlex.split(command[-1])
-        self.assertEqual(wrapped[:6], ["sudo", "-u", "monte", "-H", "sh", "-c"])
-        self.assertEqual(len(wrapped), 7)
-        remote = wrapped[6]
-        self.assertIn("cd /srv/monte", remote)
-        self.assertIn("PYTHONPATH=src python3 scripts/market_data/hourly_market_stats.py", remote)
-        # Defaults to the colo's trees, and the remote run replays the same colo.
-        self.assertIn("--market-data-root /data/market_data/fal", remote)
-        self.assertIn("--catalog-root /data/monte-catalog/fal", remote)
-        self.assertIn("--colo fal", remote)
-        self.assertIn("--signal-sampling-binary target/release/signal_sampling", remote)
-        self.assertIn("--instrument KURU1.MONUSDC", remote)
-        self.assertIn("--format csv", remote)
-        self.assertNotIn("--keep-going", remote)
-        self.assertNotIn("--jobs", remote)
-        self.assertNotIn("--warmup-seconds", remote)
-
-    def test_remote_command_forwards_keep_going_jobs_and_warmup(self) -> None:
-        args = arg_parser().parse_args(
-            [
-                "--remote-host",
-                "hetzner",
-                "--colo",
-                "fal",
-                "--date",
-                "2026-06-21",
-                "--keep-going",
-                "--jobs",
-                "2",
-                "--warmup-seconds",
-                "60",
-            ]
-        )
-
-        wrapped = shlex.split(remote_hourly_market_stats_command(args, DAY)[-1])
-        self.assertEqual(wrapped[:6], ["sudo", "-u", "monte", "-H", "sh", "-c"])
-        remote = wrapped[6]
-
-        self.assertIn("--keep-going", remote)
-        self.assertIn("--jobs 2", remote)
-        self.assertIn("--warmup-seconds 60", remote)
-
-    def test_remote_command_validates_service_user_and_sets_rclone_config_on_fetch(self) -> None:
-        for bad_user in ("root", "", "#0"):
-            with self.subTest(bad_user=bad_user):
-                args = arg_parser().parse_args(
-                    [
-                        "--remote-host",
-                        "hetzner",
-                        "--remote-service-user",
-                        bad_user,
-                        "--colo",
-                        "fal",
-                        "--date",
-                        "2026-06-21",
-                    ]
-                )
-                with self.assertRaises(ValueError):
-                    remote_hourly_market_stats_command(args, DAY)
-
-        args = arg_parser().parse_args(
-            [
-                "--remote-host",
-                "hetzner",
-                "--remote-service-user",
-                "trading",
-                "--fetch",
-                "--colo",
-                "fal",
-                "--date",
-                "2026-06-21",
-            ]
-        )
-        wrapped = shlex.split(remote_hourly_market_stats_command(args, DAY)[-1])
-        self.assertEqual(wrapped[:6], ["sudo", "-u", "trading", "-H", "sh", "-c"])
-        self.assertIn("RCLONE_CONFIG=/etc/monte/rclone.conf PYTHONPATH=src", wrapped[6])
 
 
 class HourlyMarketStatsReplayTests(unittest.TestCase):

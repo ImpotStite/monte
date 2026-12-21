@@ -2,7 +2,7 @@
 //!
 //! 1. Reject every unsent queued request as `NotSent` and drain untimed actions.
 //! 2. Reconnect, log in, and resubscribe to `orders`, retrying with backoff up
-//!    to `limits.reconnect` while rejecting any incoming commands as `NotSent`.
+//!    to `limits.reconnect` while rejecting any incoming commands as `Reconnecting`.
 //! 3. Cancel every open order via REST `cancel-batch-orders`.
 //! 4. Poll `GET /api/v5/trade/order` (reconciling `Accepted` and any accepted
 //!    amend *before* applying fills) and `GET /api/v5/trade/fills` for each

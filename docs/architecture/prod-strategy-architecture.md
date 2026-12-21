@@ -429,6 +429,8 @@ reject/resubmit loop:
 | 6 for one actor and instrument, not counting expected rejects | 10 s | The strategy moves to `Stopped`. |
 | A run of one kind on one actor's side, with no submit on that side accepted since: 3 local check, 50 expected, 25 unexpected, or 10 unknown outcome | — | The strategy moves to `Stopped`. |
 
+- A submit refused locally during recovery (`reconnecting`) counts toward
+  both cooldowns and neither stop threshold.
 - The end of a side block runs a cycle that evaluates every Actor (trigger
   `submit_reject_cooldown`), so a quiet book does not leave the side
   unquoted.

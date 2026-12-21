@@ -322,6 +322,7 @@ fn bbo_mismatch_unseeds_resubscribes_and_three_mismatches_bail() {
 
 #[tokio::test]
 async fn records_from_fake_websocket_and_replays_from_segment_header() {
+    let _env = crate::test_env::recorder_env();
     let dir = temp_test_dir("e2e");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("local_addr");
@@ -558,6 +559,7 @@ fn coalesces_same_timestamp_atomic_sweep_without_locking_or_resubscribing() {
 
 #[tokio::test]
 async fn close_frame_exits_with_error() {
+    let _env = crate::test_env::recorder_env();
     let dir = temp_test_dir("close_frame");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("local_addr");

@@ -78,7 +78,7 @@ Shutdown:
 | Condition | Severity | Behavior |
 | --- | --- | --- |
 | **REST nonce races** | Mitigated | Shared monotonic microsecond nonce counter across worker and 30 s telemetry thread; set a ~5000 ms nonce window on the Kraken API key |
-| **Lost or silent WS connection** | Recoverable | Rejects unsent queued/arriving requests as `NotSent`, fetches a fresh WS token, reconnects and resubscribes to `executions`, cancels tracked/resting orders over REST, settles tracked orders from `QueryOrders` + `TradesHistory` (`consolidate_taker: false`, cursor paginated), and verifies base balance via `Balance` |
+| **Lost or silent WS connection** | Recoverable | Rejects queued orders as `NotSent` and incoming requests during recovery as `Reconnecting`, fetches a fresh WS token, reconnects and resubscribes to `executions`, cancels tracked/resting orders over REST, settles tracked orders from `QueryOrders` + `TradesHistory` (`consolidate_taker: false`, cursor paginated), and verifies base balance via `Balance` |
 | **Unknown order or fill** | Fatal | Socket `cancel_order` sweep (if connected) + REST `OpenOrders` sweep and stop |
 | **Liquidation event** | Fatal | Socket `cancel_order` sweep + REST `OpenOrders` sweep and stop |
 | **Non-quote fee** | Fatal | Socket `cancel_order` sweep + REST `OpenOrders` sweep and stop |

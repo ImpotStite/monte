@@ -505,6 +505,10 @@ impl<C: KuruExecutionClient> ExecutionVenue for KuruLiveSafetyVenue<C> {
     /// A replace's cancel can be for an order already gone, so replaces are
     /// split here, before absent cancels are expired locally.
     fn send_batch(&mut self, requests: &[OrderRequest]) -> Result<(), BatchSendError> {
+        // Validate before splitting a replace so its parent stays live on error.
+        for request in requests {
+            request.validate_post_only()?;
+        }
         let mut completed = Vec::new();
         let requests: Vec<OrderRequest> = split_replaces(requests)
             .iter()

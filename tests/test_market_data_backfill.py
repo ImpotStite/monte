@@ -435,34 +435,6 @@ class MarketDataBackfillTests(unittest.TestCase):
             self.assertEqual(result.promotion.copied, (str(target),))
             self.assertEqual(result.finalizer.returncode, 0)
 
-    def test_cli_plan_outputs_json(self) -> None:
-        with TemporaryDirectory() as tmp:
-            stdout = io.StringIO()
-            with contextlib.redirect_stdout(stdout):
-                rc = main(
-                    [
-                        "plan",
-                        "--exchange",
-                        "kuru",
-                        "--start",
-                        "2026-06-20T00:00:00Z",
-                        "--end",
-                        "2026-06-20T00:01:00Z",
-                        "--market-data-root",
-                        str(Path(tmp) / "market_data"),
-                        "--replay-start-block",
-                        "100",
-                        "--end-block",
-                        "200",
-                    ]
-                )
-
-            self.assertEqual(rc, 0)
-            payload = json.loads(stdout.getvalue())
-            self.assertEqual(payload["exchange"], "kuru")
-            self.assertEqual(payload["replay_start_block"], 100)
-            self.assertEqual(payload["end_block"], 200)
-
     def test_tardis_cli_plan_outputs_json(self) -> None:
         with TemporaryDirectory() as tmp:
             stdout = io.StringIO()

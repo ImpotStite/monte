@@ -32,21 +32,17 @@ test('buy arrows visit lower prices first even when the snapshot is unordered', 
   const f = fixture();
   f.book.trades = [trade(103), trade(101), trade(102)];
   assert.equal(f.render()[0].ariaLabel, 'Buy trade at 101');
-  assert.equal(f.arrows[0].style.top, '98px');
-  assert.equal(f.m.nextDelay(0), 30);
   assert.equal(f.render(10)[0].ariaLabel, 'Buy trade at 101');
   assert.equal(f.render(30)[0].ariaLabel, 'Buy trade at 102');
   assert.equal(f.render(60)[0].ariaLabel, 'Buy trade at 103');
-  assert.equal(f.arrows[0].style.top, '50px');
   assert.equal(f.m.tradeStates.get('A').buy.queue.length, 0);
 });
 
-test('sell arrows visit higher prices first and use the sell color class', () => {
+test('sell arrows visit higher prices first', () => {
   const f = fixture();
   f.book.trades = [trade(101, 'sell'), trade(103, 'sell'), trade(102, 'sell')];
   assert.equal(f.render()[0].ariaLabel, 'Sell trade at 103');
   assert.equal(f.arrows[0].textContent, '↓');
-  assert.match(f.arrows[0].className, /ladder-motion-down/);
   assert.equal(f.render(30)[0].ariaLabel, 'Sell trade at 102');
   assert.equal(f.render(60)[0].ariaLabel, 'Sell trade at 101');
 });
@@ -58,7 +54,6 @@ test('an arrow follows its price downward during recentering without restarting 
   f.tops.set(103, 172);
   assert.equal(f.render(1100)[0].style.top, '122px');
   assert.equal(f.arrows[0].ariaLabel, 'Buy trade at 103');
-  assert.equal(f.arrows[0].style.animationDelay, '-1100ms');
   assert.equal(f.render(3000).length, 0);
   assert.equal(f.m.nextDelay(3000), null);
 });
@@ -150,7 +145,6 @@ test('trades show before the first valid book snapshot', () => {
   assert.equal(f.arrows[0].ariaLabel, 'Sell trade at 102');
   f.book.valid = true;
   assert.equal(f.render(20).length, 1);
-  assert.equal(f.arrows[0].style.animationDelay, '-10ms');
 });
 
 

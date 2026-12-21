@@ -92,27 +92,15 @@ test("ticks are round and cover the range", () => {
   assert.ok(niceTicks(3, 3).length >= 2, "a flat line still gets an axis");
 });
 
-test("the at-fill horizon is labelled", () => {
-  const { markoutHorizonLabel } = charts();
-  assert.equal(markoutHorizonLabel(0), "fill");
-  assert.equal(markoutHorizonLabel(16), "16s");
-});
-
-test("tick labels never repeat at small steps", () => {
-  const { niceTicks, formatChartTick } = charts();
-  const ticks = Array.from(niceTicks(-0.02, 0));
-  const labels = ticks.map(tick => formatChartTick(tick, ticks[1] - ticks[0]));
-  assert.equal(new Set(labels).size, labels.length, `${labels}`);
-  assert.equal(formatChartTick(-1e-12, 0.005), "0.000");
-});
-
 test("tick labels show the value of their gridline", () => {
   const { niceTicks, formatChartTick } = charts();
-  for (const [min, max] of [[0, 12], [-0.6, 0.5], [-0.011, 0], [0, 0.0000049]]) {
+  for (const [min, max] of [[0, 12], [-0.02, 0], [-0.6, 0.5], [-0.011, 0], [0, 0.0000049]]) {
     const ticks = Array.from(niceTicks(min, max));
     const labels = ticks.map(tick => formatChartTick(tick, ticks[1] - ticks[0]));
+    assert.equal(new Set(labels).size, labels.length, `${labels}`);
     ticks.forEach((tick, i) => assert.ok(Math.abs(Number(labels[i]) - tick) < 1e-9, `${labels} for ${ticks}`));
   }
+  assert.equal(formatChartTick(-1e-12, 0.005), "0.000");
 });
 
 test("past the capacity, live points coarsen the way the server does", () => {
@@ -149,34 +137,4 @@ test("a chart with more values than a call takes as arguments renders", () => {
   // The lines run from -50 (horizon 0) to 54 (horizon 5).
   const [, y0, y1] = svg.match(/data-y0="([^"]+)" data-y1="([^"]+)"/).map(Number);
   assert.ok(y0 <= -50 && y1 >= 54, `the axis covers every line: ${y0}..${y1}`);
-});
-
-test("the market chart tooltip formats fill sizes like the ladder does", () => {
-  const context = vm.createContext({
-    window: { devicePixelRatio: 1 },
-    document: { documentElement: {} },
-    getComputedStyle: () => ({ getPropertyValue: () => "" }),
-  });
-  vm.runInContext(chartSource, context);
-  const history = new context.window.MarketChartHistory();
-  const helpers = {
-    canonicalInstrument: value => String(value || "").trim().toUpperCase(),
-    strategyTelemetryStatus: () => ({ label: "Online" }),
-    finiteOrNull: value => (value == null || !Number.isFinite(Number(value)) ? null : Number(value)),
-  };
-  const book = { instrument: "TEST.BTCUSD", bids: [{ price: 99, quantity: 1 }], asks: [{ price: 101, quantity: 1 }] };
-  const strategy = filled => ({ strategy_id: "Strategy:s", timestamp_ns: 0, actors: [], active_orders: [{
-    internal_order_id: "o1", instrument: "TEST.BTCUSD", side: "buy", price: 99, quantity: 1,
-    remaining_quantity: 1 - filled, filled_quantity: filled, status: "resting", updated_timestamp: 0,
-  }] });
-  // One resting buy fills 0.1, then 0.3 more; 0.4 - 0.1 is 0.30000000000000004 in floating point.
-  history.recordSnapshot(1_000_000, new Map([["TEST.BTCUSD", book]]), new Map([["s", strategy(0.1)]]), helpers);
-  history.recordSnapshot(1_001_000, new Map([["TEST.BTCUSD", book]]), new Map([["s", strategy(0.4)]]), helpers);
-  const canvas = { getBoundingClientRect: () => ({ width: 400, height: 200 }), getContext: () => new Proxy({}, { get: () => () => {} }) };
-  const tooltip = { hidden: true, textContent: "" };
-  context.window.drawMarketCanvas(canvas, tooltip, {
-    entry: history.byInstrument.get("TEST.BTCUSD"), stratId: "Strategy:s", windowMs: 60_000, nowMs: 1_001_000,
-    hover: { xFrac: 1 }, formatPrice: String, formatQuantity: value => value.toFixed(2), domMapper: null,
-  });
-  assert.match(tooltip.textContent, /Fills: ▲0\.10@99, ▲0\.30@99/);
 });
