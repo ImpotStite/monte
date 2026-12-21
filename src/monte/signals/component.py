@@ -1007,6 +1007,45 @@ class TreeEnsemble(Signal):
         return insts
 
 
+@dataclass(frozen=True)
+class TimeLag(Signal):
+    """Event-time lagged value of another numeric signal."""
+
+    def __init__(
+        self,
+        input: Signal,
+        lag_seconds: int | float,
+    ) -> None:
+        if not isinstance(input, Signal):
+            raise TypeError("TimeLag input must be a Signal")
+        if (
+            not isinstance(lag_seconds, int | float)
+            or isinstance(lag_seconds, bool)
+            # Rust rounds positive half-nanoseconds up before converting to u64.
+            or not 0.5 <= lag_seconds * 1_000_000_000 < 2**64
+        ):
+            raise ValueError("lag_seconds must round to a positive u64 nanosecond duration")
+        super().__init__(
+            name="TimeLag",
+            params={"input": input, "lag_seconds": float(lag_seconds)},
+        )
+
+    @property
+    def input(self) -> Signal:
+        return self.params["input"]
+
+    @property
+    def lag_seconds(self) -> float:
+        return float(self.params["lag_seconds"])
+
+    def _readable_str(self) -> str:
+        return f"TimeLag({_readable_ref(self.input)}, {self.lag_seconds}s)"
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return set(self.input.required_instruments)
+
+
 __all__ = [
     "Accumulator",
     "BollingerBand",
@@ -1020,6 +1059,7 @@ __all__ = [
     "Now",
     "PreviousPacket",
     "TimeClock",
+    "TimeLag",
     "TreeEnsemble",
     "VolumeClockedEMA",
     "WeightedEMA",

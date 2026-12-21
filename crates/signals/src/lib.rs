@@ -57,7 +57,8 @@ use signals::{
     build_market_data_counter_signal, build_microprice_signal, build_midpoint_signal,
     build_now_signal, build_previous_packet_signal, build_price_for_notional_signal,
     build_price_for_resting_quantity_signal, build_price_for_size_signal, build_time_clock_signal,
-    build_time_to_expiry_signal, build_trade_attr_impulse_signal, build_tree_ensemble_signal,
+    build_time_lag_signal, build_time_to_expiry_signal, build_trade_attr_impulse_signal,
+    build_trade_impact_impulse_signal, build_tree_ensemble_signal,
     build_volume_clocked_ema_signal, build_weighted_ema_signal,
 };
 
@@ -333,6 +334,8 @@ impl SignalRegistry {
         registry.register("TimeToExpiry", build_time_to_expiry_signal);
         registry.register("ImpliedApy", build_implied_apy_signal);
         registry.register("TreeEnsemble", build_tree_ensemble_signal);
+        registry.register("TimeLag", build_time_lag_signal);
+        registry.register("TradeImpactImpulse", build_trade_impact_impulse_signal);
         registry
     }
 

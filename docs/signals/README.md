@@ -93,6 +93,7 @@ Signals that expose trades, completed candles, chain metadata, or packet/update 
 | [`TradeAttrImpulse`](trade-attr-impulse.md) | Per-trade impulse emitting `side`, `price`, `quantity`, or `signed_quantity`. |
 | [`TradePacketAccumulatorImpulse`](trade-packet-accumulator-impulse.md) | Packet-local trade aggregate impulse (`count`, `quantity`, `signed_quantity`, `average_price`, `notional`, `buy_notional`, `sell_notional`, `min_price`, `max_price`). |
 | [`AggressorTradeImpulse`](aggressor-trade-impulse.md) | Running-mode aggressor trade impulse combining multi-fill sweeps by venue aggressor key (`count`, `quantity`, `signed_quantity`, `average_price`, `notional`, `buy_notional`, `sell_notional`, `min_price`, `max_price`, `side`, `aggressor_key`). |
+| [`TradeImpactImpulse`](trade-impact-impulse.md) | Packet-local non-linear trade impact impulse (`signed_power_notional` or pre-mid `impact_bps` with configurable notional `power`). |
 | [`CandleField`](candle-field.md) | Open, high, low, close or base volume in historical candle replay. |
 | [`BlockchainAttr`](blockchain-attr.md) | Chain metadata carried by an on-chain feed (`BlockNumber`, `TransactionIndex`, `LogIndex`, `TransactionHash`). |
 | [`ExternalScalar`](external-scalar.md) | Keyed numeric scalar carried on an instrument's feed via `ScalarUpdate` events, with explicit invalidation. |
@@ -105,6 +106,7 @@ Clocks, timestamps, latching, and accumulation over packets or runs.
 | Signal | Description |
 | --- | --- |
 | [`TimeClock`](time-clock.md) | Emits `1.0` on an absolute fixed-interval time grid and resets to `0.0` during clock cleanup. |
+| [`TimeLag`](time-lag.md) | Event-time lagged value of another numeric Signal (`input` at `now_ns - lag_seconds`). |
 | [`Now`](now.md) | Timestamp in integer nanoseconds of the packet or clock event currently being applied. |
 | [`TimeToExpiry`](time-to-expiry.md) | Remaining time until a fixed UNIX expiry timestamp in 365-day years or seconds; invalid at or past expiry. |
 | [`Hold`](hold.md) | Latches the latest input value whenever an update trigger is nonzero. |

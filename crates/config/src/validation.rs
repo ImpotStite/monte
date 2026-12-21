@@ -118,6 +118,8 @@ impl Default for ValidationRegistry {
             "TimeToExpiry",
             "ImpliedApy",
             "TreeEnsemble",
+            "TimeLag",
+            "TradeImpactImpulse",
         ])
     }
 }

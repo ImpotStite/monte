@@ -23,6 +23,7 @@ from .component import (
     Now,
     PreviousPacket,
     TimeClock,
+    TimeLag,
     TreeEnsemble,
     VolumeClockedEMA,
     WeightedEMA,
@@ -41,6 +42,7 @@ from .signal import JsonObject, Signal
 from .trade import (
     AggressorTradeImpulse,
     TradeAttrImpulse,
+    TradeImpactImpulse,
     TradePacketAccumulatorImpulse,
 )
 
@@ -73,9 +75,11 @@ __all__ = [
     "SIGNAL_MODULES_ENV",
     "Signal",
     "TimeClock",
+    "TimeLag",
     "TimeToExpiry",
     "AggressorTradeImpulse",
     "TradeAttrImpulse",
+    "TradeImpactImpulse",
     "TradePacketAccumulatorImpulse",
     "TreeEnsemble",
     "VolumeClockedEMA",
