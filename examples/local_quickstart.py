@@ -399,7 +399,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Directory for generated samples, valuation.json, and simulation outputs.",
     )
     args = parser.parse_args(argv)
-    run_quickstart(args.out)
+    # Resolve here: simulation specs resolve relative paths against other
+    # directories (strategy_path against the spec's own directory, outputs
+    # against the repo root), so a relative --out would point elsewhere.
+    run_quickstart(args.out.resolve())
     return 0
 
 

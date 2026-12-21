@@ -220,7 +220,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Output directory for simulation CSVs and summaries.",
     )
     args = parser.parse_args(argv)
-    run_experiment(args.out)
+    # Resolve here: simulation specs resolve relative paths against other
+    # directories (strategy_path against the spec's own directory, outputs
+    # against the repo root), so a relative --out would point elsewhere.
+    run_experiment(args.out.resolve())
     return 0
 
 
