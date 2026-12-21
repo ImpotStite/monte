@@ -303,6 +303,7 @@ const config = withMermaid({
         collapsed: true,
         items: [
           { text: "Historical Candle Replay", link: "/core-workflow/candle-replay" },
+          { text: "Validate Offline Market Data", link: "/market-data-quality" },
           { text: "Sample Signals", link: "/core-workflow/signal-sampling" },
           { text: "Signal Viewer", link: "/core-workflow/signal-viewer" },
           { text: "Fit a Model", link: "/core-workflow/fitting-a-model" },

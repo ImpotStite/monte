@@ -144,6 +144,7 @@ and process layout.
   [Build a Strategy and Simulate](core-workflow/build-a-strategy.md),
   [Conduct Post-Trade Analysis](core-workflow/post-trade-analysis.md)
 - Tools:
+  [Validate Offline Market Data](market-data-quality.md),
   [Run Feed Replay](core-workflow/feed-replay.md),
   [Profile](core-workflow/profiling.md)
 - Recipes (end-to-end case studies):

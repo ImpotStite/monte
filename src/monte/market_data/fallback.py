@@ -1,4 +1,5 @@
 """Tier B per-segment Tardis fallback and colo-to-colo latency shifting helpers."""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -228,21 +229,28 @@ def find_catalog_gaps(
             if clamped_s < clamped_e:
                 intervals.append((clamped_s, clamped_e))
 
+    return uncovered_intervals(intervals, start_ns, end_ns)
+
+
+def uncovered_intervals(
+    intervals: list[tuple[int, int]], start_ns: int, end_ns: int, *, allow_jitter: bool = True
+) -> list[tuple[int, int]]:
+    """Find gaps between clipped segment windows, allowing recorder rotation jitter."""
     if not intervals:
         return [(start_ns, end_ns)]
 
-    intervals.sort()
+    tolerance = PRIMARY_ROTATION_TOLERANCE_NS if allow_jitter else 0
     merged: list[list[int]] = []
-    for s, e in intervals:
-        if merged and s <= merged[-1][1] + PRIMARY_ROTATION_TOLERANCE_NS:
+    for s, e in sorted(intervals):
+        if merged and s <= merged[-1][1] + tolerance:
             if e > merged[-1][1]:
                 merged[-1][1] = e
         else:
             merged.append([s, e])
 
-    if merged[0][0] - start_ns < MIN_EDGE_FALLBACK_GAP_NS:
+    if allow_jitter and merged[0][0] - start_ns < MIN_EDGE_FALLBACK_GAP_NS:
         merged[0][0] = start_ns
-    if end_ns - merged[-1][1] < MIN_EDGE_FALLBACK_GAP_NS:
+    if allow_jitter and end_ns - merged[-1][1] < MIN_EDGE_FALLBACK_GAP_NS:
         merged[-1][1] = end_ns
 
     gaps: list[tuple[int, int]] = []
