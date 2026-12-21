@@ -432,6 +432,63 @@ fn scalar_only_gap_hold_expires_on_timer_while_mixed_feed_waits_for_book() {
 }
 
 #[test]
+fn kalshi_gap_waits_for_a_full_book_before_releasing_the_hold() {
+    for symbol in ["KALSHI.TEST", "KALSHI.PERP.XRPUSDP"] {
+        let id = InstrumentId::from(symbol);
+        let mut md = MarketDataEngine::from_signal_configs(
+            &[],
+            [id.clone()],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+        let mut health = LiveFeedHealth::new(Default::default(), &BTreeMap::new(), 10 * SECOND);
+        deliver_envelope(
+            &mut health,
+            &mut md,
+            make_meta(symbol, SECOND, 0, "s"),
+            Some(snapshot_packet(symbol, SECOND, 0.50, 0.60)),
+            SECOND,
+        );
+        // Sequence 1 deleted the best bid. Later asks cannot repair it.
+        for seq in [2, 3] {
+            let ts = (seq + 1) * SECOND;
+            let ask = MarketDataUpdate::book_update(
+                symbol,
+                monte_feed::BookUpdate::new(ts, monte_core::Side::Sell, 0.60, 0., seq as f64),
+            );
+            deliver_envelope(
+                &mut health,
+                &mut md,
+                make_meta(symbol, ts, seq, "s"),
+                Some(MarketDataPacket::single(ask)),
+                ts,
+            );
+        }
+        assert!(
+            health
+                .release_expired_holds(&mut md, 16 * SECOND)
+                .is_empty()
+        );
+        assert!(!md.feed_is_valid(&id));
+
+        let ts = 20 * SECOND;
+        deliver_envelope(
+            &mut health,
+            &mut md,
+            make_meta(symbol, ts, 4, "s"),
+            Some(recorder_snapshot_packet(symbol, ts, 0.49, 0.60)),
+            ts,
+        );
+        assert_eq!(health.release_expired_holds(&mut md, ts).len(), 1);
+        assert!(md.feed_is_valid(&id));
+        assert_eq!(
+            md.feeds.get(&id).unwrap().buy_book().levels()[0].price,
+            0.49
+        );
+    }
+}
+
+#[test]
 fn gap_recovery_requires_sequence_progress_and_rejects_strictly_older_deltas() {
     let inst = InstrumentId::from("OKX.ETHUSDT");
     let mut md = MarketDataEngine::from_signal_configs(

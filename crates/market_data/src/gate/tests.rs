@@ -93,6 +93,9 @@ fn with_gate(
             ("GATE_PERP_WS_URL", None),
             ("GATE_OBU_DEPTH", None),
             ("GATE_CATEGORY", category),
+            // Frames are timestamped before taking the shared recorder env
+            // lock. Cover the same minute of history as the replay assertions.
+            ("INITIAL_LOOKBACK_SECONDS", Some("60")),
         ],
         body,
     );

@@ -39,6 +39,8 @@ pub struct SimulatedOrder {
     pub price: f64,
     pub size: f64,
     pub remaining_size: f64,
+    /// Kalshi fills still in transit, carried across native amends by receipt time.
+    pub(crate) unreported_fills: Vec<(Timestamp, f64)>,
     pub attached_behind_order_id: Option<OrderId>,
     /// On a level venue, the order's place in its level's queue.
     pub(crate) level_queue: Option<crate::simulator::LevelQueuePosition>,

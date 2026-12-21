@@ -18,7 +18,7 @@
   its trades.** A drop still counts as a cancel, but a trade within the venue's
   book lead that the drop explains is the same trade: the cancel share goes
   back and the trade takes the queue ahead instead, so the drop is not counted
-  twice.
+  twice. Kalshi uses the same rule with a provisional 5 ms window.
 
 Read [Simulator Fill Model](README.md) first for the order-by-order queue and
 trade-through rules. Each venue's measurements:
@@ -49,7 +49,7 @@ Venues send their levels one of two ways:
 | Kind | Venues | Each book message |
 | --- | --- | --- |
 | Images | Based (partial depth), Binance (20-level partial stream), HelloTrade, Hyperliquid, QFEX, Upbit | Every level the venue shows |
-| Changes | ATLAS, Based (diff-depth stream), Binance (diff-depth stream), Bitget, Bybit, CDC, Coinbase, Extended, Gate, Kraken, Kraken Futures, KuCoin, Lighter, OKX, Polymarket, Travix | The new quantity of each level that moved, after the whole book once on subscribe. Based, Binance, Bitget, Bybit, CDC, Extended, Gate, Kraken, Kraken Futures, KuCoin, Polymarket, and Travix also send an image every minute. |
+| Changes | ATLAS, Based (diff-depth stream), Binance (diff-depth stream), Bitget, Bybit, CDC, Coinbase, Extended, Gate, Kalshi, Kraken, Kraken Futures, KuCoin, Lighter, OKX, Polymarket, Travix | The new quantity of each level that moved, after the whole book once on subscribe. Based, Binance, Bitget, Bybit, CDC, Extended, Gate, Kalshi, Kraken, Kraken Futures, KuCoin, Polymarket, and Travix also send an image every minute. |
 
 Binance's recorder has used the diff-depth stream since 2026-10-28; older
 recordings are images. The simulator reads a Binance feed as images until its

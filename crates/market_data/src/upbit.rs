@@ -497,6 +497,7 @@ impl MarketRuntime {
             source_sequence: event.source_sequence.and_then(|s| u64::try_from(s).ok()),
             kind: match &event.payload {
                 LevelPayload::Snapshot { bids, asks } => LevelEventKind::Snapshot {
+                    snapshot_kind: 0,
                     bids: bids.clone(),
                     asks: asks.clone(),
                 },

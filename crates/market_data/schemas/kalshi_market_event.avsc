@@ -57,6 +57,12 @@
       "doc": "Normalized instrument symbol after the KALSHI. prefix."
     },
     {
+      "name": "snapshotKind",
+      "type": "long",
+      "default": 0,
+      "doc": "0 for non-snapshots or legacy rows, 1 for a venue seed (possibly empty), 2 for a recorder minute image, 3 for a gap or drift reset."
+    },
+    {
       "name": "payload",
       "type": [
         {

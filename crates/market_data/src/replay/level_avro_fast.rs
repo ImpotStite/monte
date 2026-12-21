@@ -363,6 +363,7 @@ fn is_int_or_long(node: &Node) -> bool {
 // ---------------------------------------------------------------------------
 
 enum LevelRootFieldOp {
+    SnapshotKind,
     ReceivedTimestampNs,
     TimestampNs,
     SourceSequence(NullableKind),
@@ -423,6 +424,9 @@ impl LevelArchivePlan {
                     has_ts = true;
                     root_fields.push(LevelRootFieldOp::TimestampNs);
                 }
+                "snapshotKind" if is_int_or_long(&plan[*field_node]) => {
+                    root_fields.push(LevelRootFieldOp::SnapshotKind);
+                }
                 "sourceSequence" => root_fields.push(LevelRootFieldOp::SourceSequence(
                     compile_nullable(plan, *field_node, is_int_or_long)?,
                 )),
@@ -461,11 +465,13 @@ impl LevelArchivePlan {
         let plan = &schema.plan;
         let mut received_timestamp_ns = 0i64;
         let mut timestamp_ns = 0i64;
+        let mut snapshot_kind = 0;
         let mut source_sequence = None;
         let mut payload = None;
         for op in &self.root_fields {
             match op {
                 LevelRootFieldOp::ReceivedTimestampNs => received_timestamp_ns = read_long(input)?,
+                LevelRootFieldOp::SnapshotKind => snapshot_kind = read_long(input)?,
                 LevelRootFieldOp::TimestampNs => timestamp_ns = read_long(input)?,
                 LevelRootFieldOp::SourceSequence(kind) => {
                     source_sequence = read_nullable(*kind, input, read_long)?;
@@ -475,6 +481,7 @@ impl LevelArchivePlan {
             }
         }
         Ok(ArchivedRecord {
+            snapshot_kind,
             received_timestamp_ns,
             timestamp_ns,
             source_sequence,
@@ -670,11 +677,9 @@ fn compile_level_trade_fields(plan: &[Node], node: usize) -> Option<Vec<LevelTra
                 *field_node,
                 |n| matches!(n, Node::String),
             )?)),
-            "blockTrade" => ops.push(LevelTradeFieldOp::BlockTrade(compile_nullable(
-                plan,
-                *field_node,
-                |n| matches!(n, Node::Boolean),
-            )?)),
+            "blockTrade" | "isBlockTrade" => ops.push(LevelTradeFieldOp::BlockTrade(
+                compile_nullable(plan, *field_node, |n| matches!(n, Node::Boolean))?,
+            )),
             "rpi" => ops.push(LevelTradeFieldOp::Rpi(compile_nullable(
                 plan,
                 *field_node,

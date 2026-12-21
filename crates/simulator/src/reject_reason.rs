@@ -6,6 +6,7 @@ pub enum RejectReason {
     DuplicateSimulatedOrder,
     MaximumOrderNotional,
     InvalidTick,
+    InvalidAmendQuantity,
     PostOnlyWouldCrossSimulatedLiquidity,
     PostOnlyWouldCrossRestingLiquidity,
     UnknownSimulatedOrder,
@@ -22,6 +23,7 @@ impl RejectReason {
             Self::DuplicateSimulatedOrder => "duplicate_simulated_order",
             Self::MaximumOrderNotional => "maximum_order_notional",
             Self::InvalidTick => "invalid_tick",
+            Self::InvalidAmendQuantity => "invalid_amend_quantity_for_order",
             Self::PostOnlyWouldCrossSimulatedLiquidity => {
                 "post_only_would_cross_simulated_liquidity"
             }
@@ -41,7 +43,7 @@ impl RejectReason {
         let id = self.id().to_owned();
         match self {
             Self::DuplicateSimulatedOrder => Execution::InvalidOrder(id),
-            Self::MaximumOrderNotional => Execution::InvalidSize(id),
+            Self::MaximumOrderNotional | Self::InvalidAmendQuantity => Execution::InvalidSize(id),
             Self::InvalidTick => Execution::InvalidPrice(id),
             Self::PostOnlyWouldCrossSimulatedLiquidity
             | Self::PostOnlyWouldCrossRestingLiquidity => Execution::PostOnlyWouldCross(id),

@@ -10,9 +10,9 @@ Live-only incremental L2 order book and real-time public trade stream for Kalshi
 | **Per-event updates** | **Yes** — `orderbook_delta` emits per-level signed changes and `trade` emits individual match prints. |
 | **Same-event correlation** | **Partial** — `sourceSequence` (`seq`) is per-subscription (`sid`) monotonic, and event book messages carry `exchangeClock` (`clock`), while `trade` archives `tradeId` and `isBlockTrade`, but no match ID joins a trade print to its book delta. |
 | **Venue time ⇒ distinct event** | **Unmeasured** — clock monotonicity and skew have yet to be measured. |
-| **Clock** | Replay on `receivedTimestampNs`; event/perp `ts_ms` (or `sending_ts_ms`) is archived in `timestampNs` (`venue_timestamp_ns`); `supports_venue_time`: **no** |
+| **Clock** | Replay on `receivedTimestampNs`; event/perp `ts_ms` (or `sending_ts_ms`) is archived in `timestampNs` (`venue_timestamp_ns`); venue time is optional and uncalibrated |
 | **Seeding & backfill** | Seeds on the first `orderbook_snapshot` (`feed_waits_for_a_snapshot = true`); **live-only** (no backfill) |
-| **Simulation & trading** | **Not yet simulatable** (`QueueModel::for_instrument` returns `None` until live recordings calibrate book-vs-trade lead) · [Kalshi Order Entry](../order-entry/kalshi.md) |
+| **Simulation & trading** | [Level queue](../../concepts/simulator-fill-model/level-venues.md) with provisional 5 ms book lead · [Kalshi Order Entry](../order-entry/kalshi.md) |
 | **Units** | Base units (`BASE_UNIT_VENUES`): event markets use `contract_size = 1.0`; perp/margin markets archive raw wire contract prices/sizes in Avro and normalize to 1 base unit (`price / contract_size`, `size * contract_size`) per segment on replay and on live NATS publish |
 | **Config hot-reload** | No — restart the category recorder to pick up new tickers |
 
@@ -48,27 +48,29 @@ Live-only incremental L2 order book and real-time public trade stream for Kalshi
 
 - **Event trades (`trade`):** carry `trade_id`, `yes_price_dollars`, `count_fp`, `taker_book_side` (`"bid"` / `"ask"`) or `taker_side` (`"yes"` / `"no"`), `is_block_trade`, and `ts_ms` / `ts`.
 - **Perp trades (`trade`):** carry `trade_id`, `price`, `count`, `taker_side` (`"bid"` / `"ask"` / `"buy"` / `"sell"`), `is_block_trade`, and `ts_ms`.
-- **Book vs. trades & simulation:** `trades_lead_the_book` is `false` and `QueueModel::for_instrument` returns `None` until live recordings are collected and measured.
+
+## Simulation
+
+- Event and Perp simulations join behind displayed quantity. A trade consumes the queue ahead first. Replay and live simulation keep flagged block trades visible to signals and exclude them from matching. Matching waits for the first venue snapshot or recorder minute image, even with `requires_book: false`. A seeded book covers every price, so orders at absent levels start with zero quantity ahead.
+- The simulator allows the book to show a trade up to **5 ms** before its print. This provisional window covers small differences in channel delivery. A longer delay can count a drop twice, while an unrelated cancel inside the window can be mistaken for a trade. The strategy feed still uses `trades_lead_the_book = false`.
+- Supply [fees](../order-entry/kalshi.md) explicitly. Kalshi has no flat default. The simulator accepts flat rates below 100 bps in magnitude. For example, the Event taker formula in `crates/venues/src/fees.rs` implies 350 bps at $0.50 before rounding. Simulated Event PnL can therefore materially understate costs.
+- Keep Event prices strictly between $0 and $1 and on the market's `price_ranges` grid. The simulator does not enforce the live adapter's price bands or Event bounds.
+- New segments label each snapshot with `snapshotKind`. Venue seeds can be empty, minute images retain pending trades, and gap or drift resets suspend matching until reseeding. In legacy segments an empty snapshot without a venue time is ambiguous, so simulation treats it as a reset. These distinctions govern matching. The strategy's [feed validity](../../architecture/feed-validity.md) checks still require a nonempty snapshot before quoting.
 
 ### Clock and latency
 
 - **Replay clock:** `receivedTimestampNs` (recorder socket-read time via `ReadStamped` in `recorder_websocket.rs`).
 - **Venue clock:** `ts_ms` (falling back to `ts` or `sending_ts_ms`, or `receivedTimestampNs` when absent) is archived in `timestampNs` (`venue_timestamp_ns`); `sending_ts_ms` is preserved in `eventTimestampNs`.
-- **Venue time:** `supports_venue_time` is `false` because the simulator has no fill model for Kalshi.
+- Prefer receive time until a live recording shows comparable book and trade clocks. [Venue time](../../concepts/execution-and-simulator-semantics.md#venue-time) is available for sensitivity checks. Check each stream for missing times, negative delays, drift and backward steps. Replay clamps backward steps in receive order. Millisecond ties, second-resolution Event trades and snapshots stamped at send time can obscure the order of a match and an arriving order.
+- The reconstructed 30-second fixtures use constant delays of 1.5 ms (Event) and 1.2 ms (Perp). They cannot establish live latency or calibrate the book lead.
 
 ## Gaps and Validity
 
 - **Per-subscription sequence tracking:** Kalshi assigns monotonic `seq` per subscription `sid`. On any gap (`seq > prev + 1`), `kalshi_recorder` clears and unseeds the affected local books, emits an empty `Snapshot` unseed marker (so downstream consumers mark the book unseeded), and sends `update_subscription` with `action: "get_snapshot"` to reseed.
 - **Seeding:** `feed_waits_for_a_snapshot` is `true`; consumers seed on the first non-empty `Snapshot`.
 - **Heartbeats & disconnects:** sends WebSocket pings every 15 s and exits on close, read error, or silence beyond `DEFAULT_SILENCE_LIMIT` so systemd restarts it.
+- After a live publisher sequence gap, Kalshi waits for both the 10-second hold and an accepted nonempty snapshot. A venue snapshot or the recorder's minute image can restore the book. A delta alone cannot.
 - **Feed validity** (unseeded, stale, crossed, gapped) follows [Feed Validity](../../architecture/feed-validity.md).
-
-## Simulation
-
-The simulator cannot match orders on receive time or on [venue time](../../concepts/execution-and-simulator-semantics.md#venue-time). Kalshi has
-live order entry, but the simulator has no queue model until recordings establish
-how far the book can lead trades. The feed can still drive Signals in strategy
-simulation.
 
 ## Recording and Development
 

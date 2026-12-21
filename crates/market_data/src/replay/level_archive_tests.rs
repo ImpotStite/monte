@@ -18,6 +18,7 @@ fn updates(kind: LevelEventKind) -> Vec<MarketDataUpdate> {
 #[test]
 fn snapshot_replays_as_the_venue_sent_it() {
     let updates = updates(LevelEventKind::Snapshot {
+        snapshot_kind: 0,
         bids: vec![level(99.0, 2.0), level(100.0, 1.0)],
         asks: vec![level(102.0, 4.0), level(101.0, 3.0)],
     });
@@ -438,6 +439,107 @@ fn archived_bybit_and_okx_trade_metadata_decode_into_venue_variants() {
         }
         other => panic!("expected OKX public trade, got {other:?}"),
     }
+}
+
+#[test]
+fn kalshi_decoders_preserve_block_prints_and_snapshot_origin() {
+    use apache_avro::{Schema, Writer, types::Value};
+
+    let schema = Schema::parse_str(include_str!("../../schemas/kalshi_market_event.avsc")).unwrap();
+    let root = std::env::temp_dir().join(format!("monte_kalshi_block_{}", std::process::id()));
+    let day = root.join("1970/01/01");
+    std::fs::create_dir_all(&day).unwrap();
+    let path = day.join("1000_2000.avro");
+    let null = || Value::Union(0, Box::new(Value::Null));
+    let trade = Value::Record(vec![
+        ("side".into(), Value::Enum(2, "Sell".into())),
+        ("price".into(), Value::Double(0.5)),
+        ("size".into(), Value::Double(10.0)),
+        ("tradeId".into(), Value::String("t".into())),
+        (
+            "isBlockTrade".into(),
+            Value::Union(1, Box::new(Value::Boolean(true))),
+        ),
+    ]);
+    let mut writer = Writer::new(&schema, Vec::new());
+    writer
+        .append(Value::Record(vec![
+            ("eventType".into(), Value::Enum(3, "Trade".into())),
+            ("sequenceNumber".into(), Value::Long(1)),
+            ("sourceSequence".into(), null()),
+            ("exchangeClock".into(), null()),
+            ("timestampNs".into(), Value::Long(1050)),
+            ("eventTimestampNs".into(), null()),
+            ("receivedTimestampNs".into(), Value::Long(1100)),
+            ("ticker".into(), Value::String("TEST".into())),
+            ("symbol".into(), Value::String("TEST".into())),
+            ("snapshotKind".into(), Value::Long(0)),
+            ("payload".into(), Value::Union(2, Box::new(trade))),
+        ]))
+        .unwrap();
+    for kind in [
+        crate::kalshi::VENUE_SNAPSHOT,
+        crate::kalshi::MINUTE_SNAPSHOT,
+        crate::kalshi::GAP_SNAPSHOT,
+    ] {
+        let empty = Value::Record(vec![
+            ("bids".into(), Value::Array(vec![])),
+            ("asks".into(), Value::Array(vec![])),
+        ]);
+        writer
+            .append(Value::Record(vec![
+                ("eventType".into(), Value::Enum(1, "Snapshot".into())),
+                ("sequenceNumber".into(), Value::Long(1 + kind)),
+                ("sourceSequence".into(), null()),
+                ("exchangeClock".into(), null()),
+                ("timestampNs".into(), Value::Long(1100 + kind)),
+                ("eventTimestampNs".into(), null()),
+                ("receivedTimestampNs".into(), Value::Long(1100 + kind)),
+                ("ticker".into(), Value::String("TEST".into())),
+                ("symbol".into(), Value::String("TEST".into())),
+                ("snapshotKind".into(), Value::Long(kind)),
+                ("payload".into(), Value::Union(0, Box::new(empty))),
+            ]))
+            .unwrap();
+    }
+    std::fs::write(&path, writer.into_inner().unwrap()).unwrap();
+
+    let instrument = InstrumentId::from("KALSHI.TEST");
+    let archive = archive_without_a_book_trade_type();
+    let packets = load_level_packets(
+        &archive,
+        &root,
+        &instrument,
+        1000,
+        2000,
+        false,
+        None,
+        #[cfg(feature = "profiling")]
+        None,
+    )
+    .unwrap();
+    let updates = replay_archive_file(&archive, &path, &instrument).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(packets.len(), 4);
+    for (packet, update) in packets.iter().zip(&updates) {
+        assert_eq!(packet.updates(), std::slice::from_ref(update));
+    }
+    use monte_feed::{GenericSourceEventType, SourceEventType};
+    assert_eq!(
+        updates[1].header.source_event_type,
+        SourceEventType::Generic(GenericSourceEventType::EmptyBookSeed)
+    );
+    assert!(updates[2].is_recorder_book_snapshot());
+    assert_eq!(
+        updates[3].header.source_event_type,
+        SourceEventType::Generic(GenericSourceEventType::BookSnapshot)
+    );
+    assert_eq!(updates[0].header.venue_timestamp_ns, Some(1050));
+    assert_eq!(updates[0].timestamp(), 1100);
+    assert!(matches!(
+        updates[0].payload,
+        monte_feed::MarketDataUpdatePayload::PublicTrade(PublicTradeUpdate::KalshiBlock(_))
+    ));
 }
 
 #[test]

@@ -788,6 +788,7 @@ impl MarketRuntime {
             use crate::replay::level_archive::{LevelEvent, LevelEventKind};
             let kind = match &payload {
                 KrakenPayload::Snapshot { bids, asks } => LevelEventKind::Snapshot {
+                    snapshot_kind: 0,
                     bids: bids.clone(),
                     asks: asks.clone(),
                 },

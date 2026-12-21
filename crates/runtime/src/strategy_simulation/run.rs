@@ -654,7 +654,7 @@ fn runtime_options(
     spec: &SimulationSpec,
     case: &SimulationStrategyCaseSpec,
 ) -> RuntimeBuildOptions {
-    let mut options = RuntimeBuildOptions::new(spec.default_tick_size);
+    let mut options = RuntimeBuildOptions::new(spec.default_tick_size).with_simulated_execution();
     options.starting_positions = case.starting_positions.clone();
     for (instrument, tick_size) in &spec.tick_sizes {
         options = options.with_tick_size(instrument.clone(), *tick_size);

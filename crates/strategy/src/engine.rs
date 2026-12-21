@@ -1934,6 +1934,7 @@ fn actor_order_event_from_execution(event: &OrderEvent, order: &LiveOrder) -> Ac
 
 fn order_manager_from_options(options: &RuntimeBuildOptions) -> OrderManager {
     let mut manager = OrderManager::new(options.strategy_id.clone())
+        .with_kalshi_count_fixed_at_intent(options.kalshi_count_fixed_at_intent)
         .with_cancel_identifier(options.default_cancel_identifier);
     for (instrument, cancel_identifier) in &options.cancel_identifiers {
         manager =

@@ -434,6 +434,41 @@ fn modify_bid_on(instrument: &str, price: f64) -> OrderIntent {
     }
 }
 
+#[test]
+fn simulated_kalshi_amend_counts_fills_on_either_side_of_the_ack() {
+    let instrument = "KALSHI.TEST";
+    for before_ack in [true, false] {
+        let mut manager = live_bid_on(instrument).with_kalshi_count_fixed_at_intent(true);
+        let parent = InternalOrderId::from("Strategy:test|Quoter:q1|buy|1");
+        let child = InternalOrderId::from("Strategy:test|Quoter:q1|buy|2");
+        manager
+            .apply_intents([modify_bid_on(instrument, 99.5)], 120)
+            .unwrap();
+        if before_ack {
+            manager
+                .apply_order_event(bid_fill(125, &parent, "parent-fill", 3.))
+                .unwrap();
+        }
+        let replacement = Replacement {
+            parent: parent.clone(),
+            child: child.clone(),
+        };
+        for event in replacement.accepted(130, VenueOrderId::from("venue-1"), None) {
+            manager.apply_order_event(event).unwrap();
+        }
+        if !before_ack {
+            manager
+                .apply_order_event(bid_fill(135, &parent, "parent-fill", 3.))
+                .unwrap();
+        }
+        assert_eq!(manager.live_order(&child).unwrap().remaining_quantity, 7.);
+        manager
+            .apply_order_event(bid_fill(140, &child, "child-fill", 7.))
+            .unwrap();
+        assert_eq!(status(&manager, &child), OrderStatus::Filled);
+    }
+}
+
 /// Hyperliquid applies a modify to whichever order holds the client order ID
 /// when it arrives, so the new order of an unanswered modify can be modified
 /// again; the chain resolves to the last one.

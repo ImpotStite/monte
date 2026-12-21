@@ -262,11 +262,11 @@ impl SourceExchange {
     /// it is tagged: Hyperliquid, HelloTrade, Ondo, PENDLELOB, QFEX, and Upbit send a whole book as
     /// every book message, Binance's diff-depth recorder, Bitget's recorder,
     /// CDC's book recorder, Extended's recorder (1-minute merged-book snapshots),
-    /// Gate's OBU recorder, Kalshi's recorder, KuCoin's OBU recorder, the Kraken
+    /// Gate's OBU recorder, KuCoin's OBU recorder, the Kraken
     /// recorder, Polymarket's recorder, and the Travix recorder archive an image
     /// of their own book every minute and publish it as a venue snapshot (Bitget's,
-    /// CDC's, Extended's, Gate's, Kalshi's, KuCoin's, Kraken's, Polymarket's, and
-    /// Travix's from their first recording), and the order-keyed recorders and
+    /// CDC's, Extended's, Gate's, KuCoin's, Kraken's, Polymarket's, and
+    /// Travix's from their first recording). Kalshi, the order-keyed recorders and
     /// the PENDLE, UNIV3, UNIV4, and SLIPSTREAM recorders publish one a minute as a recorder
     /// snapshot (`MarketDataUpdate::is_recorder_book_snapshot`). All three
     /// wait. See `Feed::is_valid` and `docs/architecture/feed-validity.md`.

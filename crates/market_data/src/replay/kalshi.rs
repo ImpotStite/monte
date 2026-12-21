@@ -151,7 +151,14 @@ mod tests {
             ("eventTimestampNs".to_owned(), Value::Union(0, Box::new(Value::Null))),
             ("receivedTimestampNs".to_owned(), Value::Long(start_ns + 1_000)),
             ("ticker".to_owned(), Value::String("KXBTCPERP".to_owned())),
-            ("symbol".to_owned(), Value::String("PERP.BTCUSDP".to_owned())),
+            (
+                "symbol".to_owned(),
+                Value::String("PERP.BTCUSDP".to_owned()),
+            ),
+            (
+                "snapshotKind".to_owned(),
+                Value::Long(crate::kalshi::VENUE_SNAPSHOT),
+            ),
             (
                 "payload".to_owned(),
                 Value::Union(

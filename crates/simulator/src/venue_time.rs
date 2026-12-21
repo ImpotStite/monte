@@ -29,7 +29,8 @@ pub fn supports_venue_time(instrument: &InstrumentId) -> bool {
 ///   never reorders the instrument's stream. The level queue model was
 ///   measured on that order.
 /// - An untimed empty book clears liquidity at receipt, when the recorder
-///   detected the loss. Backdating it would erase earlier liquidity.
+///   detected the loss. Untimed Kalshi venue snapshots also take receipt
+///   time so a reseed cannot restore liquidity during the outage.
 /// - **Other updates with no venue time take the one before them,** as a
 ///   recorder's minute image shows the book as of the update before it.
 ///   Updates before an instrument's first venue time take that first one,
@@ -62,10 +63,10 @@ pub fn venue_time_packets(
             let venue_ns = match (update.header.venue_timestamp_ns, floor, first_venue_ns) {
                 (Some(venue_ns), _, _) => venue_ns,
                 (None, _, _)
-                    if update
-                        .as_book_snapshot()
-                        .is_some_and(|book| book.bids.is_empty() && book.asks.is_empty())
-                        && !update.is_recorder_book_snapshot() =>
+                    if update.as_book_snapshot().is_some_and(|book| {
+                        update.header.source_exchange == SourceExchange::Kalshi
+                            || (book.bids.is_empty() && book.asks.is_empty())
+                    }) && !update.is_recorder_book_snapshot() =>
                 {
                     update.timestamp()
                 }
@@ -121,6 +122,8 @@ mod tests {
             "BINANCE.BTCGBP",
             "COINBASE.BTCUSD",
             "EDGEX.BTCUSDCP",
+            "KALSHI.KXBTC-26DEC31-T100000",
+            "KALSHI.PERP.XRPUSDP",
             "EXTENDED.BTCUSDCP",
             "EXTENDED.BTCUSDC",
             "GATE.BTCUSDT",
@@ -253,6 +256,30 @@ mod tests {
         let stamped = venue_time_packets(&packets, supports_venue_time);
         let times: Vec<_> = stamped.iter().map(MarketDataPacket::timestamp).collect();
         assert_eq!(times, [90, 90, 90, 200, 200]);
+    }
+
+    #[test]
+    fn kalshi_untimed_reseed_cannot_restore_liquidity_during_a_gap() {
+        let instrument = "KALSHI.TEST";
+        let snapshot = |ts, asks: Vec<FeedBookLevel>| {
+            MarketDataPacket::book_snapshot(BookSnapshot::new(
+                ts,
+                instrument,
+                Vec::<FeedBookLevel>::new(),
+                asks,
+            ))
+        };
+        let packets = [
+            MarketDataPacket::single(trade(instrument, 70, Some(60))),
+            snapshot(100, vec![]),
+            snapshot(200, vec![FeedBookLevel::aggregate(0.50, 5.)]),
+            MarketDataPacket::single(image(instrument, 220)),
+        ];
+        let stamped = venue_time_packets(&packets, supports_venue_time);
+        // The venue seed must wait for receipt. The subsequent recorder
+        // image still inherits the preceding timestamp.
+        let times: Vec<_> = stamped.iter().map(MarketDataPacket::timestamp).collect();
+        assert_eq!(times, [60, 100, 200, 200]);
     }
 
     #[test]

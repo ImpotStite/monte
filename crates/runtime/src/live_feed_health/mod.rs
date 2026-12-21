@@ -255,7 +255,16 @@ impl FeedSequences {
         tracked.last_sequence = sequence;
         let feed = market_data.feeds.get(instrument)?;
         if missing == 0 {
-            tracked.recovery = BookRecovery::AnyBookUpdate;
+            // A missed Kalshi deletion can be at any price. Once valid, the
+            // feed skips minute images, so keep accepting them until a full
+            // book has repaired the gap.
+            tracked.recovery = if tracked.awaiting_book
+                && SourceExchange::from_instrument(instrument) == SourceExchange::Kalshi
+            {
+                BookRecovery::SnapshotOnly
+            } else {
+                BookRecovery::AnyBookUpdate
+            };
             if restarted {
                 return Some(SequenceEvent::SessionChanged {
                     instrument: instrument.clone(),

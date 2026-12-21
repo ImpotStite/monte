@@ -66,6 +66,8 @@ pub enum GenericSourceEventType {
     OrderChanged,
     OrderCanceled,
     Scalar,
+    /// A valid empty venue book, distinct from an empty gap marker.
+    EmptyBookSeed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,12 +227,14 @@ pub enum PublicTradeUpdate {
     Coinbase(CoinbaseTradeUpdate),
     Hyperliquid(HyperliquidTradeUpdate),
     Lighter(LighterTradeUpdate),
+    /// A negotiated print visible to signals but outside the resting book.
+    KalshiBlock(TradeUpdate),
 }
 
 impl PublicTradeUpdate {
     pub fn trade_update(&self) -> &TradeUpdate {
         match self {
-            Self::TradeUpdate(update) => update,
+            Self::TradeUpdate(update) | Self::KalshiBlock(update) => update,
             Self::AftermathPerps(update) => &update.trade_update,
             Self::Binance(update) => &update.trade_update,
             Self::Bybit(update) => &update.trade_update,
@@ -243,7 +247,7 @@ impl PublicTradeUpdate {
 
     pub fn trade_update_mut(&mut self) -> &mut TradeUpdate {
         match self {
-            Self::TradeUpdate(update) => update,
+            Self::TradeUpdate(update) | Self::KalshiBlock(update) => update,
             Self::AftermathPerps(update) => &mut update.trade_update,
             Self::Binance(update) => &mut update.trade_update,
             Self::Bybit(update) => &mut update.trade_update,
@@ -256,7 +260,7 @@ impl PublicTradeUpdate {
 
     pub fn into_trade_update(self) -> TradeUpdate {
         match self {
-            Self::TradeUpdate(update) => update,
+            Self::TradeUpdate(update) | Self::KalshiBlock(update) => update,
             Self::AftermathPerps(update) => update.trade_update,
             Self::Binance(update) => update.trade_update,
             Self::Bybit(update) => update.trade_update,

@@ -221,6 +221,9 @@ Rows without a venue time keep the clock moving rather than jumping it:
   orders. The simulator treats an untimed empty snapshot as a loss unless
   it is explicitly tagged as a recorder image. Nonempty minute images and
   tagged recorder images follow the rule below.
+- **Kalshi venue snapshots without a timestamp take receive time.** A
+  recovery snapshot can restore liquidity only once it arrives. Tagged
+  recorder minute images still inherit the preceding update's time.
 - **Other untimed updates take the venue time of the update before them** on their
   instrument: a minute image shows the book as of the update before it.
   Before an instrument's first venue time it takes that one, or its receive
@@ -278,6 +281,10 @@ Some feeds need particular care when interpreting venue time:
   trades lag in bursts with earlier match times, so monotonic clamping pushes
   late trades forward to the book message before them, matching as on receive
   time.
+- **[Kalshi](../venues/market-data/kalshi.md)** mixes millisecond updates,
+  send-time snapshots and potentially second-resolution Event trades. Use
+  receive time until a live recording verifies that book and trade delays
+  are comparable and stable.
 - **Kraken:** its recordings' delay runs negative (a median of −10 ms on
   `KRAKEN.BTCUSD`) and drifts by tens of milliseconds within an hour, so its
   venue time disagrees with our clock.
@@ -347,12 +354,19 @@ table (`monte_core::venue_capabilities`):
   new one rests at the back of its price level (`Accepted`). A crossing
   replacement can match immediately.
 - A post-only replacement that would cross is rejected. Where the venue does
-  both or neither (Crystal, OKX, and venues without an order adapter)
+  both or neither (Crystal, Kalshi, OKX, and venues without an order adapter)
   the old order stays resting: `CancelRejected` with the batch rollback reason,
   then `Rejected`. On KURU2, Hyperliquid, and Binance the old order is
   canceled anyway: `CancelAccepted`, then `Rejected`.
 - If the old order is already gone (e.g. fully filled), only the new order is
   rejected, with `replaced order already left the book`.
+- On Kalshi, the simulator adds fills known at send time to the requested
+  resting size to set the cumulative fill limit. If a modify requests 5 and
+  a fill for 3 arrives while it is in flight, only 2 can rest. If the sender
+  already knew about the 3, all 5 can rest. When fills reach the limit
+  exactly, the simulator accepts and immediately expires the replacement.
+  When fills exceed the limit, the modify is rejected and the old order
+  keeps its remaining size.
 - On a venue that pipelines modifies (Hyperliquid), a modify can name the new
   order of a modify not yet visible; it applies once that one has. Elsewhere
   the old order must be resting when the modify is sent.

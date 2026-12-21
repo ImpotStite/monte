@@ -1448,3 +1448,80 @@ fn backlog_recovery_honors_feed_overrides_seeding_watermark_and_stale_age() {
         Some(3_050.0)
     );
 }
+
+#[test]
+fn kalshi_live_sim_parent_fill_before_amend_ack_leaves_no_phantom_order() {
+    use monte_actors::OrderIntent;
+    use monte_core::ActorId;
+
+    let clock = SimulatedClock::install(BASE_NS);
+    let instrument = "KALSHI.TEST";
+    let mut config: serde_json::Value = serde_json::from_str(
+        &lighter_runtime_config_json().replace("LIGHTER.ETHUSDCP", instrument),
+    )
+    .unwrap();
+    config["venue"] = serde_json::json!({
+        "type": "Kalshi", "instrument": instrument, "ticker": "TEST",
+        "tick_size": 0.01, "target_base_quantity": 0.0
+    });
+    let mut runtime = build_sim_runtime(
+        &config.to_string(),
+        Some(
+            r#"{
+            "default_submit_latency_ms": 0, "default_cancel_latency_ms": 10,
+            "fees_bps": {"KALSHI.TEST": {"maker": 0.0, "taker": 0.0}}
+        }"#,
+        ),
+    );
+    let manager = &mut runtime.runner.engine.order_manager;
+    let venue = &mut runtime.runner.venue;
+    venue
+        .simulator
+        .on_market_data_packet(&MarketDataPacket::single(MarketDataUpdate::book_snapshot(
+            BookSnapshot::new(
+                BASE_NS,
+                instrument,
+                vec![FeedBookLevel::aggregate(0.4, 10.)],
+                vec![FeedBookLevel::aggregate(0.6, 10.)],
+            ),
+        )));
+    let submit = OrderIntent::SubmitLimit {
+        actor_id: ActorId::from("Quoter:q"),
+        instrument: instrument.into(),
+        side: Side::Buy,
+        price: 0.50,
+        quantity: 10.,
+        post_only: true,
+    };
+    let requests = manager.apply_intents([submit], BASE_NS).unwrap();
+    venue.send_batch(&requests).unwrap();
+    for event in venue.poll() {
+        manager.apply_order_event(event).unwrap();
+    }
+    let amend = OrderIntent::ModifyLimit {
+        actor_id: ActorId::from("Quoter:q"),
+        instrument: instrument.into(),
+        side: Side::Buy,
+        price: 0.51,
+        quantity: 5.,
+    };
+    let requests = manager.apply_intents([amend], BASE_NS).unwrap();
+    let child = requests[0].internal_order_id();
+    venue.send_batch(&requests).unwrap();
+    for (ms, price, quantity) in [(5, 0.50, 3.), (15, 0.51, 2.)] {
+        let ts = BASE_NS + ms * MS;
+        clock.advance_to(ts);
+        venue
+            .simulator
+            .on_market_data_packet(&MarketDataPacket::single(MarketDataUpdate::trade_update(
+                instrument,
+                TradeUpdate::new(ts, Side::Sell, price, quantity),
+            )));
+        for event in venue.poll() {
+            manager.apply_order_event(event).unwrap();
+        }
+    }
+    let order = manager.live_order(child).unwrap();
+    assert_eq!(order.filled_quantity, 2.);
+    assert!(!order.is_open());
+}

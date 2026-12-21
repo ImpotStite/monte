@@ -1219,6 +1219,7 @@ fn image_updates<E>(
     use crate::replay::level_archive::{LevelEvent, LevelEventKind};
     let kind = match payload {
         LevelPayload::Snapshot { bids, asks } => LevelEventKind::Snapshot {
+            snapshot_kind: 0,
             bids: bids.clone(),
             asks: asks.clone(),
         },

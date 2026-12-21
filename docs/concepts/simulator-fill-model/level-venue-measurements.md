@@ -32,6 +32,7 @@ Each venue's book messages and book lead are set in
 | Extended (spot, perpetual) | Changes (100 ms full + 10 ms BBO) | Mixed (7/9 trades first, 2/9 book first up to 3.2 ms) | 5 ms |
 | Gate (spot, perpetual) | Changes every 20 ms | Mixed; book leads in bursts | 200 ms |
 | Hyperliquid | Image of 20 levels a side | Book first | 5 ms |
+| [Kalshi](../../venues/market-data/kalshi.md) (Event, Perp) | Changes | Unmeasured | 5 ms provisional |
 | Kraken (spot) | Changes | Trades first | none |
 | Kraken Futures | Changes | Mixed, book leads by up to 52.314 ms | 53 ms |
 | Lighter | Changes | Trades first | none |

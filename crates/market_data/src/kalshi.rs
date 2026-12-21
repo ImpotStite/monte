@@ -320,6 +320,14 @@ struct KalshiTradeExtra {
 }
 
 impl TradeExtra for KalshiTradeExtra {
+    fn live_public_trade(
+        &self,
+        trade: monte_feed::TradeUpdate,
+    ) -> Option<monte_feed::PublicTradeUpdate> {
+        (self.is_block_trade == Some(true))
+            .then_some(monte_feed::PublicTradeUpdate::KalshiBlock(trade))
+    }
+
     fn avro_fields(self) -> Vec<(String, Value)> {
         vec![(
             "isBlockTrade".to_owned(),
@@ -329,6 +337,28 @@ impl TradeExtra for KalshiTradeExtra {
             },
         )]
     }
+}
+
+// Stable codes in kalshi_market_event.avsc. Older archives lack this field.
+pub(crate) const VENUE_SNAPSHOT: i64 = 1;
+pub(crate) const MINUTE_SNAPSHOT: i64 = 2;
+pub(crate) const GAP_SNAPSHOT: i64 = 3;
+
+pub(crate) fn snapshot_update(
+    book: monte_feed::BookSnapshot,
+    kind: i64,
+) -> monte_feed::MarketDataUpdate {
+    use monte_feed::{GenericSourceEventType, MarketDataUpdate, SourceEventType};
+    if kind == MINUTE_SNAPSHOT {
+        return MarketDataUpdate::recorder_book_snapshot(book);
+    }
+    let empty_seed = kind == VENUE_SNAPSHOT && book.bids.is_empty() && book.asks.is_empty();
+    let mut update = MarketDataUpdate::book_snapshot(book);
+    if empty_seed {
+        update.header.source_event_type =
+            SourceEventType::Generic(GenericSourceEventType::EmptyBookSeed);
+    }
+    update
 }
 
 type KalshiPayload = LevelPayload<KalshiTradeExtra>;
@@ -346,7 +376,7 @@ struct KalshiEventRow {
 }
 
 impl KalshiEventRow {
-    fn into_avro_value(self, sequence_number: i64) -> Value {
+    fn into_avro_value(self, sequence_number: i64, snapshot_kind: i64) -> Value {
         let event_type = self.payload.event_type();
         Value::Record(vec![
             ("eventType".to_owned(), event_type),
@@ -370,12 +400,14 @@ impl KalshiEventRow {
             ),
             ("ticker".to_owned(), Value::String(self.ticker)),
             ("symbol".to_owned(), Value::String(self.symbol)),
+            ("snapshotKind".to_owned(), Value::Long(snapshot_kind)),
             ("payload".to_owned(), self.payload.to_avro()),
         ])
     }
 }
 
 struct MarketRuntime {
+    instrument: monte_core::InstrumentId,
     ticker: String,
     symbol: String,
     contract_size: f64,
@@ -433,6 +465,10 @@ impl MarketRuntime {
             ),
         );
         Ok(Self {
+            instrument: monte_core::InstrumentId::from(format!(
+                "KALSHI.{}",
+                market.instrument_symbol
+            )),
             ticker: market.ticker.clone(),
             symbol: market.instrument_symbol.clone(),
             contract_size: market.contract_size,
@@ -444,13 +480,55 @@ impl MarketRuntime {
     }
 
     fn record_event(&mut self, row: KalshiEventRow) {
-        self.record_with_live_time(row.timestamp_ns, row.received_timestamp_ns, row);
+        let kind = if !matches!(row.payload, KalshiPayload::Snapshot { .. }) {
+            0
+        } else if self.book.seeded {
+            VENUE_SNAPSHOT
+        } else {
+            GAP_SNAPSHOT
+        };
+        self.record_with_live_time(row.timestamp_ns, row.received_timestamp_ns, row, kind);
     }
 
-    fn record_with_live_time(&mut self, event_ns: i64, live_rx_ns: i64, row: KalshiEventRow) {
-        let mut updates = row.payload.live_updates(ArchivedTradeSide::Aggressor);
+    fn record_with_live_time(
+        &mut self,
+        event_ns: i64,
+        live_rx_ns: i64,
+        row: KalshiEventRow,
+        kind: i64,
+    ) {
+        let mut updates = row.payload.live_updates_for(
+            ArchivedTradeSide::Aggressor,
+            &self.instrument,
+            live_rx_ns,
+            crate::replay::venue_time(event_ns, live_rx_ns),
+        );
         if (self.contract_size - 1.0).abs() > 1e-12 {
             scale_live_updates(&mut updates, self.contract_size);
+        }
+        // The compact snapshot envelope has no origin field. Preserve the
+        // distinction for minute images and valid empty venue seeds.
+        if let [LiveMarketDataUpdate::BookSnapshot { bids, asks }] = updates.as_mut_slice()
+            && (kind == MINUTE_SNAPSHOT
+                || (kind == VENUE_SNAPSHOT && bids.is_empty() && asks.is_empty()))
+        {
+            let levels = |side: &mut Vec<crate::live_publish::LiveBookLevel>| {
+                side.drain(..)
+                    .map(|l| monte_feed::FeedBookLevel::aggregate(l.price, l.quantity))
+                    .collect::<Vec<_>>()
+            };
+            let book = monte_feed::BookSnapshot::new(
+                live_rx_ns as u64,
+                self.instrument.clone(),
+                levels(bids),
+                levels(asks),
+            );
+            let mut update = snapshot_update(book, kind);
+            crate::replay::mark_venue_time(
+                std::slice::from_mut(&mut update),
+                crate::replay::venue_time(event_ns, live_rx_ns),
+            );
+            updates[0] = LiveMarketDataUpdate::Update(Box::new(update));
         }
         self.live
             .add(event_ns, live_rx_ns, row.source_sequence, updates);
@@ -458,7 +536,7 @@ impl MarketRuntime {
         let seq = self.archive_seq;
         self.archive_seq += 1;
         self.writer
-            .hold_with(rx_ns, move || row.into_avro_value(seq));
+            .hold_with(rx_ns, move || row.into_avro_value(seq, kind));
     }
 
     fn record_minute_snapshot(&mut self, now_ns: i64) {
@@ -478,7 +556,7 @@ impl MarketRuntime {
             symbol: self.symbol.clone(),
             payload: KalshiPayload::Snapshot { bids, asks },
         };
-        self.record_with_live_time(last_rx, last_rx, row);
+        self.record_with_live_time(last_rx, last_rx, row, MINUTE_SNAPSHOT);
     }
 
     fn flush(&mut self) -> Result<()> {
@@ -523,8 +601,15 @@ fn scale_live_updates(updates: &mut [LiveMarketDataUpdate], contract_size: f64) 
                 *price /= contract_size;
                 *quantity *= contract_size;
             }
-            LiveMarketDataUpdate::Update(_)
-            | LiveMarketDataUpdate::Status { .. }
+            LiveMarketDataUpdate::Update(update) => {
+                if let monte_feed::MarketDataUpdatePayload::PublicTrade(trade) = &mut update.payload
+                {
+                    let trade = trade.trade_update_mut();
+                    trade.price /= contract_size;
+                    trade.size *= contract_size;
+                }
+            }
+            LiveMarketDataUpdate::Status { .. }
             | LiveMarketDataUpdate::Scalar { .. }
             | LiveMarketDataUpdate::RowBoundary => {}
         }
@@ -1266,19 +1351,69 @@ mod tests {
         rt.book.apply_delta(Side::Buy, 40000, 100, 200).unwrap();
         rt.record_minute_snapshot(60_000_000_000);
         assert_eq!(rt.live.pending_timestamps(), Some((200, 200)));
-        let [LiveMarketDataUpdate::BookSnapshot { bids, asks }] =
-            rt.live.pending_updates().unwrap()
-        else {
+        let [LiveMarketDataUpdate::Update(update)] = rt.live.pending_updates().unwrap() else {
             panic!("missing live snapshot")
         };
-        assert_eq!(bids[0].price, 40000.0);
-        assert!((asks[0].quantity - 0.0003).abs() < 1e-12);
+        assert!(update.is_recorder_book_snapshot());
+        let book = update.as_book_snapshot().unwrap();
+        assert_eq!(book.bids[0].price, 40000.0);
+        assert!((book.asks[0].quantity() - 0.0003).abs() < 1e-12);
         rt.flush().unwrap();
         rt.book.clear();
         rt.record_minute_snapshot(120_000_000_000);
         assert!(rt.live.pending_timestamps().is_none());
         rt.close().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn live_block_trades_keep_their_flag_and_contract_units() {
+        use crate::live_consume::parse_market_data_envelope;
+        use crate::live_publish::{LiveEnvelopeMeta, encode_envelope_payload};
+        use monte_feed::{MarketDataUpdatePayload, PublicTradeUpdate};
+
+        for (symbol, price, contract_size) in [("TEST", 0.5, 1.0), ("PERP.BTCUSDP", 4.4948, 0.0001)]
+        {
+            for flag in [Some(true), Some(false), None] {
+                let payload = KalshiPayload::Trade {
+                    side: Side::Sell,
+                    price,
+                    size: 12.0,
+                    trade_id: "t".into(),
+                    extra: KalshiTradeExtra {
+                        is_block_trade: flag,
+                    },
+                };
+                let instrument = monte_core::InstrumentId::from(format!("KALSHI.{symbol}"));
+                let mut updates = payload.live_updates_for(
+                    ArchivedTradeSide::Aggressor,
+                    &instrument,
+                    1100,
+                    Some(1050),
+                );
+                scale_live_updates(&mut updates, contract_size);
+                let meta = LiveEnvelopeMeta::new("KALSHI", symbol, 1, "session", 1050, 1100);
+                let bytes = encode_envelope_payload(&meta, &updates, 1200).unwrap();
+                let packet = parse_market_data_envelope(&bytes)
+                    .unwrap()
+                    .unwrap()
+                    .packet
+                    .unwrap();
+                let update = &packet.updates()[0];
+                assert_eq!(update.instrument(), &instrument);
+                assert_eq!(
+                    matches!(
+                        update.payload,
+                        MarketDataUpdatePayload::PublicTrade(PublicTradeUpdate::KalshiBlock(_))
+                    ),
+                    flag == Some(true)
+                );
+                let trade = update.as_trade_update().unwrap();
+                assert_eq!(trade.price, price / contract_size);
+                assert_eq!(trade.size, 12.0 * contract_size);
+                assert_eq!(trade.side, Side::Sell);
+            }
+        }
     }
 
     #[test]
@@ -1364,7 +1499,7 @@ mod tests {
                 },
             },
         };
-        let value = row.into_avro_value(1);
+        let value = row.into_avro_value(1, 0);
         assert!(value.validate(&schema), "Kalshi Avro row must validate");
     }
 
@@ -1471,7 +1606,12 @@ mod tests {
                     symbol: ticker.to_owned(),
                     payload,
                 };
-                writer.append(row.into_avro_value(seq)).unwrap();
+                let kind = if matches!(row.payload, KalshiPayload::Snapshot { .. }) {
+                    VENUE_SNAPSHOT
+                } else {
+                    0
+                };
+                writer.append(row.into_avro_value(seq, kind)).unwrap();
                 seq += 1;
             };
 
@@ -1614,7 +1754,12 @@ mod tests {
                     symbol: symbol.to_owned(),
                     payload,
                 };
-                writer.append(row.into_avro_value(seq)).unwrap();
+                let kind = if matches!(row.payload, KalshiPayload::Snapshot { .. }) {
+                    VENUE_SNAPSHOT
+                } else {
+                    0
+                };
+                writer.append(row.into_avro_value(seq, kind)).unwrap();
                 seq += 1;
             };
 

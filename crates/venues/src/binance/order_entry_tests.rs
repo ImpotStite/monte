@@ -2304,13 +2304,19 @@ fn ambiguous_place_reply_keeps_order_open_and_triggers_recovery() {
     assert!(orders.take_needs_recovery().is_none());
 }
 
-#[test]
-fn ambiguous_place_reply_reconciles_live_when_order_landed_or_missing() {
+// A settlement event can precede the final balance check. Commands sent
+// during that check are rejected, so give each outcome its own session.
+fn ambiguous_place_session() -> (FakeBinance, WorkerVenue) {
     let fake = FakeBinance::start(Category::Spot);
-    let (mut venue, _) =
+    let (venue, _) =
         spawn_live_venue_with(fake.config(Category::Spot), RecoveryLimits::default()).unwrap();
+    (fake, venue)
+}
 
-    // Case A: Binance actually accepted the order onto the book, then returned
+#[test]
+fn ambiguous_place_reply_reconciles_open_order() {
+    let (fake, mut venue) = ambiguous_place_session();
+    // Binance actually accepted the order onto the book, then returned
     // an execution-status-unknown 503/-1007 reply. Recovery must cancel and
     // settle it as Expired (not Rejected), leaving no resting orders on the book.
     fake.state.lock().unwrap().next_place_ambiguous = Some((
@@ -2341,8 +2347,12 @@ fn ambiguous_place_reply_reconciles_live_when_order_landed_or_missing() {
         fake.state.lock().unwrap().open_orders.is_empty(),
         "landed order must be cancelled during recovery"
     );
+}
 
-    // Case B: Binance did NOT accept the order and returned -1006. Recovery
+#[test]
+fn ambiguous_place_reply_reconciles_missing_order() {
+    let (fake, mut venue) = ambiguous_place_session();
+    // Binance did NOT accept the order and returned -1006. Recovery
     // queries origClientOrderId (-2013) and settles it as Rejected(NotSent).
     fake.state.lock().unwrap().next_place_ambiguous = Some((
         400,
@@ -2372,8 +2382,12 @@ fn ambiguous_place_reply_reconciles_live_when_order_landed_or_missing() {
         ),
         "expected Rejected(NotSent) after recovery found -2013, got {events:?}"
     );
+}
 
-    // Case C: Binance accepted AND filled the order before returning 503/-1007.
+#[test]
+fn ambiguous_place_reply_reconciles_filled_order() {
+    let (fake, mut venue) = ambiguous_place_session();
+    // Binance accepted AND filled the order before returning 503/-1007.
     // Recovery queries origClientOrderId, binds orderId, settles the fill from
     // myTrades, confirms spot balance, and emits Filled (left_book=true).
     fake.state.lock().unwrap().next_place_ambiguous = Some((

@@ -267,6 +267,7 @@ pub(crate) struct LevelTradeExtra {
 #[derive(Clone, Debug)]
 pub(crate) enum LevelEventKind {
     Snapshot {
+        snapshot_kind: i64,
         bids: Vec<Level>,
         asks: Vec<Level>,
     },
@@ -294,7 +295,7 @@ impl LevelEvent {
             return;
         }
         match &mut self.kind {
-            LevelEventKind::Snapshot { bids, asks } => {
+            LevelEventKind::Snapshot { bids, asks, .. } => {
                 for lvl in bids.iter_mut().chain(asks.iter_mut()) {
                     lvl.price /= contract_size;
                     lvl.size *= contract_size;
@@ -342,9 +343,33 @@ impl LevelEvent {
         instrument: InstrumentId,
     ) -> Result<Vec<MarketDataUpdate>> {
         match self.kind {
-            LevelEventKind::Snapshot { bids, asks } => Ok(vec![MarketDataUpdate::book_snapshot(
-                BookSnapshot::new(timestamp, instrument, feed_levels(bids), feed_levels(asks)),
-            )]),
+            LevelEventKind::Snapshot {
+                bids,
+                asks,
+                snapshot_kind,
+            } => {
+                let book =
+                    BookSnapshot::new(timestamp, instrument, feed_levels(bids), feed_levels(asks));
+                let update = if SourceExchange::from_instrument(&book.instrument)
+                    == SourceExchange::Kalshi
+                {
+                    // Older gap markers have a subscription sequence and no
+                    // venue time. Leave ambiguous empty rows invalidated.
+                    let kind = match snapshot_kind {
+                        0 if self.venue_timestamp_ns.is_some() => crate::kalshi::VENUE_SNAPSHOT,
+                        0 if self.source_sequence.is_none()
+                            && !(book.bids.is_empty() && book.asks.is_empty()) =>
+                        {
+                            crate::kalshi::MINUTE_SNAPSHOT
+                        }
+                        other => other,
+                    };
+                    crate::kalshi::snapshot_update(book, kind)
+                } else {
+                    MarketDataUpdate::book_snapshot(book)
+                };
+                Ok(vec![update])
+            }
             LevelEventKind::L2Update { changes } => {
                 if changes.is_empty() {
                     return Ok(Vec::new());
@@ -385,6 +410,9 @@ impl LevelEvent {
                         block_trade: extra.block_trade,
                         rpi: extra.rpi,
                     }),
+                    SourceExchange::Kalshi if extra.block_trade == Some(true) => {
+                        PublicTradeUpdate::KalshiBlock(trade_update)
+                    }
                     SourceExchange::Okx => PublicTradeUpdate::Okx(OkxTradeUpdate {
                         trade_update,
                         count: extra.count,
@@ -420,6 +448,8 @@ fn feed_levels(levels: Vec<Level>) -> Vec<FeedBookLevel> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ArchivedRecord {
+    #[serde(default)]
+    pub(super) snapshot_kind: i64,
     pub(super) received_timestamp_ns: i64,
     /// The venue's time for the event; see [`super::venue_time`].
     pub(super) timestamp_ns: i64,
@@ -452,7 +482,7 @@ pub(super) enum ArchivedPayload {
         taker_order_id: Option<ArchivedUuidU128>,
         #[serde(rename = "makerOrderId", default)]
         maker_order_id: Option<ArchivedUuidU128>,
-        #[serde(rename = "blockTrade", default)]
+        #[serde(rename = "blockTrade", alias = "isBlockTrade", default)]
         block_trade: Option<bool>,
         #[serde(default)]
         rpi: Option<bool>,
@@ -642,11 +672,15 @@ fn read_events(
                 } => trade_id_core_seq.and_then(|seq| seq.0),
                 _ => None,
             });
+        let mut kind = event_kind(archive, &record.payload);
+        if let LevelEventKind::Snapshot { snapshot_kind, .. } = &mut kind {
+            *snapshot_kind = record.snapshot_kind;
+        }
         events.push(LevelEvent {
             timestamp_ns,
             venue_timestamp_ns: super::venue_time(record.timestamp_ns, timestamp_ns),
             source_sequence,
-            kind: event_kind(archive, &record.payload),
+            kind,
         });
     }
 }
@@ -654,6 +688,7 @@ fn read_events(
 fn event_kind(archive: &LevelArchive, payload: &ArchivedPayload) -> LevelEventKind {
     match payload {
         ArchivedPayload::Snapshot { bids, asks } => LevelEventKind::Snapshot {
+            snapshot_kind: 0,
             bids: levels(bids),
             asks: levels(asks),
         },

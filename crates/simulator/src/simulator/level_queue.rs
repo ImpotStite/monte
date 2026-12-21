@@ -35,16 +35,18 @@ impl QueueModel {
     /// ordering measurements and provisional assumptions see
     /// `docs/concepts/simulator-fill-model/level-venue-measurements.md`.
     pub(super) fn for_instrument(instrument: &monte_core::InstrumentId) -> Option<Self> {
+        let source = SourceExchange::from_instrument(instrument);
         let levels = |images, book_lead_ns| {
             Some(Self::Levels(LevelFeed {
                 images,
+                is_kalshi: source == SourceExchange::Kalshi,
                 book_lead_ns,
                 drop_merge_ns: book_lead_ns,
                 is_kraken_futures: false,
                 crossing_spares_canceling: false,
             }))
         };
-        match SourceExchange::from_instrument(instrument) {
+        match source {
             SourceExchange::AftermathPerps
             | SourceExchange::Kuru
             | SourceExchange::Kuru2
@@ -84,11 +86,16 @@ impl QueueModel {
             // 7/9 trades arrived 5.6-13.2 ms before the 10 ms BBO update, while 2/9
             // arrived 0.7-3.2 ms after the BBO update that already reflected them.
             SourceExchange::Extended => levels(false, 5_000_000),
+            // Event and Perp publish incremental depth and separate trades.
+            // Provisionally allow a short book lead in either feed until
+            // live recordings establish the distribution.
+            SourceExchange::Kalshi => levels(false, 5 * NS_PER_MS),
             SourceExchange::Coinbase => levels(false, COINBASE_BOOK_LEAD_NS),
             // PF_XBTUSD, 2026-12-20. Two prints in one delayed batch
             // followed their exact same-venue-time reductions by 52.314 ms.
             SourceExchange::KrakenFutures => Some(Self::Levels(LevelFeed {
                 images: false,
+                is_kalshi: false,
                 book_lead_ns: 53 * NS_PER_MS,
                 // Only group by receive time when venue time is absent.
                 drop_merge_ns: 6 * NS_PER_MS,
@@ -108,6 +115,7 @@ impl QueueModel {
             | SourceExchange::Okx => levels(false, 0),
             SourceExchange::Lighter => Some(Self::Levels(LevelFeed {
                 images: false,
+                is_kalshi: false,
                 book_lead_ns: 0,
                 drop_merge_ns: 0,
                 is_kraken_futures: false,
@@ -115,8 +123,7 @@ impl QueueModel {
             })),
             SourceExchange::Univ3 | SourceExchange::Univ4 => Some(Self::Clmm),
             // Slipstream has dynamic fees, while Clmm assumes a static rate.
-            SourceExchange::Kalshi
-            | SourceExchange::Pendle
+            SourceExchange::Pendle
             | SourceExchange::PendleLob
             | SourceExchange::Slipstream
             | SourceExchange::DatabentoMbo(_)
@@ -157,6 +164,7 @@ pub(super) struct LevelFeed {
     /// A delayed trade can still explain the latest batch for book_lead_ns.
     pub(super) drop_merge_ns: Timestamp,
     pub(super) is_kraken_futures: bool,
+    pub(super) is_kalshi: bool,
     /// Whether a book message showing the other side at or through an order
     /// of ours leaves it unfilled while a cancel or modify of it is in
     /// flight. On Lighter, makers moving their quotes onto ours as the book
@@ -165,6 +173,19 @@ pub(super) struct LevelFeed {
     /// account. We were racing that order, and the venue would have refused
     /// it on meeting ours.
     pub(super) crossing_spares_canceling: bool,
+}
+
+impl LevelFeed {
+    /// Wire dollars divided by contract size and orders computed from a tick
+    /// can differ by a few ulps. Use the same 14 significant decimal digits
+    /// for keys and strict trade-through comparisons on both paths.
+    pub(super) fn matching_price(self, price: f64) -> f64 {
+        if !self.is_kalshi || !(1e-12..1e14).contains(&price) {
+            return price;
+        }
+        let scale = 10_f64.powi(13 - libm::log10(price).floor() as i32);
+        (price * scale).round() / scale
+    }
 }
 
 /// The share of a level's canceled quantity that was ahead of an order of
@@ -417,7 +438,8 @@ impl LevelBook {
     pub(super) fn new(feed: LevelFeed) -> Self {
         Self {
             feed,
-            awaiting_seed: [false; 2],
+            // Kalshi deltas cannot establish depth at untouched prices.
+            awaiting_seed: [feed.is_kalshi; 2],
             quantities: BTreeMap::new(),
             deepest_bid: None,
             deepest_ask: None,
@@ -449,13 +471,21 @@ impl LevelBook {
     }
 
     pub(super) fn apply_image(&mut self, snapshot: &BookSnapshot) {
+        self.apply_image_with_origin(snapshot, false);
+    }
+
+    pub(super) fn apply_image_with_origin(&mut self, snapshot: &BookSnapshot, recorder: bool) {
         // A recorder image repeats the latest book, which can still lag
         // prints. An invalidation already resets the book before reseeding.
-        let preserve_prints = self.feed.is_kraken_futures && !self.recovering();
+        if recorder && self.feed.is_kalshi {
+            self.expire(snapshot.timestamp);
+        }
+        let preserve_prints = (self.feed.is_kraken_futures || (self.feed.is_kalshi && recorder))
+            && !self.recovering();
         self.awaiting_seed = [false; 2];
         let mut shown = BTreeMap::new();
-        let deepest_bid = insert_side(&mut shown, Side::Buy, &snapshot.bids);
-        let deepest_ask = insert_side(&mut shown, Side::Sell, &snapshot.asks);
+        let deepest_bid = insert_side(self.feed, &mut shown, Side::Buy, &snapshot.bids);
+        let deepest_ask = insert_side(self.feed, &mut shown, Side::Sell, &snapshot.asks);
         // An image reaches only so deep, so a price past its edge is out of
         // view rather than empty: that level keeps what it last showed, less
         // what trades took from it since, until an image reaches it again. A
@@ -580,7 +610,8 @@ impl LevelBook {
         self.feed.images = false;
         self.expire(timestamp);
         for change in changes {
-            let key = LevelKey::new(change.side, change.price);
+            let price = self.feed.matching_price(change.price);
+            let key = LevelKey::new(change.side, price);
             if self.feed.book_lead_ns > 0 {
                 self.shown_drops.record(
                     self.feed,
@@ -604,16 +635,12 @@ impl LevelBook {
                 self.quantities.insert(key, change.qty_after);
                 match change.side {
                     Side::Buy => {
-                        self.best_bid_bound = Some(
-                            self.best_bid_bound
-                                .map_or(change.price, |b| b.max(change.price)),
-                        );
+                        self.best_bid_bound =
+                            Some(self.best_bid_bound.map_or(price, |b| b.max(price)));
                     }
                     Side::Sell => {
-                        self.best_ask_bound = Some(
-                            self.best_ask_bound
-                                .map_or(change.price, |a| a.min(change.price)),
-                        );
+                        self.best_ask_bound =
+                            Some(self.best_ask_bound.map_or(price, |a| a.min(price)));
                     }
                 }
             } else {
@@ -643,13 +670,14 @@ impl LevelBook {
         }
         let evidence = changes
             .iter()
-            .filter(|change| {
+            .filter_map(|change| {
+                let price = self.feed.matching_price(change.price);
                 self.quantities
-                    .contains_key(&LevelKey::new(change.side, change.price))
-            })
-            .map(|change| CrossingEvidence::RestingOrder {
-                side: change.side,
-                price: change.price,
+                    .contains_key(&LevelKey::new(change.side, price))
+                    .then_some(CrossingEvidence::RestingOrder {
+                        side: change.side,
+                        price,
+                    })
             })
             .collect::<Vec<_>>();
         // A message whose own levels cross says both sides at once, and so
@@ -765,6 +793,11 @@ impl LevelBook {
         }
         if let Some(quantity) = self.level(key) {
             return Some(quantity);
+        }
+        // A seeded Kalshi snapshot covers the full book, including prices
+        // beyond the last occupied level and levels subsequently deleted.
+        if self.feed.is_kalshi {
+            return Some(0.0);
         }
         // A Kraken print can exhaust the last known level before the
         // corresponding delta arrives. Its queue is known to be empty.
@@ -988,20 +1021,22 @@ impl LevelBook {
 
 /// Insert one side's levels; returns its deepest price.
 fn insert_side(
+    feed: LevelFeed,
     quantities: &mut BTreeMap<LevelKey, f64>,
     side: Side,
     levels: &[FeedBookLevel],
 ) -> Option<f64> {
     let mut deepest: Option<f64> = None;
     for level in levels {
+        let price = feed.matching_price(level.price);
         let quantity = level.quantity();
         if quantity > QTY_EPSILON {
-            quantities.insert(LevelKey::new(side, level.price), quantity);
+            quantities.insert(LevelKey::new(side, price), quantity);
         }
         deepest = Some(match (side, deepest) {
-            (_, None) => level.price,
-            (Side::Buy, Some(deepest)) => deepest.min(level.price),
-            (Side::Sell, Some(deepest)) => deepest.max(level.price),
+            (_, None) => price,
+            (Side::Buy, Some(deepest)) => deepest.min(price),
+            (Side::Sell, Some(deepest)) => deepest.max(price),
         });
     }
     deepest
@@ -1060,6 +1095,7 @@ mod tests {
         book_lead_ns: 0,
         drop_merge_ns: 0,
         is_kraken_futures: false,
+        is_kalshi: false,
         crossing_spares_canceling: false,
     };
 
@@ -1070,6 +1106,7 @@ mod tests {
         book_lead_ns: 5 * NS_PER_MS,
         drop_merge_ns: 5 * NS_PER_MS,
         is_kraken_futures: false,
+        is_kalshi: false,
         crossing_spares_canceling: false,
     };
 
@@ -1079,6 +1116,7 @@ mod tests {
         book_lead_ns: 0,
         drop_merge_ns: 0,
         is_kraken_futures: false,
+        is_kalshi: false,
         crossing_spares_canceling: false,
     };
 

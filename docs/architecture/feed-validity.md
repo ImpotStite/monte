@@ -305,9 +305,12 @@ Recovery:
   each scalar key until the publisher updates or invalidates it.
 - All other feeds also need an accepted book update. The envelope that
   detected the gap qualifies only if it carries a non-empty full book
-  snapshot. After that, any book update on the next consecutive sequence
-  or on sequence zero of a new session qualifies. Trades, scalar updates
-  and empty envelopes leave the book requirement in place.
+  snapshot. Kalshi keeps this requirement until a nonempty venue snapshot
+  or recorder minute image restores the full book. A delta at one price
+  cannot repair a lost deletion at another. For other venues, any book
+  update on the next consecutive sequence or on sequence zero of a new
+  session qualifies. Trades, scalar updates and empty envelopes leave the
+  book requirement in place.
 - Repeated, regressing or missing publisher sequences cannot satisfy the
   book requirement. Neither can strictly older off-chain packets. Equal
   timestamps are fine when the publisher sequence advances.

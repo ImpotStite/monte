@@ -222,6 +222,8 @@ pub struct RuntimeBuildOptions {
     /// books a simulation replays never show its orders. When set, signals
     /// that exclude our orders are handed them before each cycle.
     pub feeds_show_own_orders: bool,
+    /// The exchange simulator prepares Kalshi amends synchronously.
+    pub kalshi_count_fixed_at_intent: bool,
 }
 
 impl RuntimeBuildOptions {
@@ -237,7 +239,16 @@ impl RuntimeBuildOptions {
             submit_reject_policy: Some(SubmitRejectPolicyConfig::minimal_live()),
             starting_positions: BTreeMap::new(),
             feeds_show_own_orders: false,
+            kalshi_count_fixed_at_intent: false,
         }
+    }
+
+    /// Both replay and live simulation use public books and prepare
+    /// Kalshi amendments synchronously when the strategy sends them.
+    pub fn with_simulated_execution(mut self) -> Self {
+        self.feeds_show_own_orders = false;
+        self.kalshi_count_fixed_at_intent = true;
+        self
     }
 
     pub fn with_feeds_show_own_orders(mut self, feeds_show_own_orders: bool) -> Self {

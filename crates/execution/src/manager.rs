@@ -27,6 +27,7 @@ pub const MAX_PIPELINED_MODIFY_DEPTH: usize = 8;
 pub struct OrderManager {
     strategy_id: StrategyId,
     next_nonce: u64,
+    kalshi_count_fixed_at_intent: bool,
     default_cancel_identifier: CancelOrderIdentifier,
     cancel_identifiers_by_instrument: BTreeMap<InstrumentId, CancelOrderIdentifier>,
     orders: BTreeMap<InternalOrderId, LiveOrder>,
@@ -65,6 +66,7 @@ impl OrderManager {
         Self {
             strategy_id: strategy_id.into(),
             next_nonce: 1,
+            kalshi_count_fixed_at_intent: false,
             default_cancel_identifier: CancelOrderIdentifier::default(),
             cancel_identifiers_by_instrument: BTreeMap::new(),
             orders: BTreeMap::new(),
@@ -73,6 +75,13 @@ impl OrderManager {
             ended_unfilled: VecDeque::new(),
             reverted_order_ids: BTreeSet::new(),
         }
+    }
+
+    /// In simulation the intent fixes the Kalshi amend count immediately.
+    /// Live, the worker computes it later using its own fill state.
+    pub fn with_kalshi_count_fixed_at_intent(mut self, enabled: bool) -> Self {
+        self.kalshi_count_fixed_at_intent = enabled;
+        self
     }
 
     pub fn with_cancel_identifier(mut self, cancel_identifier: CancelOrderIdentifier) -> Self {
@@ -622,11 +631,12 @@ impl OrderManager {
     }
 
     /// Kalshi amends specify a cumulative maximum. A late fill on a replaced
-    /// order consumes capacity on already accepted successors. The fill itself
+    /// order consumes capacity on successors whose count is fixed. The fill itself
     /// belongs only to the original order, including its fee and execution price.
     fn adjust_kalshi_amend_quantity(&mut self, id: &InternalOrderId, quantity: f64) {
         let original = &self.orders[id];
-        if original.status != OrderStatus::Canceled
+        if original.replaced_by.is_none()
+            || (!self.kalshi_count_fixed_at_intent && original.status != OrderStatus::Canceled)
             || !original.instrument.as_str().starts_with("KALSHI.")
         {
             return;
@@ -636,9 +646,8 @@ impl OrderManager {
             let Some(child) = self.orders.get_mut(&child_id) else {
                 break;
             };
-            // A later request still awaiting its ACK already accounts for this
-            // fill when the worker computes the cumulative count.
-            if child.venue_order_id.is_none() {
+            // Only simulation fixes the count before the worker sees the fill.
+            if !self.kalshi_count_fixed_at_intent && child.venue_order_id.is_none() {
                 break;
             }
             if child.is_open() {

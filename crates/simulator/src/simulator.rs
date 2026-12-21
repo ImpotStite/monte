@@ -55,6 +55,8 @@ struct PendingReplace {
     visible_timestamp: Timestamp,
     sequence: u64,
     replace: GenericReplace,
+    /// Requested resting size less parent fills unknown when the amend was sent.
+    kalshi_remaining: Option<f64>,
     post_only: bool,
 }
 
@@ -333,12 +335,13 @@ impl OrderBookExchangeSimulator {
     fn submit_with_mode(
         &mut self,
         timestamp: Timestamp,
-        order: GenericOrder,
+        mut order: GenericOrder,
         immediate_or_cancel: bool,
         post_only: bool,
     ) -> Result<SimulatedExchangeOrder, ExecutionError> {
         validate_positive_finite("price", order.price)?;
         validate_positive_finite("size", order.size)?;
+        order.price = self.level_book.feed().matching_price(order.price);
         let visible_timestamp = self.schedule_visible_timestamp(
             timestamp,
             self.config.submit_latency_ns(post_only, self.lighter_account_type),
@@ -436,11 +439,12 @@ impl OrderBookExchangeSimulator {
     pub fn replace_generic(
         &mut self,
         timestamp: Timestamp,
-        replace: GenericReplace,
+        mut replace: GenericReplace,
         post_only: bool,
     ) -> Result<SimulatedReplaceRequest, ExecutionError> {
         validate_positive_finite("price", replace.order.price)?;
         validate_positive_finite("size", replace.order.size)?;
+        replace.order.price = self.level_book.feed().matching_price(replace.order.price);
         // A replace submits a new order, so it counts like any other submit.
         self.submitted_order_count += 1;
         let latency_ns = self.config.modify_latency_ns(post_only, self.lighter_account_type);
@@ -490,7 +494,18 @@ impl OrderBookExchangeSimulator {
         }
         if can_replace {
             let sequence = self.next_sequence();
+            let kalshi_remaining = self.level_book.feed().is_kalshi.then(|| {
+                let parent = &self.live_orders[&replace.parent.local_order_id];
+                // Deduct the actual fills in report order, as the order manager
+                // does. Subtracting large parent balances loses small fills.
+                parent
+                    .unreported_fills
+                    .iter()
+                    .filter(|(received, _)| *received > timestamp)
+                    .fold(replace.order.size, |size, (_, quantity)| size - quantity)
+            });
             self.pending_replaces.push(PendingReplace {
+                kalshi_remaining,
                 visible_timestamp,
                 sequence,
                 replace,
@@ -585,11 +600,22 @@ impl OrderBookExchangeSimulator {
             None
         };
         if let Some(snapshot) = update.as_book_snapshot() {
-            self.on_book_snapshot(snapshot);
+            if self.level_book.feed().is_kalshi
+                && let monte_feed::SourceEventType::Generic(origin) =
+                    update.header.source_event_type
+            {
+                self.apply_level_image(snapshot, origin);
+            } else {
+                self.on_book_snapshot(snapshot);
+            }
             return;
         }
         if matches!(self.queue_model, QueueModel::Levels(_) | QueueModel::Clmm) {
             match &update.payload {
+                // Off-book prints neither consume depth nor cross resting orders.
+                MarketDataUpdatePayload::PublicTrade(
+                    monte_feed::PublicTradeUpdate::KalshiBlock(_),
+                ) => return,
                 MarketDataUpdatePayload::Level(LevelUpdate::BookUpdate(change)) => {
                     self.apply_level_changes(change.timestamp, std::slice::from_ref(change), batch);
                     return;
@@ -626,7 +652,7 @@ impl OrderBookExchangeSimulator {
         }
         self.advance_to(snapshot.timestamp);
         if matches!(self.queue_model, QueueModel::Levels(_) | QueueModel::Clmm) {
-            self.apply_level_image(snapshot);
+            self.apply_level_image(snapshot, monte_feed::GenericSourceEventType::BookSnapshot);
             return;
         }
         self.real_queues.clear();
@@ -665,7 +691,7 @@ impl OrderBookExchangeSimulator {
             let price = if matches!(self.queue_model, QueueModel::Clmm) {
                 level_venue::clmm_degross_price(resting_side, update.price, self.clmm_fee_rate())
             } else {
-                update.price
+                self.level_book.feed().matching_price(update.price)
             };
             self.fill_level_trade(update.timestamp, resting_side, price, update.size, batch);
             return;
@@ -1086,7 +1112,7 @@ impl OrderBookExchangeSimulator {
         if quantity <= QTY_EPSILON {
             return 0.0;
         }
-        let Some((fill_quantity, side, remaining_size, fully_filled, accepted_timestamp)) = ({
+        let Some((fill_quantity, side, remaining_size, fully_filled, visible_timestamp)) = ({
             let Some(order) = self.live_orders.get_mut(local_order_id) else {
                 return 0.0;
             };
@@ -1108,12 +1134,30 @@ impl OrderBookExchangeSimulator {
             } else {
                 order.remaining_size - fill_quantity
             };
+            let visible_timestamp = self
+                .config
+                .fill_visible_timestamp(timestamp)
+                .max(order.accepted_timestamp);
+            if !fully_filled && self.level_book.feed().is_kalshi {
+                for pending in &mut self.pending_replaces {
+                    if &pending.replace.parent.local_order_id == local_order_id
+                        && let Some(remaining) = &mut pending.kalshi_remaining
+                    {
+                        *remaining -= fill_quantity;
+                    }
+                }
+                let received = visible_timestamp.saturating_add(self.config.response_latency_ns());
+                if received > timestamp {
+                    order.unreported_fills.retain(|(at, _)| *at > timestamp);
+                    order.unreported_fills.push((received, fill_quantity));
+                }
+            }
             Some((
                 fill_quantity,
                 order.side,
                 order.remaining_size,
                 fully_filled,
-                order.accepted_timestamp,
+                visible_timestamp,
             ))
         }) else {
             return 0.0;
@@ -1142,10 +1186,6 @@ impl OrderBookExchangeSimulator {
                 fully_filled,
             });
         }
-        let visible_timestamp = self
-            .config
-            .fill_visible_timestamp(timestamp)
-            .max(accepted_timestamp);
         let fill_event = OrderEvent::Filled {
             timestamp: visible_timestamp,
             internal_order_id: local_order_id.clone(),
@@ -1343,6 +1383,7 @@ impl OrderBookExchangeSimulator {
             price: pending.order.price,
             size: pending.order.size,
             remaining_size: pending.order.size,
+            unreported_fills: Vec::new(),
             attached_behind_order_id,
             level_queue,
             accepted_timestamp: pending.visible_timestamp,
@@ -1692,12 +1733,21 @@ impl OrderBookExchangeSimulator {
             self.reject_replace_with_gone_parent(timestamp, &replace);
             return;
         };
+        let remaining_size = pending.kalshi_remaining.unwrap_or(replace.order.size);
         let exchange_order_id = parent.exchange_order_id.clone();
-        if pending.post_only
+        let exhausted = pending.kalshi_remaining.is_some() && remaining_size <= QTY_EPSILON;
+        let rejection = if remaining_size < -QTY_EPSILON {
+            Some(RejectReason::InvalidAmendQuantity)
+        } else if !exhausted
+            && pending.post_only
             && let Some(crossed_liquidity) =
                 self.crossed_liquidity(replace.order.side, replace.order.price)
         {
-            let reject_reason = post_only_reject_reason(crossed_liquidity);
+            Some(post_only_reject_reason(crossed_liquidity))
+        } else {
+            None
+        };
+        if let Some(reject_reason) = rejection {
             if self.retain_logs {
                 self.order_log
                     .push(SimulatedOrderLogRecord::replace_rejected(
@@ -1734,7 +1784,10 @@ impl OrderBookExchangeSimulator {
             return;
         }
 
-        self.live_orders.remove(&replace.parent.local_order_id);
+        let parent = self
+            .live_orders
+            .remove(&replace.parent.local_order_id)
+            .unwrap();
         self.remove_pending_cancels_for(&replace.parent.local_order_id);
         let (attached_behind_order_id, level_queue) =
             self.queue_back(LevelKey::new(replace.order.side, replace.order.price));
@@ -1745,7 +1798,8 @@ impl OrderBookExchangeSimulator {
             side: replace.order.side,
             price: replace.order.price,
             size: replace.order.size,
-            remaining_size: replace.order.size,
+            remaining_size: if exhausted { 0.0 } else { remaining_size },
+            unreported_fills: parent.unreported_fills,
             attached_behind_order_id,
             level_queue,
             accepted_timestamp: timestamp,
@@ -1755,9 +1809,25 @@ impl OrderBookExchangeSimulator {
             self.order_log
                 .push(SimulatedOrderLogRecord::replace_accepted(timestamp, &order));
         }
-        self.live_orders.insert(replacement.child.clone(), order);
         self.events
             .extend(replacement.accepted(timestamp, exchange_order_id, None));
+        if exhausted {
+            self.remove_pending_cancels_for(&replacement.child);
+            if self.retain_logs {
+                self.order_log.push(SimulatedOrderLogRecord::expired(
+                    timestamp,
+                    &order,
+                    "amend_count_reached",
+                ));
+            }
+            self.events.push_back(OrderEvent::Expired {
+                timestamp,
+                internal_order_id: replacement.child,
+                transaction_hash: None,
+            });
+            return;
+        }
+        self.live_orders.insert(replacement.child.clone(), order);
         self.match_crossing_order(timestamp, &replacement.child, false);
     }
 

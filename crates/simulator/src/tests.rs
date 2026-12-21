@@ -2000,6 +2000,344 @@ fn atlas_book_lead_includes_the_last_nanosecond() {
     }
 }
 
+fn seed_kalshi(s: &mut OrderBookExchangeSimulator, side: Side, price: f64, quantity: f64) {
+    let level = vec![FeedBookLevel::aggregate(price, quantity)];
+    let (bids, asks) = match side {
+        Side::Buy => (level, vec![]),
+        Side::Sell => (vec![], level),
+    };
+    s.on_book_snapshot(&BookSnapshot::new(MS, s.instrument().clone(), bids, asks));
+}
+
+#[test]
+fn kalshi_waits_for_first_snapshot_before_matching() {
+    for recorder in [false, true] {
+        let mut s = level_simulator("KALSHI.TEST");
+        level_changes(&mut s, MS, &[(Side::Buy, 0.51, 100.)]);
+        s.submit_order(2 * MS, GenericOrder::new("bid", Side::Buy, 0.50, 2.))
+            .unwrap();
+        level_trade(&mut s, 3 * MS, Side::Sell, 0.50, 1.);
+        level_changes(&mut s, 4 * MS, &[(Side::Sell, 0.49, 5.)]);
+        assert!(filled_quantities(&s.poll_events()).is_empty());
+        assert_eq!(ahead(&s, "bid"), None);
+
+        let book = BookSnapshot::new(
+            5 * MS,
+            "KALSHI.TEST",
+            vec![FeedBookLevel::aggregate(0.50, 3.)],
+            Vec::<FeedBookLevel>::new(),
+        );
+        s.on_market_data_update(&if recorder {
+            MarketDataUpdate::recorder_book_snapshot(book)
+        } else {
+            MarketDataUpdate::book_snapshot(book)
+        });
+        assert_eq!(ahead(&s, "bid"), Some(3.));
+        level_trade(&mut s, 6 * MS, Side::Sell, 0.50, 4.);
+        assert_eq!(
+            filled_quantities(&s.poll_events()),
+            vec![("bid".into(), 1.)]
+        );
+    }
+}
+
+#[test]
+fn kalshi_small_amend_deducts_fractional_fills_without_subtracting_large_balances() {
+    for trade_ms in [6, 12] {
+        let config = OrderBookExchangeSimulatorConfig::new(0, 10).with_fill_delta_vs_md_ms(20);
+        let mut s = OrderBookExchangeSimulator::new("KALSHI.TEST", config);
+        seed_kalshi(&mut s, Side::Buy, 0.40, 1.);
+        s.submit_generic(2 * MS, GenericOrder::new("parent", Side::Buy, 0.50, 5000.))
+            .unwrap();
+        if trade_ms < 10 {
+            level_trade(&mut s, trade_ms * MS, Side::Sell, 0.50, 0.03);
+        }
+        s.advance_to(10 * MS);
+        s.replace_generic(
+            10 * MS,
+            GenericReplace::new(
+                GenericCancel::new("parent", None),
+                GenericOrder::new("child", Side::Buy, 0.51, 0.04),
+            ),
+            true,
+        )
+        .unwrap();
+        if trade_ms > 10 {
+            level_trade(&mut s, trade_ms * MS, Side::Sell, 0.50, 0.03);
+        }
+        level_trade(&mut s, 35 * MS, Side::Sell, 0.51, 0.01);
+        s.advance_to(60 * MS);
+        assert_eq!(
+            filled_quantities(&s.poll_events()),
+            vec![("parent".into(), 0.03), ("child".into(), 0.04 - 0.03)]
+        );
+    }
+}
+
+fn kalshi_amend_with_parent_fill(
+    config: OrderBookExchangeSimulatorConfig,
+    trade_ms: u64,
+    requested: f64,
+) -> OrderBookExchangeSimulator {
+    let mut s = OrderBookExchangeSimulator::new("KALSHI.TEST", config);
+    s.on_book_snapshot(&BookSnapshot::new(
+        MS,
+        "KALSHI.TEST",
+        vec![FeedBookLevel::aggregate(0.40, 15.)],
+        vec![FeedBookLevel::aggregate(0.60, 3.)],
+    ));
+    s.submit_generic(2 * MS, GenericOrder::new("parent", Side::Buy, 0.50, 10.))
+        .unwrap();
+    s.advance_to(3 * MS);
+    if trade_ms < 10 {
+        level_trade(&mut s, trade_ms * MS, Side::Sell, 0.50, 3.);
+    }
+    s.poll_events_until(10 * MS);
+    s.replace_generic(
+        10 * MS,
+        GenericReplace::new(
+            GenericCancel::new("parent", None),
+            GenericOrder::new("child", Side::Buy, 0.51, requested),
+        ),
+        true,
+    )
+    .unwrap();
+    if trade_ms >= 10 {
+        level_trade(&mut s, trade_ms * MS, Side::Sell, 0.50, 3.);
+    }
+    s.advance_to(20 * MS);
+    s
+}
+
+#[test]
+fn kalshi_amend_only_deducts_parent_fills_unknown_at_send() {
+    let config = OrderBookExchangeSimulatorConfig::new(0, 10);
+    for (config, trade_ms, expected) in [
+        (config, 6, 5.),
+        (config, 12, 2.),
+        (config.with_fill_delta_vs_md_ms(20), 6, 2.),
+        (config.with_fill_delta_vs_md_ms(20), 12, 2.),
+        (config.on_venue_time(5), 6, 2.),
+        (config.on_venue_time(5), 4, 5.),
+    ] {
+        let mut s = kalshi_amend_with_parent_fill(config, trade_ms, 5.);
+        assert_eq!(
+            s.live_order(&"child".into()).unwrap().remaining_size,
+            expected
+        );
+        s.advance_to(35 * MS);
+        s.poll_events_until(35 * MS);
+        level_trade(&mut s, 40 * MS, Side::Sell, 0.51, 10.);
+        s.advance_to(65 * MS);
+        assert_eq!(
+            filled_quantities(&s.poll_events()),
+            vec![("child".into(), expected)]
+        );
+        assert!(s.live_order(&"child".into()).is_none());
+    }
+}
+
+#[test]
+fn kalshi_unreported_fill_follows_amends_until_receipt() {
+    let config = OrderBookExchangeSimulatorConfig::new(0, 10).with_fill_delta_vs_md_ms(30);
+    let mut s = kalshi_amend_with_parent_fill(config, 12, 5.);
+    // The parent fill reaches the sender at 42 ms.
+    for (at, parent, child, expected) in [(21, "child", "second", 3.), (43, "second", "third", 6.)]
+    {
+        s.advance_to(at * MS);
+        s.poll_events_until(at * MS);
+        s.replace_generic(
+            at * MS,
+            GenericReplace::new(
+                GenericCancel::new(parent, None),
+                GenericOrder::new(child, Side::Buy, 0.51, 6.),
+            ),
+            true,
+        )
+        .unwrap();
+        s.advance_to((at + 10) * MS);
+        assert_eq!(
+            s.live_order(&child.into()).unwrap().remaining_size,
+            expected
+        );
+    }
+}
+
+#[test]
+fn kalshi_amend_at_or_below_filled_count_never_rests_a_child() {
+    let config = OrderBookExchangeSimulatorConfig::new(0, 10);
+    let mut exact = kalshi_amend_with_parent_fill(config, 12, 3.);
+    assert!(exact.live_order(&"parent".into()).is_none());
+    assert!(exact.live_order(&"child".into()).is_none());
+    assert!(matches!(
+        exact.poll_events().last(),
+        Some(OrderEvent::Expired { .. })
+    ));
+
+    let mut below = kalshi_amend_with_parent_fill(config, 12, 2.);
+    assert_eq!(
+        below.live_order(&"parent".into()).unwrap().remaining_size,
+        7.
+    );
+    assert!(below.live_order(&"child".into()).is_none());
+    assert!(matches!(
+        below.poll_events().last(),
+        Some(OrderEvent::Rejected {
+            reason: monte_execution::RejectReason::InvalidSize(_),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn kalshi_perp_wire_rounding_cannot_bypass_queue_priority() {
+    let mut s = level_simulator("KALSHI.PERP.BTCUSDP");
+    let wire = 4.4948 / 0.0001;
+    assert!(wire < 44_948.0);
+    s.on_book_snapshot(&BookSnapshot::new(
+        MS,
+        s.instrument().clone(),
+        vec![FeedBookLevel::aggregate(wire, 5.)],
+        Vec::<FeedBookLevel>::new(),
+    ));
+    s.submit_order(2 * MS, GenericOrder::new("bid", Side::Buy, 44_948., 2.))
+        .unwrap();
+    level_trade(&mut s, 3 * MS, Side::Sell, wire, 1.);
+    level_changes(&mut s, 4 * MS, &[(Side::Buy, wire, 4.)]);
+    assert_eq!(ahead(&s, "bid"), Some(4.));
+    assert!(filled_quantities(&s.poll_events()).is_empty());
+    // A genuinely lower tick still trades through.
+    level_trade(&mut s, 5 * MS, Side::Sell, 44_947., 1.);
+    assert_eq!(
+        filled_quantities(&s.poll_events()),
+        vec![("bid".into(), 1.)]
+    );
+}
+
+#[test]
+fn kalshi_empty_levels_beyond_the_last_bid_have_zero_ahead() {
+    let mut s = level_simulator("KALSHI.TEST");
+    seed_kalshi(&mut s, Side::Buy, 0.50, 1.);
+    s.submit_order(2 * MS, GenericOrder::new("bid", Side::Buy, 0.49, 2.))
+        .unwrap();
+    level_changes(&mut s, 3 * MS, &[(Side::Buy, 0.49, 5.)]);
+    assert_eq!(ahead(&s, "bid"), Some(0.));
+    level_changes(&mut s, 4 * MS, &[(Side::Buy, 0.50, 0.)]);
+    level_trade(&mut s, 5 * MS, Side::Sell, 0.49, 1.);
+    assert_eq!(
+        filled_quantities(&s.poll_events()),
+        vec![("bid".into(), 1.)]
+    );
+}
+
+#[test]
+fn kalshi_empty_seed_resumes_deltas_after_a_gap() {
+    let mut s = level_simulator("KALSHI.TEST");
+    let empty = |ts| {
+        MarketDataUpdate::book_snapshot(BookSnapshot::new(
+            ts,
+            "KALSHI.TEST",
+            Vec::<FeedBookLevel>::new(),
+            Vec::<FeedBookLevel>::new(),
+        ))
+    };
+    s.on_market_data_update(&empty(MS));
+    s.submit_order(2 * MS, GenericOrder::new("bid", Side::Buy, 0.50, 2.))
+        .unwrap();
+    level_changes(&mut s, 3 * MS, &[(Side::Sell, 0.50, 1.)]);
+    assert!(filled_quantities(&s.poll_events()).is_empty());
+    let mut seed = empty(4 * MS);
+    seed.header.source_event_type =
+        monte_feed::SourceEventType::Generic(monte_feed::GenericSourceEventType::EmptyBookSeed);
+    s.on_market_data_update(&seed);
+    level_changes(&mut s, 5 * MS, &[(Side::Sell, 0.50, 1.)]);
+    assert_eq!(
+        filled_quantities(&s.poll_events()),
+        vec![("bid".into(), 1.)]
+    );
+}
+
+#[test]
+fn kalshi_minute_image_does_not_restore_spent_depth_but_a_venue_seed_does() {
+    for recorder in [true, false] {
+        let mut s = level_simulator("KALSHI.TEST");
+        seed_kalshi(&mut s, Side::Sell, 0.51, 5.);
+        level_trade(&mut s, 2 * MS, Side::Buy, 0.51, 5.);
+        let book = BookSnapshot::new(
+            3 * MS,
+            "KALSHI.TEST",
+            Vec::<FeedBookLevel>::new(),
+            vec![FeedBookLevel::aggregate(0.51, 5.)],
+        );
+        s.on_market_data_update(&if recorder {
+            MarketDataUpdate::recorder_book_snapshot(book)
+        } else {
+            MarketDataUpdate::book_snapshot(book)
+        });
+        s.submit(SubmitOrderRequest {
+            timestamp: 4 * MS,
+            price: 0.51,
+            time_in_force: TimeInForce::Ioc,
+            order_type: OrderType::Ioc,
+            ..submit_request("ioc", "KALSHI.TEST", Side::Buy)
+        })
+        .unwrap();
+        s.advance_to(4 * MS);
+        assert_eq!(filled_quantities(&s.poll_events()).is_empty(), recorder);
+    }
+}
+
+#[test]
+fn kalshi_book_lead_includes_five_milliseconds() {
+    for (lead, expected) in [(5 * MS, 3.), (5 * MS + 1, 1.)] {
+        let mut s = level_simulator("KALSHI.PERP.XRPUSDP");
+        seed_kalshi(&mut s, Side::Buy, 100., 5.);
+        s.submit_order(2 * MS, GenericOrder::new("bid", Side::Buy, 100., 2.))
+            .unwrap();
+        level_changes(&mut s, 3 * MS, &[(Side::Buy, 100., 3.)]);
+        level_trade(&mut s, 3 * MS + lead, Side::Sell, 100., 2.);
+        assert_eq!(ahead(&s, "bid"), Some(expected));
+    }
+}
+
+#[test]
+fn kalshi_only_book_trades_consume_the_queue_in_either_message_order() {
+    for instrument in ["KALSHI.KXBTC-26DEC31-T100000", "KALSHI.PERP.XRPUSDP"] {
+        for book_first in [true, false] {
+            let mut simulator = level_simulator(instrument);
+            seed_kalshi(&mut simulator, Side::Buy, 0.5, 5.0);
+            simulator
+                .submit_order(2 * MS, GenericOrder::new("bid", Side::Buy, 0.5, 2.0))
+                .unwrap();
+            simulator.on_market_data_update(&MarketDataUpdate::public_trade_update(
+                instrument,
+                monte_feed::PublicTradeUpdate::KalshiBlock(TradeUpdate::new(
+                    3 * MS,
+                    Side::Sell,
+                    0.5,
+                    10.0,
+                )),
+            ));
+            assert_eq!(ahead(&simulator, "bid"), Some(5.0));
+
+            // One match removes three contracts, reported on both channels.
+            if book_first {
+                level_changes(&mut simulator, 4 * MS, &[(Side::Buy, 0.5, 2.0)]);
+            }
+            level_trade(&mut simulator, 5 * MS, Side::Sell, 0.5, 3.0);
+            if !book_first {
+                level_changes(&mut simulator, 6 * MS, &[(Side::Buy, 0.5, 2.0)]);
+            }
+            assert_eq!(ahead(&simulator, "bid"), Some(2.0));
+            assert!(filled_quantities(&simulator.poll_events()).is_empty());
+            level_trade(&mut simulator, 7 * MS, Side::Sell, 0.5, 3.0);
+            let fills = filled_quantities(&simulator.poll_events());
+            assert_eq!(fills.len(), 1);
+            assert_eq!(fills[0].1, 1.0);
+        }
+    }
+}
+
 /// A venue that sends changes moves an order's queue only by the changes to
 /// its own level, and a change that follows a trade is not a cancel.
 #[test]

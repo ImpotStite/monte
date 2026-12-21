@@ -32,8 +32,15 @@ impl OrderBookExchangeSimulator {
 
     /// A level venue's book image: each order of ours updates its place in
     /// its own level's queue. Levels without one are not looked at.
-    pub(super) fn apply_level_image(&mut self, snapshot: &BookSnapshot) {
+    pub(super) fn apply_level_image(
+        &mut self,
+        snapshot: &BookSnapshot,
+        origin: monte_feed::GenericSourceEventType,
+    ) {
+        use monte_feed::GenericSourceEventType::{EmptyBookSeed, RecorderBookSnapshot};
+        let recorder = origin == RecorderBookSnapshot;
         if matches!(self.queue_model, QueueModel::Levels(_))
+            && !matches!(origin, RecorderBookSnapshot | EmptyBookSeed)
             && snapshot.bids.is_empty()
             && snapshot.asks.is_empty()
         {
@@ -55,7 +62,7 @@ impl OrderBookExchangeSimulator {
             }
             self.level_book.apply_image(&degrossed);
         } else {
-            self.level_book.apply_image(snapshot);
+            self.level_book.apply_image_with_origin(snapshot, recorder);
         }
         self.update_level_queues(snapshot.timestamp, None);
         self.fill_level_crosses(snapshot.timestamp);
