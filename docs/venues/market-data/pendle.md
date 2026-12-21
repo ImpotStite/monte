@@ -13,7 +13,7 @@ On-chain yield-tokenization AMM feed for Pendle V2 markets (`PendleMarketV7` and
 | **Venue time ⇒ distinct event** | Yes on archived block `timestampNs` (`venue_timestamp_ns` is `None` downstream) |
 | **Clock** | Following runs on `receivedTimestampNs`; backfills run on whole-second block time (`timestampNs`); `supports_venue_time`: **no** |
 | **Seeding & backfill** | Seeds from `market.readState(router)` + `yt.pyIndexCurrent()` (2 `eth_call`s per market and router, deduplicated across paired `PT`/`YT`); **backfillable** with an archive RPC endpoint |
-| **Simulation & trading** | Signals / market data only (`Simulation`: **No**; `default_fee_bps` returns `None`) · No order entry |
+| **Simulation & trading** | **Simulatable** (`QueueModel::PendleAmm`, IOC swaps only; passive orders rejected; `default_fee_bps` is `0/0` because swap fees are baked into the drawn levels) · No order entry |
 | **Units** | Natural `PT` or `YT` units (`10^pt_decimals`), quoted in `accountingAsset`. Prices lie in `(0, 1)`. No `instrument-metadata.json` entry is needed. |
 | **Config hot-reload** | No (restart `monte-recorder-<name>` after editing `instruments`) |
 
@@ -98,9 +98,19 @@ Each instrument ID follows the form `PENDLE.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYY
 
 ## Simulation
 
-The simulator cannot match orders on receive time or on [venue time](../../concepts/execution-and-simulator-semantics.md#venue-time). The simulator
-has no fill model for the PT and YT books derived from the Pendle AMM. The feed can
-still drive Signals in strategy simulation.
+The simulator matches on receive time only. Block time serves as a replay clock
+for backfills. Matching on [venue time](../../concepts/execution-and-simulator-semantics.md#venue-time)
+is unavailable.
+
+The `PendleAmm` fill model uses neither a FIFO queue nor a book lead. IOC swaps
+(`Aggressor`) walk the drawn PT or YT marginal telescoping levels directly at
+their recorded fee-inclusive prices without de-grossing, and `default_fee_bps`
+is `0 / 0` so swap fees are not double-counted (simulations can still pass an
+explicit `fees_bps` override). Passive resting orders (`Quoter`, GTC, or
+`post_only`) are rejected because Pendle AMM pools hold no resting limit orders;
+use [`PENDLELOB`](pendle-lob.md) for limit-order books. Each instrument has its
+own simulator instance, so simultaneous fills on paired `PT` and `YT` books in
+the same block do not deduct from each other's pool liquidity.
 
 ## Recording and Development
 

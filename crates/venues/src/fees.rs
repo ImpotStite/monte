@@ -137,8 +137,9 @@ pub fn default_fee_bps(instrument: &str) -> Option<FeeBps> {
         crate::slipstream::definition::VENUE => None,
         // Pendle AMM swap fees depend on time to expiry (`exp(lnFeeRateRoot * T / 365d)`)
         // and per-market router fee overrides (`factory.getMarketConfig(market, router)`),
-        // and are already baked into the projected PT/YT book prices.
-        crate::pendle::definition::VENUE => None,
+        // and are already baked into the projected PT/YT book prices, so no
+        // additional flat bps fee is charged on top.
+        crate::pendle::definition::VENUE => bps(0.0, 0.0),
         // Pendle Limit Order Book maker fees are 0, while taker fees scale with
         // time to expiry and implied rate on `PendleLimitRouter`, so there is
         // no static flat bps default.
@@ -225,6 +226,8 @@ mod tests {
             ("QFEX.AAPLUSDP", (5.0, 10.0)),
             ("UNIV3.143.MONUSDC_3000", (-30.0, 30.0)),
             ("UNIV4.143.MONUSDC_500", (-5.0, 5.0)),
+            ("PENDLE.143.PT_SUSDE_28JAN2027_9BF15C", (0.0, 0.0)),
+            ("PENDLE.143.YT_SUSDE_28JAN2027_9BF15C", (0.0, 0.0)),
         ] {
             assert_eq!(fees(instrument), Some(expected), "{instrument}");
         }
@@ -250,9 +253,6 @@ mod tests {
             "UNIV3.143.MONUSDC_10000",
             // Slipstream suffixes tick spacing, not fee, and uses dynamic fees.
             "SLIPSTREAM.99901.KNTQHYPE_200",
-            // Pendle AMM swap fees scale with time-to-expiry and router fee overrides.
-            "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
-            "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
             // Pendle LOB taker fees scale with time-to-expiry and implied rate.
             "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C",
             "PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15C",

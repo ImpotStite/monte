@@ -45,13 +45,13 @@ first for the simulation loop and latency. Level venues:
 
 | Venue kind | Venues | Queue position |
 | --- | --- | --- |
-| Order-by-order | Kuru, KURU2, Crystal | Behind the named resting orders ([Queue Model](#queue-model)) |
-| Level | ATLAS, Based, Binance, Bitget, Bybit, CDC, Coinbase, Extended, Gate, HelloTrade, Hyperliquid, Kalshi, Kraken, KuCoin, Lighter, OKX, Polymarket, QFEX, Travix, Upbit | Estimated from the levels ([Level Venues](level-venues.md)) |
+| Order-by-order | Aftermath Perps, Kuru, KURU2, Crystal | Behind the named resting orders ([Queue Model](#queue-model)) |
+| Level | ATLAS, Based, Binance, Bitget, Bybit, CDC, Coinbase, EdgeX, Extended, Gate, HelloTrade, Hyperliquid, Kalshi, Kraken, KuCoin, Lighter, OKX, Ondo, Polymarket, QFEX, Travix, Upbit | Estimated from the levels ([Level Venues](level-venues.md)) |
+| AMM curve | UNIV3, UNIV4 (`Clmm`), PENDLE (`PendleAmm`, IOC swaps only) | No FIFO queue; IOC swaps walk the drawn curve levels (UNIV3/UNIV4 also allow resting range orders with no queue ahead; PENDLE rejects passive orders) |
 
 Strategy simulation rejects a simulator on any other instrument, including
-Databento (no queue model wired in), PENDLE, and SLIPSTREAM
-(market-data-only), and UNIV3 and
-UNIV4 pools, which fill against their curve rather than behind a queue.
+Databento (no queue model wired in), PENDLELOB (book-only), and
+SLIPSTREAM (dynamic fees).
 
 ## Queue Model
 

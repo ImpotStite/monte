@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from typing import Any
 
-from monte.signals import Midpoint
+from monte.signals import Constant, Microprice, Midpoint
 from monte.strategy import (
     Aggressor,
     LinearProjector,
@@ -2979,6 +2979,108 @@ class StrategySimulationTests(unittest.TestCase):
             instruments=["KURU2.MONUSDC", "COINBASE.MONUSD"],
             tick_sizes={"KURU2.MONUSDC": 0.000001},
         )
+
+    def test_pendle_amm_aggressor_simulation_runs_end_to_end(self) -> None:
+        """IOC Aggressor on real Monad sUSDe PENDLE AMM fixture walks multiple
+        marginal levels at zero extra fee; Quoter on PENDLE is refused at config
+        validation."""
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        instrument = "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C"
+        start_ns = 1_793_307_600_000_000_000
+        end_ns = 1_793_307_900_000_000_000
+        with TemporaryDirectory() as tmp:
+            output = SimulationOutput(Path(tmp), SIMULATION_CSVS)
+            aggressor = Aggressor(
+                valuation=Constant(0.9905),
+                instrument=instrument,
+                quantity=25_000,
+                iterations_max=3,
+                baseline_edge_bps=0,
+                prop_skew_entry=0,
+                prop_skew_exit=0,
+            )
+            strategy = Strategy(
+                actors=[aggressor],
+                pnl_mark_signal=Microprice(instrument, exclude_own_orders=True),
+                pnl_monitor_params={
+                    "drawdown_reduce": 500,
+                    "drawdown_shutdown": 1000,
+                    "pnl_mark_resume_delay_seconds": 0,
+                },
+                max_short_position=100_000,
+            )
+            simulation = StrategySimulation(
+                strategy=strategy,
+                market_data_root=self.FIXTURES / "market_data",
+                start_ns=start_ns,
+                end_ns=end_ns,
+                output=output,
+                simulator=SimulatorConfig(
+                    instrument,
+                    submit_latency_to_md_ms=400,
+                    cancel_latency_to_md_ms=400,
+                ),
+                instruments=[instrument],
+                tick_sizes={instrument: 0.000001},
+            )
+            result = simulation.run(self.REPO_ROOT, cargo=cargo)
+            stats = result.summary["instr_stats"][instrument]
+            self.assertGreaterEqual(stats["num_fills"], 3)
+            self.assertGreater(result.summary["pnl"], -1000.0)
+            with output.fills_csv.open() as handle:
+                fills = list(csv.DictReader(handle))
+            self.assertEqual(len(fills), stats["num_fills"])
+            self.assertEqual({row["fee_quote"] for row in fills}, {"0"})
+            self.assertEqual({row["actor_type"] for row in fills}, {"Aggressor"})
+            self.assertEqual({row["side"] for row in fills}, {"buy"})
+            prices = [float(row["price"]) for row in fills]
+            self.assertGreaterEqual(len(set(prices)), 2)
+            for price in prices:
+                self.assertTrue(0.989 < price < 0.991, price)
+
+            # Quoter on PENDLE AMM is refused upfront by strategy validation.
+            bad_output = SimulationOutput(Path(tmp) / "bad", SIMULATION_CSVS)
+            bad_strategy = Strategy(
+                actors=[
+                    Quoter(
+                        valuation=Constant(0.9893),
+                        instrument=instrument,
+                        quantity=1_000,
+                        iterations_widen=5,
+                        iterations_max=10,
+                        baseline_edge_bps=5,
+                        prop_skew_entry=0.2,
+                        prop_skew_exit=0.1,
+                        prop_maintain=0.1,
+                    )
+                ],
+                pnl_mark_signal=Microprice(instrument, exclude_own_orders=True),
+                pnl_monitor_params={
+                    "drawdown_reduce": 500,
+                    "drawdown_shutdown": 1000,
+                    "pnl_mark_resume_delay_seconds": 0,
+                },
+                max_short_position=10_000,
+            )
+            bad_sim = StrategySimulation(
+                strategy=bad_strategy,
+                market_data_root=self.FIXTURES / "market_data",
+                start_ns=start_ns,
+                end_ns=end_ns,
+                output=bad_output,
+                simulator=SimulatorConfig(
+                    instrument,
+                    submit_latency_to_md_ms=400,
+                    cancel_latency_to_md_ms=400,
+                ),
+                instruments=[instrument],
+                tick_sizes={instrument: 0.000001},
+            )
+            with self.assertRaises(Exception) as ctx:
+                bad_sim.run(self.REPO_ROOT, cargo=cargo)
+            self.assertIn("PENDLE is an AMM pool", str(ctx.exception))
 
 
 if __name__ == "__main__":

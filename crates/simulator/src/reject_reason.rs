@@ -15,6 +15,8 @@ pub enum RejectReason {
     OrderAlreadyFilled,
     /// A replace whose parent had already left the book.
     ReplacedOrderGone,
+    /// A passive or resting order on an AMM venue that only accepts IOC swaps.
+    PassiveOrderUnsupported,
 }
 
 impl RejectReason {
@@ -31,6 +33,7 @@ impl RejectReason {
             Self::UnknownSimulatedOrder => "unknown_simulated_order",
             Self::OrderAlreadyFilled => ORDER_ALREADY_FILLED_REASON,
             Self::ReplacedOrderGone => REPLACED_ORDER_GONE_REASON,
+            Self::PassiveOrderUnsupported => "passive_order_unsupported",
         }
     }
 }
@@ -42,7 +45,9 @@ impl RejectReason {
         use monte_execution::RejectReason as Execution;
         let id = self.id().to_owned();
         match self {
-            Self::DuplicateSimulatedOrder => Execution::InvalidOrder(id),
+            Self::DuplicateSimulatedOrder | Self::PassiveOrderUnsupported => {
+                Execution::InvalidOrder(id)
+            }
             Self::MaximumOrderNotional | Self::InvalidAmendQuantity => Execution::InvalidSize(id),
             Self::InvalidTick => Execution::InvalidPrice(id),
             Self::PostOnlyWouldCrossSimulatedLiquidity

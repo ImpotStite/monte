@@ -513,6 +513,14 @@ fn validate_quoter_venue_rules(
         .as_str()
         .split_once('.')
         .map_or(instrument.as_str(), |(venue, _)| venue);
+    if venue == "PENDLE" {
+        errors.push(ValidationError::new(
+            path.to_owned(),
+            "PENDLE is an AMM pool that only accepts IOC swaps and does not support a Quoter; \
+             use an Aggressor on PENDLE or quote on PENDLELOB",
+        ));
+        return;
+    }
     let capabilities = venue_capabilities(venue);
     if quoter.price_change_mode == PriceChangeMode::Modify {
         let message = crate::based::spot_modify_error(venue, instrument.as_str())
