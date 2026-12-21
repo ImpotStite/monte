@@ -63,6 +63,8 @@ impl Drop for EnvGuard {
     fn drop(&mut self) {
         self.saved
             .iter()
+            // A test can override a helper default for the same variable.
+            .rev()
             .for_each(|(key, value)| set(key, value.as_deref()));
     }
 }
@@ -553,6 +555,9 @@ pub(crate) fn with_recorder_env<T: serde::Serialize>(
         ("SEGMENT_SECONDS", None),
         ("AVRO_CODEC", Some("null")),
         ("AVRO_ZSTD_LEVEL", None),
+        // Scripted frames can wait for the environment lock and earlier
+        // recorder runs. Keep their trades fresh unless a test overrides this.
+        ("INITIAL_LOOKBACK_SECONDS", Some("60")),
         ("MARKET_DATA_NATS_URL", None),
         ("NATS_URL", None),
         ("NATS_ADDR", None),

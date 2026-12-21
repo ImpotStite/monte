@@ -659,7 +659,8 @@ fn records_and_replays_sbe_spot_and_perp() {
     use crate::gate::sbe::test_encode::{encode_futures_trades, encode_obu, encode_spot_trade};
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let now_us = chrono::Utc::now().timestamp_micros();
+    // Simulate a wait longer than the production lookback without sleeping.
+    let now_us = (chrono::Utc::now() - chrono::Duration::seconds(10)).timestamp_micros();
     let t1_us = now_us + 100;
     let t1_pub_us = t1_us + 300;
     let t2_us = now_us + 200;
