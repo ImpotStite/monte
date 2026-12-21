@@ -255,6 +255,20 @@ pub struct ActorOrderEvent {
 }
 
 pub trait Actor {
+    /// A conservative interval where a valid, single valuation in Normal
+    /// mode produces no intents for this position and these resting orders.
+    /// Only stateless Actors independent of the book in this interval opt in.
+    fn hold_range(
+        &self,
+        _fair: f64,
+        _position: f64,
+        _tick: f64,
+        _rules: OrderSizeRules,
+        _orders: &[RestingOrder],
+    ) -> Option<std::ops::RangeInclusive<f64>> {
+        None
+    }
+
     fn id(&self) -> &ActorId;
     fn on_signal_update(&self, ctx: &ActorContext) -> Vec<OrderIntent>;
     fn on_signal_valid_update(&self, ctx: &ActorContext) -> Vec<OrderIntent>;
@@ -537,6 +551,77 @@ mod tests {
         assert_eq!(allowed(&params, 0.1, Some(-0.3)), (true, false));
         // Both at their limits on opposite sides: neither side quotes.
         assert_eq!(allowed(&params, 0.4, Some(-0.3)), (false, false));
+    }
+
+    #[test]
+    fn hold_range_only_suppresses_empty_decisions() {
+        let mut checked = 0;
+        for maintain in [0.2, 0.4, 0.6, 0.8] {
+            for improve in [0.2, 0.4, 0.6, 0.8, 1.0] {
+                let quoter = Quoter::with_price_change_mode_prop_improve_and_post_only(
+                    sample_actor_params("quoter"),
+                    maintain,
+                    improve,
+                    QuoterPriceChangeMode::CancelAndSubmit,
+                    true,
+                );
+                for position in [-100_000.0, -500.0, 0.0, 500.0, 100_000.0] {
+                    let mut context = ctx(position, StrategyMode::Normal, true, Vec::new());
+                    let orders: Vec<_> = quoter
+                        .on_signal_update(&context)
+                        .into_iter()
+                        .filter_map(|intent| match intent {
+                            OrderIntent::SubmitLimit {
+                                side,
+                                price,
+                                quantity,
+                                ..
+                            } => Some(resting_order(side, price, quantity / 2.0)),
+                            _ => None,
+                        })
+                        .collect();
+                    let range = quoter
+                        .hold_range(
+                            100.0,
+                            position,
+                            context.tick_size,
+                            context.order_rules,
+                            &orders,
+                        )
+                        .unwrap();
+                    context.resting_orders = Cow::Owned(orders);
+                    for i in 0..=100 {
+                        let price =
+                            range.start() + (range.end() - range.start()) * i as f64 / 100.0;
+                        context.fair_value.value = SignalValue::Number(price);
+                        assert!(quoter.on_signal_update(&context).is_empty());
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 10_100);
+    }
+
+    #[test]
+    fn hold_range_excludes_pending_duplicate_and_untradable_quotes() {
+        let quoter = Quoter::new(sample_actor_params("quoter"), 0.5);
+        let mut orders = vec![
+            resting_order(Side::Buy, 99.98, 1000.0),
+            resting_order(Side::Sell, 100.02, 1000.0),
+        ];
+        let mut rules = OrderSizeRules::default();
+        let hold =
+            |rules, orders: &[RestingOrder]| quoter.hold_range(100.0, 0.0, 0.01, rules, orders);
+        assert!(hold(rules, &orders).unwrap().contains(&100.0));
+        rules.min_notional = 100_000.0;
+        assert!(hold(rules, &orders).is_none());
+        rules.min_notional = 0.0;
+        orders.push(orders[0].clone());
+        assert!(hold(rules, &orders).is_none());
+        orders.pop();
+        orders[1].status = ActorOrderStatus::PendingCancel;
+        assert!(hold(rules, &orders).is_none());
     }
 
     #[test]

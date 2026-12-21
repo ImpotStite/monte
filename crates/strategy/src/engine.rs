@@ -1279,17 +1279,28 @@ impl StrategyEngine {
             }
         };
         self.sync_resting_orders_if_dirty();
-        #[cfg(feature = "profiling")]
-        let actor_start = profile_start(self.profile.enabled());
-        let order_intents = self.strategy.collect_actor_intents_from_updates_and_books(
-            fair_values,
-            books,
-            notifications,
-            force_all,
-            &first_books,
-        );
-        #[cfg(feature = "profiling")]
-        record_profile_counter(&mut self.profile.actor_intents, actor_start);
+        // Skip only the Actor. Even an empty intent list can release
+        // deferred cancels and prune ended orders in the order manager.
+        let order_intents = if matches!(signal_notifications, CycleNotifications::Omit(_))
+            && !force_all
+            && first_books.is_empty()
+            && self.strategy.holds_quotes(fair_values)
+        {
+            Vec::new()
+        } else {
+            #[cfg(feature = "profiling")]
+            let actor_start = profile_start(self.profile.enabled());
+            let intents = self.strategy.collect_actor_intents_from_updates_and_books(
+                fair_values,
+                books,
+                notifications,
+                force_all,
+                &first_books,
+            );
+            #[cfg(feature = "profiling")]
+            record_profile_counter(&mut self.profile.actor_intents, actor_start);
+            intents
+        };
         #[cfg(feature = "profiling")]
         let order_manager_start = profile_start(self.profile.enabled());
         let order_requests = match self.apply_intents_with_books(order_intents.clone(), timestamp, books) {

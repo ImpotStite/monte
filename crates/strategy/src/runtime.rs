@@ -187,6 +187,7 @@ impl GlobalPositionProjector {
 pub struct StrategyRuntime {
     pub state: StrategyState,
     actors: Vec<ActorSlot>,
+    quote_hold: Option<(f64, std::ops::RangeInclusive<f64>)>,
     positions_by_instrument: BTreeMap<InstrumentId, f64>,
     starting_positions_by_instrument: BTreeMap<InstrumentId, f64>,
     global_position_projectors: BTreeMap<String, GlobalPositionProjector>,
@@ -344,6 +345,7 @@ impl StrategyRuntime {
         Self {
             state,
             actors: Vec::new(),
+            quote_hold: None,
             positions_by_instrument: BTreeMap::new(),
             starting_positions_by_instrument: BTreeMap::new(),
             global_position_projectors: BTreeMap::new(),
@@ -395,6 +397,7 @@ impl StrategyRuntime {
     }
 
     pub fn add_actor(&mut self, actor: ActorSlot) {
+        self.quote_hold = None;
         self.actors.push(actor);
     }
 
@@ -403,6 +406,7 @@ impl StrategyRuntime {
     }
 
     pub(crate) fn actors_mut(&mut self) -> &mut [ActorSlot] {
+        self.quote_hold = None;
         &mut self.actors
     }
 
@@ -479,7 +483,49 @@ impl StrategyRuntime {
             .find(|slot| slot.actor.id() == actor_id && &slot.instrument == instrument)
     }
 
+    pub(crate) fn holds_quotes(
+        &mut self,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+    ) -> bool {
+        let [slot] = self.actors.as_slice() else {
+            return false;
+        };
+        if self.state.mode != StrategyMode::Normal
+            || slot.bid_valuation.is_some()
+            || slot.ask_valuation.is_some()
+            || slot.global_position_projector.is_some()
+        {
+            return false;
+        }
+        let Some(fair) = fair_values
+            .get(&slot.valuation)
+            .filter(|snapshot| snapshot.is_valid)
+            .and_then(|snapshot| snapshot.value.as_f64())
+        else {
+            return false;
+        };
+        let position = self.position_for_instrument(&slot.instrument);
+        if let Some((prior, range)) = &self.quote_hold
+            && position == *prior
+            && range.contains(&fair)
+        {
+            return true;
+        }
+        self.quote_hold = slot
+            .actor
+            .hold_range(
+                fair,
+                position,
+                slot.tick_size,
+                slot.order_rules,
+                &slot.resting_orders,
+            )
+            .map(|range| (position, range));
+        self.quote_hold.is_some()
+    }
+
     pub fn sync_resting_orders(&mut self, order_manager: &OrderManager) {
+        self.quote_hold = None;
         for slot in &mut self.actors {
             slot.resting_orders =
                 order_manager.resting_orders_for(slot.actor.id(), &slot.instrument);

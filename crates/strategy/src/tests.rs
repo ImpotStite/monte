@@ -7896,3 +7896,43 @@ fn group_fill_applies_inventory_and_fee_once_and_records_ambiguous_attribution()
         10.
     );
 }
+
+#[test]
+fn batch_quote_hold_requires_current_orders_position_mode_and_valuation() {
+    let order = |side, price| RestingOrder {
+        internal_order_id: InternalOrderId::from(format!("resting-{price}")),
+        side,
+        price,
+        remaining_quantity: 500.0,
+        filled_quantity: 500.0,
+        status: ActorOrderStatus::Resting,
+        parent_internal_order_id: None,
+        modify_group: None,
+    };
+    let (mut runtime, mut values) = side_valuation_runtime(
+        100.0,
+        true,
+        vec![order(Side::Buy, 99.98), order(Side::Sell, 100.02)],
+    );
+    assert!(!runtime.holds_quotes(&values));
+    runtime.actors_mut()[0].ask_valuation = None;
+    assert!(runtime.holds_quotes(&values));
+    let id = SignalId::from("Midpoint:fair");
+    values.insert(id.clone(), fair_value(100.001, true));
+    assert!(runtime.holds_quotes(&values));
+    values.insert(id.clone(), fair_value(100.001, false));
+    assert!(!runtime.holds_quotes(&values));
+    values.insert(id.clone(), fair_value(101.0, true));
+    assert!(!runtime.holds_quotes(&values));
+    values.insert(id, fair_value(100.0, true));
+    assert!(runtime.holds_quotes(&values));
+    runtime.state.mode = StrategyMode::Stopped;
+    assert!(!runtime.holds_quotes(&values));
+    runtime.state.mode = StrategyMode::Normal;
+    runtime.set_position_for_instrument("KURU1.MONUSDC", 100_000.0);
+    assert!(!runtime.holds_quotes(&values));
+    runtime.set_position_for_instrument("KURU1.MONUSDC", 0.0);
+    assert!(runtime.holds_quotes(&values));
+    runtime.sync_resting_orders(&OrderManager::new("test"));
+    assert!(!runtime.holds_quotes(&values));
+}
