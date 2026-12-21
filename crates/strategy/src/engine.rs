@@ -30,12 +30,25 @@ use std::fmt;
 pub struct SharedFeeds<'a> {
     data: &'a MarketDataEngine,
     all_valid: bool,
+    marks: Option<&'a BTreeMap<InstrumentId, f64>>,
 }
 
 impl<'a> SharedFeeds<'a> {
     pub fn for_batch(data: &'a MarketDataEngine) -> Self {
         let all_valid = data.feeds.indices().all(|i| data.feeds.is_valid_at(i));
-        Self { data, all_valid }
+        Self {
+            data,
+            all_valid,
+            marks: None,
+        }
+    }
+
+    /// Borrow marks already resolved for this snapshot. Only use for cases
+    /// with identical instrument-to-signal mappings. The caller retains the
+    /// marks for recording instead of receiving them in each cycle.
+    pub fn with_pnl_marks(mut self, marks: &'a BTreeMap<InstrumentId, f64>) -> Self {
+        self.marks = Some(marks);
+        self
     }
 }
 
@@ -44,6 +57,7 @@ impl<'a> From<&'a MarketDataEngine> for SharedFeeds<'a> {
         Self {
             data,
             all_valid: false,
+            marks: None,
         }
     }
 }
@@ -1147,17 +1161,24 @@ impl StrategyEngine {
         #[cfg(feature = "profiling")]
         let cycle_start = profile_start(self.profile.enabled());
         let prior_mode = self.strategy.state.mode;
-        let pnl_mark_values = self.pnl_mark_values_from(fair_values);
-        let metrics = self.mark_to_pnl_mark_values(pnl_mark_values.as_ref(), timestamp);
+        let shared_marks = match &books {
+            CycleBooks::Shared { feeds, .. } => feeds.marks,
+            CycleBooks::Deferred => None,
+        };
+        let pnl_mark_values = if shared_marks.is_some() {
+            None
+        } else {
+            self.pnl_mark_values_from(fair_values)
+        };
+        let marks = shared_marks.or(pnl_mark_values.as_ref());
+        let metrics = self.mark_to_pnl_mark_values(marks, timestamp);
         // After the marks, whose pause and resume it overrides, and before the
         // Actors, so they see the mode it sets. Only here: an order event's
         // cycle is for that order, and a boundary is not one of its events.
         self.strategy.state.apply_trading_hours(timestamp);
         // After the marks too, which may have just entered `ReducePosition`.
-        self.strategy.stop_reduce_position_when_flat(
-            self.order_manager.has_open_orders(),
-            pnl_mark_values.as_ref(),
-        );
+        self.strategy
+            .stop_reduce_position_when_flat(self.order_manager.has_open_orders(), marks);
         let metrics = metrics.map(|metrics| StrategyMetrics {
             mode: self.strategy.state.mode,
             ..metrics

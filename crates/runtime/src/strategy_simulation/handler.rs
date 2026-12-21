@@ -15,6 +15,20 @@ use monte_strategy::{
 use anyhow::{Result, anyhow};
 use std::collections::{BTreeMap, BTreeSet};
 
+fn update_last_marks(
+    last: &mut Option<BTreeMap<InstrumentId, f64>>,
+    valuations: &BTreeMap<InstrumentId, f64>,
+) {
+    match last {
+        Some(last) if last.keys().eq(valuations.keys()) => {
+            for (last, value) in last.values_mut().zip(valuations.values()) {
+                *last = *value;
+            }
+        }
+        last => *last = Some(valuations.clone()),
+    }
+}
+
 pub(crate) struct SimulationReplayHandler {
     pub(crate) runner:
         StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, SimulationPostTradeSink>,
@@ -178,14 +192,7 @@ impl SimulationReplayHandler {
         let Some(valuations) = valuations else {
             return;
         };
-        match &mut self.last_pnl_marks {
-            Some(last) if last.keys().eq(valuations.keys()) => {
-                for (last, value) in last.values_mut().zip(valuations.values()) {
-                    *last = *value;
-                }
-            }
-            last => *last = Some(valuations.clone()),
-        }
+        update_last_marks(&mut self.last_pnl_marks, valuations);
     }
 
     fn record_latest_pnl_marks_from_engine(&mut self) {
@@ -424,6 +431,7 @@ impl SimulationStrategyCase {
         timestamp: Timestamp,
         cycle: &mut StrategyEngineCycle,
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        shared_marks: Option<&BTreeMap<InstrumentId, f64>>,
     ) {
         record_latest_metrics_and_state(
             timestamp,
@@ -436,6 +444,8 @@ impl SimulationStrategyCase {
         // Warmup cycles can be empty even with valid snapshots.
         if let Some(marks) = cycle.pnl_mark_values.take() {
             self.last_pnl_marks = Some(marks);
+        } else if let Some(marks) = shared_marks {
+            update_last_marks(&mut self.last_pnl_marks, marks);
         } else {
             self.record_latest_pnl_marks_from(fair_values);
         }
@@ -550,6 +560,8 @@ pub(crate) struct MultiSimulationReplayHandler {
     /// reason: `books()` runs just as often, and a reference feed's book is
     /// never looked up.
     actor_instruments: Vec<InstrumentId>,
+    // Case configuration stays fixed for the lifetime of a replay.
+    share_pnl_marks: bool,
     pub(crate) start_ns: Timestamp,
     pub(crate) packets_in_window: usize,
     #[cfg(feature = "profiling")]
@@ -583,9 +595,14 @@ impl MultiSimulationReplayHandler {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+        let share_pnl_marks = cases.len() > 1
+            && cases.iter().skip(1).all(|case| {
+                case.runner.engine.pnl_mark_signals == cases[0].runner.engine.pnl_mark_signals
+            });
         Self {
             market_data,
             cases,
+            share_pnl_marks,
             fair_value_signal_ids,
             actor_instruments,
             start_ns,
@@ -722,7 +739,7 @@ impl MultiSimulationReplayHandler {
                         case.name
                     )
                 })?;
-            case.record_strategy_cycle(timestamp, &mut cycle, &fair_values);
+            case.record_strategy_cycle(timestamp, &mut cycle, &fair_values, None);
         }
         Ok(())
     }
@@ -732,11 +749,12 @@ impl MultiSimulationReplayHandler {
         timestamp: Timestamp,
         cycles: &mut [StrategyEngineCycle],
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        shared_marks: Option<&BTreeMap<InstrumentId, f64>>,
     ) {
         for (case, cycle) in self.cases.iter_mut().zip(cycles.iter_mut()) {
             #[cfg(feature = "profiling")]
             let record_start = profile_start(self.profile.enabled());
-            case.record_strategy_cycle(timestamp, cycle, fair_values);
+            case.record_strategy_cycle(timestamp, cycle, fair_values, shared_marks);
             #[cfg(feature = "profiling")]
             record_profile_counter(&mut self.profile.record_strategy_cycle, record_start);
         }
@@ -748,6 +766,7 @@ impl MultiSimulationReplayHandler {
         trigger: ActionTriggerType,
         tail_context: &str,
         mut cycles: Vec<StrategyEngineCycle>,
+        shared_marks: Option<&BTreeMap<InstrumentId, f64>>,
         fair_values: BTreeMap<SignalId, SignalSnapshot>,
     ) -> Result<()> {
         let tail_notifications = self.market_data.on_before_end_of_packet();
@@ -756,7 +775,7 @@ impl MultiSimulationReplayHandler {
             {
                 self.profile.empty_signal_tails += 1;
             }
-            self.record_strategy_cycles(timestamp, &mut cycles, &fair_values);
+            self.record_strategy_cycles(timestamp, &mut cycles, &fair_values, shared_marks);
         } else {
             let tail_fair_values = self.snapshots();
             let tail_books = self.books();
@@ -779,13 +798,24 @@ impl MultiSimulationReplayHandler {
                         )
                     })?;
             }
-            self.record_strategy_cycles(timestamp, &mut cycles, &tail_fair_values);
+            // A tail can change or invalidate the mark. Never reuse the pre-tail value.
+            self.record_strategy_cycles(timestamp, &mut cycles, &tail_fair_values, None);
         }
         Ok(())
     }
 }
 
 impl MultiSimulationReplayHandler {
+    fn shared_marks(
+        &self,
+        snapshots: &BTreeMap<SignalId, SignalSnapshot>,
+    ) -> Option<BTreeMap<InstrumentId, f64>> {
+        if !self.share_pnl_marks {
+            return None;
+        }
+        self.cases[0].runner.engine.pnl_mark_values_from(snapshots)
+    }
+
     /// Runs the strategy step of a time-clock tick, shared by lookahead and
     /// event-loop replay; callers wrap it with their venue steps.
     fn run_strategy_time_clock(&mut self, tick: &ClockTick) -> Result<()> {
@@ -796,7 +826,11 @@ impl MultiSimulationReplayHandler {
             .on_time_clock(tick.timestamp_ns, &tick.time_clock_intervals_ns);
         let fair_values = self.snapshots();
         let books = self.books();
+        let marks = self.shared_marks(&fair_values);
         let feeds = monte_strategy::SharedFeeds::for_batch(&self.market_data);
+        let feeds = marks
+            .as_ref()
+            .map_or(feeds, |marks| feeds.with_pnl_marks(marks));
         let mut cycles = Vec::with_capacity(self.cases.len());
         for case in &mut self.cases {
             let cycle = case
@@ -823,6 +857,7 @@ impl MultiSimulationReplayHandler {
             ActionTriggerType::TimeClock,
             "time clock tail",
             cycles,
+            marks.as_ref(),
             fair_values,
         )?;
 
@@ -845,7 +880,11 @@ impl MultiSimulationReplayHandler {
         let signal_notifications = self.market_data.on_packet_signal_notifications(packet);
         let fair_values = self.snapshots();
         let books = self.books();
+        let marks = self.shared_marks(&fair_values);
         let feeds = monte_strategy::SharedFeeds::for_batch(&self.market_data);
+        let feeds = marks
+            .as_ref()
+            .map_or(feeds, |marks| feeds.with_pnl_marks(marks));
         let mut cycles = Vec::with_capacity(self.cases.len());
         for case in &mut self.cases {
             let cycle = case
@@ -872,6 +911,7 @@ impl MultiSimulationReplayHandler {
             ActionTriggerType::EndOfPacket,
             "packet tail",
             cycles,
+            marks.as_ref(),
             fair_values,
         )?;
 

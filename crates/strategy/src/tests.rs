@@ -7078,6 +7078,39 @@ fn an_accept_and_fill_polled_together_run_the_actors_once_after_both() {
 }
 
 #[test]
+fn borrowed_batch_marks_preserve_independent_inventory_and_cycle_outputs() {
+    let shared = &runner_with_two_resting_quotes(true).0.engine.market_data;
+    let mut ordinary = runner_with_two_resting_quotes(true).0.engine;
+    let mut borrowed = runner_with_two_resting_quotes(true).0.engine;
+    let snapshots = shared.signal_snapshots_for(ordinary.fair_value_signal_ids());
+    let books = shared.aggregate_books_for(ordinary.actor_instruments());
+    let marks = ordinary.pnl_mark_values_from(&snapshots).unwrap();
+    let feeds = SharedFeeds::for_batch(shared);
+    for (time, position) in [(10, 0.0), (11, 10.0), (12, -10.0)] {
+        for engine in [&mut ordinary, &mut borrowed] {
+            engine
+                .strategy
+                .set_position_for_instrument("KURU1.MONUSDC", position);
+        }
+        let mut expected = ordinary
+            .on_shared_market_data_cycle(time, 0, &[], &snapshots, &books, feeds)
+            .unwrap();
+        let actual = borrowed
+            .on_shared_market_data_cycle(
+                time,
+                0,
+                &[],
+                &snapshots,
+                &books,
+                feeds.with_pnl_marks(&marks),
+            )
+            .unwrap();
+        assert_eq!(expected.pnl_mark_values.take().as_ref(), Some(&marks));
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
 fn pnl_mark_values_from_rejects_non_finite_marks() {
     let config = StrategyConfig::from_json(
         r#"
