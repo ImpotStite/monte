@@ -337,6 +337,7 @@ mod tests {
             target_base_quantity: None,
             network: None,
             account_address: None,
+            vault_address: None,
             shutdown_grace_secs: None,
             max_order_quantity: None,
             max_order_quote_notional: None,

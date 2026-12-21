@@ -6,7 +6,9 @@
 //! `leverage` (main-dex perps) or `target_base_quantity` (HIP-4 outcomes). The
 //! only secret is `STRATEGY_PRIVATE_KEY`, from the `--secrets-env` file: it
 //! signs every action. It is the account's own key, or an API wallet the
-//! account approved, with the account in `account_address`. Startup refuses a
+//! account approved, with the account in `account_address`; a sub-account or
+//! vault, which has no key of its own, is named in `vault_address` and traded
+//! with the master's key or API wallet. Startup refuses a
 //! key or an account another live strategy holds. Perps need USDC in the perp
 //! balance (cross margin, leverage set at startup); HIP-4 outcomes are fully
 //! collateralized in spot USDC (`spotClearinghouseState`).
@@ -44,12 +46,13 @@ pub fn hyperliquid_network(venue: &HyperliquidVenueConfig) -> HyperliquidNetwork
     }
 }
 
-/// The account the strategy trades, lowercase: `account_address`, or the
-/// signing key's own address.
+/// The account the strategy trades, lowercase: `vault_address`, else
+/// `account_address`, else the signing key's own address.
 pub fn hyperliquid_account(venue: &HyperliquidVenueConfig, key_address: &str) -> String {
     venue
-        .account_address
+        .vault_address
         .as_deref()
+        .or(venue.account_address.as_deref())
         .unwrap_or(key_address)
         .to_ascii_lowercase()
 }
@@ -96,6 +99,7 @@ pub fn build_hyperliquid_live_venue(
         mainnet: network == HyperliquidNetwork::Mainnet,
         private_key_hex,
         account: Some(account),
+        vault_address: venue.vault_address.clone(),
         leverage,
         skip_dead_man_arm: false,
         dms_refusal_policy: None,

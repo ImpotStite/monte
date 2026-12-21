@@ -137,6 +137,12 @@ pub struct HyperliquidLiveConfig {
     /// The account traded, when the key is an API wallet the account
     /// approved; `None` when the key is the account's own.
     pub account: Option<String>,
+    /// The sub-account or vault traded, when the strategy trades one:
+    /// Hyperliquid's `vaultAddress`, hashed into and sent with every action.
+    /// The key is then the master account's own key or an API wallet the
+    /// master approved; orders, fills, position and rate limit are read at
+    /// this address, and `account` is not used.
+    pub vault_address: Option<String>,
     /// Cross-margin leverage for a perp, e.g. `Some(5)` for 5x. Startup sets it
     /// on the account, so every order is margined at it. Must be `None` for
     /// fully-collateralized HIP-4 outcomes.
@@ -222,15 +228,19 @@ pub(crate) fn spawn_live_venue_with_heartbeat(
 fn start(
     runtime: &tokio::runtime::Runtime,
     config: HyperliquidLiveConfig,
-    signer: HyperliquidSigner,
+    mut signer: HyperliquidSigner,
     limits: RecoveryLimits,
     heartbeat_interval: Duration,
     commands: mpsc::Receiver<WorkerCommand>,
     output: WorkerOutput,
 ) -> Result<Session, String> {
+    if let Some(vault) = config.vault_address.as_deref() {
+        signer.trade_vault(vault)?;
+    }
     let account = config
-        .account
+        .vault_address
         .clone()
+        .or_else(|| config.account.clone())
         .unwrap_or_else(|| signer.address_hex())
         .to_ascii_lowercase();
     let rest = Rest::new(&config.api_url, account.clone())?;

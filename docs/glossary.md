@@ -436,7 +436,8 @@ telemetry, and accepting control commands, but not trading.
   wallet per venue.
 - **API wallet**: a key a Hyperliquid account approves to trade for it, but
   not withdraw. It is the strategy's `STRATEGY_PRIVATE_KEY`, and
-  `account_address` names the account. Hyperliquid's own term.
+  `account_address` names the master account when trading it directly. For a
+  sub-account or vault, `vault_address` names the account traded. Hyperliquid's own term.
   - Replaces: agent wallet.
 
 ## Hosts

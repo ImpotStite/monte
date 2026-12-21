@@ -487,6 +487,32 @@ fn venues_sharing_a_key_are_refused_only_where_their_nonces_collide() {
     );
 }
 
+#[test]
+fn hyperliquid_distinct_api_wallets_cannot_share_a_vault_balance() {
+    use serde_json::json;
+    const VAULT: &str = "0x076c54ad0d44620723cf7a3280455a09382478bb";
+    let venue = |n: usize, coin: &str| {
+        let key = format!("MULTI_VENUE_HL_TEST_KEY_{n}");
+        // Distinct test keys under names only this test reads.
+        unsafe { std::env::set_var(&key, format!("0x{n:064x}")) };
+        json!({"type": "Hyperliquid", "instrument": format!("HYPERLIQUID.{coin}USDCP"),
+               "native_id": coin, "tick_size": 1, "leverage": 5,
+               "private_key_env": key, "vault_address": VAULT})
+    };
+    let json = two_venue_config_json()
+        .replace(KURU2, "HYPERLIQUID.ETHUSDCP")
+        .replace(CRYSTAL, "HYPERLIQUID.BTCUSDCP");
+    let mut config: serde_json::Value = serde_json::from_str(&json).unwrap();
+    config["venues"] = json!([venue(1, "ETH"), venue(2, "BTC")]);
+    let config = RuntimeConfig::from_json(&config.to_string()).unwrap();
+    let error = refuse_shared_signers(&config).unwrap_err().to_string();
+    assert!(
+        error.contains(&format!("share one balance (vault_address {VAULT})")),
+        "{error}"
+    );
+    assert!(!error.contains("nonce"), "{error}");
+}
+
 /// Two Bitget perpetuals of one strategy whose API keys trade `uids`, on a fake
 /// REST API that names each key's account and keeps every request line.
 fn two_bitget_venues(uids: [&'static str; 2]) -> (RuntimeConfig, Arc<Mutex<Vec<String>>>) {

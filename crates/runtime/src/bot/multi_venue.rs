@@ -865,6 +865,19 @@ fn refuse_shared_signers(config: &RuntimeConfig) -> Result<(), CliError> {
                     "{count} Bitget venues trade one account ({uid}); give each its own"
                 )));
             }
+            if let Some(account) = address.strip_prefix("hyperliquid:account:") {
+                let field = if venues.iter().any(|venue| {
+                    matches!(venue, VenueConfig::Hyperliquid(hl) if hl.vault_address.is_some())
+                }) {
+                    "vault_address"
+                } else {
+                    "account_address"
+                };
+                return Err(CliError::Live(format!(
+                    "{} Hyperliquid venues share one balance ({field} {account}). Give each venue its own account.",
+                    venues.len()
+                )));
+            }
             let names: Vec<_> = venues
                 .iter()
                 .map(|venue| {
@@ -889,11 +902,6 @@ fn refuse_shared_signers(config: &RuntimeConfig) -> Result<(), CliError> {
                         }
                         VenueConfig::Polymarket(_) if address.starts_with("polymarket:funder:") => {
                             "funder_address"
-                        }
-                        VenueConfig::Hyperliquid(_)
-                            if address.starts_with("hyperliquid:account:") =>
-                        {
-                            "account_address"
                         }
                         VenueConfig::Ondo(_) if address.starts_with("ondo:account:") => {
                             "account_id"

@@ -3183,10 +3183,37 @@ fn live_config(socket: &MockSocket, api: &MockApi) -> HyperliquidLiveConfig {
         mainnet: true,
         private_key_hex: KEY.to_owned(),
         account: None,
+        vault_address: None,
         leverage: Some(5),
         skip_dead_man_arm: false,
         dms_refusal_policy: Some(DmsRefusalPolicy::Strict),
     }
+}
+
+/// Trading a sub-account: its address rides on every signed action as
+/// `vaultAddress`, and the session subscribes to its orders and fills, not
+/// the key's.
+#[test]
+fn the_live_venue_trades_a_sub_account_when_told_to() {
+    const VAULT: &str = "0x076c54ad0d44620723cf7a3280455a09382478bb";
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    let mut config = live_config(&socket, &api);
+    config.vault_address = Some(VAULT.to_owned());
+    let mut venue = spawn(config, Duration::from_secs(1)).unwrap();
+    let leverage = api.expect_action("updateLeverage");
+    assert_eq!(leverage["action"]["type"], "updateLeverage");
+    assert_eq!(leverage["vaultAddress"], VAULT);
+    for kind in ["orderUpdates", "userFills"] {
+        let subscribe = socket.expect(kind);
+        assert_eq!(subscribe["subscription"]["user"], VAULT);
+    }
+    venue
+        .submit(submit("o1", Side::Buy, 60_000.0, 0.003))
+        .unwrap();
+    let post = socket.expect("order");
+    assert_eq!(post["request"]["payload"]["vaultAddress"], VAULT);
+    assert_eq!(action(&post)["orders"][0]["a"], 1);
 }
 
 fn spawn(
@@ -3922,6 +3949,7 @@ fn hyperliquid_testnet_takes_our_signed_orders_and_cancels() {
         mainnet: false,
         private_key_hex: key.clone(),
         account: std::env::var("HYPERLIQUID_TESTNET_ACCOUNT").ok(),
+        vault_address: None,
         leverage: Some(2),
         skip_dead_man_arm: false,
         dms_refusal_policy: None,
@@ -3968,6 +3996,7 @@ fn hyperliquid_testnet_takes_our_modifies() {
         mainnet: false,
         private_key_hex: key.clone(),
         account: std::env::var("HYPERLIQUID_TESTNET_ACCOUNT").ok(),
+        vault_address: None,
         leverage: Some(2),
         skip_dead_man_arm: false,
         dms_refusal_policy: None,
@@ -4089,6 +4118,7 @@ fn hyperliquid_live_hip4_outcome_orders_modifies_and_cancels() {
         mainnet,
         private_key_hex: key,
         account,
+        vault_address: None,
         leverage: None,
         skip_dead_man_arm: false,
         dms_refusal_policy: None,
@@ -5050,6 +5080,7 @@ fn hip4_live_config(socket: &MockSocket, api: &MockApi) -> HyperliquidLiveConfig
         mainnet: true,
         private_key_hex: KEY.to_owned(),
         account: None,
+        vault_address: None,
         leverage: None,
         skip_dead_man_arm: false,
         dms_refusal_policy: Some(DmsRefusalPolicy::Strict),

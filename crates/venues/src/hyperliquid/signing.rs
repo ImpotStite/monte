@@ -2,8 +2,9 @@
 //! nonces every signature depends on.
 //!
 //! An action is signed as Hyperliquid's SDK signs it: hash the action's
-//! MessagePack bytes, the action nonce (big-endian u64), a vault flag (0, as
-//! we trade the account itself), and an optional `expiresAfter`; then sign an
+//! MessagePack bytes, the action nonce (big-endian u64), a vault flag (1 and
+//! the address when the strategy trades a sub-account or vault, else 0), and
+//! an optional `expiresAfter`; then sign an
 //! EIP-712 "phantom agent" `Agent(string source,bytes32 connectionId)` over
 //! that hash, `source` `a` on mainnet and `b` on testnet, in the `Exchange`
 //! domain on chain 1337.
@@ -30,7 +31,7 @@
 use super::wire::Wire;
 use crate::evm::abi::{Word, keccak_signature};
 use crate::evm::eip712::{Eip712Domain, struct_hash_with_type_hash, typed_data_digest};
-use crate::evm::hex::{address_hex, push_hex_prefixed};
+use crate::evm::hex::{address_hex, parse_address, push_hex_prefixed};
 use crate::evm::signer::EvmLocalSigner;
 use sha3::{Digest, Keccak256};
 use std::collections::{HashMap, VecDeque};
@@ -76,6 +77,9 @@ pub(crate) struct SignedAction {
     pub action: Wire,
     pub nonce: u64,
     pub signature: Signature,
+    /// The sub-account or vault the action is for, lowercase, when the
+    /// signer trades one: Hyperliquid's `vaultAddress`.
+    pub vault_address: Option<String>,
 }
 
 impl SignedAction {
@@ -86,7 +90,10 @@ impl SignedAction {
             ("action", self.action.clone()),
             ("nonce", Wire::UInt(self.nonce)),
             ("signature", self.signature.wire()),
-            ("vaultAddress", Wire::Nil),
+            (
+                "vaultAddress",
+                self.vault_address.as_deref().map_or(Wire::Nil, Wire::str),
+            ),
             ("expiresAfter", Wire::Nil),
         ])
     }
@@ -100,14 +107,26 @@ impl SignedAction {
         self.action.write_json(out);
         let _ = write!(out, r#","nonce":{},"signature":"#, self.nonce);
         self.signature.write_json(out);
-        out.push_str(r#","vaultAddress":null,"expiresAfter":null}"#);
+        match &self.vault_address {
+            Some(vault) => {
+                out.push_str(r#","vaultAddress":""#);
+                out.push_str(vault);
+                out.push_str(r#"","expiresAfter":null}"#);
+            }
+            None => out.push_str(r#","vaultAddress":null,"expiresAfter":null}"#),
+        }
     }
 }
 
 /// The key that signs this strategy's actions: the account's own key, or an
-/// API wallet the account approved.
+/// API wallet the account approved. With [`Self::trade_vault`], every action
+/// is for a sub-account or vault of that account instead.
 pub(crate) struct HyperliquidSigner {
     key: EvmLocalSigner,
+    /// The sub-account or vault traded, hashed into and sent with every
+    /// action.
+    vault: Option<[u8; 20]>,
+    vault_hex: Option<String>,
     domain_separator: Word,
     agent_type_hash: Word,
     source_hash: Word,
@@ -129,6 +148,8 @@ impl HyperliquidSigner {
         let source = if mainnet { "a" } else { "b" };
         Ok(Self {
             key,
+            vault: None,
+            vault_hex: None,
             domain_separator: domain.separator(),
             agent_type_hash: keccak_signature(AGENT_TYPE),
             source_hash: keccak_signature(source),
@@ -143,6 +164,15 @@ impl HyperliquidSigner {
         address_hex(&self.key.address())
     }
 
+    /// Trade a sub-account or vault of the key's account: from now on every
+    /// action is hashed with its address and sent with it as `vaultAddress`.
+    pub(crate) fn trade_vault(&mut self, address: &str) -> Result<(), String> {
+        let vault = parse_address(address).map_err(|e| e.to_string())?;
+        self.vault_hex = Some(address_hex(&vault));
+        self.vault = Some(vault);
+        Ok(())
+    }
+
     /// Sign `action` with the next action nonce after `now_ms`.
     pub(crate) fn sign(&mut self, action: Wire, now_ms: u64) -> Result<SignedAction, String> {
         let nonce = self.nonces.next(now_ms);
@@ -151,6 +181,7 @@ impl HyperliquidSigner {
             action,
             nonce,
             signature,
+            vault_address: self.vault_hex.clone(),
         })
     }
 
@@ -160,8 +191,13 @@ impl HyperliquidSigner {
         nonce: u64,
         expires_after: Option<u64>,
     ) -> Result<Signature, String> {
-        let connection_id =
-            action_hash_into(action, nonce, expires_after, &mut self.msgpack_buf);
+        let connection_id = action_hash_into(
+            action,
+            nonce,
+            self.vault.as_ref(),
+            expires_after,
+            &mut self.msgpack_buf,
+        );
         let agent =
             struct_hash_with_type_hash(&self.agent_type_hash, &[self.source_hash, connection_id]);
         let digest = typed_data_digest(&self.domain_separator, &agent);
@@ -178,25 +214,33 @@ impl HyperliquidSigner {
     }
 }
 
-/// `keccak256(msgpack(action) ‖ nonce ‖ vault flag ‖ [0 ‖ expiresAfter])`,
-/// the `connectionId` the phantom agent signs. We never trade as a vault, so
-/// the vault flag is always 0.
+/// `keccak256(msgpack(action) ‖ nonce ‖ vault ‖ [0 ‖ expiresAfter])`, the
+/// `connectionId` the phantom agent signs. `vault` is one byte 0 for the
+/// account itself, or 1 and the 20-byte address of the sub-account or vault
+/// traded.
 #[cfg(test)]
 pub(crate) fn action_hash(action: &Wire, nonce: u64, expires_after: Option<u64>) -> Word {
     let mut data = Vec::with_capacity(256);
-    action_hash_into(action, nonce, expires_after, &mut data)
+    action_hash_into(action, nonce, None, expires_after, &mut data)
 }
 
 fn action_hash_into(
     action: &Wire,
     nonce: u64,
+    vault: Option<&[u8; 20]>,
     expires_after: Option<u64>,
     data: &mut Vec<u8>,
 ) -> Word {
     data.clear();
     action.write_msgpack(data);
     data.extend(nonce.to_be_bytes());
-    data.push(0);
+    match vault {
+        Some(address) => {
+            data.push(1);
+            data.extend(address);
+        }
+        None => data.push(0),
+    }
     if let Some(expires_after) = expires_after {
         data.push(0);
         data.extend(expires_after.to_be_bytes());
@@ -512,6 +556,86 @@ mod tests {
         let mut direct = String::new();
         signed.write_payload_json(&mut direct);
         assert_eq!(direct, serde_json::to_string(&signed.payload()).unwrap());
+    }
+
+    /// The SDK's `test_l1_action_signing_matches` and
+    /// `test_l1_action_signing_matches_with_vault`: one dummy action and key,
+    /// nonce 0, signed for the key's own account and for the sub-account
+    /// `0x1719…75ea`, on mainnet and testnet.
+    #[test]
+    fn signs_for_a_vault_as_the_hyperliquid_sdk_does() {
+        const SDK_KEY: &str =
+            "0x0123456789012345678901234567890123456789012345678901234567890123";
+        const VAULT: &str = "0x1719884eb866cb12b2287399b15f7db5e7d775ea";
+        // `{"type": "dummy", "num": float_to_int_for_hashing(1000)}`.
+        let dummy = Wire::Map(vec![
+            ("type", Wire::str("dummy")),
+            ("num", Wire::UInt(100_000_000_000)),
+        ]);
+        for (vault, mainnet, r, s, v) in [
+            (
+                None,
+                true,
+                "0x53749d5b30552aeb2fca34b530185976545bb22d0b3ce6f62e31be961a59298",
+                "0x755c40ba9bf05223521753995abb2f73ab3229be8ec921f350cb447e384d8ed8",
+                27,
+            ),
+            (
+                None,
+                false,
+                "0x542af61ef1f429707e3c76c5293c80d01f74ef853e34b76efffcb57e574f9510",
+                "0x17b8b32f086e8cdede991f1e2c529f5dd5297cbe8128500e00cbaf766204a613",
+                28,
+            ),
+            (
+                Some(VAULT),
+                true,
+                "0x3c548db75e479f8012acf3000ca3a6b05606bc2ec0c29c50c515066a326239",
+                "0x4d402be7396ce74fbba3795769cda45aec00dc3125a984f2a9f23177b190da2c",
+                28,
+            ),
+            (
+                Some(VAULT),
+                false,
+                "0xe281d2fb5c6e25ca01601f878e4d69c965bb598b88fac58e475dd1f5e56c362b",
+                "0x7ddad27e9a238d045c035bc606349d075d5c5cd00a6cd1da23ab5c39d4ef0f60",
+                27,
+            ),
+        ] {
+            let mut signer = HyperliquidSigner::new(SDK_KEY, mainnet).unwrap();
+            if let Some(vault) = vault {
+                signer.trade_vault(vault).unwrap();
+            }
+            let signature = signer.sign_with_nonce(&dummy, 0, None).unwrap();
+            assert_eq!(
+                signature,
+                Signature {
+                    r: word(r),
+                    s: word(s),
+                    v
+                },
+                "vault={vault:?} mainnet={mainnet}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_payload_names_the_vault_traded() {
+        let mut signer = signer(true);
+        signer
+            .trade_vault("0x1719884EB866cb12B2287399B15F7DB5E7d775EA")
+            .unwrap();
+        let signed = signer.sign(leverage_action(), NONCE).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&signed.payload().to_json()).unwrap();
+        assert_eq!(
+            json["vaultAddress"],
+            "0x1719884eb866cb12b2287399b15f7db5e7d775ea"
+        );
+        assert!(json["expiresAfter"].is_null());
+        let mut direct = String::new();
+        signed.write_payload_json(&mut direct);
+        assert_eq!(direct, serde_json::to_string(&signed.payload()).unwrap());
+        assert!(signer.trade_vault("0x1234").is_err());
     }
 
     #[test]

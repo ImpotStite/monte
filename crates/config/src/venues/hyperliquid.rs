@@ -39,6 +39,12 @@ pub struct HyperliquidVenueConfig {
     /// account approved; unset when the key is the account's own.
     #[serde(default)]
     pub account_address: Option<String>,
+    /// The sub-account or vault traded, when the strategy trades one:
+    /// Hyperliquid's `vaultAddress`, attached to every signed action. The key
+    /// is then the master account's own key or an API wallet the master
+    /// approved. Not with `account_address`.
+    #[serde(default)]
+    pub vault_address: Option<String>,
     /// How long graceful shutdown waits for cancels to be confirmed.
     #[serde(default)]
     pub shutdown_grace_secs: Option<u64>,
@@ -184,6 +190,20 @@ pub(crate) fn validate_hyperliquid_venue(
             "venue.account_address",
             "must be a 0x-prefixed 20-byte hex address",
         ));
+    }
+    if let Some(vault) = venue.vault_address.as_deref() {
+        if !is_address(vault) {
+            errors.push(ValidationError::new(
+                "venue.vault_address",
+                "must be a 0x-prefixed 20-byte hex address",
+            ));
+        }
+        if venue.account_address.is_some() {
+            errors.push(ValidationError::new(
+                "venue.account_address",
+                "not used with vault_address: the sub-account or vault is the account traded",
+            ));
+        }
     }
     validate_nonzero_options(
         &[(venue.shutdown_grace_secs, "venue.shutdown_grace_secs")],

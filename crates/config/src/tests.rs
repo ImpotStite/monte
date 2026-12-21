@@ -1732,6 +1732,18 @@ fn parses_hyperliquid_venue() {
     let venue = config.venues[0].as_hyperliquid().unwrap();
     assert_eq!(venue.network, Some(HyperliquidNetworkConfig::Testnet));
     assert!(venue.account_address.is_some());
+    assert_eq!(venue.vault_address, None);
+
+    let venue = format!(
+        "{HYPERLIQUID_VENUE},\n    \"vault_address\": \
+         \"0x076c54ad0d44620723cf7a3280455a09382478bb\""
+    );
+    let config = RuntimeConfig::from_json(&hyperliquid_runtime_json(&venue)).unwrap();
+    let venue = config.venues[0].as_hyperliquid().unwrap();
+    assert_eq!(
+        venue.vault_address.as_deref(),
+        Some("0x076c54ad0d44620723cf7a3280455a09382478bb")
+    );
 }
 
 #[test]
@@ -1768,6 +1780,18 @@ fn hyperliquid_venue_trades_one_main_dex_perp() {
         (
             format!("{HYPERLIQUID_VENUE},\n    \"account_address\": \"0x1234\""),
             "venue.account_address: must be a 0x-prefixed 20-byte hex address",
+        ),
+        (
+            format!("{HYPERLIQUID_VENUE},\n    \"vault_address\": \"0x1234\""),
+            "venue.vault_address: must be a 0x-prefixed 20-byte hex address",
+        ),
+        (
+            format!(
+                "{HYPERLIQUID_VENUE},\n    \"vault_address\": \
+                 \"0x076c54ad0d44620723cf7a3280455a09382478bb\",\n    \"account_address\": \
+                 \"0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\""
+            ),
+            "venue.account_address: not used with vault_address",
         ),
     ] {
         assert_validation_message_contains(

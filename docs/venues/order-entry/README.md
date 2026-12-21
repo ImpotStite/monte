@@ -60,7 +60,7 @@ New to trading terms? See the [Trading & Market-Making Primer](../../trading-pri
 | [Coinbase](coinbase.md) | `coinbase-oe`, REST + `user` WS | CDP API key name + private key (no gas); portfolio spot balances | No | None (rejected at startup) | None |
 | [EdgeX](edgex.md) | `edgex-oe`, REST | API credentials and trading key, USDC collateral | No | Cancel and submit | None |
 | [Extended](extended.md) | `extended-oe`, SNIP-12 REST + account WS | `EXTENDED_API_KEY` + Stark key (`STRATEGY_PRIVATE_KEY`, no gas); USDC collateral / spot balances | No | New signed order with `cancelId`; matching-engine reject cancels parent (local/REST reject keeps parent) | None |
-| [Hyperliquid](hyperliquid.md) | `hyperliquid-oe`, signed L1 WS | API wallet key for `account_address` (no gas); perp balance (perps) / spot USDC + outcome shares (HIP-4) | No | `batchModify` by cloid (same cloid, pipelined); crossing cancels old | None |
+| [Hyperliquid](hyperliquid.md) | `hyperliquid-oe`, signed L1 WS | API wallet key for `account_address` or `vault_address` (no gas); perp balance (perps) / spot USDC + outcome shares (HIP-4) | No | `batchModify` by cloid (same cloid, pipelined); crossing cancels old | None |
 | [Kalshi](kalshi.md) | `kalshi-oe`, REST V2/Margin + User WS | Ed25519 or RSA-PSS key (`KALSHI_API_KEY_ID`/`KALSHI_PRIVATE_KEY_PEM`, no gas); USD cash | No | `amend` (non-pipelined, replaces `order_id`) | None (`cancel_order_on_pause`) |
 | [Kraken](kraken.md) | `kraken-oe`, Auth WS v2 + REST v0 | `KRAKEN_API_KEY` + base64 secret (no gas); spot balances | No | None (rejected at startup) | None |
 | [Kraken Futures](kraken-futures.md) | `kraken-futures-oe`, Unified WS v2 | `KRAKEN_API_KEY` + base64 secret | No | None | None |
