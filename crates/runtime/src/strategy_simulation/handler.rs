@@ -562,6 +562,8 @@ pub(crate) struct MultiSimulationReplayHandler {
     actor_instruments: Vec<InstrumentId>,
     // Case configuration stays fixed for the lifetime of a replay.
     share_pnl_marks: bool,
+    warmup_started: bool,
+    pending_warmup_marks: Option<BTreeMap<InstrumentId, f64>>,
     // Only venue-time replays have one common cutoff. None disables skipping,
     // zero forces a scan, and MAX means idle until a packet or request arrives.
     next_venue_work: Option<Timestamp>,
@@ -607,6 +609,8 @@ impl MultiSimulationReplayHandler {
             market_data,
             cases,
             share_pnl_marks,
+            warmup_started: false,
+            pending_warmup_marks: None,
             next_venue_work: only_venue_time.then_some(0),
             fair_value_signal_ids,
             actor_instruments,
@@ -679,6 +683,7 @@ impl MultiSimulationReplayHandler {
         if events_by_case.is_empty() {
             return Ok(());
         }
+        self.flush_warmup_marks();
 
         let fair_values = self.snapshots();
         let books = self.books();
@@ -725,6 +730,7 @@ impl MultiSimulationReplayHandler {
         if !due.contains(&true) {
             return Ok(());
         }
+        self.flush_warmup_marks();
         self.invalidate_venue_work();
         let signal_notifications = self.market_data.set_now_ns(timestamp);
         let fair_values = self.snapshots();
@@ -830,6 +836,47 @@ impl MultiSimulationReplayHandler {
         self.cases[0].runner.engine.pnl_mark_values_from(snapshots)
     }
 
+    // Before start, engine cycles and signal tails produce no requests or metrics.
+    // Run the first cycle normally to record any initial non-Normal modes. Later
+    // mode changes are recorded by the deadline and order event paths themselves.
+    fn finish_shared_warmup(&mut self, timestamp: Timestamp) -> bool {
+        if !self.share_pnl_marks {
+            return false;
+        }
+        if timestamp >= self.start_ns {
+            self.flush_warmup_marks();
+            return false;
+        }
+        if !self.warmup_started {
+            self.warmup_started = true;
+            return false;
+        }
+
+        let mut snapshots = self.snapshots();
+        if !self.market_data.on_before_end_of_packet().is_empty() {
+            snapshots = self.snapshots();
+        } else {
+            #[cfg(feature = "profiling")]
+            {
+                self.profile.empty_signal_tails += 1;
+            }
+        }
+        // Invalid marks leave the last valid values intact.
+        if let Some(marks) = self.shared_marks(&snapshots) {
+            self.pending_warmup_marks = Some(marks);
+        }
+        true
+    }
+
+    // Publish before any case can record newer marks independently.
+    fn flush_warmup_marks(&mut self) {
+        if let Some(marks) = self.pending_warmup_marks.take() {
+            for case in &mut self.cases {
+                update_last_marks(&mut case.last_pnl_marks, &marks);
+            }
+        }
+    }
+
     /// Runs the strategy step of a time-clock tick, shared by lookahead and
     /// event-loop replay; callers wrap it with their venue steps.
     fn run_strategy_time_clock(&mut self, tick: &ClockTick) -> Result<()> {
@@ -838,6 +885,13 @@ impl MultiSimulationReplayHandler {
         let signal_notifications = self
             .market_data
             .on_time_clock(tick.timestamp_ns, &tick.time_clock_intervals_ns);
+        if self.finish_shared_warmup(tick.timestamp_ns) {
+            self.market_data.on_time_clock_cleanup();
+            self.market_data.on_after_packet();
+            #[cfg(feature = "profiling")]
+            record_profile_counter(&mut self.profile.strategy_time_clock, strategy_start);
+            return Ok(());
+        }
         let fair_values = self.snapshots();
         let books = self.books();
         let marks = self.shared_marks(&fair_values);
@@ -892,6 +946,12 @@ impl MultiSimulationReplayHandler {
         #[cfg(feature = "profiling")]
         let strategy_start = profile_start(self.profile.enabled());
         let signal_notifications = self.market_data.on_packet_signal_notifications(packet);
+        if self.finish_shared_warmup(timestamp) {
+            self.market_data.on_after_packet();
+            #[cfg(feature = "profiling")]
+            record_profile_counter(&mut self.profile.strategy_market_data, strategy_start);
+            return Ok(());
+        }
         let fair_values = self.snapshots();
         let books = self.books();
         let marks = self.shared_marks(&fair_values);
