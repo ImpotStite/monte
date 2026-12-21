@@ -546,6 +546,17 @@ impl OrderBookExchangeSimulator {
             .any(|event| event.timestamp().saturating_add(delay) <= timestamp)
     }
 
+    /// First activation or response delivery. Responses can be queued out of order.
+    pub(crate) fn next_work_timestamp(&self) -> Option<Timestamp> {
+        let delay = self.config.response_latency_ns();
+        let activation = self.next_due_action(Timestamp::MAX).map(|(_, (ts, _))| ts);
+        self.events
+            .iter()
+            .map(|event| event.timestamp().saturating_add(delay))
+            .chain(activation)
+            .min()
+    }
+
     /// Earliest pending request or event timestamp, or `Some(0)` if events are queued.
     pub fn next_event_timestamp(&self) -> Option<Timestamp> {
         if !self.events.is_empty() {

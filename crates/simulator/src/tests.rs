@@ -419,14 +419,18 @@ fn batch_poll_checks_every_instrument_and_preserves_future_responses() {
             .submit(submit_request(instrument, instrument, Side::Buy))
             .unwrap();
     }
+    assert_eq!(venue.next_work_timestamp(), Some(1));
     venue.advance_to(1);
+    assert_eq!(venue.next_work_timestamp(), Some(3_000_001));
     assert!(venue.has_pollable_events(None));
     assert!(!venue.has_pollable_events(Some(3_000_000)));
     assert!(venue.has_pollable_events(Some(3_000_001)));
     assert_eq!(venue.poll_until(3_000_001).len(), 1);
+    assert_eq!(venue.next_work_timestamp(), Some(5_000_001));
     assert!(!venue.has_pollable_events(Some(5_000_000)));
     assert!(venue.has_pollable_events(Some(5_000_001)));
     assert_eq!(venue.poll().len(), 1);
+    assert_eq!(venue.next_work_timestamp(), None);
     assert!(!venue.has_pollable_events(None));
 }
 

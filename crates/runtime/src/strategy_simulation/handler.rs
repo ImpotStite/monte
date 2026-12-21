@@ -562,6 +562,9 @@ pub(crate) struct MultiSimulationReplayHandler {
     actor_instruments: Vec<InstrumentId>,
     // Case configuration stays fixed for the lifetime of a replay.
     share_pnl_marks: bool,
+    // Only venue-time replays have one common cutoff. None disables skipping,
+    // zero forces a scan, and MAX means idle until a packet or request arrives.
+    next_venue_work: Option<Timestamp>,
     pub(crate) start_ns: Timestamp,
     pub(crate) packets_in_window: usize,
     #[cfg(feature = "profiling")]
@@ -574,6 +577,7 @@ impl MultiSimulationReplayHandler {
         cases: Vec<SimulationStrategyCase>,
         start_ns: Timestamp,
         profile_enabled: bool,
+        only_venue_time: bool,
     ) -> Self {
         #[cfg(not(feature = "profiling"))]
         let _ = profile_enabled;
@@ -603,6 +607,7 @@ impl MultiSimulationReplayHandler {
             market_data,
             cases,
             share_pnl_marks,
+            next_venue_work: only_venue_time.then_some(0),
             fair_value_signal_ids,
             actor_instruments,
             start_ns,
@@ -610,6 +615,11 @@ impl MultiSimulationReplayHandler {
             #[cfg(feature = "profiling")]
             profile,
         }
+    }
+
+    /// Market packets and strategy orders can bring the next deadline forward.
+    fn invalidate_venue_work(&mut self) {
+        self.next_venue_work = self.next_venue_work.map(|_| 0);
     }
 
     /// Snapshots of the signals any case reads, not the whole graph.
@@ -715,6 +725,7 @@ impl MultiSimulationReplayHandler {
         if !due.contains(&true) {
             return Ok(());
         }
+        self.invalidate_venue_work();
         let signal_notifications = self.market_data.set_now_ns(timestamp);
         let fair_values = self.snapshots();
         let books = self.books();
@@ -754,6 +765,9 @@ impl MultiSimulationReplayHandler {
         for (case, cycle) in self.cases.iter_mut().zip(cycles.iter_mut()) {
             #[cfg(feature = "profiling")]
             let record_start = profile_start(self.profile.enabled());
+            if !cycle.order_requests.is_empty() {
+                self.next_venue_work = self.next_venue_work.map(|_| 0);
+            }
             case.record_strategy_cycle(timestamp, cycle, fair_values, shared_marks);
             #[cfg(feature = "profiling")]
             record_profile_counter(&mut self.profile.record_strategy_cycle, record_start);
@@ -938,6 +952,7 @@ impl LookaheadReplayHandler for MultiSimulationReplayHandler {
     ) {
         #[cfg(feature = "profiling")]
         let venue_start = profile_start(self.profile.enabled());
+        self.invalidate_venue_work();
         for case in &mut self.cases {
             case.runner
                 .venue
@@ -948,6 +963,9 @@ impl LookaheadReplayHandler for MultiSimulationReplayHandler {
     }
 
     fn advance_simulator_to(&mut self, timeline: SimulatorTimeline, timestamp: Timestamp) {
+        if self.next_venue_work.is_some_and(|next| timestamp < next) {
+            return;
+        }
         #[cfg(feature = "profiling")]
         let advance_start = profile_start(self.profile.enabled());
         for case in &mut self.cases {
@@ -958,7 +976,20 @@ impl LookaheadReplayHandler for MultiSimulationReplayHandler {
     }
 
     fn poll_simulator_until(&mut self, context: &str, timestamp: Timestamp) -> Result<()> {
-        self.poll_cases_with(context, timestamp, Some(timestamp))
+        if self.next_venue_work.is_some_and(|next| timestamp < next) {
+            return Ok(());
+        }
+        self.poll_cases_with(context, timestamp, Some(timestamp))?;
+        // Refresh after polling because an order event can trigger another request.
+        if let Some(next) = &mut self.next_venue_work {
+            *next = self
+                .cases
+                .iter()
+                .filter_map(|case| case.runner.venue.next_work_timestamp())
+                .min()
+                .unwrap_or(Timestamp::MAX);
+        }
+        Ok(())
     }
 
     fn on_public_clock_tick(&mut self, tick: ClockTick) -> Result<()> {

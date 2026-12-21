@@ -125,6 +125,14 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         }
     }
 
+    /// First activation or response delivery across instruments on a common clock.
+    pub fn next_work_timestamp(&self) -> Option<Timestamp> {
+        self.simulators
+            .values()
+            .filter_map(OrderBookExchangeSimulator::next_work_timestamp)
+            .min()
+    }
+
     /// Earliest scheduled timestamp across all simulated instruments, or
     /// `Some(0)` if any instrument already has an event ready to poll.
     pub fn next_event_timestamp(&self) -> Option<Timestamp> {
