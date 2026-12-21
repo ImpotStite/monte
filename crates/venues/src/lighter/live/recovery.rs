@@ -229,7 +229,7 @@ impl Session {
             WorkerCommand::Submit(_) | WorkerCommand::Replace(_) => {
                 self.output.emit_all(command.rejected(
                     now,
-                    RejectReason::NotSent("Lighter is reconnecting".to_owned()),
+                    RejectReason::Reconnecting("Lighter is reconnecting".to_owned()),
                 ));
             }
         }

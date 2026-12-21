@@ -2316,7 +2316,7 @@ fn commands_queued_during_recovery_are_timed() {
             event,
             OrderEvent::Rejected { internal_order_id, reason, .. }
                 if internal_order_id.as_str() == "o2"
-                    && matches!(reason, RejectReason::NotSent(text) if text.contains("reconnecting"))
+                    && matches!(reason, RejectReason::Reconnecting(text) if text.contains("reconnecting"))
         )),
         "{events:?}"
     );

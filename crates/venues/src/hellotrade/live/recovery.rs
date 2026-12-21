@@ -319,7 +319,7 @@ impl Session {
             WorkerCommand::Submit(_) | WorkerCommand::Replace(_) => {
                 self.output.emit_all(command.rejected(
                     now,
-                    RejectReason::NotSent("HelloTrade is reconnecting".to_owned()),
+                    RejectReason::Reconnecting("HelloTrade is reconnecting".to_owned()),
                 ));
             }
         }

@@ -880,9 +880,9 @@ fn submits_queued_during_reconnect_dms_rearm_are_refused() {
             event,
             OrderEvent::Rejected { internal_order_id, reason, .. }
                 if internal_order_id.as_str() == "stale-bid"
-                    && matches!(reason, RejectReason::NotSent(text) if text.contains("recovering"))
+                    && matches!(reason, RejectReason::Reconnecting(text) if text.contains("recovering"))
         )),
-        "expected NotSent(recovering) for stale-bid, got {events:?}"
+        "expected Reconnecting(recovering) for stale-bid, got {events:?}"
     );
     assert_eq!(
         crate::worker::wait_for_timings(&mut venue, 1),

@@ -82,7 +82,7 @@ Shutdown:
 | --- | --- | --- |
 | **Local price / tick / size check failure** | Reject | Rejected immediately without hitting REST (`InvalidPrice`, `InvalidSize`, `InvalidOrder`) |
 | **Definitive REST reject** (e.g. post-only cross, `503 post_only_mode`, `425 Too Early`, `429`) | Reject / Backoff | Maps to specific `RejectReason`; `429` and `425` trigger strategy backoff |
-| **User WS disconnect or 30 s silence** | Recoverable | Rejects submits while reconnecting (`NotSent`), reconnects User WS with backoff (up to `60` s), reconciles missed fills (`GET /data/trades`) and open orders (`GET /data/order/{id}`), verifies `CONDITIONAL` share balance |
+| **User WS disconnect or 30 s silence** | Recoverable | Rejects submits while reconnecting (`Reconnecting`), reconnects User WS with backoff (up to `60` s), reconciles missed fills (`GET /data/trades`) and open orders (`GET /data/order/{id}`), verifies `CONDITIONAL` share balance |
 | **Reconnect timeout (`60` s)** | Fatal | Cancels market orders and stops |
 | **Unknown placement or fill on strategy `token_id`** | Fatal | Cancels market orders and stops. This includes unknown maker orders identified by the configured API key on Mint/Merge trades, even when the taker trades the complementary token. |
 | **Tracked trade reports `FAILED`** | Warning / Recovery | Non-terminal on NEX (may retry to `CONFIRMED`); triggers recovery after 90 s without confirmation. Recovery extends its normal 30 s settlement deadline to at least 90 s after the oldest pending failure. The extension covers retries after transient REST errors and the balance check after confirmation. Recovery stops if settlement remains unresolved at the deadline. |

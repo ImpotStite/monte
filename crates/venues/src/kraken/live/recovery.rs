@@ -2,7 +2,7 @@
 //!
 //! When the authenticated WebSocket drops or goes silent:
 //! 1. Unsent queued orders are rejected locally (`NotSent`); commands arriving
-//!    during recovery are refused with `NotSent` and timed immediately.
+//!    during recovery are refused with `Reconnecting` and timed immediately.
 //! 2. A fresh WebSocket token is fetched and the socket reconnects and
 //!    re-subscribes to `executions`.
 //! 3. Any open orders are cancelled by `cl_ord_id` / REST `OpenOrders` (and

@@ -63,6 +63,9 @@ pub enum RejectReason {
     /// The request was not sent, or not known to have run: a lost
     /// connection, a reconnect, an intent that expired unsent.
     NotSent(String),
+    /// Refused locally while recovering the connection. The worker knows
+    /// this request never went out. Keep retry cooldowns without stopping.
+    Reconnecting(String),
 }
 
 /// How much of a reject the strategy tolerates.
@@ -99,7 +102,7 @@ impl RejectReason {
             Self::Reverted(_) | Self::RateLimited(_) | Self::VenueError(_) => {
                 RejectKind::Unexpected
             }
-            Self::NotSent(_) => RejectKind::UnknownOutcome,
+            Self::Reconnecting(_) | Self::NotSent(_) => RejectKind::UnknownOutcome,
         }
     }
 
@@ -123,6 +126,7 @@ impl RejectReason {
             Self::RateLimited(_) => "rate_limited",
             Self::VenueError(_) => "venue_error",
             Self::NotSent(_) => "not_sent",
+            Self::Reconnecting(_) => "reconnecting",
         }
     }
 
@@ -144,6 +148,7 @@ impl RejectReason {
             | Self::RateLimited(message)
             | Self::Reverted(message)
             | Self::VenueError(message)
+            | Self::Reconnecting(message)
             | Self::NotSent(message) => message,
         }
     }
@@ -228,6 +233,10 @@ mod tests {
             (RejectReason::RateLimited(text()), RejectKind::Unexpected),
             (RejectReason::VenueError(text()), RejectKind::Unexpected),
             (RejectReason::NotSent(text()), RejectKind::UnknownOutcome),
+            (
+                RejectReason::Reconnecting(text()),
+                RejectKind::UnknownOutcome,
+            ),
         ] {
             assert_eq!(reason.kind(), kind, "{reason:?}");
         }
@@ -252,6 +261,7 @@ mod tests {
             RejectReason::RateLimited(text()),
             RejectReason::VenueError(text()),
             RejectReason::NotSent(text()),
+            RejectReason::Reconnecting(text()),
         ]
         .iter()
         .map(RejectReason::code)
@@ -273,6 +283,7 @@ mod tests {
                 "rate_limited",
                 "venue_error",
                 "not_sent",
+                "reconnecting",
             ]
         );
     }
