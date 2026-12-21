@@ -41,6 +41,10 @@ pub struct SimulatedOrder {
     /// every price-keyed venue, and holds the time-invariant canonical APY key
     /// on `PENDLELOB`.
     pub(crate) queue_price: f64,
+    /// Pricing clock timestamp active when `queue_price` was computed (used on
+    /// `PENDLELOB` to project resting quotes at constant implied APY across
+    /// Socket.IO clock refreshes).
+    pub(crate) queue_pricing_ts: Timestamp,
     pub size: f64,
     pub remaining_size: f64,
     /// Kalshi fills still in transit, carried across native amends by receipt time.

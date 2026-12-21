@@ -263,20 +263,31 @@ their resting level, `QueueModel::PendleLob` transforms every level, resting
 order, and trade into a canonical quantized implied-APY key before handing it
 to the shared level-image queue engine:
 
-- **Quantization:** implied APY is computed from `(price, expiry_ns - timestamp)`
-  using `apy = price^(-YEAR / T) - 1` (using `1 - price` on `YT`) and rounded
-  to `1e-5` (`0.001%` = `0.1 bp` APY, matching `precision_decimal = 3`).
+- **Quantization and cached pricing clock:** implied APY is computed from
+  `(price, expiry_ns - pricing_ts)` using `apy = price^(-YEAR / T) - 1` (using
+  `1 - price` on `YT`) and rounded to `1e-5` (`0.001%` = `0.1 bp` APY, matching
+  `precision_decimal = 3`). While Socket.IO repeats cached prices unchanged
+  between clock refreshes, `pricing_ts` stays anchored at the start of the
+  cached image so unchanged levels never drift across bucket boundaries and
+  replenish consumed liquidity; once prices shift on a refresh, `pricing_ts`
+  advances to the new snapshot timestamp.
 - **Monotonic canonical key:** the bucket maps to `1 / (1 + apy_q)` on `PT`
   and `apy_q / (1 + apy_q)` on `YT`, strictly preserving price ordering in
   `(0, 1)` on both sides while keeping `LevelBook` invariant across clock
   refreshes.
-- **External prices unchanged:** the `Feed`, strategy orders, PnL marks, and
-  fill reports stay in `accountingAsset` prices. Resting passive orders execute
-  at their exact submitted `order.price`. Crossing GTC and IOC orders fill at
-  the exact current `accountingAsset` price stored for each APY bucket on the
-  latest snapshot.
-- **Expiry:** at or after `expiry_ns` (`T <= 0`, parsed from the instrument
-  ID), snapshots and orders invalidate the book, clearing simulated liquidity.
+- **Exact-price depth and marketability:** the `Feed`, strategy orders, PnL
+  marks, and fill reports stay in `accountingAsset` prices. Within each APY
+  bucket, executable quantity is preserved per exact `accountingAsset` price
+  slice. Post-only admission, aggressive execution, and passive crossing fills
+  all apply the same exact-price marketability check (so a bid strictly below
+  an ask in the same APY bucket never fills on an unchanged ask, and an IOC
+  never consumes worse-priced slices at a better price). Resting passive orders
+  execute at their exact submitted `order.price`; crossing GTC and IOC orders
+  fill slice by slice at each slice's exact `accountingAsset` price.
+- **Expiry:** as soon as simulated time reaches or passes `expiry_ns` (`T <= 0`,
+  parsed from the instrument ID), snapshots, trades, and pending submissions or
+  replacements invalidate the book and clear simulated liquidity even without a
+  new snapshot arriving.
 - **Fees and clock:** `default_fee_bps` returns `None` because Pendle's taker
   fee scales with implied rate and time to maturity, so `fees_bps` must be set
   explicitly (typically `maker: 0`). Simulation runs on receive time only

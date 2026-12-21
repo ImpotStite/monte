@@ -164,9 +164,9 @@ pub struct OrderBookExchangeSimulator {
     queue_model: QueueModel,
     /// The venue's levels, on a level venue. Empty otherwise.
     level_book: LevelBook,
-    /// Exact current `accountingAsset` prices per canonical APY `LevelKey` on
-    /// `PENDLELOB`, kept empty on all price-keyed venues.
-    pendle_lob_prices: BTreeMap<LevelKey, f64>,
+    /// Per-bucket exact-price depth and cached pricing clock for `PENDLELOB`,
+    /// kept empty on all price-keyed venues.
+    pendle_lob: pendle_lob::PendleLobState,
     /// Whether the venue is order-by-order, so updates remove the real orders
     /// they prove stale, as the strategy's feed does.
     removes_stale_orders: bool,
@@ -229,7 +229,7 @@ impl OrderBookExchangeSimulator {
                     LevelFeed::default()
                 }
             }),
-            pendle_lob_prices: BTreeMap::new(),
+            pendle_lob: pendle_lob::PendleLobState::default(),
             instrument,
             config,
             next_request_sequence: 1,
@@ -588,6 +588,7 @@ impl OrderBookExchangeSimulator {
                 }
             }
         }
+        self.invalidate_if_pendle_lob_expired(timestamp);
     }
 
     pub fn on_market_data_packet(&mut self, packet: &MarketDataPacket) {
@@ -713,6 +714,9 @@ impl OrderBookExchangeSimulator {
             return;
         }
         if let QueueModel::PendleLob(model) = self.queue_model {
+            if self.invalidate_if_pendle_lob_expired(update.timestamp) {
+                return;
+            }
             let Some(apy_key) = model.apy_key(update.price, update.timestamp) else {
                 return;
             };
@@ -1026,19 +1030,29 @@ impl OrderBookExchangeSimulator {
             .map(|(local_order_id, order)| {
                 (
                     LevelKey::new(order.side, order.queue_price),
+                    order.price,
                     order.sequence,
                     local_order_id.clone(),
                 )
             })
             .collect::<Vec<_>>();
         // Keys ascend with price on both sides: bids go in reverse, best first.
+        // Break same-bucket APY ties by exact order price before sequence.
         orders.sort_by(|left, right| match side {
-            Side::Buy => right.0.cmp(&left.0).then(left.1.cmp(&right.1)),
-            Side::Sell => left.0.cmp(&right.0).then(left.1.cmp(&right.1)),
+            Side::Buy => right
+                .0
+                .cmp(&left.0)
+                .then_with(|| right.1.total_cmp(&left.1))
+                .then(left.2.cmp(&right.2)),
+            Side::Sell => left
+                .0
+                .cmp(&right.0)
+                .then_with(|| left.1.total_cmp(&right.1))
+                .then(left.2.cmp(&right.2)),
         });
         orders
             .into_iter()
-            .map(|(key, _, local_order_id)| (key, local_order_id))
+            .map(|(key, _, _, local_order_id)| (key, local_order_id))
             .collect()
     }
 
@@ -1343,6 +1357,7 @@ impl OrderBookExchangeSimulator {
     }
 
     fn activate_submission(&mut self, mut pending: PendingSubmission) {
+        self.invalidate_if_pendle_lob_expired(pending.visible_timestamp);
         let order = &mut pending.order;
         let mut rejection = self
             .live_orders
@@ -1411,6 +1426,9 @@ impl OrderBookExchangeSimulator {
             return;
         }
         let exchange_order_id = self.next_exchange_order_id();
+        let queue_pricing_ts = self
+            .pendle_lob
+            .pricing_timestamp(pending.visible_timestamp);
         let queue_price = self.queue_price_for(pending.order.price, pending.visible_timestamp);
         let (attached_behind_order_id, level_queue) =
             self.queue_back(LevelKey::new(pending.order.side, queue_price));
@@ -1421,6 +1439,7 @@ impl OrderBookExchangeSimulator {
             side: pending.order.side,
             price: pending.order.price,
             queue_price,
+            queue_pricing_ts,
             size: pending.order.size,
             remaining_size: pending.order.size,
             unreported_fills: Vec::new(),
@@ -1617,7 +1636,10 @@ impl OrderBookExchangeSimulator {
 
     fn queue_price_for(&self, price: f64, timestamp: Timestamp) -> f64 {
         match self.queue_model {
-            QueueModel::PendleLob(model) => model.apy_key(price, timestamp).unwrap_or(price),
+            QueueModel::PendleLob(model) => {
+                let pricing_ts = self.pendle_lob.pricing_timestamp(timestamp);
+                model.order_queue_key(price, pricing_ts)
+            }
             QueueModel::OrderByOrder
             | QueueModel::Levels(_)
             | QueueModel::Clmm
@@ -1783,6 +1805,7 @@ impl OrderBookExchangeSimulator {
 
     fn activate_replace(&mut self, pending: PendingReplace) {
         let timestamp = pending.visible_timestamp;
+        self.invalidate_if_pendle_lob_expired(timestamp);
         let replace = pending.replace;
         let replacement = replace.replacement();
         let Some(parent) = self.live_orders.get(&replace.parent.local_order_id) else {
@@ -1845,6 +1868,7 @@ impl OrderBookExchangeSimulator {
             .remove(&replace.parent.local_order_id)
             .unwrap();
         self.remove_pending_cancels_for(&replace.parent.local_order_id);
+        let queue_pricing_ts = self.pendle_lob.pricing_timestamp(timestamp);
         let queue_price = self.queue_price_for(replace.order.price, timestamp);
         let (attached_behind_order_id, level_queue) =
             self.queue_back(LevelKey::new(replace.order.side, queue_price));
@@ -1855,6 +1879,7 @@ impl OrderBookExchangeSimulator {
             side: replace.order.side,
             price: replace.order.price,
             queue_price,
+            queue_pricing_ts,
             size: replace.order.size,
             remaining_size: if exhausted { 0.0 } else { remaining_size },
             unreported_fills: parent.unreported_fills,

@@ -52,6 +52,7 @@ pub(crate) struct RecordedMarket {
 pub(super) struct InstrumentConfig {
     pub(super) chain_id: u64,
     pub(super) market_address: String,
+    pub(super) sy_address: String,
     pub(super) yt_address: String,
     pub(super) token_kind: PendleTokenKind,
     pub(super) pt_decimals: u8,
@@ -146,6 +147,7 @@ impl InstrumentConfig {
         Ok(Self {
             chain_id: def.chain_id,
             market_address: def.market_address.clone(),
+            sy_address: def.sy_address.clone(),
             yt_address: def.yt_address.clone(),
             token_kind: def.token_kind,
             pt_decimals: def.pt_decimals,
@@ -247,6 +249,7 @@ fn resolve_fill_chains(
             .or_default()
             .push(WatchedTarget {
                 target_index: idx,
+                sy_address: inst.sy_address.clone(),
                 yt_address: inst.yt_address.clone(),
                 pt_decimals: inst.pt_decimals,
                 token_kind: inst.token_kind,
@@ -282,6 +285,7 @@ fn resolve_fill_chains(
                 anyhow!("{VENUE} chain {chain_id} has no configured PendleLimitRouter address")
             })?;
         let max_block_range = if chain_id == MONAD_CHAIN_ID { 100 } else { 400 };
+        let ws_subscribe_timeout = Duration::from_secs(15).min(silence_limit);
         out.push(ChainFillConfig {
             chain_id,
             limit_router,
@@ -290,6 +294,7 @@ fn resolve_fill_chains(
             poll_interval,
             max_block_range,
             silence_limit,
+            ws_subscribe_timeout,
             targets,
         });
     }

@@ -922,13 +922,6 @@ impl LevelBook {
         self.shown_drops.expire(timestamp, self.feed.book_lead_ns);
     }
 
-    /// The level's remaining real quantity after subtracting both trades and
-    /// our own aggressive fills.
-    pub(super) fn available_quantity(&self, key: LevelKey) -> f64 {
-        self.level(key)
-            .map_or(0.0, |quantity| (quantity - self.aggressed_at(key)).max(0.0))
-    }
-
     /// The best level `taker_side` at `limit_price` crosses that still has
     /// quantity our orders have not taken, and that quantity.
     pub(super) fn next_crossed_level(
@@ -1023,7 +1016,7 @@ impl LevelBook {
         *self.aggressed.entry(key).or_default() += quantity;
     }
 
-    fn aggressed_at(&self, key: LevelKey) -> f64 {
+    pub(super) fn aggressed_at(&self, key: LevelKey) -> f64 {
         self.aggressed.get(&key).copied().unwrap_or(0.0)
     }
 

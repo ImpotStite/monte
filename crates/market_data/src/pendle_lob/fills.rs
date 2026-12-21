@@ -12,11 +12,14 @@
 //! - `OrderType::PT_FOR_SY` (1) and `OrderType::SY_FOR_YT` (2) consume makers
 //!   resting in `longYieldEntries` (PT Asks / YT Bids), so the taker buys PT
 //!   and sells YT.
-//! - Across all four order types, `notionalVolume` is in SY (PT-equivalent) and
-//!   `py_raw` is `netOutputToMaker` for `SY_FOR_PT`/`SY_FOR_YT` or
-//!   `netInputFromMaker` for `PT_FOR_SY`/`YT_FOR_SY`, so:
+//! - For direct SY settlements (`order.token == SY`) on `YT_FOR_SY` and
+//!   `SY_FOR_YT`, `netOutputToMaker` / `netInputFromMaker` carry exact SY
+//!   proceeds, so `yt_price = (sy_raw * pyIndex / 1e18) / py_raw` avoids the
+//!   `(r - 1)` division rounding amplification in `notionalVolume`.
+//! - For `SY_FOR_PT`, `PT_FOR_SY`, and routed non-SY settlements
+//!   (`order.token != SY`), `notionalVolume` is denominated in SY, so
 //!   `pt_price = (notionalVolume * pyIndex / 1e18) / py_raw` and
-//!   `yt_price = 1.0 - pt_price`.
+//!   `yt_price = 1 - pt_price`.
 //! - `PendleYieldToken._pyIndexCurrent()` emits `NewInterestIndex` on the first
 //!   fill of each block, so watching `NewInterestIndex` on fill blocks keeps
 //!   `pyIndex` exact with zero per-fill `eth_call`s.
@@ -36,6 +39,7 @@ use monte_venues::pendle_lob::VENUE;
 use num_bigint::BigUint;
 use num_rational::Ratio;
 use num_traits::{ToPrimitive, Zero};
+use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::LazyLock;
@@ -53,6 +57,8 @@ static SCALE_1E18: LazyLock<BigUint> =
 
 /// Bounded `(tx_hash, log_index)` deduplication ring against shallow reorgs.
 const DEDUP_CAPACITY: usize = 4_096;
+/// Maximum canonical block history retained for shallow reorg detection.
+const REORG_LOOKBACK: usize = 16;
 /// RPC request timeout for `PendleLimitRouter` fill polling.
 const RPC_TIMEOUT_SECS: u64 = 15;
 
@@ -107,6 +113,7 @@ pub(crate) struct RawOrderFilledV2 {
     pub(crate) tx_hash: String,
     pub(crate) order_type: LimitOrderType,
     pub(crate) yt_address: String,
+    pub(crate) token: String,
     pub(crate) net_input_from_maker: BigUint,
     pub(crate) net_output_to_maker: BigUint,
     pub(crate) notional_volume: BigUint,
@@ -133,6 +140,7 @@ pub(super) struct DispatchedFill {
 #[derive(Clone, Debug)]
 pub(super) struct WatchedTarget {
     pub(super) target_index: usize,
+    pub(super) sy_address: String,
     pub(super) yt_address: String,
     pub(super) pt_decimals: u8,
     pub(super) token_kind: PendleTokenKind,
@@ -148,7 +156,23 @@ pub(super) struct ChainFillConfig {
     pub(super) poll_interval: Duration,
     pub(super) max_block_range: u64,
     pub(super) silence_limit: Duration,
+    pub(super) ws_subscribe_timeout: Duration,
     pub(super) targets: Vec<WatchedTarget>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RpcBlockHeader {
+    number: String,
+    hash: String,
+    parent_hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BlockHeader {
+    number: u64,
+    hash: String,
+    parent_hash: String,
 }
 
 /// Decode one `PendleLimitRouter.OrderFilledV2` RPC log.
@@ -190,6 +214,14 @@ pub(crate) fn decode_order_filled_v2(log: &RpcLog) -> Result<RawOrderFilledV2> {
         "{VENUE} OrderFilledV2 data expected at least 7 words, got {}",
         words.len()
     );
+    ensure!(
+        words[0][..12].iter().all(|&b| b == 0),
+        "{VENUE} OrderFilledV2 token address word invalid"
+    );
+    let mut token_addr = [0u8; 20];
+    token_addr.copy_from_slice(&words[0][12..32]);
+    let token = address_hex(&token_addr);
+
     let net_input_from_maker = BigUint::from_bytes_be(&words[1]);
     let net_output_to_maker = BigUint::from_bytes_be(&words[2]);
     let notional_volume = BigUint::from_bytes_be(&words[4]);
@@ -205,6 +237,7 @@ pub(crate) fn decode_order_filled_v2(log: &RpcLog) -> Result<RawOrderFilledV2> {
         tx_hash: log.transaction_hash.to_ascii_lowercase(),
         order_type,
         yt_address,
+        token,
         net_input_from_maker,
         net_output_to_maker,
         notional_volume,
@@ -249,9 +282,17 @@ pub(crate) fn decode_new_interest_index(log: &RpcLog) -> Result<(String, BigUint
 /// Convert a decoded `OrderFilledV2` log into a canonical `PT` or `YT` trade
 /// print quoted in `accountingAsset` using single-rounding rational division
 /// matching [`super::parse::normalize_book`].
+///
+/// For direct SY settlements (`raw.token == sy_address`) on `YT_FOR_SY` and
+/// `SY_FOR_YT`, the YT price is computed directly from SY proceeds (`takeSy` /
+/// `makeSy`) rather than `1 - notionalVolume / py_raw`, avoiding the `1 / (r - 1)`
+/// truncation amplification in `LimitMathCore.calcYtForSy`. Routed settlements
+/// (`raw.token != sy_address`) have non-SY token amounts on the maker leg and
+/// therefore use SY-denominated `notionalVolume`.
 pub(crate) fn normalize_fill(
     raw: &RawOrderFilledV2,
     py_index: &BigUint,
+    sy_address: &str,
     pt_decimals: u8,
     token_kind: PendleTokenKind,
 ) -> Result<Option<NormalizedFill>> {
@@ -260,23 +301,58 @@ pub(crate) fn normalize_fill(
     } else {
         &raw.net_input_from_maker
     };
-    if py_raw.is_zero() || raw.notional_volume.is_zero() || py_index.is_zero() {
+    if py_raw.is_zero() || py_index.is_zero() {
         return Ok(None);
     }
 
-    let numerator = &raw.notional_volume * py_index;
     let denominator = py_raw * &*SCALE_1E18;
-    if numerator >= denominator {
-        return Ok(None);
-    }
+    let direct_sy_yt = matches!(
+        raw.order_type,
+        LimitOrderType::YtForSy | LimitOrderType::SyForYt
+    ) && raw.token.eq_ignore_ascii_case(sy_address);
 
-    // Round the exact rational ratio once, keeping near-par prices strictly
-    // below 1 and dropping ultra-tiny PT prices whose YT complement rounds to 1.
-    let pt_price = Ratio::new(numerator, denominator)
-        .to_f64()
-        .context("invalid Pendle LOB fill price")?
-        .min(1.0_f64.next_down());
-    if !(pt_price > 0.0 && pt_price < 1.0) || 1.0 - pt_price == 1.0 {
+    let (pt_price, yt_price) = if direct_sy_yt {
+        let sy_raw = match raw.order_type {
+            LimitOrderType::YtForSy => &raw.net_output_to_maker,
+            LimitOrderType::SyForYt => &raw.net_input_from_maker,
+            _ => unreachable!(),
+        };
+        if sy_raw.is_zero() {
+            return Ok(None);
+        }
+        let yt_num = sy_raw * py_index;
+        if yt_num >= denominator {
+            return Ok(None);
+        }
+        let yt_px = Ratio::new(yt_num.clone(), denominator.clone())
+            .to_f64()
+            .context("invalid Pendle LOB YT fill price")?
+            .min(1.0_f64.next_down());
+        let pt_px = Ratio::new(&denominator - &yt_num, denominator)
+            .to_f64()
+            .context("invalid Pendle LOB PT fill price")?
+            .min(1.0_f64.next_down());
+        (pt_px, yt_px)
+    } else {
+        if raw.notional_volume.is_zero() {
+            return Ok(None);
+        }
+        let pt_num = &raw.notional_volume * py_index;
+        if pt_num >= denominator {
+            return Ok(None);
+        }
+        let pt_px = Ratio::new(pt_num.clone(), denominator.clone())
+            .to_f64()
+            .context("invalid Pendle LOB PT fill price")?
+            .min(1.0_f64.next_down());
+        let yt_px = Ratio::new(&denominator - &pt_num, denominator)
+            .to_f64()
+            .context("invalid Pendle LOB YT fill price")?
+            .min(1.0_f64.next_down());
+        (pt_px, yt_px)
+    };
+
+    if !(pt_price > 0.0 && pt_price < 1.0 && yt_price > 0.0 && yt_price < 1.0) {
         return Ok(None);
     }
 
@@ -291,7 +367,7 @@ pub(crate) fn normalize_fill(
 
     let price = match token_kind {
         PendleTokenKind::Pt => pt_price,
-        PendleTokenKind::Yt => 1.0 - pt_price,
+        PendleTokenKind::Yt => yt_price,
     };
     Ok(Some(NormalizedFill {
         side: raw.order_type.aggressor_side(token_kind),
@@ -371,6 +447,114 @@ pub(super) fn spawn_fill_watchers(
     Some(rx)
 }
 
+async fn fetch_block_header(
+    rpc: &EvmRpcClient,
+    chain_id: u64,
+    tag: &str,
+) -> Result<Option<BlockHeader>> {
+    let raw: Option<RpcBlockHeader> = rpc
+        .rpc("eth_getBlockByNumber", json!([tag, false]))
+        .await
+        .with_context(|| {
+            format!("{VENUE} chain {chain_id} eth_getBlockByNumber({tag}) failed")
+        })?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    Ok(Some(BlockHeader {
+        number: parse_hex_u64(&raw.number)?,
+        hash: raw.hash.to_ascii_lowercase(),
+        parent_hash: raw.parent_hash.to_ascii_lowercase(),
+    }))
+}
+
+fn record_canonical_block(
+    canonical_blocks: &mut VecDeque<(u64, String)>,
+    number: u64,
+    hash: String,
+) {
+    while canonical_blocks.back().is_some_and(|(n, _)| *n >= number) {
+        canonical_blocks.pop_back();
+    }
+    canonical_blocks.push_back((number, hash));
+    while canonical_blocks.len() > REORG_LOOKBACK {
+        canonical_blocks.pop_front();
+    }
+}
+
+fn truncate_canonical_blocks(
+    canonical_blocks: &mut VecDeque<(u64, String)>,
+    ancestor: Option<u64>,
+) {
+    match ancestor {
+        Some(anc) => {
+            while canonical_blocks.back().is_some_and(|(n, _)| *n > anc) {
+                canonical_blocks.pop_back();
+            }
+        }
+        None => canonical_blocks.clear(),
+    }
+}
+
+/// Compare the HTTP endpoint's latest block against our tracked canonical block
+/// history to detect normal progression, same-height replacement blocks, and
+/// shallow reorgs.
+///
+/// Returns `Ok(None)` when `http_head` is already committed with the same hash,
+/// or `Ok(Some((scan_from, keep_ancestor)))` with the inclusive block height to
+/// start scanning from and the highest verified ancestor to retain.
+async fn resolve_scan_start(
+    rpc: &EvmRpcClient,
+    chain_id: u64,
+    canonical_blocks: &VecDeque<(u64, String)>,
+    http_head: &BlockHeader,
+) -> std::result::Result<Option<(u64, Option<u64>)>, FillPollError> {
+    let Some((last_block, last_hash)) = canonical_blocks.back() else {
+        return Ok(Some((http_head.number, None)));
+    };
+    if http_head.number == *last_block && http_head.hash == *last_hash {
+        return Ok(None);
+    }
+    if http_head.number == *last_block + 1 && http_head.parent_hash == *last_hash {
+        return Ok(Some((*last_block + 1, Some(*last_block))));
+    }
+
+    for &(num, ref hash) in canonical_blocks.iter().rev() {
+        if num > http_head.number {
+            continue;
+        }
+        let matches = if num == http_head.number {
+            hash == &http_head.hash
+        } else if num + 1 == http_head.number {
+            hash == &http_head.parent_hash
+        } else {
+            let tag = format!("0x{num:x}");
+            let Some(hdr) = fetch_block_header(rpc, chain_id, &tag)
+                .await
+                .map_err(FillPollError::Transient)?
+            else {
+                return Err(FillPollError::Transient(anyhow!(
+                    "{VENUE} chain {chain_id} eth_getBlockByNumber({tag}) returned null during reorg check"
+                )));
+            };
+            hdr.hash == *hash
+        };
+        if matches {
+            if num == http_head.number {
+                return Ok(None);
+            }
+            return Ok(Some((num + 1, Some(num))));
+        }
+    }
+
+    let floor = canonical_blocks
+        .front()
+        .map(|(n, _)| *n)
+        .unwrap_or(http_head.number)
+        .min(http_head.number);
+    Ok(Some((floor, None)))
+}
+
 async fn watch_chain_fills(
     cfg: ChainFillConfig,
     tx: &mpsc::Sender<Result<Vec<DispatchedFill>>>,
@@ -422,22 +606,45 @@ async fn watch_chain_fills(
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let mut last_block = rpc
-        .block_number()
-        .await
-        .with_context(|| format!("{VENUE} chain {} initial eth_blockNumber failed", cfg.chain_id))?;
+    let start_header = fetch_block_header(&rpc, cfg.chain_id, "latest")
+        .await?
+        .ok_or_else(|| {
+            anyhow!(
+                "{VENUE} chain {} initial eth_getBlockByNumber(latest) returned null",
+                cfg.chain_id
+            )
+        })?;
+    let mut canonical_blocks = VecDeque::with_capacity(REORG_LOOKBACK);
+    canonical_blocks.push_back((start_header.number, start_header.hash));
+
     let mut py_indices = seed_py_indices(&rpc, cfg.chain_id, &yt_addresses).await?;
     let mut dedup = Deduplicator::new();
     let mut last_rpc_ok = Instant::now();
+    let mut pending_ws_head: Option<u64> = None;
 
     let mut ws_sub = if rpc.has_websocket() {
-        Some(
-            rpc.subscribe(json!(["newHeads"]))
-                .await
-                .with_context(|| {
-                    format!("{VENUE} chain {} eth_subscribe(newHeads) failed", cfg.chain_id)
-                })?,
+        match tokio::time::timeout(
+            cfg.ws_subscribe_timeout,
+            rpc.subscribe(json!(["newHeads"])),
         )
+        .await
+        {
+            Ok(Ok(sub)) => Some(sub),
+            Ok(Err(err)) => {
+                eprintln!(
+                    "{VENUE} chain {} eth_subscribe(newHeads) failed ({err:#}); continuing with HTTP polling",
+                    cfg.chain_id
+                );
+                None
+            }
+            Err(_) => {
+                eprintln!(
+                    "{VENUE} chain {} eth_subscribe(newHeads) timed out after {:?}; continuing with HTTP polling",
+                    cfg.chain_id, cfg.ws_subscribe_timeout
+                );
+                None
+            }
+        }
     } else {
         None
     };
@@ -446,7 +653,7 @@ async fn watch_chain_fills(
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
-        let maybe_head = if let Some((ws, sub_id)) = ws_sub.as_mut() {
+        let should_poll = if let Some((ws, sub_id)) = ws_sub.as_mut() {
             tokio::select! {
                 _ = poll.tick() => {
                     if last_rpc_ok.elapsed() > cfg.silence_limit {
@@ -456,57 +663,109 @@ async fn watch_chain_fills(
                             last_rpc_ok.elapsed()
                         );
                     }
-                    match rpc.block_number().await {
-                        Ok(n) => Some(n),
-                        Err(err) => {
-                            let err = err.context(format!(
-                                "{VENUE} chain {} eth_blockNumber failed",
-                                cfg.chain_id
-                            ));
-                            if last_rpc_ok.elapsed() > cfg.silence_limit {
-                                return Err(err);
-                            }
-                            eprintln!("{err:#}; retrying on next poll tick");
-                            None
-                        }
-                    }
+                    true
                 }
                 frame = ws.next() => {
-                    let msg = frame
-                        .ok_or_else(|| anyhow!("{VENUE} chain {} newHeads websocket closed", cfg.chain_id))?
-                        .with_context(|| format!("{VENUE} chain {} newHeads websocket read failed", cfg.chain_id))?;
-                    parse_new_head_message(msg, sub_id)?
+                    let parsed = match frame {
+                        Some(Ok(msg)) => parse_new_head_message(msg, sub_id),
+                        Some(Err(err)) => Err(err).context(format!(
+                            "{VENUE} chain {} newHeads websocket read failed",
+                            cfg.chain_id
+                        )),
+                        None => Err(anyhow!(
+                            "{VENUE} chain {} newHeads websocket closed",
+                            cfg.chain_id
+                        )),
+                    };
+                    match parsed {
+                        Ok(Some(ws_head)) => {
+                            pending_ws_head = Some(pending_ws_head.map_or(ws_head, |cur| cur.max(ws_head)));
+                            true
+                        }
+                        Ok(None) => false,
+                        Err(err) => {
+                            eprintln!(
+                                "{err:#}; dropping newHeads websocket and continuing with HTTP polling"
+                            );
+                            ws_sub = None;
+                            true
+                        }
+                    }
                 }
             }
         } else {
             poll.tick().await;
-            match rpc.block_number().await {
-                Ok(n) => Some(n),
-                Err(err) => {
-                    let err = err.context(format!(
-                        "{VENUE} chain {} eth_blockNumber failed",
-                        cfg.chain_id
-                    ));
-                    if last_rpc_ok.elapsed() > cfg.silence_limit {
-                        return Err(err);
-                    }
-                    eprintln!("{err:#}; retrying on next poll tick");
-                    None
-                }
-            }
+            true
         };
 
-        let Some(head) = maybe_head else {
-            continue;
-        };
-        if head <= last_block {
-            last_rpc_ok = Instant::now();
+        if !should_poll {
             continue;
         }
 
-        let mut from = last_block + 1;
-        while from <= head {
-            let to = (from + cfg.max_block_range - 1).min(head);
+        let http_head = match fetch_block_header(&rpc, cfg.chain_id, "latest").await {
+            Ok(Some(hdr)) => hdr,
+            Ok(None) => {
+                let err = anyhow!(
+                    "{VENUE} chain {} eth_getBlockByNumber(latest) returned null",
+                    cfg.chain_id
+                );
+                if last_rpc_ok.elapsed() > cfg.silence_limit {
+                    return Err(err);
+                }
+                eprintln!("{err:#}; retrying on next poll tick");
+                continue;
+            }
+            Err(err) => {
+                if last_rpc_ok.elapsed() > cfg.silence_limit {
+                    return Err(err);
+                }
+                eprintln!("{err:#}; retrying on next poll tick");
+                continue;
+            }
+        };
+
+        let scan_plan = match resolve_scan_start(
+            &rpc,
+            cfg.chain_id,
+            &canonical_blocks,
+            &http_head,
+        )
+        .await
+        {
+            Ok(plan) => plan,
+            Err(FillPollError::Fatal(err)) => return Err(err),
+            Err(FillPollError::Transient(err)) => {
+                if last_rpc_ok.elapsed() > cfg.silence_limit {
+                    return Err(err);
+                }
+                eprintln!("{err:#}; retrying on next poll tick");
+                continue;
+            }
+        };
+
+        let Some((scan_from, mut rewind_ancestor)) = scan_plan else {
+            if pending_ws_head.is_some_and(|w| w > http_head.number) {
+                if last_rpc_ok.elapsed() > cfg.silence_limit {
+                    bail!(
+                        "{VENUE} chain {} HTTP head {} lagged WS head {:?} past silence limit {:?}",
+                        cfg.chain_id,
+                        http_head.number,
+                        pending_ws_head,
+                        cfg.silence_limit
+                    );
+                }
+            } else {
+                pending_ws_head = None;
+                last_rpc_ok = Instant::now();
+            }
+            continue;
+        };
+
+        let mut from = scan_from;
+        let mut applied_rewind = false;
+        while from <= http_head.number {
+            let to = (from + cfg.max_block_range - 1).min(http_head.number);
+            let expected_to_hash = (to == http_head.number).then_some(http_head.hash.as_str());
             match fetch_range_fills(
                 &rpc,
                 cfg.chain_id,
@@ -517,12 +776,24 @@ async fn watch_chain_fills(
                 &mut dedup,
                 from,
                 to,
+                expected_to_hash,
             )
             .await
             {
-                Ok(fills) => {
-                    last_rpc_ok = Instant::now();
-                    last_block = to;
+                Ok((fills, to_header)) => {
+                    if !applied_rewind {
+                        truncate_canonical_blocks(&mut canonical_blocks, rewind_ancestor.take());
+                        applied_rewind = true;
+                    }
+                    record_canonical_block(
+                        &mut canonical_blocks,
+                        to_header.number,
+                        to_header.hash,
+                    );
+                    if pending_ws_head.is_none_or(|w| to_header.number >= w) {
+                        pending_ws_head = None;
+                        last_rpc_ok = Instant::now();
+                    }
                     if !fills.is_empty() && tx.send(Ok(fills)).await.is_err() {
                         return Ok(());
                     }
@@ -587,7 +858,8 @@ async fn fetch_range_fills(
     dedup: &mut Deduplicator,
     from_block: u64,
     to_block: u64,
-) -> std::result::Result<Vec<DispatchedFill>, FillPollError> {
+    expected_to_hash: Option<&str>,
+) -> std::result::Result<(Vec<DispatchedFill>, BlockHeader), FillPollError> {
     let fill_logs: Vec<RpcLog> = rpc
         .rpc(
             "eth_getLogs",
@@ -605,7 +877,27 @@ async fn fetch_range_fills(
             )
         })
         .map_err(FillPollError::Transient)?;
-    let received_ns = now_timestamp_ns()?;
+
+    // Confirm the HTTP endpoint actually has `to_block` on the expected chain
+    // before committing the cursor: Geth can answer `eth_getLogs` with an empty
+    // array instead of an error when a header is missing during head skew.
+    let to_tag = format!("0x{to_block:x}");
+    let Some(to_header) = fetch_block_header(rpc, chain_id, &to_tag)
+        .await
+        .map_err(FillPollError::Transient)?
+    else {
+        return Err(FillPollError::Transient(anyhow!(
+            "{VENUE} chain {chain_id} HTTP endpoint has not reached block {to_block}"
+        )));
+    };
+    if let Some(expected) = expected_to_hash
+        && to_header.hash != expected
+    {
+        return Err(FillPollError::Transient(anyhow!(
+            "{VENUE} chain {chain_id} block {to_block} hash changed during fill scan ({expected} -> {})",
+            to_header.hash
+        )));
+    }
 
     let mut raw_fills = Vec::new();
     let mut min_block = u64::MAX;
@@ -616,6 +908,15 @@ async fn fetch_range_fills(
             continue;
         }
         let raw = decode_order_filled_v2(log)?;
+        if raw.block_number == to_block
+            && let Some(log_hash) = log.block_hash.as_deref()
+            && !log_hash.eq_ignore_ascii_case(&to_header.hash)
+        {
+            return Err(FillPollError::Transient(anyhow!(
+                "{VENUE} chain {chain_id} block {to_block} log blockHash {log_hash} disagreed with canonical {}",
+                to_header.hash
+            )));
+        }
         if !targets_by_yt.contains_key(&raw.yt_address) {
             continue;
         }
@@ -625,7 +926,7 @@ async fn fetch_range_fills(
         raw_fills.push(raw);
     }
     if raw_fills.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), to_header));
     }
 
     // Fetch YT.NewInterestIndex logs only on blocks that actually had fills,
@@ -694,9 +995,14 @@ async fn fetch_range_fills(
         let index_pos = first_index_pos.get(yt.as_str()).copied();
         let needs_refresh = index_pos.is_none_or(|idx_pos| fill_pos < idx_pos);
         if needs_refresh {
-            let refreshed = if index_pos.is_some() && min_block > 0 {
-                let prev_tag = format!("0x{:x}", min_block - 1);
-                match fetch_py_index(rpc, chain_id, yt, &prev_tag).await {
+            let preferred_block = if index_pos.is_some() && min_block > 0 {
+                Some(min_block - 1)
+            } else {
+                Some(min_block)
+            };
+            let refreshed = if let Some(target_block) = preferred_block {
+                let tag = format!("0x{target_block:x}");
+                match fetch_py_index(rpc, chain_id, yt, &tag).await {
                     Ok(idx) => idx,
                     Err(_) => fetch_py_index(rpc, chain_id, yt, "latest")
                         .await
@@ -711,6 +1017,9 @@ async fn fetch_range_fills(
         }
     }
 
+    // Timestamp after all fill and index RPCs finish; App::run_loop also
+    // enforces a lower bound at the last rotation cutoff before archiving.
+    let received_ns = now_timestamp_ns()?;
     let mut dispatched = Vec::new();
     for (_, event) in merged {
         match event {
@@ -731,9 +1040,13 @@ async fn fetch_range_fills(
                     continue;
                 };
                 for target in targets {
-                    if let Some(fill) =
-                        normalize_fill(&raw, py_index, target.pt_decimals, target.token_kind)?
-                    {
+                    if let Some(fill) = normalize_fill(
+                        &raw,
+                        py_index,
+                        &target.sy_address,
+                        target.pt_decimals,
+                        target.token_kind,
+                    )? {
                         dispatched.push(DispatchedFill {
                             target_index: target.target_index,
                             received_ns,
@@ -744,7 +1057,7 @@ async fn fetch_range_fills(
             }
         }
     }
-    Ok(dispatched)
+    Ok((dispatched, to_header))
 }
 
 #[cfg(test)]
@@ -814,11 +1127,12 @@ mod unit_tests {
 
     #[test]
     fn decodes_live_ethereum_fills_across_all_order_types_including_6dec_usdc_zap() {
-        // Real Ethereum tx 0x11e3d555.. (SY_FOR_YT, reUSD, pyIndex = 1.12140555e18)
+        // Real Ethereum tx 0x11e3d555.. (SY_FOR_YT, direct SY settlement, reUSD, pyIndex = 1.12140555e18)
+        let reusd_sy = "0x5086bf358635b81d8c47c66d1c8b9e567db70c72";
         let log_sy_for_yt = make_fill_log(
             2,
             "0x953ef92d2fbfdb204f3004ed6e45a7a45e63b58d",
-            "0x5086bf358635b81d8c47c66d1c8b9e567db70c72",
+            reusd_sy,
             45_106_703_764_823_732_833,
             1_539_356_106_768_126_166_989,
             1_408_086_326_041_086_120,
@@ -826,10 +1140,10 @@ mod unit_tests {
         );
         let raw = decode_order_filled_v2(&log_sy_for_yt).unwrap();
         let py_idx = BigUint::from(1_121_405_550_000_000_000u128);
-        let pt = normalize_fill(&raw, &py_idx, 18, PendleTokenKind::Pt)
+        let pt = normalize_fill(&raw, &py_idx, reusd_sy, 18, PendleTokenKind::Pt)
             .unwrap()
             .unwrap();
-        let yt = normalize_fill(&raw, &py_idx, 18, PendleTokenKind::Yt)
+        let yt = normalize_fill(&raw, &py_idx, reusd_sy, 18, PendleTokenKind::Yt)
             .unwrap()
             .unwrap();
         assert_eq!(pt.side, Side::Buy);
@@ -845,6 +1159,7 @@ mod unit_tests {
         );
 
         // Real Ethereum tx 0x04485a2f.. (SY_FOR_YT with 6-dec USDC maker token zapped into 18-dec SY)
+        let other_sy = "0x2222222222222222222222222222222222222222";
         let log_usdc_zap = make_fill_log(
             2,
             "0x1114c3a315c7c3fd183c4e7a11e4e46b53f32c8d",
@@ -856,20 +1171,21 @@ mod unit_tests {
         );
         let raw_zap = decode_order_filled_v2(&log_usdc_zap).unwrap();
         let py_idx_zap = BigUint::from(1_096_266_720_000_000_000u128);
-        let pt_zap = normalize_fill(&raw_zap, &py_idx_zap, 18, PendleTokenKind::Pt)
+        let pt_zap = normalize_fill(&raw_zap, &py_idx_zap, other_sy, 18, PendleTokenKind::Pt)
             .unwrap()
             .unwrap();
-        let yt_zap = normalize_fill(&raw_zap, &py_idx_zap, 18, PendleTokenKind::Yt)
+        let yt_zap = normalize_fill(&raw_zap, &py_idx_zap, other_sy, 18, PendleTokenKind::Yt)
             .unwrap()
             .unwrap();
         assert!((pt_zap.price - 0.972492).abs() < 1e-5, "pt={}", pt_zap.price);
         assert!((yt_zap.price - 0.027508).abs() < 1e-5, "yt={}", yt_zap.price);
 
         // Real Ethereum tx 0x4122138e.. (SY_FOR_PT) -> PT Sell / YT Buy
+        let sy3 = "0x1aad217b8f78dba5e6693460e8470f8b1a3977f3";
         let log_sy_for_pt = make_fill_log(
             0,
             "0xe9f0c5c8d66652c5e83f395d09cd5187d9a82f86",
-            "0x1aad217b8f78dba5e6693460e8470f8b1a3977f3",
+            sy3,
             20_136_763_057_583_894_974,
             20_790_299_440_830_755_383,
             18_232_924_461_619_790,
@@ -877,31 +1193,31 @@ mod unit_tests {
         );
         let raw_s2p = decode_order_filled_v2(&log_sy_for_pt).unwrap();
         let one = BigUint::from(1_000_000_000_000_000_000u128);
-        let pt_s2p = normalize_fill(&raw_s2p, &one, 18, PendleTokenKind::Pt)
+        let pt_s2p = normalize_fill(&raw_s2p, &one, sy3, 18, PendleTokenKind::Pt)
             .unwrap()
             .unwrap();
-        let yt_s2p = normalize_fill(&raw_s2p, &one, 18, PendleTokenKind::Yt)
+        let yt_s2p = normalize_fill(&raw_s2p, &one, sy3, 18, PendleTokenKind::Yt)
             .unwrap()
             .unwrap();
         assert_eq!(pt_s2p.side, Side::Sell);
         assert_eq!(yt_s2p.side, Side::Buy);
         assert!((pt_s2p.price - 0.968565).abs() < 1e-5);
 
-        // Real Ethereum tx 0x24e9d589.. (YT_FOR_SY) -> PT Sell / YT Buy
+        // Real Ethereum tx 0x24e9d589.. (YT_FOR_SY, direct SY settlement) -> PT Sell / YT Buy
         let log_yt_for_sy = make_fill_log(
             3,
             "0xe9f0c5c8d66652c5e83f395d09cd5187d9a82f86",
-            "0x1aad217b8f78dba5e6693460e8470f8b1a3977f3",
+            sy3,
             30_453_175_541_243_978_731,
             974_398_427_334_634_572,
             26_676_292_061_894_862,
             29_478_777_113_909_344_129,
         );
         let raw_y2s = decode_order_filled_v2(&log_yt_for_sy).unwrap();
-        let pt_y2s = normalize_fill(&raw_y2s, &one, 18, PendleTokenKind::Pt)
+        let pt_y2s = normalize_fill(&raw_y2s, &one, sy3, 18, PendleTokenKind::Pt)
             .unwrap()
             .unwrap();
-        let yt_y2s = normalize_fill(&raw_y2s, &one, 18, PendleTokenKind::Yt)
+        let yt_y2s = normalize_fill(&raw_y2s, &one, sy3, 18, PendleTokenKind::Yt)
             .unwrap()
             .unwrap();
         assert_eq!(pt_y2s.side, Side::Sell);
@@ -913,17 +1229,17 @@ mod unit_tests {
         let log_pt_for_sy = make_fill_log(
             1,
             "0xe9f0c5c8d66652c5e83f395d09cd5187d9a82f86",
-            "0x1aad217b8f78dba5e6693460e8470f8b1a3977f3",
+            sy3,
             100_000_000_000_000_000_000,
             98_500_000_000_000_000_000,
             50_000_000_000_000_000,
             98_500_000_000_000_000_000,
         );
         let raw_p2s = decode_order_filled_v2(&log_pt_for_sy).unwrap();
-        let pt_p2s = normalize_fill(&raw_p2s, &one, 18, PendleTokenKind::Pt)
+        let pt_p2s = normalize_fill(&raw_p2s, &one, sy3, 18, PendleTokenKind::Pt)
             .unwrap()
             .unwrap();
-        let yt_p2s = normalize_fill(&raw_p2s, &one, 18, PendleTokenKind::Yt)
+        let yt_p2s = normalize_fill(&raw_p2s, &one, sy3, 18, PendleTokenKind::Yt)
             .unwrap()
             .unwrap();
         assert_eq!(pt_p2s.side, Side::Buy);
@@ -933,12 +1249,58 @@ mod unit_tests {
     }
 
     #[test]
+    fn small_direct_sy_yt_for_sy_avoids_notional_volume_rounding_amplification() {
+        // 6-decimal market: 1,000,000 raw YT, pyIndex = 1e18, r = 1.0001e18.
+        // LimitMathCore.calcYtForSy floors takeSy to 99 and computes
+        // notionalVolume = 99 / 0.0001 = 990,000 (which would imply YT = 0.01
+        // via 1 - notional/yt, a 101x error vs direct SY proceeds 99/1,000,000).
+        let sy_addr = "0x3333333333333333333333333333333333333333";
+        let yt_addr = "0x4444444444444444444444444444444444444444";
+        let one = BigUint::from(1_000_000_000_000_000_000u128);
+
+        let direct_log = make_fill_log(3, yt_addr, sy_addr, 1_000_000, 99, 0, 990_000);
+        let raw_direct = decode_order_filled_v2(&direct_log).unwrap();
+        let yt_direct = normalize_fill(&raw_direct, &one, sy_addr, 6, PendleTokenKind::Yt)
+            .unwrap()
+            .unwrap();
+        let pt_direct = normalize_fill(&raw_direct, &one, sy_addr, 6, PendleTokenKind::Pt)
+            .unwrap()
+            .unwrap();
+        assert!((yt_direct.price - 0.000099).abs() < 1e-12, "yt={}", yt_direct.price);
+        assert!((pt_direct.price - 0.999901).abs() < 1e-12, "pt={}", pt_direct.price);
+        assert!((yt_direct.size - 1.0).abs() < 1e-12);
+
+        // Routed non-SY YT_FOR_SY settlement: netOutputToMaker is in an arbitrary
+        // output token (e.g. 18-dec token != SY) and must NOT be treated as SY.
+        let routed_token = "0x5555555555555555555555555555555555555555";
+        let routed_log = make_fill_log(
+            3,
+            yt_addr,
+            routed_token,
+            100_000_000,                  // 100 YT (6 dec)
+            5_000_000_000_000_000_000u128, // 5e18 routed 18-dec output token
+            0,
+            95_000_000,                   // 95 SY notional (6 dec) -> PT 0.95 / YT 0.05
+        );
+        let raw_routed = decode_order_filled_v2(&routed_log).unwrap();
+        let yt_routed = normalize_fill(&raw_routed, &one, sy_addr, 6, PendleTokenKind::Yt)
+            .unwrap()
+            .unwrap();
+        let pt_routed = normalize_fill(&raw_routed, &one, sy_addr, 6, PendleTokenKind::Pt)
+            .unwrap()
+            .unwrap();
+        assert!((pt_routed.price - 0.95).abs() < 1e-12, "pt={}", pt_routed.price);
+        assert!((yt_routed.price - 0.05).abs() < 1e-12, "yt={}", yt_routed.price);
+    }
+
+    #[test]
     fn handles_large_256bit_fills_without_u128_overflow_and_skips_invalid_prices() {
         // 50,000,000 PT at 18 decimals (5e25): notional * pyIndex = 5e43 > u128::MAX (~3.4e38)
+        let sy = "0xd1279361528c3c4588506e1746f81175dfa5f64e";
         let log_whale = make_fill_log(
             0,
             "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd",
-            "0xd1279361528c3c4588506e1746f81175dfa5f64e",
+            sy,
             49_500_000_000_000_000_000_000_000,
             50_000_000_000_000_000_000_000_000,
             0,
@@ -946,7 +1308,7 @@ mod unit_tests {
         );
         let raw = decode_order_filled_v2(&log_whale).unwrap();
         let py_idx = BigUint::from(1_000_000_000_000_000_000u128);
-        let pt = normalize_fill(&raw, &py_idx, 18, PendleTokenKind::Pt)
+        let pt = normalize_fill(&raw, &py_idx, sy, 18, PendleTokenKind::Pt)
             .unwrap()
             .unwrap();
         assert!((pt.price - 0.99).abs() < 1e-12);
@@ -956,7 +1318,7 @@ mod unit_tests {
         let bad_type = make_fill_log(
             4,
             "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd",
-            "0xd1279361528c3c4588506e1746f81175dfa5f64e",
+            sy,
             100,
             100,
             0,
@@ -968,7 +1330,7 @@ mod unit_tests {
         let bad_px = make_fill_log(
             0,
             "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd",
-            "0xd1279361528c3c4588506e1746f81175dfa5f64e",
+            sy,
             100,
             100,
             0,
@@ -976,7 +1338,7 @@ mod unit_tests {
         );
         let raw_bad = decode_order_filled_v2(&bad_px).unwrap();
         assert!(
-            normalize_fill(&raw_bad, &py_idx, 18, PendleTokenKind::Pt)
+            normalize_fill(&raw_bad, &py_idx, sy, 18, PendleTokenKind::Pt)
                 .unwrap()
                 .is_none()
         );

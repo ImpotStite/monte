@@ -100,6 +100,10 @@ fn new_background(
 struct App {
     config: Config,
     instruments: Vec<InstrumentRuntime>,
+    /// Lower bound enforced on every dispatched snapshot/fill timestamp so a
+    /// fill delayed across a segment rotation tick can never reopen a finalized
+    /// Avro segment.
+    last_rotation_ns: i64,
 }
 
 impl App {
@@ -144,6 +148,7 @@ impl App {
         Ok(Self {
             config,
             instruments,
+            last_rotation_ns: recording_start_ns,
         })
     }
 
@@ -190,9 +195,10 @@ impl App {
                     let batch = fill_msg
                         .ok_or_else(|| anyhow::anyhow!("{VENUE} on-chain fill watcher stopped unexpectedly"))??;
                     let mut touched = Vec::new();
+                    let min_received_ns = self.last_rotation_ns;
                     for item in batch {
                         let inst = &mut self.instruments[item.target_index];
-                        record_trade(inst, item.received_ns, item.fill);
+                        record_trade(inst, item.received_ns, min_received_ns, item.fill);
                         if !touched.contains(&item.target_index) {
                             touched.push(item.target_index);
                         }
@@ -219,6 +225,7 @@ impl App {
                         let label = conn.label.clone();
                         let room = conn.room.clone();
                         let targets = conn.targets.clone();
+                        let min_received_ns = self.last_rotation_ns;
                         let instruments = &mut self.instruments;
                         let mut state = conn.state;
                         let mut silence_update: Option<(u64, u64)> = None;
@@ -236,6 +243,7 @@ impl App {
                                     instruments,
                                     &mut state,
                                     conn.last_inbound,
+                                    min_received_ns,
                                     &mut silence_update,
                                     &mut outbound,
                                     text,
@@ -301,6 +309,7 @@ impl App {
     }
 
     fn close_expired_writers(&mut self, now_ns: i64) -> Result<()> {
+        self.last_rotation_ns = self.last_rotation_ns.max(now_ns);
         for inst in &mut self.instruments {
             inst.writer.close_expired(now_ns)?;
         }
@@ -359,6 +368,7 @@ fn handle_text(
     instruments: &mut [InstrumentRuntime],
     state: &mut HandshakeState,
     inbound: Instant,
+    min_received_ns: i64,
     silence_update: &mut Option<(u64, u64)>,
     outbound: &mut Vec<String>,
     text: &str,
@@ -407,10 +417,10 @@ fn handle_text(
                             "{VENUE} {}: crossed snapshot (PT best_bid={best_bid}, PT best_ask={best_ask}); publishing an empty book so consumers unseed",
                             inst.config.instrument_symbol
                         );
-                        record_snapshot(inst, received_ns, Vec::new(), Vec::new());
+                        record_snapshot(inst, received_ns, min_received_ns, Vec::new(), Vec::new());
                     }
                     NormalizedBook::Valid { bids, asks } => {
-                        record_snapshot(inst, received_ns, bids, asks);
+                        record_snapshot(inst, received_ns, min_received_ns, bids, asks);
                     }
                 }
             }
@@ -422,10 +432,13 @@ fn handle_text(
 fn record_snapshot(
     inst: &mut InstrumentRuntime,
     raw_received_ns: i64,
+    min_received_ns: i64,
     bids: Vec<crate::level_events::Level>,
     asks: Vec<crate::level_events::Level>,
 ) {
-    let received_ns = raw_received_ns.max(inst.last_received_ns);
+    let received_ns = raw_received_ns
+        .max(min_received_ns)
+        .max(inst.last_received_ns);
     inst.last_received_ns = received_ns;
     let payload: PendleLobPayload = LevelPayload::Snapshot { bids, asks };
     let updates = payload.live_updates(ArchivedTradeSide::Aggressor);
@@ -437,8 +450,15 @@ fn record_snapshot(
     });
 }
 
-fn record_trade(inst: &mut InstrumentRuntime, raw_received_ns: i64, fill: fills::NormalizedFill) {
-    let received_ns = raw_received_ns.max(inst.last_received_ns);
+fn record_trade(
+    inst: &mut InstrumentRuntime,
+    raw_received_ns: i64,
+    min_received_ns: i64,
+    fill: fills::NormalizedFill,
+) {
+    let received_ns = raw_received_ns
+        .max(min_received_ns)
+        .max(inst.last_received_ns);
     inst.last_received_ns = received_ns;
     let payload: PendleLobPayload = LevelPayload::Trade {
         side: fill.side,

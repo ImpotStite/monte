@@ -2,7 +2,7 @@
 //!
 //! Pendle Limit Orders rest at a fixed `lnImpliedRate` (implied APY), while the
 //! Socket.IO book feed converts resting orders to `accountingAsset` prices using
-//! a periodically refreshed clock (~3 min cadence) and on-chain `OrderFilledV2`
+//! a periodically refreshed clock (~2-3 min cadence) and on-chain `OrderFilledV2`
 //! fills price at exact `block.timestamp`. Because PT prices drift upward (and
 //! YT prices downward) by `~3e-7` every few minutes purely from time decay,
 //! keying `LevelBook` by raw `f64` price would create phantom full-book cancels
@@ -15,10 +15,20 @@
 //! - `YT`: `k = apy_q / (1 + apy_q)` (higher YT price <=> higher APY <=> higher `k`)
 //!
 //! preserves all `LevelBook` ordering, queue-estimation, and `book_lead_ns`
-//! invariants while executing aggressive fills at exact current `accountingAsset`
-//! prices and passive fills at each order's resting limit price.
+//! invariants while:
+//! - preserving per-exact-price executable depth inside each APY bucket so an
+//!   IOC never consumes worse-priced liquidity at a better price;
+//! - holding the cached Socket.IO pricing clock steady across repeated cached
+//!   images so unchanged levels keep their APY bucket and consumed liquidity;
+//! - applying the same exact-price marketability check to post-only admission,
+//!   aggressive execution, and passive crossing fills; and
+//! - invalidating the book as soon as simulated time reaches maturity even
+//!   without a subsequent snapshot.
 
-use super::{CrossedRealLiquidity, LevelFeed, LevelKey, OrderBookExchangeSimulator};
+use super::{
+    CrossedRealLiquidity, LevelBook, LevelFeed, LevelKey, LevelQueuePosition,
+    OrderBookExchangeSimulator, QueueModel,
+};
 use crate::util::{QTY_EPSILON, limit_price_crosses_resting, opposite_side};
 use monte_core::{BookLevel, InstrumentId, Side, Timestamp};
 use monte_engine::BookSnapshot;
@@ -32,6 +42,12 @@ const YEAR_NS: f64 = 365.0 * 86_400.0 * 1_000_000_000.0;
 const APY_BUCKET_SCALE: f64 = 100_000.0;
 /// Minimum positive quantized APY bucket (`0.001%`) so keys stay strictly in `(0, 1)`.
 const MIN_QUANTIZED_APY: f64 = 1.0 / APY_BUCKET_SCALE;
+/// Saturated lower bound in `(0, 1)` when implied APY overflows `f64` near
+/// maturity on `PT`. Strictly below every finite APY key.
+const MIN_SATURATED_KEY: f64 = f64::MIN_POSITIVE;
+/// Saturated upper bound in `(0, 1)` when implied APY overflows `f64` or
+/// rounds to `1.0` near maturity on `YT`. Strictly above every finite APY key.
+const MAX_SATURATED_KEY: f64 = 1.0_f64.next_down();
 
 /// Whether a `PENDLELOB` instrument quotes Principal Tokens or Yield Tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,8 +79,10 @@ impl PendleLobModel {
     }
 
     /// Map a real `accountingAsset` price at `timestamp` onto its time-invariant
-    /// canonical APY key in `(0, 1)`, strictly increasing with `price` on both
-    /// `PT` and `YT`. Returns `None` at or past expiry or for out-of-range prices.
+    /// canonical APY key in `(0, 1)`, monotonically non-decreasing with `price`
+    /// on both `PT` and `YT`. Returns `None` at or past expiry or for prices
+    /// outside `(0, 1)`. Extreme implied APYs near maturity saturate to the
+    /// monotonic boundaries of `(0, 1)` instead of dropping out of order.
     pub(super) fn apy_key(self, price: f64, timestamp: Timestamp) -> Option<f64> {
         if timestamp >= self.expiry_ns || !(price > 0.0 && price < 1.0) || !price.is_finite() {
             return None;
@@ -85,47 +103,306 @@ impl PendleLobModel {
             return None;
         }
         let apy = libm::expm1(ln_rate);
-        if !(apy >= 0.0 && apy.is_finite()) {
+        if apy.is_nan() || apy < 0.0 {
             return None;
         }
-        let apy_q = ((apy * APY_BUCKET_SCALE).round() / APY_BUCKET_SCALE).max(MIN_QUANTIZED_APY);
+        if !apy.is_finite() {
+            return Some(match self.kind {
+                PendleLobKind::Pt => MIN_SATURATED_KEY,
+                PendleLobKind::Yt => MAX_SATURATED_KEY,
+            });
+        }
+        let scaled = apy * APY_BUCKET_SCALE;
+        if !scaled.is_finite() {
+            return Some(match self.kind {
+                PendleLobKind::Pt => MIN_SATURATED_KEY,
+                PendleLobKind::Yt => MAX_SATURATED_KEY,
+            });
+        }
+        let apy_q = (scaled.round() / APY_BUCKET_SCALE).max(MIN_QUANTIZED_APY);
         let key = match self.kind {
-            PendleLobKind::Pt => 1.0 / (1.0 + apy_q),
-            PendleLobKind::Yt => apy_q / (1.0 + apy_q),
+            PendleLobKind::Pt => (1.0 / (1.0 + apy_q)).clamp(MIN_SATURATED_KEY, MAX_SATURATED_KEY),
+            PendleLobKind::Yt => {
+                (apy_q / (1.0 + apy_q)).clamp(MIN_SATURATED_KEY, MAX_SATURATED_KEY)
+            }
         };
         (key > 0.0 && key < 1.0 && key.is_finite()).then_some(key)
     }
 
-    /// Project a raw `accountingAsset` book snapshot into APY-keyed levels and
-    /// return both the mapped snapshot and the exact current `accountingAsset`
-    /// price per APY key (best price if two wire entries share a bucket).
-    pub(super) fn map_snapshot(
+    /// Monotonic queue key for any positive strategy order price, including
+    /// prices at or above par (`>= 1.0`, mapped to `1.0` strictly above every
+    /// `(0, 1)` book key) so out-of-range quotes never invert queue ordering.
+    pub(super) fn order_queue_key(self, price: f64, timestamp: Timestamp) -> f64 {
+        if price >= 1.0 {
+            return 1.0;
+        }
+        self.apy_key(price, timestamp).unwrap_or(0.0)
+    }
+
+    /// Project a resting order's submitted `accountingAsset` price from its
+    /// submission pricing clock (`from_ts`) to `to_ts` at constant implied APY.
+    ///
+    /// Returns `price` verbatim when `from_ts == to_ts`, at/past maturity, or
+    /// for out-of-range prices.
+    pub(super) fn implied_price_at(
         self,
+        price: f64,
+        from_ts: Timestamp,
+        to_ts: Timestamp,
+    ) -> f64 {
+        if from_ts == to_ts
+            || from_ts >= self.expiry_ns
+            || to_ts >= self.expiry_ns
+            || !(price > 0.0 && price < 1.0)
+            || !price.is_finite()
+        {
+            return price;
+        }
+        let pt_price = match self.kind {
+            PendleLobKind::Pt => price,
+            PendleLobKind::Yt => 1.0 - price,
+        };
+        if !(pt_price > 0.0 && pt_price < 1.0) {
+            return price;
+        }
+        let ratio = (self.expiry_ns - to_ts) as f64 / (self.expiry_ns - from_ts) as f64;
+        let pt_at_to = libm::exp(libm::log(pt_price) * ratio);
+        if !(pt_at_to > 0.0 && pt_at_to < 1.0 && pt_at_to.is_finite()) {
+            return price;
+        }
+        match self.kind {
+            PendleLobKind::Pt => pt_at_to,
+            PendleLobKind::Yt => 1.0 - pt_at_to,
+        }
+    }
+}
+
+/// One exact-price depth slice inside an APY bucket.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RealPriceSlice {
+    price: f64,
+    quantity: f64,
+    aggressed: f64,
+}
+
+/// Exact-price depth slices sharing one APY `LevelKey`, ordered best-to-worst
+/// real price (descending for bids, ascending for asks).
+#[derive(Clone, Debug, Default)]
+struct PendleLobBucket {
+    total_quantity: f64,
+    slices: Vec<RealPriceSlice>,
+}
+
+/// Live per-simulator state for `PENDLELOB`: cached Socket.IO pricing clock and
+/// exact-price slices per APY bucket.
+#[derive(Clone, Debug, Default)]
+pub(super) struct PendleLobState {
+    pricing_ts: Option<Timestamp>,
+    last_raw_prices: BTreeMap<(u8, u64), f64>,
+    last_total_qty: f64,
+    buckets: BTreeMap<LevelKey, PendleLobBucket>,
+}
+
+impl PendleLobState {
+    pub(super) fn clear(&mut self) {
+        self.pricing_ts = None;
+        self.last_raw_prices.clear();
+        self.last_total_qty = 0.0;
+        self.buckets.clear();
+    }
+
+    /// Pricing clock to invert resting order prices submitted against the
+    /// currently displayed Socket.IO snapshot.
+    pub(super) fn pricing_timestamp(&self, fallback: Timestamp) -> Timestamp {
+        self.pricing_ts.unwrap_or(fallback)
+    }
+
+    /// Advance the inferred Socket.IO pricing clock only when the snapshot's
+    /// raw prices actually shift rather than repeating cached values.
+    ///
+    /// Returns `(pricing_ts, clock_advanced)`.
+    fn update_pricing_timestamp(&mut self, snapshot: &BookSnapshot) -> (Timestamp, bool) {
+        let mut curr_prices: BTreeMap<(u8, u64), f64> = BTreeMap::new();
+        let mut curr_total_qty = 0.0;
+        for (side_rank, levels) in [(0u8, &snapshot.bids), (1u8, &snapshot.asks)] {
+            for level in levels {
+                let qty = level.quantity();
+                if qty > QTY_EPSILON && level.price.is_finite() {
+                    *curr_prices
+                        .entry((side_rank, level.price.to_bits()))
+                        .or_insert(0.0) += qty;
+                    curr_total_qty += qty;
+                }
+            }
+        }
+        if curr_total_qty <= QTY_EPSILON {
+            self.last_raw_prices.clear();
+            self.last_total_qty = 0.0;
+            self.pricing_ts = None;
+            return (snapshot.timestamp, true);
+        }
+
+        let mut prev_matched_qty = 0.0;
+        let mut curr_matched_qty = 0.0;
+        for (key, &qty) in &curr_prices {
+            if let Some(&prev_qty) = self.last_raw_prices.get(key) {
+                prev_matched_qty += prev_qty;
+                curr_matched_qty += qty;
+            }
+        }
+        let is_cached_clock = self.pricing_ts.is_some()
+            && ((self.last_total_qty > QTY_EPSILON
+                && prev_matched_qty >= 0.05 * self.last_total_qty)
+                || curr_matched_qty >= 0.05 * curr_total_qty);
+
+        self.last_raw_prices = curr_prices;
+        self.last_total_qty = curr_total_qty;
+
+        if is_cached_clock {
+            (self.pricing_ts.unwrap(), false)
+        } else {
+            self.pricing_ts = Some(snapshot.timestamp);
+            (snapshot.timestamp, true)
+        }
+    }
+
+    /// Project a raw `accountingAsset` snapshot into APY-keyed levels, keeping
+    /// exact-price slices per bucket and preserving consumed liquidity across
+    /// both repeated cached snapshots and Pendle clock refreshes.
+    pub(super) fn map_snapshot(
+        &mut self,
+        model: PendleLobModel,
         snapshot: &BookSnapshot,
-    ) -> (BookSnapshot, BTreeMap<LevelKey, f64>) {
-        let mut real_prices = BTreeMap::new();
+        level_book: &LevelBook,
+    ) -> BookSnapshot {
+        let (pricing_ts, clock_advanced) = self.update_pricing_timestamp(snapshot);
+        let prev_buckets = std::mem::take(&mut self.buckets);
+
+        let mut new_buckets = BTreeMap::new();
         let bids = map_side(
-            self,
+            model,
             Side::Buy,
             &snapshot.bids,
-            snapshot.timestamp,
-            &mut real_prices,
+            pricing_ts,
+            &mut new_buckets,
         );
         let asks = map_side(
-            self,
+            model,
             Side::Sell,
             &snapshot.asks,
-            snapshot.timestamp,
-            &mut real_prices,
+            pricing_ts,
+            &mut new_buckets,
         );
-        let mapped = BookSnapshot {
+
+        let mut prev_exact_aggressed: BTreeMap<(u8, u64), f64> = BTreeMap::new();
+        for (&key, prev) in &prev_buckets {
+            let side_rank = u8::from(key.side() == Side::Sell);
+            for slice in &prev.slices {
+                if slice.aggressed > QTY_EPSILON {
+                    *prev_exact_aggressed
+                        .entry((side_rank, slice.price.to_bits()))
+                        .or_insert(0.0) += slice.aggressed;
+                }
+            }
+        }
+
+        for (&key, bucket) in &mut new_buckets {
+            let side_rank = u8::from(key.side() == Side::Sell);
+            if !clock_advanced {
+                for slice in &mut bucket.slices {
+                    let bits = slice.price.to_bits();
+                    if let Some(&prev_agg) = prev_exact_aggressed.get(&(side_rank, bits)) {
+                        slice.aggressed = prev_agg.min(slice.quantity);
+                    }
+                }
+            } else {
+                // First carry over exact unchanged prices (even if a tiny level
+                // shifted bucket), then distribute remaining bucket-level
+                // consumption across refreshed prices.
+                let mut carried_exact = 0.0;
+                for slice in &mut bucket.slices {
+                    let bits = slice.price.to_bits();
+                    if let Some(&prev_agg) = prev_exact_aggressed.get(&(side_rank, bits)) {
+                        let take = prev_agg.min(slice.quantity);
+                        slice.aggressed = take;
+                        carried_exact += take;
+                    }
+                }
+                let prev_aggressed = prev_buckets
+                    .get(&key)
+                    .map(|prev| prev.slices.iter().map(|s| s.aggressed).sum::<f64>())
+                    .unwrap_or_else(|| level_book.aggressed_at(key));
+                let mut carry = (prev_aggressed - carried_exact).max(0.0);
+                for slice in &mut bucket.slices {
+                    if carry <= QTY_EPSILON {
+                        break;
+                    }
+                    let room = (slice.quantity - slice.aggressed).max(0.0);
+                    let take = carry.min(room);
+                    slice.aggressed += take;
+                    carry -= take;
+                }
+            }
+        }
+        self.buckets = new_buckets;
+
+        BookSnapshot {
             instrument: snapshot.instrument.clone(),
             timestamp: snapshot.timestamp,
             bids,
             asks,
             curves: None,
+        }
+    }
+
+    /// Record aggressive or passive-crossing consumption against one exact slice.
+    pub(super) fn aggress_slice(&mut self, key: LevelKey, real_price: f64, quantity: f64) {
+        let Some(bucket) = self.buckets.get_mut(&key) else {
+            return;
         };
-        (mapped, real_prices)
+        let target_bits = real_price.to_bits();
+        if let Some(slice) = bucket
+            .slices
+            .iter_mut()
+            .find(|s| s.price.to_bits() == target_bits)
+        {
+            slice.aggressed = (slice.aggressed + quantity).min(slice.quantity);
+        }
+    }
+
+    /// Whether the real `accountingAsset` book itself has a bid at or above an
+    /// ask (ignoring benign same-bucket APY rounding when `best_bid < best_ask`).
+    pub(super) fn book_crosses_itself(&self, level_book: &LevelBook) -> bool {
+        let best_bid = self.best_visible_real_price(Side::Buy, level_book);
+        let best_ask = self.best_visible_real_price(Side::Sell, level_book);
+        matches!((best_bid, best_ask), (Some(bid), Some(ask)) if bid >= ask)
+    }
+
+    fn best_visible_real_price(&self, side: Side, level_book: &LevelBook) -> Option<f64> {
+        let iter: Box<dyn Iterator<Item = (&LevelKey, &PendleLobBucket)> + '_> = match side {
+            Side::Buy => Box::new(self.buckets.iter().rev()),
+            Side::Sell => Box::new(self.buckets.iter()),
+        };
+        for (&key, bucket) in iter {
+            if key.side() != side {
+                continue;
+            }
+            let Some(visible) = level_book.visible_quantity(key) else {
+                continue;
+            };
+            if visible <= QTY_EPSILON {
+                continue;
+            }
+            let mut traded_skip = (bucket.total_quantity - visible).max(0.0);
+            for slice in &bucket.slices {
+                let rem_visible = (slice.quantity - traded_skip).max(0.0);
+                traded_skip = (traded_skip - slice.quantity).max(0.0);
+                if rem_visible > QTY_EPSILON {
+                    return Some(slice.price);
+                }
+            }
+        }
+        None
     }
 }
 
@@ -134,9 +411,9 @@ fn map_side(
     side: Side,
     levels: &[FeedBookLevel],
     timestamp: Timestamp,
-    real_prices: &mut BTreeMap<LevelKey, f64>,
+    buckets: &mut BTreeMap<LevelKey, PendleLobBucket>,
 ) -> Vec<FeedBookLevel> {
-    let mut by_key: BTreeMap<LevelKey, f64> = BTreeMap::new();
+    let mut by_key: BTreeMap<LevelKey, BTreeMap<u64, (f64, f64)>> = BTreeMap::new();
     for level in levels {
         let qty = level.quantity();
         if qty <= QTY_EPSILON {
@@ -146,27 +423,48 @@ fn map_side(
             continue;
         };
         let key = LevelKey::new(side, key_price);
-        *by_key.entry(key).or_insert(0.0) += qty;
-        real_prices
+        let entry = by_key
             .entry(key)
-            .and_modify(|existing| {
-                *existing = match side {
-                    Side::Buy => existing.max(level.price),
-                    Side::Sell => existing.min(level.price),
-                };
-            })
-            .or_insert(level.price);
+            .or_default()
+            .entry(level.price.to_bits())
+            .or_insert((level.price, 0.0));
+        entry.1 += qty;
     }
 
     let mut out = Vec::with_capacity(by_key.len());
+    for (key, price_map) in &by_key {
+        let mut slices: Vec<RealPriceSlice> = price_map
+            .values()
+            .map(|&(price, quantity)| RealPriceSlice {
+                price,
+                quantity,
+                aggressed: 0.0,
+            })
+            .collect();
+        match side {
+            Side::Buy => slices.sort_by(|a, b| b.price.total_cmp(&a.price)),
+            Side::Sell => slices.sort_by(|a, b| a.price.total_cmp(&b.price)),
+        }
+        let total_quantity = slices.iter().map(|s| s.quantity).sum();
+        buckets.insert(
+            *key,
+            PendleLobBucket {
+                total_quantity,
+                slices,
+            },
+        );
+    }
+
     match side {
         Side::Buy => {
-            for (key, qty) in by_key.into_iter().rev() {
+            for &key in by_key.keys().rev() {
+                let qty = buckets[&key].total_quantity;
                 out.push(BookLevel::new(key.price(), qty).into());
             }
         }
         Side::Sell => {
-            for (key, qty) in by_key {
+            for &key in by_key.keys() {
+                let qty = buckets[&key].total_quantity;
                 out.push(BookLevel::new(key.price(), qty).into());
             }
         }
@@ -175,10 +473,26 @@ fn map_side(
 }
 
 impl OrderBookExchangeSimulator {
+    /// Invalidate the `PENDLELOB` book once simulated time reaches or passes
+    /// maturity, even if no new snapshot arrives.
+    pub(super) fn invalidate_if_pendle_lob_expired(&mut self, timestamp: Timestamp) -> bool {
+        let QueueModel::PendleLob(model) = self.queue_model else {
+            return false;
+        };
+        if timestamp < model.expiry_ns {
+            return false;
+        }
+        self.level_book.invalidate();
+        self.pendle_lob.clear();
+        for order in self.live_orders.values_mut() {
+            order.level_queue = Some(LevelQueuePosition::OutOfView);
+        }
+        true
+    }
+
     /// Check whether a `post_only` order at real `accountingAsset` `limit_price`
-    /// would cross any resting liquidity in the `PENDLELOB` book, comparing
-    /// against each bucket's exact current `accountingAsset` price rather than
-    /// quantized APY keys.
+    /// would cross any resting liquidity in the `PENDLELOB` book, checking each
+    /// exact-price slice individually.
     pub(super) fn pendle_lob_crossed_liquidity(
         &self,
         taker_side: Side,
@@ -186,15 +500,12 @@ impl OrderBookExchangeSimulator {
     ) -> Option<CrossedRealLiquidity> {
         let resting_side = opposite_side(taker_side);
         let mut simulated_only = false;
-        let iter: Box<dyn Iterator<Item = (&LevelKey, &f64)> + '_> = match taker_side {
-            Side::Buy => Box::new(self.pendle_lob_prices.iter()),
-            Side::Sell => Box::new(self.pendle_lob_prices.iter().rev()),
+        let iter: Box<dyn Iterator<Item = (&LevelKey, &PendleLobBucket)> + '_> = match taker_side {
+            Side::Buy => Box::new(self.pendle_lob.buckets.iter()),
+            Side::Sell => Box::new(self.pendle_lob.buckets.iter().rev()),
         };
-        for (&key, &real_price) in iter {
+        for (&key, bucket) in iter {
             if key.side() != resting_side {
-                continue;
-            }
-            if !limit_price_crosses_resting(taker_side, limit_price, real_price) {
                 continue;
             }
             let Some(visible) = self.level_book.visible_quantity(key) else {
@@ -203,18 +514,70 @@ impl OrderBookExchangeSimulator {
             if visible <= QTY_EPSILON {
                 continue;
             }
-            let available = self.level_book.available_quantity(key);
-            if available > QTY_EPSILON {
-                return Some(CrossedRealLiquidity::MarketData);
+            let mut traded_skip = (bucket.total_quantity - visible).max(0.0);
+            for slice in &bucket.slices {
+                let rem_visible = (slice.quantity - traded_skip).max(0.0);
+                traded_skip = (traded_skip - slice.quantity).max(0.0);
+                if rem_visible <= QTY_EPSILON {
+                    continue;
+                }
+                if !limit_price_crosses_resting(taker_side, limit_price, slice.price) {
+                    break;
+                }
+                let rem_available = (rem_visible - slice.aggressed).max(0.0);
+                if rem_available > QTY_EPSILON {
+                    return Some(CrossedRealLiquidity::MarketData);
+                }
+                simulated_only = true;
             }
-            simulated_only = true;
         }
         simulated_only.then_some(CrossedRealLiquidity::SimulatedOnly)
     }
 
-    /// Take the best available opposite-side `PENDLELOB` level whose exact
-    /// current `accountingAsset` price is crossed by `limit_price`, returning
-    /// `(filled_quantity, real_execution_price)`.
+    /// Find the opposite-side exact-price slice nearest `order_price` that
+    /// actually crosses `order_price` in real `accountingAsset` terms, for
+    /// passive crossing fills in `fill_level_crosses`.
+    pub(super) fn pendle_lob_nearest_level_crossing(
+        &self,
+        side: Side,
+        order_price: f64,
+    ) -> Option<(LevelKey, Option<f64>, f64)> {
+        let resting_side = opposite_side(side);
+        let iter: Box<dyn Iterator<Item = (&LevelKey, &PendleLobBucket)> + '_> = match side {
+            Side::Buy => Box::new(self.pendle_lob.buckets.iter()),
+            Side::Sell => Box::new(self.pendle_lob.buckets.iter().rev()),
+        };
+        let mut nearest = None;
+        for (&key, bucket) in iter {
+            if key.side() != resting_side {
+                continue;
+            }
+            let Some(visible) = self.level_book.visible_quantity(key) else {
+                continue;
+            };
+            if visible <= QTY_EPSILON {
+                continue;
+            }
+            let mut traded_skip = (bucket.total_quantity - visible).max(0.0);
+            for slice in &bucket.slices {
+                let rem_visible = (slice.quantity - traded_skip).max(0.0);
+                traded_skip = (traded_skip - slice.quantity).max(0.0);
+                let rem_available = (rem_visible - slice.aggressed).max(0.0);
+                if rem_available <= QTY_EPSILON {
+                    continue;
+                }
+                if limit_price_crosses_resting(side, order_price, slice.price) {
+                    nearest = Some((key, Some(slice.price), rem_available));
+                } else {
+                    break;
+                }
+            }
+        }
+        nearest
+    }
+
+    /// Take the best available opposite-side `PENDLELOB` exact-price slice
+    /// crossed by `limit_price`, returning `(filled_quantity, real_execution_price)`.
     pub(super) fn aggress_pendle_lob_level(
         &mut self,
         side: Side,
@@ -222,34 +585,39 @@ impl OrderBookExchangeSimulator {
         remaining_size: f64,
     ) -> Option<(f64, f64)> {
         let resting_side = opposite_side(side);
-        let best = match side {
-            Side::Buy => self
-                .pendle_lob_prices
-                .iter()
-                .filter(|(k, real_px)| {
-                    k.side() == resting_side
-                        && limit_price_crosses_resting(side, limit_price, **real_px)
-                })
-                .find_map(|(&k, &real_px)| {
-                    let avail = self.level_book.available_quantity(k);
-                    (avail > QTY_EPSILON).then_some((k, avail, real_px))
-                }),
-            Side::Sell => self
-                .pendle_lob_prices
-                .iter()
-                .rev()
-                .filter(|(k, real_px)| {
-                    k.side() == resting_side
-                        && limit_price_crosses_resting(side, limit_price, **real_px)
-                })
-                .find_map(|(&k, &real_px)| {
-                    let avail = self.level_book.available_quantity(k);
-                    (avail > QTY_EPSILON).then_some((k, avail, real_px))
-                }),
+        let iter: Box<dyn Iterator<Item = (&LevelKey, &PendleLobBucket)> + '_> = match side {
+            Side::Buy => Box::new(self.pendle_lob.buckets.iter()),
+            Side::Sell => Box::new(self.pendle_lob.buckets.iter().rev()),
         };
+        let mut best = None;
+        'outer: for (&key, bucket) in iter {
+            if key.side() != resting_side {
+                continue;
+            }
+            let Some(visible) = self.level_book.visible_quantity(key) else {
+                continue;
+            };
+            if visible <= QTY_EPSILON {
+                continue;
+            }
+            let mut traded_skip = (bucket.total_quantity - visible).max(0.0);
+            for slice in &bucket.slices {
+                let rem_visible = (slice.quantity - traded_skip).max(0.0);
+                traded_skip = (traded_skip - slice.quantity).max(0.0);
+                if !limit_price_crosses_resting(side, limit_price, slice.price) {
+                    break;
+                }
+                let rem_available = (rem_visible - slice.aggressed).max(0.0);
+                if rem_available > QTY_EPSILON {
+                    best = Some((key, rem_available, slice.price));
+                    break 'outer;
+                }
+            }
+        }
         best.map(|(key, available, real_price)| {
             let quantity = available.min(remaining_size);
             self.level_book.aggress(key, quantity);
+            self.pendle_lob.aggress_slice(key, real_price, quantity);
             (quantity, real_price)
         })
     }

@@ -47,7 +47,7 @@ impl OrderBookExchangeSimulator {
             && snapshot.asks.is_empty()
         {
             self.level_book.invalidate();
-            self.pendle_lob_prices.clear();
+            self.pendle_lob.clear();
             for order in self.live_orders.values_mut() {
                 order.level_queue = Some(LevelQueuePosition::OutOfView);
             }
@@ -55,16 +55,12 @@ impl OrderBookExchangeSimulator {
         }
         self.level_book.next_order_sequence = self.next_order_sequence;
         if let QueueModel::PendleLob(model) = self.queue_model {
-            if snapshot.timestamp >= model.expiry_ns {
-                self.level_book.invalidate();
-                self.pendle_lob_prices.clear();
-                for order in self.live_orders.values_mut() {
-                    order.level_queue = Some(LevelQueuePosition::OutOfView);
-                }
+            if self.invalidate_if_pendle_lob_expired(snapshot.timestamp) {
                 return;
             }
-            let (mapped, real_prices) = model.map_snapshot(snapshot);
-            self.pendle_lob_prices = real_prices;
+            let mapped = self
+                .pendle_lob
+                .map_snapshot(model, snapshot, &self.level_book);
             self.level_book.apply_image(&mapped);
         } else if matches!(self.queue_model, QueueModel::Clmm) {
             let fee = self.clmm_fee_rate();
@@ -163,26 +159,58 @@ impl OrderBookExchangeSimulator {
     /// venue would have refused once it met ours. One we were not trying to
     /// move would have rested there to meet it, and fills.
     fn fill_level_crosses(&mut self, timestamp: Timestamp) {
-        if self.live_orders.is_empty() || self.level_book.crosses_itself() {
+        let pendle_lob = match self.queue_model {
+            QueueModel::PendleLob(model) => Some(model),
+            _ => None,
+        };
+        let book_crosses_itself = if pendle_lob.is_some() {
+            self.pendle_lob.book_crosses_itself(&self.level_book)
+        } else {
+            self.level_book.crosses_itself()
+        };
+        if self.live_orders.is_empty() || book_crosses_itself {
             return;
         }
+        let current_pricing_ts = self.pendle_lob.pricing_timestamp(timestamp);
         let spare_canceling = self.level_book.feed().crossing_spares_canceling;
         for side in [Side::Buy, Side::Sell] {
             let crossed = self.orders_best_first(side, |order| {
                 !(spare_canceling && self.cancel_in_flight(&order.local_order_id))
-                    && self
-                        .level_book
-                        .nearest_level_crossing(side, order.queue_price)
-                        .is_some()
+                    && if let Some(model) = pendle_lob {
+                        let effective_price = model.implied_price_at(
+                            order.price,
+                            order.queue_pricing_ts,
+                            current_pricing_ts,
+                        );
+                        self.pendle_lob_nearest_level_crossing(side, effective_price)
+                            .is_some()
+                    } else {
+                        self.level_book
+                            .nearest_level_crossing(side, order.queue_price)
+                            .is_some()
+                    }
             });
             for (key, local_order_id) in crossed {
-                while let Some((remaining, order_price)) = self
+                while let Some((remaining, order_price, order_pricing_ts)) = self
                     .live_orders
                     .get(&local_order_id)
-                    .map(|order| (order.remaining_size, order.price))
-                    && let Some((level, available)) =
-                        self.level_book.nearest_level_crossing(side, key.price())
+                    .map(|order| (order.remaining_size, order.price, order.queue_pricing_ts))
                 {
+                    let crossing = if let Some(model) = pendle_lob {
+                        let effective_price = model.implied_price_at(
+                            order_price,
+                            order_pricing_ts,
+                            current_pricing_ts,
+                        );
+                        self.pendle_lob_nearest_level_crossing(side, effective_price)
+                    } else {
+                        self.level_book
+                            .nearest_level_crossing(side, key.price())
+                            .map(|(level, available)| (level, None, available))
+                    };
+                    let Some((level, slice_price, available)) = crossing else {
+                        break;
+                    };
                     let filled = self.fill_simulated_order(
                         timestamp,
                         &local_order_id,
@@ -194,6 +222,9 @@ impl OrderBookExchangeSimulator {
                         break;
                     }
                     self.level_book.aggress(level, filled);
+                    if let Some(real_price) = slice_price {
+                        self.pendle_lob.aggress_slice(level, real_price, filled);
+                    }
                 }
             }
         }
