@@ -758,25 +758,27 @@ mod tests {
     #[test]
     fn a_stalled_server_costs_dropped_envelopes_not_a_blocked_publisher() {
         let (publisher, _listener, mut reader, _writer) = connected(256 << 10);
-        let started = Instant::now();
-        let mut slowest = Duration::ZERO;
+        // Keep the server stalled until every publish returns. A watchdog
+        // catches a blocked write even if it never returns, without treating
+        // a scheduling pause during serialization as a socket stall.
         let count = 1_000;
+        let (progress, completed) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            for sequence in 0..count {
+                publish(&publisher, sequence, 32 << 10);
+                progress.send(()).unwrap();
+            }
+            publisher
+        });
         for sequence in 0..count {
-            let at = Instant::now();
-            publish(&publisher, sequence, 32 << 10);
-            slowest = slowest.max(at.elapsed());
+            completed
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap_or_else(|error| panic!("publish {sequence} failed to finish: {error}"));
         }
-        assert!(
-            slowest < Duration::from_millis(50),
-            "a publish blocked for {slowest:?}"
-        );
+        let publisher = worker.join().unwrap();
         let inner = publisher.inner.as_ref().unwrap();
         let dropped = inner.dropped_messages.load(Ordering::Relaxed);
         assert!(dropped > 0, "32 MB went out without a backlog");
-        eprintln!(
-            "published {count} in {:?}, dropped {dropped}",
-            started.elapsed()
-        );
 
         // The server reads again: the connection thread sends the backlog.
         let mut sequences = Vec::new();

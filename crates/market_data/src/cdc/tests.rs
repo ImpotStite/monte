@@ -158,6 +158,7 @@ fn parses_book_snapshot_delta_trades_heartbeat_and_errors() {
 
 #[test]
 fn sequence_gap_triggers_resubscribe_and_three_gaps_bail() {
+    let _env = crate::test_env::recorder_env();
     let dir = temp_test_dir("gaps");
     let config = Config {
         data_dir: dir.join("cdc"),
@@ -241,6 +242,7 @@ fn sequence_gap_triggers_resubscribe_and_three_gaps_bail() {
 
 #[tokio::test]
 async fn records_from_fake_websocket_and_replays_from_segment_header() {
+    let _env = crate::test_env::recorder_env();
     let dir = temp_test_dir("e2e");
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -382,6 +384,7 @@ async fn records_from_fake_websocket_and_replays_from_segment_header() {
 
 #[tokio::test]
 async fn close_frame_exits_with_error() {
+    let _env = crate::test_env::recorder_env();
     let dir = temp_test_dir("close_frame");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("local_addr");
@@ -418,6 +421,7 @@ async fn close_frame_exits_with_error() {
 
 #[test]
 fn write_due_images_emits_minute_snapshot_without_venue_time() {
+    let _env = crate::test_env::recorder_env();
     let dir = temp_test_dir("minute_image");
     let config = Config {
         data_dir: dir.join("cdc"),
@@ -558,6 +562,7 @@ fn write_due_images_stamps_live_envelope_with_last_book_receive_time_and_rotates
 
 #[tokio::test]
 async fn refresh_config_hot_adds_new_market() {
+    let _env = crate::test_env::recorder_env();
     let dir = temp_test_dir("refresh");
     let config = Config {
         data_dir: dir.join("cdc"),
@@ -675,6 +680,7 @@ fn run_from_env_resolves_rest_and_records_segment() {
 
 #[test]
 fn book_snapshot_strips_zero_size_levels_from_book_and_replay() {
+    let _env = crate::test_env::recorder_env();
     let dir = temp_test_dir("zero_size_snapshot");
     let config = Config {
         data_dir: dir.join("cdc"),

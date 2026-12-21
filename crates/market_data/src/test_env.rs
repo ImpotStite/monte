@@ -43,6 +43,23 @@ pub(crate) fn with_env(vars: &[(&str, Option<&str>)], body: impl FnOnce()) {
     body();
 }
 
+const RECORDER_DEFAULTS: &[(&str, Option<&str>)] = &[
+    ("MARKET_DATA_NATS_URL", None),
+    ("NATS_URL", None),
+    ("NATS_ADDR", None),
+    ("MARKET_DATA_CONFIG_REFRESH_SECONDS", Some("0")),
+    ("CONFIG_REFRESH_SECONDS", None),
+    // A test's venue hangs up to end the run, unless it asks to reconnect.
+    (crate::recorder_websocket::RECONNECT_LIMIT_ENV, Some("0")),
+];
+
+/// For tests that construct a recorder directly. Hold through the run since
+/// startup reads the NATS address, then the run loop reads refresh and
+/// reconnect settings. Another test's NATS server accepts only one client.
+pub(crate) fn recorder_env() -> EnvGuard {
+    env_guard(RECORDER_DEFAULTS)
+}
+
 /// [`with_env`] for a test that awaits: `vars` stay set until the guard drops.
 pub(crate) struct EnvGuard {
     saved: Vec<(String, Option<String>)>,
@@ -558,14 +575,8 @@ pub(crate) fn with_recorder_env<T: serde::Serialize>(
         // Scripted frames can wait for the environment lock and earlier
         // recorder runs. Keep their trades fresh unless a test overrides this.
         ("INITIAL_LOOKBACK_SECONDS", Some("60")),
-        ("MARKET_DATA_NATS_URL", None),
-        ("NATS_URL", None),
-        ("NATS_ADDR", None),
-        ("MARKET_DATA_CONFIG_REFRESH_SECONDS", Some("0")),
-        ("CONFIG_REFRESH_SECONDS", None),
-        // A test's venue hangs up to end the run, unless it asks to reconnect.
-        (crate::recorder_websocket::RECONNECT_LIMIT_ENV, Some("0")),
     ];
+    all_vars.extend_from_slice(RECORDER_DEFAULTS);
     all_vars.extend_from_slice(vars);
     with_env(&all_vars, || body(&root));
     let _ = std::fs::remove_dir_all(&root);

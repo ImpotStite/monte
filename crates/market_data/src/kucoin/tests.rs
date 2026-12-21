@@ -1,6 +1,5 @@
 use super::*;
 use crate::recorder_common::{AvroCodecChoice, now_timestamp_ns};
-use crate::recorder_websocket::RECONNECT_LIMIT_ENV;
 use crate::replay::HistoricalMarketDataReader;
 use crate::sequenced_obu::{CategoryApp, MarketConfig, ObuConfig};
 use apache_avro::{Reader, Schema, types::Value};
@@ -94,6 +93,7 @@ fn test_schema() -> &'static Schema {
 
 #[tokio::test]
 async fn records_spot_and_perp_binary_frames_and_replays_with_scaling() {
+    let _env = crate::test_env::recorder_env();
     let root = temp_dir("spot-and-perp");
     let data_dir = root.join("kucoin");
     let now_ns = now_timestamp_ns().unwrap();
@@ -408,6 +408,7 @@ async fn records_spot_and_perp_binary_frames_and_replays_with_scaling() {
 
 #[tokio::test]
 async fn resubscribes_on_sequence_gap_and_exits_after_three_consecutive_gaps() {
+    let _env = crate::test_env::recorder_env();
     let root = temp_dir("gap-resync");
     let data_dir = root.join("kucoin");
     let now_ns = now_timestamp_ns().unwrap();
@@ -518,8 +519,7 @@ async fn resubscribes_on_sequence_gap_and_exits_after_three_consecutive_gaps() {
 
 #[tokio::test]
 async fn exits_with_error_on_websocket_close_frame() {
-    // With in-process reconnects off, a Close frame ends the recorder.
-    let _env = crate::test_env::env_guard(&[(RECONNECT_LIMIT_ENV, Some("0"))]);
+    let _env = crate::test_env::recorder_env();
     let root = temp_dir("ws-close");
     let data_dir = root.join("kucoin");
 
@@ -691,6 +691,7 @@ fn config_from_env_filters_category_and_validates_depth() {
 
 #[tokio::test]
 async fn arbitrates_depth1_bbo_over_increment_10ms() {
+    let _env = crate::test_env::recorder_env();
     let root = temp_dir("bbo-arbitrate");
     let data_dir = root.join("kucoin");
     let now_ns = now_timestamp_ns().unwrap();
@@ -856,6 +857,7 @@ fn fast_obu_depth_env_supports_none_and_rejects_invalid() {
 
 #[tokio::test]
 async fn increment_gap_keeps_depth1_bbo_live_and_resubscribes_increment_only() {
+    let _env = crate::test_env::recorder_env();
     let root = temp_dir("gap-live-bbo");
     let data_dir = root.join("kucoin");
     let now_ns = now_timestamp_ns().unwrap();

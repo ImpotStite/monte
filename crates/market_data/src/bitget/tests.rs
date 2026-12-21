@@ -1120,14 +1120,10 @@ fn the_minute_image_is_published_live_as_a_whole_book() {
         app.flush_live().unwrap();
         app.close_writers().unwrap();
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while payloads.lock().unwrap().len() < 3 && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let published = payloads.lock().unwrap();
-        let books = published.iter().map(|payload| {
-            let envelope = crate::live_consume::parse_market_data_envelope(payload);
-            let packet = envelope.unwrap().unwrap().packet.unwrap();
+        // Instrument lists can arrive between the three market data envelopes.
+        let published = crate::test_env::captured_envelopes(&payloads, "BITGET.ETHUSDTP", 3);
+        let books = published.into_iter().map(|envelope| {
+            let packet = envelope.packet.expect("book packet");
             let book = packet.updates()[0].as_book_snapshot();
             book.map(|book| (book.bids.len(), book.asks.len()))
         });
