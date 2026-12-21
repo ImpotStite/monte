@@ -1046,6 +1046,20 @@ fn post_only_submit_reports_crossing_simulated_only_liquidity() {
 }
 
 #[test]
+fn post_only_ioc_is_rejected_before_scheduling() {
+    let mut simulator = simulator(0, 0);
+    let request = SubmitOrderRequest {
+        order_type: OrderType::Ioc,
+        time_in_force: TimeInForce::Ioc,
+        post_only: true,
+        ..submit_request("ioc", "KURU1.MONUSDC", Side::Buy)
+    };
+    let error = simulator.submit(request).unwrap_err();
+    assert!(error.message().contains("cannot be post_only"));
+    assert_eq!(simulator.submitted_order_count(), 0);
+}
+
+#[test]
 fn ioc_submit_crosses_real_liquidity_and_expires_unfilled_remainder() {
     let mut simulator = simulator(0, 0);
     simulator.on_book_snapshot(&BookSnapshot::new(

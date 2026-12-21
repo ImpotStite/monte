@@ -487,6 +487,40 @@ fn cancel_req(
     }
 }
 
+#[tokio::test]
+async fn direct_post_only_fak_is_rejected_without_an_http_request() {
+    use super::rest::PolymarketRestClient;
+    use super::signing::{PostOrderBody, SignedOrderWire};
+
+    let server = FakeClobServer::start(FakeClobState::default());
+    let client = PolymarketRestClient::new(&server.rest_url, [0; 20], server.config().credentials)
+        .unwrap();
+    let body = PostOrderBody {
+        order_type: "FAK",
+        post_only: Some(true),
+        owner: "test".into(),
+        defer_exec: None,
+        order: SignedOrderWire {
+            salt: 1,
+            maker: "maker".into(),
+            signer: "signer".into(),
+            token_id: TEST_TOKEN_ID.into(),
+            maker_amount: "500000".into(),
+            taker_amount: "1000000".into(),
+            side: "BUY",
+            expiration: "0".into(),
+            signature_type: 0,
+            timestamp: "1".into(),
+            metadata: String::new(),
+            builder: String::new(),
+            signature: "test".into(),
+        },
+    };
+    let error = client.post_order(&body).await.unwrap_err();
+    assert!(error.message.contains("cannot be post_only"));
+    assert_eq!(server.state.lock().unwrap().http_requests, 0);
+}
+
 #[test]
 fn submits_fills_deduplicates_and_cancels_orders() {
     let mut initial = FakeClobState::default();

@@ -117,22 +117,16 @@ impl<V> GuardedExecutionVenue<V> {
         &mut self.inner
     }
 
-    fn check(
-        &self,
-        action: &str,
-        internal_order_id: &InternalOrderId,
-        price: f64,
-        quantity: f64,
-        reference_price: Option<f64>,
-    ) -> Result<(), ExecutionError> {
+    fn check(&self, action: &str, request: &SubmitOrderRequest) -> Result<(), ExecutionError> {
+        request.validate_post_only()?;
         self.limits
             .check(
                 self.venue,
                 action,
-                internal_order_id,
-                price,
-                quantity,
-                reference_price,
+                &request.internal_order_id,
+                request.price,
+                request.quantity,
+                request.reference_price,
             )
             .map_err(ExecutionError::new)
     }
@@ -140,24 +134,12 @@ impl<V> GuardedExecutionVenue<V> {
 
 impl<V: ExecutionVenue> ExecutionVenue for GuardedExecutionVenue<V> {
     fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError> {
-        self.check(
-            "submit",
-            &request.internal_order_id,
-            request.price,
-            request.quantity,
-            request.reference_price,
-        )?;
+        self.check("submit", &request)?;
         self.inner.submit(request)
     }
 
     fn replace(&mut self, request: ReplaceOrderRequest) -> Result<(), ExecutionError> {
-        self.check(
-            "replace",
-            &request.submit.internal_order_id,
-            request.submit.price,
-            request.submit.quantity,
-            request.submit.reference_price,
-        )?;
+        self.check("replace", &request.submit)?;
         self.inner.replace(request)
     }
 
@@ -201,24 +183,8 @@ impl<V: ExecutionVenue> ExecutionVenue for GuardedExecutionVenue<V> {
         // Check the whole batch first so a breach sends nothing.
         for request in requests {
             match request {
-                OrderRequest::Submit(submit) => self
-                    .check(
-                        "submit",
-                        &submit.internal_order_id,
-                        submit.price,
-                        submit.quantity,
-                        submit.reference_price,
-                    )
-                    .map_err(BatchSendError::from)?,
-                OrderRequest::Replace(replace) => self
-                    .check(
-                        "replace",
-                        &replace.submit.internal_order_id,
-                        replace.submit.price,
-                        replace.submit.quantity,
-                        replace.submit.reference_price,
-                    )
-                    .map_err(BatchSendError::from)?,
+                OrderRequest::Submit(submit) => self.check("submit", submit)?,
+                OrderRequest::Replace(replace) => self.check("replace", &replace.submit)?,
                 OrderRequest::Cancel(_) => {}
             }
         }
@@ -257,7 +223,11 @@ mod tests {
                 .unwrap_err()
                 .starts_with("Kuru replace for a|b|buy|1 exceeds max_quote_notional")
         );
-        assert!(limits.check("Kuru", "submit", &id(), 0.0, 1.0, None).is_err());
+        assert!(
+            limits
+                .check("Kuru", "submit", &id(), 0.0, 1.0, None)
+                .is_err()
+        );
         assert!(
             ExecutionLimits::default()
                 .check("Kuru", "submit", &id(), 1.0, f64::NAN, None)
@@ -308,6 +278,64 @@ mod tests {
                 .check("Kuru", "submit", &id(), 100.0, 1.0, Some(f64::NAN))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn guarded_venue_rejects_post_only_ioc_before_sending_any_orders() {
+        use crate::RecordingExecutionVenue;
+        use monte_core::{ActorId, InstrumentId, OrderType, Side, TimeInForce};
+
+        let mut venue = GuardedExecutionVenue::new(
+            RecordingExecutionVenue::default(),
+            "Test",
+            ExecutionLimits::default(),
+        );
+        let maker = SubmitOrderRequest {
+            timestamp: 1,
+            internal_order_id: id(),
+            actor_id: ActorId::from("Quoter:q"),
+            instrument: InstrumentId::from("CRYSTAL.MONUSDC"),
+            side: Side::Buy,
+            order_type: OrderType::Limit,
+            time_in_force: TimeInForce::Gtc,
+            price: 1.0,
+            quantity: 1.0,
+            post_only: true,
+            reference_price: None,
+        };
+        for (order_type, time_in_force) in [
+            (OrderType::Limit, TimeInForce::Ioc),
+            (OrderType::Ioc, TimeInForce::Gtc),
+            (OrderType::Ioc, TimeInForce::Ioc),
+        ] {
+            let invalid = SubmitOrderRequest {
+                internal_order_id: InternalOrderId::from("a|b|buy|2"),
+                order_type,
+                time_in_force,
+                ..maker.clone()
+            };
+            let error = venue.submit(invalid.clone()).unwrap_err();
+            assert!(error.message().contains("cannot be post_only"));
+            let error = venue
+                .send_batch(&[
+                    OrderRequest::Submit(maker.clone()),
+                    OrderRequest::Submit(invalid),
+                ])
+                .unwrap_err();
+            assert!(error.sent_internal_order_ids.is_empty());
+        }
+        assert!(venue.inner().requests().is_empty());
+        venue.submit(maker.clone()).unwrap();
+        venue
+            .submit(SubmitOrderRequest {
+                internal_order_id: InternalOrderId::from("a|b|buy|2"),
+                order_type: OrderType::Ioc,
+                time_in_force: TimeInForce::Ioc,
+                post_only: false,
+                ..maker
+            })
+            .unwrap();
+        assert_eq!(venue.inner().requests().len(), 2);
     }
 
     #[test]

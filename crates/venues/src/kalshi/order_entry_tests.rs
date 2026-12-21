@@ -614,6 +614,45 @@ where
 }
 
 #[test]
+fn direct_post_only_ioc_amend_leaves_the_parent_live_without_a_pending_write() {
+    let rules = super::units::KalshiMarketRules {
+        category: KalshiCategory::Event,
+        ticker: "KXTEST".into(),
+        contract_size: 1.0,
+        min_tick_ticks: 100,
+        price_bands: vec![],
+        min_qty_lots: 100,
+        qty_step_lots: 100,
+        fractional_trading_enabled: false,
+        exchange_index: None,
+        market_version: None,
+    };
+    let mut tracker = super::orders::KalshiOrderTracker::new(rules, "test".into(), 0);
+    let instrument = "KALSHI.KXTEST";
+    let parent = make_submit("parent", instrument, Side::Buy, 0.50, 1.0, true);
+    tracker.prepare_submit(&parent).unwrap();
+    let response = serde_json::from_value(json!({"order_id": "resting"})).unwrap();
+    tracker.on_submit_accepted(&parent.internal_order_id, &response, false, 1);
+
+    let mut amend = ReplaceOrderRequest {
+        cancel: make_cancel("parent", instrument, Side::Buy),
+        submit: make_submit("child", instrument, Side::Buy, 0.51, 1.0, true),
+    };
+    amend.submit.time_in_force = TimeInForce::Ioc;
+    assert!(matches!(
+        tracker.prepare_amend(&amend),
+        Err(RejectReason::InvalidOrder(_))
+    ));
+    assert_eq!(tracker.uncertain_write(), None);
+    assert_eq!(
+        tracker.open_venue_orders(),
+        vec![(parent.internal_order_id, "resting".into())]
+    );
+    amend.submit.time_in_force = TimeInForce::Gtc;
+    tracker.prepare_amend(&amend).unwrap();
+}
+
+#[test]
 fn event_lifecycle_submit_fill_amend_cancel_and_shutdown() {
     let mut init = FakeState::new(KalshiCategory::Event, "KXTEST-26DEC");
     init.orders.insert(

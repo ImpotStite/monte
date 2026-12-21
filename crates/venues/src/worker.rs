@@ -444,6 +444,9 @@ pub struct WorkerVenue {
     commands: Option<Box<dyn CommandQueue>>,
     /// Post-shutdown sweep hook, run once if shutdown leaves orders unresolved.
     shutdown_sweep: Option<Sender<Sender<SweepResult>>>,
+    // Local refusals share the worker's queues so both poll methods see them in order.
+    local_events: Sender<TimedOrderEvent>,
+    local_timings: Sender<TimedActionLifecycle>,
     events: Receiver<TimedOrderEvent>,
     timings: Receiver<TimedActionLifecycle>,
     venue_times: Receiver<VenueTime>,
@@ -469,8 +472,8 @@ impl WorkerVenue {
         let (venue_time_tx, venue_times) = mpsc::channel();
         let (fatal_tx, fatal) = mpsc::channel();
         let output = WorkerOutput {
-            events: event_tx,
-            timings: timing_tx,
+            events: event_tx.clone(),
+            timings: timing_tx.clone(),
             venue_times: venue_time_tx,
             fatal: fatal_tx,
             stopped: false,
@@ -483,6 +486,8 @@ impl WorkerVenue {
             name,
             commands: Some(Box::new(commands)),
             shutdown_sweep: None,
+            local_events: event_tx,
+            local_timings: timing_tx,
             events,
             timings,
             venue_times,
@@ -574,6 +579,34 @@ impl WorkerVenue {
         let Some(commands) = &self.commands else {
             return Err(self.error("venue thread has stopped"));
         };
+        let submit = match &command {
+            WorkerCommand::Submit(request) => Some(request),
+            WorkerCommand::Replace(request) => Some(&request.submit),
+            WorkerCommand::Cancel(_) | WorkerCommand::CancelAll(_) => None,
+        };
+        if let Some(request) = submit
+            && let Err(error) = request.validate_post_only()
+        {
+            // Report a local refusal just like the worker, including the unsent
+            // action timing and the parent's rollback for a replacement.
+            let now = now_timestamp_ns();
+            let _ = self.local_timings.send(TimedActionLifecycle::new(
+                request.internal_order_id.clone(),
+                ActionLifecycleTimestamps::default(),
+            ));
+            let reason = RejectReason::InvalidOrder(error.message().to_owned());
+            for event in command.rejected(now, reason) {
+                let _ = self.local_events.send(TimedOrderEvent::new(
+                    event,
+                    ResponseLifecycleTimestamps {
+                        answer_observed_ts: Some(now),
+                        ..ResponseLifecycleTimestamps::default()
+                    },
+                ));
+            }
+            live_wake::wake();
+            return Ok(());
+        }
         commands.try_push(command).map_err(|error| match error {
             QueueError::Full => self.error("request queue is full"),
             QueueError::Disconnected => self.error("venue thread has stopped"),
@@ -707,6 +740,58 @@ mod tests {
             post_only: true,
             reference_price: None,
         }
+    }
+
+    #[test]
+    fn post_only_ioc_is_refused_without_forwarding_submit_or_replace() {
+        let (commands, rx) = mpsc::sync_channel(4);
+        let mut venue = WorkerVenue::spawn("Test", "test-local-reject", commands, |_| {}).unwrap();
+
+        let mut invalid = submit("ioc");
+        invalid.time_in_force = TimeInForce::Ioc;
+        venue.submit(invalid.clone()).unwrap();
+        let events = venue.poll_with_timing();
+        assert!(matches!(
+            &events[0].event,
+            OrderEvent::Rejected { internal_order_id, reason: RejectReason::InvalidOrder(_), .. }
+                if internal_order_id.as_str() == "ioc"
+        ));
+        assert!(events[0].timing.answer_observed_ts.is_some());
+        assert_eq!(events[0].timing.venue_ts, None);
+
+        let parent = submit("parent");
+        venue.submit(parent.clone()).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(WorkerCommand::Submit(order)) if order == parent));
+        venue
+            .replace(ReplaceOrderRequest {
+                cancel: CancelOrderRequest {
+                    timestamp: parent.timestamp,
+                    internal_order_id: parent.internal_order_id,
+                    venue_order_id: Some("resting".into()),
+                    actor_id: parent.actor_id,
+                    instrument: parent.instrument,
+                    side: parent.side,
+                },
+                submit: SubmitOrderRequest {
+                    internal_order_id: InternalOrderId::from("child"),
+                    order_type: OrderType::Ioc,
+                    ..invalid
+                },
+            })
+            .unwrap();
+        assert!(matches!(
+            venue.poll().as_slice(),
+            [
+                OrderEvent::CancelRejected { internal_order_id: parent, reason: RejectReason::BatchRolledBack, .. },
+                OrderEvent::Rejected { internal_order_id: child, reason: RejectReason::InvalidOrder(_), .. }
+            ] if parent.as_str() == "parent" && child.as_str() == "child"
+        ));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert_eq!(
+            wait_for_timings(&mut venue, 2),
+            [("ioc".to_owned(), false), ("child".to_owned(), false)]
+        );
+        venue.check_health().unwrap();
     }
 
     #[test]

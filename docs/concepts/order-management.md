@@ -14,6 +14,9 @@ trading, shadow trading, and simulation.
   that must rest passively as maker and reject if they would cross the opposite
   BBO). Live validation, the order manager, and the simulator all read it so
   simulation matches live behavior.
+- **Post-only and IOC are mutually exclusive.** A post-only order must rest
+  on the book, while an IOC order must execute immediately or expire. If a
+  replacement requests both, execution rejects it before canceling the parent.
 - **At most one cancel in flight per order:** nothing is queued behind an
   unanswered cancel (except where a venue explicitly supports pipelined
   modifies).

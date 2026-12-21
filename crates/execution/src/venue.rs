@@ -65,6 +65,7 @@ pub trait ExecutionVenue {
     /// with [`crate::Replacement`]; the default sends the cancel, then the
     /// submit, and their events arrive as for any cancel and submit.
     fn replace(&mut self, request: ReplaceOrderRequest) -> Result<(), ExecutionError> {
+        request.submit.validate_post_only()?;
         self.cancel(request.cancel)?;
         self.submit(request.submit)
     }
@@ -218,6 +219,7 @@ impl RecordingExecutionVenue {
 
 impl ExecutionVenue for RecordingExecutionVenue {
     fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError> {
+        request.validate_post_only()?;
         self.requests.push(OrderRequest::Submit(request));
         Ok(())
     }
@@ -228,6 +230,7 @@ impl ExecutionVenue for RecordingExecutionVenue {
     }
 
     fn replace(&mut self, request: ReplaceOrderRequest) -> Result<(), ExecutionError> {
+        request.submit.validate_post_only()?;
         self.requests.push(OrderRequest::Replace(request));
         Ok(())
     }

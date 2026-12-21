@@ -1750,6 +1750,7 @@ impl ShadowExecutionVenue {
 
 impl ExecutionVenue for ShadowExecutionVenue {
     fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError> {
+        request.validate_post_only()?;
         let venue_order_id = self.next_venue_order_id();
         let timestamp = request.timestamp;
         let internal_order_id = request.internal_order_id;

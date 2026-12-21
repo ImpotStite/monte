@@ -287,6 +287,7 @@ pub enum KuruRequestError {
         expected: InstrumentId,
         actual: InstrumentId,
     },
+    PostOnlyIoc,
     UnsupportedSubmitShape {
         order_type: OrderType,
         time_in_force: TimeInForce,
@@ -309,6 +310,7 @@ impl fmt::Display for KuruRequestError {
                     "request instrument {actual} does not match Kuru market instrument {expected}"
                 )
             }
+            Self::PostOnlyIoc => write!(f, "IOC order cannot be post_only"),
             Self::UnsupportedSubmitShape {
                 order_type,
                 time_in_force,
@@ -2040,6 +2042,10 @@ impl<C: KuruExecutionClient> ExecutionVenue for KuruExecutionVenue<C> {
     /// Kuru has no modify: a replace goes out as its cancel and its submit,
     /// batched into one packed call when both can be.
     fn send_batch(&mut self, requests: &[OrderRequest]) -> Result<(), BatchSendError> {
+        // Validate before splitting a replace so its parent stays live on error.
+        for request in requests {
+            request.validate_post_only()?;
+        }
         let mut sent_internal_order_ids = Vec::new();
         let result = (|| {
             for call in batch::plan_calls(requests) {
@@ -2141,6 +2147,9 @@ pub fn to_kuru_ioc_order(
     ensure_positive("limit_price", request.price)?;
     ensure_positive("base_quantity", request.quantity)?;
 
+    request
+        .validate_post_only()
+        .map_err(|_| KuruRequestError::PostOnlyIoc)?;
     if request.order_type != OrderType::Ioc || request.time_in_force != TimeInForce::Ioc {
         return Err(KuruRequestError::UnsupportedSubmitShape {
             order_type: request.order_type,
@@ -2751,6 +2760,26 @@ mod tests {
             unreachable!()
         };
         OrderRequest::Replace(monte_execution::ReplaceOrderRequest { cancel, submit })
+    }
+
+    #[test]
+    fn post_only_ioc_replace_does_not_cancel_the_parent() {
+        let mut venue = KuruExecutionVenue::new(FakeKuruClient::default(), market());
+        let OrderRequest::Replace(mut replacement) = replace(Side::Sell, true) else {
+            unreachable!()
+        };
+        replacement.submit.order_type = OrderType::Ioc;
+        replacement.submit.time_in_force = TimeInForce::Ioc;
+
+        assert!(matches!(
+            to_kuru_ioc_order(&replacement.submit, &market()),
+            Err(KuruRequestError::PostOnlyIoc)
+        ));
+        let error = venue
+            .send_batch(&[OrderRequest::Replace(replacement)])
+            .unwrap_err();
+        assert!(error.sent_internal_order_ids.is_empty());
+        assert!(venue.client().calls.is_empty());
     }
 
     #[test]
