@@ -15,8 +15,8 @@ pinning its behavior with a signal sampling test.
 | 1. Implement the `Signal` trait | `crates/signals/src/` |
 | 2. Register in `SignalRegistry` & `ValidationRegistry` | `crates/signals/src/lib.rs` & `crates/config/src/validation.rs` |
 | 3. Add the Python wrapper (deterministic ID) | `src/monte/signals/` |
-| 4. Document parameters & behavior | `docs/signals/<name>.md` and [Signal Library](../signals/README.md) |
-| 5. Add Rust unit tests + 200-row signal sampling test | `crates/signals/`, `tests/test_*signal_sampling*.py` |
+| 4. Document parameters & behavior | `docs/signals/<name>.md`, [Signal Library](../signals/README.md), and `apps/docs/.vitepress/config.mts` |
+| 5. Add Rust and Python unit tests + 200-row signal sampling test | `crates/signals/`, `tests/test_*signal_sampling*.py` |
 
 Key rules:
 
@@ -34,7 +34,7 @@ Key rules:
 - **Return precise dirty flags;** wrong ones are the most common bug. An
   impulse may be dirty when its number repeats, and resets in
   `on_after_packet`.
-- **Compute from elapsed time, never per callback,** or signal sampling and
+- **Measure elapsed time from timestamps, never by counting callbacks,** or signal sampling and
   the strategy diverge.
 - **Prefer a [factory for multiple outputs](#sharing-computation-across-outputs)**
   when separate Signals would repeat substantial work or maintain the same
@@ -42,7 +42,7 @@ Key rules:
 - **Done means:** registered in `SignalRegistry` and `ValidationRegistry`, a
   Python wrapper with deterministic IDs, a dedicated page in
   `docs/signals/<name>.md` linked from [Signal Library](../signals/README.md),
-  Rust unit tests, and a signal sampling test of at least 200 rows with market
+  a sidebar entry, Rust and Python unit tests, and a signal sampling test of at least 200 rows with market
   context columns.
 
 Read [Signals](../concepts/signals.md) first. Callback rules:
@@ -59,14 +59,17 @@ Read [Signals](../concepts/signals.md) first. Callback rules:
 - [Python Wrapper](#python-wrapper)
 - [Practical Patterns](#practical-patterns)
 - [Common Mistakes](#common-mistakes)
+- [Documenting the Signal](#documenting-the-signal)
 - [Checklist](#checklist)
 - [Testing](#testing)
 
 ## Setup
 
-Signal work runs entirely on your machine; no server, database, or recorded
-archive is needed. Tests replay checked-in data under
-`tests/fixtures/market_data/`.
+Implementation tests run locally against checked-in data under
+`tests/fixtures/market_data/`. To evaluate predictive power, tune parameters,
+or select features, follow [Signal Research Best Practices](signal-research-best-practices.md).
+Use real recorded data and `MONTE_CARGO_PROFILE=release` for research. Leave
+that variable unset for tests.
 
 - Rust 1.95 or newer (`rust-version` in `Cargo.toml`).
 - Python 3.10 or newer (CI uses 3.12). The test suite needs only the standard
@@ -157,6 +160,13 @@ independent state. [Measure both cases](../checklists/performance-optimization.m
 because sharing can add overhead when only one output is requested.
 
 ## Dependencies
+
+Use a Signal parameter when a value can change during replay or live trading.
+For example, `EMA.length` accepts a Signal so callers can supply either a
+dynamic length or a fixed `Constant(20)`. Use static configuration for choices
+fixed when the graph is built, such as `BollingerBand.output`. Validate static
+choices at construction and define what happens when a dynamic input becomes
+invalid or falls outside its allowed range.
 
 Collect Signal-ID parameters into the `dependencies()` list, and store each
 one the Signal reads as a `Dependency`:
@@ -258,11 +268,12 @@ fn after_packet_subscribed(&self) -> bool {
 }
 
 fn on_trade_update(&mut self, _ctx: &SignalContext, event: &FeedTradeUpdate) -> SignalUpdate {
+    let was_valid = self.is_valid;
     self.value = SignalValue::Number(event.update.size);
     self.is_valid = true;
     SignalUpdate {
         value_dirty: true,
-        validity_changed: false,
+        validity_changed: !was_valid,
     }
 }
 
@@ -299,6 +310,13 @@ fn on_signal_valid_update(&mut self, ctx: &SignalContext) -> SignalUpdate {
 Share one helper between the two callbacks unless validity changes need
 different handling (for example, invalidating output without changing a held
 value).
+
+After consumers read the packet, upstream impulse resets propagate through
+`on_after_packet_signal_changed`. A stateless calculation such as twice a
+trade impulse should recompute there too, or it can retain the last trade's
+value into a quiet packet. A stateful average should usually ignore cleanup
+so it does not count the reset as another sample. Test both the value seen by
+consumers and the state after cleanup.
 
 ### Triggered Signal
 
@@ -360,6 +378,45 @@ fn on_before_end_of_packet(&mut self, ctx: &SignalContext) -> SignalUpdate {
   `libm::expm1`, `libm::log`, `libm::pow`, etc.) instead; `crates/signals/clippy.toml`
   denies the std methods in CI.
 
+## Documenting the Signal
+
+Write `docs/signals/<kebab-case-name>.md` so a researcher can choose the
+Signal, reproduce its output and validity from a sequence of events, and use
+it in Python without reading Rust. Match the depth to the calculation.
+See [Now](../signals/now.md) for a simple source and
+[BollingerBand](../signals/bollinger-band.md) for multiple outputs.
+
+- **Overview.** Explain what the Signal measures, when to use it, and how to
+  interpret the result. List dependencies, feed subscriptions, and whether
+  the output is an impulse.
+- **Calculation.** Give the formula or precise algorithm for each output.
+  Define variables, units, sign conventions, range, and any rounding or
+  clamping that affects the result. For a direct field lookup, name the
+  field and explain any conversion.
+- **Parameters.** Use a table with the Python name, type, default or required
+  status, and constraints. Include units and allowed selectors. Distinguish
+  rejected configurations from values handled at runtime. If there are no
+  parameters, say so.
+- **Behavior and validity.** State the initial value and validity, warm-up,
+  exact update trigger and timing, and what consumers see between updates.
+  Explain invalidation, recovery, retained or discarded history, and resets.
+  Cover relevant edge cases such as missing depth or a zero denominator.
+- **Worked example.** For nontrivial calculations, walk through numbers a
+  reader can check by hand. For example, an [EMA](../signals/ema.md) with
+  length 3 starts invalid. A first clocked input of 100 seeds it at 100.
+  An input of 104 between ticks leaves it at 100. If still 104 at the next
+  tick, the output becomes `0.5 × 104 + 0.5 × 100 = 102`.
+- **Python usage.** Include a runnable example with imports and realistic
+  arguments. If a `FitSignal` wrapper exists, link to it and explain how its
+  fitting parameters map to the Signal.
+- **Related Signals.** Link to close alternatives and explain when to choose
+  each, where applicable.
+
+Add a row to the [Signal Library](../signals/README.md) and a link in the
+appropriate sidebar group in `apps/docs/.vitepress/config.mts`. Run the
+Python example with `PYTHONPATH=src`, build with
+`npm --prefix apps/docs run build`, and verify that both links reach the page.
+
 ## Checklist
 
 1. Add the implementation under `crates/signals/src/signals/<name>.rs`, and
@@ -379,13 +436,20 @@ fn on_before_end_of_packet(&mut self, ctx: &SignalContext) -> SignalUpdate {
 5. Return precise `SignalUpdate` flags whenever value or validity changes.
 6. Add a [Python wrapper](#python-wrapper) that emits deterministic config
    and IDs.
-7. Add a dedicated page at `docs/signals/<name>.md` documenting its parameters,
-   behavior, validity rules, and Python usage (plus any `FitSignal` wrapper),
-   and add a row to [Signal Library](../signals/README.md).
+7. [Document the Signal](#documenting-the-signal), link it from the library
+   and sidebar, and verify the example and docs build.
 8. Add tests (below).
 
 ## Testing
 
+- Calculate expected values and validity independently of the implementation.
+  Turn the worked example into assertions and include a boundary or recovery
+  case. A fixture records what the code produced, even when the code is wrong.
+- Test the Python wrapper through its public import. Check that equivalent
+  configurations have identical IDs and changing a meaningful parameter
+  changes the ID. Round-trip the graph through `deserialize_signal_closure`
+  and check nested dependencies and inferred instruments. Test invalid
+  parameters at the layer responsible for rejecting them.
 - Rust unit tests for value updates, validity-only changes, and callback
   timing: market-update callbacks, end-of-packet behavior, and after-packet
   cleanup, for whichever phases the Signal uses. Put them in a
@@ -396,8 +460,9 @@ fn on_before_end_of_packet(&mut self, ctx: &SignalContext) -> SignalUpdate {
   - run with `env={"MARKET_DATA_ROOT": FIXTURES / "market_data"}` over a
     window already checked in there.
   - compare the output with `assert_matches_fixture` from
-    `tests/signal_sampling_fixture.py`, which writes the fixture; see
-    [Testing](testing.md#regenerating).
+    `tests/signal_sampling_fixture.py`. Normal runs only compare. Set
+    `REGENERATE_SIGNAL_FIXTURES=1` on the targeted test command to create or
+    intentionally update a fixture. See [Testing](testing.md#regenerating).
   - at least 200 rows, sampled at interesting points in time; assert
     `len(rows) >= 200`.
   - `TradeSampler(instrument, intra_packet=True)` to inspect individual
@@ -409,7 +474,9 @@ fn on_before_end_of_packet(&mut self, ctx: &SignalContext) -> SignalUpdate {
     `BookField(instrument, "ask", "price", 0)`,
     `TradeAttrImpulse(instrument, "signed_quantity")`, and
     `TradeAttrImpulse(instrument, "price")`.
-- Review every fixture difference.
+- Inspect new fixtures directly and review `git diff tests/fixtures` for
+  existing ones. Account for every changed row, column, timestamp, and value.
+  Resolve unexplained changes and rerun without regeneration.
 - Before changing an existing Signal or venue parser, check its signal
   sampling coverage. If it is missing, add it and commit it before the
   behavior change.
