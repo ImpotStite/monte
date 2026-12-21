@@ -190,6 +190,9 @@ pub(super) struct VenuePlan {
     /// Chance the venue rejects a submit.
     #[serde(default)]
     pub(super) reject_rate: f64,
+    /// Chance the venue refuses an order's first cancel, leaving it resting.
+    #[serde(default)]
+    pub(super) cancel_reject_rate: f64,
     /// Chance a request is slow, landing `slow_ms` later than its latency.
     /// It holds up later requests naming the same order.
     #[serde(default)]
@@ -331,6 +334,7 @@ impl Plan {
             ]),
             report_ms: at("venue.report_ms").pick(&[(0, 0), (0, 0), (0, 20), (0, 500)]),
             reject_rate: at("venue.reject_rate").pick(&[0.0, 0.0, 0.01, 0.2]),
+            cancel_reject_rate: at("venue.cancel_reject_rate").pick(&[0.0, 0.0, 0.05, 0.2]),
             slow_rate: at("venue.slow_rate").pick(&[0.0, 0.0, 0.002, 0.02]),
             slow_ms: at("venue.slow_ms").pick(&[(500, 3_000), (2_000, 9_500)]),
         };
@@ -340,9 +344,11 @@ impl Plan {
             0
         };
         // Cover an in-flight submit landing and being acknowledged plus the
-        // shutdown cancel round trip (either of which may hit `slow_ms`).
+        // shutdown cancel round trip, and its retry if the venue refuses it
+        // (any of which may hit `slow_ms`).
+        let round_trips = if venue.cancel_reject_rate > 0.0 { 3 } else { 2 };
         let shutdown_grace_ms =
-            5_000.max(2 * (venue.latency_ms.1 + venue.report_ms.1 + slow_max_ms) + 1_000);
+            5_000.max(round_trips * (venue.latency_ms.1 + venue.report_ms.1 + slow_max_ms) + 1_000);
         Self {
             description: None,
             seed,

@@ -1483,6 +1483,74 @@ mod tests {
     }
 
     #[test]
+    fn cancel_and_submit_retries_only_the_refused_cancel() {
+        let quoter = sample_quoter();
+        let old = resting_order(Side::Buy, 99.5, 1000.0);
+        let refused = ActorOrderEvent {
+            timestamp: 2,
+            internal_order_id: old.internal_order_id.clone(),
+            actor_id: "Quoter:q1".into(),
+            instrument: "KURU1.MONUSDC".into(),
+            side: Side::Buy,
+            status: ActorOrderStatus::Resting,
+            remaining_quantity: old.remaining_quantity,
+            filled_quantity: 0.0,
+            event: ActorOrderEventKind::CancelRejected {
+                reason: "transient".into(),
+            },
+        };
+
+        // The refusal can arrive before or after the replacement's ack.
+        for (status, price, can_cancel_pending_submit) in [
+            (ActorOrderStatus::Resting, 99.98, true),
+            (ActorOrderStatus::PendingSubmit, 99.98, true),
+            (ActorOrderStatus::PendingSubmit, 99.98, false),
+            // Even if fair value moved again, wait for a submit we cannot cancel.
+            (ActorOrderStatus::PendingSubmit, 99.97, false),
+        ] {
+            let mut new = resting_order(Side::Buy, price, 1000.0);
+            new.status = status;
+            for orders in [vec![old.clone(), new.clone()], vec![new, old.clone()]] {
+                let mut context = ctx(0.0, StrategyMode::Normal, true, orders);
+                context.can_cancel_pending_submit = can_cancel_pending_submit;
+                let intents = quoter.on_order_event(&context, &refused);
+                assert_eq!(
+                    intents_on_side(&intents, Side::Buy, &context.resting_orders),
+                    vec![cancel_order(&old)]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cancel_and_submit_keeps_the_original_quote_when_fair_value_reverses() {
+        let quoter = sample_quoter();
+        // The original cancel was refused and the desired bid is back at 99.98.
+        let original = resting_order(Side::Buy, 99.98, 1000.0);
+        let mut replacement = resting_order(Side::Buy, 99.97, 1000.0);
+        for status in [ActorOrderStatus::PendingSubmit, ActorOrderStatus::Resting] {
+            replacement.status = status;
+            for orders in [
+                vec![original.clone(), replacement.clone()],
+                vec![replacement.clone(), original.clone()],
+            ] {
+                let mut context = ctx(0.0, StrategyMode::Normal, true, orders);
+                context.can_cancel_pending_submit = false;
+                let intents = quoter.on_signal_update(&context);
+                let expected = if status == ActorOrderStatus::PendingSubmit {
+                    vec![]
+                } else {
+                    vec![cancel_order(&replacement)]
+                };
+                assert_eq!(
+                    intents_on_side(&intents, Side::Buy, &context.resting_orders),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
     fn quoter_all_modes_skip_noop_same_quote_reprice_on_rounding_boundary() {
         let modes = [
             QuoterPriceChangeMode::Modify,

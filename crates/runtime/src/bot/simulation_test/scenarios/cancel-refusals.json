@@ -1,0 +1,70 @@
+{
+  "description": "A Quoter in `cancel_and_submit` mode on a venue that refuses a fifth of first cancels, leaving the old order resting beside its replacement: the Quoter must cancel it again rather than rest two orders on a side.",
+  "seed": 1,
+  "run": {
+    "start_ns": 1800000000000000000,
+    "duration_ms": 30000,
+    "shutdown_grace_ms": 5000
+  },
+  "market": {
+    "start_price": 0.025,
+    "volatility_bps": 10.0,
+    "update_interval_ms": [
+      50,
+      200
+    ],
+    "traded": {
+      "basis_bps": 0.0,
+      "spread_bps": 5.0,
+      "levels": 3,
+      "level_spacing_bps": 2.0,
+      "level_quantity": [
+        1000.0,
+        5000.0
+      ],
+      "trade_rate": 0.3,
+      "trade_quantity": [
+        100.0,
+        1000.0
+      ]
+    },
+    "reference": {
+      "basis_bps": 0.0,
+      "spread_bps": 5.0,
+      "levels": 3,
+      "level_spacing_bps": 2.0,
+      "level_quantity": [
+        1000.0,
+        5000.0
+      ],
+      "trade_rate": 0.0,
+      "trade_quantity": [
+        100.0,
+        1000.0
+      ]
+    }
+  },
+  "venue": {
+    "latency_ms": [
+      20,
+      200
+    ],
+    "report_ms": [
+      0,
+      50
+    ],
+    "cancel_reject_rate": 0.2
+  },
+  "strategy": {
+    "valuation_instrument": "COINBASE.MONUSD",
+    "quantity": 250.0,
+    "baseline_edge_bps": 2.0,
+    "iterations_widen": 2,
+    "iterations_max": 4,
+    "prop_skew_entry": 0.3,
+    "prop_skew_exit": 0.15,
+    "prop_maintain": 0.1,
+    "price_change_mode": "cancel_and_submit",
+    "post_only": true
+  }
+}

@@ -189,6 +189,13 @@ impl Actor for Quoter {
             {
                 self.on_signal_update(ctx)
             }
+            // A refused cancel can leave the old order resting beside its
+            // replacement. Evaluating the side again cancels it.
+            ActorOrderEventKind::CancelRejected { .. }
+                if self.price_change_mode == QuoterPriceChangeMode::CancelAndSubmit =>
+            {
+                self.on_signal_update(ctx)
+            }
             _ => Vec::new(),
         }
     }
@@ -277,12 +284,29 @@ impl Quoter {
             }
         }
 
-        let resting = preferred_resting_order(&ctx.resting_orders, side);
-        let Some(resting) = resting else {
+        let Some(mut resting) = preferred_resting_order(&ctx.resting_orders, side) else {
             self.submit_limit_side(ctx, side, desired_price, desired_quantity, intents);
             return;
         };
-        if resting.status == ActorOrderStatus::PendingSubmit && !ctx.can_cancel_pending_submit {
+        let must_wait_for_ack = |order: &RestingOrder| {
+            order.status == ActorOrderStatus::PendingSubmit && !ctx.can_cancel_pending_submit
+        };
+        if self.price_change_mode == QuoterPriceChangeMode::CancelAndSubmit {
+            // After a refused cancel, either order can match the desired quote
+            // if fair value moved again. Only wait on a stale submit if neither does.
+            resting = side_orders(ctx, side)
+                .find(|order| {
+                    active_replacement_status(order.status)
+                        && same_grid_value(order.price, desired_price)
+                        && order.remaining_quantity <= desired_quantity
+                })
+                .or_else(|| side_orders(ctx, side).find(|order| must_wait_for_ack(order)))
+                .unwrap_or(resting);
+            let others = side_orders(ctx, side)
+                .filter(|order| order.internal_order_id != resting.internal_order_id);
+            self.cancel_orders(ctx, others, intents);
+        }
+        if must_wait_for_ack(resting) {
             return;
         }
 

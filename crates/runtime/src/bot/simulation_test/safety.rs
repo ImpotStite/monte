@@ -234,6 +234,25 @@ impl SafetyMonitor {
         }
     }
 
+    /// `cancel_and_submit` overlaps orders during a reprice, but must settle
+    /// at one per side once nothing is in flight, even if a cancel was refused.
+    pub(super) fn on_settled(
+        &mut self,
+        at_ns: u64,
+        process: usize,
+        side: Side,
+        resting_on_side: usize,
+    ) {
+        if self.plan.strategy.price_change_mode == "cancel_and_submit" && resting_on_side > 1 {
+            self.record(
+                at_ns,
+                format!(
+                    "process {process} settles with {resting_on_side} {side:?} orders resting in cancel_and_submit mode"
+                ),
+            );
+        }
+    }
+
     /// Non-overlapping price-change modes must rest at most one order per side.
     pub(super) fn on_order_rested(
         &mut self,

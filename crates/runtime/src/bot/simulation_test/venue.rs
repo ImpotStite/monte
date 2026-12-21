@@ -8,8 +8,9 @@
 //! land behind their orders; others land independently, so a slow one
 //! delays only itself and what names its orders. The strategy hears of each
 //! outcome `report_ms` after it happened, in order, as from one order-update
-//! stream. Submits can be rejected at the plan's rate. A cancel of a live
-//! order always succeeds, as on Hyperliquid.
+//! stream. Submits can be rejected at the plan's rate, and an order's first
+//! cancel refused at the plan's rate, leaving it resting; a later cancel of
+//! a live order always succeeds.
 //!
 //! Matching: an order that crosses the public book fills at once, in full,
 //! at the best price (a post-only one is rejected instead). A resting order
@@ -45,6 +46,8 @@ enum Request {
 }
 
 struct Resting {
+    /// Whether the venue has refused a cancel of this order.
+    cancel_refused: bool,
     side: Side,
     price: f64,
     remaining: f64,
@@ -59,6 +62,7 @@ pub(super) struct Venue {
     latency_rng: Rng,
     report_rng: Rng,
     reject_rng: Rng,
+    cancel_reject_rng: Rng,
     slow_rng: Rng,
     market: Rc<Vec<MarketEvent>>,
     market_cursor: usize,
@@ -97,6 +101,7 @@ impl Venue {
             latency_rng: rng("latency"),
             report_rng: rng("report"),
             reject_rng: rng("reject"),
+            cancel_reject_rng: rng("cancel_reject"),
             slow_rng: rng("slow"),
             market,
             market_cursor: 0,
@@ -434,6 +439,7 @@ impl Venue {
         self.resting.insert(
             key,
             Resting {
+                cancel_refused: false,
                 side: submit.side,
                 price: submit.price,
                 remaining: submit.quantity,
@@ -453,8 +459,13 @@ impl Venue {
     fn apply_cancel(&mut self, at_ns: u64, key: Key) {
         let (process, id) = key.clone();
         self.log.push(format!("{at_ns} cancel {process}:{id}"));
-        let resting = self.resting.contains_key(&key);
-        let reason = if resting {
+        let reason = if let Some(order) = self.resting.get_mut(&key)
+            && !order.cancel_refused
+            && self.cancel_reject_rng.bool(self.plan.cancel_reject_rate)
+        {
+            order.cancel_refused = true;
+            RejectReason::Reverted("transient cancel refusal".to_owned())
+        } else if self.resting.contains_key(&key) {
             self.resting.remove(&key);
             self.log
                 .push(format!("{at_ns} cancel_accepted {process}:{id}"));
@@ -639,6 +650,25 @@ impl ExecutionVenue for SimVenue {
 
     fn poll(&mut self) -> Vec<OrderEvent> {
         let events = self.venue.borrow_mut().poll(self.process);
+        // An empty poll with nothing in flight comes after the strategy has
+        // answered every outcome, so a reprice's overlap must be gone.
+        let venue = self.venue.borrow();
+        if events.is_empty() && venue.arrivals.is_empty() && venue.reports.is_empty() {
+            for side in [Side::Buy, Side::Sell] {
+                let resting_on_side = venue
+                    .resting
+                    .values()
+                    .filter(|order| order.side == side)
+                    .count();
+                self.safety.borrow_mut().on_settled(
+                    Venue::now_ns(),
+                    self.process,
+                    side,
+                    resting_on_side,
+                );
+            }
+        }
+        drop(venue);
         self.safety
             .borrow_mut()
             .on_venue_poll(self.process, &events);
