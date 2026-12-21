@@ -66,7 +66,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 pub(crate) const MAX_POSTS_IN_FLIGHT: usize = 64;
 /// Number of rows returned by historicalOrders.
 const HISTORY_LIMIT: usize = 2000;
-/// Fully filled orders remembered for delayed open updates.
+/// Completed orders with fills remembered for delayed open updates.
 const RECENTLY_FILLED_OID_LIMIT: usize = 200;
 
 /// Maximum entries in a single signed `order`, `cancelByCloid`, `cancel`, or
@@ -239,7 +239,7 @@ pub(crate) struct HyperliquidOrders {
     changed_groups: BTreeSet<Cloid>,
     cloids: HashMap<InternalOrderId, Cloid>,
     oids: HashMap<u64, Cloid>,
-    /// Full fills can arrive before the corresponding open update. Keep
+    /// Fills can end an order before the corresponding open update. Keep
     /// the venue ID even after the last member of a modify group is gone.
     recently_filled_oids: VecDeque<u64>,
     /// Live orders on this coin with no local request, e.g. from a previous run.
@@ -1226,6 +1226,14 @@ impl HyperliquidOrders {
         let requested = order.cancel != CancelState::None;
         self.release_venue_time(cloid);
         let order = self.remove(cloid);
+        // A partial IOC can expire before its open update arrives. Its
+        // fills now match the venue total, so the order is accounted for.
+        if order.tif == "Ioc"
+            && order.filled > 0
+            && let Some(oid) = order.oid
+        {
+            self.remember_completed_fill(oid);
+        }
         match ending.kind {
             // The fills ended it.
             EndKind::Filled if order.filled == order.quantity => {}
@@ -1386,13 +1394,13 @@ impl HyperliquidOrders {
                 }
             }
             let order = self.remove(cloid);
-            self.remember_full_fill(order.oid.expect("a fill matched this order by oid"));
+            self.remember_completed_fill(order.oid.expect("a fill matched this order by oid"));
             return Ok(());
         }
         self.try_finish(cloid, events)
     }
 
-    fn remember_full_fill(&mut self, oid: u64) {
+    fn remember_completed_fill(&mut self, oid: u64) {
         if self.recently_filled_oids.len() == RECENTLY_FILLED_OID_LIMIT {
             self.recently_filled_oids.pop_front();
         }

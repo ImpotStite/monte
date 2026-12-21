@@ -377,7 +377,7 @@ impl HyperliquidOrders {
                 group.retire_oid(oid);
             }
             for &oid in &terminal.filled {
-                self.remember_full_fill(oid);
+                self.remember_completed_fill(oid);
             }
             // Trades were accounted for on the group. Each individual
             // request releases its reservation without claiming any fill.

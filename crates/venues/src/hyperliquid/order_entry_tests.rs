@@ -2224,6 +2224,45 @@ fn ioc(orders: &mut HyperliquidOrders, id: &str) -> Value {
 }
 
 #[test]
+fn a_completed_ioc_ignores_late_updates_only_for_its_own_oid() {
+    for (size, lots) in [("0.001", 100), ("0.0006", 60)] {
+        let mut orders = orders();
+        let post = ioc(&mut orders, "o1");
+        let status = json!([{"filled": {"totalSz": size, "avgPx": "60000.0", "oid": 77}}]);
+        assert!(matches!(
+            events(&mut orders, reply(&post, status)).as_slice(),
+            [OrderEvent::Accepted { .. }]
+        ));
+        assert!(orders.has_open_orders());
+        let result = events(&mut orders, fills(vec![fill_json(77, 1, "B", size, true)]));
+        if lots == 100 {
+            assert!(matches!(result.as_slice(), [OrderEvent::Filled { .. }]));
+        } else {
+            assert!(matches!(
+                result.as_slice(),
+                [OrderEvent::Filled { .. }, OrderEvent::Expired { .. }]
+            ));
+        }
+        assert!(!orders.has_open_orders());
+
+        assert!(events(&mut orders, update(cloid(1), 77, "open", "0.001", "0.001")).is_empty());
+        assert!(events(&mut orders, update(cloid(1), 77, "filled", "0.001", "0")).is_empty());
+        assert!(!orders.has_open_orders());
+        assert_eq!(orders.position(), lots);
+
+        events(&mut orders, update(cloid(1), 78, "open", "0.001", "0.001"));
+        assert!(orders.unexpected_oids().contains(&78));
+        let error = orders
+            .on_message(&update(cloid(1), 78, "filled", "0.001", "0"), NOW)
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Hyperliquid unexpected order 78 ended as filled"
+        );
+    }
+}
+
+#[test]
 fn an_ioc_that_matches_nothing_expires_rather_than_rejects() {
     let mut orders = orders();
     let post = ioc(&mut orders, "o1");
