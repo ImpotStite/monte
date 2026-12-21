@@ -32,7 +32,7 @@ pub struct OrderManager {
     cancel_identifiers_by_instrument: BTreeMap<InstrumentId, CancelOrderIdentifier>,
     orders: BTreeMap<InternalOrderId, LiveOrder>,
     resting_order_ids_by_actor_instrument:
-        BTreeMap<RestingOrderIndexKey, BTreeSet<InternalOrderId>>,
+        BTreeMap<RestingOrderIndexKey, BTreeMap<u64, InternalOrderId>>,
     open_ioc_ids_by_actor_instrument: BTreeMap<RestingOrderIndexKey, BTreeSet<InternalOrderId>>,
     /// Orders in the order they ended without filling completely, with
     /// when, for pruning.
@@ -122,6 +122,7 @@ impl OrderManager {
         self.orders.get(internal_order_id)
     }
 
+    /// Resting orders in creation order, oldest first, including pending requests.
     pub fn resting_orders_for(
         &self,
         actor_id: &ActorId,
@@ -154,7 +155,7 @@ impl OrderManager {
         self.resting_order_ids_by_actor_instrument
             .iter()
             .filter(move |(key, _)| &key.instrument == instrument)
-            .flat_map(|(_, ids)| ids)
+            .flat_map(|(_, ids)| ids.values())
             .filter_map(|internal_order_id| self.orders.get(internal_order_id))
             .filter(|order| {
                 order.time_in_force == TimeInForce::Gtc
@@ -168,10 +169,8 @@ impl OrderManager {
     /// Whether any order can still fill: a resting order, including one
     /// whose submit or cancel the venue has not answered, or an open IOC.
     pub fn has_open_orders(&self) -> bool {
-        self.resting_order_ids_by_actor_instrument
-            .values()
-            .chain(self.open_ioc_ids_by_actor_instrument.values())
-            .any(|ids| !ids.is_empty())
+        !self.resting_order_ids_by_actor_instrument.is_empty()
+            || !self.open_ioc_ids_by_actor_instrument.is_empty()
     }
 
     /// The actor's open IOC orders on `instrument`, per side: their unfilled
@@ -425,7 +424,7 @@ impl OrderManager {
         let order = self.orders.remove(internal_order_id)?;
         let key = RestingOrderIndexKey::from_order(&order);
         if order.is_resting() {
-            self.remove_resting_order_id(&key, internal_order_id);
+            self.remove_resting_order_id(&key, order.nonce);
         }
         if order.is_open_ioc() {
             self.remove_open_ioc_order_id(&key, internal_order_id);
@@ -520,6 +519,7 @@ impl OrderManager {
 
             RestingIndexUpdate {
                 key,
+                nonce: order.nonce,
                 internal_order_id: internal_order_id.clone(),
                 was_resting,
                 is_resting: order.is_resting(),
@@ -720,7 +720,15 @@ impl OrderManager {
         timestamp: Timestamp,
         undo_log: &mut Vec<OrderUndo>,
     ) -> SubmitOrderRequest {
-        let internal_order_id = self.next_internal_order_id(&draft.actor_id, draft.side);
+        let nonce = self.next_nonce;
+        self.next_nonce += 1;
+        let internal_order_id = InternalOrderId::from(format!(
+            "{}|{}|{}|{}",
+            self.strategy_id,
+            draft.actor_id,
+            draft.side.as_str(),
+            nonce
+        ));
         let modify_root = parent_internal_order_id
             .as_ref()
             .filter(|_| venue_capabilities_for_instrument(&draft.instrument).pipelines_modifies())
@@ -732,6 +740,7 @@ impl OrderManager {
                     .clone()
             });
         let order = LiveOrder {
+            nonce,
             modify_root,
             internal_order_id: internal_order_id.clone(),
             venue_order_id: None,
@@ -984,18 +993,6 @@ impl OrderManager {
         }))
     }
 
-    fn next_internal_order_id(&mut self, actor_id: &ActorId, side: Side) -> InternalOrderId {
-        let nonce = self.next_nonce;
-        self.next_nonce += 1;
-        InternalOrderId::from(format!(
-            "{}|{}|{}|{}",
-            self.strategy_id,
-            actor_id,
-            side.as_str(),
-            nonce
-        ))
-    }
-
     fn is_replaceable(&self, order: &LiveOrder) -> bool {
         if !self.is_cancelable(order) {
             return false;
@@ -1071,7 +1068,7 @@ impl OrderManager {
         self.resting_order_ids_by_actor_instrument
             .get(&key)
             .into_iter()
-            .flatten()
+            .flat_map(BTreeMap::values)
     }
 
     fn index_resting_order(&mut self, order: &LiveOrder) {
@@ -1080,6 +1077,7 @@ impl OrderManager {
         }
         self.add_resting_order_id(
             RestingOrderIndexKey::from_order(order),
+            order.nonce,
             order.internal_order_id.clone(),
         );
     }
@@ -1087,21 +1085,18 @@ impl OrderManager {
     fn add_resting_order_id(
         &mut self,
         key: RestingOrderIndexKey,
+        nonce: u64,
         internal_order_id: InternalOrderId,
     ) {
         self.resting_order_ids_by_actor_instrument
             .entry(key)
             .or_default()
-            .insert(internal_order_id);
+            .insert(nonce, internal_order_id);
     }
 
-    fn remove_resting_order_id(
-        &mut self,
-        key: &RestingOrderIndexKey,
-        internal_order_id: &InternalOrderId,
-    ) {
+    fn remove_resting_order_id(&mut self, key: &RestingOrderIndexKey, nonce: u64) {
         if let Some(internal_order_ids) = self.resting_order_ids_by_actor_instrument.get_mut(key) {
-            internal_order_ids.remove(internal_order_id);
+            internal_order_ids.remove(&nonce);
             if internal_order_ids.is_empty() {
                 self.resting_order_ids_by_actor_instrument.remove(key);
             }
@@ -1126,8 +1121,10 @@ impl OrderManager {
             self.remove_open_ioc_order_id(&update.key, &update.internal_order_id);
         }
         match (update.was_resting, update.is_resting) {
-            (false, true) => self.add_resting_order_id(update.key, update.internal_order_id),
-            (true, false) => self.remove_resting_order_id(&update.key, &update.internal_order_id),
+            (false, true) => {
+                self.add_resting_order_id(update.key, update.nonce, update.internal_order_id)
+            }
+            (true, false) => self.remove_resting_order_id(&update.key, update.nonce),
             _ => {}
         }
     }
@@ -1165,6 +1162,7 @@ impl RestingOrderIndexKey {
 }
 
 struct RestingIndexUpdate {
+    nonce: u64,
     key: RestingOrderIndexKey,
     internal_order_id: InternalOrderId,
     was_resting: bool,

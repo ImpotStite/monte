@@ -2041,6 +2041,56 @@ fn duplicate_events_are_idempotent() {
 }
 
 #[test]
+fn resting_orders_follow_creation_order_across_nonce_digits() {
+    let mut manager = OrderManager::new("Strategy:test");
+    let instrument = InstrumentId::from("KURU1.MONUSDC");
+    let actor = ActorId::from("Quoter:q1");
+    let requests = manager
+        .apply_intents((0..10).map(|_| submit_bid_on(instrument.as_str())), 100)
+        .unwrap();
+    manager.revert_unsent_requests(&requests[..8]);
+
+    // Both bids have the same timestamp and the newer one is acknowledged first.
+    let older = InternalOrderId::from("Strategy:test|Quoter:q1|buy|9");
+    let newer = InternalOrderId::from("Strategy:test|Quoter:q1|buy|10");
+    for id in [&newer, &older] {
+        manager
+            .apply_order_event(OrderEvent::Accepted {
+                timestamp: 110,
+                internal_order_id: id.clone(),
+                venue_order_id: VenueOrderId::from(id.as_str()),
+                transaction_hash: None,
+            })
+            .unwrap();
+    }
+    let resting = manager.resting_orders_for(&actor, &instrument);
+    assert_eq!(
+        resting
+            .iter()
+            .map(|order| &order.internal_order_id)
+            .collect::<Vec<_>>(),
+        [&older, &newer]
+    );
+    assert_eq!(
+        manager
+            .orders_on_venue_book(&instrument)
+            .map(|order| &order.internal_order_id)
+            .collect::<Vec<_>>(),
+        [&older, &newer]
+    );
+    let cancels = manager.apply_intents([cancel_bid()], 120).unwrap();
+    assert_eq!(cancels[0].internal_order_id(), &older);
+    manager.revert_unsent_requests(&cancels);
+    let modifies = manager
+        .apply_intents([modify_bid(99.25, 6.0)], 130)
+        .unwrap();
+    let [OrderRequest::Replace(replace)] = modifies.as_slice() else {
+        panic!("expected a modify");
+    };
+    assert_eq!(replace.cancel.internal_order_id, older);
+}
+
+#[test]
 fn resting_orders_exclude_iocs_and_completed_orders() {
     let mut manager = manager_with_live_bid();
     manager

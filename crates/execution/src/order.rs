@@ -67,6 +67,8 @@ pub struct LiveOrder {
     pub replaced_by: Option<InternalOrderId>,
     /// Present only on a closed accounting record for an ambiguous fill.
     pub group_members: Option<Box<[InternalOrderId]>>,
+    /// Numeric suffix assigned at submit, used to index resting orders oldest first.
+    pub(crate) nonce: u64,
     pub(crate) fill_ids: BTreeSet<String>,
 }
 

@@ -268,6 +268,11 @@ price, `remaining_quantity`, `filled_quantity`, status, and
 `parent_internal_order_id` for the new order of a modify. Actors see
 `PendingSubmitAndCancel` and `PendingFill` as `PendingCancel`.
 
+For each Actor and instrument, the order manager lists resting orders oldest
+first by creation nonce, even when several share a timestamp or the venue
+acknowledges them out of order. A cancel or modify that specifies only a
+side targets the oldest eligible order on that side.
+
 While a modify is in flight, an Actor sees both orders: the parent in
 `PendingCancel` and the new order in `PendingSubmit`. A Quoter treats the new
 order as its quote. Short-position limits count the pair once, as the larger of
