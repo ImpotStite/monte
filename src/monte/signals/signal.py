@@ -183,6 +183,25 @@ class Signal:
         return self.required_instruments
 
 
+def _require_signal(field: str, value: object) -> None:
+    if not isinstance(value, Signal):
+        raise TypeError(f"{field} must be a Signal, got {type(value).__name__}")
+
+
+def _require_optional_signal(field: str, value: object) -> None:
+    if value is not None and not isinstance(value, Signal):
+        raise TypeError(f"{field} must be a Signal or None, got {type(value).__name__}")
+
+
+def _signal_list(signals: Sequence[Signal]) -> list[Signal]:
+    if isinstance(signals, Mapping):
+        raise TypeError("signals must be a sequence of Signals")
+    result = list(signals)
+    for idx, signal in enumerate(result):
+        _require_signal(f"signals[{idx}]", signal)
+    return result
+
+
 def _find_instruments(value: Any) -> set[str]:
     instruments: set[str] = set()
     if isinstance(value, Signal):

@@ -124,6 +124,17 @@ class XgboostFittingTests(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "clock must be a Signal or None"):
             TreeEnsemble(signals=[], trees=[], clock=TimeClock(0.1).to_json())
 
+    def test_tree_ensemble_rejects_serialized_feature(self) -> None:
+        feature = Midpoint("KURU2.MONUSDC")
+        with self.assertRaisesRegex(TypeError, r"signals\[1\] must be a Signal"):
+            TreeEnsemble(signals=[feature, feature.to_json()], trees=[])
+
+    def test_tree_ensemble_rejects_feature_mapping(self) -> None:
+        for signals in ({}, {"feature": Constant(1)}):
+            with self.subTest(signals=signals):
+                with self.assertRaisesRegex(TypeError, "signals must be a sequence"):
+                    TreeEnsemble(signals=signals, trees=[])
+
     def test_prunes_unused_features_and_remaps_split_indices(self) -> None:
         s_a = Midpoint("KURU2.MONUSDC")
         s_unused = Midpoint("BINANCE.MONUSDTP")

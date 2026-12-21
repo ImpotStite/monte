@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from .component import _compact_readable_ref, _readable_ref
-from .signal import Signal
+from .signal import Signal, _require_signal
 
 _VALID_EXPIRY_UNITS = frozenset({"years", "seconds"})
 
@@ -52,10 +51,11 @@ class ImpliedApy(Signal):
 
     def __init__(
         self,
-        input: Signal | Mapping[str, Any],
+        input: Signal,
         expiry_s: int,
         is_yt_price: bool = False,
     ) -> None:
+        _require_signal("input", input)
         expiry_s = _validated_expiry_s(expiry_s)
         if not isinstance(is_yt_price, bool):
             raise ValueError("is_yt_price must be a bool")
@@ -65,7 +65,7 @@ class ImpliedApy(Signal):
         super().__init__(name="ImpliedApy", params=params)
 
     @property
-    def input(self) -> Signal | Mapping[str, Any]:
+    def input(self) -> Signal:
         return self.params["input"]
 
     @property

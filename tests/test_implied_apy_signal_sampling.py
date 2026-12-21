@@ -210,8 +210,8 @@ class ImpliedApySignalSamplingTests(unittest.TestCase):
         self.assertEqual(tte_yr.required_instruments, set())
         self.assertEqual(apy_pt.required_instruments, {PT_INSTRUMENT})
         self.assertEqual(apy_yt.required_instruments, {YT_INSTRUMENT})
-        mapping_apy = ImpliedApy({"instrument": PT_INSTRUMENT}, SUSDE_EXPIRY_S)
-        self.assertEqual(mapping_apy.required_instruments, {PT_INSTRUMENT})
+        with self.assertRaisesRegex(TypeError, "input must be a Signal"):
+            ImpliedApy({"instrument": PT_INSTRUMENT}, SUSDE_EXPIRY_S)  # type: ignore[arg-type]
         self.assertNotEqual(tte_yr.id, tte_s.id)
         self.assertNotEqual(apy_pt.id, apy_yt.id)
         self.assertIn(PT_INSTRUMENT, apy_pt._compact_readable_str())

@@ -16,6 +16,19 @@ Every Signal config has an `id` and a `type`; the Python wrappers in
 Nested Signal parameters are represented by the nested Signal ID when computing
 the hash and when serializing the Rust config.
 
+In Python, pass `Signal` instances to constructors such as `EMA` and
+`Expression`. Passing a dictionary or an ID as a dependency raises
+`TypeError`. If you have serialized configs, use `deserialize_signal` from
+`monte.signals` with the complete list of configs for the Signal and its
+dependencies. This example smooths a saved Signal every second.
+
+```python
+from monte.signals import Constant, EMA, TimeClock, deserialize_signal
+
+source = deserialize_signal(source_id, signal_specs)
+smoothed = EMA(input=source, clock=TimeClock(1), length=Constant(10))
+```
+
 Key rules:
 
 - **Compose building blocks when they fit, or write a Rust Signal when
