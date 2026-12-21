@@ -217,6 +217,15 @@ impl MultiInstrumentOrderBookExchangeSimulator {
             .sum()
     }
 
+    /// Check only emitted events. Scheduled actions become visible when
+    /// the replay advances their simulator. No cutoff means a full poll.
+    pub fn has_pollable_events(&self, until: Option<Timestamp>) -> bool {
+        self.simulators.values().any(|simulator| match until {
+            Some(timestamp) => simulator.has_events_until(timestamp),
+            None => simulator.has_pending_events(),
+        })
+    }
+
     pub fn poll_until(&mut self, timestamp: Timestamp) -> Vec<OrderEvent> {
         let mut events = self
             .simulators

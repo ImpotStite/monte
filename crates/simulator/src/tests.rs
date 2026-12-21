@@ -401,6 +401,36 @@ fn negative_fill_delta_requires_request_latencies_at_least_lookahead() {
 }
 
 #[test]
+fn batch_poll_checks_every_instrument_and_preserves_future_responses() {
+    let mut venue = MultiInstrumentOrderBookExchangeSimulator::new([
+        (
+            InstrumentId::from("BYBIT.ETHUSDTP"),
+            OrderBookExchangeSimulatorConfig::new(0, 0).on_venue_time(3),
+        ),
+        (
+            InstrumentId::from("BYBIT.BTCUSDTP"),
+            OrderBookExchangeSimulatorConfig::new(0, 0).on_venue_time(5),
+        ),
+    ])
+    .unwrap();
+    assert!(!venue.has_pollable_events(None));
+    for instrument in ["BYBIT.ETHUSDTP", "BYBIT.BTCUSDTP"] {
+        venue
+            .submit(submit_request(instrument, instrument, Side::Buy))
+            .unwrap();
+    }
+    venue.advance_to(1);
+    assert!(venue.has_pollable_events(None));
+    assert!(!venue.has_pollable_events(Some(3_000_000)));
+    assert!(venue.has_pollable_events(Some(3_000_001)));
+    assert_eq!(venue.poll_until(3_000_001).len(), 1);
+    assert!(!venue.has_pollable_events(Some(5_000_000)));
+    assert!(venue.has_pollable_events(Some(5_000_001)));
+    assert_eq!(venue.poll().len(), 1);
+    assert!(!venue.has_pollable_events(None));
+}
+
+#[test]
 fn on_venue_time_every_response_reaches_the_strategy_after_the_response_latency() {
     let mut simulator = OrderBookExchangeSimulator::new(
         "KURU1.MONUSDC",
@@ -433,6 +463,8 @@ fn on_venue_time_every_response_reaches_the_strategy_after_the_response_latency(
     );
     assert!(simulator.live_order(&local_order_id).is_none());
     assert_eq!(simulator.fill_log()[0].timestamp, 10);
+    assert!(!simulator.has_events_until(3_000_009));
+    assert!(simulator.has_events_until(3_000_010));
     assert!(simulator.poll_events_until(3_000_009).is_empty());
     let events = simulator.poll_events_until(3_000_010);
     assert_eq!(events.len(), 1);

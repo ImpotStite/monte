@@ -476,14 +476,6 @@ impl SimulationStrategyCase {
             })
     }
 
-    fn poll_venue_events(&mut self) -> Vec<OrderEvent> {
-        self.runner.venue.poll()
-    }
-
-    fn poll_venue_events_until(&mut self, timestamp: Timestamp) -> Vec<OrderEvent> {
-        self.runner.venue.poll_until(timestamp)
-    }
-
     fn process_order_events_with_context(
         &mut self,
         context: &str,
@@ -636,29 +628,35 @@ impl MultiSimulationReplayHandler {
         &mut self,
         context: &str,
         fallback_timestamp: Timestamp,
-        mut poll_case: impl FnMut(&mut SimulationStrategyCase) -> Vec<OrderEvent>,
+        until: Option<Timestamp>,
     ) -> Result<()> {
-        let mut events_by_case = Vec::with_capacity(self.cases.len());
-        let mut has_events = false;
-        for case in &mut self.cases {
+        // Collect before processing so orders produced by one cycle cannot
+        // enter this poll. The usual empty batch needs no allocation.
+        let mut events_by_case = Vec::new();
+        for (index, case) in self.cases.iter_mut().enumerate() {
+            let venue = &mut case.runner.venue;
+            if !venue.has_pollable_events(until) {
+                continue;
+            }
             #[cfg(feature = "profiling")]
             let poll_start = profile_start(self.profile.enabled());
-            let events = poll_case(case);
+            let events = match until {
+                Some(timestamp) => venue.poll_until(timestamp),
+                None => venue.poll(),
+            };
             #[cfg(feature = "profiling")]
             record_profile_counter(&mut self.profile.venue_poll, poll_start);
-            has_events |= !events.is_empty();
-            events_by_case.push(events);
+            debug_assert!(!events.is_empty());
+            events_by_case.push((index, events));
         }
-        if !has_events {
+        if events_by_case.is_empty() {
             return Ok(());
         }
 
         let fair_values = self.snapshots();
         let books = self.books();
-        for (case, events) in self.cases.iter_mut().zip(events_by_case) {
-            if events.is_empty() {
-                continue;
-            }
+        for (index, events) in events_by_case {
+            let case = &mut self.cases[index];
             let cycles =
                 case.process_order_events_with_context(context, events, &fair_values, &books)?;
             for cycle in &cycles {
@@ -677,7 +675,7 @@ impl MultiSimulationReplayHandler {
     }
 
     fn poll_all_venues(&mut self, context: &str, fallback_timestamp: Timestamp) -> Result<()> {
-        self.poll_cases_with(context, fallback_timestamp, |case| case.poll_venue_events())
+        self.poll_cases_with(context, fallback_timestamp, None)
     }
 
     /// The earliest deadline of any case.
@@ -920,9 +918,7 @@ impl LookaheadReplayHandler for MultiSimulationReplayHandler {
     }
 
     fn poll_simulator_until(&mut self, context: &str, timestamp: Timestamp) -> Result<()> {
-        self.poll_cases_with(context, timestamp, |case| {
-            case.poll_venue_events_until(timestamp)
-        })
+        self.poll_cases_with(context, timestamp, Some(timestamp))
     }
 
     fn on_public_clock_tick(&mut self, tick: ClockTick) -> Result<()> {
