@@ -685,6 +685,56 @@ class SignalSamplingSpecTests(unittest.TestCase):
         self.assertEqual(payload["output_signals"], [input_signal.id])
         self.assertEqual(payload["feeds"], [{"instrument": "COINBASE.MONUSD"}])
 
+    def test_inferred_feeds_name_a_renamed_venue_once(self) -> None:
+        midpoint = Midpoint("KURU.MONUSDC")
+        spec = SignalSamplingSpec(
+            signals=[midpoint],
+            output_signals=[midpoint],
+            samplers=[BookSampler("KURU.MONUSDC")],
+            start_ts="2026-06-01T00:00:00Z",
+            end_ts="2026-06-01T00:01:00Z",
+        )
+
+        self.assertEqual(spec.to_dict()["feeds"], [{"instrument": "KURU1.MONUSDC"}])
+
+    def test_renamed_venue_preserves_sampler_and_lookahead_identity(self) -> None:
+        midpoint = Midpoint("KURU1.MONUSDC")
+        old = "KURU.MONUSDC"
+        current = "KURU1.MONUSDC"
+        sampler = BookSampler(old)
+        lookahead = TradeCountLookahead(midpoint, old, 1)
+        current_sampler = BookSampler(current)
+        current_lookahead = TradeCountLookahead(midpoint, current, 1)
+
+        for legacy, canonical in [(sampler, current_sampler), (lookahead, current_lookahead)]:
+            self.assertEqual(legacy.required_instruments, {current})
+            self.assertEqual(legacy.id, canonical.id)
+            self.assertEqual(legacy.to_json(), canonical.to_json())
+
+        def spec_json(book, trades):
+            return SignalSamplingSpec(
+                signals=[midpoint],
+                output_signals=[midpoint],
+                samplers=[book],
+                lookaheads=[trades],
+            ).to_json()
+
+        expected = spec_json(current_sampler, current_lookahead)
+        self.assertEqual(spec_json(sampler, lookahead), expected)
+
+        class InstrumentMapping(dict):
+            @property
+            def required_instruments(self):
+                return {self["instrument"]}
+
+        self.assertEqual(
+            spec_json(
+                InstrumentMapping(current_sampler.to_json(), instrument=old),
+                InstrumentMapping(current_lookahead.to_json(), instrument=old),
+            ),
+            expected,
+        )
+
     def test_builtin_signals_declare_required_instruments(self) -> None:
         coinbase = PriceForSize("COINBASE.MONUSD", 10000)
         okx = Midpoint("OKX.MONUSDT")
