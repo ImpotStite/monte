@@ -660,7 +660,7 @@ impl OrderManager {
     /// Drop orders that ended without filling completely at least
     /// [`PRUNED_ORDER_RETENTION_NS`] before `now`. Such an order rests
     /// nowhere, so no index refers to it.
-    fn prune_ended_unfilled(&mut self, now: Timestamp) {
+    pub fn prune_ended_unfilled(&mut self, now: Timestamp) {
         while let Some((ended_at, _)) = self.ended_unfilled.front() {
             if ended_at.saturating_add(PRUNED_ORDER_RETENTION_NS) > now {
                 break;

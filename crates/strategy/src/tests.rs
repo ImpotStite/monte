@@ -7936,3 +7936,101 @@ fn batch_quote_hold_requires_current_orders_position_mode_and_valuation() {
     runtime.sync_resting_orders(&OrderManager::new("test"));
     assert!(!runtime.holds_quotes(&values));
 }
+
+fn unchanged_batch_cycle(engine: &mut StrategyEngine, at: u64) -> StrategyEngineCycle {
+    let shared = &runner_with_two_resting_quotes(true).0.engine.market_data;
+    let fair_values = shared.signal_snapshots_for(engine.fair_value_signal_ids());
+    let books = shared.aggregate_books_for(engine.actor_instruments());
+    let notification = SignalNotification {
+        id: SignalId::from("Midpoint:fair"),
+        update: SignalUpdate {
+            value_dirty: true,
+            validity_changed: false,
+        },
+    };
+    let cycle = engine
+        .on_shared_market_data_cycle(at, 0, &[notification], &fair_values, &books, shared)
+        .unwrap();
+    assert!(cycle.order_intents.is_empty());
+    cycle
+}
+
+#[test]
+fn empty_batch_prunes_ended_orders_on_the_retention_boundary() {
+    let mut engine = runner_with_two_resting_quotes(true).0.engine;
+    let manager = &mut engine.order_manager;
+    let requests = manager
+        .apply_intents([quoter_submit(Side::Buy, 90.0)], 7)
+        .unwrap();
+    let id = requests[0].internal_order_id().clone();
+    manager
+        .apply_order_event(OrderEvent::Rejected {
+            timestamp: 8,
+            internal_order_id: id.clone(),
+            reason: RejectReason::Reverted("reverted".into()),
+            transaction_hash: None,
+        })
+        .unwrap();
+    let due = 8 + monte_execution::PRUNED_ORDER_RETENTION_NS;
+    for at in [due - 1, due] {
+        let cycle = unchanged_batch_cycle(&mut engine, at);
+        assert!(cycle.order_requests.is_empty());
+        assert!(cycle.action_records.is_empty());
+        assert_eq!(engine.order_manager.live_order(&id).is_some(), at < due);
+    }
+}
+
+#[test]
+fn empty_batch_retries_rolled_back_and_rate_limited_cancels() {
+    for reason in [
+        RejectReason::BatchRolledBack,
+        RejectReason::RateLimited("wait".into()),
+    ] {
+        let (runner, ids) = runner_with_two_resting_quotes(true);
+        let mut engine = runner.engine;
+        let id = &ids[0];
+        let event = OrderEvent::CancelRejected {
+            timestamp: 7,
+            internal_order_id: id.clone(),
+            reason,
+            transaction_hash: None,
+        };
+        engine
+            .cancel_recovery
+            .record_event(&event, &engine.order_manager);
+        let order = engine.order_manager.live_order(id).unwrap();
+        engine
+            .rate_limit_backoff
+            .record_event(&event, order, 7, false);
+        let cycle = unchanged_batch_cycle(&mut engine, 250_000_007);
+        assert!(matches!(cycle.order_requests.as_slice(),
+            [OrderRequest::Cancel(request)] if &request.internal_order_id == id));
+        assert_eq!(cycle.action_records.len(), 1);
+    }
+}
+
+#[cfg(feature = "profiling")]
+#[test]
+fn empty_batch_skips_order_processing_after_submit_backoff() {
+    let (runner, ids) = runner_with_two_resting_quotes(true);
+    let mut engine = runner.engine;
+    let id = &ids[0];
+    let event = OrderEvent::Rejected {
+        timestamp: 7,
+        internal_order_id: id.clone(),
+        reason: RejectReason::RateLimited("wait".into()),
+        transaction_hash: None,
+    };
+    let order = engine.order_manager.live_order(id).unwrap();
+    engine
+        .rate_limit_backoff
+        .record_event(&event, order, 7, false);
+    let due = engine.rate_limit_backoff.next_deadline_ns().unwrap();
+    unchanged_batch_cycle(&mut engine, due);
+
+    engine.set_profiling_enabled(true);
+    let cycle = unchanged_batch_cycle(&mut engine, due + 1);
+    assert!(cycle.order_requests.is_empty());
+    assert_eq!(engine.profile.collect_cycle.count, 1);
+    assert_eq!(engine.profile.order_manager_apply_intents.count, 0);
+}

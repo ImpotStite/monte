@@ -1279,8 +1279,6 @@ impl StrategyEngine {
             }
         };
         self.sync_resting_orders_if_dirty();
-        // Skip only the Actor. Even an empty intent list can release
-        // deferred cancels and prune ended orders in the order manager.
         let order_intents = if matches!(signal_notifications, CycleNotifications::Omit(_))
             && !force_all
             && first_books.is_empty()
@@ -1301,6 +1299,30 @@ impl StrategyEngine {
             record_profile_counter(&mut self.profile.actor_intents, actor_start);
             intents
         };
+        // An empty batch can still retry a rolled-back cancel or release a
+        // deferred cancel. Backoff history alone needs no processing here.
+        // Keep retention cleanup on the same timestamp as apply_intents.
+        if order_intents.is_empty()
+            && matches!(signal_notifications, CycleNotifications::Omit(_))
+            && self.cancel_recovery.is_empty()
+            && !self
+                .rate_limit_backoff
+                .has_owed_cancels_due(timestamp, &self.order_manager)
+        {
+            self.order_manager.prune_ended_unfilled(timestamp);
+            let cycle = StrategyEngineCycle {
+                signal_notifications: signal_notifications.into_stored(),
+                end_of_packet_signal_notifications: Vec::new(),
+                metrics,
+                pnl_mark_values,
+                order_intents,
+                order_requests: Vec::new(),
+                action_records: Vec::new(),
+            };
+            #[cfg(feature = "profiling")]
+            record_profile_counter(&mut self.profile.collect_cycle, cycle_start);
+            return Ok(cycle);
+        }
         #[cfg(feature = "profiling")]
         let order_manager_start = profile_start(self.profile.enabled());
         let order_requests = match self.apply_intents_with_books(order_intents.clone(), timestamp, books) {
