@@ -883,6 +883,39 @@ class StrategySimulationTests(unittest.TestCase):
                 ["normal"],
             )
 
+    def test_batch_deadlines_follow_staggered_trading_hours(self) -> None:
+        if not shutil.which("cargo"):
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cases = []
+            for name, start, end in [
+                ("early", "10:03", "10:08"),
+                ("late", "10:05", "10:10"),
+            ]:
+                output = SimulationOutput(root / name, SIMULATION_CSVS)
+                sim = self._simulation(
+                    output, trading_hours=TradingHours("America/New_York", start, end)
+                )
+                cases.append(SimulationCase(name, sim.strategy, output))
+            StrategySimulationBatch(
+                cases=cases,
+                market_data_root=self.FIXTURES / "market_data",
+                start_ns=self.START_NS,
+                end_ns=self.END_NS,
+                simulator=sim.simulator,
+                instruments=sim.instruments,
+                tick_sizes=sim.tick_sizes,
+                config_json=root / "simulation.json",
+            ).run(self.REPO_ROOT)
+            for case, minutes in zip(cases, [(3, 8), (5, 10)]):
+                with case.output.states_csv.open() as handle:
+                    states = list(csv.DictReader(handle))
+                self.assertEqual(
+                    [int(row["timestamp"]) for row in states[1:]],
+                    [self.START_NS + minute * 60_000_000_000 for minute in minutes],
+                )
+
     def test_trading_hours_confine_orders_to_their_window(self) -> None:
         cargo = shutil.which("cargo")
         if cargo is None:

@@ -568,6 +568,7 @@ pub(crate) struct MultiSimulationReplayHandler {
     // Only venue-time replays have one common cutoff. None disables skipping,
     // zero forces a scan, and MAX means idle until a packet or request arrives.
     next_venue_work: Option<Timestamp>,
+    next_case_deadline: Option<Timestamp>,
     pub(crate) start_ns: Timestamp,
     pub(crate) packets_in_window: usize,
     #[cfg(feature = "profiling")]
@@ -623,6 +624,7 @@ impl MultiSimulationReplayHandler {
                 .all(|case| valuations(case).eq(valuations(&cases[0])));
         Self {
             market_data,
+            next_case_deadline: Self::earliest_deadline(&cases),
             cases,
             share_pnl_marks,
             share_actor_notifications,
@@ -720,6 +722,8 @@ impl MultiSimulationReplayHandler {
                 record_profile_counter(&mut self.profile.record_order_event_cycle, record_start);
             }
         }
+        // Order events can start or clear backoff and submit-reject cooldowns.
+        self.next_case_deadline = Self::earliest_deadline(&self.cases);
         Ok(())
     }
 
@@ -728,8 +732,8 @@ impl MultiSimulationReplayHandler {
     }
 
     /// The earliest deadline of any case.
-    fn next_case_deadline_ns(&self) -> Option<Timestamp> {
-        self.cases
+    fn earliest_deadline(cases: &[SimulationStrategyCase]) -> Option<Timestamp> {
+        cases
             .iter()
             .filter_map(|case| case.runner.engine.next_deadline_ns())
             .min()
@@ -775,6 +779,7 @@ impl MultiSimulationReplayHandler {
                 })?;
             case.record_strategy_cycle(timestamp, &mut cycle, &fair_values, None);
         }
+        self.next_case_deadline = Self::earliest_deadline(&self.cases);
         Ok(())
     }
 
@@ -785,7 +790,13 @@ impl MultiSimulationReplayHandler {
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         shared_marks: Option<&BTreeMap<InstrumentId, f64>>,
     ) {
+        // A packet or clock tick may move an existing deadline (including
+        // a boundary at this exact tick). With none pending, only trading
+        // hours and a paused strategy's mark recovery can create one here.
+        let mut refresh = self.next_case_deadline.is_some();
         for (case, cycle) in self.cases.iter_mut().zip(cycles.iter_mut()) {
+            let state = &case.runner.engine.strategy.state;
+            refresh |= state.mode.is_paused() || state.trading_hours.is_some();
             #[cfg(feature = "profiling")]
             let record_start = profile_start(self.profile.enabled());
             if !cycle.order_requests.is_empty() {
@@ -794,6 +805,9 @@ impl MultiSimulationReplayHandler {
             case.record_strategy_cycle(timestamp, cycle, fair_values, shared_marks);
             #[cfg(feature = "profiling")]
             record_profile_counter(&mut self.profile.record_strategy_cycle, record_start);
+        }
+        if refresh {
+            self.next_case_deadline = Self::earliest_deadline(&self.cases);
         }
     }
 
@@ -1038,7 +1052,7 @@ impl MultiSimulationReplayHandler {
 
 impl LookaheadReplayHandler for MultiSimulationReplayHandler {
     fn next_deadline_ns(&self) -> Option<Timestamp> {
-        self.next_case_deadline_ns()
+        self.next_case_deadline
     }
 
     fn on_public_deadline(&mut self, timestamp: Timestamp) -> Result<()> {
@@ -1124,7 +1138,7 @@ impl EventLoopHandler for MultiSimulationReplayHandler {
     type Error = anyhow::Error;
 
     fn next_deadline_ns(&self) -> Option<Timestamp> {
-        self.next_case_deadline_ns()
+        self.next_case_deadline
     }
 
     fn on_deadline(&mut self, timestamp: Timestamp) -> Result<()> {
