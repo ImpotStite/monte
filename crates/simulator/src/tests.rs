@@ -6046,13 +6046,18 @@ mod pendle_lob_priority {
         let mut sim = simulator();
         let block = EXPIRY - 86400 * SEC;
         // Snapshot one second before the block. Both prices represent exactly 5% APY.
-        let bid = 1.05_f64.powf(-86401.0 / 31536000.0);
+        let bid = libm::pow(1.05, -86401.0 / 31536000.0);
         image(&mut sim, block - SEC, bid, 0.99999);
         join(&mut sim, block - SEC + 1, "behind-1000", bid);
         let print = |size| {
             let mut update = MarketDataUpdate::trade_update(
                 InstrumentId::from(PT),
-                TradeUpdate::new(block + delay, Side::Sell, 1.05_f64.powf(-1.0 / 365.0), size),
+                TradeUpdate::new(
+                    block + delay,
+                    Side::Sell,
+                    libm::pow(1.05, -1.0 / 365.0),
+                    size,
+                ),
             );
             update.header.venue_timestamp_ns = Some(block);
             update
@@ -6132,7 +6137,7 @@ mod pendle_lob_priority {
 
     fn check_refresh(elapsed: Timestamp) {
         let mut sim = simulator();
-        let project = |p: f64| p.powf((EXPIRY - T - elapsed) as f64 / (EXPIRY - T) as f64);
+        let project = |p: f64| libm::pow(p, (EXPIRY - T - elapsed) as f64 / (EXPIRY - T) as f64);
         image(&mut sim, T, 0.9946, 0.99475);
         join(&mut sim, T + 1, "old", 0.9946701);
         let refresh = T + elapsed;
@@ -6164,7 +6169,7 @@ mod pendle_lob_priority {
         image(&mut sim, T, worse, 0.9947342275373107);
         join(&mut sim, T + 1, "better", 0.9946704575070568);
         // The historical sell reaches the worse bid one second later.
-        let print = worse.powf((EXPIRY - T - SEC) as f64 / (EXPIRY - T) as f64);
+        let print = libm::pow(worse, (EXPIRY - T - SEC) as f64 / (EXPIRY - T) as f64);
         sell(&mut sim, T + SEC, print);
         assert_eq!(
             fills(&mut sim),
@@ -6179,7 +6184,7 @@ mod pendle_lob_priority {
         image(&mut sim, T, worse, 0.99475);
         join(&mut sim, T + 1, "maker", worse);
         sell(&mut sim, T + SEC, 0.9946701);
-        let print = worse.powf((EXPIRY - T - 2 * SEC) as f64 / (EXPIRY - T) as f64);
+        let print = libm::pow(worse, (EXPIRY - T - 2 * SEC) as f64 / (EXPIRY - T) as f64);
         sim.on_trade_update(
             &InstrumentId::from(PT),
             &TradeUpdate::new(T + 2 * SEC, Side::Sell, print, 1000.0),
@@ -6203,7 +6208,7 @@ mod pendle_lob_priority {
             curves: None,
         });
         join(&mut sim, T + 1, "maker", better);
-        let print = worse.powf((EXPIRY - T - SEC) as f64 / (EXPIRY - T) as f64);
+        let print = libm::pow(worse, (EXPIRY - T - SEC) as f64 / (EXPIRY - T) as f64);
         sim.on_trade_update(
             &InstrumentId::from(PT),
             &TradeUpdate::new(T + SEC, Side::Sell, print, 10.0),
@@ -6255,7 +6260,7 @@ mod pendle_lob_priority {
         });
         image(&mut sim, T + SEC, 0.9946, 0.99475);
         join(&mut sim, T + SEC + 1, "deep", low);
-        let print = low.powf((EXPIRY - T - 2 * SEC) as f64 / (EXPIRY - T) as f64);
+        let print = libm::pow(low, (EXPIRY - T - 2 * SEC) as f64 / (EXPIRY - T) as f64);
         sell(&mut sim, T + 2 * SEC, print);
         assert_eq!(fills(&mut sim), vec![(InternalOrderId::from("deep"), 50.)]);
     }
@@ -6266,7 +6271,8 @@ mod pendle_lob_priority {
         let best: f64 = 0.9946697924282077;
         let worse: f64 = 0.9946704575070568;
         let book = |elapsed: u64| {
-            let project = |p: f64| p.powf((EXPIRY - T - elapsed) as f64 / (EXPIRY - T) as f64);
+            let project =
+                |p: f64| libm::pow(p, (EXPIRY - T - elapsed) as f64 / (EXPIRY - T) as f64);
             BookSnapshot {
                 instrument: InstrumentId::from(PT),
                 timestamp: T + elapsed,
