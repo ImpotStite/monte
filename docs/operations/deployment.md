@@ -220,6 +220,9 @@ SSH into the **target host** for the remaining steps.
      enabled) and `DATABENTO_API_KEY` (for Databento recorders).
    - Any venue API credentials required by your recorders.
 
+   A line here overrides the same setting on every unit, so keep a single
+   recorder's settings in its `extra_env`.
+
    Restart the recorders so they pick up the env file:
 
    ```sh

@@ -1425,10 +1425,25 @@ class DeploymentServicesTests(unittest.TestCase):
         # category for both units: the last one written wins and one category
         # goes unrecorded.
         self.assertNotIn("BINANCE_CATEGORY", env_example(config))
-        self.assertIn("SEGMENT_SECONDS=900", env_example(config))
         for category in ("spot", "perp"):
             service = next(s for s in config.recorders if s.name == f"binance-{category}")
             self.assertIn(f"Environment=BINANCE_CATEGORY={category}", recorder_unit(config, service))
+
+    def test_the_shared_env_file_does_not_override_any_recorders_settings(self) -> None:
+        config = DeploymentConfig.from_file(
+            Path(__file__).resolve().parents[1]
+            / "control-repo-example/deploy/hosts/fal0/production-services.json"
+        )
+        shared = dict(
+            line.split("=", 1)
+            for line in env_example(config).splitlines()
+            if not line.startswith("#")
+        )
+        for service in config.recorders:
+            for key, value in service.extra_env.items():
+                self.assertEqual(shared.get(key, value), value, f"{service.name} {key}")
+        # Only some recorders set it, and the rest must not get it.
+        self.assertNotIn("START_BLOCK", shared)
 
     def test_the_shared_env_file_leaves_the_databento_dataset_to_each_unit(self) -> None:
         names = {"EQUS.MINI": "databento", "XNAS.BASIC": "databento-xnasb"}
@@ -1962,6 +1977,7 @@ class SegmentCompactionDeploymentTests(unittest.TestCase):
         self.assertIn("Environment=MARKET_DATA_SEGMENT_SPOOL=/data/monte-compaction-spool", unit)
         self.assertIn("Environment=AVRO_ZSTD_LEVEL=3", unit)
         self.assertNotIn("/data/monte-segment-spool", unit)
+        self.assertNotIn("MARKET_DATA_SEGMENT_SPOOL", env_example(config))
         with TemporaryDirectory() as tmp:
             written = generate_deployment(config, tmp)
             path = Path(tmp) / "systemd" / "monte-segment-compactor.service"

@@ -196,6 +196,9 @@ low-priority background service:
   duration.
 - **Install ordering:** the host installer starts the compactor before
   restarting recorders into its spool.
+- **Existing hosts:** `/etc/monte/monte.env` overrides the units, so the
+  installer refuses to continue while it sets `MARKET_DATA_SEGMENT_SPOOL` or
+  `AVRO_ZSTD_LEVEL`. Remove those lines first.
 - **Turning it off:** points recorders back at the segment spool. Let the
   compactor drain `/data/monte-compaction-spool` first (or forward remaining
   events by hand), because events left there are never ingested.

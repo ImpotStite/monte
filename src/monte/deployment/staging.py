@@ -203,12 +203,13 @@ def _check_name(name: str, pattern: re.Pattern[str], kind: str) -> None:
 
 def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
     """Fail unless the installed env file's roots, if it sets them, are this
-    config's colo trees.
+    config's colo trees, and it sets nothing `segment_compaction` does.
 
     Units load the env file with `EnvironmentFile=`, whose settings override
     the units' own `Environment=`, and the env file is installed only once. A
     root left from before colos would keep every recorder writing outside its
-    colo tree, where nothing registers or uploads it.
+    colo tree, where nothing registers or uploads it. A segment spool left from
+    before compaction would keep every segment from reaching the compactor.
     """
     env_file = shlex.quote(services_config.env_file)
     checks = []
@@ -225,6 +226,15 @@ def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
             f"if {become}grep -q '^{key}=' {env_file} && ! {become}grep -qx {expected} {env_file}; "
             f"then echo {message} >&2; exit 1; fi"
         )
+    if services_config.segment_compaction.enabled:
+        for key in segment_compaction.OWNED_RECORDER_ENV:
+            message = shlex.quote(
+                f"{services_config.env_file} sets {key}, which overrides what "
+                "segment_compaction sets on every recorder: remove it"
+            )
+            checks.append(
+                f"if {become}grep -q '^{key}=' {env_file}; then echo {message} >&2; exit 1; fi"
+            )
     # The install joins its commands as `(cmd) && (cmd)`. A check that opened
     # with its own parenthesis would start `((`, which bash reads as arithmetic.
     return "; ".join(checks)

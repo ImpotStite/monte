@@ -1153,7 +1153,7 @@ class EnvFileRootsCheckTests(unittest.TestCase):
     """The env file overrides a unit's own MARKET_DATA_ROOT, so an install
     refuses one left pointing outside the colo's tree."""
 
-    def _check(self, content: str) -> subprocess.CompletedProcess[str]:
+    def _check(self, content: str, **services: object) -> subprocess.CompletedProcess[str]:
         from monte.deployment.services import DeploymentConfig
         # Joined as the install joins it: `((` there once read as arithmetic.
         from monte.deployment.hosts import _join_remote_commands
@@ -1163,7 +1163,7 @@ class EnvFileRootsCheckTests(unittest.TestCase):
             env_file = Path(tmp) / "monte.env"
             env_file.write_text(content, encoding="utf-8")
             config = DeploymentConfig.from_dict(
-                {"repo_path": "/srv/monte", "colo": "fal", "env_file": str(env_file)}
+                {"repo_path": "/srv/monte", "colo": "fal", "env_file": str(env_file), **services}
             )
             return subprocess.run(
                 ["bash", "-c", _join_remote_commands([env_file_roots_check(config, ""), "echo next"])], capture_output=True, text=True
@@ -1187,6 +1187,15 @@ class EnvFileRootsCheckTests(unittest.TestCase):
         unset = self._check("AVRO_CODEC=zstandard\n")
         self.assertEqual(unset.returncode, 0)
         self.assertEqual(unset.stdout, "next\n")
+
+    def test_refuses_the_settings_segment_compaction_owns(self) -> None:
+        for line in ("MARKET_DATA_SEGMENT_SPOOL=/data/monte-segment-spool", "AVRO_ZSTD_LEVEL=19"):
+            with self.subTest(line=line):
+                self.assertEqual(self._check(f"{line}\n").stdout, "next\n")
+                result = self._check(f"{line}\n", segment_compaction={"enabled": True})
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn("next", result.stdout)
+                self.assertIn(line.split("=")[0], result.stderr)
 
 
 if __name__ == "__main__":

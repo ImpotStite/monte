@@ -677,13 +677,14 @@ def catalog_upload_timer(config: DeploymentConfig) -> str:
 
 
 def env_example(config: DeploymentConfig) -> str:
+    # Every unit reads this one file, and systemd lets EnvironmentFile= override
+    # Environment=, so a recorder's own settings stay in its unit.
     lines = [
         f"MARKET_DATA_ROOT={config.market_data_root}",
         f"AVRO_CODEC={config.avro_codec}",
         "MARKET_DATA_NATS_URL=nats://127.0.0.1:4222",
         f"MONTE_CATALOG_ROOT={config.catalog_root}",
         f"MONTE_RCLONE_REMOTE={config.rclone_remote or 'hetzner:your-bucket-name'}",
-        f"MARKET_DATA_SEGMENT_SPOOL={config.segment_spool_root}",
         f"MARKET_DATA_DIAGNOSTIC_SPOOL={config.diagnostic_spool_root}",
         "# Postgres/Neon URL used to publish market-data segment metadata.",
         f"# {DEFAULT_MARKET_DATA_SEGMENTS_DATABASE_URL_ENV}=postgresql://user:password@host/db?sslmode=require",
@@ -698,17 +699,10 @@ def env_example(config: DeploymentConfig) -> str:
         "# Pyth Pro access token. Required only for Pyth recorders.",
         "# PYTH_PRO_API_KEY=replace-me",
     ]
+    if not config.segment_compaction.enabled:
+        lines.append(f"MARKET_DATA_SEGMENT_SPOOL={config.segment_spool_root}")
     if config.rclone_config_path:
         lines.append(f"RCLONE_CONFIG={config.rclone_config_path}")
-    for service in config.recorders:
-        for key, value in sorted((service.extra_env or {}).items()):
-            # The category a recorder records differs per unit, and this file
-            # is shared by all of them: systemd lets EnvironmentFile= override
-            # Environment=, so a second unit's line here would decide the
-            # category for both. The unit carries it instead.
-            if key in CATEGORY_RECORDER_ENV:
-                continue
-            lines.append(f"{key}={value}")
     return "\n".join(lines) + "\n"
 
 
@@ -855,10 +849,6 @@ CATEGORY_RECORDERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "okx_recorder": ("OKX_CATEGORY", SPOT_OR_PERP),
     "databento_recorder": ("DATABENTO_DATASET", DATABENTO_DATASETS),
 }
-
-CATEGORY_RECORDER_ENV = frozenset(env for env, _ in CATEGORY_RECORDERS.values()) | frozenset(
-    {"DATABENTO_SCHEMA"}
-)
 
 
 def _recorder_service_from_dict(data: JsonObject) -> RecorderService:
