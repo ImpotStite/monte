@@ -174,7 +174,7 @@ start stays the `init` time so stateful Signals warm up first:
 
 ```sh
 PYTHONPATH=src python3 scripts/signal_sampling/signal_viewer_sim.py kuru2_monusdc_20261204 \
-  --around-fill 44 --before 1s --after 250ms --port 8765
+  --around-fill 203 --before 1s --after 250ms --port 8765
 ```
 
 The viewer reads the simulation `actions.csv`, `responses.csv`, and

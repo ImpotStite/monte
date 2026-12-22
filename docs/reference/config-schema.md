@@ -386,8 +386,8 @@ Single-case simulation:
   "strategy_path": "strategy.json",
   "market_data_root": "tests/fixtures/market_data",
   "instruments": ["KURU2.MONUSDC", "COINBASE.MONUSD"],
-  "start_ns": 1782694800000000000,
-  "end_ns": 1782694860000000000,
+  "start_ns": 1796396400000000000,
+  "end_ns": 1796396460000000000,
   "default_tick_size": 0.000001,
   "tick_sizes": {
     "KURU2.MONUSDC": 0.000001

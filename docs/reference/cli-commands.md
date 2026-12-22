@@ -188,7 +188,7 @@ Focus around a fill:
 ```sh
 PYTHONPATH=src python3 scripts/signal_sampling/signal_viewer_sim.py \
   kuru2_monusdc_20261204 \
-  --around-fill 44 \
+  --around-fill 203 \
   --before 1s \
   --after 250ms \
   --port 8765

@@ -26,9 +26,15 @@ level shifts, while `decay_bps` emphasizes levels near the touch and
 | `unit` | `str` | `"notional"` | `"notional"`, `"base"`, or `"normalized"` |
 | `component` | `str` | `"net"` | `"net"`, `"add"`, `"cancel"`, `"queue_add"`, `"queue_cancel"`, `"reprice_add"`, or `"reprice_cancel"` |
 | `passive_only` | `bool` | `true` | When `true`, subtracts same-packet trade quantities from near-touch book decreases |
-| `decay_bps` | `float \| None` | `None` | Optional `> 0`; exponential distance decay `exp(-dist_bps / decay_bps)` from the inside level (band mode) |
-| `levels` | `int \| None` | `None` | Optional `>= 1`; restricts tracking to the top `levels` price levels on each side instead of `band_bps` |
+| `decay_bps` | `float \| None` | `None` | Optional `> 0`; exponential distance decay `exp(-dist_bps / decay_bps)` from the previous midpoint (band mode) |
+| `levels` | `int \| None` | `None` | Optional `>= 1`; uses the top `levels` prices on each side of the pre-update book to set the price cutoffs instead of `band_bps` |
 | `power` | `float` | `1.0` | `>= 0`; exponent applied to the magnitude of each transition (`0` counts events, `0.5` is square-root dampening, `1.0` is linear) |
+
+With `levels` set, the Signal ranks distinct prices from both the old and new
+books together on each side, best first, within the pre-update cutoff. A price
+at rank `n` gets weight `1 / n`. For example, if one update replaces the best
+bid of 100 with 101 and `levels=1`, the addition at 101 gets weight 1 and the
+removal at 100 gets weight ½.
 
 ## Requesting Multiple Outputs
 

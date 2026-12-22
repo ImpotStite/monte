@@ -77,7 +77,7 @@ New to trading terms? See the [Trading & Market-Making Primer](../../trading-pri
 | Venue | Maker / taker fills | Startup position | Startup resting orders | Shutdown cancels & grace | Fatal-error sweep |
 | --- | --- | --- | --- | --- | --- |
 | [Kuru2](kuru2.md) | Maker: `KURU2` live stream; taker: receipt | Config (`target_base_quantity`) | Cancelled (own market only) | Packed cancel per order · 5 s | Relay: sweep after last intent expires; direct: left until next start |
-| [HelloTrade](hellotrade.md) | Execution reports | Account | Cancelled | One `cancelAll` · 10 s | `cancelAll` on socket, else new session (no reconnect) |
+| [HelloTrade](hellotrade.md) | Execution reports | Account | Cancelled | One `cancelAll` · 10 s | `cancelAll` on socket, else new session |
 | [Crystal](crystal.md) | Maker: log polling; taker: receipt in chain order | Config (`target_base_quantity`) | Cancelled | Cancel per order · 30 s | Worker sweep from account's own txs |
 | [Aftermath Perps](aftermath-perps.md) | Maker: finalized Sui `CheckpointFeed`; taker: tx events (`FilledMakerOrders` + `FilledTakerOrder`) | Account (`/api/perpetuals/accounts/positions`) | Cancelled (other market stops startup) | Batched `try_cancel_orders` by `u128` order ID · 10 s | Worker `try_cancel_orders` sweep (bounded by `order_ttl_ms`) |
 | [ATLAS](atlas.md) | `stream.orders` | Account | Cancelled (this writer's orders only; others logged and left) | Cancel per order over HTTP + sweep · 10 s | Per-order cancel + sweep of this writer's orders |

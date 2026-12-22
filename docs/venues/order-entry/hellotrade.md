@@ -16,11 +16,11 @@ Live trading on HelloTrade cross-margin perpetuals on Monad (chain 143) using EI
 | **Startup** | `cancelAll` own instrument; resting orders on another instrument stop startup |
 | **Shutdown** | One signed `cancelAll` for the instrument (`shutdown_grace_secs`: `10` s) |
 | **Dead-man switch** | None |
-| **Reconnect & recovery** | **No reconnect** — lost/silent connection is fatal (cancels all orders on a new session and stops) |
+| **Reconnect & recovery** | Reconnects, sends `cancelAll`, settles open orders from `historic/orders`, verifies position |
 | **Market data** | [HelloTrade Market Data](../market-data/hellotrade.md) |
 
 ::: warning Watch out
-- **No reconnect:** a lost or silent connection is **fatal** (missed execution reports would leave position wrong). The worker cancels all orders on the instrument over a new session and stops.
+- **A reconnect cancels every order:** after a lost or silent connection the worker cancels all orders on the instrument and settles them before taking new submits. It stops if it cannot reconnect within 60 s or the account's position does not match the fills.
 - **Invite code and region restrictions:** fund the wallet in HelloTrade and apply an invite code first, or auth fails with `4015`. Some regions are refused (`region_restricted`).
 - **Execution reports carry no fee:** fills are charged configured (or tier-0 default `0` / `2` bps) fees; higher-tier next-day rebates never appear in post-trade.
 - **Effective rate limit is tighter than docs:** ~20 req / 2 s in production (errors `4029` / `4035`), with no local pacing; rejections trigger strategy backoff via `rate_limited`.
@@ -78,7 +78,7 @@ Shutdown:
 | **Rate limits** (`4029`, `4035`) | Backoff | `rate_limited` → strategy backoff |
 | **Insufficient margin** (`4100`) | Reject | Order rejection when notional exceeds `free collateral * leverage` (not enough free collateral to reserve `notional / leverage`) |
 | **Auth `4015` / `region_restricted`** | Startup failure | Missing invite code on wallet / disallowed host region |
-| **Lost or silent connection** | Fatal (no reconnect) | Sends `cancelAll` for the instrument over a new session and stops |
+| **Lost or silent connection** | Recoverable | Rejects unsent placements, refuses new submits as `Reconnecting`, reconnects (retrying for up to 60 s), sends `cancelAll`, settles each open order from `historic/orders`, and verifies the position. Fatal if any of that fails |
 | **Unknown or busted fill** (voided/reversed trade) | Fatal | Sends `cancelAll` for the instrument and stops |
 | **Liquidation** | Fatal | Sends `cancelAll` for the instrument and stops |
 | **Orderless error** (a WS error frame with no `trader_order_id` tying it to an order) | Fatal | Sends `cancelAll` for the instrument and stops |

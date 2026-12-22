@@ -205,12 +205,14 @@ Signals that read market data subscribe to the updates they need.
   [`PriceForNotional`](price-for-notional.md),
   [`PriceForRestingQuantity`](price-for-resting-quantity.md),
   [`BookField`](book-field.md), [`PassiveOFIImpulse`](passive-ofi-impulse.md),
+  [`TradeImpactImpulse`](trade-impact-impulse.md),
   [`BlockchainAttr`](blockchain-attr.md),
   [`MarketDataCounter`](market-data-counter.md). Book-update subscribers receive
   both single-level and multi-level book callbacks; see
   [Market-Data Callbacks](../concepts/signal-callbacks.md#market-data-callbacks).
 - **Trade-update subscribers:** [`TradeAttrImpulse`](trade-attr-impulse.md),
   [`TradePacketAccumulatorImpulse`](trade-packet-accumulator-impulse.md),
+  [`TradeImpactImpulse`](trade-impact-impulse.md),
   [`PassiveOFIImpulse`](passive-ofi-impulse.md),
   [`MarketDataCounter`](market-data-counter.md).
 - **Scalar-update subscribers:** [`ExternalScalar`](external-scalar.md).
@@ -222,17 +224,18 @@ Signals that read market data subscribe to the updates they need.
 - **Signal-dependency Signals:** [`Cond`](cond.md),
   [`Accumulator`](accumulator.md), [`Aggregate`](aggregate.md),
   [`Hold`](hold.md), [`PreviousPacket`](previous-packet.md),
-  [`Expression`](expression.md), [`EMA`](ema.md),
+  [`TimeLag`](time-lag.md), [`Expression`](expression.md), [`EMA`](ema.md),
   [`WeightedEMA`](weighted-ema.md), [`VolumeClockedEMA`](volume-clocked-ema.md),
   [`BollingerBand`](bollinger-band.md),
   [`LinearCombination`](linear-combination.md),
   [`ImpliedApy`](implied-apy.md),
   [`TreeEnsemble`](tree-ensemble.md).
 - **`now_ns` subscribers:** [`Now`](now.md), [`TimeToExpiry`](time-to-expiry.md),
-  and [`ImpliedApy`](implied-apy.md).
+  [`TimeLag`](time-lag.md), and [`ImpliedApy`](implied-apy.md).
 - **Impulse Signals:** [`PassiveOFIImpulse`](passive-ofi-impulse.md),
   [`TradeAttrImpulse`](trade-attr-impulse.md),
-  [`TradePacketAccumulatorImpulse`](trade-packet-accumulator-impulse.md), and
+  [`TradePacketAccumulatorImpulse`](trade-packet-accumulator-impulse.md),
+  [`TradeImpactImpulse`](trade-impact-impulse.md), and
   [`AggressorTradeImpulse`](aggressor-trade-impulse.md). Their value lasts only
   for the packet that produced it and resets during after-packet cleanup. See
   [Impulses](../concepts/signals.md#impulses).

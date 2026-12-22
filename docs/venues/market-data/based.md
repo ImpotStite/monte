@@ -69,7 +69,7 @@ ordering.
 {
   "name": "based-perp",
   "binary": "based_recorder",
-  "env": { "BASED_CATEGORY": "perp" },
+  "extra_env": { "BASED_CATEGORY": "perp" },
   "instruments": [
     { "category": "perp", "symbol": "BTCUSDT" },
     { "category": "perp", "symbol": "ETHUSDT" }

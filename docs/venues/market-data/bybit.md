@@ -102,7 +102,7 @@ Shared recorder runtime settings, supervision, and spool rules: [Live Recording 
     "name": "bybit-perp",
     "binary": "bybit_recorder",
     "extra_env": {
-      "BYBIT_CATEGORY": "linear"
+      "BYBIT_CATEGORY": "perp"
     },
     "instruments": [
       { "category": "linear", "symbol": "MONUSDT" },
@@ -127,7 +127,7 @@ Shared recorder runtime settings, supervision, and spool rules: [Live Recording 
 
   | Variable | Default | Notes |
   | --- | --- | --- |
-  | `BYBIT_CATEGORY` | *(none)* | `spot` or `linear`; required per production unit |
+  | `BYBIT_CATEGORY` | *(none)* | `spot` or `perp`; required per production unit |
   | `BYBIT_ORDERBOOK_DEPTHS` | `1,50,200,1000` | Comma-separated depths to merge (`1`, `50`, `200`, `1000`); see `crates/market_data/src/bybit/merged_book.rs` |
   | `BYBIT_SPOT_WS_URL` | `wss://stream.bybit.com/v5/public/spot` | Spot WebSocket URL (used for deep lane, and fast lane when SBE is unset) |
   | `BYBIT_LINEAR_WS_URL` | `wss://stream.bybit.com/v5/public/linear` | Linear perpetual WebSocket URL (`BYBIT_PERP_WS_URL` alias) |
