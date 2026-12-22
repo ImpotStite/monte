@@ -177,6 +177,24 @@ PYTHONPATH=src python3 -m unittest tests.test_strategy_simulation
 Commit only after the comparison improves and both suites pass. See
 [Performance Optimization Workflow](../checklists/performance-optimization.md).
 
+### Reusing decompressed Avro blocks
+
+For repeated offline runs over the same zstd archives, set
+`MONTE_AVRO_BLOCK_CACHE` to a private, trusted local directory. Both signal
+sampling and simulation can reuse decompressed blocks. The first run pays
+the cost of writing them. Leave the variable unset for a single run or to
+measure ordinary replay. Report whether a benchmark uses a cold or warm cache.
+
+The reader still opens the original archives, checks the compressed bytes
+against each candidate and verifies a checksum of the decompressed bytes.
+A missing or damaged entry falls back to decompression. The checksum detects
+accidental damage. Only use storage where you trust every writer.
+
+The `monte-avro-zstd-v1` subdirectory holds copies of the market data.
+Up to 16,384 slots of 256 KiB each limit completed entries to 4 GiB plus
+filesystem overhead. Larger blocks bypass the cache. It is safe to delete
+the subdirectory between runs.
+
 ## Callgrind Instruction Counts
 
 Wall-clock timing on small or noisy runs can fluctuate by several percent from

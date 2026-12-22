@@ -33,6 +33,8 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+mod block_cache;
+
 const MAGIC: &[u8; 4] = b"Obj\x01";
 const SYNC_LEN: usize = 16;
 
@@ -303,6 +305,7 @@ struct Header {
     schema: Arc<CompiledSchema>,
     codec: Codec,
     sync: [u8; SYNC_LEN],
+    cache: Option<std::path::PathBuf>,
 }
 
 impl Header {
@@ -337,6 +340,9 @@ impl Header {
         let schema = compiled_schema(schema_bytes)?;
         Ok(Self {
             schema,
+            cache: matches!(codec, Codec::Zstandard(_))
+                .then(block_cache::directory)
+                .flatten(),
             codec,
             sync,
         })
@@ -360,8 +366,11 @@ impl Header {
         match self.codec {
             Codec::Null => Ok((count, Some(raw))),
             Codec::Zstandard(_) => {
-                decompress_zstd_block(raw, block)
-                    .context("failed to decompress zstd Avro block")?;
+                match &self.cache {
+                    Some(directory) => block_cache::decompress(directory, raw, block),
+                    None => decompress_zstd_block(raw, block),
+                }
+                .context("failed to decompress zstd Avro block")?;
                 Ok((count, None))
             }
             _ => {
