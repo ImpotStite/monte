@@ -43,7 +43,11 @@ impl SignalSamplingProcess {
             let row_start = self.profile.enabled().then(Instant::now);
             row.write_csv_line_to(writer)?;
             // Only release a row after the writer accepted all its bytes.
-            self.rows.pop_front();
+            let mut row = self.rows.pop_front().expect("front row was written");
+            if !finished && self.spare_rows.len() < 32 {
+                row.lookahead_values.fill(None);
+                self.spare_rows.push(row);
+            }
             self.first_row_index += 1;
             #[cfg(feature = "profiling")]
             if let Some(row_start) = row_start {

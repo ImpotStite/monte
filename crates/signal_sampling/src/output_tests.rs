@@ -176,3 +176,23 @@ fn csv_header_escapes_special_characters() {
         "timestamp,\"col,with,comma\",\"col\"\"quote\"\"\",\"col\ninjected\"\n"
     );
 }
+
+#[test]
+fn recycled_rows_clear_fulfilled_cells_before_an_unresolved_lookahead() {
+    let (mut sampling, engine) = sampling(json!([
+        {"id": "TimeLookahead:one", "type": "TimeLookahead", "signal": "Constant:x", "seconds": 1}
+    ]));
+    let mut output = Vec::new();
+    sampling.append_row(SECOND, &engine);
+    sampling.fulfill_time_lookaheads_at(2 * SECOND, &engine);
+    sampling.write_ready_csv(&mut output, false).unwrap();
+    assert_eq!(sampling.spare_rows.len(), 1);
+    sampling.append_row(3 * SECOND, &engine);
+    assert!(sampling.spare_rows.is_empty());
+    sampling.write_ready_csv(&mut output, true).unwrap();
+    let csv = String::from_utf8(output).unwrap();
+    assert_eq!(
+        csv.lines().skip(1).collect::<Vec<_>>(),
+        ["1000000000,0,42,42", "3000000000,0,42,"]
+    );
+}

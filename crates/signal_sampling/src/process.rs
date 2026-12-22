@@ -268,6 +268,9 @@ pub(crate) struct SignalSamplingProcess {
     lookahead_cell_caches: Vec<CellCache>,
     columns: Vec<String>,
     rows: VecDeque<SampleRow>,
+    // A short burst can release several rows together. Bound the pool so a
+    // long lookahead cannot keep the entire drained queue alive.
+    spare_rows: Vec<SampleRow>,
     // Lookahead instances use absolute row indices even after the queue drains.
     first_row_index: usize,
     csv_header_written: bool,
@@ -629,6 +632,7 @@ impl SignalSamplingProcess {
             lookahead_cell_caches: Vec::new(),
             columns,
             rows: VecDeque::new(),
+            spare_rows: Vec::new(),
             first_row_index: 0,
             csv_header_written: false,
             cycles_buf: Vec::with_capacity(2),
@@ -1107,7 +1111,16 @@ impl SignalSamplingProcess {
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
         let row_index = self.first_row_index + self.rows.len();
-        let mut csv_prefix = String::with_capacity(self.csv_prefix_capacity);
+        let (mut csv_prefix, lookahead_values) = match self.spare_rows.pop() {
+            Some(mut row) => {
+                row.csv_prefix.clear();
+                (row.csv_prefix, row.lookahead_values)
+            }
+            None => (
+                String::with_capacity(self.csv_prefix_capacity),
+                vec![None; self.lookaheads.len()],
+            ),
+        };
         write!(csv_prefix, "{timestamp_ns}").expect("writing to a String cannot fail");
         for fired in &self.sampler_fired_buf {
             csv_prefix.push_str(if *fired { ",1" } else { ",0" });
@@ -1135,7 +1148,7 @@ impl SignalSamplingProcess {
         }
         self.rows.push_back(SampleRow {
             csv_prefix,
-            lookahead_values: vec![None; self.lookaheads.len()],
+            lookahead_values,
             pending_lookaheads: 0,
         });
         #[cfg(feature = "profiling")]
