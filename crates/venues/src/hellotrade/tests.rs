@@ -577,13 +577,19 @@ fn a_failed_cancel_is_rejected_unless_the_order_already_left() {
     let mut orders = orders();
     let id = placed(&mut orders, "o1");
     events(&mut orders, report("Add", id, json!({})));
-    orders.cancel(&cancel("o1", Side::Buy), NOW);
-    let rate_limited = json!({"type": "error", "code": 4029, "message": "Rate limit exceeded", "traderOrderId": id});
-    assert!(matches!(
-        events(&mut orders, rate_limited).as_slice(),
-        [OrderEvent::CancelRejected { reason: RejectReason::RateLimited(text), .. }]
-            if text == "HelloTrade error 4029: Rate limit exceeded"
-    ));
+    for (code, message) in [
+        (4029, "Rate limit exceeded"),
+        (4035, "Sustained request rate exceeded"),
+    ] {
+        orders.cancel(&cancel("o1", Side::Buy), NOW);
+        let rate_limited =
+            json!({"type": "error", "code": code, "message": message, "traderOrderId": id});
+        assert!(matches!(
+            events(&mut orders, rate_limited).as_slice(),
+            [OrderEvent::CancelRejected { reason: RejectReason::RateLimited(text), .. }]
+                if *text == format!("HelloTrade error {code}: {message}")
+        ));
+    }
 
     orders.cancel(&cancel("o1", Side::Buy), NOW);
     let gone =

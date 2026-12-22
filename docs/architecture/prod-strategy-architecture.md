@@ -473,8 +473,8 @@ safety condition:
 ### Rate Limits
 
 A venue that refuses a request over its rate limit (`rate_limited`:
-HelloTrade's code 4029, Lighter's 429, or Hyperliquid's address budget and
-congestion limit) is backed off. The limit is a budget for the
+HelloTrade's codes 4029 and 4035, Lighter's 429, or Hyperliquid's address
+budget and congestion limit) is backed off. The limit is a budget for the
 whole account, so a refusal mutes the venue: both sides and every Actor on
 it, not just the order's side. Submits and cancels back off separately, so
 cancels can still go out while submits wait:

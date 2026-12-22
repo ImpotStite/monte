@@ -54,8 +54,9 @@ const MAX_TRADER_ORDER_ID: u64 = (1 << 36) - 1;
 /// The venue's code for a cancel or replace whose order already left the book.
 const ORDER_NOT_FOUND: i64 = 4041;
 
-/// The venue's code for a request over its rate limit (`Rate limit exceeded`).
-const RATE_LIMITED: i64 = 4029;
+/// The venue's codes for a request over its per-second limit and over its
+/// five-minute limit on signed requests.
+const RATE_LIMITED: [i64; 2] = [4029, 4035];
 
 #[derive(Debug)]
 enum CancelState {
@@ -504,7 +505,7 @@ impl HelloTradeOrders {
             // fails without naming its order.
             return Err(fatal(reason));
         };
-        let reason = if code == RATE_LIMITED {
+        let reason = if RATE_LIMITED.contains(&code) {
             RejectReason::RateLimited(reason)
         } else {
             // Insufficient margin, or any other refusal the venue reports by
