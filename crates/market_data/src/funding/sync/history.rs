@@ -117,6 +117,10 @@ impl Market {
                     _ => "200000",
                 };
                 ensure!(data["code"] == expected, "{venue} funding error: {data}");
+                // KuCoin sends null for the page before its first settlement.
+                if venue == "KUCOIN" && data.get("data") == Some(&Value::Null) {
+                    return Ok(vec![]);
+                }
                 &data["data"]
             }
             "AFPERPS" => &data["history"],
@@ -421,6 +425,19 @@ mod tests {
         let rows=market("TRAVIX","BTC-USDC").decode(&json!({"error":{"code":1},"items":[{"settled_at":"1735689600000","funding_rate":"0.0000125","funding_rate_8h":"0.0001","oracle_price":"45000"}]}))?;
         assert_eq!(rows[0].reference_price, Some(45000.));
         assert_eq!(rows[0].funding_rate, 0.0000125);
+        Ok(())
+    }
+
+    #[test]
+    fn kucoin_ends_its_history_with_a_null_page() -> Result<()> {
+        let kucoin = market("KUCOIN", "XBTUSDTM");
+        assert!(kucoin.decode(&json!({"code":"200000","data":null}))?.is_empty());
+        for error in [
+            json!({"code":"400100","data":null}),
+            json!({"code":"200000"}),
+        ] {
+            assert!(kucoin.decode(&error).is_err());
+        }
         Ok(())
     }
 
