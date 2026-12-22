@@ -1,0 +1,159 @@
+name: Release Please
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  release-please:
+    name: Manage release PR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: release-please
+      cancel-in-progress: false
+    # Runs on every push to main without review, so its App can open the
+    # Release PR but cannot create v* tags: only publish-release, after
+    # approval, creates a release.
+    environment: release-pr
+    permissions:
+      contents: read
+    outputs:
+      release_pending: ${{ steps.release.outputs.release_pending }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      sha: ${{ steps.release.outputs.sha }}
+      notes: ${{ steps.release.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      # release-please from scripts/release/package-lock.json, before any token
+      # exists, with install scripts off.
+      - name: Install release-please
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix scripts/release
+
+      - name: Mint Release PR app token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_PR_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PR_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # Updates the Release PR, and when this push merged one, outputs the
+      # release it makes. Cargo.toml and Cargo.lock are updated atomically via
+      # extra-files GenericToml, so no runner git commit is needed.
+      - name: Run release-please
+        id: release
+        env:
+          RELEASE_PLEASE_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: node scripts/release/release-please.cjs prepare
+
+      - name: Show the release for approval
+        if: ${{ steps.release.outputs.release_pending == 'true' }}
+        env:
+          TAG: ${{ steps.release.outputs.tag_name }}
+          SHA: ${{ steps.release.outputs.sha }}
+          NOTES: ${{ steps.release.outputs.notes }}
+        run: |
+          {
+            printf '## Release %s at %s\n\n' "${TAG}" "${SHA}"
+            printf 'publish-release will publish these notes:\n\n%s\n' "${NOTES}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  build-binaries:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_pending == 'true' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-build.yml
+    with:
+      ref: ${{ needs.release-please.outputs.sha }}
+      tag: ${{ needs.release-please.outputs.tag_name }}
+
+  publish-release:
+    name: Create, attest and publish immutable release
+    needs: [release-please, build-binaries]
+    if: ${{ needs.release-please.outputs.release_pending == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Protected environment restricted to main with required reviewers and
+    # prevent_self_review. Its App is the only one that can create v* tags, and
+    # it creates the tag and draft here, after approval, so no draft waits open.
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install release-please
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix scripts/release
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify checksums and build combined SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          for f in *.tar.gz.sha256; do
+            LC_ALL=C sha256sum -c "$f"
+          done
+          LC_ALL=C sha256sum -- *.tar.gz > SHA256SUMS
+
+      - name: Generate SLSA build provenance attestations
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/monte-*.tar.gz
+            dist/SHA256SUMS
+
+      - name: Mint release app token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Create the tag and draft release
+        env:
+          RELEASE_PLEASE_TOKEN: ${{ steps.app-token.outputs.token }}
+          EXPECTED_TAG: ${{ needs.release-please.outputs.tag_name }}
+          EXPECTED_SHA: ${{ needs.release-please.outputs.sha }}
+        run: node scripts/release/release-please.cjs publish
+
+      - name: Upload assets and publish immutable release
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+          SHA: ${{ needs.release-please.outputs.sha }}
+          NOTES: ${{ needs.release-please.outputs.notes }}
+          DIST: dist
+        run: scripts/release/publish-release.sh

@@ -43,6 +43,8 @@ jobs:
           for file in crates/live_viewer/src/ui/*.js; do node --check "$file"; done
           node --test crates/live_viewer/tests/*.test.mjs
           npm --prefix data-dashboard test
+          npm ci --ignore-scripts --no-audit --no-fund --prefix scripts/release
+          npm --prefix scripts/release test
       - name: Repository invariants & docs link check
         run: |
           python3 scripts/check_repo_invariants.py

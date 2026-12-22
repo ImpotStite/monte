@@ -1,0 +1,126 @@
+name: Release Build
+
+# The release binaries' build, run by Release Please for a release and also on
+# its own, so a release is never the first run of the macOS build or of
+# build-release.sh --stage: on a PR that changes the release path, weekly
+# against main, and by hand.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build.
+        required: true
+        type: string
+      tag:
+        description: Release tag, used in the archive names.
+        required: true
+        type: string
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/release-build.yml
+      - .github/workflows/release-please.yml
+      - release-please-config.json
+      - .release-please-manifest.json
+      - scripts/deployment/build-release.sh
+      - rust-toolchain.toml
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build release binaries (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    concurrency:
+      group: release-build-${{ github.event.pull_request.number || github.run_id }}-${{ matrix.target }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            use_mold: true
+          - target: aarch64-apple-darwin
+            os: macos-15
+            use_mold: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Read Rust toolchain version
+        id: toolchain
+        run: |
+          python3 - <<'PY'
+          import os, re
+          with open("rust-toolchain.toml", encoding="utf-8") as f:
+              match = re.search(r'(?m)^\s*channel\s*=\s*"([^"]+)"\s*(?:#.*)?$', f.read())
+          if not match:
+              raise SystemExit("channel not found in rust-toolchain.toml")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"channel={match.group(1)}\n")
+          PY
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+
+      - name: Install mold linker (Linux)
+        if: ${{ matrix.use_mold }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mold
+
+      # Clean-room build: omits rust-cache and sccache so PR caches cannot
+      # influence release binaries.
+      - name: Build and package release binaries
+        env:
+          TAG: ${{ inputs.tag || format('check-{0}', github.sha) }}
+          TARGET: ${{ matrix.target }}
+          USE_MOLD: ${{ matrix.use_mold }}
+        run: |
+          set -euo pipefail
+          export CARGO_INCREMENTAL=0
+          if [ "${USE_MOLD}" = "true" ]; then
+            export RUSTFLAGS="-C link-arg=-fuse-ld=mold"
+          fi
+
+          STAGE_NAME="monte-${TAG}-${TARGET}"
+          STAGE_DIR="dist/${STAGE_NAME}"
+          rm -rf dist
+
+          sh scripts/deployment/build-release.sh --stage "${STAGE_DIR}"
+          cp LICENSE "${STAGE_DIR}/LICENSE"
+
+          "${STAGE_DIR}/bin/live_viewer" --help >/dev/null
+          "${STAGE_DIR}/bin/signal_sampling" --help >/dev/null
+
+          ARCHIVE="${STAGE_NAME}.tar.gz"
+          COPYFILE_DISABLE=1 tar -C dist -czf "dist/${ARCHIVE}" "${STAGE_NAME}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && LC_ALL=C sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
+          else
+            (cd dist && LC_ALL=C shasum -a 256 "${ARCHIVE}" > "${ARCHIVE}.sha256")
+          fi
+
+      # Only a release uploads: the checks need just the build to pass.
+      - name: Upload build artifacts
+        if: ${{ inputs.tag != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            dist/monte-*.tar.gz
+            dist/monte-*.tar.gz.sha256
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error

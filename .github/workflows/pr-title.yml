@@ -1,0 +1,62 @@
+name: PR Title
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened]
+
+permissions: {}
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  semantic-pr-title:
+    name: Check Conventional Commit PR title
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Validate PR title format
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+
+          title = os.environ.get("PR_TITLE", "")
+          allowed_types = (
+              "feat|fix|docs|test|refactor|chore|perf|ci|build|revert"
+          )
+          # Matches Conventional Commits 1.0.0 as documented in AGENTS.md,
+          # including multi-scope lists such as `fix(strategy,post_trade): ...`,
+          # plus GitHub's native `Revert "..."`.
+          conventional_re = re.compile(
+              rf"^(?:{allowed_types})(?:\([A-Za-z0-9][A-Za-z0-9_./,-]*\))?!?: [^\s].*\Z"
+          )
+          github_revert_re = re.compile(r'^Revert "[^\r\n]+"(?:\s*\(#\d+\))?\Z')
+
+          if "\n" in title or "\r" in title:
+              print(f"Invalid PR title (contains newline): {title!r}", file=sys.stderr)
+              sys.exit(1)
+
+          if conventional_re.match(title) or github_revert_re.match(title):
+              print(f"Valid PR title: {title}")
+              sys.exit(0)
+
+          print(
+              "PR titles targeting main must follow Conventional Commits "
+              "(see AGENTS.md):\n"
+              "  type(optional-scope): concise summary\n\n"
+              "Allowed types: feat, fix, docs, test, refactor, chore, perf, ci, build, revert\n"
+              "Examples:\n"
+              "  feat(signals): add book imbalance decay\n"
+              "  fix(strategy,post_trade): harden empty-book record invariants\n"
+              "  refactor!: drop deprecated venue config key\n\n"
+              f"Received: {title!r}",
+              file=sys.stderr,
+          )
+          sys.exit(1)
+          PY

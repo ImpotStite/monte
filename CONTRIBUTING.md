@@ -100,6 +100,9 @@ We maintain detailed checklists in [AGENTS.md](AGENTS.md) for the most common ex
   `type(scope): concise summary`
   (e.g., `feat(signals): add book imbalance decay`, `fix(kuru2): handle empty book resync`).
 - Common types: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `perf`, `ci`, `build`.
+- PR titles must be Conventional Commits too (`type(scope)!: summary`, with the
+  types above or `revert`): release versions and notes are built from them.
+  The PR Title check enforces this.
 - Use bullet points in the commit body to explain *what* changed and *why* when not obvious.
 - Keep production source files focused and modular (avoid growing single production Rust or Python files past ~1,000 LOC when they can be cleanly split; long test files are fine).
 - Never include private keys, credentials, or production strategy IDs/configs/wallets in commits, comments, or PR descriptions.

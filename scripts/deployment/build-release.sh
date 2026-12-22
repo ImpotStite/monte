@@ -33,6 +33,30 @@ usage() {
     exit 2
 }
 
+resolve_cargo() {
+    if [ -x "$HOME/.cargo/bin/cargo" ]; then
+        printf '%s\n' "$HOME/.cargo/bin/cargo"
+    elif [ -n "${CARGO_HOME:-}" ] && [ -x "$CARGO_HOME/bin/cargo" ]; then
+        printf '%s\n' "$CARGO_HOME/bin/cargo"
+    elif command -v cargo >/dev/null 2>&1; then
+        command -v cargo
+    else
+        echo "build-release.sh: cargo not found in \$HOME/.cargo/bin, \$CARGO_HOME/bin, or PATH" >&2
+        exit 1
+    fi
+}
+
+sha256_files() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        LC_ALL=C sha256sum "$@"
+    elif command -v shasum >/dev/null 2>&1; then
+        LC_ALL=C shasum -a 256 "$@"
+    else
+        echo "build-release.sh: neither sha256sum nor shasum found" >&2
+        exit 1
+    fi
+}
+
 main() {
     if [ "$(id -u)" -eq 0 ]; then
         echo "build-release.sh: refusing to build as root; run it as the service user (sudo -u monte -H ...)" >&2
@@ -54,6 +78,10 @@ main() {
     if $pull; then
         git pull --ff-only
     fi
+    CARGO=$(resolve_cargo)
+    # The fallbacks can find a cargo that ignores rust-toolchain.toml, such as
+    # a distro one: say which built the binaries.
+    echo "build-release.sh: building with $CARGO ($("$CARGO" --version))" >&2
     # Untracked files count only where the binaries are built from, the same
     # paths crates/build_git_commit.rs stamps -dirty for: cargo builds an
     # untracked src/bin/*.rs too.
@@ -79,7 +107,7 @@ main() {
         fi
     fi
     # shellcheck disable=SC2086 # PACKAGES is a list of arguments.
-    "$HOME/.cargo/bin/cargo" build --release --locked $PACKAGES --bins
+    "$CARGO" build --release --locked $PACKAGES --bins
     if [ -n "$extension_manifest" ]; then
         build_extension_binaries "$extension_manifest"
     fi
@@ -96,13 +124,13 @@ main() {
 # so systemd units and local tools pick them up.
 build_extension_binaries() {
     manifest=$1
-    "$HOME/.cargo/bin/cargo" build --release --manifest-path "$manifest" --bins
+    "$CARGO" build --release --manifest-path "$manifest" --bins
     mkdir -p target/release
     ext_list=$(mktemp)
     trap 'rm -f "$ext_list"' EXIT
-    "$HOME/.cargo/bin/cargo" build --release --manifest-path "$manifest" --bins \
+    "$CARGO" build --release --manifest-path "$manifest" --bins \
         --message-format=json-render-diagnostics \
-        | grep -o '"executable":"[^"]*"' | cut -d'"' -f4 >"$ext_list"
+        | grep -o '"executable":"[^"]*"' | cut -d'"' -f4 | sort -u >"$ext_list"
     if [ ! -s "$ext_list" ]; then
         echo "build-release.sh: extension manifest $manifest produced no binaries" >&2
         exit 1
@@ -127,9 +155,9 @@ stage_binaries() {
     rm -rf "$stage_dir"
     mkdir -p "$stage_dir/bin"
     # shellcheck disable=SC2086
-    "$HOME/.cargo/bin/cargo" build --release --locked $PACKAGES --bins \
+    "$CARGO" build --release --locked $PACKAGES --bins \
         --message-format=json-render-diagnostics \
-        | grep -o '"executable":"[^"]*"' | cut -d'"' -f4 >"$stage_dir/executables"
+        | grep -o '"executable":"[^"]*"' | cut -d'"' -f4 | sort -u >"$stage_dir/executables"
     if [ ! -s "$stage_dir/executables" ]; then
         echo "build-release.sh: cargo reported no binaries to stage" >&2
         exit 1
@@ -138,9 +166,9 @@ stage_binaries() {
         cp -p "$exe" "$stage_dir/bin/"
     done <"$stage_dir/executables"
     if [ -n "$manifest" ]; then
-        "$HOME/.cargo/bin/cargo" build --release --manifest-path "$manifest" --bins \
+        "$CARGO" build --release --manifest-path "$manifest" --bins \
             --message-format=json-render-diagnostics \
-            | grep -o '"executable":"[^"]*"' | cut -d'"' -f4 >"$stage_dir/extension_executables"
+            | grep -o '"executable":"[^"]*"' | cut -d'"' -f4 | sort -u >"$stage_dir/extension_executables"
         while IFS= read -r exe; do
             cp -p "$exe" "$stage_dir/bin/"
         done <"$stage_dir/extension_executables"
@@ -151,8 +179,8 @@ stage_binaries() {
     if [ -n "$stage_ext_root" ]; then
         git -C "$stage_ext_root" rev-parse HEAD >"$stage_dir/EXTENSION_COMMIT"
     fi
-    (cd "$stage_dir" && LC_ALL=C sha256sum bin/* >SHA256SUMS)
-    echo "staged $(ls "$stage_dir/bin" | wc -l) binaries in $stage_dir"
+    (cd "$stage_dir" && sha256_files bin/* >SHA256SUMS)
+    echo "staged $(ls "$stage_dir/bin" | wc -l | tr -d ' ') binaries in $stage_dir"
 }
 
 main "$@"
