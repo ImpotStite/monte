@@ -94,8 +94,8 @@ Shutdown:
 | --- | --- | --- |
 | **Local tick / size / notional check failure** | Reject | Rejected immediately without hitting REST (`InvalidPrice`, `InvalidSize`, `InvalidOrder`) |
 | **Definitive REST reject** (e.g. `POST_ONLY_FAILED`, `OrderNotLive`, `429`) | Reject / Backoff | Maps to `RejectReason`; reverts `cancel_requested` on failed cancel or rolls back parent with `CancelRejected(BatchRolledBack)` on failed replace; `429` triggers strategy backoff |
-| **WS disconnect, 30 s silence, or ambiguous submit/cancel transport error** | Recoverable | Rejects new submits while reconnecting, reconnects account WS, fetches `open` + `history` to index venue IDs, replays missed trades, emits `CancelRejected` for still-open `PendingCancel` orders, `CancelAccepted` / `Rejected` / `Expired` for absent orders, and verifies perp position |
-| **Reconnect timeout (`60` s)** | Fatal | Sends best-effort `massCancel` (DMS stays armed) and stops |
+| **WS disconnect, 30 s silence, or ambiguous submit/cancel transport error** | Recoverable | Rejects new submits while reconnecting, reconnects account WS, fetches `open` + `history` to index venue IDs, replays missed trades, emits `CancelRejected` for still-open `PendingCancel` orders, `CancelAccepted` / `Rejected` / `Expired` for absent orders, and verifies perp position. Failed reads are retried |
+| **Reconnect or its REST reads still failing after `60` s** | Fatal | Sends best-effort `massCancel` (DMS stays armed) and stops |
 | **Malformed `ORDER`/`TRADE` WS JSON or non-finite/non-positive trade values** | Fatal | Sends best-effort `massCancel` and stops |
 | **Unknown fill on strategy market** | Fatal | Sends best-effort `massCancel` and stops |
 | **Account liquidation, ADL (Auto-Deleveraging), force-close, or negative equity (any market)** | Fatal | Checked before market filter; sends best-effort `massCancel` and stops |

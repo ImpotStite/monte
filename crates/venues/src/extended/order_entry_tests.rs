@@ -12,6 +12,7 @@ use monte_execution::{
     SubmitOrderRequest,
 };
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -63,6 +64,8 @@ struct FakeState {
     dms_countdowns: Vec<u64>,
     next_venue_id: u64,
     reject_next_place: Option<(u16, Value)>,
+    /// Paths whose next `GET` fails with a 503.
+    fail_next_get: HashSet<&'static str>,
     hold_next_dms: Option<(
         std::sync::mpsc::SyncSender<()>,
         tokio::sync::oneshot::Receiver<()>,
@@ -206,6 +209,9 @@ impl FakeServer {
 
 fn handle_http(method: &str, path: &str, body: &str, state: &Arc<Mutex<FakeState>>) -> (u16, String) {
     let mut st = state.lock().unwrap();
+    if method == "GET" && st.fail_next_get.remove(path.split('?').next().unwrap()) {
+        return (503, "unavailable".to_owned());
+    }
     if method == "GET" && path.starts_with("/api/v1/info/markets") {
         let resp = json!({
             "status": "OK",
@@ -703,6 +709,64 @@ fn reconnect_ignores_prior_history_recovers_missed_fill_and_reconciles_position(
     let evs = poll_events(&mut venue, 2);
     assert!(evs.iter().any(|e| matches!(e, OrderEvent::Filled { internal_order_id, .. } if internal_order_id == &id1)));
     assert!(venue.check_health().is_ok());
+}
+
+#[test]
+fn reconnect_retries_reads_that_fail() {
+    let server = FakeServer::start(FakeState::default());
+    let (mut venue, _) = connect_extended_live_venue(server.config()).unwrap();
+    venue
+        .submit(submit_req("rec-1", Side::Buy, 46700.0, 0.001, true))
+        .unwrap();
+    for _ in 0..50 {
+        if !server.state.lock().unwrap().placed_bodies.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (settled_tx, settled_rx) = std::sync::mpsc::sync_channel(1);
+    let (_, release_rx) = tokio::sync::oneshot::channel();
+    {
+        let mut st = server.state.lock().unwrap();
+        st.hold_next_dms = Some((settled_tx, release_rx));
+        let ext = st.placed_bodies[0]["id"].clone();
+        st.trades.push(json!({
+            "id": 777,
+            "market": "BTC-USD",
+            "orderId": 1,
+            "externalOrderId": ext,
+            "side": "BUY",
+            "price": "46700",
+            "qty": "0.001",
+            "fee": "0.0",
+            "tradeType": "TRADE",
+            "createdTime": 1700000001000u64,
+            "isTaker": false
+        }));
+        st.positions
+            .push(json!({"market": "BTC-USD", "side": "LONG", "size": "0.001"}));
+        st.fail_next_get = HashSet::from([
+            "/api/v1/user/orders",
+            "/api/v1/user/orders/history",
+            "/api/v1/user/trades",
+            "/api/v1/user/positions",
+        ]);
+    }
+    server.close_ws();
+
+    // Recovery re-arms the dead-man switch once the account settles.
+    if settled_rx.recv_timeout(Duration::from_secs(10)).is_err() {
+        panic!("recovery did not finish: {:?}", venue.check_health());
+    }
+    venue.check_health().unwrap();
+    assert!(server.state.lock().unwrap().fail_next_get.is_empty());
+    let events = poll_events(&mut venue, 1);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, OrderEvent::Filled { .. })),
+        "{events:?}"
+    );
 }
 
 #[test]

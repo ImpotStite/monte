@@ -11,8 +11,8 @@ use super::signing::{OrderSettlementInput, StarkSigner, parse_felt_hex, sign_ord
 use super::units::MarketUnits;
 use super::{MarketKind, USER_AGENT, instrument_id_for_market};
 use crate::live_session::{
-    SessionEnd, disconnected, drain_commands_during_recovery, fatal,
-    reject_command_during_recovery, spawn_session_with,
+    Interrupt, SessionEnd, disconnected, drain_commands_during_recovery, fatal,
+    reject_command_during_recovery, retry_until_or_shutdown, spawn_session_with,
 };
 use crate::resting_at_startup::{RestingAtStartup, RestingOrders, cancel_resting_at_startup};
 use crate::worker::{
@@ -645,32 +645,42 @@ impl SessionState {
         Ok(())
     }
 
-    async fn settle_after_reconnect(&mut self, output: &WorkerOutput) -> Result<(), ExecutionError> {
+    async fn settle_after_reconnect(
+        &mut self,
+        rx: &mut mpsc::Receiver<WorkerCommand>,
+        output: &WorkerOutput,
+        deadline: Instant,
+    ) -> Result<(), Interrupt> {
+        let rest = &self.rest;
+        let market = self.config.market_name.as_str();
+        let (open, history, mut trades) = retry_until_or_shutdown(
+            deadline,
+            "Extended order and trade reads",
+            rx,
+            output,
+            "Extended",
+            async || {
+                let open = rest.fetch_open_orders(Some(market)).await?;
+                let history = rest.fetch_order_history(market).await?;
+                Ok((open, history, rest.fetch_trades(market).await?))
+            },
+        )
+        .await
+        .ok_or(Interrupt::Shutdown)?
+        .map_err(Interrupt::Lost)?;
         let now = now_timestamp_ns();
-        // 1. Fetch open orders and order history FIRST so by_venue_id is indexed
-        //    before replaying trades (in case a REST trade omits externalOrderId).
-        let open = self
-            .rest
-            .fetch_open_orders(Some(&self.config.market_name))
-            .await
-            .map_err(ExecutionError::new)?;
-        let history = self
-            .rest
-            .fetch_order_history(&self.config.market_name)
-            .await
-            .map_err(ExecutionError::new)?;
+        // 1. Index open orders and order history FIRST, before replaying trades
+        //    (in case a REST trade omits externalOrderId).
         self.tracker.index_venue_ids(&open);
         self.tracker.index_venue_ids(&history);
 
         // 2. Replay any missed trades for our market (oldest first).
-        let mut trades = self
-            .rest
-            .fetch_trades(&self.config.market_name)
-            .await
-            .map_err(ExecutionError::new)?;
         trades.sort_by_key(|t| t.id);
         for t in &trades {
-            let events = self.tracker.on_trade_update(t, now)?;
+            let events = self
+                .tracker
+                .on_trade_update(t, now)
+                .map_err(Interrupt::Failed)?;
             if !events.is_empty() {
                 output.emit_all(events);
             }
@@ -679,13 +689,19 @@ impl SessionState {
         // 3. Apply open orders and order history to settle every tracked live order.
         let open_ext_ids: HashSet<String> = open.iter().map(|o| o.external_id.clone()).collect();
         for o in &open {
-            let events = self.tracker.on_order_update(o, now)?;
+            let events = self
+                .tracker
+                .on_order_update(o, now)
+                .map_err(Interrupt::Failed)?;
             if !events.is_empty() {
                 output.emit_all(events);
             }
         }
         for o in &history {
-            let events = self.tracker.on_order_update(o, now)?;
+            let events = self
+                .tracker
+                .on_order_update(o, now)
+                .map_err(Interrupt::Failed)?;
             if !events.is_empty() {
                 output.emit_all(events);
             }
@@ -743,17 +759,22 @@ impl SessionState {
 
         // 4. Reconcile perpetual position against starting_position + filled_net_qty.
         if self.kind == MarketKind::Perp {
-            let live_pos = self
-                .rest
-                .fetch_perp_position(&self.config.market_name)
-                .await
-                .map_err(ExecutionError::new)?;
+            let live_pos = retry_until_or_shutdown(
+                deadline,
+                "Extended position read",
+                rx,
+                output,
+                "Extended",
+                async || rest.fetch_perp_position(market).await,
+            )
+            .await
+            .ok_or(Interrupt::Shutdown)?
+            .map_err(Interrupt::Lost)?;
             let expected = self.starting_position + self.tracker.filled_net_qty;
             if (live_pos - expected).abs() > self.units.size_step * 0.5 {
-                return Err(ExecutionError::new(format!(
-                    "Extended position mismatch on {}: venue reports {live_pos}, fills explain {expected}",
-                    self.config.market_name
-                )));
+                return Err(Interrupt::Failed(ExecutionError::new(format!(
+                    "Extended position mismatch on {market}: venue reports {live_pos}, fills explain {expected}"
+                ))));
             }
         }
         Ok(())
@@ -846,7 +867,19 @@ async fn run_worker(
                     }
                     ReconnectResult::Connected(new_ws) => {
                         ws = new_ws;
-                        if let Err(err) = state.settle_after_reconnect(&output).await {
+                        let err = match state
+                            .settle_after_reconnect(&mut rx, &output, deadline)
+                            .await
+                        {
+                            Ok(()) => None,
+                            Err(Interrupt::Shutdown) => {
+                                shutdown_cleanup(&state).await;
+                                return;
+                            }
+                            Err(Interrupt::Lost(err)) => Some(ExecutionError::new(err)),
+                            Err(Interrupt::Failed(err)) => Some(err),
+                        };
+                        if let Some(err) = err {
                             let _ = state.rest.mass_cancel_market(&state.config.market_name).await;
                             output.stop(err);
                             drain_after_fatal(&mut rx, &output).await;
