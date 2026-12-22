@@ -612,6 +612,17 @@ impl HyperliquidBookState {
             Side::Buy => &mut self.bids,
             Side::Sell => &mut self.asks,
         };
+        // A quantity or order-count change at the best price leaves
+        // both sorted sides in place.
+        if level.size > 0.0
+            && let Some(best) = levels.first_mut()
+            && best.price == level.price
+        {
+            let before = best.size;
+            best.size = level.size;
+            best.num_orders = level.num_orders;
+            return before;
+        }
         let before = levels
             .iter()
             .find(|existing| existing.price == level.price)
@@ -908,6 +919,16 @@ mod tests {
         assert!(changed);
         assert_eq!(prices(&book.bids), vec![101.0, 100.0]);
         assert_eq!(sizes(&book.bids), vec![4.0, 2.0]);
+    }
+
+    #[test]
+    fn bbo_count_only_change_keeps_the_price_and_size() {
+        let mut book = HyperliquidBookState::default();
+        book.asks = vec![level(101.0, 2.0), level(102.0, 3.0)];
+        let mut top = book.asks[0];
+        top.num_orders = 7;
+        assert!(!book.apply_bbo_level(Side::Sell, Some(top)));
+        assert_eq!(book.asks, vec![top, level(102.0, 3.0)]);
     }
 
     /// A level sent with no size leaves the book rather than resting at zero.
