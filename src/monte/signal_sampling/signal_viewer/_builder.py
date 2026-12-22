@@ -12,7 +12,8 @@ import webbrowser
 
 from monte.market_data.colo import DEFAULT_MARKET_DATA_BASE, colo_root
 from monte.market_data.venue_names import canonical_instrument_id
-from monte.signal_sampling.cloud_prefetch import Runner
+from monte.signal_sampling.cloud_prefetch import Runner, instruments_from_spec
+from monte.signal_sampling.historical_research import _sampling_prefetch_start
 from monte.signal_sampling.sampling import (
     SignalSamplingSpec,
     _sampling_command,
@@ -109,8 +110,8 @@ def build_signal_viewer(
     try:
         if source_from_cloud or remote is not None:
             _prefetch_viewer_market_data(
-                spec_payload,
-                start=spec_payload.get("init_ts") or spec_payload["start_ts"],
+                [*instruments_from_spec(spec_payload), *viewer_instruments],
+                start=_sampling_prefetch_start(spec_payload),
                 end=spec_payload["end_ts"],
                 env=trace_env,
                 temp_root=command_root,

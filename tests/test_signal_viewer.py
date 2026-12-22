@@ -11,6 +11,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 from urllib.request import urlopen
 
 from monte.signal_sampling import build_signal_viewer
@@ -31,7 +32,7 @@ from monte.signal_sampling.signal_viewer_sim import (
     build_simulation_viewer_request,
     serve_simulation_viewer,
 )
-from monte.signals import Constant, Expression, PriceForSize
+from monte.signals import Constant, Expression, Midpoint, PriceForSize
 
 
 class SignalViewerTests(unittest.TestCase):
@@ -1948,6 +1949,76 @@ class SignalViewerTests(unittest.TestCase):
                 )
             finally:
                 server.shutdown()
+
+    def test_cloud_catalog_overrides_keep_manifests_separate_by_colo(self) -> None:
+        downloads = []
+
+        def fetch(argv: list[str]) -> subprocess.CompletedProcess[str]:
+            downloads.append(argv[2])
+            destination = Path(argv[3])
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text('{"segments": []}', encoding="utf-8")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with TemporaryDirectory() as root, mock.patch(
+            "monte.signal_sampling.signal_viewer._builder.build_viewer_trace",
+            side_effect=RuntimeError("stop after prefetch"),
+        ):
+            catalog = Path(root) / "catalog"
+            with mock.patch.dict("os.environ", MARKET_DATA_CATALOG_ROOT=str(catalog)):
+                for colo, override in (
+                    ("fal", None),
+                    ("tok", None),
+                    ("fal", catalog / "fal"),
+                    ("fal", catalog / "custom"),
+                    ("tok", catalog / "custom"),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "stop after prefetch"):
+                        build_signal_viewer(
+                            "COINBASE.MONUSD",
+                            [Midpoint("COINBASE.MONUSD")],
+                            "2026-06-29 01:00:00Z",
+                            "2026-06-29 01:01:00Z",
+                            market_data_root=Path(root) / "market_data" / colo,
+                            colo=colo,
+                            remote="hetzner:team-bucket",
+                            catalog_root=override,
+                            fetch_runner=fetch,
+                        )
+            partition = "COINBASE/MONUSD/default/2026-06-29/manifest.json"
+            for base in (catalog, catalog / "custom"):
+                for colo in ("fal", "tok"):
+                    self.assertTrue((base / colo / partition).is_file())
+            # An already scoped override reuses the first manifest.
+            self.assertEqual(downloads, [
+                f"hetzner:team-bucket/{colo}/catalog/v1/{partition}"
+                for colo in ("fal", "tok", "fal", "tok")
+            ])
+
+    def test_cloud_fetch_covers_the_displayed_books_and_the_warmup(self) -> None:
+        start = 1_782_694_800_000_000_000
+        viewer = "monte.signal_sampling.signal_viewer"
+        with (
+            mock.patch(f"{viewer}._prefetch.prefetch_market_data") as fetch,
+            mock.patch(f"{viewer}._builder.build_viewer_trace", side_effect=RuntimeError("stop")),
+            self.assertRaisesRegex(RuntimeError, "stop"),
+        ):
+            build_signal_viewer(
+                ["KURU2.MONUSDC", "COINBASE.MONUSD"],
+                [Midpoint("COINBASE.MONUSD")],
+                start,
+                start + 60_000_000_000,
+                market_data_root="/data/market_data/tok",
+                source_from_cloud=True,
+                colo="tok",
+                remote="hetzner:team-bucket",
+                open_browser=False,
+                block=False,
+            )
+        fetched = fetch.call_args.kwargs
+        self.assertCountEqual(fetched["instruments"], ["KURU2.MONUSDC", "COINBASE.MONUSD"])
+        self.assertEqual(fetched["start"], start - 10_000_000_000)
+        self.assertEqual(fetched["segment_window_start"], start - 10_000_000_000)
 
     def test_signal_viewer_validates_host_origin_and_sets_security_headers(
         self,

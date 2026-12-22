@@ -198,7 +198,15 @@ Useful flags:
 
 - `--refresh-cache`: rebuild the trace after changing market data, strategy
   JSON, or viewer options.
-- `--source-from-cloud`: fetch required partitions before building the trace.
+- `--source-from-cloud --colo fal`: fetch the required partitions of that colo's
+  recordings before building the trace. Selecting a colo overrides the saved
+  market data root and uses `/data/market_data/fal` in this example. To use a
+  custom tree, pass `--market-data-root /custom/fal` with the matching colo.
+  Relative market data paths start at the directory where you run the command.
+  Each colo has its own trace cache. Choosing a different colo from the
+  simulation can change packet arrival times and reconstructed signal values.
+- `--catalog-root` overrides `MARKET_DATA_CATALOG_ROOT` for cached manifests.
+  The viewer appends the selected colo unless the directory already ends in it.
 - `--actions-csv`, `--fills-csv`: override simulation CSV paths.
 - `--print-config`: show inferred inputs without starting the server.
 

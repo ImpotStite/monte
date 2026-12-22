@@ -12,8 +12,10 @@ import re
 import shutil
 import sys
 import time
+import warnings
 from typing import Any, Sequence, TextIO
 
+from monte.market_data.colo import COLO_NAME, DEFAULT_MARKET_DATA_BASE, colo_root
 from monte.market_data.venue_names import canonical_instrument_id
 from monte.signal_sampling import build_signal_viewer
 from monte.signal_sampling.signal_viewer import (
@@ -142,6 +144,7 @@ class SimulationViewerRequest:
     binary_path: Path | str | Sequence[Path | str] | None
     additional_traded_instruments: tuple[str, ...] = ()
     responses_csv: Path | None = None
+    colo: str | None = None
 
     @property
     def traded_instruments(self) -> tuple[str, ...]:
@@ -167,6 +170,7 @@ def build_simulation_viewer_request(
     end: int | str | None = None,
     init: int | str | None = None,
     market_data_root: str | Path | None = None,
+    colo: str | None = None,
     actions_csv: str | Path | None = None,
     fills_csv: str | Path | None = None,
     book_depth: int | None = None,
@@ -212,16 +216,35 @@ def build_simulation_viewer_request(
     request_end = _override_or_required(end, payload, "end_ns", simulation_path)
     request_init = init if init is not None else payload.get("init_ns")
 
-    resolved_market_data_root = (
-        Path(market_data_root)
-        if market_data_root is not None
-        else _optional_resolved_path(
-            payload.get("market_data_root"),
-            base_dir=run_dir,
-            repo_root=repo,
-            prefer_base=False,
-        )
+    saved_root = _optional_resolved_path(
+        payload.get("market_data_root"),
+        base_dir=run_dir,
+        repo_root=repo,
+        prefer_base=False,
     )
+    # Prefetch runs from the caller's directory, replay from the repository.
+    explicit_root = Path(market_data_root).absolute() if market_data_root is not None else None
+    if colo is None:
+        resolved_market_data_root = explicit_root or saved_root
+    else:
+        default_root = colo_root(DEFAULT_MARKET_DATA_BASE, colo)
+        resolved_market_data_root = explicit_root or default_root
+        if resolved_market_data_root.name != colo:
+            raise ValueError(f"--market-data-root must end in /{colo} for --colo {colo}")
+
+        # Only infer a site from the standard market_data/<colo> layout.
+        if (
+            saved_root is not None
+            and saved_root.parent.name == "market_data"
+            and COLO_NAME.fullmatch(saved_root.name)
+            and saved_root.name != colo
+        ):
+            warnings.warn(
+                f"Simulation used {saved_root.name} recordings. Replaying from {colo} "
+                "may change packet arrival times and signal values.",
+                stacklevel=2,
+            )
+
     # Only the CSVs the run names: a file it did not ask for may be a stale
     # one from an earlier run in the same directory.
     resolved_actions_csv = (
@@ -277,6 +300,7 @@ def build_simulation_viewer_request(
         end=request_end,
         init=request_init,
         market_data_root=resolved_market_data_root,
+        colo=colo,
         actions_csv=resolved_actions_csv,
         responses_csv=resolved_responses_csv,
         fills_csv=resolved_fills_csv,
@@ -335,6 +359,8 @@ def serve_simulation_viewer(
     refresh_manifest: bool = False,
     block: bool = True,
 ) -> SignalViewerServer:
+    if (source_from_cloud or remote is not None) and request.colo is None:
+        raise ValueError("--colo is required to fetch recordings from the cloud")
     cache_path = (
         simulation_trace_cache_path(request, cache_root=cache_root)
         if use_cache
@@ -368,6 +394,7 @@ def serve_simulation_viewer(
             fills_csv=request.fills_csv,
             strategy_source=request.strategy_path,
             source_from_cloud=source_from_cloud,
+            colo=request.colo,
             remote=remote,
             catalog_root=catalog_root,
             refresh_manifest=refresh_manifest,
@@ -461,6 +488,7 @@ def simulation_trace_cache_path(
         "start": request.start,
         "end": request.end,
         "init": request.init,
+        "colo": request.colo,
         "market_data_root": str(request.market_data_root)
         if request.market_data_root is not None
         else None,
@@ -484,6 +512,7 @@ def request_summary(request: SimulationViewerRequest) -> JsonObject:
         "start": request.start,
         "end": request.end,
         "init": request.init,
+        "colo": request.colo,
         "market_data_root": str(request.market_data_root)
         if request.market_data_root is not None
         else None,
@@ -611,6 +640,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         end=_timestamp_arg(args.end),
         init=_timestamp_arg(args.init),
         market_data_root=args.market_data_root,
+        colo=args.colo,
         actions_csv=args.actions_csv,
         fills_csv=args.fills_csv,
         book_depth=args.book_depth,
@@ -740,7 +770,10 @@ def _arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print --list-actions/--list-fills output as JSON",
     )
-    parser.add_argument("--market-data-root", help="override simulation market_data_root")
+    parser.add_argument(
+        "--market-data-root",
+        help="override simulation market_data_root (must end in /<colo> with --colo)",
+    )
     parser.add_argument("--actions-csv", help="override simulation actions CSV")
     parser.add_argument("--fills-csv", help="explicit fills/responses CSV")
     parser.add_argument("--book-depth", type=int, help="single depth for every book")
@@ -770,8 +803,15 @@ def _arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-cache", action="store_true")
     parser.add_argument("--refresh-cache", action="store_true")
     parser.add_argument("--source-from-cloud", action="store_true")
+    parser.add_argument(
+        "--colo",
+        help="the colo whose recordings to fetch; required with --source-from-cloud",
+    )
     parser.add_argument("--remote")
-    parser.add_argument("--catalog-root")
+    parser.add_argument(
+        "--catalog-root",
+        help="manifest cache directory (appends /<colo> unless already present)",
+    )
     parser.add_argument("--refresh-manifest", action="store_true")
     parser.add_argument(
         "--print-config",

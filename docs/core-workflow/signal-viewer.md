@@ -101,7 +101,7 @@ Options:
 | `source_from_cloud=True` | Fetch the required partitions from object storage first, using the same manifest and rclone-backed fetch path as the historical research tooling. |
 | `remote` | rclone remote, for example `hetzner:your-bucket-name`. Defaults to `MARKET_DATA_RCLONE_REMOTE`, else a temporary rclone S3 config built from `MARKET_DATA_S3_*`. |
 | `colo` | Whose recordings to read, such as `fal`. Required with `source_from_cloud`. Without `market_data_root`, reads `/data/market_data/{colo}`. |
-| `catalog_root` | Local cache for fetched partition manifests. Defaults to `MARKET_DATA_CATALOG_ROOT`, else the colo's tree beside the market data's: `/data/monte-catalog/{colo}` for `/data/market_data/{colo}`. |
+| `catalog_root` | Local cache for fetched partition manifests. The viewer appends `/{colo}` to this directory or `MARKET_DATA_CATALOG_ROOT` unless it already ends in the selected colo. By default, `/data/market_data/{colo}` uses `/data/monte-catalog/{colo}`. |
 | `open_browser=False` | Print the URL without opening a browser. |
 | `block=False` | Return a `SignalViewerServer` instead of blocking. |
 
