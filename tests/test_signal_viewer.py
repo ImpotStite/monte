@@ -23,6 +23,7 @@ from monte.signal_sampling.signal_viewer._server import (
 )
 from monte.signal_sampling.signal_viewer._simulation import (
     _simulation_response_paths,
+    _simulation_responses_from_csv,
     _annotate_viewer_trace,
     _enrich_viewer_trace_signal_tree_from_strategy,
 )
@@ -1412,6 +1413,37 @@ class SignalViewerTests(unittest.TestCase):
             responses.unlink()
             self.assertEqual(paths(None, None, actions), (None, fills))
             self.assertEqual(paths(None, None, None), (None, None))
+
+    def test_ended_orders_leave_the_book_and_a_refused_cancel_does_not(self) -> None:
+        run = self.FIXTURES / "simulations/univ4_monusdc_500_2026-11-29_074510_080000"
+        self.assertEqual(
+            {r["response_type"] for r in _simulation_responses_from_csv(run / "responses.csv")},
+            {"accepted", "rejected", "cancel_accepted", "expired"},
+        )
+        orders = _run_viewer_js(
+            """
+            const event = (timestamp_ns, id, fields) => ({
+              timestamp_ns, internal_order_id: id, side: "buy", price: 1, quantity: 10, ...fields,
+            });
+            const respond = (id, response_type) => event(2, id, { response_type });
+            trace = {
+              simulation_actions: [
+                ...["1", "2", "3"].map(id => event(1, id, { action_type: "submit" })),
+                event(2, "3", { action_type: "cancel" }),
+              ],
+              simulation_responses: [
+                respond("1", "rejected"),
+                respond("2", "accepted"), respond("2", "expired"),
+                respond("3", "accepted"), respond("3", "cancel_rejected"),
+              ],
+            };
+            this.__result = simulationOrderState({ timestamp_ns: 3, packet_index: 0 }).activeOrders;
+            """
+        )
+        self.assertEqual(
+            [(order["internal_order_id"], order["status"]) for order in orders], [("3", "resting")]
+        )
+        self.assertFalse(orders[0]["pending_cancel"])
 
     def test_build_signal_viewer_loads_simulation_actions_from_fixture(self) -> None:
         with TemporaryDirectory() as root:

@@ -22,6 +22,7 @@ from monte.signal_sampling.signal_viewer import (
     serve_signal_viewer_trace,
 )
 from monte.signal_sampling.signal_viewer._simulation import (
+    _SIMULATION_FILL_RESPONSE_TYPES,
     _simulation_response_paths,
 )
 from monte.fitting import load_signal
@@ -38,8 +39,8 @@ DEFAULT_TRADED_BOOK_DEPTH = 20
 DEFAULT_FOCUS_BEFORE = "2s"
 DEFAULT_FOCUS_AFTER = "2s"
 DEFAULT_EVENT_LIST_LIMIT = 50
+_TRACE_CACHE_SCHEMA_VERSION = 2
 NS_PER_SECOND = 1_000_000_000
-_SIMULATION_NON_FILL_RESPONSE_TYPES = {"accepted", "cancel_accepted"}
 _DURATION_UNITS_NS = {
     "ns": 1,
     "us": 1_000,
@@ -446,7 +447,7 @@ def simulation_trace_cache_path(
     if not root.is_absolute():
         root = _repo_root(None) / root
     payload = {
-        "schema_version": 1,
+        "schema_version": _TRACE_CACHE_SCHEMA_VERSION,
         "run_dir": str(request.run_dir),
         "simulation": _file_hash(request.simulation_path),
         "strategy": _file_hash(request.strategy_path),
@@ -923,10 +924,7 @@ def _matching_csv_timestamp_ns(
 
 
 def _is_fill_row(row: dict[str, str]) -> bool:
-    response_type = row.get("response_type")
-    if response_type is None:
-        return True
-    return response_type not in _SIMULATION_NON_FILL_RESPONSE_TYPES
+    return (row.get("response_type") or "") in _SIMULATION_FILL_RESPONSE_TYPES
 
 
 def _duration_to_ns(value: int | str) -> int:

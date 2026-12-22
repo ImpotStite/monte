@@ -1956,7 +1956,7 @@ function simulationEventRank(event) {{
   if (event.kind === "response") {{
     const responseType = String(event.record?.response_type || "");
     if (responseType === "accepted") return 1;
-    if (responseType === "cancel_accepted") return 4;
+    if (responseType.startsWith("cancel_")) return 4;
     return 1;
   }}
   if (event.kind === "fill") return 2;
@@ -2195,9 +2195,21 @@ function simulationOrderState(frame) {{
       const responseType = String(record.response_type || "");
       if (responseType === "accepted") {{
         applyAcceptedToOrder(activeOrders, record);
-      }} else if (responseType === "cancel_accepted") {{
+      }} else if (["cancel_accepted", "rejected", "expired"].includes(responseType)) {{
         const internalOrderId = internalOrderText(record);
         if (internalOrderId) activeOrders.delete(internalOrderId);
+      }} else if (responseType === "cancel_rejected") {{
+        const internalOrderId = internalOrderText(record);
+        // Pending fill orders are already off the book when the cancel is rejected.
+        if (["order already filled", "canceled modify version awaiting fills"].includes(record.response_detail)) {{
+          activeOrders.delete(internalOrderId);
+          continue;
+        }}
+        const order = activeOrders.get(internalOrderId);
+        if (order) {{
+          order.pending_cancel = false;
+          order.status = order.acknowledged ? "resting" : "pending_submit";
+        }}
       }}
       continue;
     }}

@@ -96,7 +96,7 @@ Options:
 | `binary_path` | Use a prebuilt `signal_sampling` binary or command. |
 | `book_depth` | Book levels recorded for every book. If omitted, traded books (instruments the strategy places orders on) get `traded_book_depth` (default 20) and reference books (other venues feeding cross-venue signals) get `reference_book_depth` (default 8). Traded books are those named by `traded_instruments`, else those in the simulation CSVs, else the first instrument. |
 | `actions_csv` | Overlay a strategy simulation's `actions.csv`. When neither `responses_csv` nor `fills_csv` is given, responses load from a sibling `responses.csv`, and fills from a sibling `fills.csv`, or failing that `responses.csv` (from runs before simulations wrote fills separately). |
-| `responses_csv` | Overlay a simulation's `responses.csv` (accepts and cancel accepts). |
+| `responses_csv` | Overlay all non-fill responses from a simulation's `responses.csv`, including rejections and expirations. |
 | `fills_csv` | Overlay a simulation's fills: a `fills.csv`, or a `responses.csv` with `fill` rows. Once `responses_csv` or `fills_csv` is given, only the files given are read, so a stale CSV beside `actions_csv` is never picked up. |
 | `source_from_cloud=True` | Fetch the required partitions from object storage first, using the same manifest and rclone-backed fetch path as the historical research tooling. |
 | `remote` | rclone remote, for example `hetzner:your-bucket-name`. Defaults to `MARKET_DATA_RCLONE_REMOTE`, else a temporary rclone S3 config built from `MARKET_DATA_S3_*`. |

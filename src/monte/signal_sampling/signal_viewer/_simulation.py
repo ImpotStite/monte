@@ -47,7 +47,7 @@ _SIMULATION_FILL_NUMERIC_COLUMNS = {
     "remaining_quantity",
 }
 _SIMULATION_FILL_BOOL_COLUMNS = {"fair_value_is_valid"}
-_SIMULATION_RESPONSE_TYPES = {"accepted", "cancel_accepted"}
+_SIMULATION_FILL_RESPONSE_TYPES = {"", "fill"}
 
 
 def _annotate_viewer_trace(
@@ -360,7 +360,8 @@ def _simulation_fills_from_csv(path: Path) -> list[JsonObject]:
         required=_SIMULATION_FILL_REQUIRED_COLUMNS,
         numeric=_SIMULATION_FILL_NUMERIC_COLUMNS,
         bools=_SIMULATION_FILL_BOOL_COLUMNS,
-        keep_response_type=lambda response_type: response_type in {"", "fill"},
+        keep_response_type=lambda response_type: response_type
+        in _SIMULATION_FILL_RESPONSE_TYPES,
     )
 
 
@@ -372,7 +373,7 @@ def _simulation_responses_from_csv(path: Path) -> list[JsonObject]:
         numeric=_SIMULATION_FILL_NUMERIC_COLUMNS,
         bools=_SIMULATION_FILL_BOOL_COLUMNS,
         keep_response_type=lambda response_type: response_type
-        in _SIMULATION_RESPONSE_TYPES,
+        not in _SIMULATION_FILL_RESPONSE_TYPES,
         requires_response_type_column=True,
     )
 

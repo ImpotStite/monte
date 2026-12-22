@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import redirect_stdout
+import csv
 from io import StringIO
 import json
 from pathlib import Path
@@ -12,6 +13,7 @@ from unittest import mock
 from monte._cargo import SIGNAL_SAMPLING_BINARY_ENV
 from monte.signal_sampling.signal_viewer_sim import (
     DEFAULT_CACHE_ROOT,
+    _is_fill_row,
     build_simulation_viewer_request,
     focus_simulation_viewer_request,
     main,
@@ -155,6 +157,13 @@ class SignalViewerSimTests(unittest.TestCase):
         # A simulated fill has no transaction behind it.
         self.assertEqual(rows[0]["transaction_hash"], "")
         self.assertEqual(rows[1]["internal_order_id"], "228")
+
+    def test_only_fills_are_listed_from_a_combined_responses_file(self) -> None:
+        """Runs from before fills.csv have every response in responses.csv."""
+        run = self.REPO_ROOT / "tests/fixtures/simulations/univ4_monusdc_500_2026-11-29_074510_080000"
+        with (run / "responses.csv").open(encoding="utf-8") as handle:
+            kinds = {row["response_type"] for row in csv.DictReader(handle) if not _is_fill_row(row)}
+        self.assertEqual(kinds, {"accepted", "rejected", "cancel_accepted", "expired"})
 
     def test_list_fills_cli_prints_json_and_exits_without_server(self) -> None:
         buffer = StringIO()
