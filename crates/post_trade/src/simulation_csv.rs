@@ -137,6 +137,7 @@ mod tests {
             strategy_mode: RecordStrategyMode::Normal,
             action_type: ActionType::Submit,
             trigger_type: ActionTriggerType::MarketData,
+            market_data_trigger: None,
             internal_order_id: Some(InternalOrderId::from(ORDER_ID)),
             venue_order_id: None,
             parent_internal_order_id: None,

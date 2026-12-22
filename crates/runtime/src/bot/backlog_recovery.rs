@@ -132,7 +132,11 @@ impl<V: LiveVenue> LiveRuntime<V> {
                 self.strategy_log.warn(now, message);
                 cycles.push(
                     self.runner
-                        .cancel_all_for_invalid_feed(now, ActionTriggerType::FeedGap)
+                        .cancel_all_for_invalid_feed_with_trigger(
+                            now,
+                            ActionTriggerType::FeedGap,
+                            || Some(envelope.meta.market_data_trigger()),
+                        )
                         .map_err(|error| CliError::Live(format!("{error:?}")))?,
                 );
                 self.record_market_cycles(&cycles);

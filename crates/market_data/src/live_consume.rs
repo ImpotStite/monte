@@ -54,12 +54,39 @@ pub struct EnvelopeMeta {
     pub instrument: InstrumentId,
     pub channel: String,
     pub market_type: Option<String>,
+    /// Exchange sequence on the wire envelope, independent of publisher sequencing.
+    pub source_sequence: Option<u64>,
     pub publisher_sequence: Option<u64>,
     pub publisher_session_id: Option<String>,
     pub event_ts_ns: Option<u64>,
     pub received_ts_ns: Option<u64>,
     pub normalized_ts_ns: Option<u64>,
     pub published_ts_ns: Option<u64>,
+}
+
+impl EnvelopeMeta {
+    /// Use the canonical instrument prefix for both live triggers and archive
+    /// partitions. The wire exchange can still carry an older venue name.
+    pub(crate) fn canonical_exchange_and_symbol(&self) -> (String, &str) {
+        let instrument = self.instrument.as_str();
+        let (exchange, symbol) = instrument
+            .split_once('.')
+            .filter(|(exchange, symbol)| !exchange.is_empty() && !symbol.is_empty())
+            .unwrap_or((self.exchange.as_str(), instrument));
+        (exchange.to_ascii_uppercase(), symbol)
+    }
+
+    /// Build the identity shared by actions from this envelope.
+    pub fn market_data_trigger(&self) -> monte_core::MarketDataTrigger {
+        monte_core::MarketDataTrigger {
+            exchange: self.canonical_exchange_and_symbol().0,
+            instrument: self.instrument.clone(),
+            channel: Some(self.channel.clone()),
+            publisher_session_id: self.publisher_session_id.clone(),
+            publisher_sequence: self.publisher_sequence,
+            source_sequence: self.source_sequence,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -892,6 +919,7 @@ fn venue_envelope(envelope: WireEnvelope<Vec<WireUpdate>>) -> Result<Option<Pars
         instrument: InstrumentId::from(instrument.as_str()),
         channel,
         market_type: envelope.market_type,
+        source_sequence: envelope_source_sequence,
         publisher_sequence: envelope.publisher_sequence,
         publisher_session_id: envelope.publisher_session_id,
         event_ts_ns,

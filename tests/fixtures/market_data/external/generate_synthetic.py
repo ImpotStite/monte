@@ -90,6 +90,7 @@ def _encode_canonical_event(row: dict[str, Any]) -> bytes:
             _avro_opt_string(row["marketType"]),
             _avro_opt_long(row["publisherSequence"]),
             _avro_opt_string(row["publisherSessionId"]),
+            _avro_opt_string(row.get("sourceSequence")),
             _avro_string(str(row["updatesJson"])),
         ]
     )

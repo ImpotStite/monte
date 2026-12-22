@@ -846,6 +846,16 @@ class StrategySimulationTests(unittest.TestCase):
             self.assert_matches_path(output.states_csv, expected_dir / "states.csv")
             with output.actions_csv.open() as handle:
                 action_rows = list(csv.DictReader(handle))
+            triggers = {
+                row["trigger_instrument"] for row in action_rows
+                if row["trigger_type"] == "market_data"
+            }
+            self.assertIn("COINBASE.MONUSD", triggers)
+            for row in action_rows:
+                if row["trigger_type"] != "market_data":
+                    self.assertEqual(row["trigger_instrument"], "")
+                self.assertEqual(row["trigger_publisher_sequence"], "")
+                self.assertEqual(row["trigger_source_sequence"], "")
             # KURU2 cancels by venue order ID, so an order waiting for its ack
             # is left alone and the Quoter reconsiders when the ack arrives.
             self.assertEqual(
@@ -1197,6 +1207,7 @@ class StrategySimulationTests(unittest.TestCase):
                 actions = list(csv.DictReader(handle))
             first_submit = next(row for row in actions if row["action_type"] == "submit")
             self.assertEqual(first_submit["trigger_type"], "pnl_mark_resume")
+            self.assertEqual(first_submit["trigger_instrument"], "")
             self.assertEqual(int(first_submit["timestamp"]), deadline)
             for produced, expected in [
                 (delayed.output.actions_csv, alone.actions_csv),
@@ -2359,12 +2370,14 @@ class StrategySimulationTests(unittest.TestCase):
                 (boundary + 1_000_000, 80000), (boundary - 1_000_000, 79000),
             ])
         ]
+        rows[0]["sourceSequence"] = str(2**64 - 1)
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             day = root / "external/bybit/btcusdtp/default/2026/10/26"
             _write_avro_ocf(day / f"{init}_{end}.avro", {}, rows)
             (root / "strategy.json").write_text(json.dumps(strategy))
-            config.update(market_data_root=tmp, start_ns=boundary, end_ns=end, output={})
+            config.update(market_data_root=tmp, start_ns=boundary, end_ns=end,
+                          output={"actions_csv": str(root / "single.csv")})
             path = root / "simulation.json"
             path.write_text(json.dumps(config))
             result = run_strategy_simulation_binary(path, self.REPO_ROOT)
@@ -2372,6 +2385,31 @@ class StrategySimulationTests(unittest.TestCase):
             stats = json.loads(result.stdout)["instr_stats"][instrument]
             self.assertGreaterEqual(stats["num_submit_successes"], 2)
             self.assertEqual(stats["num_submit_rejects"], 0)
+
+            # The public packet, not the warmup or private venue stream,
+            # must identify the quotes in both replay paths.
+            with (root / "single.csv").open() as handle:
+                submits = [row for row in csv.DictReader(handle) if row["action_type"] == "submit"]
+            self.assertTrue(submits)
+            for row in submits:
+                self.assertEqual(row["trigger_exchange"], "BYBIT")
+                self.assertEqual(row["trigger_instrument"], instrument)
+                self.assertEqual(row["trigger_channel"], "default")
+                self.assertEqual(row["trigger_publisher_session_id"], "synthetic-session-1")
+                self.assertEqual(row["trigger_publisher_sequence"], "0")
+                self.assertEqual(row["trigger_source_sequence"], str(2**64 - 1))
+            config.pop("output")
+            strategy_path = config.pop("strategy_path")
+            config["strategy_cases"] = [
+                {"name": name, "strategy_path": strategy_path,
+                 "output": {"actions_csv": str(root / f"{name}.csv")}}
+                for name in ("first", "second")
+            ]
+            path.write_text(json.dumps(config))
+            result = run_strategy_simulation_binary(path, self.REPO_ROOT)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for name in ("first", "second"):
+                self.assertEqual((root / f"{name}.csv").read_bytes(), (root / "single.csv").read_bytes())
 
     def test_batch_retains_last_valid_warmup_mark(self) -> None:
         from tests.fixtures.market_data.external.generate_synthetic import (

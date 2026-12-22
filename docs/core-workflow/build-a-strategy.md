@@ -381,7 +381,14 @@ earlier run behind; other files there are kept.
 
 - `actions_csv`: Strategy submits, cancels, modifies, and IOC submits with
   decision context, including `position_instr`, the instrument position at the
-  action.
+  action. For packet-driven actions, `trigger_exchange` and `trigger_instrument`
+  identify the feed that drove the decision, which can differ from the traded
+  instrument. External archives also supply `trigger_channel`,
+  `trigger_publisher_session_id`, `trigger_publisher_sequence` and
+  `trigger_source_sequence` when recorded. Use the same
+  [packet identifiers as live actions](../operations/live-strategies.md)
+  to compare decisions. Native archives lack the publisher envelope.
+  Unavailable fields and triggers for actions without a packet stay blank.
 - `responses_csv`: simulated `accepted`, `rejected`, `cancel_accepted`,
   `cancel_rejected`, and `expired` rows: every response but fills.
 - `fills_csv`: `fill` rows, with the same columns as `responses_csv`,

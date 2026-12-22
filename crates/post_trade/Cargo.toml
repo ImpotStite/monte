@@ -15,7 +15,7 @@ monte-core.workspace = true
 monte-execution.workspace = true
 monte-signals.workspace = true
 ryu.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 
 [lints]

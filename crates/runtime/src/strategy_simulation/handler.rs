@@ -13,8 +13,8 @@ use monte_post_trade::ActionTriggerType;
 use monte_signals::{SignalNotification, SignalSnapshot};
 use monte_simulator::{MultiInstrumentOrderBookExchangeSimulator, SimulatorTimeline};
 use monte_strategy::{
-    SharedFeeds, StrategyEngineCycle, StrategyEngineOrderEventCycle, StrategyMetrics,
-    StrategyRunner,
+    ReplayTrigger, SharedFeeds, StrategyEngineCycle, StrategyEngineOrderEventCycle,
+    StrategyMetrics, StrategyRunner,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1049,6 +1049,7 @@ impl MultiSimulationReplayHandler {
         timestamp: Timestamp,
         trigger: ActionTriggerType,
         tail_context: &str,
+        packet_trigger: Option<&ReplayTrigger>,
         cycles: Option<Vec<StrategyEngineCycle>>,
         shared_marks: Option<&BTreeMap<InstrumentId, f64>>,
         fair_values: BTreeMap<SignalId, SignalSnapshot>,
@@ -1079,6 +1080,7 @@ impl MultiSimulationReplayHandler {
                         &tail_fair_values,
                         &tail_books,
                         &self.market_data,
+                        packet_trigger,
                     )
                     .map_err(|error| {
                         anyhow!(
@@ -1236,6 +1238,7 @@ impl MultiSimulationReplayHandler {
                 "time clock tail",
                 None,
                 None,
+                None,
                 BTreeMap::new(),
             )?;
         } else {
@@ -1292,6 +1295,7 @@ impl MultiSimulationReplayHandler {
                 tick.timestamp_ns,
                 ActionTriggerType::TimeClock,
                 "time clock tail",
+                None,
                 Some(cycles),
                 marks.as_ref(),
                 fair_values,
@@ -1314,6 +1318,7 @@ impl MultiSimulationReplayHandler {
     ) -> Result<()> {
         #[cfg(feature = "profiling")]
         let strategy_start = profile_start(self.profile.enabled());
+        let packet_trigger = ReplayTrigger::from_packet(&packet);
         // The engine appends updates. Retain capacity, but never carry
         // notifications into a later packet, including across warmup.
         self.packet_notifications.clear();
@@ -1336,6 +1341,7 @@ impl MultiSimulationReplayHandler {
                 timestamp,
                 ActionTriggerType::EndOfPacket,
                 "packet tail",
+                Some(&packet_trigger),
                 None,
                 None,
                 BTreeMap::new(),
@@ -1380,6 +1386,7 @@ impl MultiSimulationReplayHandler {
                             &fair_values,
                             &books,
                             feeds,
+                            &packet_trigger,
                         )
                         .map_err(|error| {
                             anyhow!(
@@ -1394,6 +1401,7 @@ impl MultiSimulationReplayHandler {
                 timestamp,
                 ActionTriggerType::EndOfPacket,
                 "packet tail",
+                Some(&packet_trigger),
                 Some(cycles),
                 marks.as_ref(),
                 fair_values,

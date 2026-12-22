@@ -259,8 +259,7 @@ fn envelope_archiver_writes_segments_spool_events_and_replays_with_exact_parity(
     // Expected packets directly from live_consume (exact live parity baseline).
     let expected_packets: Vec<MarketDataPacket> = envelopes
         .iter()
-        .filter_map(|payload| parse_market_data_envelope(payload).unwrap())
-        .filter_map(|parsed| parsed.packet)
+        .filter_map(|payload| expected_packet(payload))
         .collect();
     assert_eq!(expected_packets.len(), 5);
 
@@ -556,8 +555,7 @@ fn generic_replay_preserves_exact_live_packet_boundaries_for_same_timestamp_enve
 
     let expected_packets: Vec<MarketDataPacket> = envelopes
         .iter()
-        .filter_map(|payload| parse_market_data_envelope(payload).unwrap())
-        .filter_map(|parsed| parsed.packet)
+        .filter_map(|payload| expected_packet(payload))
         .collect();
     assert_eq!(expected_packets.len(), 3);
 
@@ -652,11 +650,7 @@ fn explicit_archive_source_and_channel_selects_external_over_native_binance() {
         T_EXT,
     )
     .unwrap();
-    let expected_external = parse_market_data_envelope(&bbo_payload)
-        .unwrap()
-        .unwrap()
-        .packet
-        .unwrap();
+    let expected_external = expected_packet(&bbo_payload).unwrap();
 
     let ext_model_payload = encode_envelope_payload(
         &LiveEnvelopeMeta::new(
@@ -1014,7 +1008,7 @@ fn canonical_wire_archive_preserves_unscaled_quantities_delta_batches_and_scales
     // Live consumer scales each contract quantity by 10x once.
     let expected_packets: Vec<MarketDataPacket> = envelopes
         .iter()
-        .map(|payload| parse_market_data_envelope(payload).unwrap().unwrap().packet.unwrap())
+        .map(|payload| expected_packet(payload).unwrap())
         .collect();
     assert_eq!(expected_packets[0].updates()[0].as_book_snapshot().unwrap().bids[0].quantity(), 30.0);
     assert_eq!(expected_packets[1].updates().len(), 4); // MultiLevel(2), MultiLevel(1), Trade, Scalar
@@ -1073,4 +1067,13 @@ fn canonical_wire_archive_preserves_unscaled_quantities_delta_batches_and_scales
     assert_eq!(replayed, expected_packets);
 
     let _ = fs::remove_dir_all(&root);
+}
+
+/// Live delivery holds the identity alongside the packet. Replay carries
+/// it on the packet itself, so compare both the updates and their origin.
+fn expected_packet(payload: &[u8]) -> Option<MarketDataPacket> {
+    let parsed = parse_market_data_envelope(payload).unwrap()?;
+    let mut packet = parsed.packet?;
+    packet.archived_trigger = Some(Arc::new(parsed.meta.market_data_trigger()));
+    Some(packet)
 }

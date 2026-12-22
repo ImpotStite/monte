@@ -180,16 +180,10 @@ pub fn shift_packet_timestamps(packet: MarketDataPacket, shift_ns: i64) -> Marke
     if shift_ns == 0 {
         return packet;
     }
-    let updates = packet
-        .into_updates()
-        .into_iter()
-        .map(|mut update| {
-            let shifted = (update.timestamp() as i128 + shift_ns as i128).max(0) as Timestamp;
-            update.set_timestamp(shifted);
-            update
-        })
-        .collect();
-    MarketDataPacket::new(updates)
+    packet.map_updates(|update| {
+        let shifted = (update.timestamp() as i128 + shift_ns as i128).max(0) as Timestamp;
+        update.set_timestamp(shifted);
+    })
 }
 
 /// Fold pre-boundary seed packets (`timestamp < boundary_ns`) from an incoming

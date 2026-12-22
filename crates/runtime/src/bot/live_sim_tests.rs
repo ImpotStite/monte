@@ -915,6 +915,7 @@ fn backlog_recovery_snapshot_venue_gates_cancels_silence_empty_and_quiet_snapsho
         instrument: instrument.clone(),
         channel: "l2".to_owned(),
         market_type: None,
+        source_sequence: None,
         publisher_sequence: Some(seq),
         publisher_session_id: Some("sess-1".to_owned()),
         event_ts_ns: published_ns,
@@ -948,7 +949,21 @@ fn backlog_recovery_snapshot_venue_gates_cancels_silence_empty_and_quiet_snapsho
             .unwrap()
             .is_none()
     );
-    runtime.on_envelope(no_pub_env, BASE_NS).unwrap();
+    let cycles = runtime.on_envelope(no_pub_env, BASE_NS).unwrap();
+    let actions: Vec<_> = cycles
+        .iter()
+        .flat_map(|cycle| &cycle.action_records)
+        .collect();
+    assert!(!actions.is_empty());
+    for action in actions {
+        let trigger = action.market_data_trigger.as_ref().unwrap();
+        assert_eq!(trigger.exchange, "HYPERLIQUID");
+        assert_eq!(trigger.instrument, instrument);
+        assert_eq!(trigger.channel.as_deref(), Some("l2"));
+        assert_eq!(trigger.publisher_session_id.as_deref(), Some("sess-1"));
+        assert_eq!(trigger.publisher_sequence, Some(1));
+        assert_eq!(trigger.source_sequence, None);
+    }
     clock.advance_to(BASE_NS + 10 * MS);
     between_messages(&mut runtime, &comms, &mut stats).unwrap();
     assert!(runtime.runner.engine.feeds_valid());
@@ -962,7 +977,14 @@ fn backlog_recovery_snapshot_venue_gates_cancels_silence_empty_and_quiet_snapsho
         .backlog_delivery_gate(&stale_env, stale_recv)
         .unwrap()
         .expect("stale envelope should be discarded and trigger recovery");
-    assert!(!cancel_cycles.is_empty());
+    assert_eq!(
+        cancel_cycles[0].action_records[0]
+            .market_data_trigger
+            .as_ref()
+            .unwrap()
+            .publisher_sequence,
+        Some(2)
+    );
     assert!(!runtime.runner.engine.feeds_valid());
     assert_eq!(runtime.backlog_recovery.episodes(), 1);
     assert_eq!(runtime.backlog_recovery.waiting_count(), 1);
@@ -1100,6 +1122,7 @@ fn backlog_recovery_incremental_venue_resumes_without_snapshot_and_handles_bound
         instrument: instrument.clone(),
         channel: "book".to_owned(),
         market_type: None,
+        source_sequence: None,
         publisher_sequence: Some(seq),
         publisher_session_id: Some("sess-1".to_owned()),
         event_ts_ns: Some(published_ns),
@@ -1303,6 +1326,7 @@ fn backlog_recovery_honors_feed_overrides_seeding_watermark_and_stale_age() {
         instrument: inst.clone(),
         channel: "bbo".to_owned(),
         market_type: None,
+        source_sequence: None,
         publisher_sequence: Some(seq),
         publisher_session_id: Some("sess-1".to_owned()),
         event_ts_ns: Some(published_ns),
@@ -1342,6 +1366,7 @@ fn backlog_recovery_honors_feed_overrides_seeding_watermark_and_stale_age() {
             instrument: lighter.clone(),
             channel: "book".to_owned(),
             market_type: None,
+            source_sequence: None,
             publisher_sequence: Some(1),
             publisher_session_id: Some("sess-1".to_owned()),
             event_ts_ns: Some(BASE_NS),

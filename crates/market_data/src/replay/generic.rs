@@ -63,20 +63,18 @@ struct ArchivedCanonicalEvent {
     #[serde(rename = "normalizedTimestampNs")]
     #[allow(dead_code)]
     normalized_timestamp_ns: Option<i64>,
-    #[allow(dead_code)]
     exchange: String,
     instrument: String,
-    #[allow(dead_code)]
     channel: String,
     #[serde(rename = "marketType")]
     #[allow(dead_code)]
     market_type: Option<String>,
     #[serde(rename = "publisherSequence")]
-    #[allow(dead_code)]
     publisher_sequence: Option<i64>,
     #[serde(default, rename = "publisherSessionId")]
-    #[allow(dead_code)]
     publisher_session_id: Option<String>,
+    #[serde(default, rename = "sourceSequence")]
+    source_sequence: Option<String>,
     #[serde(rename = "updatesJson")]
     updates_json: String,
 }
@@ -84,7 +82,7 @@ struct ArchivedCanonicalEvent {
 #[derive(Clone)]
 struct DecodedRow {
     packet_timestamp_ns: i64,
-    instrument: String,
+    trigger: std::sync::Arc<monte_core::MarketDataTrigger>,
     updates: Vec<MarketDataUpdate>,
 }
 
@@ -134,10 +132,10 @@ impl GenericHistoricalSource {
                     continue;
                 }
                 ensure!(
-                    monte_core::canonical_id(&row.instrument) == canonical_target,
+                    monte_core::canonical_id(row.trigger.instrument.as_str()) == canonical_target,
                     "external archive {} contains row for {}, expected {instrument}",
                     path.display(),
-                    row.instrument
+                    row.trigger.instrument
                 );
                 if !row.updates.is_empty() {
                     events.push(row.clone());
@@ -154,7 +152,9 @@ impl GenericHistoricalSource {
         let normalize_start = replay_profile_start(profile.as_deref());
         let mut packets = Vec::with_capacity(events.len());
         for row in events {
-            packets.push(MarketDataPacket::new(row.updates));
+            let mut packet = MarketDataPacket::new(row.updates);
+            packet.archived_trigger = Some(row.trigger);
+            packets.push(packet);
         }
         #[cfg(feature = "profiling")]
         if let (Some(profile), Some(normalize_start)) = (profile.as_deref_mut(), normalize_start) {
@@ -192,7 +192,23 @@ fn decode_row(row: ArchivedCanonicalEvent) -> Result<DecodedRow> {
     };
     Ok(DecodedRow {
         packet_timestamp_ns,
-        instrument: canonical_instrument,
+        trigger: std::sync::Arc::new(monte_core::MarketDataTrigger {
+            exchange: row.exchange,
+            instrument,
+            channel: Some(row.channel),
+            publisher_session_id: row.publisher_session_id,
+            publisher_sequence: row
+                .publisher_sequence
+                .map(u64::try_from)
+                .transpose()
+                .context("negative publisherSequence")?,
+            source_sequence: row
+                .source_sequence
+                .as_deref()
+                .map(str::parse)
+                .transpose()
+                .context("invalid sourceSequence")?,
+        }),
         updates,
     })
 }

@@ -59,6 +59,12 @@
       "doc": "Optional publisher session identifier carried on the live envelope."
     },
     {
+      "name": "sourceSequence",
+      "type": ["null", "string"],
+      "default": null,
+      "doc": "Envelope source sequence as decimal text to preserve the full unsigned 64-bit range."
+    },
+    {
       "name": "updatesJson",
       "type": "string",
       "doc": "Canonical schema_version 1 JSON array of LiveMarketDataUpdate wire objects (BookSnapshot, BookDelta, Trade, Scalar, RowBoundary, Status, or lossless MarketDataUpdate fallback) in unscaled venue units."

@@ -42,6 +42,20 @@ fn envelope(updates: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+#[test]
+fn envelope_keeps_source_sequence_separate_from_publisher_and_trade_ids() {
+    let payload =
+        envelope(r#"{"price":1.0,"quantity":2.0,"side":"buy","trade_id":17,"type":"Trade"}"#);
+    for parsed in [
+        parse_venue_envelope(&payload),
+        parse_venue_envelope_in_two_passes(&payload),
+    ] {
+        let meta = parsed.unwrap().unwrap().meta;
+        assert_eq!(meta.publisher_sequence, Some(7));
+        assert_eq!(meta.source_sequence, Some(12));
+    }
+}
+
 /// Every shape the exchange recorders write is read by hand, alone and
 /// together; every other spelling, including ones serde reads the same, goes
 /// to serde.

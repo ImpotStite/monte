@@ -1033,7 +1033,9 @@ impl ShadowRuntime {
         {
             cycles.push(
                 self.runner
-                    .cancel_all_for_invalid_feed(now, trigger)
+                    .cancel_all_for_invalid_feed_with_trigger(now, trigger, || {
+                        Some(envelope.meta.market_data_trigger())
+                    })
                     .map_err(|error| CliError::Shadow(format!("{error:?}")))?,
             );
             self.record_market_cycles(&cycles);
@@ -1101,7 +1103,9 @@ impl ShadowRuntime {
         {
             cycles.push(
                 self.runner
-                    .cancel_all_for_invalid_feed(now, trigger)
+                    .cancel_all_for_invalid_feed_with_trigger(now, trigger, || {
+                        envelope.map(EnvelopeMeta::market_data_trigger)
+                    })
                     .map_err(|error| CliError::Shadow(format!("{error:?}")))?,
             );
         }
@@ -1119,6 +1123,7 @@ impl ShadowRuntime {
                 runner: &mut self.runner,
                 fill_markouts: &mut self.fill_markouts,
                 action_lifecycle_timestamps,
+                envelope,
                 cycles: Vec::new(),
             };
             self.event_loop
@@ -1214,6 +1219,7 @@ impl ShadowRuntime {
             runner: &mut self.runner,
             fill_markouts: &mut self.fill_markouts,
             action_lifecycle_timestamps: ActionLifecycleTimestamps::default(),
+            envelope: None,
             cycles: Vec::new(),
         };
         self.event_loop
@@ -1357,6 +1363,7 @@ struct ShadowRuntimeLoopHandler<'a> {
     runner: &'a mut StrategyRunner<ShadowExecutionVenue, RuntimePostTradeSink>,
     fill_markouts: &'a mut strategy_control::FillMarkouts,
     action_lifecycle_timestamps: ActionLifecycleTimestamps,
+    envelope: Option<&'a EnvelopeMeta>,
     cycles: Vec<StrategyEngineCycle>,
 }
 
@@ -1384,9 +1391,10 @@ impl EventLoopHandler for ShadowRuntimeLoopHandler<'_> {
     fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<(), Self::Error> {
         self.cycles.push(
             self.runner
-                .on_market_data_packet_with_action_lifecycle(
+                .on_market_data_packet_with_trigger(
                     packet,
                     self.action_lifecycle_timestamps,
+                    || self.envelope.map(EnvelopeMeta::market_data_trigger),
                 )
                 .map_err(runner_error)?,
         );
@@ -2150,6 +2158,7 @@ mod tests {
             instrument: InstrumentId::from(instrument),
             channel: "default".to_owned(),
             market_type: None,
+            source_sequence: None,
             publisher_sequence,
             publisher_session_id: Some(session.to_owned()),
             event_ts_ns: None,
@@ -2580,6 +2589,11 @@ mod tests {
             .on_envelope(envelope("OKX.XAUUSDTP", 4), start_ns + 1_000)
             .unwrap();
         assert!(timed_event_triggers(&cycles).contains(&ActionTriggerType::FeedGap));
+        for action in cycles.iter().flat_map(|cycle| &cycle.action_records) {
+            let trigger = action.market_data_trigger.as_ref().unwrap();
+            assert_eq!(trigger.instrument.as_str(), "OKX.XAUUSDTP");
+            assert_eq!(trigger.publisher_sequence, Some(4));
+        }
         runtime.poll_venue().unwrap();
         let hold_expiry_ns = start_ns + 1_000 + FEED_GAP_HOLD_NS;
         assert_eq!(
@@ -2603,6 +2617,12 @@ mod tests {
             timed_event_triggers(&cycles)
                 .iter()
                 .all(|trigger| *trigger == ActionTriggerType::FeedHoldReleased)
+        );
+        assert!(
+            cycles
+                .iter()
+                .flat_map(|cycle| &cycle.action_records)
+                .all(|action| action.market_data_trigger.is_none())
         );
         assert!(!runtime.feed_sequences.release_cycle_due);
         assert_eq!(runtime.runner.engine.next_deadline_ns(), None);
@@ -2706,6 +2726,7 @@ mod tests {
             instrument: kuru.clone(),
             channel: "default".to_owned(),
             market_type: None,
+            source_sequence: None,
             publisher_sequence: Some(1),
             publisher_session_id: None,
             event_ts_ns: Some(block_ns),
@@ -3167,7 +3188,7 @@ mod tests {
                 snapshot("OKX.XAUUSDTP", stale),
                 now_timestamp_ns(),
                 lifecycle,
-                None,
+                Some(&envelope_meta("OKX.XAUUSDTP", Some(5), "session-1")),
             )
             .unwrap();
         assert!(
@@ -3175,7 +3196,13 @@ mod tests {
                 .iter()
                 .flat_map(|cycle| &cycle.action_records)
                 .all(|record| record.trigger_type
-                    == monte_post_trade::ActionTriggerType::StaleFeed),
+                    == monte_post_trade::ActionTriggerType::StaleFeed
+                    && record
+                        .market_data_trigger
+                        .as_ref()
+                        .unwrap()
+                        .publisher_sequence
+                        == Some(5)),
             "only the stale-feed cancels act"
         );
         runtime.poll_venue().unwrap();

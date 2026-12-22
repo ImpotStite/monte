@@ -46,6 +46,12 @@ pub(crate) const ACTIONS_CSV_HEADER: &[&str] = &[
     "best_ask_price",
     "best_ask_quantity",
     "post_only",
+    "trigger_exchange",
+    "trigger_instrument",
+    "trigger_channel",
+    "trigger_publisher_session_id",
+    "trigger_publisher_sequence",
+    "trigger_source_sequence",
 ];
 
 pub(crate) const RESPONSES_CSV_HEADER: &[&str] = &[
@@ -491,6 +497,7 @@ impl PostTradeCsvContext {
             .unwrap_or_else(|| action.clone());
         cancel.timestamp = action.timestamp;
         cancel.trigger_type = action.trigger_type;
+        cancel.market_data_trigger = action.market_data_trigger.clone();
         cancel.venue_order_id = action.venue_order_id.clone();
         self.record_cancel(raw_parent_id, cancel);
     }
@@ -610,7 +617,14 @@ pub(crate) fn write_action_csv_row(
     match record.post_only {
         Some(value) => row.field_bool(value),
         None => row.empty_field(),
-    }
+    }?;
+    let trigger = record.market_data_trigger.as_deref();
+    row.field_option_str(trigger.map(|t| t.exchange.as_str()))?;
+    row.field_option_str(trigger.map(|t| t.instrument.as_str()))?;
+    row.field_option_str(trigger.and_then(|t| t.channel.as_deref()))?;
+    row.field_option_str(trigger.and_then(|t| t.publisher_session_id.as_deref()))?;
+    row.field_option_u64(trigger.and_then(|t| t.publisher_sequence))?;
+    row.field_option_u64(trigger.and_then(|t| t.source_sequence))
 }
 
 fn write_action_lifecycle_timestamps(
@@ -950,6 +964,7 @@ mod tests {
             strategy_mode: RecordStrategyMode::Normal,
             action_type: ActionType::Submit,
             trigger_type: ActionTriggerType::MarketData,
+            market_data_trigger: None,
             internal_order_id: Some(InternalOrderId::from("Strategy:s|Quoter:q|buy|1")),
             venue_order_id: None,
             parent_internal_order_id: None,
@@ -1052,11 +1067,16 @@ mod tests {
 
         let (actions, responses) = writer.into_strings();
         assert!(actions.contains("timestamp,source_event_ts,feed_receive_ts,packet_publish_ts"));
+        let post_only = ACTIONS_CSV_HEADER
+            .iter()
+            .position(|&col| col == "post_only")
+            .unwrap();
         let flags: Vec<_> = actions
             .lines()
-            .map(|line| line.rsplit(',').next().unwrap())
+            .map(|line| line.split(',').nth(post_only).unwrap())
             .collect();
         assert_eq!(flags, ["post_only", "false", "true", "false", ""]);
+        assert!(actions.lines().skip(1).all(|line| line.ends_with(",,,,,,")));
         assert!(actions.contains("100,,,,,,,,,,Strategy:s,42,Quoter:q,Quoter,normal,submit"));
         assert!(responses.contains("timestamp,answer_observed_ts,venue_ts,response_apply_ts"));
         assert!(
@@ -1093,6 +1113,7 @@ mod tests {
             strategy_mode: RecordStrategyMode::Normal,
             action_type: ActionType::Submit,
             trigger_type: ActionTriggerType::MarketData,
+            market_data_trigger: None,
             internal_order_id: Some(InternalOrderId::from(internal_order_id)),
             venue_order_id: None,
             parent_internal_order_id: None,
@@ -1165,6 +1186,7 @@ mod tests {
             strategy_mode: RecordStrategyMode::Normal,
             action_type: ActionType::Submit,
             trigger_type: ActionTriggerType::MarketData,
+            market_data_trigger: None,
             internal_order_id: Some(InternalOrderId::from("Strategy:s|Quoter:q|buy|1")),
             venue_order_id: None,
             parent_internal_order_id: None,
@@ -1238,6 +1260,14 @@ mod tests {
             strategy_mode: RecordStrategyMode::Normal,
             action_type: ActionType::Submit,
             trigger_type: ActionTriggerType::MarketData,
+            market_data_trigger: Some(std::sync::Arc::new(crate::MarketDataTrigger {
+                exchange: "BINANCE".to_owned(),
+                instrument: InstrumentId::from("BINANCE.BTCUSDTP"),
+                channel: Some("bbo".into()),
+                publisher_session_id: Some("session,one".to_owned()),
+                publisher_sequence: Some(0),
+                source_sequence: Some(u64::MAX),
+            })),
             internal_order_id: Some(InternalOrderId::from("Strategy:s|Quoter:q|buy|1")),
             venue_order_id: None,
             parent_internal_order_id: None,
@@ -1260,6 +1290,20 @@ mod tests {
             },
             top_level_signals: Vec::new(),
         };
+        let mut json = serde_json::to_value(&action).unwrap();
+        assert_eq!(json["market_data_trigger"]["publisher_sequence"], 0);
+        assert_eq!(json["market_data_trigger"]["source_sequence"], u64::MAX);
+        assert_eq!(
+            serde_json::from_value::<ActionRecord>(json.clone()).unwrap(),
+            action
+        );
+        json.as_object_mut().unwrap().remove("market_data_trigger");
+        assert!(
+            serde_json::from_value::<ActionRecord>(json)
+                .unwrap()
+                .market_data_trigger
+                .is_none()
+        );
         let internal_order_id = action.internal_order_id.clone().unwrap().to_string();
         writer
             .write_record(PostTradeRecord::Action(action.clone()))
@@ -1284,6 +1328,16 @@ mod tests {
 
         let (actions, responses) = writer.into_strings();
         assert!(actions.contains("100,1,2,3,4,5,6,7,8,9,Strategy:s"));
+        assert!(actions.lines().next().unwrap().ends_with(
+            "trigger_exchange,trigger_instrument,trigger_channel,trigger_publisher_session_id,trigger_publisher_sequence,trigger_source_sequence"
+        ));
+        assert!(
+            actions
+                .lines()
+                .nth(1)
+                .unwrap()
+                .ends_with(r#",BINANCE,BINANCE.BTCUSDTP,bbo,"session,one",0,18446744073709551615"#)
+        );
         assert!(responses.contains("101,10,11,12,13,14,accepted"));
     }
 

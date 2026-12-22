@@ -258,12 +258,19 @@ fn a_submit_and_its_cancel_both_wait_for_timing() {
         instrument: "KURU1.MONUSDC".into(),
         side: Side::Buy,
     });
-    for request in [&submit, &cancel] {
+    for (request, seq) in [(&submit, 7), (&cancel, 8)] {
+        let mut record = action_record(request);
+        record.market_data_trigger =
+            Some(std::sync::Arc::new(monte_post_trade::MarketDataTrigger {
+                exchange: "BINANCE".to_owned(),
+                instrument: "BINANCE.BTCUSDTP".into(),
+                channel: None,
+                publisher_session_id: None,
+                publisher_sequence: Some(seq),
+                source_sequence: None,
+            }));
         runner
-            .send_requests_and_write_action_records(
-                std::slice::from_ref(request),
-                &[action_record(request)],
-            )
+            .send_requests_and_write_action_records(std::slice::from_ref(request), &[record])
             .unwrap();
     }
     assert!(runner.post_trade_sink.records().is_empty());
@@ -289,14 +296,19 @@ fn a_submit_and_its_cancel_both_wait_for_timing() {
             (
                 record.action_type,
                 record.lifecycle_timestamps.send_start_ts,
+                record
+                    .market_data_trigger
+                    .as_ref()
+                    .unwrap()
+                    .publisher_sequence,
             )
         })
         .collect();
     assert_eq!(
         written,
         [
-            (ActionType::Submit, Some(10)),
-            (ActionType::Cancel, Some(30))
+            (ActionType::Submit, Some(10), Some(7)),
+            (ActionType::Cancel, Some(30), Some(8))
         ]
     );
 }

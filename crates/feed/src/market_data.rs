@@ -1063,6 +1063,9 @@ impl MarketDataUpdate {
 /// processing exactly once per packet.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MarketDataPacket {
+    /// Present for replay of archived envelopes. Native archives may only
+    /// establish the instrument, which is already on the updates.
+    pub archived_trigger: Option<std::sync::Arc<monte_core::MarketDataTrigger>>,
     updates: Vec<MarketDataUpdate>,
 }
 
@@ -1078,12 +1081,16 @@ impl MarketDataPacket {
             updates.iter().all(|update| update.timestamp() == timestamp),
             "MarketDataPacket updates must share a timestamp"
         );
-        Self { updates }
+        Self {
+            updates,
+            archived_trigger: None,
+        }
     }
 
     pub fn single(update: MarketDataUpdate) -> Self {
         Self {
             updates: vec![update],
+            archived_trigger: None,
         }
     }
 
@@ -1122,6 +1129,19 @@ impl MarketDataPacket {
 
     pub fn updates(&self) -> &[MarketDataUpdate] {
         &self.updates
+    }
+
+    /// Transform updates in place without losing the archived envelope.
+    pub fn map_updates(mut self, mut apply: impl FnMut(&mut MarketDataUpdate)) -> Self {
+        for update in &mut self.updates {
+            apply(update);
+        }
+        assert!(
+            self.updates
+                .iter()
+                .all(|u| u.timestamp() == self.timestamp())
+        );
+        self
     }
 
     pub fn into_updates(self) -> Vec<MarketDataUpdate> {

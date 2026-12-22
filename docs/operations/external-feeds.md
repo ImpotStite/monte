@@ -511,8 +511,10 @@ tokens, whitespace, and non-final `>` wildcards are also rejected).
   (`CanonicalMarketEvent`). Every row records `packetTimestampNs` (the segmentation and replay clock),
   `receivedTimestampNs`,
   `eventTimestampNs`, `normalizedTimestampNs`, `exchange`, `instrument`,
-  `channel`, `marketType`, `publisherSequence`, `publisherSessionId`, and
-  `updatesJson`. `updatesJson` stores the canonical `schema_version: 1`
+  `channel`, `marketType`, `publisherSequence`, `publisherSessionId`,
+  `sourceSequence` and `updatesJson`. The optional `sourceSequence` holds the
+  envelope's unsigned 64-bit sequence as decimal text. Older segments omit it.
+  `updatesJson` stores the canonical `schema_version: 1`
   `LiveMarketDataUpdate` JSON array (`BookSnapshot`, `BookDelta`, `Trade`,
   `Scalar`, `RowBoundary`, `Status`, or a lossless `MarketDataUpdate` fallback)
   in unscaled venue units, so internal domain refactors do not break historical

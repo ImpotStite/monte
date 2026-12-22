@@ -236,6 +236,18 @@ pub struct Candle {
     pub volume: f64,
 }
 
+/// Identity of the packet driving an action, to the extent recorded by the feed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MarketDataTrigger {
+    pub exchange: String,
+    pub instrument: InstrumentId,
+    #[serde(default)]
+    pub channel: Option<String>,
+    pub publisher_session_id: Option<String>,
+    pub publisher_sequence: Option<u64>,
+    pub source_sequence: Option<u64>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionLifecycleTimestamps {
     pub source_event_ts: Option<Timestamp>,

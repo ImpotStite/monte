@@ -245,6 +245,58 @@ fn sequence_tracker_detects_gaps_ignores_reorders_and_resets_on_session_change()
 }
 
 #[test]
+fn renamed_exchange_has_the_same_live_and_replayed_trigger() {
+    use crate::live_publish::{LiveEnvelopeMeta, LiveMarketDataUpdate, encode_envelope_payload};
+
+    const T0: u64 = 1_795_467_590_000_000_000;
+    let root = temp_dir("renamed-exchange");
+    let payload = encode_envelope_payload(
+        &LiveEnvelopeMeta::new("KURU", "MONUSDC", 0, "session", T0 as i64, T0 as i64)
+            .with_source_sequence(Some(42)),
+        &[LiveMarketDataUpdate::Scalar {
+            key: "fair_value".to_owned(),
+            value: Some(0.025),
+        }],
+        T0,
+    )
+    .unwrap();
+    let parsed = crate::live_consume::parse_unscaled_market_data_envelope(&payload)
+        .unwrap()
+        .unwrap();
+    let trigger = parsed.meta.market_data_trigger();
+    assert_eq!(trigger.instrument.as_str(), "KURU1.MONUSDC");
+    assert_eq!(trigger.exchange, "KURU1");
+
+    crate::test_env::with_env(&[("MARKET_DATA_SEGMENT_SPOOL", Some("none"))], || {
+        let mut writers = EnvelopeArchiveWriters::new(
+            root.join("external"),
+            Some(Duration::from_secs(60)),
+            AvroCodecChoice::Null,
+        );
+        writers
+            .write_packet(&parsed.meta, &parsed.packet.unwrap(), T0 as i64)
+            .unwrap();
+        writers.close_all((T0 + 1_000) as i64).unwrap();
+        let packets = GenericHistoricalSource
+            .load_packets(
+                &root,
+                &trigger.instrument,
+                None,
+                T0,
+                T0 + 1_000,
+                false,
+                None,
+                #[cfg(feature = "profiling")]
+                None,
+            )
+            .unwrap();
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0].archived_trigger.as_deref(), Some(&trigger));
+    });
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn envelope_archive_writers_tracks_sequence_gaps_and_resets_across_sessions() {
     let root = temp_dir("sequence-gaps");
     let make_meta = |session: &str, seq: u64, ts: u64| EnvelopeMeta {
@@ -253,6 +305,7 @@ fn envelope_archive_writers_tracks_sequence_gaps_and_resets_across_sessions() {
         instrument: InstrumentId::from("EXT_MODEL.MONUSDC"),
         channel: "default".to_owned(),
         market_type: None,
+        source_sequence: None,
         publisher_sequence: Some(seq),
         publisher_session_id: Some(session.to_owned()),
         event_ts_ns: Some(ts),
@@ -328,6 +381,7 @@ fn write_packet_classifies_invalid_messages_and_guards_finalized_windows() {
         instrument: InstrumentId::from(instrument),
         channel: channel.to_owned(),
         market_type: None,
+        source_sequence: None,
         publisher_sequence: Some(0),
         publisher_session_id: Some("sess-1".to_owned()),
         event_ts_ns: Some(ts),
@@ -467,6 +521,7 @@ fn startup_recovers_unfinalized_segments_for_quiet_streams() {
         instrument: InstrumentId::from("EXT_QUIET.MONUSDC"),
         channel: "default".to_owned(),
         market_type: None,
+        source_sequence: None,
         publisher_sequence: Some(0),
         publisher_session_id: Some("sess-1".to_owned()),
         event_ts_ns: Some(T0),
@@ -542,6 +597,7 @@ fn replay_preserves_distinct_update_timestamps_and_filters_without_truncating() 
         instrument: instrument.clone(),
         channel: "default".to_owned(),
         market_type: None,
+        source_sequence: None,
         publisher_sequence: Some(seq),
         publisher_session_id: Some("sess-1".to_owned()),
         event_ts_ns: Some(recv_ts),
@@ -581,6 +637,12 @@ fn replay_preserves_distinct_update_timestamps_and_filters_without_truncating() 
                 (START + 3_000) as i64,
             )
             .unwrap();
+        // A distinct envelope at the same packet time has its own identity.
+        let mut second = make_meta(2, START + 3_000);
+        second.source_sequence = Some(u64::MAX);
+        writers
+            .write_packet(&second, &in_window_packet, (START + 3_000) as i64)
+            .unwrap();
         // A delayed envelope received in the next segment still belongs to
         // the first segment according to its embedded timestamp.
         let delayed_ts = START + 59_000_000_000;
@@ -588,13 +650,25 @@ fn replay_preserves_distinct_update_timestamps_and_filters_without_truncating() 
         let delayed = MarketDataPacket::scalar_update(ScalarUpdate::new(
             delayed_ts, instrument.as_str(), "alpha", Some(3.0),
         ));
-        writers.write_packet(&make_meta(2, received), &delayed, received as i64).unwrap();
-        writers.close_all((received + 2_000_000_000) as i64).unwrap();
-        let replay = GenericHistoricalSource.load_packets(
-            &root, &instrument, None, delayed_ts, START + 60_000_000_000, false, None,
-            #[cfg(feature = "profiling")]
-            None,
-        ).unwrap();
+        writers
+            .write_packet(&make_meta(3, received), &delayed, received as i64)
+            .unwrap();
+        writers
+            .close_all((received + 2_000_000_000) as i64)
+            .unwrap();
+        let replay = GenericHistoricalSource
+            .load_packets(
+                &root,
+                &instrument,
+                None,
+                delayed_ts,
+                START + 60_000_000_000,
+                false,
+                None,
+                #[cfg(feature = "profiling")]
+                None,
+            )
+            .unwrap();
         assert_eq!(replay.len(), 1);
         assert_eq!(replay[0].timestamp(), delayed_ts);
 
@@ -612,8 +686,17 @@ fn replay_preserves_distinct_update_timestamps_and_filters_without_truncating() 
             )
             .unwrap();
         // Row 1 is filtered out (not emitted, and does NOT truncate Row 2), and Row 2 preserves its own timestamp.
-        assert_eq!(packets.len(), 1);
-        assert_eq!(packets[0].timestamp(), in_window_ts);
+        assert_eq!(packets.len(), 2);
+        for (index, packet) in packets.into_iter().enumerate() {
+            let packet = crate::quantity_scaling::scale_packet(packet, 2.0);
+            assert_eq!(packet.timestamp(), in_window_ts);
+            let trigger = packet.archived_trigger.unwrap();
+            assert_eq!(trigger.instrument, instrument);
+            assert_eq!(trigger.channel.as_deref(), Some("default"));
+            assert_eq!(trigger.publisher_session_id.as_deref(), Some("sess-1"));
+            assert_eq!(trigger.publisher_sequence, Some(1 + index as u64));
+            assert_eq!(trigger.source_sequence, (index == 1).then_some(u64::MAX));
+        }
     });
     let _ = fs::remove_dir_all(&root);
 }
@@ -645,6 +728,7 @@ fn writer_rejects_sanitized_partition_collision_between_distinct_instruments() {
         instrument: InstrumentId::from(instrument),
         channel: "default".to_owned(),
         market_type: None,
+        source_sequence: None,
         publisher_sequence: Some(0),
         publisher_session_id: Some("sess-1".to_owned()),
         event_ts_ns: Some(T0),

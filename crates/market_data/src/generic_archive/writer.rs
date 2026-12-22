@@ -178,7 +178,7 @@ impl EnvelopeArchiveWriters {
     /// Observe an empty-updates `Data` envelope so `publisher_sequence`
     /// tracking stays continuous without creating an empty Avro segment.
     pub(crate) fn observe_empty_envelope(&mut self, meta: &EnvelopeMeta) {
-        if let Ok((_, _, partition)) = partition_for_meta(meta) {
+        if let Ok((_, partition)) = partition_for_meta(meta) {
             self.check_sequence(&partition, meta);
         }
     }
@@ -208,7 +208,7 @@ impl EnvelopeArchiveWriters {
         packet: &MarketDataPacket,
         wall_now_ns: i64,
     ) -> std::result::Result<(), WritePacketError> {
-        let (exchange_upper, _, partition) =
+        let (exchange_upper, partition) =
             partition_for_meta(meta).map_err(WritePacketError::InvalidMessage)?;
         // Replay filters rows by packet time, even for non-flat updates
         // whose embedded timestamp differs from the envelope receive time.
@@ -307,6 +307,13 @@ impl EnvelopeArchiveWriters {
                 "publisherSessionId".to_owned(),
                 optional_value(meta.publisher_session_id.clone().map(AvroValue::String)),
             ),
+            (
+                "sourceSequence".to_owned(),
+                optional_value(
+                    meta.source_sequence
+                        .map(|seq| AvroValue::String(seq.to_string())),
+                ),
+            ),
             ("updatesJson".to_owned(), AvroValue::String(updates_json)),
         ]);
 
@@ -382,24 +389,12 @@ impl EnvelopeArchiveWriters {
     }
 }
 
-fn partition_for_meta(meta: &EnvelopeMeta) -> Result<(String, String, PartitionId)> {
-    let (exchange_upper, symbol_upper) = split_canonical_instrument(meta);
+fn partition_for_meta(meta: &EnvelopeMeta) -> Result<(String, PartitionId)> {
+    let (exchange, symbol) = meta.canonical_exchange_and_symbol();
     let partition = PartitionId {
-        exchange_dir: sanitize_path_component(&exchange_upper, "exchange")?,
-        instrument_dir: sanitize_path_component(&symbol_upper, "instrument")?,
+        exchange_dir: sanitize_path_component(&exchange, "exchange")?,
+        instrument_dir: sanitize_path_component(symbol, "instrument")?,
         channel_dir: sanitize_channel_component(&meta.channel)?,
     };
-    Ok((exchange_upper, symbol_upper, partition))
-}
-
-fn split_canonical_instrument(meta: &EnvelopeMeta) -> (String, String) {
-    match meta.instrument.as_str().split_once('.') {
-        Some((exchange, symbol)) if !exchange.is_empty() && !symbol.is_empty() => {
-            (exchange.to_ascii_uppercase(), symbol.to_ascii_uppercase())
-        }
-        _ => (
-            meta.exchange.to_ascii_uppercase(),
-            meta.instrument.as_str().to_ascii_uppercase(),
-        ),
-    }
+    Ok((exchange, partition))
 }

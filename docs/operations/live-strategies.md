@@ -728,6 +728,18 @@ Shadow and live runs write one set of files per run into `--output-dir`
   group-traverse on the output dir) so operators in the service group can
   inspect runs without `sudo`.
 
+The action CSV identifies the packet that drove each live or shadow action,
+including cancels caused by a sequence gap or stale envelope. To match an
+action to an archived envelope, join on `trigger_exchange`, `trigger_instrument`,
+`trigger_channel`, `trigger_publisher_session_id` and `trigger_publisher_sequence`.
+Each channel has its own counter. The optional `trigger_source_sequence` comes
+from the exchange envelope. The top-level `instrument` is the instrument traded.
+
+One packet can drive several orders. Missing values are empty in CSV. JSONL
+groups the same fields under `market_data_trigger` without the `trigger_`
+prefix. Older records and actions without a triggering packet, such as
+timer-driven feed silence cancels, omit that object.
+
 ### Strategy Log File
 
 Both modes write every venue ack, fill, reject, mode change, and runtime error

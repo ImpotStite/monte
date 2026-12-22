@@ -12,11 +12,7 @@ pub(crate) fn scale_packet(packet: MarketDataPacket, multiplier: f64) -> MarketD
     if multiplier == 1.0 {
         return packet;
     }
-    let mut updates = packet.into_updates();
-    for update in &mut updates {
-        scale_update(update, multiplier);
-    }
-    MarketDataPacket::new(updates)
+    packet.map_updates(|update| scale_update(update, multiplier))
 }
 
 fn scale_book(update: &mut BookUpdate, multiplier: f64) {
