@@ -671,7 +671,7 @@ def arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--output", help="write results to this file instead of stdout")
     parser.add_argument("--format", choices=["json", "csv"], default="json")
-    parser.add_argument("--volume-decimals", type=int, default=0)
+    parser.add_argument("--volume-decimals", type=int, default=8)
     parser.add_argument("--spread-decimals", type=int, default=8)
     parser.add_argument("--bps-decimals", type=int, default=2)
     parser.add_argument("--price-decimals", type=int, default=8)

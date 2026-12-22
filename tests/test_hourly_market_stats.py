@@ -270,6 +270,8 @@ class HourlyMarketStatsTests(unittest.TestCase):
             lines = output.read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(lines), 25)
             self.assertTrue(all(line.startswith("KURU1.MONUSDC,") for line in lines[1:]))
+            row = dict(zip(lines[0].split(","), lines[1].split(",")))
+            self.assertEqual(float(row["base_volume"]), 3.5)
             self.assertIn("skipped BYBIT.BTCUSDT hour 0", stderr.getvalue())
             self.assertIn("Failed to read header", stderr.getvalue())
 
