@@ -226,6 +226,12 @@ pub(crate) fn run_after_packet_sampling_with_notifications(
             .record(sampling_after_start.elapsed());
     }
 }
+
+struct PendingTimeLookahead {
+    target_ns: Timestamp,
+    row_index: usize,
+}
+
 pub(crate) struct SignalSamplingProcess {
     start_ns: Timestamp,
     end_ns: Timestamp,
@@ -234,7 +240,7 @@ pub(crate) struct SignalSamplingProcess {
     /// Pending time lookaheads, one queue per lookahead. A lookahead's delay
     /// is fixed and rows are appended in time order, so each queue's targets
     /// are already in order.
-    time_lookahead_queues: Vec<VecDeque<LookaheadInstance>>,
+    time_lookahead_queues: Vec<VecDeque<PendingTimeLookahead>>,
     trade_count_lookaheads: EventClockLookaheadState,
     bbo_price_change_lookaheads: EventClockLookaheadState,
     bbo_quantity_change_lookaheads: EventClockLookaheadState,
@@ -911,19 +917,13 @@ impl SignalSamplingProcess {
         };
         // Every instance fulfilled here reads the same engine state, so the
         // order across queues does not matter.
-        let mut fulfilled = Vec::new();
-        for queue in &mut self.time_lookahead_queues {
-            while queue.front().is_some_and(|instance| {
-                is_due(
-                    instance
-                        .time_target()
-                        .expect("time lookahead instance has target timestamp"),
-                )
-            }) {
-                fulfilled.push(queue.pop_front().expect("front exists"));
+        for lookahead_index in 0..self.time_lookahead_queues.len() {
+            while let Some(pending) = self.time_lookahead_queues[lookahead_index]
+                .pop_front_if(|pending| is_due(pending.target_ns))
+            {
+                self.fulfill_lookahead(pending.row_index, lookahead_index, engine);
             }
         }
-        self.fulfill_lookaheads(fulfilled, engine);
         #[cfg(feature = "profiling")]
         if let Some(start) = start {
             self.profile.time_lookaheads.record(start.elapsed());
@@ -1060,29 +1060,29 @@ impl SignalSamplingProcess {
         engine: &MarketDataEngine,
     ) {
         for instance in instances {
-            self.fulfill_lookahead(instance, engine);
+            self.fulfill_lookahead(instance.row_index, instance.lookahead_index, engine);
         }
     }
 
-    pub(crate) fn fulfill_lookahead(
+    fn fulfill_lookahead(
         &mut self,
-        instance: LookaheadInstance,
+        row_index: usize,
+        lookahead_index: usize,
         engine: &MarketDataEngine,
     ) {
         let mut value = String::new();
-        if let Some(index) = self.lookahead_signal_indices[instance.lookahead_index] {
-            self.lookahead_cell_caches[instance.lookahead_index]
+        if let Some(index) = self.lookahead_signal_indices[lookahead_index] {
+            self.lookahead_cell_caches[lookahead_index]
                 .write(&mut value, engine.signal_snapshot_by_index(index));
         }
-        let index = instance
-            .row_index
+        let index = row_index
             .checked_sub(self.first_row_index)
             .expect("pending lookahead row has not been written");
         let row = self
             .rows
             .get_mut(index)
             .expect("pending lookahead row exists");
-        let column = &mut row.lookahead_values[instance.lookahead_index];
+        let column = &mut row.lookahead_values[lookahead_index];
         debug_assert!(column.is_none());
         *column = Some(value);
         row.pending_lookaheads -= 1;
@@ -1161,12 +1161,13 @@ impl SignalSamplingProcess {
                 match instance.kind() {
                     LookaheadKind::Time => {
                         let queue = &mut self.time_lookahead_queues[lookahead_index];
-                        debug_assert!(
-                            queue
-                                .back()
-                                .is_none_or(|last| last.time_target() <= instance.time_target())
-                        );
-                        queue.push_back(instance);
+                        let target_ns =
+                            instance.time_target().expect("time lookahead has a target");
+                        debug_assert!(queue.back().is_none_or(|last| last.target_ns <= target_ns));
+                        queue.push_back(PendingTimeLookahead {
+                            target_ns,
+                            row_index,
+                        });
                     }
                     LookaheadKind::TradeCount => {
                         let instrument = instance
