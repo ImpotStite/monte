@@ -13,7 +13,11 @@ use monte_core::{Side, Timestamp};
 use monte_engine::{BookSnapshot, SourceExchange};
 use monte_feed::{BookUpdate, CrossingEvidence, FeedBookLevel, evidence_crosses_itself};
 use reconciliation::{QueueDrops, ShownDrops, Traded};
-use std::{collections::BTreeMap, ops::Bound};
+use std::{
+    collections::BTreeMap,
+    ops::Bound,
+    sync::{Arc, LazyLock},
+};
 
 /// How the simulator places an order of ours in a level's queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -433,7 +437,7 @@ pub(super) struct LevelBook {
     /// After a gap, one side can recover from deltas before the other.
     awaiting_seed: [bool; 2],
     feed: LevelFeed,
-    quantities: BTreeMap<LevelKey, f64>,
+    quantities: Arc<BTreeMap<LevelKey, f64>>,
     /// On a venue that sends images, each side's deepest price in the last
     /// one, or `None` for a side it showed empty. A price beyond it is out of
     /// view, not empty. A venue that sends changes has no such edge but the
@@ -468,7 +472,7 @@ impl LevelBook {
             feed,
             // Kalshi deltas cannot establish depth at untouched prices.
             awaiting_seed: [feed.is_kalshi; 2],
-            quantities: BTreeMap::new(),
+            quantities: Arc::default(),
             deepest_bid: None,
             deepest_ask: None,
             best_bid_bound: None,
@@ -479,6 +483,63 @@ impl LevelBook {
             next_order_sequence: 1,
             aggressed: BTreeMap::new(),
         }
+    }
+
+    pub(super) fn shares_depth(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.quantities, &other.quantities)
+    }
+
+    // Full snapshots replace all public history. Partial images preserve
+    // deeper levels and prints, so only start sharing from an empty book.
+    pub(super) fn can_follow_snapshot(&self, source: &Self) -> bool {
+        self.feed.images == source.feed.images
+            && (!self.feed.images
+                || self.shares_depth(source)
+                || (self.quantities.is_empty()
+                    && source.quantities.is_empty()
+                    && self.traded.is_empty()
+                    && source.traded.is_empty()))
+    }
+
+    // Release all readers before the writer updates depth. No case can
+    // run an order against the placeholder between detach and follow.
+    pub(super) fn detach_depth(&mut self) {
+        static EMPTY: LazyLock<Arc<BTreeMap<LevelKey, f64>>> = LazyLock::new(Arc::default);
+        self.quantities = Arc::clone(&EMPTY);
+    }
+
+    pub(super) fn follow_depth(&mut self, source: &Self, changes: &[BookUpdate]) {
+        debug_assert_eq!(self.feed.book_lead_ns, 0);
+        // A diff switches a partial-image feed to incremental depth.
+        self.feed.images = source.feed.images;
+        self.quantities = Arc::clone(&source.quantities);
+        self.best_bid_bound = source.best_bid_bound;
+        self.best_ask_bound = source.best_ask_bound;
+        self.deepest_bid = source.deepest_bid;
+        self.deepest_ask = source.deepest_ask;
+        self.awaiting_seed = source.awaiting_seed;
+        // These feeds have no case-specific reduction cutoffs. Only
+        // simulated consumption depends on which orders this case sent.
+        self.traded.clone_from(&source.traded);
+        self.earliest_traded_ts = source.earliest_traded_ts;
+        if !self.aggressed.is_empty() {
+            // A deletion followed by a refill in one message resets consumption.
+            for change in changes {
+                let key = LevelKey::new(change.side, self.feed.matching_price(change.price));
+                if let Some(taken) = self.aggressed.get_mut(&key) {
+                    *taken = taken.min(change.qty_after);
+                }
+            }
+            self.cap_aggressed();
+        }
+    }
+
+    fn cap_aggressed(&mut self) {
+        let quantities = &self.quantities;
+        self.aggressed.retain(|key, aggressed| {
+            *aggressed = aggressed.min(quantities.get(key).copied().unwrap_or(0.0));
+            *aggressed > QTY_EPSILON
+        });
     }
 
     pub(super) fn feed(&self) -> LevelFeed {
@@ -557,13 +618,13 @@ impl LevelBook {
                     }
                 }
             } else {
-                for (&key, &qty) in &self.quantities {
+                for (&key, &qty) in self.quantities.iter() {
                     record_covered_drop(key, qty);
                 }
             }
         }
         if !images {
-            self.quantities = shown;
+            self.quantities = Arc::new(shown);
         } else if self.quantities.len() <= shown.len().saturating_mul(2) {
             if let Some(deepest) = deepest_bid {
                 for (&key, &qty) in self.quantities.range(LevelKey::range(
@@ -581,13 +642,13 @@ impl LevelBook {
                     shown.insert(key, qty);
                 }
             }
-            self.quantities = shown;
+            self.quantities = Arc::new(shown);
         } else {
             let covered = covered_keys(&self.quantities, Some((deepest_bid, deepest_ask)));
             for key in &covered {
-                self.quantities.remove(key);
+                Arc::make_mut(&mut self.quantities).remove(key);
             }
-            self.quantities.extend(&shown);
+            Arc::make_mut(&mut self.quantities).extend(&shown);
         }
         self.deepest_bid = deepest_bid;
         self.deepest_ask = deepest_ask;
@@ -616,11 +677,7 @@ impl LevelBook {
                 self.earliest_traded_ts = None;
             }
         }
-        let quantities = &self.quantities;
-        self.aggressed.retain(|key, aggressed| {
-            *aggressed = aggressed.min(quantities.get(key).copied().unwrap_or(0.0));
-            *aggressed > QTY_EPSILON
-        });
+        self.cap_aggressed();
         self.debug_check_bounds();
     }
 
@@ -669,7 +726,7 @@ impl LevelBook {
                 }
             }
             if change.qty_after > QTY_EPSILON {
-                self.quantities.insert(key, change.qty_after);
+                Arc::make_mut(&mut self.quantities).insert(key, change.qty_after);
                 match change.side {
                     Side::Buy => {
                         self.best_bid_bound =
@@ -681,7 +738,7 @@ impl LevelBook {
                     }
                 }
             } else {
-                self.quantities.remove(&key);
+                Arc::make_mut(&mut self.quantities).remove(&key);
             }
             if self.feed.is_kraken_futures {
                 on_change(key, self.level(key).unwrap_or(0.0));
@@ -734,7 +791,7 @@ impl LevelBook {
                     .map(|(key, _)| *key)
                     .collect::<Vec<_>>();
                 for key in stale {
-                    self.quantities.remove(&key);
+                    Arc::make_mut(&mut self.quantities).remove(&key);
                     self.traded.remove(&key);
                     // The level is gone, so what our orders took from it is
                     // too, as it is when a change or an image empties one.
@@ -1206,6 +1263,56 @@ mod tests {
         is_kalshi: false,
         crossing_spares_canceling: false,
     };
+
+    #[test]
+    fn partial_images_keep_deeper_levels_private_until_histories_match() {
+        let mut first = LevelBook::new(IMAGES);
+        let mut second = LevelBook::new(IMAGES);
+        assert!(second.can_follow_snapshot(&first));
+        first.apply_image(&image(&[(98.0, 5.0)], &[]));
+        second.apply_image(&image(&[(98.0, 3.0)], &[]));
+        assert!(!second.can_follow_snapshot(&first));
+        let shallow = image(&[(99.0, 2.0)], &[]);
+        first.apply_image(&shallow);
+        second.apply_image(&shallow);
+        let key = LevelKey::new(Side::Buy, 98.0);
+        assert_eq!(first.level(key), Some(5.0));
+        assert_eq!(second.level(key), Some(3.0));
+
+        // Once both feeds switch to diffs, a full snapshot can reunite them.
+        let change = BookUpdate::new(1, Side::Buy, 99.0, 2.0, 1.0);
+        first.apply_changes(1, std::slice::from_ref(&change));
+        assert!(!second.can_follow_snapshot(&first));
+        second.apply_changes(1, &[change]);
+        assert!(second.can_follow_snapshot(&first));
+    }
+
+    #[test]
+    fn shared_depth_keeps_consumption_private_across_deletes_and_refills() {
+        let mut first = LevelBook::new(CHANGES);
+        let mut second = LevelBook::new(CHANGES);
+        let key = LevelKey::new(Side::Sell, 10.0);
+        let ask = |qty| BookUpdate::new(0, Side::Sell, 10.0, 0.0, qty);
+        first.apply_changes(0, &[ask(8.0)]);
+        second.follow_depth(&first, &[]);
+        first.aggress(key, 1.0);
+        second.aggress(key, 6.0);
+        for (qty, expected) in [(4.0, 4.0), (0.0, 0.0)] {
+            let changes = [ask(qty), ask(8.0)];
+            second.detach_depth();
+            assert_eq!(Arc::strong_count(&first.quantities), 1);
+            first.apply_changes(1, &changes);
+            second.follow_depth(&first, &changes);
+            assert!(second.shares_depth(&first));
+            assert_eq!(second.aggressed_at(key), expected);
+            assert_eq!(first.aggressed_at(key), qty.min(1.0));
+        }
+        // An independently replayed case must leave the group on write.
+        second.apply_changes(2, &[ask(3.0)]);
+        assert!(!second.shares_depth(&first));
+        assert_eq!(first.level(key), Some(8.0));
+        assert_eq!(second.level(key), Some(3.0));
+    }
 
     fn in_view(ahead: f64, level_quantity: f64) -> LevelQueuePosition {
         LevelQueuePosition::in_view(ahead, level_quantity)

@@ -180,7 +180,7 @@ impl OrderBookExchangeSimulator {
 
     /// Each order of ours reads its level as the book now shows it. A level
     /// the message did not move reads as it did, and moves nothing.
-    fn update_level_queues(&mut self, timestamp: Timestamp, batch: Option<Timestamp>) {
+    pub(super) fn update_level_queues(&mut self, timestamp: Timestamp, batch: Option<Timestamp>) {
         let exponent = self.config.level_cancel_ahead_exponent;
         let feed = self.level_book.feed();
         for order in self.live_orders.values_mut() {
@@ -223,7 +223,7 @@ impl OrderBookExchangeSimulator {
     /// this way. We were racing the other side's order, a post-only one the
     /// venue would have refused once it met ours. One we were not trying to
     /// move would have rested there to meet it, and fills.
-    fn fill_level_crosses(&mut self, timestamp: Timestamp) {
+    pub(super) fn fill_level_crosses(&mut self, timestamp: Timestamp) {
         let pendle_lob = match self.queue_model {
             QueueModel::PendleLob(model) => Some(model),
             _ => None,

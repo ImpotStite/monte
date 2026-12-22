@@ -650,6 +650,75 @@ impl OrderBookExchangeSimulator {
         }
     }
 
+    /// Book-leading feeds reconcile delayed trades against reductions tagged
+    /// with each case's order sequence. Transformed books have their own models.
+    pub(crate) fn can_share_depth(&self) -> bool {
+        matches!(self.queue_model, QueueModel::Levels(feed)
+            if feed.book_lead_ns == 0 && !feed.is_kalshi && !feed.is_kraken_futures)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shares_depth_with(&self, other: &Self) -> bool {
+        self.level_book.shares_depth(&other.level_book)
+    }
+
+    /// All cases have the same eligible instrument and simulator timeline.
+    pub(crate) fn replay_level_batch(cases: &mut [&mut Self], packet: &MarketDataPacket) {
+        let (first, rest) = cases.split_first_mut().unwrap();
+        for update in packet.updates() {
+            let snapshot = update.as_book_snapshot();
+            let delta = match &update.payload {
+                MarketDataUpdatePayload::Level(LevelUpdate::BookUpdate(c)) => {
+                    Some((c.timestamp, std::slice::from_ref(c)))
+                }
+                MarketDataUpdatePayload::Level(LevelUpdate::MultiLevelBookUpdate(c)) => {
+                    Some((c.timestamp, c.updates.as_slice()))
+                }
+                _ => None,
+            };
+            let image = snapshot.filter(|s| {
+                s.instrument == first.instrument && !(s.bids.is_empty() && s.asks.is_empty())
+            });
+            let shared = update.instrument() == &first.instrument
+                && if image.is_some() {
+                    rest.iter()
+                        .all(|s| s.level_book.can_follow_snapshot(&first.level_book))
+                } else {
+                    delta.is_some()
+                        && !first.level_book.recovering()
+                        && rest
+                            .iter()
+                            .all(|s| s.level_book.shares_depth(&first.level_book))
+                };
+            if !shared {
+                first.on_market_data_update(update);
+                for case in &mut *rest {
+                    case.on_market_data_update(update);
+                }
+                continue;
+            }
+            for case in &mut *rest {
+                case.advance_to(update.timestamp());
+                if let Some(snapshot) = image {
+                    case.advance_to(snapshot.timestamp);
+                }
+                case.level_book.detach_depth();
+            }
+            first.on_market_data_update(update);
+            let (at, changes) = if let Some(snapshot) = image {
+                (snapshot.timestamp, &[][..])
+            } else {
+                delta.unwrap()
+            };
+            for case in &mut *rest {
+                case.level_book.next_order_sequence = case.next_order_sequence;
+                case.level_book.follow_depth(&first.level_book, changes);
+                case.update_level_queues(at, None);
+                case.fill_level_crosses(at);
+            }
+        }
+    }
+
     pub fn on_market_data_update(&mut self, update: &MarketDataUpdate) {
         self.advance_to(update.timestamp());
         if update.instrument() != &self.instrument {

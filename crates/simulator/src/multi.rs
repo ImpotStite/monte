@@ -169,6 +169,54 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         }
     }
 
+    /// Replay one packet across independent strategies. Only homogeneous
+    /// single-instrument cases with compatible level feeds can share depth.
+    /// Feed every case the same sequence of packets, including trade prints,
+    /// from the initial snapshot onward.
+    pub fn replay_batch<T>(
+        cases: &mut [T],
+        venue: fn(&mut T) -> &mut Self,
+        timeline: Option<SimulatorTimeline>,
+        packet: &MarketDataPacket,
+    ) {
+        if cases.len() > 1
+            && venue(&mut cases[0])
+                .simulators
+                .get(packet.instrument())
+                .is_some_and(OrderBookExchangeSimulator::can_share_depth)
+        {
+            let count = cases.len();
+            let mut sims = Vec::with_capacity(count);
+            for case in &mut *cases {
+                let v = venue(case);
+                if v.simulators.len() != 1 {
+                    break;
+                }
+                let Some(sim) = v.simulators.get_mut(packet.instrument()) else {
+                    break;
+                };
+                if timeline.is_some_and(|t| t != sim.config().timeline()) {
+                    break;
+                }
+                sims.push(sim);
+            }
+            if sims.len() == count
+                && sims
+                    .iter()
+                    .all(|s| s.config().timeline() == sims[0].config().timeline())
+            {
+                OrderBookExchangeSimulator::replay_level_batch(&mut sims, packet);
+                return;
+            }
+        }
+        for case in cases {
+            match timeline {
+                Some(t) => venue(case).on_market_data_packet_for_timeline(t, packet),
+                None => venue(case).on_market_data_packet(packet),
+            }
+        }
+    }
+
     pub fn on_market_data_packet(&mut self, packet: &MarketDataPacket) {
         for update in packet.updates() {
             for simulator in self.simulators.values_mut() {

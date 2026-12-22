@@ -6798,3 +6798,106 @@ mod pendle_lob_priority {
         check_consumption(false);
     }
 }
+
+#[test]
+fn special_queue_models_and_book_leading_feeds_keep_private_depth() {
+    for pair in [
+        "KRAKEN.BTCUSDP",
+        "KUCOIN.BTCUSDTP",
+        "HYPERLIQUID.BTCUSDCP",
+        "KALSHI.TEST",
+        "COINBASE.BTCUSD",
+        "GATE.BTCUSDT",
+        "UNIV3.WETHUSDC",
+        "KURU2.MONUSDC",
+    ] {
+        let sim = OrderBookExchangeSimulator::new(pair, explicit_latencies(0, 0, 0));
+        assert!(!sim.can_share_depth(), "{pair}");
+    }
+}
+
+#[test]
+fn shared_level_books_match_independent_replay() {
+    for instrument in [
+        "LIGHTER.BTCUSDCP",
+        "TRAVIX.BTCUSDCP",
+        "EDGEX.BTCUSDCP",
+        "KUCOIN.BTCUSDT",
+        "KRAKEN.BTCUSD",
+        "OKX.BTCUSDT",
+        "BITGET.BTCUSDT",
+        BYBIT,
+        "CDC.BTCUSDP",
+        "BASED.BTCUSDTP",
+        HELLOTRADE,
+        "BINANCE.BTCUSDT",
+        "ONDO.BTCUSDP",
+        "QFEX.AAPLUSDP",
+        "HYPERLIQUID.OUTCOME.53892_YES",
+    ] {
+        check_shared_level_book(instrument);
+    }
+}
+
+fn check_shared_level_book(pair: &str) {
+    use monte_engine::MarketDataPacket;
+    let make = || OrderBookExchangeSimulator::new(pair, explicit_latencies(0, 0, 0));
+    assert!(make().can_share_depth(), "{pair}");
+    let mut shared = [make(), make()];
+    let mut separate = [make(), make()];
+    let image = |at, asks| {
+        MarketDataPacket::book_snapshot(BookSnapshot::new(
+            at,
+            pair,
+            Vec::<FeedBookLevel>::new(),
+            asks,
+        ))
+    };
+    let ask = |at, qty| {
+        MarketDataPacket::book_update(pair, BookUpdate::new(at, Side::Sell, 100.0, 0.0, qty))
+    };
+    for (index, packet) in [
+        image(1, vec![FeedBookLevel::aggregate(101.0, 5.0)]),
+        image(2, vec![FeedBookLevel::aggregate(100.5, 2.0)]),
+        ask(3, 1.0),
+        ask(4, 1.0),
+        image(5, vec![]),
+        image(6, vec![FeedBookLevel::aggregate(100.0, 2.0)]),
+        ask(7, 3.0),
+        MarketDataPacket::trade_update(pair, TradeUpdate::new(8, Side::Sell, 99.0, 8.0)),
+        ask(9, 1.0),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let [a, b] = &mut shared;
+        OrderBookExchangeSimulator::replay_level_batch(&mut [a, b], packet);
+        assert_eq!(
+            shared[0].shares_depth_with(&shared[1]),
+            index != 4,
+            "{pair} packet {index}"
+        );
+        for (i, sim) in separate.iter_mut().enumerate() {
+            sim.on_market_data_packet(packet);
+            let events = shared[i].poll_events();
+            assert_eq!(events, sim.poll_events(), "{pair} packet {index}");
+            assert_eq!(
+                ahead(&shared[i], "bid"),
+                ahead(sim, "bid"),
+                "{pair} packet {index}"
+            );
+            if index == 0 {
+                for case in [&mut shared[i], sim] {
+                    case.submit_order(
+                        2,
+                        GenericOrder::new("bid", Side::Buy, 100.0 - i as f64, 4.0),
+                    )
+                    .unwrap();
+                }
+            }
+            if index == 2 {
+                assert_eq!(filled_quantities(&events).len(), usize::from(i == 0));
+            }
+        }
+    }
+}
