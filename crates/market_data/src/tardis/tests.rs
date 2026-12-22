@@ -3,6 +3,7 @@
 use super::config::BackfillConfig;
 use super::run_backfill;
 use crate::replay::HistoricalMarketDataReader;
+use crate::replay::fallback::missing_tardis_fallback_message;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use monte_core::{InstrumentId, Side};
@@ -1116,5 +1117,24 @@ async fn flush_trailing_snapshots_opens_final_partial_segment() {
     assert!(
         packets.iter().any(|p| p.timestamp() == t60),
         "expected trailing segment snapshot at t60"
+    );
+}
+
+#[test]
+fn backfill_command_covers_a_gap_within_one_second() {
+    let gap_start = 1_782_659_698_250_000_000;
+    let message = missing_tardis_fallback_message(
+        &InstrumentId::from("BYBIT.MONUSDTP"),
+        gap_start,
+        gap_start + 500_000_000,
+        Path::new("/data/trds"),
+    );
+    assert!(
+        message.contains("--start 2026-06-28T15:14:58.250Z "),
+        "{message}"
+    );
+    assert!(
+        message.contains("--end 2026-06-28T15:14:58.750Z "),
+        "{message}"
     );
 }

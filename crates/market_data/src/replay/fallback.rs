@@ -308,10 +308,10 @@ pub fn record_span(spans: &mut Vec<ReplaySourceSpan>, next: ReplaySourceSpan) {
     spans.push(next);
 }
 
-/// Format a nanosecond UTC timestamp as ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ`) for
-/// human-readable backfill instructions.
+/// Format a nanosecond UTC timestamp as ISO-8601 (`YYYY-MM-DDTHH:MM:SS[.fff]Z`)
+/// for human-readable backfill instructions.
 pub fn format_utc_iso(ts_ns: i64) -> String {
-    DateTime::from_timestamp_nanos(ts_ns).to_rfc3339_opts(SecondsFormat::Secs, true)
+    DateTime::from_timestamp_nanos(ts_ns).to_rfc3339_opts(SecondsFormat::AutoSi, true)
 }
 
 /// Build an actionable archive-only error message telling the operator how to
