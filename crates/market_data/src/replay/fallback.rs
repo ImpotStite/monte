@@ -435,8 +435,19 @@ pub(crate) fn plan_replay_spans(
     let primary_colo_owned = primary_colo.map(str::to_owned);
 
     let mut merged = if let Some(primary_dir) = find_primary_market_dir(primary_root, instrument)? {
-        let files = discover_avro_files(&primary_dir, start_i64, end_i64)?;
-        merged_intervals(&files, start_i64, end_i64)
+        // Look past the window, or a rotation gap at its edge has no segment on
+        // the other side to bridge to. A required end must itself be recorded.
+        let from = (start_i64 - PRIMARY_ROTATION_TOLERANCE_NS).max(0);
+        let to = end_i64.saturating_add(if require_end_coverage {
+            1
+        } else {
+            PRIMARY_ROTATION_TOLERANCE_NS
+        });
+        merged_intervals(&discover_avro_files(&primary_dir, from, to)?, from, to)
+            .into_iter()
+            .map(|(start, end)| (start.max(start_i64), end.min(end_i64)))
+            .filter(|(start, end)| start < end)
+            .collect()
     } else {
         Vec::new()
     };
