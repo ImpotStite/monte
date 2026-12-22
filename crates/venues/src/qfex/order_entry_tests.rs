@@ -1358,9 +1358,14 @@ fn ioc_terminal_before_fill_partial_fill_status_sub_epsilon_pos_and_seeded_trade
 
     // IOC order receives IOC_PARTIALLY_FILLED (terminal) BEFORE fill_response;
     // the subsequent fill must NOT emit Accepted on the already-terminal order.
-    let w1 = tracker
-        .prepare_submit(&submit_req("ioc1", Side::Buy, 200.0, 2.0, false), 100)
-        .unwrap();
+    // The request is an IOC as `OrderManager` builds a strategy's.
+    let ioc = SubmitOrderRequest {
+        order_type: OrderType::Ioc,
+        time_in_force: TimeInForce::Ioc,
+        ..submit_req("ioc1", Side::Buy, 200.0, 2.0, false)
+    };
+    let w1 = tracker.prepare_submit(&ioc, 100).unwrap();
+    assert_eq!(w1["params"]["order_time_in_force"], "IOC");
     let c1 = w1["params"]["client_order_id"].as_str().unwrap().to_string();
     let exp_evs = tracker.on_order_response(
         &order_resp(

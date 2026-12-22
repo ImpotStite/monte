@@ -128,7 +128,7 @@ impl TravixOrders {
                 request.instrument, self.instrument
             )));
         }
-        if request.order_type != OrderType::Limit {
+        if request.order_type != OrderType::Limit && request.time_in_force != TimeInForce::Ioc {
             return Err(RejectReason::InvalidOrder(format!(
                 "Travix adapter supports Limit orders only, got {:?}",
                 request.order_type

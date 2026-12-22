@@ -989,8 +989,10 @@ fn ioc_order_and_shutdown_cancel_behave_as_expected() {
     bad_ioc.time_in_force = TimeInForce::Ioc;
     venue.submit(bad_ioc).unwrap();
 
-    // Valid IOC (post_only=false) is sent and accepted.
+    // Valid IOC (post_only=false), as `OrderManager` builds a strategy's, is
+    // sent and accepted.
     let mut good_ioc = submit_req("ioc-ok", Side::Buy, 0.025, 100.0, false);
+    good_ioc.order_type = OrderType::Ioc;
     good_ioc.time_in_force = TimeInForce::Ioc;
     venue.submit(good_ioc).unwrap();
 

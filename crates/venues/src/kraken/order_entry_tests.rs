@@ -2801,3 +2801,38 @@ fn kraken_futures_shutdown_accounts_for_a_trade_racing_the_cancel() {
     let events = poll_events_until(&mut venue, 1);
     assert!(matches!(&events[0].event,OrderEvent::Filled{fill_id,..} if fill_id.as_str()=="final"));
 }
+
+/// An IOC as `OrderManager` builds a strategy's: both fields say so.
+#[test]
+fn a_strategy_ioc_is_sent_as_ioc() {
+    let units = super::units::OrderUnits {
+        pair: "BTC/USD".into(),
+        base: "BTC".into(),
+        quote: "USD".into(),
+        symbol: "BTCUSD".into(),
+        wsname: None,
+        altname: None,
+        price_precision: 1,
+        qty_precision: 8,
+        tick_size: 0.1,
+        min_quantity: 0.0001,
+        min_notional: 5.0,
+    };
+    let spot = super::orders::KrakenOrders::new("KRAKEN.BTCUSD".into(), units, 0);
+    let (mut futures, _) = pending_futures_order();
+    let _ = futures.next_requests("token");
+    for (mut orders, submit) in [
+        (spot, submit_req("ioc", Side::Buy, 45_000.0, 0.01, false)),
+        (futures, futures_submit("ioc", 0.01)),
+    ] {
+        let ioc = SubmitOrderRequest {
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            post_only: false,
+            ..submit
+        };
+        orders.queue_submit(ioc, 0).unwrap();
+        let sent: Value = serde_json::from_str(&orders.next_requests("token")[0].text).unwrap();
+        assert_eq!(sent["params"]["time_in_force"], "ioc", "{sent}");
+    }
+}

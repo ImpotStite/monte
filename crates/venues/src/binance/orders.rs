@@ -318,7 +318,7 @@ impl BinanceOrders {
                 request.internal_order_id
             ))));
         }
-        if request.order_type != OrderType::Limit {
+        if request.order_type != OrderType::Limit && request.time_in_force != TimeInForce::Ioc {
             return Err(reject(RejectReason::InvalidOrder(format!(
                 "unsupported order type {:?}",
                 request.order_type

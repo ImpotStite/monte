@@ -1406,3 +1406,26 @@ fn reconnect_recovers_a_missed_fill_when_rest_reads_lag_together() {
         venue.check_health().unwrap();
     }
 }
+
+/// An IOC as `OrderManager` builds a strategy's: both fields say so.
+#[test]
+fn a_strategy_ioc_is_sent_and_expires_unfilled() {
+    let server = FakeKalshiServer::start(FakeState::new(KalshiCategory::Event, "KXTEST-26DEC"));
+    let config = test_config(&server, KalshiCategory::Event, "KXTEST-26DEC");
+    let (mut venue, _) = connect_kalshi_live_venue(config).expect("connect");
+    venue
+        .submit(SubmitOrderRequest {
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            ..make_submit("ioc", "KALSHI.KXTEST-26DEC", Side::Buy, 0.55, 10.0, false)
+        })
+        .unwrap();
+    let events = drain_until(&mut venue, |events| events.len() == 2);
+    assert!(
+        matches!(
+            events[..],
+            [OrderEvent::Accepted { .. }, OrderEvent::Expired { .. }]
+        ),
+        "{events:?}"
+    );
+}

@@ -320,7 +320,7 @@ impl BasedOrders {
                 )),
             )]);
         }
-        if request.order_type != OrderType::Limit {
+        if request.order_type != OrderType::Limit && request.time_in_force != TimeInForce::Ioc {
             return Err(vec![local_reject(
                 now_ns,
                 &request.internal_order_id,

@@ -137,7 +137,7 @@ impl QfexOrderTracker {
                 transaction_hash: None,
             })]);
         }
-        if req.order_type != OrderType::Limit {
+        if req.order_type != OrderType::Limit && req.time_in_force != TimeInForce::Ioc {
             return Err(vec![VenueEvent::local(OrderEvent::Rejected {
                 timestamp: local_ts,
                 internal_order_id: req.internal_order_id.clone(),

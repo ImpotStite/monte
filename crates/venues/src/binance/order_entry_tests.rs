@@ -2938,3 +2938,22 @@ fn spot_cancel_all_waits_for_partial_fill_despite_late_individual_rejection() {
     );
     assert!(!orders.has_open_orders());
 }
+
+/// An IOC as `OrderManager` builds a strategy's: both fields say so.
+#[test]
+fn a_strategy_ioc_is_sent_as_ioc() {
+    let (perp, _) = perp_orders_with_submit_in_flight(0.010);
+    for (mut orders, instrument) in [
+        (spot_orders_machine(), "BINANCE.BTCUSDT"),
+        (perp, "BINANCE.BTCUSDTP"),
+    ] {
+        let ioc = SubmitOrderRequest {
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            ..submit("ioc", instrument, Side::Buy, 80000.0, 0.010, false)
+        };
+        let place = orders.prepare_submit(&ioc, 1_000, 1_700_000_000_000).unwrap();
+        let place: Value = serde_json::from_str(&place.payload).unwrap();
+        assert_eq!(place["params"]["timeInForce"], "IOC", "{instrument}");
+    }
+}

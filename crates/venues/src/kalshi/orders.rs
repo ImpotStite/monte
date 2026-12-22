@@ -247,7 +247,7 @@ impl KalshiOrderTracker {
         &mut self,
         request: &SubmitOrderRequest,
     ) -> Result<PreparedSubmit, RejectReason> {
-        if request.order_type != OrderType::Limit {
+        if request.order_type != OrderType::Limit && request.time_in_force != TimeInForce::Ioc {
             return Err(RejectReason::InvalidOrder(format!(
                 "unsupported Kalshi order type {:?}",
                 request.order_type

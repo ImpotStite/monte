@@ -35,7 +35,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 | **Order IDs** | Unique `client_order_id` (`cb-<run_ms>-<seq>`) sent for idempotency and WS correlation; cancels require exchange `order_id` (`client_order_ids: false`) |
 | **GTC** | `OrderType::Limit`, `TimeInForce::Gtc` → `limit_limit_gtc` with `post_only` as configured |
 | **Post-only** | Crossing post-only refused with `INVALID_LIMIT_PRICE_POST_ONLY` → `PostOnlyWouldCross` (counts toward [submit-reject policy](../../architecture/prod-strategy-architecture.md#submit-rejects)) |
-| **IOC** | `OrderType::Limit`, `TimeInForce::Ioc` → `sor_limit_ioc` (`Ioc` + `post_only` rejected locally); unfilled remainder maps to `Expired` |
+| **IOC** | `TimeInForce::Ioc` → `sor_limit_ioc` (`Ioc` + `post_only` rejected locally); unfilled remainder maps to `Expired` |
 | **Cancel batching** | Queued cancels go in one `POST /api/v3/brokerage/orders/batch_cancel` (up to **50** order IDs per call) |
 | **Modify** | Refused by strategy validation (`price_change_mode: modify`), live and in simulation |
 | **Price & size checks** | Startup reads `quote_increment`, `base_increment`, `base_min_size`, `base_max_size`, `quote_min_size`, `quote_max_size` from `GET /api/v3/brokerage/products/{product_id}`; `tick_size` must be a multiple of `quote_increment`. Off-grid/under-minimum orders fail fast (`InvalidPrice`, `InvalidSize`, `BelowMinimumValue`) |

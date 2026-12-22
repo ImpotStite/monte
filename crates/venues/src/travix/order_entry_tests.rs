@@ -868,3 +868,25 @@ fn classify_reject_and_format_wallet_balances_match_standards() {
     assert_eq!(out[1].kind, "position");
     assert!((out[1].amount.parse::<f64>().unwrap() - 0.003).abs() < 1e-12);
 }
+
+/// An IOC as `OrderManager` builds a strategy's: both fields say so.
+#[test]
+fn a_strategy_ioc_is_sent_as_ioc() {
+    let mut orders = super::orders::TravixOrders::new(
+        InstrumentId::from("TRAVIX.BTCUSDCP"),
+        "BTC-USDC".into(),
+        1,
+        super::units::MarketUnits::new(&btc_def()).unwrap(),
+        10,
+        2,
+        1,
+        0.0,
+        std::iter::empty(),
+    );
+    let ioc = SubmitOrderRequest {
+        order_type: OrderType::Ioc,
+        time_in_force: TimeInForce::Ioc,
+        ..submit_req("ioc", Side::Buy, 50000.0, 0.004, false)
+    };
+    assert_eq!(orders.prepare_submit(&ioc).unwrap().time_in_force, 2);
+}

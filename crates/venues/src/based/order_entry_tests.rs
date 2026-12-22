@@ -1759,3 +1759,15 @@ fn modify_api_error_does_not_rollback_parent_with_pending_cancel_ending() {
     assert_eq!(parent.status, OrderStatus::Canceled);
     assert!((parent.filled_quantity - 0.001).abs() < 1e-12);
 }
+
+/// An IOC as `OrderManager` builds a strategy's: both fields say so.
+#[test]
+fn a_strategy_ioc_is_sent_as_ioc() {
+    let ioc = SubmitOrderRequest {
+        order_type: OrderType::Ioc,
+        time_in_force: TimeInForce::Ioc,
+        ..submit_req("ioc", Side::Buy, 48000.0, 0.002, false)
+    };
+    let sent = test_based_orders().submit(&ioc, 10).unwrap();
+    assert!(sent.params.contains(&("timeInForce", "IOC".to_owned())), "{sent:?}");
+}

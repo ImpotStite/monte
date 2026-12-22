@@ -36,7 +36,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 | **Pre-ack cancels** | Cancel before send removes locally (`CancelAccepted`, nothing sent). Early cancel refused as `Unknown order` while placement is in flight is deferred and resent once on ack |
 | **GTC** | `Limit` with `Gtc` |
 | **Post-only** | `post_only: true` on `Gtc` only. Observed live: WS v2 may reply `add_order` `success: true` (`Accepted`) then cancel on `executions` ~50–100 µs later (`Expired`), or emit `executions` first (`Rejected(PostOnlyWouldCross)`); both are handled |
-| **IOC** | `Limit` with `Ioc` (`Ioc` + `post_only` refused locally) |
+| **IOC** | `time_in_force: "ioc"` (`Ioc` + `post_only` refused locally) |
 | **Batching** | Live requests send single-order `add_order` and `cancel_order` (1 `cl_ord_id` per request so `req_id` unambiguously identifies errors). Shutdown/fatal sweeps batch up to **50** `cl_ord_id`s per `cancel_order` |
 | **In-flight limit** | Up to **64** requests may await replies at once |
 | **Modify** | Refused live and in simulation (`amend_order` keeps order ID/total qty; `edit_order` requires Kraken's `order_id`) |
