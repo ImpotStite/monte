@@ -395,7 +395,7 @@ impl OrderBookExchangeSimulator {
     ) -> Result<SimulatedCancelRequest, ExecutionError> {
         let latency_ns = self.config.cancel_latency_ns(self.lighter_account_type);
         let route = self.order_post_only(&cancel.local_order_id);
-        let can_cancel = route.is_some();
+        let reaches_venue = route.is_some() || self.has_unreported_event(&cancel.local_order_id);
         let visible_timestamp = if let Some(post_only) = route {
             self.schedule_visible_timestamp(timestamp, latency_ns, post_only)
         } else {
@@ -415,7 +415,7 @@ impl OrderBookExchangeSimulator {
                     &cancel,
                 ));
         }
-        if can_cancel {
+        if reaches_venue {
             let sequence = self.next_sequence();
             self.pending_cancels.push(PendingCancel {
                 visible_timestamp,
@@ -504,18 +504,21 @@ impl OrderBookExchangeSimulator {
                     &replace,
                 ));
         }
-        if can_replace {
+        if can_replace || self.has_unreported_event(&replace.parent.local_order_id) {
             let sequence = self.next_sequence();
-            let kalshi_remaining = self.level_book.feed().is_kalshi.then(|| {
-                let parent = &self.live_orders[&replace.parent.local_order_id];
-                // Deduct the actual fills in report order, as the order manager
-                // does. Subtracting large parent balances loses small fills.
-                parent
-                    .unreported_fills
-                    .iter()
-                    .filter(|(received, _)| *received > timestamp)
-                    .fold(replace.order.size, |size, (_, quantity)| size - quantity)
-            });
+            let kalshi_remaining = self
+                .live_orders
+                .get(&replace.parent.local_order_id)
+                .filter(|_| self.level_book.feed().is_kalshi)
+                .map(|parent| {
+                    // Deduct the actual fills in report order, as the order manager
+                    // does. Subtracting large parent balances loses small fills.
+                    parent
+                        .unreported_fills
+                        .iter()
+                        .filter(|(received, _)| *received > timestamp)
+                        .fold(replace.order.size, |size, (_, quantity)| size - quantity)
+                });
             self.pending_replaces.push(PendingReplace {
                 kalshi_remaining,
                 visible_timestamp,
@@ -2128,6 +2131,15 @@ impl OrderBookExchangeSimulator {
                     .find(|p| &p.replace.order.local_order_id == id)
                     .map(|p| p.post_only)
             })
+    }
+
+    /// Whether the strategy has yet to hear of an event for `id`. If that event
+    /// ended the order, the strategy can still cancel or modify it.
+    fn has_unreported_event(&self, id: &InternalOrderId) -> bool {
+        self.events
+            .iter()
+            .chain(self.pending_order_events.iter().map(|pending| &pending.event))
+            .any(|event| event.internal_order_id() == id)
     }
 
     fn remove_pending_submission(

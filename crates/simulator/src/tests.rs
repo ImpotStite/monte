@@ -1237,6 +1237,102 @@ fn cancel_of_a_filled_order_is_rejected_as_already_filled() {
     );
 }
 
+/// `local-1`, submitted at 0 and gone from the venue at 5 ms or soon after,
+/// with the strategy still at 3 ms: early fills run the venue 5 ms ahead.
+fn simulator_ahead_of_an_ended_order(filled: bool) -> OrderBookExchangeSimulator {
+    const MS: Timestamp = 1_000_000;
+    let mut simulator = OrderBookExchangeSimulator::new(
+        "KURU1.MONUSDC",
+        OrderBookExchangeSimulatorConfig::new(5, 6).with_fill_delta_vs_md_ms(-5),
+    );
+    simulator.on_book_snapshot(&BookSnapshot::new(
+        0,
+        "KURU1.MONUSDC",
+        Vec::<FeedBookLevel>::new(),
+        vec![FeedBookLevel::new(
+            101.0,
+            vec![BookOrder::new("real-a", 3.0)],
+        )],
+    ));
+    let price = if filled { 100.0 } else { 101.0 };
+    simulator
+        .submit(SubmitOrderRequest {
+            timestamp: 0,
+            price,
+            quantity: 10.0,
+            post_only: true,
+            ..submit_request("local-1", "KURU1.MONUSDC", Side::Buy)
+        })
+        .unwrap();
+    simulator.on_trade_update(
+        &InstrumentId::from("KURU1.MONUSDC"),
+        &TradeUpdate::new(7 * MS, Side::Sell, 100.0, 10.0),
+    );
+    assert!(simulator.live_order(&"local-1".into()).is_none());
+    assert!(simulator.poll_events_until(3 * MS).is_empty());
+    simulator
+}
+
+#[test]
+fn cancel_of_an_order_not_yet_known_to_have_ended_is_refused_on_arrival() {
+    const MS: Timestamp = 1_000_000;
+    for (filled, expected) in [
+        (true, monte_execution::RejectReason::OrderAlreadyFilled),
+        (
+            false,
+            RejectReason::UnknownSimulatedOrder.execution_reason(),
+        ),
+    ] {
+        let mut simulator = simulator_ahead_of_an_ended_order(filled);
+        simulator
+            .cancel_order(3 * MS, GenericCancel::new("local-1", None))
+            .unwrap();
+        assert!(simulator.poll_events_until(4 * MS).is_empty());
+
+        simulator.advance_to(10 * MS);
+        let events = simulator.poll_events_until(9 * MS);
+        assert!(
+            matches!(
+                events.last(),
+                Some(OrderEvent::CancelRejected { timestamp, reason, .. })
+                    if *timestamp == 9 * MS && *reason == expected
+            ),
+            "{events:?}"
+        );
+        assert!(
+            events[..events.len() - 1]
+                .iter()
+                .all(|event| event.timestamp() == 5 * MS)
+        );
+    }
+}
+
+#[test]
+fn replace_of_an_order_not_yet_known_to_have_ended_is_refused_on_arrival() {
+    const MS: Timestamp = 1_000_000;
+    let mut simulator = simulator_ahead_of_an_ended_order(true);
+    simulator
+        .replace(replace_request(3 * MS, 99.5, false))
+        .unwrap();
+    assert!(simulator.poll_events_until(4 * MS).is_empty());
+
+    simulator.advance_to(10 * MS);
+    let events = simulator.poll_events_until(9 * MS);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                OrderEvent::Accepted { .. },
+                OrderEvent::Filled { .. },
+                OrderEvent::Rejected { timestamp, internal_order_id, reason, .. },
+            ] if *timestamp == 9 * MS
+                && internal_order_id.as_str() == "local-2"
+                && reason == REPLACED_ORDER_GONE_REASON
+        ),
+        "{events:?}"
+    );
+}
+
 /// A resting bid `local-1` at 100 for 10, accepted at 1.
 fn simulator_with_resting_bid(cancel_latency_to_md_ms: u64) -> OrderBookExchangeSimulator {
     let mut simulator = simulator(0, cancel_latency_to_md_ms);
