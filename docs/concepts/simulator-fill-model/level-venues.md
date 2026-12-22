@@ -34,6 +34,7 @@ trade-through rules. Each venue's measurements:
 - [Crossing and post-only](#crossing-and-post-only)
 - [Trades and the levels they took](#trades-and-the-levels-they-took)
 - [Books That Lead Their Trades](#books-that-lead-their-trades)
+- [Pendle LOB (APY-Keyed Levels)](#pendle-lob-apy-keyed-levels)
 
 ## What the model needs
 
@@ -48,7 +49,7 @@ Venues send their levels one of two ways:
 
 | Kind | Venues | Each book message |
 | --- | --- | --- |
-| Images | Based (partial depth), Binance (20-level partial stream), HelloTrade, Hyperliquid, QFEX, Upbit | Every level the venue shows |
+| Images | Based (partial depth), Binance (20-level partial stream), HelloTrade, Hyperliquid, PENDLELOB (APY-keyed), QFEX, Upbit | Every level the venue shows |
 | Changes | ATLAS, Based (diff-depth stream), Binance (diff-depth stream), Bitget, Bybit, CDC, Coinbase, Extended, Gate, Kalshi, Kraken, Kraken Futures, KuCoin, Lighter, OKX, Polymarket, Travix | The new quantity of each level that moved, after the whole book once on subscribe. Based, Binance, Bitget, Bybit, CDC, Extended, Gate, Kalshi, Kraken, Kraken Futures, KuCoin, Polymarket, and Travix also send an image every minute. |
 
 Binance's recorder has used the diff-depth stream since 2026-10-28; older
@@ -245,3 +246,57 @@ interval for IOC and GTC limits that cross on arrival. They match against the
 book at release. A cancel during the hold removes only the remainder.
 Resting and post-only orders skip the hold. Recordings without the field
 assume zero delay.
+
+## Pendle LOB (APY-Keyed Levels)
+
+On `PENDLELOB`, makers rest off-chain orders at fixed implied APY rather than
+fixed `accountingAsset` prices. As time to maturity `T` shrinks, Pendle's
+Socket.IO server refreshes its cached clock roughly every three minutes and
+shifts every `PT` price level upward (and every `YT` price level downward)
+without any order cancel or replacement. On-chain `PendleLimitRouter`
+`OrderFilledV2` prints execute at exact `block.timestamp`, which can sit up to
+three minutes ahead of the Socket.IO clock and therefore print slightly above
+the resting `PT` price shown in the last snapshot.
+
+To preserve queue identity across clock refreshes and align on-chain fills with
+their resting level, `QueueModel::PendleLob` transforms every level, resting
+order, and trade into a canonical quantized implied-APY key before handing it
+to the shared level-image queue engine:
+
+- **Quantization and cached pricing clock:** implied APY is computed from
+  `(price, expiry_ns - pricing_ts)` using `apy = price^(-YEAR / T) - 1` (using
+  `1 - price` on `YT`) and rounded to `1e-5` (`0.001%` = `0.1 bp` APY, matching
+  `precision_decimal = 3`). While Socket.IO repeats cached prices unchanged
+  between clock refreshes, `pricing_ts` stays anchored at the start of the
+  cached image so unchanged levels never drift across bucket boundaries and
+  replenish consumed liquidity; once prices shift on a refresh, `pricing_ts`
+  advances to the new snapshot timestamp.
+- **Trade pricing and priority:** Replay schedules trades on receive time. The simulator uses the recorded block time to recover trade APY, falling back to receive time for older rows. Within a bucket, it projects resting limits to the trade clock for prints and to the current pricing clock for crossing snapshots. Only marketable orders fill, best price first and FIFO at equal prices.
+- **Queue depth and refreshes:** Each snapshot replaces the full book, including
+  omitted levels beyond the deepest displayed price. Orders join behind public
+  quantity at their exact price. A print clears better depth and consumes up to
+  its size at the printed price. A print outside an order’s limit leaves its
+  queue unchanged. When the pricing clock changes, the simulator matches
+  unchanged and projected prices first. If the remaining slice counts agree
+  within a bucket, it pairs them in price order to allow for clock uncertainty.
+- **Monotonic canonical key:** the bucket maps to `1 / (1 + apy_q)` on `PT`
+  and `apy_q / (1 + apy_q)` on `YT`, strictly preserving price ordering in
+  `(0, 1)` on both sides while keeping `LevelBook` invariant across clock
+  refreshes.
+- **Exact-price depth and marketability:** the `Feed`, strategy orders, PnL
+  marks, and fill reports stay in `accountingAsset` prices. Within each APY
+  bucket, executable quantity is preserved per exact `accountingAsset` price
+  slice. Post-only admission, aggressive execution, and passive crossing fills
+  all apply the same exact-price marketability check (so a bid strictly below
+  an ask in the same APY bucket never fills on an unchanged ask, and an IOC
+  never consumes worse-priced slices at a better price). Resting passive orders
+  execute at their exact submitted `order.price`; crossing GTC and IOC orders
+  fill slice by slice at each slice's exact `accountingAsset` price.
+- **Expiry:** as soon as simulated time reaches or passes `expiry_ns` (`T <= 0`,
+  parsed from the instrument ID), snapshots, trades, and pending submissions or
+  replacements invalidate the book and clear simulated liquidity even without a
+  new snapshot arriving.
+- **Fees and clock:** `default_fee_bps` returns `None` because Pendle's taker
+  fee scales with implied rate and time to maturity, so `fees_bps` must be set
+  explicitly (typically `maker: 0`). Simulation runs on receive time only
+  (`supports_venue_time` is `false`).

@@ -33,6 +33,11 @@ pub(super) enum QueueModel {
     /// level book directly, and passive/resting orders are rejected because
     /// the AMM holds no resting limit orders.
     PendleAmm,
+    /// Pendle Limit Order Book (`PENDLELOB`): resting limit orders live at
+    /// fixed implied APY rather than fixed PT/YT price, so `LevelBook` keys
+    /// levels, trades, and resting queues by canonical APY bucket while
+    /// executing fills at real `accountingAsset` prices.
+    PendleLob(super::pendle_lob::PendleLobModel),
 }
 
 impl QueueModel {
@@ -128,9 +133,20 @@ impl QueueModel {
             })),
             SourceExchange::Univ3 | SourceExchange::Univ4 => Some(Self::Clmm),
             SourceExchange::Pendle => Some(Self::PendleAmm),
+            SourceExchange::PendleLob => super::pendle_lob::PendleLobModel::from_instrument(
+                instrument,
+                LevelFeed {
+                    images: true,
+                    is_kalshi: false,
+                    book_lead_ns: PENDLE_LOB_BOOK_LEAD_NS,
+                    drop_merge_ns: PENDLE_LOB_BOOK_LEAD_NS,
+                    is_kraken_futures: false,
+                    crossing_spares_canceling: false,
+                },
+            )
+            .map(Self::PendleLob),
             // Slipstream has dynamic fees, while Clmm assumes a static rate.
-            SourceExchange::PendleLob
-            | SourceExchange::Slipstream
+            SourceExchange::Slipstream
             | SourceExchange::DatabentoMbo(_)
             | SourceExchange::Other(_) => None,
         }
@@ -149,6 +165,10 @@ const COINBASE_BOOK_LEAD_NS: Timestamp = 100 * NS_PER_MS;
 /// rather than the 380-645 ms perp trade-lag tail so a 20 ms book does not
 /// misclassify genuine cancels as shown trades.
 const GATE_BOOK_LEAD_NS: Timestamp = 200 * NS_PER_MS;
+/// Pendle Limit Order Book publishes Socket.IO book snapshots on a ~4-5 s
+/// cadence while on-chain `OrderFilledV2` logs arrive within ~1 s of block
+/// inclusion, so trades lead the book snapshots (`0` ns book lead).
+const PENDLE_LOB_BOOK_LEAD_NS: Timestamp = 0;
 /// How long a trade on a venue that sends level changes stands in for the
 /// change that will show it. Changes follow their trades within 150 ms on
 /// Bybit, OKX and Lighter, 4 ms on Kraken, and 600 ms on Coinbase. One that never comes was
@@ -480,6 +500,15 @@ impl LevelBook {
     }
 
     pub(super) fn apply_image_with_origin(&mut self, snapshot: &BookSnapshot, recorder: bool) {
+        self.apply_snapshot(snapshot, recorder, self.feed.images);
+    }
+
+    pub(super) fn apply_snapshot(
+        &mut self,
+        snapshot: &BookSnapshot,
+        recorder: bool,
+        partial: bool,
+    ) {
         // A recorder image repeats the latest book, which can still lag
         // prints. An invalidation already resets the book before reseeding.
         if recorder && self.feed.is_kalshi {
@@ -496,7 +525,7 @@ impl LevelBook {
         // what trades took from it since, until an image reaches it again. A
         // venue that sends changes has no such edge: its snapshot is the
         // whole book, so every level it holds is covered.
-        let images = self.feed.images;
+        let images = partial;
         let past_the_edge =
             move |key: &LevelKey| images && !image_reaches(*key, deepest_bid, deepest_ask);
         if self.feed.book_lead_ns > 0 {
@@ -747,6 +776,18 @@ impl LevelBook {
         if quantity <= QTY_EPSILON {
             return;
         }
+        self.apply_print_depth(timestamp, resting_side, price, quantity, batch);
+    }
+
+    // A valid print can clear better levels even if its exact price has no depth.
+    pub(super) fn apply_print_depth(
+        &mut self,
+        timestamp: Timestamp,
+        resting_side: Side,
+        price: f64,
+        quantity: f64,
+        batch: Option<Timestamp>,
+    ) {
         let mut inserted_traded = false;
         let may_have_better = match resting_side {
             Side::Buy => self.best_bid_bound.is_some_and(|b| b > price),
@@ -774,7 +815,7 @@ impl LevelBook {
             }
         }
         let key = LevelKey::new(resting_side, price);
-        if batch.is_some() || self.quantities.contains_key(&key) {
+        if quantity > QTY_EPSILON && (batch.is_some() || self.quantities.contains_key(&key)) {
             self.traded
                 .entry(key)
                 .or_default()
@@ -996,7 +1037,7 @@ impl LevelBook {
         *self.aggressed.entry(key).or_default() += quantity;
     }
 
-    fn aggressed_at(&self, key: LevelKey) -> f64 {
+    pub(super) fn aggressed_at(&self, key: LevelKey) -> f64 {
         self.aggressed.get(&key).copied().unwrap_or(0.0)
     }
 

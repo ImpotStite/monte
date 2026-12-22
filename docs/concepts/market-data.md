@@ -134,7 +134,7 @@ trades relate in time:
 | | Coalesced level books (L2) | Order-by-order books (L3) | AMM pools (drawn levels) |
 | --- | --- | --- | --- |
 | **Data shape** | Aggregate size per price level | Individual orders with order IDs | Pool curve drawn as price levels |
-| **Book vs. trades** | Separate streams. A trade can arrive before the book update it caused. `PENDLELOB` and Pyth Pro publish no trades | Atomic — fills carry the order change they caused | Atomic — swap level changes follow the trade in the same packet |
+| **Book vs. trades** | Separate streams. A trade can arrive before the book update it caused. Pyth Pro publishes no trades; `PENDLELOB` pairs Socket.IO snapshots with optional on-chain `OrderFilledV2` fills | Atomic — fills carry the order change they caused | Atomic — swap level changes follow the trade in the same packet |
 | **Cadence** | Fixed throttle (e.g. 10–500 ms) or per-change | Block time (on-chain) or event time (equity MBO) | Block time |
 | **Book repair** | [Adjust books for trades](#adjusting-books-for-trades) (where trades lead) | [Remove stale orders](#removing-stale-orders-in-order-by-order-sources) | Pool state rebuilt from chain events + minute snapshots |
 | **Venues** | ATLAS, Based, Binance, Bitget, Bybit, CDC, Coinbase, Databento (`MBP-1`, `CMBP-1`, `MBP-10`), Extended, Gate, HelloTrade, Hyperliquid, Kraken, KuCoin, Lighter, OKX, `PENDLELOB`, Polymarket, Pyth Pro, QFEX, Travix, Upbit | Aftermath Perps (`AFPERPS`), Crystal, KURU2, Databento MBO (`XNAS.DBMBO.*`, `ARCX.DBMBO.*`, `BATS.DBMBO.*`, `XNYS.DBMBO.*`, `EDGX.DBMBO.*`), and Kuru (`KURU1`, retired; archived data only) | `PENDLE`, `SLIPSTREAM`, `UNIV3`, `UNIV4` |

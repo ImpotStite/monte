@@ -1,5 +1,6 @@
 //! Configuration loading and startup market resolution for `pendle_lob_recorder`.
 
+use super::fills::{ChainFillConfig, WatchedTarget};
 use crate::clmm::venue::deserialize_non_null_string;
 use crate::onchain::resolve::listed_once;
 use crate::pendle::run::{RecordedKind, expected_for_kind, validate_expected_fields};
@@ -9,6 +10,7 @@ use crate::recorder_common::{
     run_seconds_env,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use monte_venues::evm::chains::MONAD_CHAIN_ID;
 use monte_venues::evm::hex::{address_hex, parse_contract_address};
 use monte_venues::pendle::definition::PendleTokenKind;
 use monte_venues::pendle_lob::{
@@ -21,6 +23,8 @@ use std::path::PathBuf;
 use tokio::time::Duration;
 
 pub(super) const ROOT_DIR: &str = "pendlelob";
+const DEFAULT_FILLS_POLL_MS: u64 = 1_000;
+const MIN_FILLS_POLL_MS: u64 = 50;
 
 fn default_precision_decimal() -> i8 {
     DEFAULT_PRECISION_DECIMAL
@@ -48,6 +52,8 @@ pub(crate) struct RecordedMarket {
 pub(super) struct InstrumentConfig {
     pub(super) chain_id: u64,
     pub(super) market_address: String,
+    pub(super) sy_address: String,
+    pub(super) yt_address: String,
     pub(super) token_kind: PendleTokenKind,
     pub(super) pt_decimals: u8,
     pub(super) precision_decimal: i8,
@@ -67,6 +73,7 @@ pub(super) struct Config {
     /// `PENDLE_LOB_SILENCE_SECONDS`: cap on each room's read deadline.
     pub(super) silence_limit: Duration,
     pub(super) instruments: Vec<InstrumentConfig>,
+    pub(super) fill_chains: Vec<ChainFillConfig>,
 }
 
 /// `PENDLE_LOB_SILENCE_SECONDS`, defaulting to 60s in production and to the
@@ -140,6 +147,8 @@ impl InstrumentConfig {
         Ok(Self {
             chain_id: def.chain_id,
             market_address: def.market_address.clone(),
+            sy_address: def.sy_address.clone(),
+            yt_address: def.yt_address.clone(),
             token_kind: def.token_kind,
             pt_decimals: def.pt_decimals,
             precision_decimal: def.precision_decimal,
@@ -174,6 +183,7 @@ impl Config {
             .iter()
             .map(InstrumentConfig::from_definition)
             .collect::<Result<Vec<_>>>()?;
+        let fill_chains = resolve_fill_chains(&instruments, silence_limit)?;
 
         Ok(Self {
             data_dir,
@@ -183,6 +193,110 @@ impl Config {
             avro_codec,
             silence_limit,
             instruments,
+            fill_chains,
         })
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FillsMode {
+    Disabled,
+    Auto,
+    Required,
+}
+
+fn fills_mode_env() -> Result<FillsMode> {
+    match env_var_any(&["PENDLE_LOB_ENABLE_FILLS"]) {
+        None => Ok(FillsMode::Auto),
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "0" | "false" | "no" => Ok(FillsMode::Disabled),
+            "1" | "true" | "yes" => Ok(FillsMode::Required),
+            other => bail!("PENDLE_LOB_ENABLE_FILLS must be true or false; got {other:?}"),
+        },
+    }
+}
+
+fn fills_poll_interval_env() -> Result<Duration> {
+    match crate::recorder_common::parse_env::<u64>("PENDLE_LOB_FILLS_POLL_MS")? {
+        None => Ok(Duration::from_millis(DEFAULT_FILLS_POLL_MS)),
+        Some(ms) if ms < MIN_FILLS_POLL_MS => {
+            bail!("PENDLE_LOB_FILLS_POLL_MS must be at least {MIN_FILLS_POLL_MS}; got {ms}")
+        }
+        Some(ms) => Ok(Duration::from_millis(ms)),
+    }
+}
+
+fn resolve_fill_chains(
+    instruments: &[InstrumentConfig],
+    silence_limit: Duration,
+) -> Result<Vec<ChainFillConfig>> {
+    let mode = fills_mode_env()?;
+    if mode == FillsMode::Disabled {
+        return Ok(Vec::new());
+    }
+    let poll_interval = fills_poll_interval_env()?;
+    let router_override = match env_var_any(&["PENDLE_LOB_LIMIT_ROUTER"]) {
+        Some(raw) => Some(address_hex(&parse_contract_address(&raw).map_err(
+            |err| anyhow!("PENDLE_LOB_LIMIT_ROUTER {raw:?}: {err}"),
+        )?)),
+        None => None,
+    };
+
+    let mut by_chain: BTreeMap<u64, Vec<WatchedTarget>> = BTreeMap::new();
+    for (idx, inst) in instruments.iter().enumerate() {
+        by_chain
+            .entry(inst.chain_id)
+            .or_default()
+            .push(WatchedTarget {
+                target_index: idx,
+                sy_address: inst.sy_address.clone(),
+                yt_address: inst.yt_address.clone(),
+                pt_decimals: inst.pt_decimals,
+                token_kind: inst.token_kind,
+            });
+    }
+
+    let mut out = Vec::new();
+    for (chain_id, targets) in by_chain {
+        let spec = pendle_lob::validate_chain(chain_id).map_err(|err| anyhow!(err))?;
+        let env_http = env_var_any(&[spec.http_rpc_env]);
+        let env_ws = env_var_any(&[spec.ws_rpc_env]);
+        let (http_url, ws_url) = match (mode, env_http) {
+            (FillsMode::Auto, None) => continue,
+            (_, Some(http)) => (http, env_ws),
+            (FillsMode::Required, None) => {
+                let default_http = spec.default_http_rpc.ok_or_else(|| {
+                    anyhow!(
+                        "{VENUE} chain {chain_id} has no default HTTP RPC; set {}",
+                        spec.http_rpc_env
+                    )
+                })?;
+                (
+                    default_http.to_owned(),
+                    env_ws.or_else(|| spec.default_ws_rpc.map(str::to_owned)),
+                )
+            }
+            (FillsMode::Disabled, _) => unreachable!(),
+        };
+        let limit_router = router_override
+            .clone()
+            .or_else(|| spec.pendle_limit_router.map(str::to_owned))
+            .ok_or_else(|| {
+                anyhow!("{VENUE} chain {chain_id} has no configured PendleLimitRouter address")
+            })?;
+        let max_block_range = if chain_id == MONAD_CHAIN_ID { 100 } else { 400 };
+        let ws_subscribe_timeout = Duration::from_secs(15).min(silence_limit);
+        out.push(ChainFillConfig {
+            chain_id,
+            limit_router,
+            http_url,
+            ws_url,
+            poll_interval,
+            max_block_range,
+            silence_limit,
+            ws_subscribe_timeout,
+            targets,
+        });
+    }
+    Ok(out)
 }

@@ -37,6 +37,16 @@ pub struct SimulatedOrder {
     pub exchange_order_id: VenueOrderId,
     pub side: Side,
     pub price: f64,
+    /// Price key used to track this order inside `LevelBook`. Equals `price` on
+    /// every price-keyed venue, and holds the time-invariant canonical APY key
+    /// on `PENDLELOB`.
+    pub(crate) queue_price: f64,
+    /// Exact public price tracked through Pendle clock refreshes.
+    pub(crate) queue_slice_price: f64,
+    /// Pricing clock timestamp active when `queue_price` was computed (used on
+    /// `PENDLELOB` to project resting quotes at constant implied APY across
+    /// Socket.IO clock refreshes).
+    pub(crate) queue_pricing_ts: Timestamp,
     pub size: f64,
     pub remaining_size: f64,
     /// Kalshi fills still in transit, carried across native amends by receipt time.
