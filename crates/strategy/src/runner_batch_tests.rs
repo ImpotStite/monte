@@ -13,6 +13,9 @@ use monte_signals::SignalRegistry;
 
 #[derive(Default)]
 struct PartialVenue {
+    separate_timestamps: bool,
+    fail_on_poll: bool,
+    batches: usize,
     queued: Vec<TimedOrderEvent>,
     timings: Vec<TimedActionLifecycle>,
     unhealthy: bool,
@@ -31,7 +34,11 @@ impl ExecutionVenue for PartialVenue {
         Vec::new()
     }
     fn poll_with_timing(&mut self) -> Vec<TimedOrderEvent> {
+        self.unhealthy |= self.fail_on_poll;
         std::mem::take(&mut self.queued)
+    }
+    fn events_seen_at_their_timestamp(&self) -> bool {
+        self.separate_timestamps
     }
     fn defers_action_records_until_timing(&self) -> bool {
         true
@@ -46,6 +53,7 @@ impl ExecutionVenue for PartialVenue {
         Ok(())
     }
     fn send_batch(&mut self, requests: &[OrderRequest]) -> Result<(), BatchSendError> {
+        self.batches += 1;
         if self.accepts {
             return Ok(());
         }
@@ -954,8 +962,7 @@ fn pruned_fills_preserve_other_fills_in_the_same_poll_without_sending_orders() {
     assert!(error.to_string().contains("late-b"));
 }
 
-#[test]
-fn shutdown_accounts_for_a_fill_after_failure_without_running_actors() {
+fn pending_order_and_fill() -> (StrategyEngine, PartialVenue, InternalOrderId) {
     let mut engine = engine();
     let requests = engine
         .order_manager
@@ -973,7 +980,7 @@ fn shutdown_accounts_for_a_fill_after_failure_without_running_actors() {
         .unwrap();
     let id = requests[0].internal_order_id().clone();
     let venue = PartialVenue {
-        unhealthy: true,
+        accepts: true,
         queued: vec![
             OrderEvent::Accepted {
                 timestamp: 2,
@@ -996,6 +1003,157 @@ fn shutdown_accounts_for_a_fill_after_failure_without_running_actors() {
         ].into_iter().map(TimedOrderEvent::untimed).collect(),
         ..Default::default()
     };
+    (engine, venue, id)
+}
+
+#[test]
+fn poll_returns_valid_cycles_and_errors_within_and_across_groups() {
+    for separate_timestamps in [false, true] {
+        let (mut engine, mut venue, id) = pending_order_and_fill();
+        engine
+            .order_manager
+            .apply_intents(
+                [monte_actors::OrderIntent::Cancel {
+                    actor_id: "Quoter:runner".into(),
+                    instrument: "KURU1.MONUSDC".into(),
+                    side: Side::Buy,
+                }],
+                2,
+            )
+            .unwrap();
+        venue.separate_timestamps = separate_timestamps;
+        venue.queued.insert(
+            1,
+            TimedOrderEvent::untimed(OrderEvent::Expired {
+                timestamp: 2,
+                internal_order_id: "unknown".into(),
+                transaction_hash: None,
+            }),
+        );
+        venue
+            .queued
+            .push(TimedOrderEvent::untimed(OrderEvent::CancelAccepted {
+                timestamp: 4,
+                internal_order_id: id.clone(),
+                transaction_hash: None,
+            }));
+        venue
+            .queued
+            .push(TimedOrderEvent::untimed(OrderEvent::Expired {
+                timestamp: 5,
+                internal_order_id: "another-unknown".into(),
+                transaction_hash: None,
+            }));
+        let mut runner = StrategyRunner::new(engine, venue, InMemoryPostTradeSink::new());
+        let VenuePoll { cycles, errors } = runner.poll_venue_all();
+        assert_eq!(cycles.len(), 3);
+        assert!(matches!(
+            cycles[0].applied_order_event,
+            Some(OrderEvent::Accepted { .. })
+        ));
+        assert!(matches!(
+            cycles[1].applied_order_event,
+            Some(OrderEvent::Filled { .. })
+        ));
+        assert!(matches!(
+            cycles[2].applied_order_event,
+            Some(OrderEvent::CancelAccepted { .. })
+        ));
+        assert_eq!(errors.len(), 2);
+        for (error, expected) in errors.iter().zip(["unknown", "another-unknown"]) {
+            assert!(matches!(error, StrategyRunnerError::Strategy(
+                OrderManagerError::UnknownOrder(actual)
+            ) if actual == &InternalOrderId::from(expected)));
+        }
+        assert_eq!(runner.venue.batches, 0);
+        assert_eq!(
+            runner.engine.order_manager.live_order(&id).unwrap().status,
+            monte_execution::OrderStatus::Canceled
+        );
+        assert!(runner.poll_venue().unwrap().is_empty());
+        assert_eq!(
+            runner
+                .engine
+                .strategy
+                .position_for_instrument(&"KURU1.MONUSDC".into()),
+            500.
+        );
+    }
+}
+
+#[test]
+fn failure_during_poll_accounts_for_drained_events_without_sending() {
+    let (engine, mut venue, id) = pending_order_and_fill();
+    venue.fail_on_poll = true;
+    let mut runner = StrategyRunner::new(engine, venue, InMemoryPostTradeSink::new());
+    let poll = runner.poll_venue_all();
+    assert!(matches!(
+        poll.errors.as_slice(),
+        [StrategyRunnerError::Venue(_)]
+    ));
+    assert_eq!(poll.cycles.len(), 2);
+    assert_eq!(runner.venue.batches, 0);
+    assert_eq!(
+        runner
+            .engine
+            .order_manager
+            .live_order(&id)
+            .unwrap()
+            .remaining_quantity,
+        500.
+    );
+    assert!(runner.drain_for_shutdown().unwrap().is_empty());
+}
+
+#[test]
+fn sink_error_on_first_response_rolls_back_the_groups_unsent_cancel() {
+    let (mut engine, venue, id) = pending_order_and_fill();
+    // The invalid feed forces a cancel on the last cycle of the group.
+    engine.feed_invalid_since_seen_valid = true;
+    let mut runner = StrategyRunner::new(engine, venue, FailingPostTradeSink);
+    let poll = runner.poll_venue_all();
+    assert_eq!(poll.cycles.len(), 2);
+    assert!(matches!(
+        poll.cycles[1].order_requests.as_slice(),
+        [OrderRequest::Cancel(_)]
+    ));
+    assert_eq!(poll.errors.len(), 2);
+    assert_eq!(runner.venue.batches, 0);
+    let order = runner.engine.order_manager.live_order(&id).unwrap();
+    assert_eq!(order.status, monte_execution::OrderStatus::Resting);
+    assert_eq!(order.remaining_quantity, 500.);
+}
+
+#[test]
+fn broken_sink_cannot_suppress_a_later_fill() {
+    let (engine, mut venue, id) = pending_order_and_fill();
+    venue.separate_timestamps = true;
+    let mut runner = StrategyRunner::new(engine, venue, FailingPostTradeSink);
+    let poll = runner.poll_venue_all();
+    assert_eq!(poll.cycles.len(), 2);
+    assert!(matches!(
+        poll.errors.as_slice(),
+        [
+            StrategyRunnerError::PostTrade("disk full"),
+            StrategyRunnerError::PostTrade("disk full")
+        ]
+    ));
+    assert_eq!(runner.venue.batches, 0);
+    assert_eq!(
+        runner
+            .engine
+            .order_manager
+            .live_order(&id)
+            .unwrap()
+            .remaining_quantity,
+        500.
+    );
+}
+
+#[test]
+fn shutdown_accounts_for_a_fill_after_failure_without_running_actors() {
+    let (engine, mut venue, id) = pending_order_and_fill();
+    venue.unhealthy = true;
     let mut runner = StrategyRunner::new(engine, venue, InMemoryPostTradeSink::new());
     assert!(runner.poll_venue().is_err());
     let cycles = runner.drain_for_shutdown().unwrap();

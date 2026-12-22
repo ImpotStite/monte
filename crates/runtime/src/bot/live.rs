@@ -1177,12 +1177,17 @@ impl<V: LiveVenue> LiveRuntime<V> {
     }
 
     fn poll_venue(&mut self) -> Result<Vec<StrategyEngineOrderEventCycle>, CliError> {
-        self.runner
-            .poll_venue()
-            .inspect(|cycles| {
-                self.record_order_event_cycles(cycles);
-            })
-            .map_err(|error| CliError::Live(format!("{error:?}")))
+        // A worker failure can coincide with late fills for pruned orders.
+        // Their reconciliation details are only available in this poll.
+        let poll = self.runner.poll_venue_all();
+        match poll.errors.as_slice() {
+            [] => {
+                self.record_order_event_cycles(&poll.cycles);
+                Ok(poll.cycles)
+            }
+            [error] => Err(CliError::Live(format!("{error:?}"))),
+            errors => Err(CliError::Live(format!("{errors:?}"))),
+        }
     }
 
     fn request_shutdown_cancels(

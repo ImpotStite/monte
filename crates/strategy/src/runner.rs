@@ -60,6 +60,37 @@ pub enum StrategyRunnerError<SinkError> {
     PostTrade(SinkError),
 }
 
+/// Successfully processed events and errors from a single venue poll.
+/// A cycle records accounting, not proof that its requests were sent.
+#[derive(Debug)]
+#[must_use]
+pub struct VenuePoll<SinkError> {
+    pub cycles: Vec<StrategyEngineOrderEventCycle>,
+    pub errors: Vec<StrategyRunnerError<SinkError>>,
+}
+
+impl<E> VenuePoll<E> {
+    fn new() -> Self {
+        Self {
+            cycles: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
+
+    fn record(&mut self, result: Result<(), StrategyRunnerError<E>>) {
+        if let Err(error) = result {
+            self.errors.push(error);
+        }
+    }
+
+    fn into_result(self) -> Result<Vec<StrategyEngineOrderEventCycle>, StrategyRunnerError<E>> {
+        match self.errors.into_iter().next() {
+            Some(error) => Err(error),
+            None => Ok(self.cycles),
+        }
+    }
+}
+
 impl<SinkError> From<OrderManagerError> for StrategyRunnerError<SinkError> {
     fn from(error: OrderManagerError) -> Self {
         Self::Strategy(error)
@@ -346,7 +377,9 @@ where
         events: Vec<OrderEvent>,
     ) -> Result<Vec<StrategyEngineOrderEventCycle>, StrategyRunnerError<S::Error>> {
         let timed_events = events.into_iter().map(TimedOrderEvent::untimed).collect();
-        self.on_timed_order_events(timed_events, None)
+        let mut poll = VenuePoll::new();
+        self.apply_timed_order_events(timed_events, None, &mut poll);
+        poll.into_result()
     }
 
     pub fn on_order_events_with_context(
@@ -356,20 +389,23 @@ where
         books: &BTreeMap<InstrumentId, BookEvent>,
     ) -> Result<Vec<StrategyEngineOrderEventCycle>, StrategyRunnerError<S::Error>> {
         let timed_events = events.into_iter().map(TimedOrderEvent::untimed).collect();
-        self.on_timed_order_events(timed_events, Some((fair_values, books)))
+        let mut poll = VenuePoll::new();
+        self.apply_timed_order_events(timed_events, Some((fair_values, books)), &mut poll);
+        poll.into_result()
     }
 
     /// Every event of a group is applied before the Actors run once; the
     /// responses are then written in order, each with its own timing.
-    fn on_timed_order_events(
+    fn apply_timed_order_events(
         &mut self,
         timed_events: Vec<TimedOrderEvent>,
         context: Option<(
             &BTreeMap<SignalId, SignalSnapshot>,
             &BTreeMap<InstrumentId, BookEvent>,
         )>,
-    ) -> Result<Vec<StrategyEngineOrderEventCycle>, StrategyRunnerError<S::Error>> {
-        let mut cycles = Vec::with_capacity(timed_events.len());
+        poll: &mut VenuePoll<S::Error>,
+    ) {
+        poll.cycles.reserve(timed_events.len());
         for group in self.seen_together(timed_events) {
             let (events, timings): (Vec<_>, Vec<_>) = group
                 .into_iter()
@@ -380,38 +416,40 @@ where
                     )
                 })
                 .unzip();
-            let group_cycles = match self.engine.process_order_group(events, context) {
-                Ok(cycles) => cycles,
-                Err(failure) => {
-                    // Preserve the other fills in a drained poll without sending orders.
-                    for (cycle, (timing, follows)) in failure.cycles.iter().zip(timings) {
-                        self.write_order_event_cycle_post_trade_records(
-                            cycle,
-                            self.complete_response_timing(timing),
-                            follows,
-                        )?;
+            // Once a group fails, the remaining events still belong to us,
+            // but the position may be incomplete. Only account for them.
+            let group_cycles =
+                match self
+                    .engine
+                    .process_order_group(events, context, poll.errors.is_empty())
+                {
+                    Ok(cycles) => cycles,
+                    Err(failure) => {
+                        poll.errors.push(failure.error.into());
+                        failure.cycles
                     }
-                    return Err(failure.error.into());
+                };
+            for (cycle, (timing, follows)) in group_cycles.into_iter().zip(timings) {
+                // Failed events occupy their timing slot, not a returned cycle.
+                if cycle.response_order_event.is_none() {
+                    continue;
                 }
-            };
-            for (index, (cycle, (timing, venue_ts_follows))) in
-                group_cycles.iter().zip(timings).enumerate()
-            {
                 let timing = self.complete_response_timing(timing);
-                if let Err(error) = self.handle_order_event_cycle_outputs_with_timing(
-                    cycle,
-                    timing,
-                    venue_ts_follows,
-                ) {
-                    for remaining in group_cycles[index + 1..].iter().rev() {
-                        self.engine.revert_unsent_requests(&remaining.order_requests);
-                    }
-                    return Err(error);
+                if poll.errors.is_empty() {
+                    poll.record(
+                        self.handle_order_event_cycle_outputs_with_timing(&cycle, timing, follows),
+                    );
+                } else {
+                    // A previous response write may have failed before the
+                    // group's final cycle, which owns all its requests.
+                    self.engine.revert_unsent_requests(&cycle.order_requests);
+                    poll.record(
+                        self.write_order_event_cycle_post_trade_records(&cycle, timing, follows),
+                    );
                 }
+                poll.cycles.push(cycle);
             }
-            cycles.extend(group_cycles);
         }
-        Ok(cycles)
     }
 
     /// `events` split into the groups the strategy sees at once: one, from a
@@ -436,7 +474,31 @@ where
     pub fn poll_venue(
         &mut self,
     ) -> Result<Vec<StrategyEngineOrderEventCycle>, StrategyRunnerError<S::Error>> {
-        self.poll_venue_inner(None)
+        self.poll_venue_inner(None).into_result()
+    }
+
+    /// Like `poll_venue`, but also expose applied cycles when a poll fails.
+    /// A preflight failure leaves the queue for shutdown. After draining,
+    /// account for every remaining event without trading after an error.
+    pub fn poll_venue_all(&mut self) -> VenuePoll<S::Error> {
+        let mut poll = self.poll_venue_inner(None);
+        // The Result API preserves the engine's grouped error. Here callers
+        // can inspect each failure individually, in venue order.
+        if !poll.errors.is_empty() {
+            let errors = std::mem::take(&mut poll.errors);
+            for error in errors {
+                match error {
+                    StrategyRunnerError::Strategy(OrderManagerError::MultipleOrderErrors(
+                        group,
+                    )) => {
+                        poll.errors
+                            .extend(group.into_iter().map(StrategyRunnerError::Strategy));
+                    }
+                    other => poll.errors.push(other),
+                }
+            }
+        }
+        poll
     }
 
     pub fn poll_venue_with_context(
@@ -445,6 +507,7 @@ where
         books: &BTreeMap<InstrumentId, BookEvent>,
     ) -> Result<Vec<StrategyEngineOrderEventCycle>, StrategyRunnerError<S::Error>> {
         self.poll_venue_inner(Some((fair_values, books)))
+            .into_result()
     }
 
     fn poll_venue_inner(
@@ -453,26 +516,37 @@ where
             &BTreeMap<SignalId, SignalSnapshot>,
             &BTreeMap<InstrumentId, BookEvent>,
         )>,
-    ) -> Result<Vec<StrategyEngineOrderEventCycle>, StrategyRunnerError<S::Error>> {
+    ) -> VenuePoll<S::Error> {
+        let mut poll = VenuePoll::new();
         // Before the health check: a venue that has failed can still have
         // timed requests whose records are waiting.
-        self.write_ready_deferred_action_records()?;
-        self.write_venue_timed_responses()?;
-        self.venue.check_health()?;
-        let mut cycles = Vec::new();
+        let ready = self
+            .write_ready_deferred_action_records()
+            .and_then(|()| self.write_venue_timed_responses())
+            .and_then(|()| self.venue.check_health().map_err(Into::into));
+        if let Err(error) = ready {
+            poll.errors.push(error);
+            return poll;
+        }
         let timed_events = self.venue.poll_with_timing();
         // With no events there is nothing to write records ahead of and nothing
         // sent, so the read above covers this poll.
         if !timed_events.is_empty() {
             // A timing that arrived since that read can be for one of these
             // events, and its action record goes before the event's response.
-            self.write_ready_deferred_action_records()?;
-            cycles = self.on_timed_order_events(timed_events, context)?;
-            self.write_ready_deferred_action_records()?;
-            self.write_venue_timed_responses()?;
+            poll.record(self.write_ready_deferred_action_records());
+            let health = self.venue.check_health();
+            let healthy = health.is_ok();
+            poll.record(health.map_err(Into::into));
+            self.apply_timed_order_events(timed_events, context, &mut poll);
+            poll.record(self.write_ready_deferred_action_records());
+            poll.record(self.write_venue_timed_responses());
+            if !healthy {
+                return poll;
+            }
         }
-        self.venue.check_health()?;
-        Ok(cycles)
+        poll.record(self.venue.check_health().map_err(Into::into));
+        poll
     }
 
     /// Account for all delivered events, even after a worker latches failure.

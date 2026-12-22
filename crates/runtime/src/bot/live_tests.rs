@@ -16,6 +16,7 @@ struct ThreadedVenueState {
     /// Returned by the next poll on its own, ahead of `events`.
     first_poll: Vec<OrderEvent>,
     failure: Option<ExecutionError>,
+    failure_on_poll: Option<ExecutionError>,
     panic_on_cancel: bool,
     sweeps: usize,
 }
@@ -49,6 +50,9 @@ impl ExecutionVenue for ThreadedVenue {
 
     fn poll(&mut self) -> Vec<OrderEvent> {
         let mut state = self.state();
+        if let Some(error) = state.failure_on_poll.take() {
+            state.failure = Some(error);
+        }
         if !state.first_poll.is_empty() {
             return std::mem::take(&mut state.first_poll);
         }
@@ -143,6 +147,47 @@ fn venue_events_are_taken_while_the_feed_is_quiet() {
             .all(|status| *status == OrderStatus::Resting)
     );
     assert_eq!(stats.order_event_cycles, submitted.len() as u64);
+}
+
+#[test]
+fn venue_failure_during_poll_preserves_pruned_fill_details() {
+    let venue = ThreadedVenue::default();
+    let mut runtime = quoting_runtime(&venue);
+    let id = venue.state().submitted[0].clone();
+    let manager = &mut runtime.runner.engine.order_manager;
+    let order = manager.orders()[&id].clone();
+    manager
+        .apply_order_event(OrderEvent::Expired {
+            timestamp: now_timestamp_ns(),
+            internal_order_id: id.clone(),
+            transaction_hash: None,
+        })
+        .unwrap();
+    let now = manager.next_unfilled_prune_ns().unwrap();
+    manager.prune_ended_unfilled(now);
+    assert!(manager.live_order(&id).is_none());
+
+    venue.state().events = ["late-a", "late-b"]
+        .into_iter()
+        .map(|fill_id| OrderEvent::Filled {
+            timestamp: now,
+            internal_order_id: id.clone(),
+            fill_id: fill_id.to_owned(),
+            liquidity: monte_execution::FillLiquidity::Passive,
+            side: order.side,
+            price: order.price,
+            quantity: order.remaining_quantity / 2.0,
+            fee_quote: 0.0,
+            transaction_hash: None,
+            left_book: false,
+        })
+        .collect();
+    venue.state().failure_on_poll = Some(ExecutionError::new("worker failed"));
+
+    let error = drain_venue(&mut runtime, &mut ShadowLiveStats::default()).unwrap_err();
+    for detail in ["worker failed", "late-a", "late-b"] {
+        assert!(error.to_string().contains(detail), "{error}");
+    }
 }
 
 /// A venue that fails while the feed is quiet stops the run then, not at the

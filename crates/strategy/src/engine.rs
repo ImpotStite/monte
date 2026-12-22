@@ -182,15 +182,6 @@ pub(crate) struct OrderEventGroupFailure {
     pub cycles: Vec<StrategyEngineOrderEventCycle>,
 }
 
-impl From<OrderManagerError> for OrderEventGroupFailure {
-    fn from(error: OrderManagerError) -> Self {
-        Self {
-            error,
-            cycles: Vec::new(),
-        }
-    }
-}
-
 /// The order intents a cycle acted on, the requests they became, and their
 /// action records.
 #[derive(Default)]
@@ -919,7 +910,7 @@ impl StrategyEngine {
         &mut self,
         events: Vec<OrderEvent>,
     ) -> Result<Vec<StrategyEngineOrderEventCycle>, OrderManagerError> {
-        self.process_order_group(events, None)
+        self.process_order_group(events, None, true)
             .map_err(|failure| failure.error)
     }
 
@@ -938,7 +929,7 @@ impl StrategyEngine {
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,
     ) -> Result<Vec<StrategyEngineOrderEventCycle>, OrderManagerError> {
-        self.process_order_group(events, Some((fair_values, books)))
+        self.process_order_group(events, Some((fair_values, books)), true)
             .map_err(|failure| failure.error)
     }
 
@@ -949,6 +940,7 @@ impl StrategyEngine {
             &BTreeMap<SignalId, SignalSnapshot>,
             &BTreeMap<InstrumentId, BookEvent>,
         )>,
+        run_actors: bool,
     ) -> Result<Vec<StrategyEngineOrderEventCycle>, OrderEventGroupFailure> {
         let snapshots;
         let aggregate;
@@ -973,16 +965,11 @@ impl StrategyEngine {
         for event in events {
             let (cycle, actor_order_event) = match self.apply_order_event(event, fair_values, books) {
                 Ok(applied) => applied,
-                Err(error @ OrderManagerError::PrunedOrderFill { .. }) => {
+                Err(error) => {
                     errors.push(error);
                     // Keep subsequent responses aligned with their venue timings.
                     cycles.push(StrategyEngineOrderEventCycle::default());
                     continue;
-                }
-                Err(error) if errors.is_empty() => return Err(error.into()),
-                Err(error) => {
-                    errors.push(error);
-                    break;
                 }
             };
             if let Some(applied_order_event) = &cycle.applied_order_event {
@@ -1003,6 +990,10 @@ impl StrategyEngine {
                 OrderManagerError::MultipleOrderErrors(errors)
             };
             return Err(OrderEventGroupFailure { error, cycles });
+        }
+        if !run_actors {
+            self.sync_resting_orders_if_dirty();
+            return Ok(cycles);
         }
         if let Some(last_applied) = last_applied {
             let timestamp = last_applied.timestamp();
@@ -1033,7 +1024,11 @@ impl StrategyEngine {
             record_profile_counter(&mut self.profile.actor_intents, actor_start);
             #[cfg(feature = "profiling")]
             let order_manager_start = profile_start(self.profile.enabled());
-            let order_requests = self.apply_intents_with_books(order_intents.clone(), timestamp, books)?;
+            let order_requests =
+                match self.apply_intents_with_books(order_intents.clone(), timestamp, books) {
+                    Ok(requests) => requests,
+                    Err(error) => return Err(OrderEventGroupFailure { error, cycles }),
+                };
             #[cfg(feature = "profiling")]
             record_profile_counter(
                 &mut self.profile.order_manager_apply_intents,
