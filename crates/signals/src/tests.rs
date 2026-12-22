@@ -724,6 +724,89 @@ fn validation_registry_includes_custom_signal_types() {
 }
 
 #[test]
+fn silent_feed_updates_can_request_one_cleanup_per_packet() {
+    struct Probe {
+        id: SignalId,
+        instrument: InstrumentId,
+        pending: bool,
+        calls: usize,
+    }
+
+    impl Signal for Probe {
+        fn id(&self) -> &SignalId {
+            &self.id
+        }
+        fn dependencies(&self) -> &[SignalId] {
+            &[]
+        }
+        fn book_update_subscriptions(&self) -> &[InstrumentId] {
+            std::slice::from_ref(&self.instrument)
+        }
+        fn after_packet_subscribed(&self) -> bool {
+            true
+        }
+        fn after_packet_only_when_updated(&self) -> bool {
+            true
+        }
+        fn needs_after_packet_cleanup(&self) -> bool {
+            self.pending
+        }
+        fn on_book_update(&mut self, _: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
+            self.pending = event.is_synthetic;
+            SignalUpdate::none()
+        }
+        fn on_after_packet(&mut self, _: &SignalContext) -> SignalUpdate {
+            self.pending = false;
+            self.calls += 1;
+            SignalUpdate {
+                value_dirty: true,
+                validity_changed: false,
+            }
+        }
+        fn value(&self) -> SignalValue {
+            SignalValue::Number(self.calls as f64)
+        }
+        fn is_valid(&self) -> bool {
+            true
+        }
+    }
+
+    let mut registry = SignalRegistry::with_builtins();
+    registry.register("Probe", |config| {
+        Ok(Box::new(Probe {
+            id: required_id(config)?,
+            instrument: InstrumentId::from("EX.A"),
+            pending: false,
+            calls: 0,
+        }))
+    });
+    let configs = [signal_config("Probe:a", "Probe", vec![])];
+    let mut graph = SignalGraph::from_configs(&configs, &registry).unwrap();
+    let mut feed = Feed::new("EX.A");
+    graph.apply_feed_subscriptions(&mut feed);
+    // A second graph must resolve the same subscriptions by ID.
+    let mut other = SignalGraph::from_configs(&configs, &registry).unwrap();
+    for graph in [&mut graph, &mut other] {
+        let ordinary = FeedBookUpdate::new(&feed, BookUpdate::new(1, Side::Buy, 99.0, 0.0, 1.0));
+        assert!(graph.on_book_update(&ordinary).is_empty());
+        assert!(graph.on_after_packet().is_empty());
+        for ts in [2, 3] {
+            assert!(
+                graph
+                    .on_book_update(&FeedBookUpdate::synthetic(&feed, ts))
+                    .is_empty()
+            );
+        }
+        assert_eq!(graph.on_after_packet().len(), 1);
+        assert!(graph.on_after_packet().is_empty());
+        assert_eq!(
+            graph.signal_value(&SignalId::from("Probe:a")),
+            Some(SignalValue::Number(1.0))
+        );
+    }
+}
+
+#[test]
 fn after_packet_only_when_updated_runs_when_dirtied_by_dependency_propagation() {
     struct DepResetImpulse {
         id: SignalId,

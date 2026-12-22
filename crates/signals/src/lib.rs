@@ -151,9 +151,17 @@ pub trait Signal {
 
     /// When `true` (and [`Self::after_packet_subscribed`] is `true`), the graph
     /// only invokes [`Self::on_after_packet`] for packets in which this signal
-    /// reported a value or validity change. Suitable for impulse signals whose
-    /// `on_after_packet` only resets what they published during the packet.
+    /// reported a value or validity change or explicitly requested cleanup
+    /// via [`Self::needs_after_packet_cleanup`].
     fn after_packet_only_when_updated(&self) -> bool {
+        false
+    }
+
+    /// Called after a feed callback returns no changes, only for subscribers
+    /// that opt into [`Self::after_packet_only_when_updated`]. Return true to
+    /// schedule [`Self::on_after_packet`] without notifying dependents now.
+    /// Multiple requests in the same packet schedule just one callback.
+    fn needs_after_packet_cleanup(&self) -> bool {
         false
     }
 
@@ -409,8 +417,7 @@ pub struct SignalGraph {
     /// Indexed by signal index: true when a signal is `after_packet_subscribed()`
     /// and opted into `after_packet_only_when_updated()`.
     after_packet_on_update: Vec<bool>,
-    /// Signals with `after_packet_on_update[index] == true` that reported a
-    /// value or validity change during the current packet.
+    /// Update-only subscribers that published a change or requested cleanup.
     dirty_after_packet: PendingSignals,
     before_end_of_packet_subscribers: Vec<usize>,
     time_clock_subscribers: Vec<usize>,
@@ -1257,6 +1264,10 @@ impl SignalGraph {
                         .feed_record_update
                         .record(phase_start.elapsed());
                 }
+            } else if self.after_packet_on_update[index]
+                && self.signals[index].needs_after_packet_cleanup()
+            {
+                self.dirty_after_packet.insert(index);
             }
         }
 
@@ -1337,6 +1348,10 @@ impl SignalGraph {
                         .feed_record_update
                         .record(phase_start.elapsed());
                 }
+            } else if self.after_packet_on_update[index]
+                && self.signals[index].needs_after_packet_cleanup()
+            {
+                self.dirty_after_packet.insert(index);
             }
         }
 

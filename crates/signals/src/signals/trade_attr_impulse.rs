@@ -58,6 +58,10 @@ impl Signal for TradeAttrImpulseSignal {
         true
     }
 
+    fn after_packet_only_when_updated(&self) -> bool {
+        true
+    }
+
     fn on_trade_update(&mut self, _ctx: &SignalContext, event: &FeedTradeUpdate) -> SignalUpdate {
         let side = side_sign(event.update.side);
         let next = match self.attr {
