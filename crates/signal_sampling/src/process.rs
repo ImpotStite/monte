@@ -262,6 +262,8 @@ pub(crate) struct SignalSamplingProcess {
     csv_row_capacity: usize,
     /// One per output Signal, in `signal_indices` order.
     cell_caches: Vec<CellCache>,
+    cached_signals: String,
+    cached_numbers: bool,
     /// Each lookahead's Signal index, `None` if the graph lacks it, and its
     /// cell cache, in `lookaheads` order.
     lookahead_signal_indices: Vec<Option<usize>>,
@@ -630,6 +632,8 @@ impl SignalSamplingProcess {
             signal_ids,
             signal_indices: None,
             csv_row_capacity: 0,
+            cached_signals: String::new(),
+            cached_numbers: false,
             cell_caches: Vec::new(),
             lookahead_signal_indices: Vec::new(),
             lookahead_cell_caches: Vec::new(),
@@ -855,7 +859,7 @@ impl SignalSamplingProcess {
             && tick.timestamp_ns < self.end_ns
             && self.sampler_fired_buf.iter().any(|fired| *fired)
         {
-            self.append_row(tick.timestamp_ns, engine);
+            self.append_sample(tick.timestamp_ns, engine, true);
         }
         if tick.has_time_clock() {
             let cleanup_notifications = engine.on_time_clock_cleanup();
@@ -1110,6 +1114,10 @@ impl SignalSamplingProcess {
     }
 
     fn append_row(&mut self, timestamp_ns: Timestamp, engine: &MarketDataEngine) {
+        self.append_sample(timestamp_ns, engine, false);
+    }
+
+    fn append_sample(&mut self, timestamp_ns: Timestamp, engine: &MarketDataEngine, clock: bool) {
         use std::fmt::Write as _;
 
         #[cfg(feature = "profiling")]
@@ -1139,9 +1147,35 @@ impl SignalSamplingProcess {
             .signal_indices
             .as_ref()
             .expect("output signal indices are resolved");
-        for (index, cache) in signal_indices.iter().zip(&mut self.cell_caches) {
-            csv_prefix.push(',');
-            cache.write(&mut csv_prefix, engine.signal_snapshot_by_index(*index));
+        // Clock rows often repeat every numeric cell. Require an exact
+        // match, including validity and the sign of zero. Event samples
+        // change frequently, so write them once and invalidate the group.
+        if !clock {
+            self.cached_numbers = false;
+            for (index, cache) in signal_indices.iter().zip(&mut self.cell_caches) {
+                csv_prefix.push(',');
+                cache.write(&mut csv_prefix, engine.signal_snapshot_by_index(*index));
+            }
+        } else if self.cached_numbers
+            && signal_indices
+                .iter()
+                .zip(&self.cell_caches)
+                .all(|(index, cache)| cache.matches_number(engine.signal_snapshot_by_index(*index)))
+        {
+            csv_prefix.push_str(&self.cached_signals);
+        } else {
+            self.cached_numbers = true;
+            let start = csv_prefix.len();
+            for (index, cache) in signal_indices.iter().zip(&mut self.cell_caches) {
+                csv_prefix.push(',');
+                let snapshot = engine.signal_snapshot_by_index(*index);
+                cache.write(&mut csv_prefix, snapshot);
+                self.cached_numbers &= cache.matches_number(snapshot);
+            }
+            if self.cached_numbers {
+                self.cached_signals.clear();
+                self.cached_signals.push_str(&csv_prefix[start..]);
+            }
         }
         self.csv_row_capacity = self.csv_row_capacity.max(csv_prefix.len());
         #[cfg(feature = "profiling")]

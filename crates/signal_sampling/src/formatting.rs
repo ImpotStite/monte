@@ -436,6 +436,14 @@ pub(crate) struct CellCache {
 }
 
 impl CellCache {
+    // Only numeric cells populate this cache. Other kinds require rendering.
+    pub(crate) fn matches_number(&self, snapshot: Option<&SignalSnapshot>) -> bool {
+        matches!(snapshot, Some(SignalSnapshot {
+            value: SignalValue::Number(value),
+            is_valid: true,
+        }) if self.bits == Some(value.to_bits()))
+    }
+
     /// Appends [`write_signal_snapshot`]'s text for `snapshot` to `out`.
     pub(crate) fn write(&mut self, out: &mut String, snapshot: Option<&SignalSnapshot>) {
         match snapshot.filter(|snapshot| snapshot.is_valid) {
@@ -473,6 +481,26 @@ mod tests {
         CellCache, write_number, write_number_exact, write_number_reparsed, write_signal_snapshot,
     };
     use monte_signals::{SignalSnapshot, SignalValue};
+
+    #[test]
+    fn section_reuse_requires_valid_numeric_cells_with_identical_bits() {
+        let number = |value, is_valid| SignalSnapshot {
+            value: SignalValue::Number(value),
+            is_valid,
+        };
+        let mut cache = CellCache::default();
+        let zero = number(0.0, true);
+        assert!(!cache.matches_number(Some(&zero)));
+        cache.write(&mut String::new(), Some(&zero));
+        assert!(cache.matches_number(Some(&zero)));
+        assert!(!cache.matches_number(Some(&number(-0.0, true))));
+        assert!(!cache.matches_number(Some(&number(0.0, false))));
+        assert!(!cache.matches_number(None));
+        assert!(!cache.matches_number(Some(&SignalSnapshot {
+            value: SignalValue::Integer(0),
+            is_valid: true,
+        })));
+    }
 
     #[test]
     fn a_cached_cell_writes_what_formatting_the_snapshot_writes() {
