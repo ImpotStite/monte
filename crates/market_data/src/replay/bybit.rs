@@ -12,7 +12,7 @@ use super::recorded_markets::find_market_dir;
 
 const ARCHIVE: LevelArchive = LevelArchive {
     trade_side: ArchivedTradeSide::Aggressor,
-    // The venue's trades all printed on the book.
+    // Preserve block and RPI prints for signals. Their flags exclude book impact.
     book_trade_type: None,
     // The recorder archives its merged book every minute. A recording from
     // before it merged depths (2026-10-29) holds a venue snapshot only where

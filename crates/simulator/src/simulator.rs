@@ -751,9 +751,7 @@ impl OrderBookExchangeSimulator {
         ) {
             match &update.payload {
                 // Off-book prints neither consume depth nor cross resting orders.
-                MarketDataUpdatePayload::PublicTrade(
-                    monte_feed::PublicTradeUpdate::KalshiBlock(_),
-                ) => return,
+                MarketDataUpdatePayload::PublicTrade(trade) if !trade.is_book_trade() => return,
                 MarketDataUpdatePayload::Level(LevelUpdate::BookUpdate(change)) => {
                     self.apply_level_changes(
                         change.timestamp,

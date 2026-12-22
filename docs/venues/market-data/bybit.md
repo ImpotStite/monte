@@ -18,6 +18,7 @@ Live-only merged multi-depth level-book and trade feed for Bybit spot and linear
 | **Tardis support** | [Yes](tardis.md) |
 
 ::: warning Watch out
+- Block and RPI prints reach trade signals in live trading and replay. They leave visible depth and simulated queues unchanged. Prints without either flag retain normal book impact.
 - **No Retail Price Improvement (RPI) orders:** none of the recorded depths include `orderbook.rpi` (and SBE `ob.rpi.1.sbe` drops its RPI fields, recording only normal bid/ask liquidity). RPI accounts for up to half the best-level size on BTC/ETH spot and most of it on MON, but fills only against retail orders from Bybit's own interface and cannot be taken by API orders.
 - **Pre-2026-10-29 recordings used `orderbook.50` alone with no minute images:** replay outside 15 minutes of a subscribe builds its book from level updates (`LEVEL_UPDATES_TO_SEED`) rather than seeding from a full image.
 - **Live-only:** a stopped recorder leaves a permanent gap that only an independent recording can fill.

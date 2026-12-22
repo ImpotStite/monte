@@ -975,12 +975,14 @@ impl MarketDataEngine {
                     TradeOrderUpdate::Crystal(u) => (u.order_book_update, u.trade_update),
                 };
                 self.apply_order_book_update_inner(instrument, order, evidence, true, out);
-                self.apply_trade_update(instrument, trade, None, NO_EVIDENCE, out);
+                self.apply_trade_update(instrument, trade, true, None, NO_EVIDENCE, out);
             }
             MarketDataUpdatePayload::PublicTrade(trade) => {
+                let book_trade = trade.is_book_trade();
                 self.apply_trade_update(
                     instrument,
                     trade.into_trade_update(),
+                    book_trade,
                     Some(&update.header),
                     evidence,
                     out,
@@ -990,6 +992,7 @@ impl MarketDataEngine {
                 self.apply_trade_update(
                     instrument,
                     trade,
+                    true,
                     Some(&update.header),
                     evidence,
                     out,
@@ -1038,6 +1041,7 @@ impl MarketDataEngine {
         self.apply_trade_update(
             instrument,
             update,
+            true,
             None,
             evidence,
             &mut CycleSink::cycles(cycles),
@@ -1048,6 +1052,7 @@ impl MarketDataEngine {
         &mut self,
         instrument: FeedIndex,
         update: TradeUpdate,
+        book_trade: bool,
         header: Option<&crate::market_data::MarketUpdateHeader>,
         evidence: [Option<CrossingEvidence>; 2],
         out: &mut CycleSink<'_>,
@@ -1061,14 +1066,17 @@ impl MarketDataEngine {
         #[cfg(feature = "profiling")]
         let mut feed_mutate_elapsed: Option<Duration> = None;
         let (book_cleaned, removals) = {
-            let clean_book = self
-                .feeds
-                .should_apply_trade_impact_at(instrument, header);
+            let clean_book =
+                book_trade && self.feeds.should_apply_trade_impact_at(instrument, header);
             let feed = self.feeds.at_mut(instrument);
             #[cfg(feature = "profiling")]
             let mutate_start = profiling_enabled.then(Instant::now);
             let mut book_cleaned = clean_book && feed.apply_trade_impact(&update);
-            let removals = remove_stale_orders(feed, update.timestamp, evidence);
+            let removals = remove_stale_orders(
+                feed,
+                update.timestamp,
+                if book_trade { evidence } else { NO_EVIDENCE },
+            );
             book_cleaned |= !removals.is_empty();
             #[cfg(feature = "profiling")]
             if let Some(mutate_start) = mutate_start {
@@ -2008,6 +2016,35 @@ mod aggregate_books_for_tests {
             asks: vec![FeedBookLevel::aggregate(101.0, 2.0)],
             curves: None,
         });
+    }
+
+    #[test]
+    fn bybit_off_book_prints_leave_depth_for_the_next_book_trade() {
+        use monte_core::Side;
+        use monte_feed::{BybitTradeUpdate, PublicTradeUpdate};
+        let instrument = "BYBIT.BTCUSDTP";
+        let mut engine = engine(&[instrument]);
+        seed(&mut engine, instrument);
+        for (ts, price, block_trade, rpi, remaining) in [
+            (2, 102.0, Some(true), None, 2.0),
+            (3, 101.0, Some(false), Some(true), 2.0),
+            (4, 101.0, None, None, 1.5),
+            (5, 101.0, Some(false), Some(false), 1.0),
+        ] {
+            let cycles = engine.on_update(MarketDataUpdate::public_trade_update(
+                instrument,
+                PublicTradeUpdate::Bybit(BybitTradeUpdate {
+                    trade_update: TradeUpdate::new(ts, Side::Buy, price, 0.5),
+                    block_trade,
+                    rpi,
+                }),
+            ));
+            assert!(!cycles.is_empty());
+            assert_eq!(
+                engine.book_quantity_at(&instrument.into(), Side::Sell, 101.0),
+                remaining
+            );
+        }
     }
 
     /// Only the named instruments with book data, each once, matching what

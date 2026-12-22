@@ -237,6 +237,16 @@ pub enum PublicTradeUpdate {
 }
 
 impl PublicTradeUpdate {
+    /// Off-book prints still reach trade signals, but cannot consume visible
+    /// liquidity or fill simulated orders. Older archives may lack flags.
+    pub fn is_book_trade(&self) -> bool {
+        match self {
+            Self::KalshiBlock(_) => false,
+            Self::Bybit(t) => t.block_trade != Some(true) && t.rpi != Some(true),
+            _ => true,
+        }
+    }
+
     pub fn trade_update(&self) -> &TradeUpdate {
         match self {
             Self::TradeUpdate(update) | Self::KalshiBlock(update) => update,

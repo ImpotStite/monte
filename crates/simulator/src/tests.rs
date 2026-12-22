@@ -2447,6 +2447,23 @@ fn kalshi_book_lead_includes_five_milliseconds() {
 }
 
 #[test]
+fn bybit_off_book_prints_do_not_consume_the_queue() {
+    for (block_trade, rpi) in [(Some(true), None), (None, Some(true))] {
+        let mut simulator = bid_behind_five(BYBIT);
+        simulator.on_market_data_update(&MarketDataUpdate::public_trade_update(
+            BYBIT,
+            monte_feed::PublicTradeUpdate::Bybit(monte_feed::BybitTradeUpdate {
+                trade_update: TradeUpdate::new(3 * MS, Side::Sell, 100., 10.),
+                block_trade,
+                rpi,
+            }),
+        ));
+        assert_eq!(ahead(&simulator, "bid"), Some(5.0));
+        assert!(filled_quantities(&simulator.poll_events()).is_empty());
+    }
+}
+
+#[test]
 fn kalshi_only_book_trades_consume_the_queue_in_either_message_order() {
     for instrument in ["KALSHI.KXBTC-26DEC31-T100000", "KALSHI.PERP.XRPUSDP"] {
         for book_first in [true, false] {
