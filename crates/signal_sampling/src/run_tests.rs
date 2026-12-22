@@ -325,3 +325,53 @@ fn feed_sources_from_settings_maps_archive_source_and_channel() {
     );
     assert!(!sources.contains_key(&InstrumentId::from("OKX.MONUSDT")));
 }
+
+#[test]
+fn shared_sampling_matches_separate_runs_and_checks_clocks_before_writing() {
+    let root = std::env::temp_dir().join(format!("shared-sampling-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let spec = root.join("second.json");
+    let first = root.join("first.csv");
+    let second = root.join("second.csv");
+    let make_second = |interval| {
+        json!({
+            "start_ts": "2026-06-29T01:00:00Z", "end_ts": "2026-06-29T01:01:00Z",
+            "feeds": [{"instrument": "COINBASE.MONUSD"}],
+            "signals": [{"id": "BookField:ask", "type": "BookField", "instrument": "COINBASE.MONUSD",
+                         "side": "ask", "field": "price", "level": 0}],
+            "output_signals": ["BookField:ask"],
+            "samplers": [{"id": "ClockSampler:second", "type": "ClockSampler", "interval_ms": interval}]
+        }).to_string()
+    };
+    let base = config(&["COINBASE.MONUSD"]);
+    let write = || {
+        shared::write_shared(
+            base.clone(),
+            first.clone(),
+            vec![(spec.clone(), second.clone())],
+            Some(fixture_root()),
+            &SignalRegistry::with_builtins(),
+        )
+    };
+    std::fs::write(&spec, make_second(500)).unwrap();
+    assert!(write().is_err());
+    assert!(!first.exists() && !second.exists());
+    std::fs::write(&spec, make_second(1000)).unwrap();
+    let error = shared::write_shared(
+        base.clone(),
+        root.join("missing/../second.csv"),
+        vec![(spec.clone(), second.clone())],
+        Some(fixture_root()),
+        &SignalRegistry::with_builtins(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("duplicate sampling destination"));
+    assert!(!second.exists());
+    write().unwrap();
+    assert_eq!(std::fs::read_to_string(first).unwrap(), unchunked_csv(base));
+    assert_eq!(
+        std::fs::read_to_string(second).unwrap(),
+        unchunked_csv(SignalSamplingConfig::from_json(&make_second(1000)).unwrap())
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}

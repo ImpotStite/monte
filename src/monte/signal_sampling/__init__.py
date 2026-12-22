@@ -1,6 +1,11 @@
 """Sampling specs, samplers, lookaheads, and historical signal-sampling workflows."""
 
-from .sampling import SignalSampling, SignalSamplingSpec, sampling_book_fields_from_market_data_to_csv
+from .sampling import (
+    SignalSampling,
+    SignalSamplingResult,
+    SignalSamplingSpec,
+    sampling_book_fields_from_market_data_to_csv,
+)
 from .lookaheads import (
     BBOPriceChangeLookahead,
     BBOQuantityChangeLookahead,
@@ -24,6 +29,7 @@ __all__ = [
     "BBOQuantityChangeLookahead",
     "BookSampler",
     "SignalSampling",
+    "SignalSamplingResult",
     "ClockSampler",
     "SignalSamplingSpec",
     "EOPSignalSampler",

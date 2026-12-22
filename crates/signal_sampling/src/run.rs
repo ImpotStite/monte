@@ -19,6 +19,9 @@ use anyhow::{Result, bail};
 use std::time::Instant;
 use std::{io::Write, path::PathBuf};
 
+#[path = "shared.rs"]
+pub(crate) mod shared;
+
 pub(crate) struct HistoricalSignalSamplingRun {
     replay: HistoricalReplayRun,
     event_loop: VenueEventLoop,
@@ -106,43 +109,27 @@ impl HistoricalSignalSamplingRun {
         writer: Option<&mut dyn Write>,
     ) -> Result<()> {
         let mut packets = self.replay.load_continuous_packet_stream(chunk_ns)?;
+        let mut handler = SampleTableCsvHandler {
+            market_data: &mut self.market_data,
+            signal_sampling: &mut self.signal_sampling,
+            writer,
+        };
+        #[cfg(not(feature = "profiling"))]
+        self.event_loop.run_replay(&mut packets, &mut handler)?;
         #[cfg(feature = "profiling")]
-        let profiling = self.signal_sampling.profile.enabled();
-        #[cfg(feature = "profiling")]
-        let mut replay_elapsed = std::time::Duration::ZERO;
         {
-            let mut handler = SampleTableCsvHandler {
-                market_data: &mut self.market_data,
-                signal_sampling: &mut self.signal_sampling,
-                writer,
-            };
-            // Loading happens lazily in next(), so time it separately from signal evaluation.
-            #[cfg(feature = "profiling")]
-            let stream = std::iter::from_fn(|| {
-                let start = profiling.then(Instant::now);
-                let packet = packets.next();
-                if let Some(start) = start {
-                    replay_elapsed += start.elapsed();
-                }
-                packet
-            });
-            #[cfg(not(feature = "profiling"))]
-            let stream = &mut packets;
-            self.event_loop.run_replay(stream, &mut handler)?;
+            let enabled = handler.signal_sampling.profile.enabled();
+            let elapsed =
+                run_profiled_replay(&mut self.event_loop, &mut packets, &mut handler, enabled)?;
+            let profile = &mut self.signal_sampling.profile;
+            if enabled {
+                profile.replay_load_total.record(elapsed);
+            }
+            profile.packets_loaded = packets.packet_count() as u64;
+            profile.updates_loaded = packets.update_count() as u64;
         }
         // Iterator exhaustion can mean a deferred read error, not successful completion.
         packets.take_error()?;
-        #[cfg(feature = "profiling")]
-        {
-            if profiling {
-                self.signal_sampling
-                    .profile
-                    .replay_load_total
-                    .record(replay_elapsed);
-            }
-            self.signal_sampling.profile.packets_loaded = packets.packet_count() as u64;
-            self.signal_sampling.profile.updates_loaded = packets.update_count() as u64;
-        }
         self.signal_sampling.sample_end(&mut self.market_data);
         self.signal_sampling
             .fulfill_remaining_time_lookaheads(&self.market_data);
@@ -167,6 +154,27 @@ impl HistoricalSignalSamplingRun {
         summary.push_str(&self.market_data.profiling_summary());
         Some(summary)
     }
+}
+
+// Loading happens lazily in next(), so time it separately from signal evaluation.
+#[cfg(feature = "profiling")]
+fn run_profiled_replay(
+    event_loop: &mut VenueEventLoop,
+    packets: &mut monte_market_data::replay::HistoricalReplayChunkedPacketStream<'_>,
+    handler: &mut impl monte_engine::EventLoopHandler<Error = anyhow::Error>,
+    enabled: bool,
+) -> Result<std::time::Duration> {
+    let mut elapsed = std::time::Duration::ZERO;
+    let stream = std::iter::from_fn(|| {
+        let start = enabled.then(Instant::now);
+        let packet = packets.next();
+        if let Some(start) = start {
+            elapsed += start.elapsed();
+        }
+        packet
+    });
+    event_loop.run_replay(stream, handler)?;
+    Ok(elapsed)
 }
 
 #[cfg(test)]

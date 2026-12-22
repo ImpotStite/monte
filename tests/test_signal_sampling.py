@@ -7,6 +7,7 @@ import json
 import os
 from functools import partial
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -963,6 +964,145 @@ class SignalSamplingSpecTests(unittest.TestCase):
         self.assertEqual(payload["output_path"], "/tmp/explicit_sampling.csv")
         self.assertEqual(spec.output_path, "/tmp/explicit_sampling.csv")
 
+    def test_run_many_matches_standalone_and_reuses_individual_outputs(self) -> None:
+        instrument = "KURU1.MONUSDC"
+
+        def spec(side, field, **kwargs):
+            signal = BookField(instrument, side, field, 0)
+            return SignalSamplingSpec(
+                signals=[signal],
+                output_signals=[signal],
+                samplers=[BookSampler(instrument=instrument, bbo_price_only=True)],
+                start_ts="2026-05-26T00:00:00 GMT",
+                end_ts="2026-05-26T00:03:00 GMT",
+                **kwargs,
+            )
+
+        with TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            env = {
+                "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                "SIGNAL_SAMPLING_ROOT": root,
+            }
+            named = spec("bid", "price", name="bid")
+            hashed = spec("ask", "quantity")
+            explicit = spec("ask", "price", output_path=root / "ask.csv")
+            result = SignalSampling.run_many([named, hashed, explicit], env=env)
+            self.assertEqual(result.args.count("--also-sample"), 2)
+            hashed_path = Path(result.args[result.args.index("--also-sample") + 2])
+            self.assertEqual(
+                result.output_paths,
+                (root / "bid" / "samples.csv", hashed_path, root / "ask.csv"),
+            )
+            self.assertEqual(Path(result.args[result.args.index("--spec") + 1]), root / "bid" / "spec.json")
+            self.assertEqual(
+                Path(result.args[result.args.index("--also-sample") + 1]),
+                hashed_path.parent / "spec.json",
+            )
+            for path, side, field in [
+                (root / "bid" / "samples.csv", "bid", "price"),
+                (hashed_path, "ask", "quantity"),
+                (root / "ask.csv", "ask", "price"),
+            ]:
+                reference = root / "reference.csv"
+                SignalSampling.run(spec(side, field, output_path=reference), env=env)
+                self.assertEqual(path.read_bytes(), reference.read_bytes())
+
+            self.assertIn("reused sampling", SignalSampling.run(hashed, env=env).stdout)
+            reused = SignalSampling.run_many([named, hashed], env=env)
+            self.assertEqual(reused.stdout.count("reused sampling"), 2)
+            self.assertEqual(reused.output_paths, result.output_paths[:2])
+            self.assertTrue(Path(reused.args[reused.args.index("--spec") + 1]).is_file())
+            (root / "ask.csv").unlink()
+            mixed = SignalSampling.run_many([hashed, explicit], env=env)
+            self.assertEqual(mixed.output_paths, (hashed_path, root / "ask.csv"))
+            self.assertIn(f"reused sampling {hashed_path}", mixed.stdout)
+            self.assertNotIn("--also-sample", mixed.args)
+            self.assertTrue((root / "ask.csv").exists())
+
+    def test_failed_replacements_preserve_cached_csv_and_spec(self) -> None:
+        def spec(side, **kwargs):
+            signal = BookField("KURU1.MONUSDC", side, "price", 0)
+            return SignalSamplingSpec(
+                signals=[signal],
+                output_signals=[signal],
+                samplers=[ClockSampler(1000)],
+                start_ts="2026-05-26T00:00:00 GMT",
+                end_ts="2026-05-26T00:03:00 GMT",
+                **kwargs,
+            )
+
+        with TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            env = {
+                "SIGNAL_SAMPLING_ROOT": root,
+                "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+            }
+            bid = spec("bid", name="price")
+            SignalSampling.run(bid, env=env)
+            folder = root / "price"
+            saved_spec = folder / "spec.json"
+            original = {p.name: p.read_bytes() for p in folder.iterdir()}
+
+            # The second rename fails after Rust publishes its first output.
+            bad_output = root / "directory"
+            bad_output.mkdir()
+            with self.assertRaises(subprocess.CalledProcessError) as error:
+                SignalSampling.run_many(
+                    [spec("ask", name="price"), spec("bid", output_path=bad_output)],
+                    env=env,
+                )
+            self.assertIn("failed to move", error.exception.stderr)
+            self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, original)
+            with self.assertRaises(subprocess.CalledProcessError):
+                SignalSampling.run(spec("ask", name="price", output_format="invalid"), env=env)
+            self.assertEqual(saved_spec.read_bytes(), original["spec.json"])
+
+            # Repair a stale spec left by an older failed standalone run.
+            saved_spec.write_text(spec("ask", name="price").to_json())
+            self.assertIn("reused sampling", SignalSampling.run(bid, env=env).stdout)
+            self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, original)
+
+    def test_run_many_rejects_conflicts_without_publishing_results(self) -> None:
+        with self.assertRaisesRegex(ValueError, "at least one"):
+            SignalSampling.run_many([])
+
+        with TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            env = {
+                "SIGNAL_SAMPLING_ROOT": root,
+                "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+            }
+            signal = Midpoint("KURU1.MONUSDC")
+
+            def spec(name, interval):
+                return SignalSamplingSpec(
+                    name=name,
+                    signals=[signal],
+                    output_signals=[signal],
+                    samplers=[ClockSampler(interval)],
+                    start_ts="2026-05-26T00:00:00 GMT",
+                    end_ts="2026-05-26T00:03:00 GMT",
+                )
+
+            for jobs in ([spec("a", 100)], [spec("a", 100), spec("b", 100)]):
+                with self.assertRaisesRegex(ValueError, "SIGNAL_SAMPLING_ROOT"):
+                    SignalSampling.run_many(jobs, env={**env, "SIGNAL_SAMPLING_ROOT": ""})
+            with self.assertRaisesRegex(ValueError, "duplicate sampling destination"):
+                SignalSampling.run_many([spec("a", 100), spec("a", 200)], env=env)
+            self.assertFalse((root / "a").exists())
+            (root / "Probe").touch()
+            if (root / "probe").exists():
+                with self.assertRaisesRegex(ValueError, "duplicate sampling destination"):
+                    SignalSampling.run_many([spec("A", 100), spec("a", 100)], env=env)
+            with self.assertRaises(subprocess.CalledProcessError) as error:
+                SignalSampling.run_many([spec("a", 100), spec("b", 200)], env=env)
+            self.assertIn("clock schedules", error.exception.stderr)
+            for name in ("a", "b"):
+                self.assertFalse((root / name / "spec.json").exists())
+                self.assertFalse((root / name / "samples.csv").exists())
+                self.assertFalse((root / name / "sampling_metadata.json").exists())
+
     def test_sampling_data_uses_deterministic_hash_folder_without_name(self) -> None:
         script = """
 from pathlib import Path
@@ -1014,6 +1154,11 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             )
             self.assertEqual(count_path.read_text(), "1")
             self.assertEqual(reused_output_path, output_path)
+            for run in (first, reused):
+                self.assertEqual(
+                    Path(run.args[run.args.index("--spec") + 1]),
+                    output_path.parent / "spec.json",
+                )
             self.assertIn("reused sampling", reused.stdout)
 
             changed_spec = SignalSamplingSpec(

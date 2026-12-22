@@ -86,6 +86,49 @@ cargo run --release -p monte-signal-sampling --bin signal_sampling -- \
   --output-path /tmp/kuru2-depth.csv
 ```
 
+### Share a replay across specs
+
+Use `SignalSampling.run_many` when you want separate CSVs from the same replay.
+For example, to compare the 10,000 quote notional above with 50,000 over the
+same minute, replace the call to `SignalSampling.run` with the following.
+
+```python
+deep_bid = PriceForNotional(instrument, 50_000, metric="bid")
+deep_ask = PriceForNotional(instrument, 50_000, metric="ask")
+deep_spec = SignalSamplingSpec(
+    signals=[deep_bid, deep_ask],
+    output_signals=[deep_bid, deep_ask],
+    samplers=spec.samplers,
+    init_ts=spec.init_ts,
+    start_ts=spec.start_ts,
+    end_ts=spec.end_ts,
+    output_path="/tmp/kuru2-depth-50k.csv",
+)
+result = SignalSampling.run_many([spec, deep_spec], env={"MARKET_DATA_ROOT": market_data_root})
+depth_csv, deep_csv = result.output_paths
+```
+
+Python checks the usual sampling cache for each spec under `SIGNAL_SAMPLING_ROOT`
+and sends only cache misses to Rust. Explicit output paths always run.
+If every spec is cached, Python skips replay. The `output_paths` tuple contains
+one final CSV path per input spec in order, including cache hits. Set
+`SIGNAL_SAMPLING_ROOT` to a nonempty directory path for managed outputs.
+
+On the command line, add `--also-sample <spec.json> <output.csv>` once
+per extra spec. The Rust CLI reads market data once. Each spec keeps its own
+Signal state, samplers, lookaheads and output file.
+
+```sh
+cargo run --release -p monte-signal-sampling --bin signal_sampling -- \
+  --spec /path/to/first.json --output-path /tmp/first.csv \
+  --also-sample /path/to/second.json /tmp/second.csv
+```
+
+Use the same initialization, start and end times, feeds in the same order,
+feed settings and clock schedules. Clock samplers must have the same intervals
+and positions in the sampler list. Use distinct output paths. This option
+supports CSV only. Each file is published separately after all runs finish.
+
 ## Samplers
 
 Exported from `monte.signal_sampling`; implemented in

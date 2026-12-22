@@ -65,6 +65,16 @@ fn run_cli_inner(
     let config = SignalSamplingConfig::from_json_with_registry(&spec_json, &validation)?;
     let output_path = resolve_output_path(args.output_path, &config)?;
 
+    if !args.additional.is_empty() {
+        anyhow::ensure!(!args.trace_json, "--also-sample requires CSV output");
+        return run::shared::write_shared(
+            config,
+            output_path,
+            args.additional,
+            args.market_data_root,
+            registry,
+        );
+    }
     if args.trace_json {
         let mut run = HistoricalSignalTraceRun::new_with_registry(
             config,
