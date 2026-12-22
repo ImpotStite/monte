@@ -12,6 +12,7 @@ use monte_core::{
     ActorId, InstrumentId, InternalOrderId, OrderType, Side, StrategyId, TimeInForce, Timestamp,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt::Write;
 
 /// How long an order that ended without filling completely (`Canceled`,
 /// `Rejected`, or `Expired`) stays in the order manager. A fill can still
@@ -27,6 +28,8 @@ pub const MAX_PIPELINED_MODIFY_DEPTH: usize = 8;
 pub struct OrderManager {
     strategy_id: StrategyId,
     next_nonce: u64,
+    id_buffers: [OrderIdBuffer; 2],
+    undo_scratch: Vec<OrderUndo>,
     kalshi_count_fixed_at_intent: bool,
     default_cancel_identifier: CancelOrderIdentifier,
     cancel_identifiers_by_instrument: BTreeMap<InstrumentId, CancelOrderIdentifier>,
@@ -50,6 +53,36 @@ struct RestingOrderIndexKey {
     instrument: InstrumentId,
 }
 
+/// One reusable prefix per side. Bound storage independently of the number
+/// of actors and orders. A different actor replaces the cached prefix.
+#[derive(Default)]
+struct OrderIdBuffer {
+    actor: Option<ActorId>,
+    prefix_len: usize,
+    text: String,
+}
+
+impl OrderIdBuffer {
+    fn next_id(
+        &mut self,
+        strategy: &StrategyId,
+        actor: &ActorId,
+        side: Side,
+        nonce: u64,
+    ) -> InternalOrderId {
+        if self.actor.as_ref() != Some(actor) {
+            self.text.clear();
+            write!(self.text, "{strategy}|{actor}|{}|", side.as_str())
+                .expect("writing to a String cannot fail");
+            self.prefix_len = self.text.len();
+            self.actor = Some(actor.clone());
+        }
+        self.text.truncate(self.prefix_len);
+        write!(self.text, "{nonce}").expect("writing to a String cannot fail");
+        InternalOrderId::from(self.text.as_str())
+    }
+}
+
 struct OrderDraft {
     actor_id: ActorId,
     instrument: InstrumentId,
@@ -66,6 +99,8 @@ impl OrderManager {
         Self {
             strategy_id: strategy_id.into(),
             next_nonce: 1,
+            id_buffers: Default::default(),
+            undo_scratch: Vec::new(),
             kalshi_count_fixed_at_intent: false,
             default_cancel_identifier: CancelOrderIdentifier::default(),
             cancel_identifiers_by_instrument: BTreeMap::new(),
@@ -138,7 +173,7 @@ impl OrderManager {
         let mut resting = resting_order_from_live_order(order);
         // A full fill consumes the shared cloid. A cancel or reject of
         // one version alone says nothing about later pending modifies.
-        if self.is_doomed_modify(order) {
+        if Self::is_doomed_modify(&self.orders, order) {
             resting.status = ActorOrderStatus::PendingCancel;
         }
         resting
@@ -217,8 +252,10 @@ impl OrderManager {
     ) -> Result<Vec<OrderRequest>, OrderManagerError> {
         self.prune_ended_unfilled(timestamp);
         let saved_next_nonce = self.next_nonce;
-        let mut requests = Vec::new();
-        let mut undo_log = Vec::new();
+        let intents = intents.into_iter();
+        // Most nonempty batches issue one request or a cancel and a submit.
+        let mut requests = Vec::with_capacity(intents.size_hint().0.min(2));
+        let mut undo_log = std::mem::take(&mut self.undo_scratch);
         let result = (|| {
             for intent in intents {
                 match intent {
@@ -292,7 +329,7 @@ impl OrderManager {
                         side,
                     } => {
                         if let Some(request) =
-                            self.cancel_one(&actor_id, &instrument, side, timestamp, &mut undo_log)?
+                            self.cancel_one(actor_id, instrument, side, timestamp, &mut undo_log)
                         {
                             requests.push(request);
                         }
@@ -308,7 +345,7 @@ impl OrderManager {
                             &internal_order_id,
                             timestamp,
                             &mut undo_log,
-                        )? {
+                        ) {
                             requests.push(request);
                         }
                     }
@@ -342,10 +379,13 @@ impl OrderManager {
             Ok(())
         })();
         if let Err(error) = result {
-            self.rollback_undo_log(undo_log);
+            self.rollback_undo_log(&mut undo_log);
+            self.undo_scratch = undo_log;
             self.next_nonce = saved_next_nonce;
             return Err(error);
         }
+        undo_log.clear();
+        self.undo_scratch = undo_log;
         Ok(requests)
     }
 
@@ -409,8 +449,8 @@ impl OrderManager {
         }
     }
 
-    fn rollback_undo_log(&mut self, undo_log: Vec<OrderUndo>) {
-        for undo in undo_log.into_iter().rev() {
+    fn rollback_undo_log(&mut self, undo_log: &mut Vec<OrderUndo>) {
+        for undo in undo_log.drain(..).rev() {
             match undo {
                 OrderUndo::RemoveOrder(internal_order_id) => {
                     self.remove_order_and_indices(&internal_order_id);
@@ -742,13 +782,12 @@ impl OrderManager {
     ) -> SubmitOrderRequest {
         let nonce = self.next_nonce;
         self.next_nonce += 1;
-        let internal_order_id = InternalOrderId::from(format!(
-            "{}|{}|{}|{}",
-            self.strategy_id,
-            draft.actor_id,
-            draft.side.as_str(),
-            nonce
-        ));
+        let buffer = match draft.side {
+            Side::Buy => &mut self.id_buffers[0],
+            Side::Sell => &mut self.id_buffers[1],
+        };
+        let internal_order_id =
+            buffer.next_id(&self.strategy_id, &draft.actor_id, draft.side, nonce);
         let modify_root = parent_internal_order_id
             .as_ref()
             .filter(|_| venue_capabilities_for_instrument(&draft.instrument).pipelines_modifies())
@@ -811,26 +850,28 @@ impl OrderManager {
 
     fn cancel_one(
         &mut self,
-        actor_id: &ActorId,
-        instrument: &InstrumentId,
+        actor_id: ActorId,
+        instrument: InstrumentId,
         side: Side,
         timestamp: Timestamp,
         undo_log: &mut Vec<OrderUndo>,
-    ) -> Result<Option<OrderRequest>, OrderManagerError> {
-        let Some(internal_order_id) = self
-            .resting_order_ids(actor_id, instrument)
-            .find(|internal_order_id| {
-                self.orders
-                    .get(*internal_order_id)
-                    .is_some_and(|order| order.side == side && self.is_cancelable(order))
-            })
-            .cloned()
-        else {
-            return Ok(None);
+    ) -> Option<OrderRequest> {
+        let identifier = self.cancel_identifier_for(&instrument);
+        let key = RestingOrderIndexKey {
+            actor_id,
+            instrument,
         };
-
-        self.cancel_by_id(&internal_order_id, timestamp, undo_log)
-            .map(Some)
+        let ids = self.resting_order_ids_by_actor_instrument.get(&key)?;
+        ids.values().find_map(|id| {
+            Self::try_cancel(
+                &mut self.orders,
+                id,
+                identifier,
+                |order| order.side == side,
+                timestamp,
+                undo_log,
+            )
+        })
     }
 
     fn cancel_order(
@@ -840,19 +881,39 @@ impl OrderManager {
         internal_order_id: &InternalOrderId,
         timestamp: Timestamp,
         undo_log: &mut Vec<OrderUndo>,
-    ) -> Result<Option<OrderRequest>, OrderManagerError> {
-        let Some(order) = self.orders.get(internal_order_id) else {
-            return Ok(None);
-        };
-        if &order.actor_id != actor_id
-            || &order.instrument != instrument
-            || !self.is_cancelable(order)
-        {
-            return Ok(None);
-        }
+    ) -> Option<OrderRequest> {
+        let identifier = self.cancel_identifier_for(instrument);
+        Self::try_cancel(
+            &mut self.orders,
+            internal_order_id,
+            identifier,
+            |order| &order.actor_id == actor_id && &order.instrument == instrument,
+            timestamp,
+            undo_log,
+        )
+    }
 
-        self.cancel_by_id(internal_order_id, timestamp, undo_log)
-            .map(Some)
+    fn try_cancel(
+        orders: &mut BTreeMap<InternalOrderId, LiveOrder>,
+        id: &InternalOrderId,
+        identifier: CancelOrderIdentifier,
+        matches: impl FnOnce(&LiveOrder) -> bool,
+        timestamp: Timestamp,
+        undo_log: &mut Vec<OrderUndo>,
+    ) -> Option<OrderRequest> {
+        let mut order = orders.get_mut(id)?;
+        if !matches(order) || !order.is_cancelable_with(identifier) {
+            return None;
+        }
+        // Only a pending modify needs to read its ancestors. Keep the
+        // mutable lookup for an ordinary placement or resting quote.
+        if order.status == OrderStatus::PendingSubmit && order.parent_internal_order_id.is_some() {
+            if Self::is_doomed_modify(orders, &orders[id]) {
+                return None;
+            }
+            order = orders.get_mut(id)?;
+        }
+        Some(Self::mark_cancel(order, timestamp, undo_log))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -915,17 +976,16 @@ impl OrderManager {
         timestamp: Timestamp,
         undo_log: &mut Vec<OrderUndo>,
     ) -> Result<OrderRequest, OrderManagerError> {
-        let cancel_identifier = self
-            .orders
-            .get(internal_order_id)
-            .map(|order| self.cancel_identifier_for(&order.instrument))
-            .ok_or_else(|| OrderManagerError::UnknownOrder(internal_order_id.clone()))?;
-
         let order = self
             .orders
             .get_mut(internal_order_id)
             .ok_or_else(|| OrderManagerError::UnknownOrder(internal_order_id.clone()))?;
 
+        let cancel_identifier = self
+            .cancel_identifiers_by_instrument
+            .get(&order.instrument)
+            .copied()
+            .unwrap_or(self.default_cancel_identifier);
         if !order.is_cancelable_with(cancel_identifier) {
             return Err(OrderManagerError::InvalidTransition {
                 internal_order_id: internal_order_id.clone(),
@@ -934,6 +994,14 @@ impl OrderManager {
             });
         }
 
+        Ok(Self::mark_cancel(order, timestamp, undo_log))
+    }
+
+    fn mark_cancel(
+        order: &mut LiveOrder,
+        timestamp: Timestamp,
+        undo_log: &mut Vec<OrderUndo>,
+    ) -> OrderRequest {
         undo_log.push(OrderUndo::RestoreOrder {
             internal_order_id: order.internal_order_id.clone(),
             status: order.status,
@@ -947,7 +1015,7 @@ impl OrderManager {
         };
         order.updated_timestamp = timestamp;
 
-        Ok(OrderRequest::Cancel(cancel_request(order, timestamp)))
+        OrderRequest::Cancel(cancel_request(order, timestamp))
     }
 
     /// A modify: the resting parent goes to `PendingCancel` and a new order,
@@ -1047,14 +1115,17 @@ impl OrderManager {
         // A fresh placement needs an ack. Pause further repricing if the
         // last confirmed order ended while the modifies were outstanding.
         matches!(
-            self.pipeline_parent_status(order),
+            Self::pipeline_parent_status(&self.orders, order),
             Some(OrderStatus::Resting | OrderStatus::PendingCancel)
         )
     }
 
-    fn pipeline_parent_status(&self, order: &LiveOrder) -> Option<OrderStatus> {
+    fn pipeline_parent_status(
+        orders: &BTreeMap<InternalOrderId, LiveOrder>,
+        order: &LiveOrder,
+    ) -> Option<OrderStatus> {
         let mut parent = order.parent_internal_order_id.as_ref();
-        while let Some(ancestor) = parent.and_then(|id| self.orders.get(id)) {
+        while let Some(ancestor) = parent.and_then(|id| orders.get(id)) {
             if ancestor.status != OrderStatus::PendingSubmitAndCancel {
                 return Some(ancestor.status);
             }
@@ -1063,9 +1134,9 @@ impl OrderManager {
         None
     }
 
-    fn is_doomed_modify(&self, order: &LiveOrder) -> bool {
+    fn is_doomed_modify(orders: &BTreeMap<InternalOrderId, LiveOrder>, order: &LiveOrder) -> bool {
         order.status == OrderStatus::PendingSubmit
-            && match self.pipeline_parent_status(order) {
+            && match Self::pipeline_parent_status(orders, order) {
                 Some(OrderStatus::Filled) => true,
                 Some(OrderStatus::PendingFill) => order.modify_root.is_none(),
                 _ => false,
@@ -1073,7 +1144,7 @@ impl OrderManager {
     }
 
     fn is_cancelable(&self, order: &LiveOrder) -> bool {
-        !self.is_doomed_modify(order)
+        !Self::is_doomed_modify(&self.orders, order)
             && order.is_cancelable_with(self.cancel_identifier_for(&order.instrument))
     }
 

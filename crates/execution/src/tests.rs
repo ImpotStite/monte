@@ -46,6 +46,84 @@ fn maker_rebate_is_a_negative_fee_but_nonfinite_fees_are_rejected() {
 }
 
 #[test]
+fn reused_order_ids_follow_actor_side_and_nonce_across_failed_batches() {
+    let mut manager = OrderManager::new("Strategy:α");
+    let submit = |actor: &str, side, quantity| OrderIntent::SubmitLimit {
+        actor_id: ActorId::from(actor),
+        instrument: InstrumentId::from("KURU1.MONUSDC"),
+        side,
+        price: 99.5,
+        quantity,
+        post_only: true,
+    };
+    let actors = ["Quoter:a", "Quoter:longer_β", "Quoter:a"];
+    let mut saved = Vec::new();
+    for actor in actors {
+        let requests = manager
+            .apply_intents(
+                [Side::Buy, Side::Sell, Side::Buy, Side::Sell].map(|side| submit(actor, side, 1.0)),
+                100,
+            )
+            .unwrap();
+        for request in requests {
+            let nonce = saved.len() + 1;
+            let side = if nonce % 2 == 1 { "buy" } else { "sell" };
+            let expected = format!("Strategy:α|{actor}|{side}|{nonce}");
+            saved.push((request.internal_order_id().clone(), expected));
+        }
+        assert!(
+            manager
+                .apply_intents(
+                    [
+                        submit("Quoter:other", Side::Buy, 2.0),
+                        submit(actor, Side::Sell, 0.0)
+                    ],
+                    101,
+                )
+                .is_err()
+        );
+        assert_eq!(manager.orders().len(), saved.len());
+    }
+    for (id, expected) in saved {
+        assert_eq!(id.as_str(), expected);
+        assert!(manager.live_order(&id).is_some());
+    }
+}
+
+#[test]
+fn cancel_batch_skips_ineligible_orders_and_preserves_creation_order() {
+    let mut manager = OrderManager::new("Strategy:test");
+    let submit = || submit_bid_on("KURU1.MONUSDC");
+    let bids = manager
+        .apply_intents([submit(), submit(), submit()], 1)
+        .unwrap();
+    let cancel = |actor: &str, instrument: &str| OrderIntent::CancelOrder {
+        actor_id: ActorId::from(actor),
+        instrument: InstrumentId::from(instrument),
+        internal_order_id: bids[0].internal_order_id().clone(),
+    };
+    let cancels = manager
+        .apply_intents(
+            [
+                cancel("Quoter:wrong", "KURU1.MONUSDC"),
+                cancel("Quoter:q1", "KURU1.OTHER"),
+                cancel_bid(),
+                cancel("Quoter:q1", "KURU1.MONUSDC"),
+                cancel_bid(),
+            ],
+            2,
+        )
+        .unwrap();
+    assert_eq!(cancels.len(), 2);
+    assert_eq!(cancels[0].internal_order_id(), bids[0].internal_order_id());
+    assert_eq!(cancels[1].internal_order_id(), bids[1].internal_order_id());
+    assert_eq!(
+        status(&manager, bids[2].internal_order_id()),
+        OrderStatus::PendingSubmit
+    );
+}
+
+#[test]
 fn submit_limit_creates_pending_order_and_venue_request() {
     let mut manager = OrderManager::new("Strategy:test");
 

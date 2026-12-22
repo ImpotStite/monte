@@ -86,11 +86,13 @@ impl StrategyRuntime {
 impl StrategyEngine {
     pub(crate) fn apply_intents_with_books(
         &mut self,
-        order_intents: Vec<OrderIntent>,
+        order_intents: &[OrderIntent],
         timestamp: Timestamp,
         books: &BTreeMap<InstrumentId, BookEvent>,
     ) -> Result<Vec<OrderRequest>, OrderManagerError> {
-        let mut order_requests = self.apply_order_intents(order_intents, timestamp)?;
+        let mut intents = std::mem::take(&mut self.intent_scratch);
+        intents.extend_from_slice(order_intents);
+        let mut order_requests = self.apply_order_intents(intents, timestamp)?;
         annotate_reference_prices(&self.strategy, &mut order_requests, books);
         Ok(order_requests)
     }

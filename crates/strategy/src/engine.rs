@@ -141,6 +141,8 @@ pub struct StrategyEngine {
     /// `take_order_minimum_notices`, which wants the last market data cycle's
     /// values and runs only after one (they are as old as that cycle).
     pub(crate) fair_values_scratch: BTreeMap<SignalId, SignalSnapshot>,
+    /// Working copy for filters. The cycle retains the original intents.
+    pub(crate) intent_scratch: Vec<OrderIntent>,
     /// The instruments a signal reads our own resting orders on, handed to
     /// the graph before each market data packet and clock tick. Empty unless
     /// the books show our orders (`RuntimeBuildOptions::feeds_show_own_orders`).
@@ -318,6 +320,7 @@ impl StrategyEngine {
             rate_limit_backoff: RateLimitBackoff::default(),
             last_deadline_ns: None,
             fair_values_scratch: BTreeMap::new(),
+            intent_scratch: Vec::new(),
             own_resting_order_instruments,
             own_resting_orders_dirty: true,
             submit_reject_policy: options.submit_reject_policy.clone().map(|config| {
@@ -1025,7 +1028,7 @@ impl StrategyEngine {
             #[cfg(feature = "profiling")]
             let order_manager_start = profile_start(self.profile.enabled());
             let order_requests =
-                match self.apply_intents_with_books(order_intents.clone(), timestamp, books) {
+                match self.apply_intents_with_books(&order_intents, timestamp, books) {
                     Ok(requests) => requests,
                     Err(error) => return Err(OrderEventGroupFailure { error, cycles }),
                 };
@@ -1410,7 +1413,7 @@ impl StrategyEngine {
         }
         #[cfg(feature = "profiling")]
         let order_manager_start = profile_start(self.profile.enabled());
-        let order_requests = match self.apply_intents_with_books(order_intents.clone(), timestamp, books) {
+        let order_requests = match self.apply_intents_with_books(&order_intents, timestamp, books) {
             Ok(requests) => requests,
             Err(error) => {
                 self.revert_unsent_requests(&crossed_cancels.order_requests);
@@ -1579,7 +1582,7 @@ impl StrategyEngine {
         record_profile_counter(&mut self.profile.actor_intents, actor_start);
         #[cfg(feature = "profiling")]
         let order_manager_start = profile_start(self.profile.enabled());
-        let order_requests = self.apply_intents_with_books(order_intents.clone(), timestamp, books)?;
+        let order_requests = self.apply_intents_with_books(&order_intents, timestamp, books)?;
         #[cfg(feature = "profiling")]
         record_profile_counter(
             &mut self.profile.order_manager_apply_intents,
@@ -1859,10 +1862,16 @@ impl StrategyEngine {
             .cancel_recovery
             .filter_intents(order_intents, &self.order_manager);
         let order_intents = self.filter_submit_reject_policy(order_intents, timestamp);
-        let order_intents =
+        let mut order_intents =
             self.rate_limit_backoff
                 .filter_intents(order_intents, timestamp, &self.order_manager);
-        let order_requests = self.order_manager.apply_intents(order_intents, timestamp)?;
+        let result = self
+            .order_manager
+            .apply_intents(order_intents.drain(..), timestamp);
+        if order_intents.capacity() > self.intent_scratch.capacity() {
+            self.intent_scratch = order_intents;
+        }
+        let order_requests = result?;
         if !order_requests.is_empty() {
             self.mark_resting_orders_dirty();
         }
