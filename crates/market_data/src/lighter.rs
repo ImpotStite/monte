@@ -63,16 +63,13 @@ struct App {
     /// Market indexes whose order book hit a nonce gap, to unsubscribe and
     /// resubscribe for a fresh `subscribed/order_book` snapshot.
     resubscribe: Vec<i64>,
-    min_event_timestamp_ns: i64,
     publisher: BestEffortNatsPublisher,
     publisher_session_id: String,
 }
 
 impl App {
     fn from_config(config: Config, schema: &'static Schema) -> Result<Self> {
-        let lookback_ns = config.initial_lookback.as_nanos().min(i64::MAX as u128) as i64;
         let recording_start_ns = now_timestamp_ns()?;
-        let min_event_timestamp_ns = recording_start_ns.saturating_sub(lookback_ns);
         let publisher = BestEffortNatsPublisher::from_env("lighter-market-data-writer");
         let publisher_session_id = new_publisher_session_id("lighter");
         let markets_by_index = config
@@ -102,6 +99,7 @@ impl App {
                         )?,
                         last_nonce: None,
                         consecutive_gaps: 0,
+                        min_trade_timestamp_ns: config.min_trade_timestamp_ns(recording_start_ns),
                         book_merger: LighterBookMerger::new(),
                     },
                 ))
@@ -117,7 +115,6 @@ impl App {
             schema,
             markets_by_index,
             resubscribe: Vec::new(),
-            min_event_timestamp_ns,
             publisher,
             publisher_session_id,
         })
@@ -365,6 +362,7 @@ impl App {
                 )?,
                 last_nonce: None,
                 consecutive_gaps: 0,
+                min_trade_timestamp_ns: config.min_trade_timestamp_ns(recording_start_ns),
                 book_merger: LighterBookMerger::new(),
             },
         );
@@ -644,7 +642,7 @@ impl App {
                 .map(|value| timestamp_us_to_ns(VENUE, value))
                 .transpose()?
                 .unwrap_or(timestamp_ms_to_ns(VENUE, trade.timestamp)?);
-            if timestamp_ns < self.min_event_timestamp_ns {
+            if timestamp_ns < market.min_trade_timestamp_ns {
                 continue;
             }
             market.append_event(LighterEvent {
@@ -687,6 +685,8 @@ struct MarketRuntime {
     /// Last applied order-book `nonce`, or `None` while waiting for a snapshot.
     last_nonce: Option<i64>,
     consecutive_gaps: u32,
+    /// Older trades, sent on subscribing, are from before this market was recorded.
+    min_trade_timestamp_ns: i64,
     /// Merges per-nonce `ticker` BBO updates with 50 ms batched `order_book` deltas.
     book_merger: LighterBookMerger,
 }
@@ -738,6 +738,11 @@ struct Config {
 }
 
 impl Config {
+    fn min_trade_timestamp_ns(&self, recording_start_ns: i64) -> i64 {
+        let lookback_ns = self.initial_lookback.as_nanos().min(i64::MAX as u128) as i64;
+        recording_start_ns.saturating_sub(lookback_ns)
+    }
+
     /// The recorder's settings, with the definition of every market its
     /// recorded instruments file lists, looked up on `orderBooks`. The config
     /// watcher re-runs this whenever that file changes.

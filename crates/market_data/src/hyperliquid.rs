@@ -56,16 +56,13 @@ struct App {
     config: Config,
     schema: &'static Schema,
     markets: HashMap<String, MarketRuntime>,
-    min_event_timestamp_ns: i64,
     publisher: BestEffortNatsPublisher,
     publisher_session_id: String,
 }
 
 impl App {
     fn new(config: Config, schema: &'static Schema) -> Result<Self> {
-        let lookback_ns = config.initial_lookback.as_nanos().min(i64::MAX as u128) as i64;
         let recording_start_ns = now_timestamp_ns()?;
-        let min_event_timestamp_ns = recording_start_ns.saturating_sub(lookback_ns);
         let publisher = BestEffortNatsPublisher::from_env("hyperliquid-market-data-writer");
         let publisher_session_id = new_publisher_session_id("hyperliquid");
         let markets = config
@@ -79,6 +76,7 @@ impl App {
                         instrument: market.instrument(),
                         l2_book: None,
                         l2_timestamp_ns: None,
+                        min_trade_timestamp_ns: config.min_trade_timestamp_ns(recording_start_ns),
                         recent_trades: Default::default(),
                         book: HyperliquidBookState::default(),
                         live: LiveBatcher::new(
@@ -106,7 +104,6 @@ impl App {
             config,
             schema,
             markets,
-            min_event_timestamp_ns,
             publisher,
             publisher_session_id,
         })
@@ -284,6 +281,7 @@ impl App {
                 instrument: market.instrument(),
                 l2_book: None,
                 l2_timestamp_ns: None,
+                min_trade_timestamp_ns: config.min_trade_timestamp_ns(recording_start_ns),
                 recent_trades: Default::default(),
                 book: HyperliquidBookState::default(),
                 live: LiveBatcher::new(
@@ -508,7 +506,7 @@ impl App {
                 continue;
             };
             let timestamp_ns = timestamp_ms_to_ns(VENUE, trade.time)?;
-            if timestamp_ns < self.min_event_timestamp_ns {
+            if timestamp_ns < market.min_trade_timestamp_ns {
                 continue;
             }
             // Hyperliquid sends the latest 30 trades on subscription. Keep
@@ -561,6 +559,8 @@ struct MarketRuntime {
     l2_book: Option<L2StreamBook>,
     /// A startup diff can repeat the state already represented by its snapshot.
     l2_timestamp_ns: Option<i64>,
+    /// Older trades, sent on subscribing, are from before this market was recorded.
+    min_trade_timestamp_ns: i64,
     /// Retained across connections so a trades subscription's recent prints
     /// cannot be published or archived twice.
     recent_trades: VecDeque<(i64, String)>,
@@ -668,6 +668,11 @@ struct Config {
 }
 
 impl Config {
+    fn min_trade_timestamp_ns(&self, recording_start_ns: i64) -> i64 {
+        let lookback_ns = self.initial_lookback.as_nanos().min(i64::MAX as u128) as i64;
+        recording_start_ns.saturating_sub(lookback_ns)
+    }
+
     /// The recorder's settings, with the definition of every coin its recorded
     /// instruments file lists, looked up on the info API. The config watcher
     /// re-runs this whenever that file changes.

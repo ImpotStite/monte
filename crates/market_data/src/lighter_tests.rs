@@ -343,7 +343,7 @@ fn recorded_events_match_the_schema() {
     }
 }
 
-/// Book snapshots and updates older than `min_event_timestamp_ns` must not be
+/// Book snapshots and updates older than `min_trade_timestamp_ns` must not be
 /// dropped: dropping the initial snapshot would leave `last_nonce` unset and
 /// cause subsequent `update/order_book` deltas to be dropped.
 /// Trades older than the lookback are still filtered.
@@ -1065,6 +1065,48 @@ fn trades_record_account_and_order_ids_and_replay() {
             assert_eq!(trade_prices, vec![4012.75, 4012.50]);
         },
     );
+}
+
+/// Subscribing a market sends its latest 50 trades. One added while recording
+/// skips those from before it was added, as every market does at startup.
+#[test]
+fn a_hot_added_market_skips_older_trades() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    with_recorder_env(&runtime, "lighter_hot_add", &[91, 4510], &[], |root| {
+        let updated = runtime.block_on(Config::from_env()).unwrap();
+        let mut config = updated.clone();
+        let added = config.markets.pop().unwrap();
+        // Recording began an hour before the market was added.
+        config.initial_lookback = Duration::from_secs(3600);
+        let schema = Box::leak(Box::new(
+            Schema::parse_str(include_str!("../schemas/lighter_market_event.avsc")).unwrap(),
+        ));
+        let mut app = App::from_config(config, schema).unwrap();
+        app.add_market(&updated, added).unwrap();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let trade = |id: i64, time: i64| {
+            json!({
+                "trade_id": id, "tx_hash": "0xabc", "type": "trade", "price": "4012.75",
+                "size": "0.5000", "is_maker_ask": true, "timestamp": time
+            })
+        };
+        let trades = json!({
+            "channel": "trade:4510",
+            "type": "subscribed/trade",
+            "trades": [trade(2, now_ms), trade(1, now_ms - 600_000)]
+        });
+        app.handle_text(&trades.to_string(), now_ms * 1_000_000)
+            .unwrap();
+        app.close_writers().unwrap();
+
+        let files = segment_files(&root.join("market_data/lighter/spot/events/WEETHUSDC"));
+        let reader = apache_avro::Reader::new(std::fs::File::open(&files[0]).unwrap()).unwrap();
+        let ids: Vec<Value> = reader
+            .flat_map(|row| trade_payload_fields(row.unwrap()))
+            .filter_map(|(name, value)| (name == "tradeId").then_some(value))
+            .collect();
+        assert_eq!(ids, [Value::String("2".to_string())]);
+    });
 }
 
 /// Previously recorded Lighter segments written with the old `TradePayload`

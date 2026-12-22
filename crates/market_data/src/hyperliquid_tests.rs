@@ -408,6 +408,7 @@ fn live_updates_are_what_replay_builds_from_the_recording() {
             instrument: market.instrument(),
             l2_book: None,
             l2_timestamp_ns: None,
+            min_trade_timestamp_ns: 0,
             recent_trades: Default::default(),
             book: HyperliquidBookState::default(),
             live: LiveBatcher::new(
@@ -554,7 +555,7 @@ fn live_updates_are_what_replay_builds_from_the_recording() {
     });
 }
 
-/// `l2Book` and `bbo` messages older than `min_event_timestamp_ns` must not be
+/// `l2Book` and `bbo` messages older than `min_trade_timestamp_ns` must not be
 /// dropped, while stale trades older than the lookback are still filtered.
 #[test]
 fn book_and_bbo_older_than_lookback_are_not_dropped() {
@@ -922,6 +923,45 @@ fn subscribe_market_uses_l2_bbo_and_trades() {
                 json!({"method": "subscribe", "subscription": {"type": "trades", "coin": "xyz:ANT"}}),
             ]
         );
+    });
+}
+
+/// Subscribing a coin sends its latest trades. One added while recording skips
+/// those from before it was added, as every coin does at startup.
+#[test]
+fn a_hot_added_coin_skips_older_trades() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    with_recorder_env(&runtime, "hyperliquid_hot_add", &["xyz:ANT"], &[], |_| {
+        let updated = runtime.block_on(Config::from_env()).unwrap();
+        let mut config = updated.clone();
+        config.markets.clear();
+        // Recording began an hour before the coin was added.
+        config.initial_lookback = Duration::from_secs(3600);
+        let schema = Box::leak(Box::new(
+            Schema::parse_str(include_str!("../schemas/hyperliquid_market_event.avsc")).unwrap(),
+        ));
+        let mut app = App::new(config, schema).unwrap();
+        app.add_market(&updated, updated.markets[0].clone())
+            .unwrap();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let trade = |id: i64, time: i64| {
+            json!({
+                "coin": "xyz:ANT", "side": "B", "px": "101.75", "sz": "0.5",
+                "time": time, "hash": "0xabc", "tid": id, "users": ["0x1", "0x2"]
+            })
+        };
+        let trades = json!({
+            "channel": "trades",
+            "data": [trade(1, now_ms - 600_000), trade(2, now_ms)]
+        });
+        app.handle_text(&trades.to_string(), now_ms * 1_000_000)
+            .unwrap();
+        let recorded: Vec<_> = app.markets["xyz:ANT"]
+            .recent_trades
+            .iter()
+            .map(|(_, id)| id.as_str())
+            .collect();
+        assert_eq!(recorded, ["2"]);
     });
 }
 
