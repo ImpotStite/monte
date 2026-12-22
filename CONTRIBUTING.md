@@ -37,6 +37,19 @@ For notebooks and model fitting, install the research extras instead:
 python -m pip install -e ".[research]"
 ```
 
+### Nix (optional)
+
+With Nix and flakes enabled, [flake.nix](flake.nix) provides everything above instead: the Rust release from [rust-toolchain.toml](rust-toolchain.toml) (with clippy, rustfmt, rust-analyzer), `cargo-nextest`, `cargo-deny`, Python 3.12 with the test dependencies, `ruff`, and Node.js. On Linux it links with mold, as CI does. The shell sets `PYTHONPATH` to `src`.
+
+```sh
+nix develop            # tests, lints, JS and docs
+nix develop .#research # adds the research extras (numpy, scipy, scikit-learn, matplotlib, jupyter)
+nix build              # release binaries in ./result/bin
+nix flake check        # release build, clippy, and nextest (dev profile)
+```
+
+Run `nix flake update` to bump nixpkgs and the toolchain sources; change the Rust release in `rust-toolchain.toml` only.
+
 ---
 
 ## Running Tests

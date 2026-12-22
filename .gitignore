@@ -29,6 +29,11 @@ __pycache__/
 # Rust build output
 target/
 
+# Nix build outputs and direnv cache
+result
+result-*
+.direnv/
+
 # Database files
 *.db
 *.session

@@ -1552,7 +1552,7 @@ class DeploymentServicesTests(unittest.TestCase):
             result = subprocess.run(
                 ["bash", str(script)],
                 env={
-                    "PATH": "/usr/bin:/bin",
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                     "MONTE_STATS_DATE": "2026-10-15",
                     "MARKET_DATA_SEGMENTS_DATABASE_URL": "postgresql://example",
                 },
@@ -1616,7 +1616,11 @@ class DeploymentServicesTests(unittest.TestCase):
     def _run_stats_job(self, script: Path, **env: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["bash", str(script)],
-            env={"PATH": "/usr/bin:/bin", "MONTE_STATS_DATE": "2026-10-15", **env},
+            env={
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "MONTE_STATS_DATE": "2026-10-15",
+                **env,
+            },
             capture_output=True,
             text=True,
             check=False,
