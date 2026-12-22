@@ -24,6 +24,7 @@ use monte_engine::{
     ResolvedFeedPolicy, VenueEventLoop, feed_policy_overrides_from_settings,
     max_book_depth_bps_from_settings,
 };
+use monte_feed::DEFAULT_MAX_BOOK_DEPTH_BPS;
 use monte_market_data::replay::{
     CONTINUOUS_REPLAY_WINDOW_NS, HistoricalArchiveSource, HistoricalFeedSource,
     HistoricalMarketDataReader, HistoricalReplayRun,
@@ -277,7 +278,10 @@ fn run_multi_simulation(
     )?;
     // The shared engine holds the books every case reads, so it has to keep
     // what the cases' feed configs ask it to keep.
-    market_data.set_max_book_depth_bps(combined_max_book_depth_bps(&spec.strategy_cases));
+    market_data.set_max_book_depth_bps(combined_max_book_depth_bps(
+        &spec.strategy_cases,
+        &spec.instruments,
+    ));
     market_data.set_feed_policy_overrides(feed_policy_overrides);
     #[cfg(feature = "profiling")]
     market_data.set_profiling_enabled(profile.enabled());
@@ -834,15 +838,20 @@ fn replay_end_ns(spec: &SimulationSpec, timelines: &SimulatorTimelines) -> Times
         .saturating_add(timelines.max_receive_lookahead_ns())
 }
 
-/// Each instrument's `max_book_depth_bps` across the cases. Cases that
-/// disagree are not merged: the tighter cap wins, so no case is handed a book
-/// shallower than it asked for.
+/// Each instrument's `max_book_depth_bps` across the cases that read it. The
+/// widest wins, so no case is handed a book shallower than it asked for.
 fn combined_max_book_depth_bps(
     cases: &[SimulationStrategyCaseSpec],
+    spec_instruments: &[InstrumentId],
 ) -> BTreeMap<InstrumentId, Option<f64>> {
     let mut combined: BTreeMap<InstrumentId, Option<f64>> = BTreeMap::new();
     for case in cases {
-        for (instrument, limit) in max_book_depth_bps_from_settings(&case.strategy.feed_settings) {
+        let configured = max_book_depth_bps_from_settings(&case.strategy.feed_settings);
+        for instrument in case_instruments(case, spec_instruments) {
+            let limit = configured
+                .get(&instrument)
+                .copied()
+                .unwrap_or(Some(DEFAULT_MAX_BOOK_DEPTH_BPS));
             match combined.entry(instrument) {
                 Entry::Vacant(entry) => {
                     entry.insert(limit);
@@ -858,6 +867,42 @@ fn combined_max_book_depth_bps(
         }
     }
     combined
+}
+
+fn case_instruments(
+    case: &SimulationStrategyCaseSpec,
+    spec_instruments: &[InstrumentId],
+) -> BTreeSet<InstrumentId> {
+    let mut case_instruments: BTreeSet<InstrumentId> = case
+        .strategy
+        .feeds
+        .iter()
+        .filter_map(|feed| {
+            feed.params
+                .get("instrument")
+                .and_then(serde_json::Value::as_str)
+                .map(InstrumentId::from)
+        })
+        .collect();
+    if case_instruments.is_empty() {
+        case_instruments.extend(spec_instruments.iter().cloned());
+    } else {
+        case_instruments.extend(
+            case.strategy
+                .actors
+                .iter()
+                .map(|actor| actor.instrument().clone()),
+        );
+        case_instruments.extend(case.strategy.signals.iter().filter_map(|signal| {
+            signal
+                .params
+                .get("instrument")
+                .and_then(serde_json::Value::as_str)
+                .map(InstrumentId::from)
+        }));
+        case_instruments.extend(case.strategy.feed_settings.keys().cloned());
+    }
+    case_instruments
 }
 
 fn combined_signal_configs(cases: &[SimulationStrategyCaseSpec]) -> Result<Vec<SignalConfig>> {
@@ -899,37 +944,8 @@ fn combined_feed_policy_overrides(
     let mut seen: BTreeMap<InstrumentId, (&str, ResolvedFeedPolicy, FeedPolicyOverride)> =
         BTreeMap::new();
     for case in cases {
-        let mut case_instruments: BTreeSet<InstrumentId> = case
-            .strategy
-            .feeds
-            .iter()
-            .filter_map(|feed| {
-                feed.params
-                    .get("instrument")
-                    .and_then(serde_json::Value::as_str)
-                    .map(InstrumentId::from)
-            })
-            .collect();
-        if case_instruments.is_empty() {
-            case_instruments.extend(spec_instruments.iter().cloned());
-        } else {
-            case_instruments.extend(
-                case.strategy
-                    .actors
-                    .iter()
-                    .map(|actor| actor.instrument().clone()),
-            );
-            case_instruments.extend(case.strategy.signals.iter().filter_map(|signal| {
-                signal
-                    .params
-                    .get("instrument")
-                    .and_then(serde_json::Value::as_str)
-                    .map(InstrumentId::from)
-            }));
-            case_instruments.extend(case.strategy.feed_settings.keys().cloned());
-        }
         let overrides = feed_policy_overrides_from_settings(&case.strategy.feed_settings);
-        for instrument in case_instruments {
+        for instrument in case_instruments(case, spec_instruments) {
             let policy = overrides.get(&instrument).copied().unwrap_or_default();
             let resolved = policy.resolve_for(&instrument);
             match seen.entry(instrument.clone()) {
@@ -1145,6 +1161,39 @@ mod tests {
             engine.market_data.feeds[&btc].best_ask().unwrap().quantity,
             10.0
         );
+    }
+
+    #[test]
+    fn combined_max_book_depth_is_the_widest_any_case_reading_the_feed_asked_for() {
+        let btc = InstrumentId::from("COINBASE.BTCUSD");
+        let instruments = [InstrumentId::from("KURU2.MONUSDC"), btc.clone()];
+        let reads_btc =
+            |name, settings| make_case(name, &["KURU2.MONUSDC", "COINBASE.BTCUSD"], settings);
+        let capped_at = |name, bps: f64| {
+            reads_btc(
+                name,
+                json!({"COINBASE.BTCUSD": {"max_book_depth_bps": bps}}),
+            )
+        };
+        let depth = |cases: &[SimulationStrategyCaseSpec]| {
+            combined_max_book_depth_bps(cases, &instruments)[&btc]
+        };
+
+        assert_eq!(
+            depth(&[capped_at("5", 5.0), capped_at("50", 50.0)]),
+            Some(50.0)
+        );
+        assert_eq!(depth(&[capped_at("5", 5.0), capped_at("all", 0.0)]), None);
+
+        let unset = reads_btc("unset", json!({}));
+        assert_eq!(
+            depth(&[capped_at("5", 5.0), unset.clone()]),
+            Some(DEFAULT_MAX_BOOK_DEPTH_BPS)
+        );
+        assert_eq!(depth(&[unset, capped_at("500", 500.0)]), Some(500.0));
+
+        let kuru_only = make_case("kuru_only", &["KURU2.MONUSDC"], json!({}));
+        assert_eq!(depth(&[capped_at("5", 5.0), kuru_only]), Some(5.0));
     }
 
     #[test]

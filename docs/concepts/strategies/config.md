@@ -206,6 +206,8 @@ Precedence and batch rules:
   instrument must resolve to the same effective `seeding_mode`,
   `trades_lead_the_book`, and `caps_book_depth` policy because cases share one
   `MarketDataEngine`; conflicting policies fail before replay starts.
+  `max_book_depth_bps` may differ: the shared book keeps the widest depth any
+  case reading it asked for, counting a case that sets none as `200`.
 
 ### `archive_source` and `archive_channel`
 
