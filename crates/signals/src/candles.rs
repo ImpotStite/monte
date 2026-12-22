@@ -34,6 +34,7 @@ impl SignalGraph {
             if !signal.book_update_subscriptions().is_empty()
                 || !signal.trade_update_subscriptions().is_empty()
                 || !signal.market_data_update_subscriptions().is_empty()
+                || !signal.scalar_update_subscriptions().is_empty()
                 || !signal.own_resting_order_subscriptions().is_empty()
                 || signal
                     .candle_instrument()

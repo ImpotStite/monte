@@ -13,6 +13,7 @@ from monte.signals import (
     Cond,
     Constant,
     EMA,
+    ExternalScalar,
     Hold,
     Invalid,
     Midpoint,
@@ -122,6 +123,7 @@ class CandleSignalSamplingTests(unittest.TestCase):
                 Midpoint(INSTRUMENT),
                 AggressorTradeImpulse(INSTRUMENT, "count"),
                 CandleField("OKX.BTCUSDT", "close"),
+                ExternalScalar(INSTRUMENT, key="fair_value"),
                 TimeClock(1),
             ):
                 with self.assertRaisesRegex(RuntimeError, "unavailable"):
