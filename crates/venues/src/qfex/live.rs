@@ -504,10 +504,17 @@ impl QfexSession {
                     self.drain_after_fatal().await;
                     return;
                 }
-                SessionEnd::Disconnected(reason) => {
-                    eprintln!("QFEX order-entry disconnected: {reason}; attempting recovery");
-                    self.socket = None;
-                    match self.recover().await {
+                SessionEnd::Disconnected(mut reason) => {
+                    let deadline = Instant::now() + self.recovery_limits.reconnect;
+                    let recovered = loop {
+                        eprintln!("QFEX order-entry disconnected: {reason}; attempting recovery");
+                        self.socket = None;
+                        match self.recover(deadline).await {
+                            Err(Interrupt::Lost(err)) if Instant::now() < deadline => reason = err,
+                            recovered => break recovered,
+                        }
+                    };
+                    match recovered {
                         Ok(()) => {
                             eprintln!("QFEX order-entry recovered");
                         }
@@ -737,8 +744,7 @@ impl QfexSession {
         Ok(())
     }
 
-    async fn recover(&mut self) -> Result<(), Interrupt> {
-        let reconnect_deadline = Instant::now() + self.recovery_limits.reconnect;
+    async fn recover(&mut self, reconnect_deadline: Instant) -> Result<(), Interrupt> {
         let socket_res = retry_until_or_shutdown(
             reconnect_deadline,
             "QFEX Trade WS reconnect",

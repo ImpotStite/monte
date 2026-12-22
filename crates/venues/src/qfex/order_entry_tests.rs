@@ -40,6 +40,8 @@ struct FakeState {
     drop_after_next_add: bool,
     /// If set, auto-fill the order when `drop_after_next_add` fires (simulating missed fill across disconnect)
     fill_on_drop_qty: Option<(f64, f64)>,
+    /// Drop this many connections that ask for open orders
+    drop_order_queries: usize,
     /// If true, next modify_order returns CANNOT_MODIFY_ALO_WOULD_CROSS
     reject_next_modify_cross: bool,
     /// Counter for synthetic order IDs
@@ -223,6 +225,16 @@ impl FakeServer {
                                     }
                                 }
                                 "get_user_orders" => {
+                                    let drop_now = {
+                                        let mut g = st.lock().unwrap();
+                                        let left = g.drop_order_queries;
+                                        g.drop_order_queries = left.saturating_sub(1);
+                                        left > 0
+                                    };
+                                    if drop_now {
+                                        let _ = ws.close(None).await;
+                                        return;
+                                    }
                                     let sym_filter = val["params"]
                                         .get("symbol")
                                         .and_then(Value::as_str)
@@ -700,6 +712,32 @@ fn reconnect_recovery_reconciles_missed_fill_and_position() {
         "expected reconciled fill, got {evs:?}"
     );
     assert!(server.state.lock().unwrap().ws_connections >= 2);
+}
+
+#[test]
+fn reconnect_recovery_survives_losing_the_new_connection() {
+    let mut initial = FakeState::default();
+    initial.drop_after_next_add = true;
+    initial.fill_on_drop_qty = Some((200.0, 1.25));
+    let server = FakeServer::start(initial);
+    let limits = RecoveryLimits {
+        reconnect: Duration::from_secs(5),
+        settle: Duration::from_secs(5),
+        poll: Duration::from_millis(50),
+    };
+    let (mut venue, _) = connect_qfex_live_venue_with_limits(server.config(), limits).unwrap();
+    server.state.lock().unwrap().drop_order_queries = 1;
+    venue
+        .submit(submit_req("ord-drop", Side::Buy, 200.0, 1.25, true))
+        .unwrap();
+
+    let evs = wait_for_events(&mut venue, 2, Duration::from_secs(5));
+    venue.check_health().unwrap();
+    assert!(
+        evs.iter().any(|e| matches!(e, OrderEvent::Filled { .. })),
+        "{evs:?}"
+    );
+    assert_eq!(server.state.lock().unwrap().ws_connections, 3);
 }
 
 #[test]
