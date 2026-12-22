@@ -1030,6 +1030,16 @@ impl MultiSimulationReplayHandler {
         feeds
     }
 
+    // The same invariant that permits skipping the entire strategy cycle
+    // also permits reusing just its mark when an Actor needs to run.
+    fn unchanged_mark(&self, marks: Option<&BTreeMap<InstrumentId, f64>>) -> bool {
+        self.quiet_mark.is_some_and(|bits| {
+            marks
+                .and_then(|m| m.values().next())
+                .is_some_and(|v| v.to_bits() == bits)
+        })
+    }
+
     fn shared_marks(
         &self,
         snapshots: &BTreeMap<SignalId, SignalSnapshot>,
@@ -1099,6 +1109,7 @@ impl MultiSimulationReplayHandler {
         let fair_values = self.snapshots();
         let books = self.books();
         let marks = self.shared_marks(&fair_values);
+        let reuse_metrics = self.unchanged_mark(marks.as_ref());
         let feeds = Self::batch_feeds(
             &self.market_data,
             &self.cases,
@@ -1110,6 +1121,11 @@ impl MultiSimulationReplayHandler {
         for case in &mut self.cases {
             let (notifications, feeds) =
                 case.with_pending_notifications(&signal_notifications, feeds);
+            let feeds = if reuse_metrics {
+                feeds.with_cached_metrics(case.last_metrics.as_ref())
+            } else {
+                feeds
+            };
             let cycle = case
                 .runner
                 .on_shared_time_clock_cycle(
@@ -1164,6 +1180,7 @@ impl MultiSimulationReplayHandler {
         let fair_values = self.snapshots();
         let books = self.books();
         let marks = self.shared_marks(&fair_values);
+        let reuse_metrics = self.unchanged_mark(marks.as_ref());
         let feeds = Self::batch_feeds(
             &self.market_data,
             &self.cases,
@@ -1173,17 +1190,18 @@ impl MultiSimulationReplayHandler {
         );
         // A deadline can queue notifications for individual cases. It
         // invalidates quiet_mark until a full cycle has drained those queues.
-        let cycles = if feeds.quiet_inputs()
-            && let Some(bits) = self.quiet_mark
-            && let Some(mark) = marks.as_ref().and_then(|m| m.values().next())
-            && mark.to_bits() == bits
-        {
+        let cycles = if reuse_metrics && feeds.quiet_inputs() {
             None
         } else {
             let mut cycles = Vec::with_capacity(self.cases.len());
             for case in &mut self.cases {
                 let (notifications, feeds) =
                     case.with_pending_notifications(&signal_notifications, feeds);
+                let feeds = if reuse_metrics {
+                    feeds.with_cached_metrics(case.last_metrics.as_ref())
+                } else {
+                    feeds
+                };
                 let cycle = case
                     .runner
                     .on_shared_market_data_cycle(

@@ -32,6 +32,7 @@ pub struct SharedFeeds<'a> {
     all_valid: bool,
     actor_valuation_changed: Option<bool>,
     marks: Option<&'a BTreeMap<InstrumentId, f64>>,
+    cached_metrics: Option<&'a StrategyMetrics>,
 }
 
 impl<'a> SharedFeeds<'a> {
@@ -46,6 +47,7 @@ impl<'a> SharedFeeds<'a> {
             data,
             all_valid,
             marks: None,
+            cached_metrics: None,
             actor_valuation_changed: None,
         }
     }
@@ -60,6 +62,14 @@ impl<'a> SharedFeeds<'a> {
     ) -> Self {
         self.actor_valuation_changed =
             Some(strategy.actor_valuation_notifications_changed(notifications));
+        self
+    }
+
+    /// Reuse only this case's previous metrics for an unchanged shared mark.
+    /// The batch must still be eligible for quiet-cycle reuse: no intervening
+    /// orders, deadlines, mode changes, signal tail or accounting changes.
+    pub fn with_cached_metrics(mut self, metrics: Option<&'a StrategyMetrics>) -> Self {
+        self.cached_metrics = metrics;
         self
     }
 
@@ -78,6 +88,7 @@ impl<'a> From<&'a MarketDataEngine> for SharedFeeds<'a> {
             data,
             all_valid: false,
             marks: None,
+            cached_metrics: None,
             actor_valuation_changed: None,
         }
     }
@@ -1198,9 +1209,11 @@ impl StrategyEngine {
         #[cfg(feature = "profiling")]
         let cycle_start = profile_start(self.profile.enabled());
         let prior_mode = self.strategy.state.mode;
-        let (shared_marks, actor_valuation_changed) = match &books {
-            CycleBooks::Shared { feeds, .. } => (feeds.marks, feeds.actor_valuation_changed),
-            CycleBooks::Deferred => (None, None),
+        let (shared_marks, actor_valuation_changed, cached) = match &books {
+            CycleBooks::Shared { feeds, .. } => {
+                (feeds.marks, feeds.actor_valuation_changed, feeds.cached_metrics)
+            }
+            CycleBooks::Deferred => (None, None, None),
         };
         let pnl_mark_values = if shared_marks.is_some() {
             None
@@ -1208,7 +1221,9 @@ impl StrategyEngine {
             self.pnl_mark_values_from(fair_values)
         };
         let marks = shared_marks.or(pnl_mark_values.as_ref());
-        let metrics = self.mark_to_pnl_mark_values(marks, timestamp);
+        let metrics = cached
+            .copied()
+            .or_else(|| self.mark_to_pnl_mark_values(marks, timestamp));
         // After the marks, whose pause and resume it overrides, and before the
         // Actors, so they see the mode it sets. Only here: an order event's
         // cycle is for that order, and a boundary is not one of its events.

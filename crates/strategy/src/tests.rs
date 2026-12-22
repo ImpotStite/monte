@@ -7086,6 +7086,9 @@ fn shared_actor_notifications_match_per_case_decisions() {
     let books = shared.aggregate_books_for(ordinary.actor_instruments());
     let feeds = SharedFeeds::for_batch(shared);
     snapshots.insert(SignalId::from("Midpoint:fair"), fair_value(105.0, true));
+    let marks = ordinary.pnl_mark_values_from(&snapshots).unwrap();
+    let feeds = feeds.with_pnl_marks(&marks);
+    let mut last_metrics = None;
     for (time, id) in [(10, "TimeClock:1s"), (11, "Midpoint:fair")] {
         let notifications = [SignalNotification {
             id: SignalId::from(id),
@@ -7094,7 +7097,9 @@ fn shared_actor_notifications_match_per_case_decisions() {
                 validity_changed: false,
             },
         }];
-        let cached = feeds.with_actor_notifications(&ordinary.strategy, &notifications);
+        let cached = feeds
+            .with_actor_notifications(&ordinary.strategy, &notifications)
+            .with_cached_metrics(last_metrics.as_ref());
         assert!(!feeds.quiet_inputs());
         assert_eq!(cached.quiet_inputs(), time == 10);
         let expected = ordinary
@@ -7103,6 +7108,9 @@ fn shared_actor_notifications_match_per_case_decisions() {
         let actual = batch
             .on_shared_market_data_cycle(time, 0, &notifications, &snapshots, &books, cached)
             .unwrap();
+        last_metrics = actual.metrics;
+        assert!(last_metrics.is_some());
+        assert_eq!(batch.strategy.state, ordinary.strategy.state);
         assert_eq!(actual, expected);
         assert_eq!(actual.order_requests.is_empty(), time == 10);
         if time == 10 {
