@@ -5315,7 +5315,6 @@ fn hip4_outcome_live_venue_starts_submits_fills_recovers_and_shuts_down() {
     let rec_cancel = socket.expect("cancelByCloid");
     assert_eq!(action(&rec_cancel)["cancels"][0]["asset"], 100_713_380);
     assert_eq!(action(&rec_cancel)["cancels"][0]["cloid"], cloid4);
-    socket.send(reply(&rec_cancel, json!(["success"])));
     wait_for(&mut venue, |events| {
         events.iter().any(|e| matches!(
             e, OrderEvent::Expired { internal_order_id, .. } if internal_order_id.as_str() == "o4"
@@ -5352,7 +5351,6 @@ fn hip4_outcome_live_venue_starts_submits_fills_recovers_and_shuts_down() {
     let shutdown_cancel = socket.expect("cancelByCloid");
     assert_eq!(action(&shutdown_cancel)["cancels"][0]["asset"], 100_713_380);
     assert_eq!(action(&shutdown_cancel)["cancels"][0]["cloid"], cloid5);
-    socket.send(reply(&shutdown_cancel, json!(["success"])));
     shutdown_handle.join().unwrap();
 }
 
