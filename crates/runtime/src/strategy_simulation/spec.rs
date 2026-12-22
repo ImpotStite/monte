@@ -28,6 +28,9 @@ use std::{
 #[serde(deny_unknown_fields)]
 struct RawSimulationSpec {
     #[serde(default)]
+    include_funding: bool,
+    funding_root: Option<PathBuf>,
+    #[serde(default)]
     strategy_path: Option<PathBuf>,
     market_data_root: PathBuf,
     instruments: Vec<InstrumentId>,
@@ -84,6 +87,7 @@ struct RawSimulationCaseSpec {
 
 #[derive(Clone, Debug)]
 pub(crate) struct SimulationSpec {
+    pub(crate) funding: Option<monte_market_data::funding::Schedule>,
     pub(crate) strategy_cases: Vec<SimulationStrategyCaseSpec>,
     pub(crate) market_data_root: PathBuf,
     pub(crate) instruments: Vec<InstrumentId>,
@@ -144,6 +148,7 @@ impl SimulationSpec {
         let strategy_cases = raw.load_strategy_cases(path)?;
         let simulators = raw.load_simulators()?;
         let mut spec = Self {
+            funding: None,
             strategy_cases,
             kraken_futures: BTreeMap::new(),
             market_data_root: raw.market_data_root,
@@ -212,6 +217,28 @@ impl SimulationSpec {
             .iter()
             .map(|simulator| &simulator.instrument)
             .collect();
+        let funding = if raw.include_funding {
+            // A static hedge is marked and settles funding even without an
+            // order simulator. Cases already have their effective overrides.
+            let mut exposed = simulated.clone();
+            for case in &spec.strategy_cases {
+                exposed.extend(case.starting_positions.iter().filter_map(|(id, &position)| {
+                    (position != 0.0).then_some(id)
+                }));
+            }
+            let root = raw
+                .funding_root
+                .or_else(|| std::env::var_os("MONTE_FUNDING_ROOT").map(PathBuf::from))
+                .unwrap_or_else(|| spec.market_data_root.with_file_name("univ"));
+            Some(monte_market_data::funding::load(
+                &root,
+                exposed.into_iter(),
+                spec.start_ns,
+                spec.end_ns,
+            )?)
+        } else {
+            None
+        };
         let gas = resolve_gas(&simulated, &raw.gas, |instrument| {
             recorded_base_asset(&spec.market_data_root, instrument.as_str())
                 .with_context(|| format!("failed to read {instrument}'s recorded base asset"))
@@ -220,6 +247,7 @@ impl SimulationSpec {
             order_rules,
             fees,
             gas,
+            funding,
             ..spec
         })
     }

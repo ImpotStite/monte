@@ -529,6 +529,29 @@ impl OrderBookExchangeSimulator {
         Ok(request)
     }
 
+    /// Apply executed fills still awaiting delivery to the strategy's position.
+    /// On receive time the simulator may already have seen future packets.
+    pub(crate) fn venue_position(&self, observed: f64) -> f64 {
+        if self.config.clock != crate::SimulatorClock::Venue {
+            return observed;
+        }
+        self.events
+            .iter()
+            .fold(observed, |position, event| match event {
+                OrderEvent::Filled {
+                    side: Side::Buy,
+                    quantity,
+                    ..
+                } => position + quantity,
+                OrderEvent::Filled {
+                    side: Side::Sell,
+                    quantity,
+                    ..
+                } => position - quantity,
+                _ => position,
+            })
+    }
+
     /// Every event emitted so far, each stamped when the strategy receives
     /// it.
     pub fn poll_events(&mut self) -> Vec<OrderEvent> {

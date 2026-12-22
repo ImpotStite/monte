@@ -1,11 +1,14 @@
+use super::funding::{next_deadline, settle};
 use super::lookahead::LookaheadReplayHandler;
 use super::output::SimulationPostTradeSink;
 #[cfg(feature = "profiling")]
 use super::profile::{SimulationHandlerProfile, profile_start, record_profile_counter};
 use super::records::{SimulationStateRecord, record_latest_metrics_and_state};
+use anyhow::{Result, anyhow};
 use monte_core::{BookEvent, InstrumentId, SignalId, Timestamp};
 use monte_engine::{ClockTick, EventLoopHandler, MarketDataEngine, MarketDataPacket};
 use monte_execution::{ExecutionVenue, OrderEvent, OrderRequest};
+use monte_market_data::funding::Schedule;
 use monte_post_trade::ActionTriggerType;
 use monte_signals::{SignalNotification, SignalSnapshot};
 use monte_simulator::{MultiInstrumentOrderBookExchangeSimulator, SimulatorTimeline};
@@ -13,7 +16,6 @@ use monte_strategy::{
     SharedFeeds, StrategyEngineCycle, StrategyEngineOrderEventCycle, StrategyMetrics,
     StrategyRunner,
 };
-use anyhow::{Result, anyhow};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -46,6 +48,7 @@ fn update_last_marks(
 
 pub(crate) struct SimulationReplayHandler {
     pub(crate) runner: SimulationRunner,
+    pub(crate) funding: Schedule,
     pub(crate) start_ns: Timestamp,
     pub(crate) submitted_orders: usize,
     pub(crate) cancel_requests: usize,
@@ -74,6 +77,7 @@ impl SimulationReplayHandler {
         profile.set_enabled(profile_enabled);
         Self {
             runner,
+            funding: Schedule::new(),
             start_ns,
             submitted_orders: 0,
             cancel_requests: 0,
@@ -185,23 +189,29 @@ impl SimulationReplayHandler {
         Ok(())
     }
 
-    /// The strategy's own deadline or its simulator's next order event,
+    /// The next funding settlement, strategy deadline or simulated order event,
     /// whichever is first.
     fn next_wakeup_ns(&self) -> Option<Timestamp> {
         let venue_work = next_venue_work_ns(&self.runner, self.last_wakeup_ns);
-        let deadline = self.runner.engine.next_deadline_ns();
+        let deadline = next_deadline(&self.funding, self.runner.engine.next_deadline_ns());
         deadline.into_iter().chain(venue_work).min()
     }
 
-    /// The cycle for a PnL-mark resume or trading hours boundary that came
-    /// due, unless an order event polled since already ran the mark that
-    /// resumed the strategy.
+    /// Funding and any coincident engine deadlines share one cycle.
     fn run_deadline_cycle(&mut self, timestamp: Timestamp) -> Result<()> {
         self.last_wakeup_ns = timestamp;
-        if !deadline_due(self.runner.engine.next_deadline_ns(), timestamp) {
+        let engine = &mut self.runner.engine;
+        let trigger = if let Some(rows) = self.funding.remove(&timestamp) {
+            let marks = engine
+                .market_data
+                .signal_snapshots_for(engine.pnl_mark_signals.values());
+            settle(engine, &self.runner.venue, &rows, &marks)?;
+            ActionTriggerType::Funding
+        } else if deadline_due(engine.next_deadline_ns(), timestamp) {
+            engine.deadline_trigger_at(timestamp)
+        } else {
             return Ok(());
-        }
-        let trigger = self.runner.engine.deadline_trigger_at(timestamp);
+        };
         let cycle = self
             .runner
             .on_deadline(timestamp, trigger)
@@ -437,10 +447,7 @@ pub(crate) struct SimulationStrategyCase {
 }
 
 impl SimulationStrategyCase {
-    pub(crate) fn new(
-        name: String,
-        runner: SimulationRunner,
-    ) -> Self {
+    pub(crate) fn new(name: String, runner: SimulationRunner) -> Self {
         Self {
             name,
             runner,
@@ -616,6 +623,7 @@ pub(crate) struct MultiSimulationReplayHandler {
     // Only valid after a full cycle with one shared mark and no signal tail.
     quiet_mark: Option<u64>,
     last_wakeup_ns: Timestamp,
+    pub(crate) funding: Schedule,
     pub(crate) start_ns: Timestamp,
     pub(crate) packets_in_window: usize,
     #[cfg(feature = "profiling")]
@@ -682,6 +690,7 @@ impl MultiSimulationReplayHandler {
             last_wakeup_ns: 0,
             fair_value_signal_ids,
             actor_instruments,
+            funding: Schedule::new(),
             start_ns,
             packets_in_window: 0,
             #[cfg(feature = "profiling")]
@@ -826,7 +835,7 @@ impl MultiSimulationReplayHandler {
         Ok(())
     }
 
-    /// The earliest deadline or simulated order event of any case.
+    /// The earliest funding settlement, deadline or order event across cases.
     fn next_wakeup_ns(&self) -> Option<Timestamp> {
         let venue_work = match self.next_venue_work {
             Some(next) if next > self.last_wakeup_ns => Some(next),
@@ -836,18 +845,23 @@ impl MultiSimulationReplayHandler {
                 .filter_map(|case| next_venue_work_ns(&case.runner, self.last_wakeup_ns))
                 .min(),
         };
-        self.next_case_deadline.into_iter().chain(venue_work).min()
+        next_deadline(&self.funding, self.next_case_deadline)
+            .into_iter()
+            .chain(venue_work)
+            .min()
     }
 
-    /// A cycle for each case whose PnL-mark resume or trading hours boundary
-    /// came due by `timestamp`, against the shared engine advanced to it. The
-    /// other cases run nothing, as each would alone.
+    /// Settle all cases against the same pre-cycle marks, then run the
+    /// shared deadline cycle just as each case would run alone.
     fn run_deadline_cycles(&mut self, timestamp: Timestamp) -> Result<()> {
         self.last_wakeup_ns = timestamp;
+        let funding = self.funding.remove(&timestamp);
         let due = self
             .cases
             .iter()
-            .map(|case| deadline_due(case.runner.engine.next_deadline_ns(), timestamp))
+            .map(|case| {
+                funding.is_some() || deadline_due(case.runner.engine.next_deadline_ns(), timestamp)
+            })
             .collect::<Vec<_>>();
         if !due.contains(&true) {
             return Ok(());
@@ -855,6 +869,12 @@ impl MultiSimulationReplayHandler {
         self.quiet_mark = None;
         self.flush_warmup_marks();
         self.invalidate_venue_work();
+        if let Some(rows) = &funding {
+            let marks = self.fair_value_snapshots();
+            for case in &mut self.cases {
+                settle(&mut case.runner.engine, &case.runner.venue, rows, &marks)?;
+            }
+        }
         let signal_notifications = self.market_data.set_now_ns(timestamp);
         let fair_values = self.snapshots();
         let books = self.books();
@@ -865,7 +885,11 @@ impl MultiSimulationReplayHandler {
                 continue;
             }
             let signal_notifications = std::mem::take(&mut case.pending_notifications);
-            let trigger = case.runner.engine.deadline_trigger_at(timestamp);
+            let trigger = if funding.is_some() {
+                ActionTriggerType::Funding
+            } else {
+                case.runner.engine.deadline_trigger_at(timestamp)
+            };
             let mut cycle = case
                 .runner
                 .on_shared_deadline_cycle(
@@ -1198,12 +1222,17 @@ impl MultiSimulationReplayHandler {
 
 impl LookaheadReplayHandler for MultiSimulationReplayHandler {
     fn set_case_deadline(&mut self, deadline: Option<Timestamp>) {
+        // Funding wakes every case, including those without a strategy deadline.
+        let deadline = deadline.filter(|ts| !self.funding.contains_key(ts));
         // Decide once for both polls. A peer waking up must not retry this
         // case's zero-latency responses deferred at an earlier timestamp.
         for case in &mut self.cases {
             case.skip_peer_deadline = deadline.is_some_and(|timestamp| {
                 !deadline_due(case.runner.engine.next_deadline_ns(), timestamp)
-                    && !deadline_due(next_venue_work_ns(&case.runner, self.last_wakeup_ns), timestamp)
+                    && !deadline_due(
+                        next_venue_work_ns(&case.runner, self.last_wakeup_ns),
+                        timestamp,
+                    )
             });
         }
     }

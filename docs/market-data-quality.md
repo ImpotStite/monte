@@ -345,8 +345,51 @@ env = os.environ | verify(dataset, "archive-stage")
   date). The manifest comparison and write are separate operations.
 - Retry network or writer failures with the same dataset and output directory.
   Keep `archive-stage/pending` intact. It uses hard links to preserve exact
-  segment bytes for upload retries. A cached approval skips remote calls.
+  segment bytes for upload retries. A cached approval skips remote book requests.
   To refresh from changed remote data, use fresh download and staging directories.
+
+## Stage funding for a simulation
+
+Book approval can be reused for fitting and simulation. Funding depends on
+the simulation's traded perpetuals, nonzero starting positions and trading
+window. A static hedge needs settlement coverage even without a simulator.
+Reference feeds, warmup and receive lookahead add no funding requests.
+
+To run both steps together, set `"include_funding": true` in `simulation.json`
+and supply it to the archive command. Funding runs after book approval,
+including when the approval is cached.
+
+```sh
+cargo build --release --bin market_data_quality --bin funding_sync
+PYTHONPATH=src python3 -m monte.market_data.staging archive.json archive-stage \
+  --remote "$MARKET_DATA_RCLONE_REMOTE" --binary target/release/market_data_quality \
+  --binary-dir target/release --funding-spec simulation.json
+```
+
+For an existing approval, stage only funding before the sweep.
+
+```python
+import json
+import os
+from pathlib import Path
+from monte.market_data.staging import stage_funding
+
+simulation = json.loads(Path("simulation.json").read_text())
+funding_root = stage_funding(
+    simulation, "archive-stage", remote=os.environ["MARKET_DATA_RCLONE_REMOTE"],
+    binary="target/release/funding_sync",
+)
+```
+
+Here `simulation` is the simulation JSON as a dict, or the result of
+`simulation_batch.to_dict()`. The step reads the shared `univ` archive and
+checks coverage with the replay reader. It never requests exchange data or
+publishes files. It fails on missing coverage and leaves book approval intact.
+The default cache is `archive-stage/univ`, outside the verified view. Pass the
+environment returned by `verify` to replay so it uses this cache via
+`MONTE_FUNDING_ROOT`. An explicit `funding_root` overrides that default.
+Book approval covers only the selected feeds. Replay validates settlement
+coverage again, including the requirement for finalized files after midnight UTC.
 
 ## Reuse in a sweep
 

@@ -1,0 +1,9 @@
+{
+  "type": "record",
+  "name": "FundingSettlement",
+  "fields": [
+    {"name": "timestampNs", "type": "long"},
+    {"name": "fundingRate", "type": "double"},
+    {"name": "referencePrice", "type": ["null", "double"], "default": null}
+  ]
+}

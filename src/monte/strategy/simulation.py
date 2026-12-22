@@ -305,6 +305,8 @@ class StrategySimulationBatch:
     #: Simulation-only: a live run starts from the account.
     starting_positions: Mapping[str, int | float] = field(default_factory=dict)
     config_json: Path | None = None
+    include_funding: bool = False
+    funding_root: Path | None = None
 
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
@@ -320,6 +322,10 @@ class StrategySimulationBatch:
             "default_tick_size": self.default_tick_size,
             "tick_sizes": dict(self.tick_sizes),
         }
+        if self.include_funding:
+            payload["include_funding"] = True
+            if self.funding_root is not None:
+                payload["funding_root"] = str(self.funding_root)
         _add_simulator_payload(payload, self.simulator)
         if self.init_ns is not None:
             payload["init_ns"] = self.init_ns
@@ -431,6 +437,8 @@ class StrategySimulation:
     #: Simulation-only: a live run starts from the account.
     starting_positions: Mapping[str, int | float] = field(default_factory=dict)
     strategy_json: Path | None = None
+    include_funding: bool = False
+    funding_root: Path | None = None
 
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
@@ -447,6 +455,10 @@ class StrategySimulation:
             "tick_sizes": dict(self.tick_sizes),
             "output": self.output.to_dict(),
         }
+        if self.include_funding:
+            payload["include_funding"] = True
+            if self.funding_root is not None:
+                payload["funding_root"] = str(self.funding_root)
         _add_simulator_payload(payload, self.simulator)
         if self.init_ns is not None:
             payload["init_ns"] = self.init_ns
@@ -564,11 +576,26 @@ def run_strategy_simulation_binary(
             "--config",
             str(config_path),
         ]
-    return subprocess.run(
-        command,
-        cwd=repo_root,
-        env=run_env,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    def invoke() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            command,
+            cwd=repo_root,
+            env=run_env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    result = invoke()
+    # Funding coverage is checked before any outputs are opened. Only fetch
+    # on that preflight failure, so cached runs never need object storage.
+    if result.returncode and "missing or invalid funding coverage for " in result.stderr:
+        from monte.market_data.funding import prefetch_funding
+
+        payload = json.loads((repo_root / config_path).read_text(encoding="utf-8"))
+        try:
+            if prefetch_funding(payload, run_env, repo_root):
+                return invoke()
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
+            result.stderr += f"Funding prefetch failed: {error}\n"
+    return result

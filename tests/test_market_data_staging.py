@@ -134,6 +134,37 @@ class DatasetStagingTests(unittest.TestCase):
         self.assertFalse(self.calls)
         quality.verify(self.spec, self.out, rehash=True)
 
+    def test_funding_is_staged_separately_even_with_cached_book_approval(self):
+        import os
+
+        subprocess.run(["cargo", "build", "--bin", "funding_sync"], check=True)
+        binary = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug/funding_sync"
+        self.assertTrue(self.stage()["approved"])
+        approval = (self.out / "approved.json").read_bytes()
+        env = quality.verify(self.spec, self.out)
+        store = ObjectStore.for_colo(self.remote, "univ")
+        instrument = "BINANCE.BTCUSDTP"
+        start = 1792627200000000000
+        simulation = dict(
+            include_funding=True, start_ns=start, end_ns=start + 1,
+            simulator=dict(instrument=self.name), starting_positions={instrument: 1},
+        )
+        self.calls.clear()
+        with self.assertRaisesRegex(RuntimeError, "missing or invalid funding coverage"):
+            staging.stage_funding(simulation, self.out, remote=self.remote, binary=binary)
+        self.assertEqual((self.out / "approved.json").read_bytes(), approval)
+        shutil.copytree("tests/fixtures/funding/univ", Path(store.data_path("")))
+        self.index(store)
+        self.assertTrue(self.stage()["cached"])
+        root = staging.stage_funding(simulation, self.out, remote=self.remote, binary=binary)
+        self.assertEqual(root, Path(env["MONTE_FUNDING_ROOT"]))
+        self.assertEqual(len(list(root.rglob("*.avro"))), 1)
+        self.assertTrue(all("univ/" in str(call) for call in self.calls))
+        self.assertEqual(env, quality.verify(self.spec, self.out, rehash=True))
+        self.calls.clear()
+        staging.stage_funding(simulation, self.out, remote=self.remote, binary=binary)
+        self.assertFalse(self.calls)
+
     def test_archive_hit_does_not_backfill(self):
         self.segment(Path(self.remote) / self.trds.data_prefix, self.name, "fallback", self.a, self.b)
         self.index(self.trds)

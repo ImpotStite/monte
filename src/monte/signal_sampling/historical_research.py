@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import itertools
 import json
@@ -32,6 +32,7 @@ from monte.market_data.colo import (
     colo_root,
     require_colo,
 )
+from monte.market_data.funding import funding_instruments, prefetch_range
 from monte.market_data.fallback import (
     allows_tardis_fallback,
     prefetch_tardis_gaps,
@@ -740,6 +741,7 @@ class RemoteHistoricalResearchClient:
         simulation: StrategySimulation | JsonObject,
         *,
         prefetch: bool = True,
+        prefetch_funding: bool = True,
         channel: str = DEFAULT_CHANNEL,
         refresh_manifest: bool = True,
         runner: Runner | None = None,
@@ -792,23 +794,9 @@ class RemoteHistoricalResearchClient:
             uploads.append((spec_path, remote_spec_path))
             self._upload_remote_files(runner, [remote_dir], uploads)
 
-            if prefetch:
-                runner(
-                    self._ssh_argv(
-                        _join_remote_commands_in_dir(
-                            str(self.config.repo_path),
-                            [
-                                self._remote_prefetch_command(
-                                    instruments=instruments,
-                                    start=str(_simulation_prefetch_start(payload)),
-                                    end=str(end),
-                                    channel=channel,
-                                    refresh_manifest=refresh_manifest,
-                                )
-                            ],
-                        )
-                    )
-                )
+            self._prefetch_simulation(
+                payload, instruments, prefetch, prefetch_funding, channel, refresh_manifest, runner
+            )
 
             remote_start = time.perf_counter()
             runner(
@@ -866,6 +854,7 @@ class RemoteHistoricalResearchClient:
         simulation: StrategySimulationBatch | JsonObject,
         *,
         prefetch: bool = True,
+        prefetch_funding: bool = True,
         channel: str = DEFAULT_CHANNEL,
         refresh_manifest: bool = True,
         runner: Runner | None = None,
@@ -937,23 +926,9 @@ class RemoteHistoricalResearchClient:
                 [*strategy_uploads, (spec_path, remote_spec_path)],
             )
 
-            if prefetch:
-                runner(
-                    self._ssh_argv(
-                        _join_remote_commands_in_dir(
-                            str(self.config.repo_path),
-                            [
-                                self._remote_prefetch_command(
-                                    instruments=instruments,
-                                    start=str(_simulation_prefetch_start(payload)),
-                                    end=str(end),
-                                    channel=channel,
-                                    refresh_manifest=refresh_manifest,
-                                )
-                            ],
-                        )
-                    )
-                )
+            self._prefetch_simulation(
+                payload, instruments, prefetch, prefetch_funding, channel, refresh_manifest, runner
+            )
 
             remote_start = time.perf_counter()
             runner(
@@ -1012,6 +987,94 @@ class RemoteHistoricalResearchClient:
             stdout=json.dumps(summary, separators=(",", ":")),
             stderr="",
         )
+
+    def prefetch_funding(
+        self,
+        simulation: StrategySimulation | StrategySimulationBatch | JsonObject,
+        *,
+        refresh_manifest: bool = False,
+        binary: str = "target/release/funding_sync",
+        runner: Runner | None = None,
+    ) -> None:
+        """Fetch and check only funding on the research host before a sweep."""
+        payload = simulation_spec_dict(simulation)
+        commands = self._funding_prefetch_commands(payload, refresh_manifest, check_binary=binary)
+        if commands:
+            command = _join_remote_commands_in_dir(str(self.config.repo_path), commands)
+            (runner or _run_checked)(self._ssh_argv(command))
+
+    def _prefetch_simulation(
+        self,
+        payload: JsonObject,
+        instruments: Sequence[str],
+        books: bool,
+        funding: bool,
+        channel: str,
+        refresh_manifest: bool,
+        runner: Runner,
+    ) -> None:
+        commands = []
+        if books:
+            commands.append(
+                self._remote_prefetch_command(
+                    instruments=instruments,
+                    start=str(_simulation_prefetch_start(payload)),
+                    end=str(payload["end_ns"]),
+                    channel=channel,
+                    refresh_manifest=refresh_manifest,
+                )
+            )
+        if funding:
+            commands.extend(self._funding_prefetch_commands(payload, refresh_manifest))
+        if commands:
+            runner(self._ssh_argv(_join_remote_commands_in_dir(str(self.config.repo_path), commands)))
+
+    def _funding_prefetch_commands(
+        self,
+        payload: JsonObject,
+        refresh_manifest: bool,
+        *,
+        check_binary: str | None = None,
+    ) -> list[str]:
+        instruments = funding_instruments(payload)
+        if not instruments:
+            return []
+        universal = replace(
+            self.config,
+            colo="univ",
+            fallback_colos=(),
+            market_data_root=payload.get("funding_root")
+            or Path(self.config.market_data_root).parent / "univ",
+            catalog_root=Path(self.config.catalog_root).parent / "univ",
+            fallback_market_data_root=None,
+            fallback_catalog_root=None,
+        )
+        commands = [
+            RemoteHistoricalResearchClient(universal)._remote_prefetch_command(
+                instruments=instruments,
+                start=str(payload["start_ns"]),
+                end=str(payload["end_ns"]),
+                channel=DEFAULT_CHANNEL,
+                refresh_manifest=refresh_manifest,
+            )
+            + " --funding"
+        ]
+        # Ordinary runs validate in the simulation binary. A standalone
+        # prefetch must detect withheld days before a sweep starts.
+        if check_binary:
+            commands.append(
+                shlex.join(
+                    [
+                        check_binary,
+                        "--check",
+                        str(universal.market_data_root),
+                        str(payload["start_ns"]),
+                        str(payload["end_ns"]),
+                        *instruments,
+                    ]
+                )
+            )
+        return commands
 
     def _remote_prefetch_command(
         self,
@@ -1137,14 +1200,24 @@ def main(argv: list[str] | None = None) -> int:
                 fallback_catalog_root=args.fallback_catalog_root,
             )
         )
-        plans = client.prefetch(
-            args.instrument,
-            start=args.start,
-            end=args.end,
-            channel=args.channel,
-            execute=args.execute,
-            refresh_manifest=args.refresh_manifest,
-        )
+        if args.funding:
+            if args.colo != "univ":
+                parser.error("--funding requires --colo univ")
+            plans = prefetch_range(
+                instruments=args.instrument, start=args.start, end=args.end,
+                market_data_root=args.market_data_root, catalog_root=args.catalog_root,
+                store=client.config.object_store, execute=args.execute,
+                refresh_manifest=args.refresh_manifest, rclone_bin=args.rclone_bin,
+            )
+        else:
+            plans = client.prefetch(
+                args.instrument,
+                start=args.start,
+                end=args.end,
+                channel=args.channel,
+                execute=args.execute,
+                refresh_manifest=args.refresh_manifest,
+            )
         print(json.dumps({"plans": [plan.to_dict() for plan in plans]}, indent=2))
         return 0
 
@@ -1601,6 +1674,7 @@ def _arg_parser() -> argparse.ArgumentParser:
     prefetch.add_argument("--fallback-catalog-root", default=None)
     prefetch.add_argument("--rclone-bin", default="rclone")
     prefetch.add_argument("--refresh-manifest", action="store_true")
+    prefetch.add_argument("--funding", action="store_true", help="fetch universal funding, including today")
     prefetch.add_argument("--execute", action="store_true")
     return parser
 

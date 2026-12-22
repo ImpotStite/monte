@@ -111,8 +111,9 @@ base inventory.
   `PositionValue` so total PnL captures both cash flow and open inventory.
 - **Funding** (`FundingQuote`) is funding settled on perpetual positions, in
   quote: received adds, paid subtracts. It is kept apart from fill cash flow
-  (`StrategyState::apply_funding`). Nothing reports funding to it yet, so it
-  stays zero.
+  (`StrategyState::apply_funding`). [Strategy simulation](../../operations/data-backfill/README.md#perpetual-funding)
+  can replay settlements with `include_funding=True`. Live trading does not yet
+  report funding to the strategy.
 - **Positions are marked** to each instrument's PnL mark: `pnl_mark_signal` if
   set, else the first Actor valuation for that instrument.
 - **Starting positions** are valued at the first valid marks (launch marks),

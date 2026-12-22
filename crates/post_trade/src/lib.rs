@@ -103,6 +103,7 @@ pub enum ActionTriggerType {
     /// A paused strategy's PnL marks stayed valid for the resume delay, so it
     /// resumed at that deadline with nothing else to run a cycle.
     PnlMarkResume,
+    Funding,
     /// The strategy's trading hours opened or closed, so it ran a cycle at
     /// that boundary with nothing else to run one.
     TradingHours,

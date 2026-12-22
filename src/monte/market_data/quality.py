@@ -142,7 +142,9 @@ def verify(spec: dict, output: Path | str, *, rehash=False) -> dict:
             raise ValueError("staged view changed")
     if not view.is_dir() or actual != expected.keys():
         raise ValueError("staged view changed")
-    return _env(view, spec)
+    # Funding is simulation-specific. Keep its mutable cache outside the
+    # exact file inventory verified above, even when the view is rebuilt.
+    return _env(view, spec) | {"MONTE_FUNDING_ROOT": str(Path(output).resolve() / "univ")}
 
 
 def _env(view, spec):

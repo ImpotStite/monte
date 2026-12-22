@@ -132,6 +132,7 @@ fn run_single_simulation(
         EventLoopClockConfig::from_signal_configs(&case.strategy.signals)?,
     )?;
     let mut handler = SimulationReplayHandler::new(runner, spec.start_ns, profile_enabled);
+    handler.funding = spec.funding.clone().unwrap_or_default();
     let run_summary = if timelines.only_receive_time_without_lookahead() {
         #[cfg(feature = "profiling")]
         let replay_load_start = profile_start(profile.enabled());
@@ -243,9 +244,9 @@ fn run_single_simulation(
     ensure_feeds_seeded("the strategy", handler.runner.engine.unseeded_feeds())?;
 
     #[cfg(feature = "profiling")]
-    let summary = summarize_single_case(&mut handler, &case.output, &spec.gas, &mut profile)?;
+    let mut summary = summarize_single_case(&mut handler, &case.output, &spec.gas, &mut profile)?;
     #[cfg(not(feature = "profiling"))]
-    let summary = summarize_single_case(&mut handler, &case.output, &spec.gas)?;
+    let mut summary = summarize_single_case(&mut handler, &case.output, &spec.gas)?;
 
     #[cfg(feature = "profiling")]
     if profile.enabled() {
@@ -258,6 +259,10 @@ fn run_single_simulation(
         eprint!("{summary_text}");
     }
 
+    summary.funding_quote = spec
+        .funding
+        .as_ref()
+        .map(|_| handler.runner.engine.strategy.state.funding_quote);
     Ok(summary)
 }
 
@@ -338,6 +343,7 @@ fn run_multi_simulation(
         profile_enabled,
         timelines.only_venue_time() || timelines.only_receive_time_without_lookahead(),
     );
+    handler.funding = spec.funding.clone().unwrap_or_default();
     let run_summary = if timelines.only_receive_time_without_lookahead() {
         #[cfg(feature = "profiling")]
         let replay_load_start = profile_start(profile.enabled());
@@ -473,6 +479,11 @@ fn run_multi_simulation(
             summarize_multi_case(case, case_spec, &final_fair_values, &spec.gas, &mut profile)?;
         #[cfg(not(feature = "profiling"))]
         let summary = summarize_multi_case(case, case_spec, &final_fair_values, &spec.gas)?;
+        let mut summary = summary;
+        summary.funding_quote = spec
+            .funding
+            .as_ref()
+            .map(|_| case.runner.engine.strategy.state.funding_quote);
         summaries.insert(case.name.clone(), summary);
     }
 

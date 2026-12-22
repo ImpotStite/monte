@@ -9,7 +9,7 @@ import re
 import shlex
 from typing import Any
 
-from . import recorded_instruments
+from . import funding, recorded_instruments
 from .recorded_instruments import (
     DEFAULT_RECORDED_INSTRUMENTS_DIR,
     RECORDED_INSTRUMENTS_ENV,
@@ -134,6 +134,7 @@ class DeploymentConfig:
     python_bin: str = "python3"
     rclone_bin: str = "rclone"
     recorders: tuple[RecorderService, ...] = ()
+    funding_sync: bool = False
     market_stats_job: MarketStatsJob = MarketStatsJob()
     viewer_service: ViewerService = ViewerService()
     segment_compaction: SegmentCompaction = SegmentCompaction()
@@ -173,9 +174,14 @@ class DeploymentConfig:
             if key in data:
                 raise ValueError(f"{key} is derived from colo; remove it")
         colo = require_colo(data.get("colo"))
+        enabled = data.get("funding_sync", False)
+        if not isinstance(enabled, bool) or (enabled and colo != "univ"):
+            raise ValueError("funding_sync must be a boolean enabled only on a univ host")
+
         return cls(
             repo_path=repo_path,
             colo=colo,
+            funding_sync=enabled,
             user=str(data.get("user", DEFAULT_USER)),
             group=str(data.get("group", DEFAULT_GROUP)),
             env_file=str(data.get("env_file", DEFAULT_ENV_FILE)),
@@ -235,6 +241,7 @@ def generate_deployment(config: DeploymentConfig, output_dir: str | Path) -> lis
         )
         written.append(instruments_path)
 
+    written.extend(funding.generate(config, output_dir))
     written.extend(generate_spool_ingest(config, output_dir))
 
     upload_script = bin_dir / "monte-catalog-upload.sh"
@@ -529,6 +536,7 @@ def catalog_upload_script(config: DeploymentConfig) -> str:
             f"MARKET_DATA_ROOT={shlex.quote(config.market_data_root)}",
             f"CATALOG_ROOT={shlex.quote(config.catalog_root)}",
             remote_note,
+            *funding.publish_lines(config),
             "",
             f'if [ -n "${{{DEFAULT_MARKET_DATA_SEGMENTS_DATABASE_URL_ENV}:-}}" ]; then',
             f"  {shlex.quote(config.python_bin)} scripts/market_data/sync.py upload-db \\",

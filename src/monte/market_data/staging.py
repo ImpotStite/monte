@@ -12,14 +12,14 @@ import shutil
 import subprocess
 import tempfile
 
-from monte._subprocess import run_checked
+from monte._subprocess import run_checked, run_labelled
 from monte.signal_sampling.cloud_prefetch import (
     _filter_plan_to_window,
     _is_missing_remote_manifest_error,
     partitions_for_range,
 )
 
-from . import quality
+from . import funding, quality
 from .backfill import BackfillRequest, build_backfill_plan, execute_backfill_plan, promote_closed_segments
 from .catalog import TARDIS_EXCHANGE_VENUES, build_catalog
 from .segment_paths import parse_avro_window
@@ -272,6 +272,39 @@ def stage_dataset(
         return report
 
 
+def stage_funding(
+    simulation: dict,
+    output: str | Path,
+    *,
+    remote: str,
+    binary="funding_sync",
+    rclone_bin="rclone",
+) -> Path:
+    """Fetch and validate settlement coverage independently of book approval."""
+    if not simulation.get("include_funding"):
+        raise ValueError("funding staging requires include_funding=true")
+    instruments = funding.funding_instruments(simulation)
+    output = Path(output).resolve()
+    root = Path(simulation.get("funding_root") or output / "univ").resolve()
+    if not instruments:
+        return root
+    start, end = simulation["start_ns"], simulation["end_ns"]
+    funding.prefetch_range(
+        instruments=instruments,
+        start=start,
+        end=end,
+        market_data_root=root,
+        catalog_root=output / "catalog" / "univ",
+        store=ObjectStore.for_colo(remote, "univ"),
+        rclone_bin=rclone_bin,
+    )
+    run_labelled(
+        [str(binary), "--check", str(root), str(start), str(end), *instruments],
+        label="funding coverage check",
+    )
+    return root
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spec", type=Path)
@@ -279,6 +312,7 @@ def main(argv=None):
     parser.add_argument("--remote", required=True)
     parser.add_argument("--binary", default="market_data_quality")
     parser.add_argument("--binary-dir", type=Path)
+    parser.add_argument("--funding-spec", type=Path, help="Also stage funding for this simulation JSON")
     parser.add_argument(
         "--backfill-upload",
         action="store_true",
@@ -293,6 +327,12 @@ def main(argv=None):
         backfill_upload=args.backfill_upload,
         binary_dir=args.binary_dir,
     )
+    if report["approved"] and args.funding_spec:
+        root = stage_funding(
+            json.loads(args.funding_spec.read_text()), args.output, remote=args.remote,
+            binary=args.binary_dir / "funding_sync" if args.binary_dir else "funding_sync",
+        )
+        print("funding verified", root)
     print(report["status"], args.output / "report.json")
     return int(not report["approved"])
 

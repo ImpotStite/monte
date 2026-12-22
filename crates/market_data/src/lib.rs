@@ -30,6 +30,7 @@ pub mod extended;
 mod extended_merger;
 pub mod feed_thread;
 pub mod edgex;
+pub mod funding;
 pub mod gate;
 pub mod generic_archive;
 pub mod hellotrade;

@@ -38,6 +38,7 @@ Read [Recording](../../architecture/recording.md) first. Fixtures:
 - [Databento](#databento)
 - [Pyth Pro](#pyth-pro)
 - [Tardis](#tardis)
+- [Perpetual Funding](#perpetual-funding)
 - [References](#references)
 
 ## Entry Points
@@ -201,6 +202,181 @@ PYTHONPATH=src python3 scripts/market_data/backfill.py run \
   --market-data-root /data/market_data/trds \
   --segment-seconds 900
 ```
+
+## Perpetual Funding
+
+Set `include_funding=True` on `StrategySimulation` or `StrategySimulationBatch`
+to replay funding for simulated perpetuals and nonzero perpetual starting
+positions, including static hedges. Each case uses its own starting positions
+when supplied, even an empty map. Spot markets and feeds used only as
+references incur no funding. An unsupported perpetual fails preflight when
+funding is enabled. Leave funding off to reproduce earlier simulations.
+
+At each settlement in `[start_ns, end_ns)`, after packets, clock ticks and
+responses delivered by that timestamp, each case applies the following cash flow
+to its own position. On venue time this includes fills executed by settlement
+even if their responses are still in flight. Response latency still delays
+when the strategy sees those fills. On receive time the position follows
+delivered fills.
+
+```text
+payment = -signed_position * reference_price * funding_rate
+```
+
+The reference price is the venue's historical mark when supplied. Otherwise
+we approximate it with the latest valid strategy PnL mark for the instrument.
+For example, Hyperliquid settles using an oracle price, so the resulting
+payment can differ from the actual charge. A nonzero payment requiring a
+missing or invalid mark fails the run. Simultaneous settlements lead to one
+drawdown check, even between packets. The summary's `funding_quote` is signed
+and already included in `pnl`. Funding does not change positions or fill fees.
+
+### Collection
+
+Register `univ` in the control repo's `deploy/colos.csv` and set
+`"colo": "univ"` and `"funding_sync": true` in one designated host's
+`deploy/hosts/<host>/production-services.json`. Generate and deploy the host
+with the usual spool, segment index and upload settings. Deploy the updated
+catalog upload job once on each recorder host. All hosts must use the same
+archive remote. The recorder hosts need write access to their own
+`univ/funding-registrations/v1/<colo>-<hostname>.json` object. The collector
+needs list and read access there.
+
+At each catalog upload the host reads the installed instrument files for
+its configured units and publishes just venue and native ID pairs. A failed
+publication logs an error and retries at the next upload. When retiring or
+renaming a host, remove its old registration object after its last upload.
+
+`monte-funding-sync.timer` runs at five minutes past every UTC hour. Each run
+downloads and combines the host lists before starting the collector. A missing
+registry, failed download or invalid list fails that run. The next run retries.
+After a recorder publishes a new perpetual, the next sync backfills its
+available history without a collector deployment. Removing the last registration
+stops collection and retains archived history.
+
+For immediate collection, start `monte-catalog-upload.service` on the changed
+recorder host and then `monte-funding-sync.service` on the collector.
+
+If a backfill is already in object storage, seed this host with the existing
+closed segments before starting collection. This preserves their checksums.
+The first run pages through all available history. Subsequent runs catch up,
+and the first successful run each UTC day checks for missing days. Failed
+markets are retried on the next run. The collector reads public settlement
+history, preserving the reported timestamp and rate. Download time plays
+no part in replay.
+
+Each market directory under `/data/market_data/univ` uses the following
+path and native ID. Numeric IDs come from the recorder configuration.
+
+| Venue | Directory | Rate used |
+| --- | --- | --- |
+| Aftermath | `afperps/funding/<clearing_house_id>` | Per-period change in the cumulative funding index, in USD per base unit. The price multiplier is one. Different long and short rates fail collection. |
+| Atlas | `atlas/perp/funding/<market_id>` | Completed session basis points divided by 10,000 |
+| Based | `based/perp/funding/<symbol>` | Settled rate |
+| Binance USD-M | `binance/usdm/funding/<symbol>` | Settled rate |
+| Bitget | `bitget/perp/funding/<symbol>` | USDT futures history |
+| Bybit linear | `bybit/linear/funding/<symbol>` | Linear funding history |
+| Crypto.com | `cdc/funding/<instrument_name>` | Hourly `funding_hist` valuation |
+| Extended | `extended/perp/funding/<market>` | Settled rate |
+| Gate | `gate/perp/funding/<symbol>` | USDT futures history |
+| Hyperliquid | `hyperliquid/funding/<coin>` | Per-coin history including builder-deployed perpetuals |
+| Kalshi | `kalshi/perp/funding/<ticker>` | Margin funding history, with the replay mark because the reported price is per contract |
+| KuCoin | `kucoin/perp/funding/<symbol>` | Linear contract history |
+| Lighter | `lighter/perp/funding/<market_index>` | Hourly percentage divided by 100, positive when longs pay. A positive per-unit payment divided by the unsigned rate supplies the reference price. When the payment rounds to zero, use the replay mark. |
+| OKX | `okx/swap/funding/<inst_id>` | Realized swap rate |
+| QFEX | `qfex/funding/<symbol>` | Hourly historical buckets, subject to the coverage limitation below |
+| Travix | `travix/funding/<symbol>` | Hourly settlement rate and oracle price |
+
+HelloTrade exposes wallet payments and is outside this collector. Aftermath
+uses the public market funding history in `univ`. Its separate on-chain
+recorder stream contains cumulative indices and account settlements and
+cannot be substituted for these files.
+
+Sparse settlements use one daily Avro segment
+per instrument at `YYYY/MM/DD/<start_ns>_<end_ns>.avro`. The current day's
+`<start_ns>.avro` is replaced atomically and readable locally through the last
+query. Each hourly run also publishes a rolling copy of each verified open
+segment to `univ/funding-open/v1/<instrument>.avro`. Grant the collector write
+access to this prefix and researchers read access. Local and remote Python
+simulations fetch just the requested instruments for today into
+`<funding_root>/.funding-open/`. Replay checks the instrument, coverage and
+row count and fails if a snapshot ends before the requested window. For
+example, a sync through 10:05 UTC cannot support replay through 10:30 yet.
+
+Closed days enter the segment spool and become available remotely after
+upload and manifest export. Finalized files always take precedence. Rolling
+copies stay outside the spool and catalog.
+
+To backfill an individual instrument, including an unregistered one, run
+the following from the checkout with the release binary built. Use
+`--venue HYPERLIQUID --native xyz:ANT` in place of `--instrument` for a
+builder-dex coin. The same `--venue` and `--native` form works for every row
+in the table, for example `--venue LIGHTER --native 1` or
+`--venue OKX --native BTC-USDT-SWAP`. The range expands to whole UTC days, capped at query time.
+
+```bash
+MARKET_DATA_ROOT=/data/market_data/univ \
+MARKET_DATA_SEGMENT_SPOOL=/data/monte-segment-spool \
+target/release/funding_sync --instrument BINANCE.BTCUSDTP \
+  --start-ns 1735689600000000000 --end-ns 1735776000000000000
+```
+
+For a private local archive, set `MARKET_DATA_SEGMENT_SPOOL=none`.
+
+### Collection health
+
+The independent `monte-funding-health.timer` checks coverage at 35 minutes
+past each UTC hour, even when the sync timer stops. To inspect the result
+on the collector host, run the following commands.
+
+```bash
+PYTHONPATH=src python3 -m monte.deployment.funding check
+journalctl -u monte-funding-sync.service -u monte-funding-health.service -p err
+```
+
+The check reads `/var/lib/monte-funding-sync/status.json` and exits nonzero
+if a run failed, a report is missing or two hours behind, today's coverage
+is incomplete, or a gap has remained unresolved for 24 hours. Registry,
+collection, snapshot upload and current coverage failures also fail the
+systemd job. Historical
+gaps appear in the journal at error priority after 24 hours and remain in
+the check until reconciliation clears them or the market is deregistered.
+Some venues have permanent history gaps. Inspect the reported days before
+retrying a backfill.
+
+### Coverage
+
+Several APIs return only a rolling history. The collector keeps archived
+days after the exchange stops serving them. When a rolling history starts
+partway through a UTC day, the initial day may be withheld.
+
+[QFEX history](https://docs.qfex.com/api-reference/rest/2026-10-29/market-data/funding-historic)
+can carry a previous rate forward through missing hours. The collector
+withholds a day if a nonzero hourly rate repeats from the preceding hour.
+This can reject legitimate repeated rates. A run of zero rates has no
+cash flow. The archive cannot distinguish all missing observations.
+
+The collector checks observed settlement intervals, allowing changes between
+one, two, four and eight hours. It withholds days with unexpected gaps,
+isolated longer intervals or overdue settlements based on the last interval.
+When the last interval lengthens, the collector withholds the affected days
+until another settlement can confirm a cadence change. The scheduled job
+continues with the remaining days and retries gaps daily.
+An explicit backfill reports an error for incomplete days. A sustained
+change in cadence can resemble missing rows, so this check cannot prove
+the historical schedule was complete. Each header stores the queried
+interval and row count independently of the events. A covered window with
+zero settlements is valid.
+
+After midnight UTC, only a finalized file can cover the previous day.
+A cached rolling copy cannot substitute for a withheld or missing day.
+Simulations use an explicit `funding_root`, then `MONTE_FUNDING_ROOT`, then
+the sibling `univ` tree.
+The Python wrapper can fetch missing partitions via the configured object
+store (`MARKET_DATA_RCLONE_REMOTE`, `MONTE_RCLONE_REMOTE` or S3 settings).
+Remote research prefetch includes `univ`. The Rust CLI reads local files.
+Uncovered intervals fail before replay, with the instrument, range and
+backfill command. Simulations never query venue APIs.
 
 ## References
 

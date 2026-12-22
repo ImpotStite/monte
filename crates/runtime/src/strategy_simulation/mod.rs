@@ -5,6 +5,7 @@
 
 mod cli;
 mod csv;
+mod funding;
 mod gas;
 mod handler;
 mod lookahead;

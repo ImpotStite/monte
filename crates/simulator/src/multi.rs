@@ -234,6 +234,14 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         })
     }
 
+    /// Position after matching through the last advance, before delivery latency.
+    pub fn venue_position(&self, instrument: &InstrumentId, observed: f64) -> f64 {
+        // Static inventory has no order simulator or pending fills.
+        self.simulators
+            .get(instrument)
+            .map_or(observed, |sim| sim.venue_position(observed))
+    }
+
     pub fn poll_until(&mut self, timestamp: Timestamp) -> Vec<OrderEvent> {
         let mut events = self
             .simulators

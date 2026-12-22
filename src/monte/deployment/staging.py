@@ -321,6 +321,12 @@ def install_services_commands(
             if runs_stats
             else retire_market_stats_job_command(become)
         ),
+        *(
+            f"{become}systemctl enable --now {timer}"
+            if services_config.funding_sync
+            else f"if test -f /etc/systemd/system/{timer}; then {become}systemctl disable --now {timer}; fi"
+            for timer in ("monte-funding-sync.timer", "monte-funding-health.timer")
+        ),
         *segment_compaction.install_commands(services_config, become),
         enable_recording,
     ]
