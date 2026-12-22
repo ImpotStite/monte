@@ -920,6 +920,34 @@ class HistoricalResearchTests(unittest.TestCase):
             self.assertIn("fills.csv states.csv summary.json", remote_run)
             self.assertIn("tar -czf", remote_run)
 
+    def test_simulation_prefetch_covers_the_receive_lookahead(self) -> None:
+        client = RemoteHistoricalResearchClient(
+            RemoteHistoricalResearchConfig(
+                host="hetzner",
+                repo_path="/srv/monte",
+                colo="fal",
+                remote="hetzner:your-bucket-name",
+            )
+        )
+        end_ns = 1782018300000000000
+        for simulators, lookahead_ms in (
+            ({"simulator": {"fill_delta_vs_md_ms": -50}}, 50),
+            ({"simulators": [{"fill_delta_vs_md_ms": -20}, {"fill_delta_vs_md_ms": -50}, {}]}, 50),
+            ({"simulator": {"fill_delta_vs_md_ms": 20}}, 0),
+        ):
+            with self.subTest(simulators=simulators):
+                commands: list[list[str]] = []
+                client._prefetch_simulation(
+                    {"start_ns": end_ns - 10**9, "end_ns": end_ns, **simulators},
+                    ["KURU1.MONUSDC"],
+                    True,
+                    False,
+                    "default",
+                    True,
+                    commands.append,
+                )
+                self.assertIn(f"--end {end_ns + lookahead_ms * 1_000_000} ", commands[0][-1])
+
     def test_remote_simulation_batch_runs_on_host_and_copies_archive_back(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
