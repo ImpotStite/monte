@@ -109,8 +109,16 @@ fn run_single_simulation(
     simulator.set_log_retention(false);
     let post_trade_sink = SimulationPostTradeSink::create(&case.output, &engine)
         .with_context(|| "failed to open simulation post-trade CSV logs")?;
+    // The engine has no feed for an instrument the strategy does not read.
+    let instruments: Vec<_> = spec
+        .instruments
+        .iter()
+        .filter(|&instrument| engine.market_data.feeds.contains_key(instrument))
+        .cloned()
+        .collect();
     let runner = StrategyRunner::new(engine, simulator, post_trade_sink);
-    let replay = replay_from_spec(spec, init_ns, replay_end_ns(spec, &timelines))?;
+    let replay =
+        replay_for_instruments(spec, &instruments, init_ns, replay_end_ns(spec, &timelines))?;
     #[cfg(feature = "profiling")]
     let replay = {
         let mut replay = replay;

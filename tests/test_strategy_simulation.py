@@ -1863,6 +1863,58 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(asks[0]["price"], "81634.5")
             self.assertEqual([row for row in fills if row["side"] == "buy"], [])
 
+    def test_a_replayed_feed_the_strategy_does_not_read_changes_nothing(self) -> None:
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+
+        fixture = self.FIXTURES / "simulations/hellotrade_btcusdcp_2026-10-22_135645_135745"
+        window = json.loads((fixture / "simulation.json").read_text())
+        traded = "HELLOTRADE.BTCUSDCP"
+        self.assertIn("COINBASE.BTCUSD", window["instruments"])
+        midpoint = Midpoint(traded)
+        strategy = Strategy(
+            actors=[
+                Quoter(
+                    valuation=midpoint,
+                    instrument=traded,
+                    quantity=0.001,
+                    iterations_widen=1,
+                    iterations_max=3,
+                    baseline_edge_bps=0.5,
+                    prop_skew_entry=0,
+                    prop_skew_exit=0,
+                    prop_maintain=0,
+                )
+            ],
+            pnl_mark_signal=midpoint,
+            pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1000},
+        )
+
+        def actions(directory: Path, instruments: list[str]) -> str:
+            output = SimulationOutput(directory, {"actions"})
+            StrategySimulation(
+                strategy=strategy,
+                market_data_root=self.FIXTURES / "market_data",
+                start_ns=window["start_ns"],
+                end_ns=window["end_ns"],
+                output=output,
+                simulator=SimulatorConfig(
+                    traded, submit_latency_ms=50, cancel_latency_ms=50
+                ),
+                instruments=instruments,
+                tick_sizes=window["tick_sizes"],
+            ).run(self.REPO_ROOT, cargo=cargo)
+            return output.actions_csv.read_text()
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            traded_only = actions(root / "traded_only", [traded])
+            self.assertGreater(len(traded_only.splitlines()), 1)
+            self.assertEqual(
+                actions(root / "with_unread", window["instruments"]), traded_only
+            )
+
     def test_binance_btcusdt_simulation_matches_fixtures(self) -> None:
         """A Quoter on BINANCE.BTCUSDT, a level venue, at 0.25 bp either side of
         Binance's own midpoint, 0.001 BTC a side: close enough that its quotes
