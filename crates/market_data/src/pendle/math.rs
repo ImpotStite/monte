@@ -264,12 +264,16 @@ pub(crate) fn pre_compute(
     let rate_anchor = last_exchange_rate - libm::log(proportion / (1.0 - proportion)) / rate_scalar;
     let fee_rate =
         exchange_rate_from_ln_implied_rate((state.ln_fee_rate_root as f64) / WAD, time_to_expiry);
+    // `expm1(last_ln_rate)` can overflow to `+inf` very close to maturity even
+    // when `last_exchange_rate` is small and on-chain swaps succeed; the book
+    // drawer switches to a dimensionless logit grid in that regime.
     let spot_implied_apy = libm::expm1(last_ln_rate);
     if !(rate_anchor.is_finite()
         && fee_rate.is_finite()
         && fee_rate >= 1.0
         && last_exchange_rate.is_finite()
-        && spot_implied_apy.is_finite())
+        && last_exchange_rate >= 1.0
+        && !spot_implied_apy.is_nan())
     {
         return None;
     }

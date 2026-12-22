@@ -4268,6 +4268,391 @@ fn pendle_amm_ioc_walks_fee_inclusive_levels_and_rejects_passive_orders() {
 }
 
 #[test]
+fn pendle_amm_rejects_malformed_instrument_id() {
+    assert!(OrderBookExchangeSimulator::simulates(&InstrumentId::from(
+        "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C"
+    )));
+    assert!(OrderBookExchangeSimulator::simulates(&InstrumentId::from(
+        "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C"
+    )));
+    assert!(!OrderBookExchangeSimulator::simulates(&InstrumentId::from(
+        "PENDLE.143.INVALID"
+    )));
+}
+
+#[test]
+fn pendle_amm_carries_consumed_depth_across_time_decay_and_py_index_without_blocking_swaps_or_mints()
+{
+    let pt_inst = "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C";
+    let t0: Timestamp = 1_793_308_500_000_000_000;
+    let t1: Timestamp = t0 + 60_000_000_000;
+    let t2: Timestamp = t1 + 12_000_000_000;
+    let t3: Timestamp = t2 + 12_000_000_000;
+    let t4: Timestamp = t3 + 12_000_000_000;
+
+    // Real Monad sUSDe quiet-minute time-decay progression for top PT ask.
+    let ask_t0 = 0.989_238_274_143_622;
+    let ask_t1 = 0.989_238_356_628_191;
+    let ask_t2 = 0.989_238_373_125_105; // +12s NewInterestIndex redraw (same implied rate)
+    let ask_t3 = 0.989_238_389_622_019; // +12s Mint (+50% depth at same implied rate)
+    let ask_t4 = 0.989_100_000_000_000; // +12s genuine opposite Swap (distinct price)
+
+    let mut sim =
+        OrderBookExchangeSimulator::new(pt_inst, OrderBookExchangeSimulatorConfig::new(0, 0));
+    sim.on_book_snapshot(&BookSnapshot {
+        instrument: InstrumentId::from(pt_inst),
+        timestamp: t0,
+        bids: vec![monte_core::BookLevel::new(0.988_5, 100.0).into()],
+        asks: vec![monte_core::BookLevel::new(ask_t0, 100.0).into()],
+        curves: None,
+    });
+
+    // Exhaust the top ask at t0.
+    let submit_buy = |sim: &mut OrderBookExchangeSimulator, ts: Timestamp, id: &str, qty: f64| {
+        sim.submit(SubmitOrderRequest {
+            timestamp: ts,
+            internal_order_id: InternalOrderId::from(id),
+            actor_id: ActorId::from("Aggressor:a1"),
+            instrument: InstrumentId::from(pt_inst),
+            side: Side::Buy,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price: 0.995,
+            quantity: qty,
+            post_only: false,
+            reference_price: None,
+        })
+        .unwrap();
+        sim.advance_to(ts);
+        sim.poll_order_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                OrderEvent::Filled { quantity, .. } => Some(quantity),
+                _ => None,
+            })
+            .sum::<f64>()
+    };
+
+    assert!((submit_buy(&mut sim, t0 + 1, "b0", 100.0) - 100.0).abs() < 1e-9);
+
+    // Pure 60s time-decay redraw must NOT replenish already-consumed depth.
+    sim.on_market_data_update(&MarketDataUpdate::multi_level_book_update(
+        pt_inst,
+        MultiLevelBookUpdate::new(
+            t1,
+            vec![
+                BookUpdate::new(t1, Side::Sell, ask_t0, 100.0, 0.0),
+                BookUpdate::new(t1, Side::Sell, ask_t1, 0.0, 100.0),
+            ],
+        ),
+    ));
+    assert_eq!(
+        submit_buy(&mut sim, t1 + 1, "b1", 100.0),
+        0.0,
+        "pure time-decay redraw must carry consumed depth"
+    );
+
+    // NewInterestIndex redraw with unchanged implied rate must also carry consumed depth.
+    sim.on_market_data_update(&MarketDataUpdate::multi_level_book_update(
+        pt_inst,
+        MultiLevelBookUpdate::new(
+            t2,
+            vec![
+                BookUpdate::new(t2, Side::Sell, ask_t1, 100.0, 0.0),
+                BookUpdate::new(t2, Side::Sell, ask_t2, 0.0, 100.0),
+            ],
+        ),
+    ));
+    assert_eq!(
+        submit_buy(&mut sim, t2 + 1, "b2", 100.0),
+        0.0,
+        "NewInterestIndex redraw must carry consumed depth"
+    );
+
+    // Mint adds 50 fresh PT at the time-decayed price: only the +50 increment is fillable.
+    sim.on_market_data_update(&MarketDataUpdate::multi_level_book_update(
+        pt_inst,
+        MultiLevelBookUpdate::new(
+            t3,
+            vec![
+                BookUpdate::new(t3, Side::Sell, ask_t2, 100.0, 0.0),
+                BookUpdate::new(t3, Side::Sell, ask_t3, 0.0, 150.0),
+            ],
+        ),
+    ));
+    assert!(
+        (submit_buy(&mut sim, t3 + 1, "b3", 100.0) - 50.0).abs() < 1e-9,
+        "Mint must expose only the newly added liquidity"
+    );
+
+    // A genuine swap moves the ask beyond constant-rate drift: full liquidity is available.
+    sim.on_market_data_update(&MarketDataUpdate::multi_level_book_update(
+        pt_inst,
+        MultiLevelBookUpdate::new(
+            t4,
+            vec![
+                BookUpdate::new(t4, Side::Sell, ask_t3, 150.0, 0.0),
+                BookUpdate::new(t4, Side::Sell, ask_t4, 0.0, 120.0),
+            ],
+        ),
+    ));
+    assert!(
+        (submit_buy(&mut sim, t4 + 1, "b4", 100.0) - 100.0).abs() < 1e-9,
+        "real swap price move must not inherit stale consumption"
+    );
+
+    // YT mirror: pure 60s time-decay on bids (1 - ask_pt) also carries consumed depth.
+    let yt_inst = "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C";
+    let mut yt_sim =
+        OrderBookExchangeSimulator::new(yt_inst, OrderBookExchangeSimulatorConfig::new(0, 0));
+    let yt_bid_t0 = 1.0 - ask_t0;
+    let yt_bid_t1 = 1.0 - ask_t1;
+    yt_sim.on_book_snapshot(&BookSnapshot {
+        instrument: InstrumentId::from(yt_inst),
+        timestamp: t0,
+        bids: vec![monte_core::BookLevel::new(yt_bid_t0, 100.0).into()],
+        asks: vec![monte_core::BookLevel::new(1.0 - 0.988_5, 100.0).into()],
+        curves: None,
+    });
+    yt_sim
+        .submit(SubmitOrderRequest {
+            timestamp: t0 + 1,
+            internal_order_id: InternalOrderId::from("yt-s0"),
+            actor_id: ActorId::from("Aggressor:a1"),
+            instrument: InstrumentId::from(yt_inst),
+            side: Side::Sell,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price: 0.005,
+            quantity: 100.0,
+            post_only: false,
+            reference_price: None,
+        })
+        .unwrap();
+    yt_sim.advance_to(t0 + 1);
+    assert!(
+        yt_sim
+            .poll_order_events()
+            .iter()
+            .any(|e| matches!(e, OrderEvent::Filled { quantity, .. } if (*quantity - 100.0).abs() < 1e-9))
+    );
+    yt_sim.on_market_data_update(&MarketDataUpdate::multi_level_book_update(
+        yt_inst,
+        MultiLevelBookUpdate::new(
+            t1,
+            vec![
+                BookUpdate::new(t1, Side::Buy, yt_bid_t0, 100.0, 0.0),
+                BookUpdate::new(t1, Side::Buy, yt_bid_t1, 0.0, 100.0),
+            ],
+        ),
+    ));
+    yt_sim
+        .submit(SubmitOrderRequest {
+            timestamp: t1 + 1,
+            internal_order_id: InternalOrderId::from("yt-s1"),
+            actor_id: ActorId::from("Aggressor:a1"),
+            instrument: InstrumentId::from(yt_inst),
+            side: Side::Sell,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price: 0.005,
+            quantity: 100.0,
+            post_only: false,
+            reference_price: None,
+        })
+        .unwrap();
+    yt_sim.advance_to(t1 + 1);
+    assert!(
+        !yt_sim
+            .poll_order_events()
+            .iter()
+            .any(|e| matches!(e, OrderEvent::Filled { .. })),
+        "YT pure time-decay redraw must carry consumed depth"
+    );
+}
+
+#[test]
+fn pendle_amm_invalidates_at_maturity_without_new_snapshot() {
+    let instrument = "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C";
+    let expiry_ns: Timestamp = 1_801_094_400_000_000_000;
+    let pre_expiry: Timestamp = expiry_ns - 60_000_000_000;
+
+    let mut sim =
+        OrderBookExchangeSimulator::new(instrument, OrderBookExchangeSimulatorConfig::new(0, 0));
+    sim.on_book_snapshot(&BookSnapshot {
+        instrument: InstrumentId::from(instrument),
+        timestamp: pre_expiry,
+        bids: vec![monte_core::BookLevel::new(0.9990, 100.0).into()],
+        asks: vec![monte_core::BookLevel::new(0.9995, 100.0).into()],
+        curves: None,
+    });
+
+    // No snapshot arrives at maturity; advancing past expiry must clear the book.
+    let post_expiry = expiry_ns + 10_000_000_000;
+    sim.advance_to(post_expiry);
+    sim.submit(SubmitOrderRequest {
+        timestamp: post_expiry,
+        internal_order_id: InternalOrderId::from("post-expiry-ioc"),
+        actor_id: ActorId::from("Aggressor:a1"),
+        instrument: InstrumentId::from(instrument),
+        side: Side::Buy,
+        order_type: OrderType::Ioc,
+        time_in_force: TimeInForce::Ioc,
+        price: 0.9999,
+        quantity: 50.0,
+        post_only: false,
+        reference_price: None,
+    })
+    .unwrap();
+    sim.advance_to(post_expiry);
+    let events = sim.poll_order_events();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, OrderEvent::Filled { .. })),
+        "stale pre-expiry book must not fill after maturity: {events:?}"
+    );
+}
+
+#[test]
+fn pendle_amm_lost_book_blocks_partial_diffs_while_empty_recorder_seed_accepts_first_mint() {
+    let instrument = "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C";
+    let t0: Timestamp = 1_793_308_500_000_000_000;
+
+    // 1. Generic empty BookSnapshot signals a lost book: partial diffs must be
+    // ignored until a fresh non-empty snapshot reseeds the book.
+    let mut sim =
+        OrderBookExchangeSimulator::new(instrument, OrderBookExchangeSimulatorConfig::new(0, 0));
+    sim.on_book_snapshot(&BookSnapshot {
+        instrument: InstrumentId::from(instrument),
+        timestamp: t0,
+        bids: vec![monte_core::BookLevel::new(0.9900, 100.0).into()],
+        asks: vec![monte_core::BookLevel::new(0.9910, 100.0).into()],
+        curves: None,
+    });
+    sim.on_book_snapshot(&BookSnapshot {
+        instrument: InstrumentId::from(instrument),
+        timestamp: t0 + 1_000_000_000,
+        bids: vec![],
+        asks: vec![],
+        curves: None,
+    });
+    sim.on_market_data_update(&MarketDataUpdate::multi_level_book_update(
+        instrument,
+        MultiLevelBookUpdate::new(
+            t0 + 2_000_000_000,
+            vec![BookUpdate::new(
+                t0 + 2_000_000_000,
+                Side::Sell,
+                0.9910,
+                0.0,
+                100.0,
+            )],
+        ),
+    ));
+    sim.submit(SubmitOrderRequest {
+        timestamp: t0 + 3_000_000_000,
+        internal_order_id: InternalOrderId::from("ioc-during-lost-book"),
+        actor_id: ActorId::from("Aggressor:a1"),
+        instrument: InstrumentId::from(instrument),
+        side: Side::Buy,
+        order_type: OrderType::Ioc,
+        time_in_force: TimeInForce::Ioc,
+        price: 0.9950,
+        quantity: 50.0,
+        post_only: false,
+        reference_price: None,
+    })
+    .unwrap();
+    sim.advance_to(t0 + 3_000_000_000);
+    let lost_events = sim.poll_order_events();
+    assert!(
+        !lost_events
+            .iter()
+            .any(|e| matches!(e, OrderEvent::Filled { .. })),
+        "partial diff during lost book must not allow fills: {lost_events:?}"
+    );
+
+    // Reseeding with a non-empty snapshot restores execution.
+    sim.on_book_snapshot(&BookSnapshot {
+        instrument: InstrumentId::from(instrument),
+        timestamp: t0 + 4_000_000_000,
+        bids: vec![monte_core::BookLevel::new(0.9900, 100.0).into()],
+        asks: vec![monte_core::BookLevel::new(0.9910, 100.0).into()],
+        curves: None,
+    });
+    sim.submit(SubmitOrderRequest {
+        timestamp: t0 + 5_000_000_000,
+        internal_order_id: InternalOrderId::from("ioc-after-reseed"),
+        actor_id: ActorId::from("Aggressor:a1"),
+        instrument: InstrumentId::from(instrument),
+        side: Side::Buy,
+        order_type: OrderType::Ioc,
+        time_in_force: TimeInForce::Ioc,
+        price: 0.9950,
+        quantity: 50.0,
+        post_only: false,
+        reference_price: None,
+    })
+    .unwrap();
+    sim.advance_to(t0 + 5_000_000_000);
+    assert!(
+        sim.poll_order_events()
+            .iter()
+            .any(|e| matches!(e, OrderEvent::Filled { quantity, .. } if (*quantity - 50.0).abs() < 1e-9)),
+        "non-empty snapshot must restore execution"
+    );
+
+    // 2. Empty RecorderBookSnapshot represents a seeded pool awaiting its first
+    // Mint: subsequent MultiLevelBookUpdate diffs must activate liquidity.
+    let mut fresh =
+        OrderBookExchangeSimulator::new(instrument, OrderBookExchangeSimulatorConfig::new(0, 0));
+    fresh.on_market_data_update(&MarketDataUpdate::recorder_book_snapshot(BookSnapshot {
+        instrument: InstrumentId::from(instrument),
+        timestamp: t0,
+        bids: vec![],
+        asks: vec![],
+        curves: None,
+    }));
+    fresh.on_market_data_update(&MarketDataUpdate::multi_level_book_update(
+        instrument,
+        MultiLevelBookUpdate::new(
+            t0 + 1_000_000_000,
+            vec![BookUpdate::new(
+                t0 + 1_000_000_000,
+                Side::Sell,
+                0.9910,
+                0.0,
+                100.0,
+            )],
+        ),
+    ));
+    fresh
+        .submit(SubmitOrderRequest {
+            timestamp: t0 + 2_000_000_000,
+            internal_order_id: InternalOrderId::from("ioc-after-first-mint"),
+            actor_id: ActorId::from("Aggressor:a1"),
+            instrument: InstrumentId::from(instrument),
+            side: Side::Buy,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price: 0.9950,
+            quantity: 50.0,
+            post_only: false,
+            reference_price: None,
+        })
+        .unwrap();
+    fresh.advance_to(t0 + 2_000_000_000);
+    assert!(
+        fresh
+            .poll_order_events()
+            .iter()
+            .any(|e| matches!(e, OrderEvent::Filled { quantity, .. } if (*quantity - 50.0).abs() < 1e-9)),
+        "empty recorder seed must accept first Mint liquidity"
+    );
+}
+
+#[test]
 fn pendle_lob_apy_queue_survives_time_decay_matches_trades_and_handles_ioc_and_expiry() {
     let pt_inst = "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C";
     let yt_inst = "PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15C";

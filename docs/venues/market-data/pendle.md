@@ -61,7 +61,7 @@ Each instrument ID follows the form `PENDLE.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYY
 
 1. **Near touch:** 100 steps × `0.5 bp` (`0.00005`) implied APY per side (±0.50% APY).
 2. **Deep book:** 100 steps × `5.0 bp` (`0.0005`) implied APY per side (out to ±5.50% APY), capped by Pendle's hard contract limits (`MAX_MARKET_PROPORTION = 0.96` when selling PT, and `postFeeExchangeRate >= 1.0` when buying PT).
-3. **Marginal telescoping prices:** each slice `[Q_{k-1}, Q_k]` carries `ΔC_k / ΔQ_k` (asks) or `ΔR_k / ΔQ_k` (bids) so walking to a grid point reproduces the continuous single-swap cost. Partial slices interpolate between grid points. Token rounding and the V7 minimum LP fee can make small swaps unavailable on chain, particularly near maturity. Exact PT/YT duality (`P_YT_bid = 1 - P_PT_ask`, `P_YT_ask = 1 - P_PT_bid`) holds at every level when the books use the same pool state and effective fee. Separate PT and YT entries may use different routers. If their fees differ, opposite-side prices need not sum to one.
+3. **Marginal telescoping prices:** each slice `[Q_{k-1}, Q_k]` carries `ΔC_k / ΔQ_k` (asks) or `ΔR_k / ΔQ_k` (bids) so walking to a grid point reproduces the continuous single-swap cost. Partial slices interpolate between grid points. Token rounding and the V7 minimum LP fee can make small swaps unavailable on chain, particularly near maturity. Above 1000% spot implied APY (near maturity or on distressed pools), `PendlePoolBook` switches from fixed APY steps to a dimensionless 2-tier logit grid so depth does not collapse under floating-point precision or `expm1` overflow. Exact PT/YT duality (`P_YT_bid = 1 - P_PT_ask`, `P_YT_ask = 1 - P_PT_bid`) holds at every level when the books use the same pool state and effective fee; near maturity, any sub-`1e-9` prefix slices on `YT` asks (and zero-fee top-of-book collisions on `YT` bids) merge into the first valid level to keep both telescoping and strict `best_bid < best_ask`. Separate PT and YT entries may use different routers. If their fees differ, opposite-side prices need not sum to one.
 4. **Time decay and `pyIndex`:** `YT.NewInterestIndex` updates `pyIndex` on the exact block it occurs; minute snapshots and `PendleReplay::refresh_on_continue` redraw the book across 1-minute continuation windows as `timeToExpiry` shrinks and whenever `verify()` picks up updated `pyIndex` or router fee overrides.
 5. **Live stream subjects:** publishes on `md.pendle.<symbol>.default` (with `.` replaced by `_`, e.g. `md.pendle.143_pt_susde_28jan2027_9bf15c.default`) and on `.proposed`.
 
@@ -106,11 +106,55 @@ The `PendleAmm` fill model uses neither a FIFO queue nor a book lead. IOC swaps
 (`Aggressor`) walk the drawn PT or YT marginal telescoping levels directly at
 their recorded fee-inclusive prices without de-grossing, and `default_fee_bps`
 is `0 / 0` so swap fees are not double-counted (simulations can still pass an
-explicit `fees_bps` override). Passive resting orders (`Quoter`, GTC, or
-`post_only`) are rejected because Pendle AMM pools hold no resting limit orders;
-use [`PENDLELOB`](pendle-lob.md) for limit-order books. Each instrument has its
-own simulator instance, so simultaneous fills on paired `PT` and `YT` books in
-the same block do not deduct from each other's pool liquidity.
+explicit `fees_bps` override).
+
+### Consumed liquidity invariants
+
+Each side has its own cumulative quantity axis, starting at the best price.
+For a limit covering `Q` tokens, let `C(Q)` be the amount already taken
+within that prefix of the curve.
+
+- **IOC.** Fill at most `Q - C(Q)`, taking the earliest available units.
+  A fill of `f` increases consumption at every prefix `x` to
+  `min(x, C(x) + f)`. Repeating an exhausted order fills zero.
+- **Time, index and fee changes.** Keep `C` unchanged. A redraw can move
+  prices, merge levels or hide the entire book. Restoring visibility alone
+  cannot restore consumed tokens.
+- **Mint and Burn.** Use the visible slices immediately before the change
+  and the last observed boundaries for hidden slices. A single interior
+  quote counts as the first visible slice. Deeper levels retain their
+  previous ends unless a merged level covers them. Even an empty book
+  must receive the resize. For each slice `[a, b]` and PT reserve scale `s`,
+  charge `min(C(b) - C(a), s * (b - a))` from the start of the new slice
+  at `s * a`. This makes the result independent of how many orders took
+  the same quantity inside a merged level. Two fills of 40 and 20 PT in
+  a slice shrinking from 100 to 75 PT leave 15 PT available. Excess
+  consumption never spills into another slice.
+- **Swap.** Both instruments receive the swap marker, even though only
+  one receives a trade print. A removed price transfers no consumption
+  to a nearby price.
+
+Replay can infer a missed proportional resize from the LP supply and both
+reserves when the implied rate is unchanged. Integer rounding may leave
+each reserve within one raw token unit of the proportional amount.
+
+For snapshots and older updates without a redraw cause, the simulator
+estimates which levels correspond by projecting prices at constant implied
+rate. When replay or live delivery restamps a Pendle update, the header
+retains the original block time for pricing. Receive time still controls
+order scheduling and expiry.
+
+The simulator parses UTC maturity from
+the canonical instrument ID and invalidates the book as soon as simulated time
+reaches maturity even without a new snapshot. An empty non-seed `BookSnapshot`
+signals a lost book and blocks partial level diffs until a fresh snapshot
+reseeds it, while an empty `RecorderBookSnapshot` (a newly seeded pool awaiting
+its first `Mint`) still accepts subsequent diffs. Passive resting orders
+(`Quoter`, GTC, or `post_only`) are rejected because Pendle AMM pools hold no
+resting limit orders; use [`PENDLELOB`](pendle-lob.md) for limit-order books.
+Each instrument has its own simulator instance, so simultaneous fills on paired
+`PT` and `YT` books in the same block do not deduct from each other's pool
+liquidity.
 
 ## Recording and Development
 

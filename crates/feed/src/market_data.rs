@@ -132,6 +132,10 @@ pub struct MarketUpdateHeader {
     /// and matching Kraken Futures prints to level changes. `None` on chain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub venue_timestamp_ns: Option<Timestamp>,
+    /// Original Pendle curve time when live delivery or replay restamps
+    /// the update. This clock prices the book but never schedules orders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve_timestamp_ns: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writer_sequence: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -154,6 +158,7 @@ impl MarketUpdateHeader {
             source_event_type,
             source_received_timestamp_ns: None,
             venue_timestamp_ns: None,
+            curve_timestamp_ns: None,
             writer_sequence: None,
             source_sequence: None,
             source_message_id: None,
@@ -808,6 +813,17 @@ impl MarketDataUpdate {
     /// if it had been built at `timestamp_ns`. Used to move an on-chain update
     /// from its block time to the time the recorder received the block.
     pub fn set_timestamp(&mut self, timestamp_ns: Timestamp) {
+        if self.header.source_exchange == SourceExchange::Pendle
+            && timestamp_ns != self.header.timestamp_ns
+            && matches!(
+                self.payload,
+                MarketDataUpdatePayload::Snapshot(_) | MarketDataUpdatePayload::Level(_)
+            )
+        {
+            self.header
+                .curve_timestamp_ns
+                .get_or_insert(self.header.timestamp_ns);
+        }
         self.header.timestamp_ns = timestamp_ns;
         let order = |update: &mut OrderBookUpdate| update.book_update.timestamp = timestamp_ns;
         match &mut self.payload {

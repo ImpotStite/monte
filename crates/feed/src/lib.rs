@@ -1477,10 +1477,23 @@ impl BookUpdate {
     }
 }
 
+/// A Pendle swap redraws both instruments but prints on only one of them.
+/// Price proximity alone cannot distinguish a small swap from a clock tick.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum PendleRedraw {
+    Swap,
+    Reprice,
+    /// Proportional Mint or Burn. Curve quantities scale with PT reserves.
+    Liquidity { scale: f64 },
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MultiLevelBookUpdate {
     pub timestamp: Timestamp,
     pub updates: Vec<BookUpdate>,
+    /// Absent on other venues, unclassified changes and older envelopes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pendle_redraw: Option<PendleRedraw>,
 }
 
 impl MultiLevelBookUpdate {
@@ -1489,7 +1502,11 @@ impl MultiLevelBookUpdate {
             updates.iter().all(|update| update.timestamp == timestamp),
             "multi-level book updates must share a timestamp"
         );
-        Self { timestamp, updates }
+        Self {
+            timestamp,
+            updates,
+            pendle_redraw: None,
+        }
     }
 }
 

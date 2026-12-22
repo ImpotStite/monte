@@ -127,13 +127,13 @@ impl<P: ClmmProtocol> OnchainReplay for PoolReplay<P> {
         &self,
         root: &Path,
         book: &mut PoolBook,
-        last_position: Option<Self::Position>,
+        last_position: &mut Option<Self::Position>,
         start_ns: i64,
     ) -> Result<Option<MarketDataPacket>> {
         if !P::HAS_DYNAMIC_FEES {
             return Ok(None);
         }
-        let Some(last_pos) = last_position else {
+        let Some(last_pos) = *last_position else {
             return Ok(None);
         };
         let Some(snapshot) = self.newest_snapshot(root, start_ns)? else {
