@@ -767,27 +767,28 @@ class TardisFallbackTests(unittest.TestCase):
                 _extract_optional_archive_file(tf, "source_manifest.json", out_without)
             self.assertFalse(out_without.exists())
 
-    def test_tardis_backfill_defaults_segment_spool_to_none(self) -> None:
+    def test_backfill_defaults_segment_spool_to_none(self) -> None:
         import os
         from unittest.mock import patch
         from monte.market_data.backfill import BackfillRequest, build_backfill_plan
 
-        with TemporaryDirectory() as tmp:
-            req = BackfillRequest(
-                exchange="tardis",
-                write_start_ns=1_796_940_000_000_000_000,
-                write_end_ns=1_796_941_312_000_000_000,
-                market_data_root=Path(tmp) / "trds",
-                staging_root=Path(tmp) / "staging",
-                repo_root=Path(tmp),
-            )
-            with patch.dict(os.environ, {}, clear=False):
-                os.environ.pop("MARKET_DATA_SEGMENT_SPOOL", None)
-                plan = build_backfill_plan(req)
-                self.assertEqual(plan.writer_env.get("MARKET_DATA_SEGMENT_SPOOL"), "none")
-            with patch.dict(os.environ, {"MARKET_DATA_SEGMENT_SPOOL": "/data/spool"}, clear=False):
-                plan = build_backfill_plan(req)
-                self.assertNotIn("MARKET_DATA_SEGMENT_SPOOL", plan.writer_env)
+        for exchange in ("db", "pyth", "tardis"):
+            with self.subTest(exchange=exchange), TemporaryDirectory() as tmp:
+                req = BackfillRequest(
+                    exchange=exchange,
+                    write_start_ns=1_796_940_000_000_000_000,
+                    write_end_ns=1_796_941_312_000_000_000,
+                    market_data_root=Path(tmp) / "trds",
+                    staging_root=Path(tmp) / "staging",
+                    repo_root=Path(tmp),
+                )
+                with patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("MARKET_DATA_SEGMENT_SPOOL", None)
+                    plan = build_backfill_plan(req)
+                    self.assertEqual(plan.writer_env.get("MARKET_DATA_SEGMENT_SPOOL"), "none")
+                with patch.dict(os.environ, {"MARKET_DATA_SEGMENT_SPOOL": "/data/spool"}, clear=False):
+                    plan = build_backfill_plan(req)
+                    self.assertNotIn("MARKET_DATA_SEGMENT_SPOOL", plan.writer_env)
 
     def test_sampling_prefetch_start_accounts_for_default_warmup_and_explicit_init_ts(self) -> None:
         from monte.signal_sampling.historical_research import _sampling_prefetch_start

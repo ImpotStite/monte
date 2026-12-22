@@ -666,7 +666,7 @@ def _writer_env(
         env["RPC_URL"] = request.rpc_url
     if definition.archive_root_env is not None:
         env[definition.archive_root_env] = str(request.market_data_root)
-    if definition.exchange == "tardis" and "MARKET_DATA_SEGMENT_SPOOL" not in os.environ:
+    if "MARKET_DATA_SEGMENT_SPOOL" not in os.environ:
         env["MARKET_DATA_SEGMENT_SPOOL"] = "none"
     env.update(definition.extra_env)
     return env
