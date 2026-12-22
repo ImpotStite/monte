@@ -1088,6 +1088,29 @@ impl MultiSimulationReplayHandler {
         })
     }
 
+    // Only call after unchanged_mark succeeds. A deadline can queue
+    // per-case notifications and invalidates quiet_mark until a full cycle
+    // drains them. Clock callbacks and signal tails still run on a skip.
+    fn can_skip_batch(
+        &self,
+        timestamp: Timestamp,
+        feeds: SharedFeeds<'_>,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+    ) -> bool {
+        feeds.quiet_inputs()
+            || (feeds.shared_valuation_changed()
+                && self.batch_hold.as_ref().is_some_and(|hold| {
+                    let actor = &self.cases[0].runner.engine.strategy.actors()[0];
+                    actor
+                        .valuations()
+                        .next()
+                        .and_then(|id| fair_values.get(id))
+                        .filter(|snapshot| snapshot.is_valid)
+                        .and_then(|snapshot| snapshot.value.as_f64())
+                        .is_some_and(|fair| hold.contains(timestamp, fair))
+                }))
+    }
+
     fn shared_marks(
         &self,
         snapshots: &BTreeMap<SignalId, SignalSnapshot>,
@@ -1165,39 +1188,44 @@ impl MultiSimulationReplayHandler {
             &signal_notifications,
             marks.as_ref(),
         );
-        let mut cycles = Vec::with_capacity(self.cases.len());
-        for case in &mut self.cases {
-            let (notifications, feeds) =
-                case.with_pending_notifications(&signal_notifications, feeds);
-            let feeds = if reuse_metrics {
-                feeds.with_cached_metrics(case.last_metrics.as_ref())
-            } else {
-                feeds
-            };
-            let cycle = case
-                .runner
-                .on_shared_time_clock_cycle(
-                    tick.timestamp_ns,
-                    self.start_ns,
-                    &notifications,
-                    &fair_values,
-                    &books,
-                    feeds,
-                )
-                .map_err(|error| {
-                    anyhow!(
-                        "failed to process time clock for strategy case {}: {error:?}",
-                        case.name
+        let cycles = if reuse_metrics && self.can_skip_batch(tick.timestamp_ns, feeds, &fair_values)
+        {
+            None
+        } else {
+            let mut cycles = Vec::with_capacity(self.cases.len());
+            for case in &mut self.cases {
+                let (notifications, feeds) =
+                    case.with_pending_notifications(&signal_notifications, feeds);
+                let feeds = if reuse_metrics {
+                    feeds.with_cached_metrics(case.last_metrics.as_ref())
+                } else {
+                    feeds
+                };
+                let cycle = case
+                    .runner
+                    .on_shared_time_clock_cycle(
+                        tick.timestamp_ns,
+                        self.start_ns,
+                        &notifications,
+                        &fair_values,
+                        &books,
+                        feeds,
                     )
-                })?;
-            cycles.push(cycle);
-        }
-
+                    .map_err(|error| {
+                        anyhow!(
+                            "failed to process time clock for strategy case {}: {error:?}",
+                            case.name
+                        )
+                    })?;
+                cycles.push(cycle);
+            }
+            Some(cycles)
+        };
         self.finish_strategy_cycles(
             tick.timestamp_ns,
             ActionTriggerType::TimeClock,
             "time clock tail",
-            Some(cycles),
+            cycles,
             marks.as_ref(),
             fair_values,
         )?;
@@ -1236,21 +1264,7 @@ impl MultiSimulationReplayHandler {
             &signal_notifications,
             marks.as_ref(),
         );
-        // A deadline can queue notifications for individual cases. It
-        // invalidates quiet_mark until a full cycle has drained those queues.
-        let held = reuse_metrics
-            && feeds.shared_valuation_changed()
-            && self.batch_hold.as_ref().is_some_and(|hold| {
-                let actor = &self.cases[0].runner.engine.strategy.actors()[0];
-                actor
-                    .valuations()
-                    .next()
-                    .and_then(|id| fair_values.get(id))
-                    .filter(|snapshot| snapshot.is_valid)
-                    .and_then(|snapshot| snapshot.value.as_f64())
-                    .is_some_and(|fair| hold.contains(timestamp, fair))
-            });
-        let cycles = if held || (reuse_metrics && feeds.quiet_inputs()) {
+        let cycles = if reuse_metrics && self.can_skip_batch(timestamp, feeds, &fair_values) {
             None
         } else {
             let mut cycles = Vec::with_capacity(self.cases.len());
