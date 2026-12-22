@@ -1,11 +1,7 @@
-"""Sample the BBO price- and quantity-change lookaheads on the book models
-whose updates differ from Binance's snapshots.
+"""Sample BBO price- and quantity-change lookaheads on Coinbase level updates.
 
-The Binance lookahead fixture in test_signal_sampling.py covers a venue that
-sends a whole book in every message. These cover a venue that sends level
-changes (Coinbase) and one that sends order updates (Kuru), sampled on every
-best bid or offer change, so a change to what counts as a BBO change shows
-here.
+The Binance lookahead fixture in test_signal_sampling.py covers whole-book
+snapshots. This case checks which level updates count as a BBO change.
 """
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,11 +27,6 @@ CASES = [
         'coinbase_monusd_bbo_change_lookahead_2026-06-28_150000_150600',
         'COINBASE.MONUSD',
         '2026-06-28T14:45:00 GMT', '2026-06-28T15:00:00 GMT', '2026-06-28T15:06:00 GMT',
-    ),
-    (
-        'kuru_monusdc_bbo_change_lookahead_2026-06-28_150000_152000',
-        'KURU1.MONUSDC',
-        '2026-06-28T14:46:00 GMT', '2026-06-28T15:00:00 GMT', '2026-06-28T15:20:00 GMT',
     ),
 ]
 

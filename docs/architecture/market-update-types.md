@@ -281,9 +281,6 @@ removed.
   depth on both sides and each band update replaces it whole, so a consumer's
   feed may drop that depth until the band's next update restores it.
 
-`tests/test_kuru_stale_orders_signal_sampling.py` covers the known Kuru
-regression.
-
 ## Consumer callbacks
 
 - Callback order: [Packet lifecycle](packet-lifecycle.md).

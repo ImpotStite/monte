@@ -67,7 +67,7 @@ One signal sampling test:
 
 ```sh
 PYTHONPATH=src python3 -m unittest \
-  tests.test_signal_sampling.SignalSamplingSpecTests.test_kuru_monusdc_bbo_csv_signal_sampling_uses_rust_engine
+  tests.test_signal_sampling.SignalSamplingSpecTests.test_coinbase_monusd_bbo_csv_signal_sampling_uses_rust_engine
 ```
 
 Regenerate a simulation fixture on purpose. This writes to the output paths in

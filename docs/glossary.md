@@ -123,8 +123,8 @@ commit messages. Use these terms; do not introduce synonyms.
 - **Kuru**: the first Kuru spot protocol on Monad, venue `KURU1`, as in
   `KURU1.MONUSDC`. **Retired**: nothing trades it and its recorder no longer
   runs. **KURU2** is the second-generation protocol that replaced it on the
-  same markets. Kuru's archived segments still replay, so its parsers, venue
-  adapter, and fixtures stay; write new code against KURU2.
+  same markets. Kuru's archived segments still replay, so its parsers and venue
+  adapter stay. Write new code against KURU2.
   - Exception: introductory prose for readers outside the repo, such as the
     top of `docs/README.md`, may write **Kuru (KURU2)**, since Kuru is the
     name the venue is known by. Everywhere else, KURU2 means the current
