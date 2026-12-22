@@ -601,6 +601,20 @@ impl SimulationStrategyCase {
     }
 }
 
+fn idle_cycle(case: &SimulationStrategyCase) -> StrategyEngineCycle {
+    StrategyEngineCycle {
+        metrics: case.last_metrics,
+        signal_notifications: Vec::new(),
+        end_of_packet_signal_notifications: Vec::new(),
+        pnl_mark_values: None,
+        order_intents: Vec::new(),
+        order_requests: Vec::new(),
+        action_records: Vec::new(),
+    }
+}
+
+const GROUP_SIZE: usize = 8;
+
 struct BatchHold {
     range: std::ops::RangeInclusive<f64>,
     prune_at: Option<Timestamp>,
@@ -659,7 +673,10 @@ pub(crate) struct MultiSimulationReplayHandler {
     next_case_deadline: Option<Timestamp>,
     // Only valid after a full cycle with one shared mark and no signal tail.
     batch_hold: Option<BatchHold>,
+    group_holds: Vec<Option<BatchHold>>,
     quiet_mark: Option<u64>,
+    shared_mark_index: Option<usize>,
+    shared_fair_index: Option<usize>,
     last_wakeup_ns: Timestamp,
     pub(crate) funding: Schedule,
     pub(crate) start_ns: Timestamp,
@@ -715,6 +732,17 @@ impl MultiSimulationReplayHandler {
                 .iter()
                 .skip(1)
                 .all(|case| valuations(case).eq(valuations(&cases[0])));
+        // Graph order and case configuration are fixed throughout replay.
+        let shared_mark_index = cases
+            .first()
+            .filter(|case| share_pnl_marks && case.runner.engine.pnl_mark_signals.len() == 1)
+            .and_then(|case| case.runner.engine.pnl_mark_signals.values().next())
+            .and_then(|id| market_data.signal_index(id));
+        let shared_fair_index = cases
+            .first()
+            .filter(|_| share_actor_notifications)
+            .and_then(|case| valuations(case).next())
+            .and_then(|id| market_data.signal_index(id));
         let packet_filter = market_data
             .signal_graph
             .notification_filter(cases.iter().flat_map(valuations));
@@ -722,7 +750,10 @@ impl MultiSimulationReplayHandler {
             market_data,
             next_case_deadline: Self::earliest_deadline(&cases),
             batch_hold: None,
+            group_holds: Vec::new(),
             quiet_mark: None,
+            shared_mark_index,
+            shared_fair_index,
             cases,
             share_pnl_marks,
             share_actor_notifications,
@@ -993,11 +1024,20 @@ impl MultiSimulationReplayHandler {
             .map(|price| price.to_bits());
         // Same lifetime as quiet_mark. Only single-Actor cases with
         // identical valuation IDs can share the fair value lookup.
+        self.group_holds.clear();
         self.batch_hold = if self.quiet_mark.is_some() && self.share_actor_notifications {
+            self.group_holds
+                .extend(self.cases.chunks(GROUP_SIZE).map(|cases| {
+                    BatchHold::intersect(
+                        cases
+                            .iter()
+                            .map(|case| case.runner.engine.batch_hold_range()),
+                    )
+                }));
             BatchHold::intersect(
-                self.cases
+                self.group_holds
                     .iter()
-                    .map(|case| case.runner.engine.batch_hold_range()),
+                    .map(|group| group.as_ref().map(|g| (&g.range, g.prune_at))),
             )
         } else {
             None
@@ -1025,20 +1065,7 @@ impl MultiSimulationReplayHandler {
         } else {
             // Late signals still run for every case. A quiet main cycle would
             // have produced only the same metrics and no actions.
-            let mut cycles = cycles.unwrap_or_else(|| {
-                self.cases
-                    .iter()
-                    .map(|case| StrategyEngineCycle {
-                        metrics: case.last_metrics,
-                        signal_notifications: Vec::new(),
-                        end_of_packet_signal_notifications: Vec::new(),
-                        pnl_mark_values: None,
-                        order_intents: Vec::new(),
-                        order_requests: Vec::new(),
-                        action_records: Vec::new(),
-                    })
-                    .collect()
-            });
+            let mut cycles = cycles.unwrap_or_else(|| self.cases.iter().map(idle_cycle).collect());
             let tail_fair_values = self.snapshots();
             let tail_books = self.books();
             for (case, cycle) in self.cases.iter_mut().zip(cycles.iter_mut()) {
@@ -1095,27 +1122,45 @@ impl MultiSimulationReplayHandler {
         })
     }
 
-    // Only call after unchanged_mark succeeds. A deadline can queue
-    // per-case notifications and invalidates quiet_mark until a full cycle
-    // drains them. Clock callbacks and signal tails still run on a skip.
-    fn can_skip_batch(
-        &self,
-        timestamp: Timestamp,
-        feeds: SharedFeeds<'_>,
-        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
-    ) -> bool {
+    // Check the two relevant Signals directly before materializing maps.
+    // A full cycle is still needed after events, deadlines and late Signals,
+    // all of which invalidate quiet_mark.
+    fn can_skip_batch(&self, timestamp: Timestamp, notifications: &[SignalNotification]) -> bool {
+        let Some(bits) = self.quiet_mark else {
+            return false;
+        };
+        let value = |index: Option<usize>| {
+            self.market_data
+                .signal_snapshot_by_index(index?)
+                .filter(|snapshot| snapshot.is_valid)
+                .and_then(|snapshot| snapshot.value.as_f64())
+        };
+        if value(self.shared_mark_index).map(f64::to_bits) != Some(bits) {
+            return false;
+        }
+        let feeds = Self::batch_feeds(
+            &self.market_data,
+            &self.cases,
+            self.share_actor_notifications,
+            notifications,
+            None,
+        );
         feeds.quiet_inputs()
             || (feeds.shared_valuation_changed()
                 && self.batch_hold.as_ref().is_some_and(|hold| {
-                    let actor = &self.cases[0].runner.engine.strategy.actors()[0];
-                    actor
-                        .valuations()
-                        .next()
-                        .and_then(|id| fair_values.get(id))
-                        .filter(|snapshot| snapshot.is_valid)
-                        .and_then(|snapshot| snapshot.value.as_f64())
-                        .is_some_and(|fair| hold.contains(timestamp, fair))
+                    value(self.shared_fair_index).is_some_and(|fair| hold.contains(timestamp, fair))
                 }))
+    }
+
+    fn group_fair(&self, reuse: bool, feeds: SharedFeeds<'_>) -> Option<f64> {
+        if !reuse || !feeds.shared_valuation_changed() || self.group_holds.is_empty() {
+            return None;
+        }
+        self.market_data
+            .signal_snapshot_by_index(self.shared_fair_index?)
+            .filter(|s| s.is_valid)?
+            .value
+            .as_f64()
     }
 
     fn shared_marks(
@@ -1184,58 +1229,74 @@ impl MultiSimulationReplayHandler {
             record_profile_counter(&mut self.profile.strategy_time_clock, strategy_start);
             return Ok(());
         }
-        let fair_values = self.snapshots();
-        let books = self.books();
-        let marks = self.shared_marks(&fair_values);
-        let reuse_metrics = self.unchanged_mark(marks.as_ref());
-        let feeds = Self::batch_feeds(
-            &self.market_data,
-            &self.cases,
-            self.share_actor_notifications,
-            &signal_notifications,
-            marks.as_ref(),
-        );
-        let cycles = if reuse_metrics && self.can_skip_batch(tick.timestamp_ns, feeds, &fair_values)
-        {
-            None
+        if self.can_skip_batch(tick.timestamp_ns, &signal_notifications) {
+            self.finish_strategy_cycles(
+                tick.timestamp_ns,
+                ActionTriggerType::TimeClock,
+                "time clock tail",
+                None,
+                None,
+                BTreeMap::new(),
+            )?;
         } else {
+            let fair_values = self.snapshots();
+            let books = self.books();
+            let marks = self.shared_marks(&fair_values);
+            let reuse_metrics = self.unchanged_mark(marks.as_ref());
+            let feeds = Self::batch_feeds(
+                &self.market_data,
+                &self.cases,
+                self.share_actor_notifications,
+                &signal_notifications,
+                marks.as_ref(),
+            );
             let mut cycles = Vec::with_capacity(self.cases.len());
-            for case in &mut self.cases {
-                let (notifications, feeds) =
-                    case.with_pending_notifications(&signal_notifications, feeds);
-                let feeds = if reuse_metrics {
-                    feeds.with_cached_metrics(case.last_metrics.as_ref())
-                } else {
-                    feeds
-                };
-                let cycle = case
-                    .runner
-                    .on_shared_time_clock_cycle(
-                        tick.timestamp_ns,
-                        self.start_ns,
-                        &notifications,
-                        &fair_values,
-                        &books,
-                        feeds,
-                    )
-                    .map_err(|error| {
-                        anyhow!(
-                            "failed to process time clock for strategy case {}: {error:?}",
-                            case.name
+            let group_fair = self.group_fair(reuse_metrics, feeds);
+            for (i, cases) in self.cases.chunks_mut(GROUP_SIZE).enumerate() {
+                if group_fair.is_some_and(|fair| {
+                    self.group_holds[i]
+                        .as_ref()
+                        .is_some_and(|hold| hold.contains(tick.timestamp_ns, fair))
+                }) {
+                    cycles.extend(cases.iter().map(idle_cycle));
+                    continue;
+                }
+                for case in cases {
+                    let (notifications, feeds) =
+                        case.with_pending_notifications(&signal_notifications, feeds);
+                    let feeds = if reuse_metrics {
+                        feeds.with_cached_metrics(case.last_metrics.as_ref())
+                    } else {
+                        feeds
+                    };
+                    let cycle = case
+                        .runner
+                        .on_shared_time_clock_cycle(
+                            tick.timestamp_ns,
+                            self.start_ns,
+                            &notifications,
+                            &fair_values,
+                            &books,
+                            feeds,
                         )
-                    })?;
-                cycles.push(cycle);
+                        .map_err(|error| {
+                            anyhow!(
+                                "failed to process time clock for strategy case {}: {error:?}",
+                                case.name
+                            )
+                        })?;
+                    cycles.push(cycle);
+                }
             }
-            Some(cycles)
-        };
-        self.finish_strategy_cycles(
-            tick.timestamp_ns,
-            ActionTriggerType::TimeClock,
-            "time clock tail",
-            cycles,
-            marks.as_ref(),
-            fair_values,
-        )?;
+            self.finish_strategy_cycles(
+                tick.timestamp_ns,
+                ActionTriggerType::TimeClock,
+                "time clock tail",
+                Some(cycles),
+                marks.as_ref(),
+                fair_values,
+            )?;
+        }
 
         self.market_data.on_time_clock_cleanup();
         self.market_data.on_after_packet();
@@ -1270,57 +1331,74 @@ impl MultiSimulationReplayHandler {
             record_profile_counter(&mut self.profile.strategy_market_data, strategy_start);
             return Ok(());
         }
-        let fair_values = self.snapshots();
-        let books = self.books();
-        let marks = self.shared_marks(&fair_values);
-        let reuse_metrics = self.unchanged_mark(marks.as_ref());
-        let feeds = Self::batch_feeds(
-            &self.market_data,
-            &self.cases,
-            self.share_actor_notifications,
-            &self.packet_notifications,
-            marks.as_ref(),
-        );
-        let cycles = if reuse_metrics && self.can_skip_batch(timestamp, feeds, &fair_values) {
-            None
+        if self.can_skip_batch(timestamp, &self.packet_notifications) {
+            self.finish_strategy_cycles(
+                timestamp,
+                ActionTriggerType::EndOfPacket,
+                "packet tail",
+                None,
+                None,
+                BTreeMap::new(),
+            )?;
         } else {
+            let fair_values = self.snapshots();
+            let books = self.books();
+            let marks = self.shared_marks(&fair_values);
+            let reuse_metrics = self.unchanged_mark(marks.as_ref());
+            let feeds = Self::batch_feeds(
+                &self.market_data,
+                &self.cases,
+                self.share_actor_notifications,
+                &self.packet_notifications,
+                marks.as_ref(),
+            );
             let mut cycles = Vec::with_capacity(self.cases.len());
-            for case in &mut self.cases {
-                let (notifications, feeds) =
-                    case.with_pending_notifications(&self.packet_notifications, feeds);
-                let feeds = if reuse_metrics {
-                    feeds.with_cached_metrics(case.last_metrics.as_ref())
-                } else {
-                    feeds
-                };
-                let cycle = case
-                    .runner
-                    .on_shared_market_data_cycle(
-                        timestamp,
-                        self.start_ns,
-                        &notifications,
-                        &fair_values,
-                        &books,
-                        feeds,
-                    )
-                    .map_err(|error| {
-                        anyhow!(
-                            "failed to process strategy packet for strategy case {}: {error:?}",
-                            case.name
+            let group_fair = self.group_fair(reuse_metrics, feeds);
+            for (i, cases) in self.cases.chunks_mut(GROUP_SIZE).enumerate() {
+                if group_fair.is_some_and(|fair| {
+                    self.group_holds[i]
+                        .as_ref()
+                        .is_some_and(|hold| hold.contains(timestamp, fair))
+                }) {
+                    cycles.extend(cases.iter().map(idle_cycle));
+                    continue;
+                }
+                for case in cases {
+                    let (notifications, feeds) =
+                        case.with_pending_notifications(&self.packet_notifications, feeds);
+                    let feeds = if reuse_metrics {
+                        feeds.with_cached_metrics(case.last_metrics.as_ref())
+                    } else {
+                        feeds
+                    };
+                    let cycle = case
+                        .runner
+                        .on_shared_market_data_cycle(
+                            timestamp,
+                            self.start_ns,
+                            &notifications,
+                            &fair_values,
+                            &books,
+                            feeds,
                         )
-                    })?;
-                cycles.push(cycle);
+                        .map_err(|error| {
+                            anyhow!(
+                                "failed to process strategy packet for strategy case {}: {error:?}",
+                                case.name
+                            )
+                        })?;
+                    cycles.push(cycle);
+                }
             }
-            Some(cycles)
-        };
-        self.finish_strategy_cycles(
-            timestamp,
-            ActionTriggerType::EndOfPacket,
-            "packet tail",
-            cycles,
-            marks.as_ref(),
-            fair_values,
-        )?;
+            self.finish_strategy_cycles(
+                timestamp,
+                ActionTriggerType::EndOfPacket,
+                "packet tail",
+                Some(cycles),
+                marks.as_ref(),
+                fair_values,
+            )?;
+        }
 
         self.market_data.on_after_packet();
         #[cfg(feature = "profiling")]
