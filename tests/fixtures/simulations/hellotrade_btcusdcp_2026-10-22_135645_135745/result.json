@@ -1,5 +1,6 @@
 {
   "closed_usd": 100.46585999999999,
+  "num_actions": 218,
   "instr_stats": {
     "HELLOTRADE.BTCUSDCP": {
       "aggr_volume": 0.0,

@@ -500,10 +500,12 @@ path. The Python API always names `summary_json`.
 | `states_csv` | Strategy mode changes: one row when the run is ready and one per mode change, with PnL, high-water mark, drawdown, fair value, and fair value validity. |
 | `summary_json` | The case's summary, the same JSON the run prints (for a batch, that case's entry under `strategies`), written once the run succeeds. |
 
-The summary JSON printed by the runner has top-level `pnl`, `closed_usd`
+The summary JSON printed by the runner has top-level `num_actions`, `pnl`, `closed_usd`
 (cash/realized PnL excluding the marked value of any open ending position,
-i.e. `pnl - ending_mark_value`), and `instr_stats`. Each traded instrument in
-`instr_stats` includes `ending_position`, `num_fills`, `volume`, `pass_volume`
+i.e. `pnl - ending_mark_value`), and `instr_stats`. `num_actions` counts all action
+records for the case across instruments, even when `actions_csv` is omitted.
+A modify counts as one action and contributes to both the submit and cancel
+attempt counters. Each traded instrument in `instr_stats` includes `ending_position`, `num_fills`, `volume`, `pass_volume`
 (passive/maker filled base volume), `aggr_volume` (aggressive/taker filled base
 volume), `num_submit_attempts`, `num_submit_rejects`, `num_submit_successes`,
 `num_cancel_attempts`, `num_cancel_rejects`, `num_cancel_successes`,

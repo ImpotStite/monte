@@ -1,5 +1,6 @@
 {
   "closed_usd": -241.68987843000008,
+  "num_actions": 526,
   "instr_stats": {
     "BINANCE.BTCUSDT": {
       "aggr_volume": 0.0,

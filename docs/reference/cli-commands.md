@@ -151,7 +151,7 @@ Outputs (each CSV only when the spec's `output` gives its path):
 - `fills.csv`: fills, with the same columns as `responses.csv`.
 - `states.csv`: one row per strategy mode change, with PnL, drawdown, and
   fair value validity.
-- stdout JSON: single-case runs have top-level `pnl`, `closed_usd`, and
+- stdout JSON: single-case runs have top-level `num_actions`, `pnl`, `closed_usd`, and
   `instr_stats`; batch runs have a top-level `strategies` map keyed by case
   name. An `output` `summary_json` path also writes it to a file.
 

@@ -2,6 +2,7 @@
   "strategies": {
     "edge_3": {
       "closed_usd": 566.8154427517592,
+      "num_actions": 1861,
       "instr_stats": {
         "KURU2.MONUSDC": {
           "aggr_volume": 511276.8,
@@ -24,6 +25,7 @@
     },
     "edge_3_clone": {
       "closed_usd": 566.8154427517592,
+      "num_actions": 1861,
       "instr_stats": {
         "KURU2.MONUSDC": {
           "aggr_volume": 511276.8,
@@ -46,6 +48,7 @@
     },
     "edge_3_prop_improve_0_5": {
       "closed_usd": 567.2702327517592,
+      "num_actions": 1777,
       "instr_stats": {
         "KURU2.MONUSDC": {
           "aggr_volume": 471276.8,
@@ -68,6 +71,7 @@
     },
     "edge_3_submit_then_cancel": {
       "closed_usd": 566.050550751759,
+      "num_actions": 1830,
       "instr_stats": {
         "KURU2.MONUSDC": {
           "aggr_volume": 551276.8,
@@ -90,6 +94,7 @@
     },
     "edge_5": {
       "closed_usd": 81.83222501250764,
+      "num_actions": 1831,
       "instr_stats": {
         "KURU2.MONUSDC": {
           "aggr_volume": 271276.8,

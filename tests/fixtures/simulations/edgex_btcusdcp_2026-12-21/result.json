@@ -1,5 +1,6 @@
 {
   "closed_usd": -45.859635280000006,
+  "num_actions": 72,
   "instr_stats": {
     "EDGEX.BTCUSDCP": {
       "aggr_volume": 0.0,

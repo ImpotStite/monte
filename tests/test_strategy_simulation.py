@@ -118,7 +118,7 @@ class StrategySimulationTests(unittest.TestCase):
         return expected
 
     def assert_summary_pnl_identity(self, summary: dict[str, object]) -> None:
-        self.assertEqual(set(summary), {"pnl", "closed_usd", "instr_stats"})
+        self.assertEqual(set(summary), {"num_actions", "pnl", "closed_usd", "instr_stats"})
         instr_stats = summary["instr_stats"]
         self.assertIsInstance(instr_stats, dict)
         expected_stat_fields = {
@@ -783,6 +783,12 @@ class StrategySimulationTests(unittest.TestCase):
                     sorted(f"{name}.csv" for name in csvs),
                 )
                 summaries.append(result.summary)
+                if "actions" in csvs:
+                    with output.actions_csv.open(newline="") as handle:
+                        self.assertEqual(
+                            result.summary["num_actions"],
+                            sum(1 for _ in csv.DictReader(handle)),
+                        )
                 # Every run writes its summary, whatever CSVs it asks for.
                 self.assertEqual(
                     json.loads(result.summary_json.read_text(encoding="utf-8")),

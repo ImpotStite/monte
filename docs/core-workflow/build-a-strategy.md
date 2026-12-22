@@ -360,7 +360,7 @@ print(batch_result.summary["strategies"])
 `simulation.run(...)` returns a `SimulationResult`:
 
 - `summary`: parsed summary JSON with aggregate counts, PnL, and
-  per-instrument stats. Single-case top-level fields are `pnl`, `closed_usd`
+  per-instrument stats. Single-case top-level fields are `num_actions`, `pnl`, `closed_usd`
   (cash flow in quote currency including any funding, excluding unrealized
   open-position value), and `instr_stats`; a batch summary maps each case name
   to its summary under `strategies`.

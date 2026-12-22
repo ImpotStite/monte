@@ -146,7 +146,7 @@ minimum-row requirement), and write its initial fixture with
 | `responses.csv` | Every simulated venue response but fills |
 | `fills.csv` | Every simulated fill, with the position after each |
 | `states.csv` | Each Strategy mode change, with PnL, high-water mark, drawdown, and valuation at that moment |
-| `result.json` | Summary: `pnl`, `closed_usd`, and per-instrument fills, volume, positions, and attempt/reject counts |
+| `result.json` | Summary: `num_actions`, `pnl`, `closed_usd`, and per-instrument fills, volume, positions, and attempt/reject counts |
 
 A batch case (several strategies over one window) has a `summary.json` and
 one subdirectory per strategy instead.

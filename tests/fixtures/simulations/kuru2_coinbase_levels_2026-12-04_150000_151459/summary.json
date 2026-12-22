@@ -1,6 +1,7 @@
 {
   "pnl": 0.19419731146274444,
   "closed_usd": -259.46655174241243,
+  "num_actions": 6194,
   "instr_stats": {
     "KURU2.MONUSDC": {
       "ending_position": 31571.615180725297,

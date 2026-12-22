@@ -1,5 +1,6 @@
 {
   "closed_usd": 95.01038876000001,
+  "num_actions": 109,
   "instr_stats": {
     "BITGET.BTCUSDTP": {
       "aggr_volume": 0.0,

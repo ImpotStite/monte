@@ -21,6 +21,8 @@ pub(crate) enum SimulationRunSummary {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct SimulationSummary {
+    /// Number of action records across all instruments. A modify counts once.
+    pub(crate) num_actions: usize,
     pub(crate) pnl: f64,
     pub(crate) closed_usd: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -166,16 +168,24 @@ impl SimulationSummaryBuilder {
     pub(crate) fn finish(
         self,
         engine: &StrategyEngine,
+        num_actions: usize,
         ending_mark_prices: &BTreeMap<InstrumentId, f64>,
     ) -> Result<SimulationSummary> {
         let pnl = pnl_from_valuations(&engine.strategy, ending_mark_prices)?;
         let ending_positions = ending_positions(engine);
-        finish_summary(pnl, self.stats, ending_positions, ending_mark_prices)
+        finish_summary(
+            pnl,
+            num_actions,
+            self.stats,
+            ending_positions,
+            ending_mark_prices,
+        )
     }
 }
 
 fn finish_summary(
     pnl: f64,
+    num_actions: usize,
     stats: BTreeMap<InstrumentId, InstrumentStatsBuilder>,
     ending_positions: BTreeMap<InstrumentId, f64>,
     ending_mark_prices: &BTreeMap<InstrumentId, f64>,
@@ -213,6 +223,7 @@ fn finish_summary(
     }
 
     Ok(SimulationSummary {
+        num_actions,
         pnl,
         closed_usd: pnl - ending_mark_value,
         funding_quote: None,

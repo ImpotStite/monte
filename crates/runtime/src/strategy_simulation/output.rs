@@ -86,7 +86,9 @@ impl SimulationPostTradeSink {
         engine: &StrategyEngine,
         ending_mark_prices: &BTreeMap<InstrumentId, f64>,
     ) -> Result<SimulationSummary> {
-        self.summary.clone().finish(engine, ending_mark_prices)
+        self.summary
+            .clone()
+            .finish(engine, self.counts.actions, ending_mark_prices)
     }
 
     fn record_action(&mut self, record: &ActionRecord) {
