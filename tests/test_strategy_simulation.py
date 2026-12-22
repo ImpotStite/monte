@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from typing import Any
 
-from monte.signals import Constant, Microprice, Midpoint
+from monte.signals import Constant, Microprice, Midpoint, Signal, TimeLag
 from monte.strategy import (
     Aggressor,
     LinearProjector,
@@ -915,6 +915,34 @@ class StrategySimulationTests(unittest.TestCase):
                     [int(row["timestamp"]) for row in states[1:]],
                     [self.START_NS + minute * 60_000_000_000 for minute in minutes],
                 )
+
+    def test_a_case_sees_a_signal_change_at_another_cases_deadline(self) -> None:
+        """A lagged midpoint changes between packets, just before the other
+        case's trading hours start."""
+        if not shutil.which("cargo"):
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hours = TradingHours("America/New_York", "10:01:10", "16:00")
+            gated = self._simulation(SimulationOutput(root / "gated"), trading_hours=hours)
+            lagged = self._simulation(
+                SimulationOutput(root / "lagged", SIMULATION_CSVS),
+                valuation=TimeLag(Midpoint("COINBASE.MONUSD"), 7),
+            )
+            actions = []
+            for others in ([], [SimulationCase("gated", gated.strategy, gated.output)]):
+                StrategySimulationBatch(
+                    cases=[SimulationCase("lagged", lagged.strategy, lagged.output), *others],
+                    market_data_root=self.FIXTURES / "market_data",
+                    start_ns=self.START_NS + 60_000_000_000,
+                    end_ns=self.START_NS + 75_000_000_000,
+                    simulator=lagged.simulator,
+                    instruments=lagged.instruments,
+                    tick_sizes=lagged.tick_sizes,
+                    config_json=root / "simulation.json",
+                ).run(self.REPO_ROOT)
+                actions.append(lagged.output.actions_csv.read_text())
+            self.assertEqual(*actions)
 
     def test_trading_hours_confine_orders_to_their_window(self) -> None:
         cargo = shutil.which("cargo")
@@ -3120,8 +3148,10 @@ class StrategySimulationTests(unittest.TestCase):
         iterations_max: int = 3,
         max_short_position: float = 20_000,
         trading_hours: TradingHours | None = None,
+        valuation: Signal | None = None,
     ) -> StrategySimulation:
-        valuation = Midpoint("COINBASE.MONUSD")
+        if valuation is None:
+            valuation = Midpoint("COINBASE.MONUSD")
         quoter = Quoter(
             valuation=valuation,
             instrument="KURU2.MONUSDC",

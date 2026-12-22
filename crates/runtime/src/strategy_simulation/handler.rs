@@ -10,9 +10,11 @@ use monte_post_trade::ActionTriggerType;
 use monte_signals::{SignalNotification, SignalSnapshot};
 use monte_simulator::{MultiInstrumentOrderBookExchangeSimulator, SimulatorTimeline};
 use monte_strategy::{
-    StrategyEngineCycle, StrategyEngineOrderEventCycle, StrategyMetrics, StrategyRunner,
+    SharedFeeds, StrategyEngineCycle, StrategyEngineOrderEventCycle, StrategyMetrics,
+    StrategyRunner,
 };
 use anyhow::{Result, anyhow};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn update_last_marks(
@@ -416,6 +418,9 @@ pub(crate) struct SimulationStrategyCase {
     pub(crate) last_metrics: Option<StrategyMetrics>,
     pub(crate) last_pnl_marks: Option<BTreeMap<InstrumentId, f64>>,
     pub(crate) state_records: Vec<SimulationStateRecord>,
+    /// Signal changes at another case's deadline. Alone, this case would see
+    /// them in its next cycle.
+    pending_notifications: Vec<SignalNotification>,
 }
 
 impl SimulationStrategyCase {
@@ -433,7 +438,22 @@ impl SimulationStrategyCase {
             last_metrics: None,
             last_pnl_marks: None,
             state_records: Vec::new(),
+            pending_notifications: Vec::new(),
         }
+    }
+
+    fn with_pending_notifications<'a, 'b>(
+        &mut self,
+        notifications: &'a [SignalNotification],
+        feeds: SharedFeeds<'b>,
+    ) -> (Cow<'a, [SignalNotification]>, SharedFeeds<'b>) {
+        if self.pending_notifications.is_empty() {
+            return (Cow::Borrowed(notifications), feeds);
+        }
+        let mut all = std::mem::take(&mut self.pending_notifications);
+        all.extend_from_slice(notifications);
+        let feeds = feeds.with_actor_notifications(&self.runner.engine.strategy, &all);
+        (Cow::Owned(all), feeds)
     }
 
     fn record_strategy_cycle(
@@ -767,9 +787,12 @@ impl MultiSimulationReplayHandler {
         let fair_values = self.snapshots();
         let books = self.books();
         for (case, due) in self.cases.iter_mut().zip(due) {
+            case.pending_notifications
+                .extend_from_slice(&signal_notifications);
             if !due {
                 continue;
             }
+            let signal_notifications = std::mem::take(&mut case.pending_notifications);
             let trigger = case.runner.engine.deadline_trigger_at(timestamp);
             let mut cycle = case
                 .runner
@@ -873,8 +896,8 @@ impl MultiSimulationReplayHandler {
         share_actor_notifications: bool,
         notifications: &[SignalNotification],
         marks: Option<&'a BTreeMap<InstrumentId, f64>>,
-    ) -> monte_strategy::SharedFeeds<'a> {
-        let mut feeds = monte_strategy::SharedFeeds::for_batch(data);
+    ) -> SharedFeeds<'a> {
+        let mut feeds = SharedFeeds::for_batch(data);
         if share_actor_notifications {
             feeds = feeds.with_actor_notifications(&cases[0].runner.engine.strategy, notifications);
         }
@@ -962,12 +985,14 @@ impl MultiSimulationReplayHandler {
         );
         let mut cycles = Vec::with_capacity(self.cases.len());
         for case in &mut self.cases {
+            let (notifications, feeds) =
+                case.with_pending_notifications(&signal_notifications, feeds);
             let cycle = case
                 .runner
                 .on_shared_time_clock_cycle(
                     tick.timestamp_ns,
                     self.start_ns,
-                    &signal_notifications,
+                    &notifications,
                     &fair_values,
                     &books,
                     feeds,
@@ -1025,12 +1050,14 @@ impl MultiSimulationReplayHandler {
         );
         let mut cycles = Vec::with_capacity(self.cases.len());
         for case in &mut self.cases {
+            let (notifications, feeds) =
+                case.with_pending_notifications(&signal_notifications, feeds);
             let cycle = case
                 .runner
                 .on_shared_market_data_cycle(
                     timestamp,
                     self.start_ns,
-                    &signal_notifications,
+                    &notifications,
                     &fair_values,
                     &books,
                     feeds,
