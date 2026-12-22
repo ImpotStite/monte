@@ -13,6 +13,8 @@
 //! reconciles overlaid levels back to the canonical book once L2 depth catches
 //! up, keeping the emitted book uncrossed and compact.
 
+mod direct;
+
 use super::binance_book::{deltas_replay_direct, snapshot_replay_direct};
 use super::continuation::ReplayContinuation;
 use super::recorded_markets::market_dir_name;
@@ -102,7 +104,7 @@ impl TardisHistoricalSource {
 
         let mut events = Vec::new();
         for path in &paths {
-            for record in segments.rows::<ArchivedRecord>(path)? {
+            for record in segments.rows_with(path, direct::compile, direct::decode)? {
                 if record.received_timestamp_ns < start_ns || record.received_timestamp_ns >= end_ns
                 {
                     continue;
@@ -135,7 +137,7 @@ fn newest_snapshot_ns(
         .rev()
     {
         let newest = segments
-            .rows::<ArchivedRecord>(path)?
+            .rows_with(path, direct::compile, direct::decode)?
             .iter()
             .filter(|record| {
                 matches!(record.payload, ArchivedPayload::Snapshot { .. })
@@ -168,12 +170,14 @@ impl ArchivedSide {
     }
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Deserialize)]
 struct ArchivedLevel {
     price: f64,
     size: f64,
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Deserialize)]
 struct ArchivedChange {
     side: ArchivedSide,
@@ -183,6 +187,7 @@ struct ArchivedChange {
 
 /// The Tardis Avro payload union, read by branch index in declaration order:
 /// 0 = Snapshot, 1 = L2Update, 2 = Trade, 3 = Bbo.
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Deserialize)]
 enum ArchivedPayload {
     Snapshot {
@@ -209,6 +214,7 @@ enum ArchivedPayload {
     },
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Deserialize)]
 struct ArchivedRecord {
     #[serde(rename = "timestampNs")]

@@ -562,6 +562,7 @@ fn a_nasdaq_itch_mbp10_backfill_records_and_replays_depth() {
             let files = segment_files(&market_data.join("xnas/dbmbp10/events/SPY"));
             assert_eq!(files.len(), 1, "{files:?}");
             let definition: MarketDefinition = segment_definition(&files[0]);
+            crate::replay::check_databento_events(&files[0]);
             assert_eq!(definition.instrument, "XNAS.DBMBP10.SPY");
             assert_eq!(definition.dataset, "XNAS.ITCH");
             assert_eq!(segment_rows(&files[0]), 2);
@@ -690,6 +691,13 @@ fn a_nasdaq_itch_mbo_backfill_writes_snapshots_and_replays_order_by_order() {
                 2,
                 "initial snapshot at write_start + 1-minute snapshot at +65s"
             );
+
+            for path in &event_files {
+                crate::replay::check_databento_events(path);
+            }
+            for path in &snapshot_files {
+                crate::replay::check_databento_snapshots(path);
+            }
 
             // Replay into a Feed and verify the book state matches every step.
             let packets = replay_recent(&market_data, "XNAS.DBMBO.SPY").unwrap();

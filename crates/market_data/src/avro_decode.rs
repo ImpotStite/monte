@@ -54,37 +54,9 @@ pub(crate) fn read_rows<T: DeserializeOwned>(
 /// for, leaving the rest of the file unread.
 pub(crate) fn read_rows_while<T: DeserializeOwned>(
     path: &Path,
-    mut consume: impl FnMut(T) -> Result<bool>,
+    consume: impl FnMut(T) -> Result<bool>,
 ) -> Result<()> {
-    let bytes =
-        std::fs::read(path).with_context(|| format!("failed to open {}", path.display()))?;
-    let mut input = bytes.as_slice();
-    let header =
-        Header::read(&mut input).with_context(|| format!("failed to read {}", path.display()))?;
-    let mut block = Vec::new();
-    while !input.is_empty() {
-        let (count, borrowed) = header
-            .next_block(&mut input, &mut block)
-            .with_context(|| format!("failed to decode {}", path.display()))?;
-        let mut records = borrowed.unwrap_or(block.as_slice());
-        for _ in 0..count {
-            let row = T::deserialize(Decoder {
-                plan: &header.schema.plan,
-                node: header.schema.root,
-                input: &mut records,
-            })
-            .with_context(|| format!("failed to decode {}", path.display()))?;
-            if !consume(row)? {
-                return Ok(());
-            }
-        }
-        ensure!(
-            records.is_empty(),
-            "failed to decode {}: block has trailing bytes",
-            path.display()
-        );
-    }
-    Ok(())
+    read_rows_while_with(path, |_| None::<()>, |_, _, _| unreachable!(), consume)
 }
 
 /// Decode every record in `path`, in file order, using a schema-compiled direct
@@ -93,8 +65,18 @@ pub(crate) fn read_rows_while<T: DeserializeOwned>(
 pub(crate) fn read_rows_with<P, T: DeserializeOwned>(
     path: &Path,
     compile: impl FnOnce(&CompiledSchema) -> Option<P>,
-    mut decode: impl FnMut(&P, &CompiledSchema, &mut &[u8]) -> DecodeResult<T>,
+    decode: impl FnMut(&P, &CompiledSchema, &mut &[u8]) -> DecodeResult<T>,
     mut consume: impl FnMut(T) -> Result<()>,
+) -> Result<()> {
+    read_rows_while_with(path, compile, decode, |row| consume(row).map(|()| true))
+}
+
+/// Like [`read_rows_with`], but stop as soon as the caller has its seed snapshot.
+pub(crate) fn read_rows_while_with<P, T: DeserializeOwned>(
+    path: &Path,
+    compile: impl FnOnce(&CompiledSchema) -> Option<P>,
+    mut decode: impl FnMut(&P, &CompiledSchema, &mut &[u8]) -> DecodeResult<T>,
+    mut consume: impl FnMut(T) -> Result<bool>,
 ) -> Result<()> {
     let bytes =
         std::fs::read(path).with_context(|| format!("failed to open {}", path.display()))?;
@@ -112,7 +94,9 @@ pub(crate) fn read_rows_with<P, T: DeserializeOwned>(
             for _ in 0..count {
                 let row = decode(plan, &header.schema, &mut records)
                     .with_context(|| format!("failed to decode {}", path.display()))?;
-                consume(row)?;
+                if !consume(row)? {
+                    return Ok(());
+                }
             }
         } else {
             for _ in 0..count {
@@ -122,7 +106,9 @@ pub(crate) fn read_rows_with<P, T: DeserializeOwned>(
                     input: &mut records,
                 })
                 .with_context(|| format!("failed to decode {}", path.display()))?;
-                consume(row)?;
+                if !consume(row)? {
+                    return Ok(());
+                }
             }
         }
         ensure!(
@@ -1221,9 +1207,11 @@ impl<'de> de::VariantAccess<'de> for Decoder<'_, 'de> {
 /// Avro bytes, fixed or decimal, as written. Short values -- hashes,
 /// addresses, decimals -- are held inline, so a row a reader decodes and then
 /// drops, such as one outside the requested window, costs no allocation.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(Clone)]
 pub(crate) struct RawBytes(Stored);
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(Clone)]
 enum Stored {
     Inline { len: u8, buf: [u8; INLINE_BYTES] },
@@ -1270,11 +1258,16 @@ impl<'de> de::Deserialize<'de> for RawBytes {
 
 /// An Avro decimal's unscaled value: its two's-complement bytes, converted
 /// only when read.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(serde::Deserialize)]
 #[serde(transparent)]
 pub(crate) struct UnscaledDecimal(RawBytes);
 
 impl UnscaledDecimal {
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
+        Self(RawBytes::new(bytes))
+    }
+
     pub(crate) fn value(&self) -> BigInt {
         BigInt::from_signed_bytes_be(self.0.as_slice())
     }
@@ -1321,11 +1314,16 @@ impl From<BigInt> for UnscaledDecimal {
 }
 
 /// Avro bytes or fixed, read as `0x`-prefixed hex when asked.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(serde::Deserialize)]
 #[serde(transparent)]
 pub(crate) struct Hex(RawBytes);
 
 impl Hex {
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
+        Self(RawBytes::new(bytes))
+    }
+
     /// The bytes as `hex_data` writes them.
     pub(crate) fn to_hex(&self) -> String {
         const DIGITS: &[u8; 16] = b"0123456789abcdef";

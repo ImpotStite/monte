@@ -23,7 +23,9 @@ use dotenvy::dotenv;
 use events::{DatabentoEvent, DatabentoPayload, finite_positive_level};
 pub(crate) use events::{DatabentoTradeSideInferer, carries_trade};
 use futures_util::FutureExt;
-pub(crate) use mbo::{ArchivedMboSnapshot, MboBookState, MboRecord};
+pub(crate) use mbo::{
+    ArchivedMboSnapshot, ArchivedSnapshotOrder, ArchivedSnapshotSide, MboBookState, MboRecord,
+};
 use mbo::{SNAPSHOT_INTERVAL_NS, encode_snapshot_avro};
 use std::{collections::HashMap, path::PathBuf};
 use tokio::time::{Duration, Instant, interval, sleep_until};

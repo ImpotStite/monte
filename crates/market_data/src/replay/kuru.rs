@@ -1,3 +1,5 @@
+mod direct;
+
 use super::continuation::ReplayContinuation;
 use super::segments::Segments;
 use crate::avro_decode::{Hex, UnscaledDecimal, read_rows_while};
@@ -179,7 +181,8 @@ impl KuruHistoricalSource {
         }
         segments.retain(&paths);
         for path in &paths {
-            read_incrementals(segments.rows(path)?, start_ns, end_ns, events)?;
+            let rows = segments.rows_with(path, direct::compile, direct::decode)?;
+            read_incrementals(rows, start_ns, end_ns, events)?;
         }
         Ok(())
     }
@@ -313,6 +316,7 @@ fn read_incrementals(
 }
 
 /// An archived incremental record, as far as replay reads it.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArchivedRecord {
@@ -329,6 +333,7 @@ struct ArchivedRecord {
     received_timestamp_ns: Option<i64>,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(Clone, Copy, Deserialize)]
 enum ArchivedSourceEventType {
     OrderCreated,
@@ -351,6 +356,7 @@ impl From<ArchivedSourceEventType> for KuruSourceEventType {
 }
 
 /// The payload union, read by branch index in schema order.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(Deserialize)]
 enum ArchivedPayload {
     OrderCreated(ArchivedOrderCreated),
@@ -358,6 +364,7 @@ enum ArchivedPayload {
     Trade(ArchivedTrade),
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArchivedOrderCreated {
@@ -375,6 +382,7 @@ struct ArchivedOrderCreated {
     flipped_price: Option<UnscaledDecimal>,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArchivedOrderCanceled {
@@ -388,6 +396,7 @@ struct ArchivedOrderCanceled {
     size: UnscaledDecimal,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArchivedTrade {

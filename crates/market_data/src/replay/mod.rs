@@ -5,6 +5,7 @@
 //! so exchange parsing and book reconstruction stay consistent.
 
 mod atlas;
+mod avro_layout;
 pub(crate) mod based;
 mod binance;
 pub(crate) mod binance_book;
@@ -45,6 +46,9 @@ mod upbit;
 
 #[cfg(feature = "profiling")]
 pub(crate) use profile::{HistoricalReplayProfile, record_replay_avro_read, replay_profile_start};
+
+#[cfg(test)]
+pub(crate) use databento::{check_databento_events, check_databento_snapshots};
 
 /// For the Binance recorder's replay-seeding test.
 #[cfg(test)]

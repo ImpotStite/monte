@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 pub(super) const SNAPSHOT_INTERVAL_NS: i64 = 60_000_000_000;
 
 /// One resting order in an archived MBO snapshot.
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ArchivedSnapshotOrder {
@@ -26,6 +27,7 @@ pub(crate) struct ArchivedSnapshotOrder {
     pub(crate) queue_sequence: i64,
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Copy, Debug, Deserialize)]
 pub(crate) enum ArchivedSnapshotSide {
     Buy,
@@ -42,6 +44,7 @@ impl From<ArchivedSnapshotSide> for Side {
 }
 
 /// One row of a Databento MBO snapshot segment.
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ArchivedMboSnapshot {

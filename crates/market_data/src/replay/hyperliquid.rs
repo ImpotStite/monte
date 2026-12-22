@@ -1,3 +1,5 @@
+mod direct;
+
 use super::continuation::ReplayContinuation;
 use super::segments::Segments;
 use crate::avro_files::{discover_avro_files, ensure_partition_covers_end};
@@ -90,7 +92,8 @@ impl HyperliquidHistoricalSource {
         }
         segments.retain(&paths);
         for path in &paths {
-            read_events(segments.rows(path)?, start_ns, end_ns, events);
+            let rows = segments.rows_with(path, direct::compile, direct::decode)?;
+            read_events(rows, start_ns, end_ns, events);
         }
         Ok(())
     }
@@ -124,6 +127,7 @@ pub(crate) struct HyperliquidRawEvent {
 }
 
 /// The archived payload union, read by branch index in declaration order.
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) enum HyperliquidRawEventKind {
     L2Book {
@@ -662,6 +666,7 @@ impl HyperliquidBookState {
 }
 
 /// An archived record, as far as replay reads it.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArchivedRecord {
@@ -1527,6 +1532,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("trades.avro");
         fs::write(&path, bytes).unwrap();
+        crate::replay::avro_layout::check_rows(&path, direct::compile, direct::decode);
         let records: Vec<ArchivedRecord> = crate::avro_decode::read_all(&path).unwrap();
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(records.len(), 6);

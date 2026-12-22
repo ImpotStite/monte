@@ -286,7 +286,7 @@ pub(crate) struct HistoryRow {
 }
 
 /// An archived row, as far as replay reads it.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ArchivedTick {
     pub(crate) sequence_number: i64,

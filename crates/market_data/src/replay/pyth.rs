@@ -1,12 +1,14 @@
 //! Replay of Pyth Pro recordings and backfills: each archived tick through
 //! the normalizer the recorder publishes with, on the tick's own clock.
 
+mod direct;
+
 use super::collect_packets;
 use super::continuation::ReplayContinuation;
 use super::recorded_markets::market_dir_name;
 use super::segments::Segments;
 use crate::avro_files::{discover_avro_files, ensure_partition_covers_end};
-use crate::pyth::{ArchivedTick, PythQuoteNormalizer, PythTick};
+use crate::pyth::{PythQuoteNormalizer, PythTick};
 use anyhow::{Context, Result, anyhow};
 use monte_core::{InstrumentId, Timestamp};
 use monte_engine::MarketDataPacket;
@@ -47,13 +49,12 @@ impl PythHistoricalSource {
         segments.retain(&paths);
         let mut ticks: Vec<(i64, PythTick)> = Vec::new();
         for path in &paths {
-            let rows = segments.rows_as(path, |row: ArchivedTick| {
-                Ok((row.sequence_number, PythTick::from_archived(row)))
-            })?;
+            let rows = segments.rows_with(path, direct::compile, direct::decode)?;
             ticks.extend(
                 rows.iter()
-                    .filter(|(_, tick)| tick.ts_update_ns >= start_ns && tick.ts_update_ns < end_ns)
-                    .cloned(),
+                    .filter(|row| row.ts_update_ns >= start_ns && row.ts_update_ns < end_ns)
+                    .cloned()
+                    .map(|row| (row.sequence_number, PythTick::from_archived(row))),
             );
         }
         // Replay runs on the tick time, in archive order within a tick.

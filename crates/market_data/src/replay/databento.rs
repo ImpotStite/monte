@@ -1,7 +1,12 @@
+mod direct;
+
+#[cfg(test)]
+pub(crate) use direct::{check_databento_events, check_databento_snapshots};
+
 use super::continuation::ReplayContinuation;
 use super::recorded_markets::market_dir_name;
 use super::segments::Segments;
-use crate::avro_decode::read_rows_while;
+use direct::read_snapshots_while;
 use crate::avro_files::{
     discover_avro_files, discover_avro_files_at_or_before, ensure_avro_files_cover_start,
     ensure_partition_covers_end,
@@ -268,7 +273,8 @@ impl DatabentoHistoricalSource {
         }
         segments.retain(&paths);
         for path in &paths {
-            read_events(segments.rows(path)?, dataset, start_ns, end_ns, events);
+            let rows = segments.rows_with(path, direct::compile, direct::decode)?;
+            read_events(rows, dataset, start_ns, end_ns, events);
         }
         Ok(())
     }
@@ -332,7 +338,7 @@ fn find_seed_snapshot(
     let before_paths = discover_avro_files_at_or_before(snapshots_dir, start_ns)?;
     let mut latest_before: Option<ArchivedMboSnapshot> = None;
     for path in &before_paths {
-        read_rows_while(path, |row: ArchivedMboSnapshot| {
+        read_snapshots_while(path, |row| {
             if row.snapshot_timestamp_ns <= start_ns {
                 latest_before = Some(row);
                 Ok(true)
@@ -348,7 +354,7 @@ fn find_seed_snapshot(
     let in_range_paths = discover_avro_files(snapshots_dir, start_ns, end_ns)?;
     let mut earliest_in_range: Option<ArchivedMboSnapshot> = None;
     for path in &in_range_paths {
-        read_rows_while(path, |row: ArchivedMboSnapshot| {
+        read_snapshots_while(path, |row| {
             if row.snapshot_timestamp_ns < start_ns {
                 return Ok(true);
             }
@@ -422,6 +428,7 @@ impl DatabentoRawEvent {
     }
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Deserialize)]
 struct ArchivedBookLevel {
     price: f64,
@@ -429,6 +436,7 @@ struct ArchivedBookLevel {
 }
 
 /// The archived payload union, read by branch index in declaration order.
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all_fields = "camelCase")]
 enum DatabentoRawEventKind {
@@ -461,6 +469,7 @@ enum DatabentoRawEventKind {
 }
 
 /// An archived record, as far as replay reads it.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArchivedRecord {
