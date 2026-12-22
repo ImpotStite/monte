@@ -351,21 +351,46 @@ pub fn resolve(
     })
 }
 
-/// Read all static Pendle market views from the chain through `call`.
-pub async fn fetch_chain_market(
+/// Read all static Pendle market views from the chain through `call`,
+/// requiring the market's `factory()` to match one of `allowed_factories` and
+/// passing `factory.isValidMarket(market)`.
+pub async fn fetch_chain_market_with_factories(
     call: &impl ViewCall,
-    factory_address: &str,
+    allowed_factories: &[&str],
     router_address: &str,
     market_address: &str,
 ) -> Result<ChainMarket, String> {
-    let parsed_factory = parse_contract_address(factory_address)
-        .map_err(|error| format!("{VENUE} factory address {factory_address:?}: {error}"))?;
-    let factory_hex = address_hex(&parsed_factory);
+    if allowed_factories.is_empty() {
+        return Err(format!("{VENUE} allowed_factories must not be empty"));
+    }
+    let mut parsed_factories = Vec::with_capacity(allowed_factories.len());
+    for factory_address in allowed_factories {
+        let parsed = parse_contract_address(factory_address)
+            .map_err(|error| format!("{VENUE} factory address {factory_address:?}: {error}"))?;
+        parsed_factories.push(parsed);
+    }
     let parsed_router = parse_contract_address(router_address)
         .map_err(|error| format!("{VENUE} router address {router_address:?}: {error}"))?;
     let parsed_market = parse_contract_address(market_address)
         .map_err(|error| format!("{VENUE} market address {market_address:?}: {error}"))?;
     let market_hex = address_hex(&parsed_market);
+
+    let market_factory = word_address(
+        &view(call, &market_hex, "factory()", &[]).await?,
+        0,
+        "factory()",
+    )?;
+    let factory_hex = address_hex(&market_factory);
+    if !parsed_factories.contains(&market_factory) {
+        let allowed_list = parsed_factories
+            .iter()
+            .map(address_hex)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "{VENUE} market {market_hex} was deployed by {factory_hex}, not an allowed factory ({allowed_list})"
+        ));
+    }
 
     let valid_raw = view(
         call,
@@ -383,11 +408,6 @@ pub async fn fetch_chain_market(
         ));
     }
 
-    let market_factory = word_address(
-        &view(call, &market_hex, "factory()", &[]).await?,
-        0,
-        "factory()",
-    )?;
     let tokens_raw = view(call, &market_hex, "readTokens()", &[]).await?;
     let sy = word_address(&tokens_raw, 0, "readTokens()._SY")?;
     let pt = word_address(&tokens_raw, 1, "readTokens()._PT")?;
@@ -486,6 +506,42 @@ pub async fn fetch_chain_market(
     })
 }
 
+/// Read all static Pendle market views from the chain through `call`,
+/// requiring the market to belong to `factory_address`.
+pub async fn fetch_chain_market(
+    call: &impl ViewCall,
+    factory_address: &str,
+    router_address: &str,
+    market_address: &str,
+) -> Result<ChainMarket, String> {
+    fetch_chain_market_with_factories(call, &[factory_address], router_address, market_address)
+        .await
+}
+
+/// Resolve the Pendle market at `market_address` on `chain_id` for `token_kind`,
+/// verifying `market.factory()` against `allowed_factories`.
+pub async fn fetch_definition_with_factories(
+    call: &impl ViewCall,
+    chain_id: u64,
+    allowed_factories: &[&str],
+    router_address: &str,
+    market_address: &str,
+    token_kind: PendleTokenKind,
+) -> Result<MarketDefinition, String> {
+    require_chain(VENUE, chain_id)?;
+    let chain =
+        fetch_chain_market_with_factories(call, allowed_factories, router_address, market_address)
+            .await?;
+    resolve(
+        chain_id,
+        &chain.factory_address,
+        router_address,
+        market_address,
+        token_kind,
+        &chain,
+    )
+}
+
 /// Resolve the Pendle market at `market_address` on `chain_id` for `token_kind`.
 pub async fn fetch_definition(
     call: &impl ViewCall,
@@ -495,16 +551,15 @@ pub async fn fetch_definition(
     market_address: &str,
     token_kind: PendleTokenKind,
 ) -> Result<MarketDefinition, String> {
-    require_chain(VENUE, chain_id)?;
-    let chain = fetch_chain_market(call, factory_address, router_address, market_address).await?;
-    resolve(
+    fetch_definition_with_factories(
+        call,
         chain_id,
-        factory_address,
+        &[factory_address],
         router_address,
         market_address,
         token_kind,
-        &chain,
     )
+    .await
 }
 
 #[cfg(test)]

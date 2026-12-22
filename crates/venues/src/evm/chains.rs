@@ -7,17 +7,29 @@ use crate::evm::market_definition::{NATIVE_DECIMALS, NATIVE_SYMBOL};
 /// Ethereum mainnet's chain ID.
 pub const ETHEREUM_CHAIN_ID: u64 = 1;
 
+/// BNB Smart Chain mainnet's chain ID.
+pub const BSC_CHAIN_ID: u64 = 56;
+
 /// Monad mainnet's chain ID.
 pub const MONAD_CHAIN_ID: u64 = 143;
 
 /// Monad testnet's chain ID.
 pub const MONAD_TESTNET_CHAIN_ID: u64 = 10_143;
 
+/// X Layer mainnet's chain ID.
+pub const XLAYER_CHAIN_ID: u64 = 196;
+
 /// HyperEVM mainnet's chain ID.
 pub const HYPEREVM_CHAIN_ID: u64 = 999;
 
+/// Robinhood Chain mainnet's chain ID.
+pub const ROBINHOOD_CHAIN_ID: u64 = 4663;
+
 /// Base mainnet's chain ID.
 pub const BASE_CHAIN_ID: u64 = 8453;
+
+/// Plasma mainnet's chain ID.
+pub const PLASMA_CHAIN_ID: u64 = 9745;
 
 /// Arbitrum One's chain ID.
 pub const ARBITRUM_CHAIN_ID: u64 = 42161;
@@ -61,7 +73,7 @@ pub struct ChainSpec {
     pub univ4_pool_manager: Option<&'static str>,
     pub slipstream_factory: Option<&'static str>,
     pub slipstream_storage: Option<crate::univ3::PoolStorageLayout>,
-    pub pendle_market_factory: Option<&'static str>,
+    pub pendle_market_factories: &'static [&'static str],
     pub pendle_router: Option<&'static str>,
     pub pendle_limit_router: Option<&'static str>,
     pub http_rpc_env: &'static str,
@@ -84,12 +96,32 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         univ4_pool_manager: Some("0x000000000004444c5dc75cb358380d2e3de08a90"),
         slipstream_factory: None,
         slipstream_storage: None,
-        pendle_market_factory: None,
-        pendle_router: None,
+        pendle_market_factories: crate::pendle::ETHEREUM_MARKET_FACTORIES,
+        pendle_router: Some(crate::pendle::ROUTER_V4),
         pendle_limit_router: Some(crate::pendle_lob::LIMIT_ROUTER),
         http_rpc_env: "ETHEREUM_RPC_URL",
         ws_rpc_env: "ETHEREUM_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://ethereum-rpc.publicnode.com"),
+        default_ws_rpc: None,
+    },
+    ChainSpec {
+        chain_id: BSC_CHAIN_ID,
+        name: "BNB Smart Chain",
+        is_testnet: false,
+        bills_gas_limit: false,
+        native_symbol: "BNB",
+        native_decimals: 18,
+        wrapped_native: None,
+        univ3_factory: None,
+        univ4_pool_manager: None,
+        slipstream_factory: None,
+        slipstream_storage: None,
+        pendle_market_factories: crate::pendle::BSC_MARKET_FACTORIES,
+        pendle_router: Some(crate::pendle::ROUTER_V4),
+        pendle_limit_router: Some(crate::pendle_lob::LIMIT_ROUTER),
+        http_rpc_env: "BSC_RPC_URL",
+        ws_rpc_env: "BSC_RPC_WEBSOCKET_URL",
+        default_http_rpc: Some("https://bsc-rpc.publicnode.com"),
         default_ws_rpc: None,
     },
     ChainSpec {
@@ -104,8 +136,8 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         univ4_pool_manager: Some("0x188d586ddcf52439676ca21a244753fa19f9ea8e"),
         slipstream_factory: None,
         slipstream_storage: None,
-        pendle_market_factory: Some(crate::pendle::MONAD_MARKET_FACTORY),
-        pendle_router: Some(crate::pendle::MONAD_ROUTER),
+        pendle_market_factories: crate::pendle::MONAD_MARKET_FACTORIES,
+        pendle_router: Some(crate::pendle::ROUTER_V4),
         pendle_limit_router: Some(crate::pendle_lob::LIMIT_ROUTER),
         http_rpc_env: "RPC_URL",
         ws_rpc_env: "RPC_WEBSOCKET_URL",
@@ -124,13 +156,33 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         univ4_pool_manager: None,
         slipstream_factory: None,
         slipstream_storage: None,
-        pendle_market_factory: None,
+        pendle_market_factories: &[],
         pendle_router: None,
         pendle_limit_router: None,
         http_rpc_env: "MONAD_TESTNET_RPC_URL",
         ws_rpc_env: "MONAD_TESTNET_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://testnet-rpc.monad.xyz"),
         default_ws_rpc: Some("wss://testnet-rpc.monad.xyz"),
+    },
+    ChainSpec {
+        chain_id: XLAYER_CHAIN_ID,
+        name: "X Layer",
+        is_testnet: false,
+        bills_gas_limit: false,
+        native_symbol: "OKB",
+        native_decimals: 18,
+        wrapped_native: None,
+        univ3_factory: None,
+        univ4_pool_manager: None,
+        slipstream_factory: None,
+        slipstream_storage: None,
+        pendle_market_factories: crate::pendle::XLAYER_MARKET_FACTORIES,
+        pendle_router: Some(crate::pendle::ROUTER_V4),
+        pendle_limit_router: Some(crate::pendle_lob::LIMIT_ROUTER),
+        http_rpc_env: "XLAYER_RPC_URL",
+        ws_rpc_env: "XLAYER_RPC_WEBSOCKET_URL",
+        default_http_rpc: Some("https://rpc.xlayer.tech"),
+        default_ws_rpc: None,
     },
     ChainSpec {
         chain_id: HYPEREVM_CHAIN_ID,
@@ -144,12 +196,32 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         univ4_pool_manager: Some("0x12d4fd9c5dedd00ab8a0bce2cf0167bbf94b6b1f"),
         slipstream_factory: None,
         slipstream_storage: None,
-        pendle_market_factory: None,
-        pendle_router: None,
+        pendle_market_factories: crate::pendle::HYPEREVM_MARKET_FACTORIES,
+        pendle_router: Some(crate::pendle::ROUTER_V4),
         pendle_limit_router: Some(crate::pendle_lob::LIMIT_ROUTER),
         http_rpc_env: "HYPEREVM_RPC_URL",
         ws_rpc_env: "HYPEREVM_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://rpc.hyperliquid.xyz/evm"),
+        default_ws_rpc: None,
+    },
+    ChainSpec {
+        chain_id: ROBINHOOD_CHAIN_ID,
+        name: "Robinhood Chain",
+        is_testnet: false,
+        bills_gas_limit: false,
+        native_symbol: "ETH",
+        native_decimals: 18,
+        wrapped_native: None,
+        univ3_factory: None,
+        univ4_pool_manager: None,
+        slipstream_factory: None,
+        slipstream_storage: None,
+        pendle_market_factories: crate::pendle::ROBINHOOD_MARKET_FACTORIES,
+        pendle_router: Some(crate::pendle::ROUTER_V4),
+        pendle_limit_router: Some(crate::pendle_lob::LIMIT_ROUTER),
+        http_rpc_env: "ROBINHOOD_RPC_URL",
+        ws_rpc_env: "ROBINHOOD_RPC_WEBSOCKET_URL",
+        default_http_rpc: Some("https://rpc.mainnet.chain.robinhood.com"),
         default_ws_rpc: None,
     },
     ChainSpec {
@@ -164,12 +236,32 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         univ4_pool_manager: Some("0x498581ff718922c3f8e6a244956af099b2652b2b"),
         slipstream_factory: Some(crate::slipstream::BASE_FACTORY),
         slipstream_storage: Some(crate::slipstream::BASE_SLIPSTREAM_STORAGE),
-        pendle_market_factory: None,
-        pendle_router: None,
+        pendle_market_factories: crate::pendle::BASE_MARKET_FACTORIES,
+        pendle_router: Some(crate::pendle::ROUTER_V4),
         pendle_limit_router: Some(crate::pendle_lob::LIMIT_ROUTER),
         http_rpc_env: "BASE_RPC_URL",
         ws_rpc_env: "BASE_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://mainnet.base.org"),
+        default_ws_rpc: None,
+    },
+    ChainSpec {
+        chain_id: PLASMA_CHAIN_ID,
+        name: "Plasma",
+        is_testnet: false,
+        bills_gas_limit: false,
+        native_symbol: "XPL",
+        native_decimals: 18,
+        wrapped_native: None,
+        univ3_factory: None,
+        univ4_pool_manager: None,
+        slipstream_factory: None,
+        slipstream_storage: None,
+        pendle_market_factories: crate::pendle::PLASMA_MARKET_FACTORIES,
+        pendle_router: Some(crate::pendle::ROUTER_V4),
+        pendle_limit_router: Some(crate::pendle_lob::LIMIT_ROUTER),
+        http_rpc_env: "PLASMA_RPC_URL",
+        ws_rpc_env: "PLASMA_RPC_WEBSOCKET_URL",
+        default_http_rpc: Some("https://rpc.plasma.to"),
         default_ws_rpc: None,
     },
     ChainSpec {
@@ -184,8 +276,8 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         univ4_pool_manager: Some("0x360e68faccca8ca495c1b759fd9eee466db9fb32"),
         slipstream_factory: None,
         slipstream_storage: None,
-        pendle_market_factory: None,
-        pendle_router: None,
+        pendle_market_factories: crate::pendle::ARBITRUM_MARKET_FACTORIES,
+        pendle_router: Some(crate::pendle::ROUTER_V4),
         pendle_limit_router: Some(crate::pendle_lob::LIMIT_ROUTER),
         http_rpc_env: "ARBITRUM_RPC_URL",
         ws_rpc_env: "ARBITRUM_RPC_WEBSOCKET_URL",
@@ -204,7 +296,7 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         univ4_pool_manager: Some("0xe2e105d3f7209a9da11f83ccf3e7398a753823f1"),
         slipstream_factory: Some(crate::slipstream::ELYSIUM_FACTORY),
         slipstream_storage: Some(crate::slipstream::ELYSIUM_SLIPSTREAM_STORAGE),
-        pendle_market_factory: None,
+        pendle_market_factories: &[],
         pendle_router: None,
         pendle_limit_router: None,
         http_rpc_env: "ELYSIUM_RPC_URL",
@@ -254,29 +346,108 @@ mod tests {
         assert!(bills_gas_limit(MONAD_TESTNET_CHAIN_ID));
         assert!(!bills_gas_limit(BASE_CHAIN_ID));
         assert!(!bills_gas_limit(ETHEREUM_CHAIN_ID));
+        assert!(!bills_gas_limit(BSC_CHAIN_ID));
+        assert!(!bills_gas_limit(XLAYER_CHAIN_ID));
+        assert!(!bills_gas_limit(ROBINHOOD_CHAIN_ID));
+        assert!(!bills_gas_limit(PLASMA_CHAIN_ID));
         assert!(!bills_gas_limit(999_999));
 
         assert!(!require_chain("EVM", MONAD_CHAIN_ID).unwrap().is_testnet);
         let monad = require_chain("PENDLE", MONAD_CHAIN_ID).unwrap();
         assert_eq!(
-            monad.pendle_market_factory,
-            Some(crate::pendle::MONAD_MARKET_FACTORY)
+            monad.pendle_market_factories,
+            crate::pendle::MONAD_MARKET_FACTORIES
         );
-        assert_eq!(monad.pendle_router, Some(crate::pendle::MONAD_ROUTER));
+        assert_eq!(monad.pendle_router, Some(crate::pendle::ROUTER_V4));
         assert_eq!(
             monad.pendle_limit_router,
             Some(crate::pendle_lob::LIMIT_ROUTER)
         );
-        for cid in crate::pendle_lob::SUPPORTED_CHAINS {
+        for cid in crate::pendle::SUPPORTED_CHAINS {
+            let spec = require_chain("PENDLE", *cid).unwrap();
+            assert!(
+                !spec.pendle_market_factories.is_empty(),
+                "chain {cid} missing Pendle factories"
+            );
+            assert_eq!(spec.pendle_router, Some(crate::pendle::ROUTER_V4));
             assert_eq!(
-                require_chain("PENDLELOB", *cid)
-                    .unwrap()
-                    .pendle_limit_router,
+                crate::pendle::factory(*cid).unwrap(),
+                spec.pendle_market_factories[0]
+            );
+            assert_eq!(
+                crate::pendle::factories(*cid).unwrap(),
+                spec.pendle_market_factories
+            );
+            assert_eq!(
+                crate::pendle::router(*cid).unwrap(),
+                crate::pendle::ROUTER_V4
+            );
+            let mut seen = std::collections::BTreeSet::new();
+            for &factory in spec.pendle_market_factories {
+                assert_eq!(factory, factory.to_ascii_lowercase());
+                assert!(crate::evm::hex::parse_contract_address(factory).is_ok());
+                assert!(seen.insert(factory), "duplicate factory {factory} on chain {cid}");
+            }
+        }
+        assert!(crate::pendle::factories(MONAD_TESTNET_CHAIN_ID).is_err());
+        assert!(crate::pendle::factories(ELYSIUM_CHAIN_ID).is_err());
+        assert_eq!(crate::pendle::SUPPORTED_CHAINS.len(), 9);
+        assert_eq!(
+            crate::pendle::SUPPORTED_CHAINS,
+            crate::pendle_lob::SUPPORTED_CHAINS
+        );
+        let mut seen_http_envs = std::collections::BTreeSet::new();
+        let mut seen_ws_envs = std::collections::BTreeSet::new();
+        for spec in KNOWN_CHAINS {
+            assert!(
+                seen_http_envs.insert(spec.http_rpc_env),
+                "duplicate http_rpc_env {}",
+                spec.http_rpc_env
+            );
+            assert!(
+                seen_ws_envs.insert(spec.ws_rpc_env),
+                "duplicate ws_rpc_env {}",
+                spec.ws_rpc_env
+            );
+        }
+        for cid in crate::pendle_lob::SUPPORTED_CHAINS {
+            let spec = require_chain("PENDLELOB", *cid).unwrap();
+            assert_eq!(
+                spec.pendle_limit_router,
                 Some(crate::pendle_lob::LIMIT_ROUTER)
+            );
+            assert!(
+                spec.default_http_rpc.is_some(),
+                "chain {cid} missing default_http_rpc"
             );
         }
         let testnet = require_chain("EVM", MONAD_TESTNET_CHAIN_ID).unwrap();
         assert!(testnet.is_testnet);
         assert_eq!(testnet.http_rpc_env, "MONAD_TESTNET_RPC_URL");
+
+        // The 4 Pendle-only chains must not accidentally expose CLMM deployments.
+        for (cid, expected_native) in [
+            (BSC_CHAIN_ID, "BNB"),
+            (XLAYER_CHAIN_ID, "OKB"),
+            (ROBINHOOD_CHAIN_ID, "ETH"),
+            (PLASMA_CHAIN_ID, "XPL"),
+        ] {
+            let spec = require_chain("PENDLE", cid).unwrap();
+            assert!(!spec.is_testnet);
+            assert!(!spec.bills_gas_limit);
+            assert_eq!(spec.native_symbol, expected_native);
+            assert_eq!(spec.native_decimals, 18);
+            assert_eq!(spec.wrapped_native, None);
+            assert!(crate::univ3::factory(cid).is_err(), "univ3 on {cid}");
+            assert!(crate::univ4::pool_manager(cid).is_err(), "univ4 on {cid}");
+            assert!(crate::slipstream::factory(cid).is_err(), "slipstream on {cid}");
+            assert!(crate::slipstream::storage(cid).is_err(), "slipstream storage on {cid}");
+        }
+
+        for unsupported in [0, 10, 137, MONAD_TESTNET_CHAIN_ID, ELYSIUM_CHAIN_ID, u64::MAX] {
+            assert!(crate::pendle::factories(unsupported).is_err(), "{unsupported}");
+            assert!(crate::pendle::router(unsupported).is_err(), "{unsupported}");
+            assert!(crate::pendle_lob::validate_chain(unsupported).is_err(), "{unsupported}");
+        }
     }
 }

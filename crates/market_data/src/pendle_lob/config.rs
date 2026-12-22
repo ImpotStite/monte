@@ -226,7 +226,7 @@ fn fills_poll_interval_env() -> Result<Duration> {
     }
 }
 
-fn resolve_fill_chains(
+pub(super) fn resolve_fill_chains(
     instruments: &[InstrumentConfig],
     silence_limit: Duration,
 ) -> Result<Vec<ChainFillConfig>> {

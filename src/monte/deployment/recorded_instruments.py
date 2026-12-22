@@ -249,8 +249,8 @@ def parse_instruments(name: str, binary: str, value: Any) -> tuple[Any, ...]:
 
 
 _SUPPORTED_SLIPSTREAM_CHAINS = frozenset({8453, 99901})
-_SUPPORTED_PENDLE_CHAINS = frozenset({143})
-_SUPPORTED_PENDLE_LOB_CHAINS = frozenset({1, 143, 999, 8453, 42161})
+_SUPPORTED_PENDLE_CHAINS = frozenset({1, 56, 143, 196, 999, 4663, 8453, 9745, 42161})
+_SUPPORTED_PENDLE_LOB_CHAINS = frozenset({1, 56, 143, 196, 999, 4663, 8453, 9745, 42161})
 _PENDLE_KINDS = frozenset({"pt", "yt", "both"})
 _EVM_ADDRESS_RE = re.compile(r"0x[0-9a-fA-F]{40}")
 

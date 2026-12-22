@@ -2075,3 +2075,178 @@ fn separately_flushed_snapshot_and_delayed_trade_replay_separately() {
         "two separately flushed envelopes should replay as two packets"
     );
 }
+
+#[test]
+fn multichain_expand_entries_and_resolve_fill_chains_cover_all_nine_chains() {
+    use super::config::{InstrumentConfig, resolve_fill_chains};
+    use crate::test_env::with_env;
+    use monte_venues::evm::chains::MONAD_CHAIN_ID;
+    use monte_venues::pendle::definition::PendleTokenKind;
+
+    // Same market_address across all 9 chains with different precision_decimal per chain
+    // is allowed; conflicting precision on the same (chain_id, market_address) is refused.
+    let precisions = [-3_i8, -2, -1, 0, 1, 2, 3, -3, 3];
+    let entries: Vec<RecordedMarket> = monte_venues::pendle_lob::SUPPORTED_CHAINS
+        .iter()
+        .zip(precisions)
+        .map(|(&chain_id, precision_decimal)| RecordedMarket {
+            chain_id,
+            market_address: SUSDE_MARKET.to_owned(),
+            kind: RecordedKind::Both,
+            precision_decimal,
+            expected_instrument: None,
+            expected_pt_instrument: None,
+            expected_yt_instrument: None,
+        })
+        .collect();
+    assert_eq!(expand_entries(entries).unwrap().len(), 18);
+
+    assert!(
+        expand_entries(vec![
+            RecordedMarket {
+                chain_id: 196,
+                market_address: SUSDE_MARKET.to_owned(),
+                kind: RecordedKind::Pt,
+                precision_decimal: 3,
+                expected_instrument: None,
+                expected_pt_instrument: None,
+                expected_yt_instrument: None,
+            },
+            RecordedMarket {
+                chain_id: 196,
+                market_address: SUSDE_MARKET.to_ascii_uppercase(),
+                kind: RecordedKind::Yt,
+                precision_decimal: 2,
+                expected_instrument: None,
+                expected_pt_instrument: None,
+                expected_yt_instrument: None,
+            },
+        ])
+        .is_err()
+    );
+
+    let instruments: Vec<InstrumentConfig> = monte_venues::pendle_lob::SUPPORTED_CHAINS
+        .iter()
+        .map(|&chain_id| {
+            let def = MarketDefinition {
+                schema_version: 1,
+                instrument: format!("PENDLELOB.{chain_id}.PT_SUSDE_28JAN2027_9BF15C"),
+                chain_id,
+                token_kind: PendleTokenKind::Pt,
+                market_address: SUSDE_MARKET.to_owned(),
+                sy_address: "0xd1279361528c3c4588506e1746f81175dfa5f64e".to_owned(),
+                pt_address: "0x39148079bca3abf3f3b40f6f1c1b1ae1f2927d13".to_owned(),
+                yt_address: "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd".to_owned(),
+                accounting_asset_address: "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34".to_owned(),
+                pt_symbol: "PT-sUSDE-28JAN2027".to_owned(),
+                sy_symbol: "SY-sUSDE".to_owned(),
+                accounting_asset_symbol: "USDe".to_owned(),
+                pt_decimals: 18,
+                sy_decimals: 18,
+                accounting_asset_decimals: 18,
+                expiry: 1_801_094_400,
+                precision_decimal: 3,
+            };
+            InstrumentConfig::from_definition(&def).unwrap()
+        })
+        .collect();
+
+    with_env(
+        &[
+            ("PENDLE_LOB_ENABLE_FILLS", Some("true")),
+            ("PENDLE_LOB_LIMIT_ROUTER", None),
+            ("ETHEREUM_RPC_URL", None),
+            ("BSC_RPC_URL", None),
+            ("RPC_URL", None),
+            ("XLAYER_RPC_URL", None),
+            ("HYPEREVM_RPC_URL", None),
+            ("ROBINHOOD_RPC_URL", None),
+            ("BASE_RPC_URL", None),
+            ("PLASMA_RPC_URL", None),
+            ("ARBITRUM_RPC_URL", None),
+        ],
+        || {
+            let chains = resolve_fill_chains(&instruments, Duration::from_secs(60)).unwrap();
+            assert_eq!(chains.len(), 9);
+            for cfg in chains {
+                assert_eq!(cfg.limit_router, monte_venues::pendle_lob::LIMIT_ROUTER);
+                assert!(cfg.http_url.starts_with("https://"), "chain {}", cfg.chain_id);
+                let expected_range = if cfg.chain_id == MONAD_CHAIN_ID { 100 } else { 400 };
+                assert_eq!(cfg.max_block_range, expected_range, "chain {}", cfg.chain_id);
+            }
+        },
+    );
+}
+
+#[test]
+fn normalize_fill_handles_mixed_sy_pt_decimals_and_routed_settlements() {
+    use super::fills::{LimitOrderType, RawOrderFilledV2, normalize_fill};
+    use monte_core::Side;
+    use monte_venues::pendle::definition::PendleTokenKind;
+    use num_bigint::BigUint;
+
+    let sy_addr = "0x3333333333333333333333333333333333333333";
+    let usdc_addr = "0x4444444444444444444444444444444444444444";
+    let yt_addr = "0x2222222222222222222222222222222222222222";
+
+    // X Layer SY-sUSDat: sy=18, pt=6, pyIndex ~ 1.0534e6. Direct-SY YT_FOR_SY + routed non-SY.
+    let py_index = BigUint::from(1_053_400u64);
+    let py_raw = BigUint::from(100_000_000u64); // 100.0 PT/YT (6 dec)
+    let yt_direct = RawOrderFilledV2 {
+        block_number: 1,
+        transaction_index: 0,
+        log_index: 0,
+        tx_hash: "0xabc".to_owned(),
+        order_type: LimitOrderType::YtForSy,
+        yt_address: yt_addr.to_owned(),
+        token: sy_addr.to_owned(),
+        net_input_from_maker: py_raw.clone(),
+        net_output_to_maker: BigUint::from(4_746_535_029_428_517_182u128),
+        notional_volume: BigUint::ZERO,
+    };
+    let yt_fill = normalize_fill(&yt_direct, &py_index, sy_addr, 6, PendleTokenKind::Yt)
+        .unwrap()
+        .unwrap();
+    assert_eq!(yt_fill.side, Side::Buy);
+    assert!((yt_fill.size - 100.0).abs() < 1e-9);
+    assert!((yt_fill.price - 0.05).abs() < 1e-9);
+
+    let routed = RawOrderFilledV2 {
+        block_number: 2,
+        transaction_index: 0,
+        log_index: 0,
+        tx_hash: "0xrouted".to_owned(),
+        order_type: LimitOrderType::YtForSy,
+        yt_address: yt_addr.to_owned(),
+        token: usdc_addr.to_owned(),
+        net_input_from_maker: py_raw,
+        net_output_to_maker: BigUint::from(5_000_000u64),
+        notional_volume: BigUint::from(90_184_165_559_141_826_467u128),
+    };
+    let routed_yt = normalize_fill(&routed, &py_index, sy_addr, 6, PendleTokenKind::Yt)
+        .unwrap()
+        .unwrap();
+    assert_eq!(routed_yt.side, Side::Buy);
+    assert!((routed_yt.price - 0.05).abs() < 1e-9);
+
+    // Inverse sy=6 / pt=18 (pyIndex = 10^30).
+    let py_index_inv = BigUint::from(1_000_000_000_000_000_000_000_000_000_000u128);
+    let inv_yt = RawOrderFilledV2 {
+        block_number: 3,
+        transaction_index: 0,
+        log_index: 0,
+        tx_hash: "0xinv".to_owned(),
+        order_type: LimitOrderType::SyForYt,
+        yt_address: yt_addr.to_owned(),
+        token: sy_addr.to_owned(),
+        net_input_from_maker: BigUint::from(5_000_000u64),
+        net_output_to_maker: BigUint::from(100_000_000_000_000_000_000u128),
+        notional_volume: BigUint::ZERO,
+    };
+    let inv_fill = normalize_fill(&inv_yt, &py_index_inv, sy_addr, 18, PendleTokenKind::Yt)
+        .unwrap()
+        .unwrap();
+    assert_eq!(inv_fill.side, Side::Sell);
+    assert!((inv_fill.size - 100.0).abs() < 1e-9);
+    assert!((inv_fill.price - 0.05).abs() < 1e-12);
+}

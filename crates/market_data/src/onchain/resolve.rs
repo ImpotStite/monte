@@ -129,9 +129,11 @@ pub(crate) fn listed_chain(venue: &str, listed: &[u64]) -> Result<u64> {
 
 /// The RPC for chain `chain_id`, from the environment (falling back to any
 /// chain default endpoint): Monad (`143`) uses `RPC_URL`/`RPC_WEBSOCKET_URL`,
-/// Ethereum (`1`) `ETHEREUM_RPC_URL`, Arbitrum One (`42161`) `ARBITRUM_RPC_URL`,
-/// Base (`8453`) `BASE_RPC_URL`, HyperEVM (`999`) `HYPEREVM_RPC_URL`, and
-/// Elysium (`99901`) `ELYSIUM_RPC_URL` (with `*_RPC_WEBSOCKET_URL` for WS).
+/// Ethereum (`1`) `ETHEREUM_RPC_URL`, BNB Smart Chain (`56`) `BSC_RPC_URL`,
+/// X Layer (`196`) `XLAYER_RPC_URL`, HyperEVM (`999`) `HYPEREVM_RPC_URL`,
+/// Robinhood Chain (`4663`) `ROBINHOOD_RPC_URL`, Base (`8453`) `BASE_RPC_URL`,
+/// Plasma (`9745`) `PLASMA_RPC_URL`, Arbitrum One (`42161`) `ARBITRUM_RPC_URL`,
+/// and Elysium (`99901`) `ELYSIUM_RPC_URL` (with `*_RPC_WEBSOCKET_URL` for WS).
 /// The RPC must then serve the chain it was named for, which [`ensure_rpc_chain`] checks.
 pub(crate) fn chain_rpc(chain_id: u64, timeout_secs: u64) -> Result<EvmRpcClient> {
     let chain = monte_venues::clmm::chain_spec(chain_id).ok_or_else(|| {
@@ -201,23 +203,30 @@ mod tests {
     /// configured default HTTP RPC; unknown chain IDs are refused.
     #[test]
     fn a_chain_reads_its_own_rpc() {
-        for chain_id in [1, 143, 999, 8453, 42161, 99901] {
+        for chain_id in [1, 56, 143, 196, 999, 4663, 8453, 9745, 42161, 99901] {
             assert!(chain_rpc(chain_id, 1).is_ok(), "chain {chain_id}");
         }
         with_env(
             &[
                 ("ETHEREUM_RPC_URL", Some("https://eth.example.com/key")),
-                ("ARBITRUM_RPC_URL", Some("https://arb.example.com/key")),
+                ("BSC_RPC_URL", Some("https://bsc.example.com/key")),
+                ("XLAYER_RPC_URL", Some("https://xlayer.example.com/key")),
+                ("HYPEREVM_RPC_URL", Some("https://hyperevm.example.com/key")),
+                (
+                    "ROBINHOOD_RPC_URL",
+                    Some("https://robinhood.example.com/key"),
+                ),
                 ("BASE_RPC_URL", Some("https://base.example.com/key")),
+                ("PLASMA_RPC_URL", Some("https://plasma.example.com/key")),
+                ("ARBITRUM_RPC_URL", Some("https://arb.example.com/key")),
                 ("ELYSIUM_RPC_URL", Some("https://elysium.example.com/key")),
                 (
                     "ELYSIUM_RPC_WEBSOCKET_URL",
                     Some("wss://elysium.example.com/key"),
                 ),
-                ("HYPEREVM_RPC_URL", Some("https://hyperevm.example.com/key")),
             ],
             || {
-                for chain_id in [1, 143, 999, 8453, 42161, 99901] {
+                for chain_id in [1, 56, 143, 196, 999, 4663, 8453, 9745, 42161, 99901] {
                     assert!(chain_rpc(chain_id, 1).is_ok(), "env chain {chain_id}");
                 }
             },

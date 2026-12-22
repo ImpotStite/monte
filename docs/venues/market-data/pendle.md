@@ -5,7 +5,7 @@ On-chain yield-tokenization AMM feed for Pendle V2 markets (`PendleMarketV7` and
 | | |
 | --- | --- |
 | **Products & IDs** | Multi-chain Pendle PT and YT instruments (`PENDLE.<chain ID>.<PT\|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>`, e.g. `PENDLE.143.PT_SUSDE_28JAN2027_9BF15C`, `PENDLE.143.YT_SUSDE_28JAN2027_9BF15C`) |
-| **Chain & finality** | Monad (`143`) · `default` records **finalized** blocks; `proposed` publishes from proposed blocks |
+| **Chain & finality** | Ethereum (`1`), BNB Smart Chain (`56`), Monad (`143`), X Layer (`196`), HyperEVM (`999`), Robinhood Chain (`4663`), Base (`8453`), Plasma (`9745`), Arbitrum One (`42161`) · `default` records **finalized** blocks; `proposed` publishes from proposed blocks |
 | **Book** | **Level** book drawn from `MarketMathCore` on a 2-tier implied-APY grid (100 × `0.5 bp` near touch + 100 × `5.0 bp` deep, ≤ 200 levels/side) with marginal telescoping prices in `accountingAsset` (`caps_book_depth: false`); two streams (`incremental` events + 1-minute `snapshot`s) |
 | **Trades vs. book** | Each instrument has its own packet. Only the packet for the traded instrument includes a `TradeUpdate` before the book update. |
 | **Per-event updates** | Yes for pool-state-moving logs: correlated `Swap`, `Mint`, `Burn`, standalone `UpdateImpliedRate`, and deduplicated `YT.NewInterestIndex` rows archive and redraw the book; minute snapshots capture `timeToExpiry` drift and dynamic `pyIndex` / router fee overrides |
@@ -52,7 +52,7 @@ Each instrument ID follows the form `PENDLE.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYY
 - `<DDMMMYYYY>` is `market.expiry()` formatted in UTC.
 - `<ADDR6>` is the first six hex digits after `0x` in `market_address`, uppercased. This reduces the chance of an ID collision when multiple pools share the same asset and expiry. Two addresses can still share the same prefix.
 
-- **Factory check:** `factory.isValidMarket(market)` must return `true` and `market.factory()` must match the configured factory.
+- **Factory check:** by default, `market.factory()` must match one of the chain's official Pendle market factories (`V6` down to `V1` from `pendle-core-v2-public/deployments/<chain>-core.json`) and `factory.isValidMarket(market)` must return `true`. Setting `"factory_address"` pins validation to that single factory.
 - **Archive layout:** each instrument gets its own directory (`<market_address>_pt` and `<market_address>_yt`) under `pendle/<chain_id>/{incremental,snapshot}/`, while `PendleVenue` deduplicates RPC calls per unique `(market_address, router_address)`.
 
 ### Book
@@ -189,9 +189,19 @@ Shared on-chain recorder setup: [On-chain Venue Recording](../../operations/reco
 
 - **Chain deployments & environment variables:**
 
-  | Chain | ID | Market Factory | Router (`ROUTER_V4`) | HTTP RPC Env Var (default) | Websocket Env Var (default) |
-  | --- | --- | --- | --- | --- | --- |
-  | Monad | `143` | `0xa3cb62a49b66eb2536cf6f3c7ac82293784888a3` | `0x888888888889758f76e7103c6cbf23abbf58f946` | `RPC_URL` (`https://rpc.monad.xyz`) | `RPC_WEBSOCKET_URL` (none) |
+  | Chain | ID | Primary Market Factory (`V6`) | Older Official Factories | Router (`ROUTER_V4`) | HTTP RPC Env Var (default) | Websocket Env Var (default) |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | Ethereum | `1` | `0x6d247b1c044fa1e22e6b04fa9f71baf99eb29a9f` | `V5`, `V4`, `V3`, `V1` | `0x888888888889758f76e7103c6cbf23abbf58f946` | `ETHEREUM_RPC_URL` (`https://ethereum-rpc.publicnode.com`) | `ETHEREUM_RPC_WEBSOCKET_URL` (none) |
+  | BNB Smart Chain | `56` | `0x80ce46449df1c977f6ba60495125ce282f83ddfb` | `V5`, `V4`, `V3`, `V1` | `0x888888888889758f76e7103c6cbf23abbf58f946` | `BSC_RPC_URL` (`https://bsc-rpc.publicnode.com`) | `BSC_RPC_WEBSOCKET_URL` (none) |
+  | Monad | `143` | `0xa3cb62a49b66eb2536cf6f3c7ac82293784888a3` | none | `0x888888888889758f76e7103c6cbf23abbf58f946` | `RPC_URL` (`https://rpc.monad.xyz`) | `RPC_WEBSOCKET_URL` (`wss://rpc.monad.xyz`) |
+  | X Layer | `196` | `0x544bf81c855ae84c1e8b65d5e38770898d01eee2` | none | `0x888888888889758f76e7103c6cbf23abbf58f946` | `XLAYER_RPC_URL` (`https://rpc.xlayer.tech`) | `XLAYER_RPC_WEBSOCKET_URL` (none) |
+  | HyperEVM | `999` | `0xb5cd902cbef8461b8d6fa852f93784f090fd7beb` | `V5` | `0x888888888889758f76e7103c6cbf23abbf58f946` | `HYPEREVM_RPC_URL` (`https://rpc.hyperliquid.xyz/evm`) | `HYPEREVM_RPC_WEBSOCKET_URL` (none) |
+  | Robinhood Chain | `4663` | `0x544bf81c855ae84c1e8b65d5e38770898d01eee2` | none | `0x888888888889758f76e7103c6cbf23abbf58f946` | `ROBINHOOD_RPC_URL` (`https://rpc.mainnet.chain.robinhood.com`) | `ROBINHOOD_RPC_WEBSOCKET_URL` (none) |
+  | Base | `8453` | `0x81e80a50e56d10c501ff17b5fe2f662bd9ea4590` | `V5` | `0x888888888889758f76e7103c6cbf23abbf58f946` | `BASE_RPC_URL` (`https://mainnet.base.org`) | `BASE_RPC_WEBSOCKET_URL` (none) |
+  | Plasma | `9745` | `0x84a240fa784e7f03cb99ba3716065961c5d0d531` | `V5` | `0x888888888889758f76e7103c6cbf23abbf58f946` | `PLASMA_RPC_URL` (`https://rpc.plasma.to`) | `PLASMA_RPC_WEBSOCKET_URL` (none) |
+  | Arbitrum One | `42161` | `0x49f2f7002669e0e4425fa0203975625ab4af3143` | `V5`, `V4`, `V3`, `V1` | `0x888888888889758f76e7103c6cbf23abbf58f946` | `ARBITRUM_RPC_URL` (`https://arb1.arbitrum.io/rpc`) | `ARBITRUM_RPC_WEBSOCKET_URL` (none) |
+
+  Public endpoints that prune historical state ahead of `finalized` (such as Ethereum or Robinhood Chain) require pointing `<CHAIN>_RPC_URL` at an archive RPC for `pendle_recorder` seeding, verification, and backfills.
 
 ::: details Avro schemas
 - **`crates/market_data/schemas/pendle_pool_event.avsc` (`PendlePoolEvent`):** correlated `Swap`, `Mint`, `Burn`, standalone `UpdateImpliedRate`, and deduplicated `NewInterestIndex` rows carrying `timestampNs`, `blockNumber`, `transactionIndex`, `logIndex`, `transactionHash`, `eventType`, addresses (`caller`, `receiver`), raw integer amounts as decimal strings (`netPtAmount`, `netSyAmount`, `netLpAmount`, `netSyFee`, `netSyToReserve`), `lastLnImpliedRate`, `pyIndex`, `isYtTrade`, and `receivedTimestampNs`.
