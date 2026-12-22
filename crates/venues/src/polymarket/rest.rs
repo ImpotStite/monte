@@ -625,6 +625,14 @@ pub fn is_definitive_submit_reject(status: StatusCode, message: &str) -> bool {
     false
 }
 
+/// Whether the venue refused a FAK because it found nothing to match. The
+/// order filled nothing and is over, as an unmatched IOC is elsewhere.
+pub fn is_unmatched_fak(message: &str) -> bool {
+    message
+        .to_ascii_lowercase()
+        .contains("no orders found to match with fak order")
+}
+
 /// Map a Polymarket CLOB submit error message (and optional HTTP status) to a
 /// specific [`RejectReason`].
 pub fn classify_submit_reject(status: Option<StatusCode>, message: &str) -> RejectReason {

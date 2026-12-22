@@ -23,7 +23,7 @@
 use super::orders::{PolymarketOrderTracker, WsOrderMessage, WsTradeMessage};
 use super::rest::{
     PolymarketMarketInfo, PolymarketRestClient, classify_cancel_reject, classify_submit_reject,
-    is_definitive_submit_reject,
+    is_definitive_submit_reject, is_unmatched_fak,
 };
 use super::signing::{
     AMOY_CHAIN_ID, POLYGON_CHAIN_ID, PolymarketApiCredentials, PolymarketSignatureType,
@@ -675,6 +675,14 @@ impl PolymarketWorker {
                 if let Some(status) = err.status
                     && is_definitive_submit_reject(status, &err.message)
                 {
+                    if is_unmatched_fak(&err.message) {
+                        output.emit(VenueEvent::local(OrderEvent::Expired {
+                            timestamp: send_done,
+                            internal_order_id: internal_id,
+                            transaction_hash: None,
+                        }));
+                        return Ok(None);
+                    }
                     let reason = classify_submit_reject(Some(status), &err.message);
                     output.emit(VenueEvent::local(OrderEvent::Rejected {
                         timestamp: send_done,

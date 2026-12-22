@@ -928,6 +928,27 @@ fn unmatched_ioc_emits_accepted_and_expired_and_local_rejects_work() {
 }
 
 #[test]
+fn ioc_the_venue_refuses_as_unmatched_expires() {
+    let mut initial = FakeClobState::default();
+    initial.reject_post_order_with = Some((
+        400,
+        "no orders found to match with FAK order. FAK orders are partially filled or killed \
+         if no match is found."
+            .to_owned(),
+    ));
+    let server = FakeClobServer::start(initial);
+    let (mut venue, _) =
+        connect_polymarket_live_venue_with_limits(server.config(), RecoveryLimits::default())
+            .unwrap();
+
+    venue
+        .submit(submit_req("ioc-missed", Side::Buy, 0.50, 5.0, OrderType::Ioc, false))
+        .unwrap();
+    let events = wait_for_events(&mut venue, 1);
+    assert!(matches!(&events[..], [OrderEvent::Expired { .. }]), "{events:?}");
+}
+
+#[test]
 fn ambiguous_submit_with_failed_complementary_maker_fill_cannot_report_not_sent() {
     let mut initial = FakeClobState::default();
     initial.reject_post_order_with = Some((500, "internal server error".to_owned()));
