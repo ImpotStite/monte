@@ -1,5 +1,6 @@
 mod level_queue;
 mod level_venue;
+mod pendle_amm;
 mod pendle_lob;
 mod traits;
 
@@ -167,6 +168,8 @@ pub struct OrderBookExchangeSimulator {
     /// Per-bucket exact-price depth and cached pricing clock for `PENDLELOB`,
     /// kept empty on all price-keyed venues.
     pendle_lob: pendle_lob::PendleLobState,
+    /// Book timestamp and consumed-liquidity carryover state for `PENDLE` AMM.
+    pendle_amm: pendle_amm::PendleAmmState,
     /// Whether the venue is order-by-order, so updates remove the real orders
     /// they prove stale, as the strategy's feed does.
     removes_stale_orders: bool,
@@ -225,11 +228,12 @@ impl OrderBookExchangeSimulator {
             level_book: LevelBook::new(match queue_model {
                 QueueModel::Levels(feed) => feed,
                 QueueModel::PendleLob(model) => model.feed,
-                QueueModel::OrderByOrder | QueueModel::Clmm | QueueModel::PendleAmm => {
+                QueueModel::OrderByOrder | QueueModel::Clmm | QueueModel::PendleAmm(_) => {
                     LevelFeed::default()
                 }
             }),
             pendle_lob: pendle_lob::PendleLobState::default(),
+            pendle_amm: pendle_amm::PendleAmmState::default(),
             instrument,
             config,
             next_request_sequence: 1,
@@ -611,7 +615,7 @@ impl OrderBookExchangeSimulator {
                 }
             }
         }
-        self.invalidate_if_pendle_lob_expired(timestamp);
+        self.invalidate_if_pendle_expired(timestamp);
     }
 
     pub fn on_market_data_packet(&mut self, packet: &MarketDataPacket) {
@@ -632,7 +636,8 @@ impl OrderBookExchangeSimulator {
             None
         };
         if let Some(snapshot) = update.as_book_snapshot() {
-            if self.level_book.feed().is_kalshi
+            if (self.level_book.feed().is_kalshi
+                || matches!(self.queue_model, QueueModel::PendleAmm(_)))
                 && let monte_feed::SourceEventType::Generic(origin) =
                     update.header.source_event_type
             {
@@ -646,7 +651,7 @@ impl OrderBookExchangeSimulator {
             self.queue_model,
             QueueModel::Levels(_)
                 | QueueModel::Clmm
-                | QueueModel::PendleAmm
+                | QueueModel::PendleAmm(_)
                 | QueueModel::PendleLob(_)
         ) {
             match &update.payload {
@@ -698,7 +703,7 @@ impl OrderBookExchangeSimulator {
             self.queue_model,
             QueueModel::Levels(_)
                 | QueueModel::Clmm
-                | QueueModel::PendleAmm
+                | QueueModel::PendleAmm(_)
                 | QueueModel::PendleLob(_)
         ) {
             self.apply_level_image(snapshot, monte_feed::GenericSourceEventType::BookSnapshot);
@@ -737,13 +742,14 @@ impl OrderBookExchangeSimulator {
         }
         self.advance_to(update.timestamp);
         let resting_side = opposite_side(update.side);
-        if matches!(self.queue_model, QueueModel::PendleAmm) {
+        if matches!(self.queue_model, QueueModel::PendleAmm(_)) {
+            self.invalidate_if_pendle_expired(update.timestamp);
             // Pendle AMM holds no resting simulated orders; the swap's
             // MultiLevelBookUpdate updates `level_book` in the same packet.
             return;
         }
         if let QueueModel::PendleLob(model) = self.queue_model {
-            if self.invalidate_if_pendle_lob_expired(update.timestamp) {
+            if self.invalidate_if_pendle_expired(update.timestamp) {
                 return;
             }
             // Block time determines price, while receive time schedules the print.
@@ -1415,7 +1421,7 @@ impl OrderBookExchangeSimulator {
     }
 
     fn activate_submission(&mut self, mut pending: PendingSubmission) {
-        self.invalidate_if_pendle_lob_expired(pending.visible_timestamp);
+        self.invalidate_if_pendle_expired(pending.visible_timestamp);
         let order = &mut pending.order;
         let mut rejection = self
             .live_orders
@@ -1436,7 +1442,7 @@ impl OrderBookExchangeSimulator {
             rejection = Some(RejectReason::MaximumOrderNotional);
         }
         if rejection.is_none()
-            && matches!(self.queue_model, QueueModel::PendleAmm)
+            && matches!(self.queue_model, QueueModel::PendleAmm(_))
             && (!pending.immediate_or_cancel || pending.post_only)
         {
             rejection = Some(RejectReason::PassiveOrderUnsupported);
@@ -1583,7 +1589,7 @@ impl OrderBookExchangeSimulator {
                         )
                     },
                 ),
-                QueueModel::Levels(_) | QueueModel::PendleAmm => {
+                QueueModel::Levels(_) | QueueModel::PendleAmm(_) => {
                     self.level_book
                         .next_crossed_level(side, limit_price)
                         .map(|(key, available)| {
@@ -1704,7 +1710,7 @@ impl OrderBookExchangeSimulator {
             QueueModel::OrderByOrder
             | QueueModel::Levels(_)
             | QueueModel::Clmm
-            | QueueModel::PendleAmm => price,
+            | QueueModel::PendleAmm(_) => price,
         }
     }
 
@@ -1715,7 +1721,7 @@ impl OrderBookExchangeSimulator {
     ) -> Option<CrossedRealLiquidity> {
         match self.queue_model {
             QueueModel::OrderByOrder => self.crossed_real_liquidity(taker_side, limit_price),
-            QueueModel::Levels(_) | QueueModel::Clmm | QueueModel::PendleAmm => {
+            QueueModel::Levels(_) | QueueModel::Clmm | QueueModel::PendleAmm(_) => {
                 self.level_book.crossed_liquidity(taker_side, limit_price)
             }
             QueueModel::PendleLob(_) => self.pendle_lob_crossed_liquidity(taker_side, limit_price),
@@ -1752,7 +1758,7 @@ impl OrderBookExchangeSimulator {
                     self.level_book.visible_quantity(key),
                 )),
             ),
-            QueueModel::Clmm | QueueModel::PendleAmm => {
+            QueueModel::Clmm | QueueModel::PendleAmm(_) => {
                 (None, Some(LevelQueuePosition::cleared()))
             }
         }
@@ -1878,7 +1884,7 @@ impl OrderBookExchangeSimulator {
 
     fn activate_replace(&mut self, pending: PendingReplace) {
         let timestamp = pending.visible_timestamp;
-        self.invalidate_if_pendle_lob_expired(timestamp);
+        self.invalidate_if_pendle_expired(timestamp);
         let replace = pending.replace;
         let replacement = replace.replacement();
         let Some(parent) = self.live_orders.get(&replace.parent.local_order_id) else {

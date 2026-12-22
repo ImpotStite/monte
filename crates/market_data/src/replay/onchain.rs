@@ -92,13 +92,15 @@ pub(crate) trait OnchainReplay {
     fn row_log(row: &Self::Row) -> Self::Log;
     fn apply(book: &mut Self::Book, row: Self::Row) -> Result<Vec<MarketDataUpdate>>;
 
-    /// Refresh out-of-band boundary state (such as Slipstream dynamic fees captured
-    /// in minute snapshots) when continuing across replay windows.
+    /// Refresh out-of-band boundary state (such as Slipstream dynamic fees or
+    /// Pendle minute snapshots) when continuing across replay windows. May
+    /// advance `last_position` when seeding or refreshing from a snapshot so
+    /// events already reflected in that snapshot are never re-applied.
     fn refresh_on_continue(
         &self,
         _root: &Path,
         _book: &mut Self::Book,
-        _last_position: Option<Self::Position>,
+        _last_position: &mut Option<Self::Position>,
         _start_ns: i64,
     ) -> Result<Option<MarketDataPacket>> {
         Ok(None)
@@ -152,7 +154,8 @@ pub(crate) fn load_packets<V: OnchainReplay>(
         .as_mut()
         .with_context(|| format!("{} replay state was not seeded", V::VENUE))?;
     if continuing
-        && let Some(packet) = venue.refresh_on_continue(root, book, state.last_position, start)?
+        && let Some(packet) =
+            venue.refresh_on_continue(root, book, &mut state.last_position, start)?
     {
         packets.push(packet);
     }

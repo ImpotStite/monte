@@ -41,13 +41,14 @@ impl OrderBookExchangeSimulator {
         let recorder = origin == RecorderBookSnapshot;
         if matches!(
             self.queue_model,
-            QueueModel::Levels(_) | QueueModel::PendleLob(_)
+            QueueModel::Levels(_) | QueueModel::PendleLob(_) | QueueModel::PendleAmm(_)
         ) && !matches!(origin, RecorderBookSnapshot | EmptyBookSeed)
             && snapshot.bids.is_empty()
             && snapshot.asks.is_empty()
         {
             self.level_book.invalidate();
             self.pendle_lob.clear();
+            self.pendle_amm.clear();
             for order in self.live_orders.values_mut() {
                 order.level_queue = Some(LevelQueuePosition::OutOfView);
             }
@@ -55,12 +56,20 @@ impl OrderBookExchangeSimulator {
         }
         self.level_book.next_order_sequence = self.next_order_sequence;
         if let QueueModel::PendleLob(model) = self.queue_model {
-            if self.invalidate_if_pendle_lob_expired(snapshot.timestamp) {
+            if self.invalidate_if_pendle_expired(snapshot.timestamp) {
                 return;
             }
             let mapped = self.pendle_lob.map_snapshot(model, snapshot);
             // Pendle sends full snapshots, including the empty tail.
             self.level_book.apply_snapshot(&mapped, recorder, false);
+        } else if let QueueModel::PendleAmm(model) = self.queue_model {
+            if self.invalidate_if_pendle_expired(snapshot.timestamp) {
+                return;
+            }
+            let pre = self.pendle_amm.before_update(&self.level_book);
+            self.level_book.apply_image_with_origin(snapshot, recorder);
+            self.pendle_amm
+                .after_update(model, &mut self.level_book, pre, snapshot.timestamp);
         } else if matches!(self.queue_model, QueueModel::Clmm) {
             let fee = self.clmm_fee_rate();
             let mut degrossed = snapshot.clone();
@@ -89,6 +98,18 @@ impl OrderBookExchangeSimulator {
         if self.level_book.recovering()
             && super::SourceExchange::from_instrument(&self.instrument).feed_waits_for_a_snapshot()
         {
+            return;
+        }
+        if let QueueModel::PendleAmm(model) = self.queue_model {
+            if self.invalidate_if_pendle_expired(timestamp) {
+                return;
+            }
+            self.level_book.next_order_sequence = self.next_order_sequence;
+            let pre = self.pendle_amm.before_update(&self.level_book);
+            self.level_book
+                .apply_changes_at(timestamp, changes, None, |_, _| {});
+            self.pendle_amm
+                .after_update(model, &mut self.level_book, pre, timestamp);
             return;
         }
         self.level_book.next_order_sequence = self.next_order_sequence;

@@ -30,9 +30,10 @@ pub(super) enum QueueModel {
     Clmm,
     /// Pendle V2 AMM pool: drawn PT/YT books already include the time-varying
     /// swap fee in each marginal telescoping level price. IOC swaps walk the
-    /// level book directly, and passive/resting orders are rejected because
-    /// the AMM holds no resting limit orders.
-    PendleAmm,
+    /// level book directly, consumed liquidity persists across pure time-decay
+    /// and `pyIndex` redraws, the book invalidates at maturity, and passive
+    /// resting orders are rejected because the AMM holds no resting limit orders.
+    PendleAmm(super::pendle_amm::PendleAmmModel),
     /// Pendle Limit Order Book (`PENDLELOB`): resting limit orders live at
     /// fixed implied APY rather than fixed PT/YT price, so `LevelBook` keys
     /// levels, trades, and resting queues by canonical APY bucket while
@@ -132,7 +133,9 @@ impl QueueModel {
                 crossing_spares_canceling: true,
             })),
             SourceExchange::Univ3 | SourceExchange::Univ4 => Some(Self::Clmm),
-            SourceExchange::Pendle => Some(Self::PendleAmm),
+            SourceExchange::Pendle => {
+                super::pendle_amm::PendleAmmModel::from_instrument(instrument).map(Self::PendleAmm)
+            }
             SourceExchange::PendleLob => super::pendle_lob::PendleLobModel::from_instrument(
                 instrument,
                 LevelFeed {
@@ -1039,6 +1042,32 @@ impl LevelBook {
 
     pub(super) fn aggressed_at(&self, key: LevelKey) -> f64 {
         self.aggressed.get(&key).copied().unwrap_or(0.0)
+    }
+
+    pub(super) fn has_aggressed(&self) -> bool {
+        !self.aggressed.is_empty()
+    }
+
+    pub(super) fn has_levels(&self) -> bool {
+        !self.quantities.is_empty()
+    }
+
+    pub(super) fn aggressed_entries(&self) -> Vec<(LevelKey, f64)> {
+        self.aggressed.iter().map(|(&k, &v)| (k, v)).collect()
+    }
+
+    pub(super) fn level_keys(&self) -> std::collections::BTreeSet<LevelKey> {
+        self.quantities.keys().copied().collect()
+    }
+
+    pub(super) fn raw_quantity(&self, key: LevelKey) -> Option<f64> {
+        self.quantities.get(&key).copied()
+    }
+
+    pub(super) fn levels_on_side(&self, side: Side) -> impl Iterator<Item = (LevelKey, f64)> + '_ {
+        self.quantities
+            .range(LevelKey::range(side, (Bound::Unbounded, Bound::Unbounded)))
+            .map(|(&key, &qty)| (key, qty))
     }
 
     /// The resting levels `taker_side` at `limit_price` crosses, best first,

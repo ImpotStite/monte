@@ -557,17 +557,20 @@ fn map_side(
 }
 
 impl OrderBookExchangeSimulator {
-    /// Invalidate the `PENDLELOB` book once simulated time reaches or passes
-    /// maturity, even if no new snapshot arrives.
-    pub(super) fn invalidate_if_pendle_lob_expired(&mut self, timestamp: Timestamp) -> bool {
-        let QueueModel::PendleLob(model) = self.queue_model else {
-            return false;
+    /// Invalidate a `PENDLELOB` or `PENDLE` AMM book once simulated time
+    /// reaches or passes maturity, even if no new snapshot arrives.
+    pub(super) fn invalidate_if_pendle_expired(&mut self, timestamp: Timestamp) -> bool {
+        let expired = match self.queue_model {
+            QueueModel::PendleLob(model) => timestamp >= model.expiry_ns,
+            QueueModel::PendleAmm(model) => timestamp >= model.expiry_ns,
+            _ => false,
         };
-        if timestamp < model.expiry_ns {
+        if !expired {
             return false;
         }
         self.level_book.invalidate();
         self.pendle_lob.clear();
+        self.pendle_amm.clear();
         for order in self.live_orders.values_mut() {
             order.level_queue = Some(LevelQueuePosition::OutOfView);
         }
@@ -707,10 +710,13 @@ impl OrderBookExchangeSimulator {
     }
 }
 
-/// Parse `PENDLELOB.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>` into
+/// Parse `<prefix><chain_id>.<PT|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>` into
 /// `(kind, expiry_utc_seconds)` with no external date crate dependency.
-fn parse_instrument(instrument: &str) -> Option<(PendleLobKind, u64)> {
-    let rest = instrument.strip_prefix("PENDLELOB.")?;
+pub(super) fn parse_pendle_instrument(
+    prefix: &str,
+    instrument: &str,
+) -> Option<(PendleLobKind, u64)> {
+    let rest = instrument.strip_prefix(prefix)?;
     let (chain_str, body) = rest.split_once('.')?;
     if chain_str.is_empty() || !chain_str.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -731,6 +737,12 @@ fn parse_instrument(instrument: &str) -> Option<(PendleLobKind, u64)> {
     }
     let expiry_s = parse_ddmmmyyyy_utc_seconds(date_str)?;
     Some((kind, expiry_s))
+}
+
+/// Parse `PENDLELOB.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>` into
+/// `(kind, expiry_utc_seconds)` with no external date crate dependency.
+fn parse_instrument(instrument: &str) -> Option<(PendleLobKind, u64)> {
+    parse_pendle_instrument("PENDLELOB.", instrument)
 }
 
 /// Convert `DDMMMYYYY` to `00:00:00 UTC` Unix seconds using Howard Hinnant's
