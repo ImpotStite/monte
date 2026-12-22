@@ -81,10 +81,9 @@ impl LinearCombinationSignal {
     fn recompute(&mut self, ctx: &SignalContext) -> SignalUpdate {
         let mut total = 0.0;
         for (weight, input) in self.weights.iter().zip(&self.inputs) {
-            let Some(value) = ctx.valid_finite_number(input) else {
-                return self.set_number_and_validity(None);
-            };
-            total += weight * value;
+            // Preserve summation order. Invalid inputs poison the sum even
+            // at zero weight, and the final finite check rejects it.
+            total += weight * ctx.numeric_or_nan(input);
         }
         self.set_number_and_validity(Some(total).filter(|value| value.is_finite()))
     }
