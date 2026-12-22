@@ -30,9 +30,12 @@ restarting it, or for a venue that is not running, use `--unfinalized-only`:
   the finalizer renames every file whose stop does not match its last row,
   including finalized files already registered and uploaded. Use the
   unrestricted mode only on an unregistered staging tree.
+- **Set `MARKET_DATA_SEGMENT_SPOOL`** to the recorder's spool, so the repaired
+  segments are registered and uploaded, or to `none` for an unregistered tree.
 - **Check with `--dry-run` first**, then apply:
 
 ```sh
+MARKET_DATA_SEGMENT_SPOOL=/data/monte-segment-spool \
 cargo run -q -p monte-market-data-backfill --bin finalize_market_data_files -- \
   --apply \
   --unfinalized-only \
@@ -48,6 +51,7 @@ lsof -Fn -c hyperliquid_recorder \
   | awk '/^n.*\.avro$/ {print substr($0,2)}' \
   > /tmp/open-avro.txt
 
+MARKET_DATA_SEGMENT_SPOOL=/data/monte-segment-spool \
 cargo run -q -p monte-market-data-backfill --bin finalize_market_data_files -- \
   --apply \
   --unfinalized-only \

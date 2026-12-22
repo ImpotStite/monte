@@ -483,7 +483,7 @@ def execute_backfill_plan(
         finalizer = runner_with_env(
             runner,
             plan.finalize_command,
-            os.environ.copy(),
+            writer_env,
             cwd=plan.request.repo_root,
         )
 
