@@ -258,8 +258,8 @@ pub(crate) struct SignalSamplingProcess {
     packet_dirty_signals: BTreeSet<SignalId>,
     signal_ids: Vec<SignalId>,
     signal_indices: Option<Vec<usize>>,
-    /// The longest row's signal cells so far, to size the next row's string.
-    signal_cells_capacity: usize,
+    /// The longest CSV prefix so far, to size the next row's string.
+    csv_prefix_capacity: usize,
     /// One per output Signal, in `signal_indices` order.
     cell_caches: Vec<CellCache>,
     /// Each lookahead's Signal index, `None` if the graph lacks it, and its
@@ -280,11 +280,8 @@ pub(crate) struct SignalSamplingProcess {
 }
 
 struct SampleRow {
-    timestamp_ns: Timestamp,
-    sampler_fired: Vec<bool>,
-    /// The output Signals' cells, each preceded by its comma, so the row
-    /// holds one string rather than one per Signal.
-    signal_cells: String,
+    /// Timestamp, sampler flags and output Signals are known at sample time.
+    csv_prefix: String,
     lookahead_values: Vec<Option<String>>,
     pending_lookaheads: usize,
 }
@@ -626,7 +623,7 @@ impl SignalSamplingProcess {
             packet_dirty_signals: BTreeSet::new(),
             signal_ids,
             signal_indices: None,
-            signal_cells_capacity: 0,
+            csv_prefix_capacity: 0,
             cell_caches: Vec::new(),
             lookahead_signal_indices: Vec::new(),
             lookahead_cell_caches: Vec::new(),
@@ -732,8 +729,7 @@ impl SignalSamplingProcess {
             self.profile.sampler_cycle.record(sampler_start.elapsed());
         }
         if any_fired {
-            let sampler_fired = self.sampler_fired_buf.clone();
-            self.append_row(timestamp_ns, sampler_fired, engine);
+            self.append_row(timestamp_ns, engine);
         }
     }
 
@@ -744,10 +740,9 @@ impl SignalSamplingProcess {
         let should_append = timestamp_ns >= self.start_ns
             && timestamp_ns < self.end_ns
             && sampler_fired.iter().any(|fired| *fired);
-        let row_fired = should_append.then(|| sampler_fired.clone());
         self.sampler_fired_buf = sampler_fired;
-        if let Some(row_fired) = row_fired {
-            self.append_row(timestamp_ns, row_fired, engine);
+        if should_append {
+            self.append_row(timestamp_ns, engine);
         }
     }
 
@@ -828,7 +823,8 @@ impl SignalSamplingProcess {
 
         self.fulfill_time_lookaheads_before(tick.timestamp_ns, engine);
 
-        let mut sampler_fired = vec![false; self.samplers.len()];
+        let mut sampler_fired = std::mem::take(&mut self.sampler_fired_buf);
+        sampler_fired.fill(false);
         for &sampler_index in &tick.timer_tokens {
             if let Some(fired) = sampler_fired.get_mut(sampler_index) {
                 *fired = true;
@@ -847,11 +843,12 @@ impl SignalSamplingProcess {
             // phase runs, and its changes stay out of the packet dirty set.
             engine.set_now_ns(tick.timestamp_ns);
         }
+        self.sampler_fired_buf = sampler_fired;
         if tick.timestamp_ns >= self.start_ns
             && tick.timestamp_ns < self.end_ns
-            && sampler_fired.iter().any(|fired| *fired)
+            && self.sampler_fired_buf.iter().any(|fired| *fired)
         {
-            self.append_row(tick.timestamp_ns, sampler_fired, engine);
+            self.append_row(tick.timestamp_ns, engine);
         }
         if tick.has_time_clock() {
             let cleanup_notifications = engine.on_time_clock_cleanup();
@@ -869,12 +866,14 @@ impl SignalSamplingProcess {
     /// clock tick before it. Like a sampler-only clock tick, it advances
     /// `now_ns` first, so signals that follow it read `end_ts`.
     pub(crate) fn sample_end(&mut self, engine: &mut MarketDataEngine) {
-        let sampler_fired: Vec<bool> = self.samplers.iter().map(SamplerNode::is_end).collect();
-        if !sampler_fired.iter().any(|fired| *fired) {
+        for (fired, sampler) in self.sampler_fired_buf.iter_mut().zip(&self.samplers) {
+            *fired = sampler.is_end();
+        }
+        if !self.sampler_fired_buf.iter().any(|fired| *fired) {
             return;
         }
         engine.set_now_ns(self.end_ns);
-        self.append_row(self.end_ns, sampler_fired, engine);
+        self.append_row(self.end_ns, engine);
     }
 
     pub(crate) fn fulfill_time_lookaheads_before(
@@ -1102,15 +1101,17 @@ impl SignalSamplingProcess {
         }
     }
 
-    pub(crate) fn append_row(
-        &mut self,
-        timestamp_ns: Timestamp,
-        sampler_fired: Vec<bool>,
-        engine: &MarketDataEngine,
-    ) {
+    fn append_row(&mut self, timestamp_ns: Timestamp, engine: &MarketDataEngine) {
+        use std::fmt::Write as _;
+
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
         let row_index = self.first_row_index + self.rows.len();
+        let mut csv_prefix = String::with_capacity(self.csv_prefix_capacity);
+        write!(csv_prefix, "{timestamp_ns}").expect("writing to a String cannot fail");
+        for fired in &self.sampler_fired_buf {
+            csv_prefix.push_str(if *fired { ",1" } else { ",0" });
+        }
         #[cfg(feature = "profiling")]
         let signal_start = self.profile.enabled().then(Instant::now);
         if self.signal_indices.is_none() {
@@ -1121,12 +1122,11 @@ impl SignalSamplingProcess {
             .signal_indices
             .as_ref()
             .expect("output signal indices are resolved");
-        let mut signal_cells = String::with_capacity(self.signal_cells_capacity);
         for (index, cache) in signal_indices.iter().zip(&mut self.cell_caches) {
-            signal_cells.push(',');
-            cache.write(&mut signal_cells, engine.signal_snapshot_by_index(*index));
+            csv_prefix.push(',');
+            cache.write(&mut csv_prefix, engine.signal_snapshot_by_index(*index));
         }
-        self.signal_cells_capacity = self.signal_cells_capacity.max(signal_cells.len());
+        self.csv_prefix_capacity = self.csv_prefix_capacity.max(csv_prefix.len());
         #[cfg(feature = "profiling")]
         if let Some(signal_start) = signal_start {
             self.profile
@@ -1134,9 +1134,7 @@ impl SignalSamplingProcess {
                 .record(signal_start.elapsed());
         }
         self.rows.push_back(SampleRow {
-            timestamp_ns,
-            sampler_fired,
-            signal_cells,
+            csv_prefix,
             lookahead_values: vec![None; self.lookaheads.len()],
             pending_lookaheads: 0,
         });

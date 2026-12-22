@@ -74,12 +74,7 @@ mod tests;
 
 impl SampleRow {
     fn write_csv_line_to<W: Write + ?Sized>(&self, writer: &mut W) -> io::Result<()> {
-        write!(writer, "{}", self.timestamp_ns)?;
-        for fired in &self.sampler_fired {
-            writer.write_all(b",")?;
-            writer.write_all(if *fired { b"1" } else { b"0" })?;
-        }
-        writer.write_all(self.signal_cells.as_bytes())?;
+        writer.write_all(self.csv_prefix.as_bytes())?;
         for value in &self.lookahead_values {
             writer.write_all(b",")?;
             if let Some(value) = value {
