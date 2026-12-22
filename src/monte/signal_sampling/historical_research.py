@@ -631,7 +631,10 @@ class RemoteHistoricalResearchClient:
             shard_jobs: list[tuple[JsonObject, Path, int, int]] = []
             for shard_index, (shard_start_ns, shard_end_ns) in enumerate(shard_ranges):
                 shard_payload = json.loads(json.dumps(payload))
-                shard_payload["start_ts"] = shard_start_ns
+                # A run's clocks first tick after its start, so a later shard
+                # starts early enough to sample a tick on its boundary. The
+                # merge drops any row before it.
+                shard_payload["start_ts"] = shard_start_ns - (shard_index > 0)
                 shard_payload["end_ts"] = min(
                     end_ns,
                     shard_end_ns + lookahead_padding_ns,
