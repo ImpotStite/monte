@@ -837,7 +837,16 @@ async fn recover_session(
     let mut last_expected_pos = 0.0_f64;
     let uncertain = state.tracker.uncertain_write();
     let mut confirmed_resting = None;
-    for attempt in 0..RECONCILE_MAX_ATTEMPTS {
+    'attempts: for attempt in 0..RECONCILE_MAX_ATTEMPTS {
+        // The outage that dropped the session can fail a read too.
+        let retry_read = |read: &str, error: String| {
+            let error = format!("Kalshi reconnect {read} failed: {error}");
+            if attempt + 1 == RECONCILE_MAX_ATTEMPTS {
+                return Err(ExecutionError::new(error));
+            }
+            eprintln!("{error}; retrying");
+            Ok(())
+        };
         let delay = if attempt == 0 {
             REST_SETTLE_DELAY
         } else {
@@ -876,13 +885,14 @@ async fn recover_session(
                 Some(state.min_fill_ts_secs),
                 state.config.subaccount,
             )
-            .await
-            .map_err(|e| {
-                ExecutionError::new(format!(
-                    "Kalshi reconnect list_fills failed: {}",
-                    e.summary()
-                ))
-            })?;
+            .await;
+        let fills = match fills {
+            Ok(fills) => fills,
+            Err(e) => {
+                retry_read("list_fills", e.summary())?;
+                continue;
+            }
+        };
         for mut f in fills {
             if f.ticker.eq_ignore_ascii_case(&state.config.ticker)
                 && state.tracker.needs_order_lookup(
@@ -891,18 +901,22 @@ async fn recover_session(
                     f.client_order_id.as_deref(),
                 )
             {
-                f.client_order_id = Some(
-                    state
-                        .rest
-                        .fill_client_id(
-                            state.config.category,
-                            &f.order_id,
-                            &state.config.ticker,
-                            state.config.subaccount,
-                        )
-                        .await
-                        .map_err(ExecutionError::new)?,
-                );
+                let client_id = state
+                    .rest
+                    .fill_client_id(
+                        state.config.category,
+                        &f.order_id,
+                        &state.config.ticker,
+                        state.config.subaccount,
+                    )
+                    .await;
+                match client_id {
+                    Ok(id) => f.client_order_id = Some(id),
+                    Err(e) => {
+                        retry_read("order lookup", e)?;
+                        continue 'attempts;
+                    }
+                }
             }
             let events = state
                 .tracker
@@ -919,13 +933,14 @@ async fn recover_session(
                 &state.config.ticker,
                 state.config.subaccount,
             )
-            .await
-            .map_err(|e| {
-                ExecutionError::new(format!(
-                    "Kalshi reconnect get_position failed: {}",
-                    e.summary()
-                ))
-            })?;
+            .await;
+        let venue_pos = match venue_pos {
+            Ok(position) => position,
+            Err(e) => {
+                retry_read("get_position", e.summary())?;
+                continue;
+            }
+        };
         let expected_pos = signed_lots_to_contracts(state.tracker.position_lots());
         last_venue_pos = venue_pos;
         last_expected_pos = expected_pos;
@@ -937,13 +952,14 @@ async fn recover_session(
                     Some(&state.config.ticker),
                     state.config.subaccount,
                 )
-                .await
-                .map_err(|e| {
-                    ExecutionError::new(format!(
-                        "Kalshi reconnect list_open_orders failed: {}",
-                        e.summary()
-                    ))
-                })?;
+                .await;
+            let resting = match resting {
+                Ok(resting) => resting,
+                Err(e) => {
+                    retry_read("list_open_orders", e.summary())?;
+                    continue;
+                }
+            };
             if uncertain
                 .as_ref()
                 .is_none_or(|write| state.tracker.write_confirmed(write, &resting))

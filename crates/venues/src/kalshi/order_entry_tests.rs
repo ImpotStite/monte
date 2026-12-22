@@ -57,6 +57,8 @@ struct FakeState {
     hide_next_listing: bool,
     listing_hidden_until: Option<Instant>,
     fill_pages: usize,
+    /// Reads that answer 503 the next time they are asked for.
+    failing_reads: Vec<&'static str>,
     paths: Vec<String>,
 }
 
@@ -85,6 +87,7 @@ impl FakeState {
             hide_next_listing: false,
             listing_hidden_until: None,
             fill_pages: 0,
+            failing_reads: Vec::new(),
             paths: Vec::new(),
         }
     }
@@ -276,6 +279,15 @@ fn route_http(
             .status = "executed".into();
         st.position = 1.0;
         st.fills.push(fill);
+    }
+    if method == "GET"
+        && let Some(index) = st
+            .failing_reads
+            .iter()
+            .position(|read| path.ends_with(read))
+    {
+        st.failing_reads.remove(index);
+        return (503, json!({ "code": "service_unavailable" }));
     }
     // Public market metadata
     if method == "GET" && path.starts_with("/trade-api/v2/markets/") {
@@ -1097,6 +1109,45 @@ fn reconnect_binds_a_fully_executed_create_from_order_details() {
     assert!(matches!(&events[..], [OrderEvent::Accepted { .. },
         OrderEvent::Filled { internal_order_id, left_book: true, .. }
     ] if internal_order_id.as_str() == "p1"));
+    venue.check_health().unwrap();
+}
+
+#[test]
+fn reconnect_retries_reads_that_fail() {
+    let server = FakeKalshiServer::start(FakeState::new(KalshiCategory::Perp, "KXXRPPERP"));
+    let cfg = test_config(&server, KalshiCategory::Perp, "KXXRPPERP");
+    let (mut venue, _) = connect_kalshi_live_venue(cfg).unwrap();
+    {
+        let mut st = server.state.lock().unwrap();
+        st.lose_create_reply = true;
+        st.fill_on_create = true;
+        st.failing_reads = vec!["/fills", "/orders/oid-1", "/positions", "/orders"];
+    }
+    venue
+        .submit(make_submit(
+            "p1",
+            "KALSHI.PERP.XRPUSDP",
+            Side::Buy,
+            0.7925,
+            2.5,
+            false,
+        ))
+        .unwrap();
+    let events = drain_until(&mut venue, |e| e.len() >= 2);
+    assert!(matches!(
+        &events[..],
+        [
+            OrderEvent::Accepted { .. },
+            OrderEvent::Filled {
+                left_book: true,
+                ..
+            }
+        ]
+    ));
+    drain_until(&mut venue, |_| {
+        server.state.lock().unwrap().failing_reads.is_empty()
+    });
+    std::thread::sleep(Duration::from_millis(300));
     venue.check_health().unwrap();
 }
 

@@ -73,7 +73,7 @@ Shutdown:
 
 ## Failures and Recovery
 
-After the User WebSocket resubscribes, the worker waits 500 ms before reading REST state. Fills, positions, and resting orders can briefly agree on the state before a missed fill. The delay reduces this risk but cannot guarantee that REST has caught up. The worker rejects new requests during recovery and retries inconsistent reads at 150 ms intervals.
+After the User WebSocket resubscribes, the worker waits 500 ms before reading REST state. Fills, positions, and resting orders can briefly agree on the state before a missed fill. The delay reduces this risk but cannot guarantee that REST has caught up. The worker rejects new requests during recovery and retries failed or inconsistent reads at 150 ms intervals.
 
 | Condition | Severity | Behavior |
 | --- | --- | --- |
