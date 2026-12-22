@@ -349,6 +349,7 @@ class HistoricalResearchTests(unittest.TestCase):
             self.assertIn("--catalog-root /data/monte-catalog/tok", prefetch_run)
             self.assertIn("--remote hetzner:your-bucket-name --colo tok", prefetch_run)
             self.assertIn("RCLONE_CONFIG=/etc/monte/rclone.conf", prefetch_run)
+            self.assertNotIn("--require-end-coverage", prefetch_run)
             self.assertIn("--instrument COINBASE.MONUSD", prefetch_run)
             remote_run = next(command for command in ssh_commands if "target/release/signal_sampling" in command)
             self.assertNotIn("scripts/signal_sampling/historical_research.py prefetch", remote_run)
@@ -899,6 +900,7 @@ class HistoricalResearchTests(unittest.TestCase):
                 for command in ssh_commands
                 if "scripts/signal_sampling/historical_research.py prefetch" in command
             )
+            self.assertIn("--require-end-coverage", prefetch_run)
             self.assertIn("--instrument KURU1.MONUSDC", prefetch_run)
             self.assertIn("--instrument COINBASE.MONUSD", prefetch_run)
             remote_run = next(
@@ -1117,6 +1119,7 @@ class HistoricalResearchTests(unittest.TestCase):
                 for command in ssh_commands
                 if "strategy_simulation" in command
             )
+            self.assertTrue(any("--require-end-coverage" in cmd for cmd in ssh_commands))
             self.assertIn("edge_1", remote_run)
             self.assertIn("edge_2", remote_run)
             self.assertIn("summary.json", remote_run)

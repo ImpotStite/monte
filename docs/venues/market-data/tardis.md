@@ -145,6 +145,29 @@ PYTHONPATH=src python3 scripts/market_data/backfill.py run \
   --segment-seconds 900
 ```
 
+Leave out `--catalog-root` when backfilling locally so the cached manifests
+keep their entries for segments you haven't downloaded. Then rerun prefetch.
+
+After downloading segments, prefetch checks them together with local backfills
+in the market directory replay selects. It also looks across UTC midnight
+for segments that started the previous day. Prefetch stops if it finds an
+unreadable header, an unfinished write in the window, or overlapping closed
+segments. Inspect the files named in the error before retrying.
+
+Prefetch uses the Rust replay reader to compile each segment's Avro schema.
+It decodes records during the initial snapshot search, looking back up to
+15 minutes and stopping at the first file with a usable snapshot. An earlier
+snapshot can bring more files into replay. Prefetch checks those files for
+overlap without counting them toward coverage of the requested window.
+
+The standard release build includes `target/release/tardis_prefetch`.
+To use a different build, set `MONTE_TARDIS_PREFETCH_BINARY` to its path.
+Without either binary, prefetch uses Cargo from the source checkout.
+
+Remote strategy simulations automatically use `--require-end-coverage`.
+Pass this flag when manually prefetching for a simulation to catch even a
+fraction of a second missing at the end of the window.
+
 Check your Tardis plan for historical coverage and the Coinbase market data
 license for restrictions on redistribution and AI/ML training.
 

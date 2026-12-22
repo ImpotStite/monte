@@ -5,10 +5,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime, timezone
 import json
+import shlex
+import subprocess
 from pathlib import Path
 from typing import Any, Callable
-import subprocess
 
+from monte._cargo import cargo_profile_args, prebuilt_binary_override
+from monte.market_data.avro_header import read_avro_metadata
+from monte.market_data.catalog import DEFAULT_CHANNEL
+from monte.market_data.segment_paths import parse_avro_window, resolve_contained_path
 from monte.market_data.sync import FetchPlan, ObjectStore
 
 TOKYO_TARDIS_FALLBACK_VENUES: frozenset[str] = frozenset(
@@ -57,6 +62,7 @@ _COLO_LATENCY_MS: dict[tuple[str, str], int] = {
 }
 
 PRIMARY_ROTATION_TOLERANCE_NS = 5 * 1_000_000_000
+FILE_SEARCH_SLACK_NS = 1_000_000_000
 MIN_EDGE_FALLBACK_GAP_NS = 1_000_000_000
 DAY_NS = 24 * 60 * 60 * 1_000_000_000
 
@@ -152,8 +158,10 @@ def allows_tardis_fallback(instrument: str, target_colo: str | None = None) -> b
 
 
 def format_utc_iso(ts_ns: int) -> str:
-    dt = datetime.fromtimestamp(ts_ns / 1_000_000_000, tz=timezone.utc)
-    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    seconds, nanos = divmod(ts_ns, 1_000_000_000)
+    dt = datetime.fromtimestamp(seconds, tz=timezone.utc)
+    fraction = f".{nanos:09d}".rstrip("0") if nanos else ""
+    return f"{dt:%Y-%m-%dT%H:%M:%S}{fraction}Z"
 
 
 def missing_tardis_backfill_message(
@@ -166,15 +174,15 @@ def missing_tardis_backfill_message(
     start_iso = format_utc_iso(start_ns)
     end_iso = format_utc_iso(end_ns)
     return (
-        f"no primary or Tardis fallback archive covers {instrument} for {start_iso}..={end_iso}.\n"
+        f"no primary or Tardis fallback archive covers {instrument} for [{start_iso}, {end_iso}).\n"
         f"Fallback is archive-only (it does not call the Tardis API during prefetch or replay).\n"
         f"To populate the trds archive, run:\n"
-        f"  MARKET_DATA_RECORDED_INSTRUMENTS=<tardis-instruments.json> \\\n"
+        f"  MARKET_DATA_RECORDED_INSTRUMENTS=./tardis-instruments.json \\\n"
         f"  PYTHONPATH=src python3 scripts/market_data/backfill.py run \\\n"
         f"    --exchange tardis \\\n"
         f"    --start {start_iso} \\\n"
         f"    --end {end_iso} \\\n"
-        f"    --market-data-root {market_data_root}"
+        f"    --market-data-root {shlex.quote(str(market_data_root))}"
     )
 
 
@@ -197,6 +205,7 @@ def find_catalog_gaps(
     end_ns: int,
     *,
     channel: str = "default",
+    require_end_coverage: bool = False,
 ) -> list[tuple[int, int]]:
     """Return uncovered `(gap_start_ns, gap_end_ns)` intervals in `[start_ns, end_ns)`.
 
@@ -229,11 +238,18 @@ def find_catalog_gaps(
             if clamped_s < clamped_e:
                 intervals.append((clamped_s, clamped_e))
 
-    return uncovered_intervals(intervals, start_ns, end_ns)
+    return uncovered_intervals(
+        intervals, start_ns, end_ns, require_end_coverage=require_end_coverage
+    )
 
 
 def uncovered_intervals(
-    intervals: list[tuple[int, int]], start_ns: int, end_ns: int, *, allow_jitter: bool = True
+    intervals: list[tuple[int, int]],
+    start_ns: int,
+    end_ns: int,
+    *,
+    allow_jitter: bool = True,
+    require_end_coverage: bool = False,
 ) -> list[tuple[int, int]]:
     """Find gaps between clipped segment windows, allowing recorder rotation jitter."""
     if not intervals:
@@ -250,7 +266,11 @@ def uncovered_intervals(
 
     if allow_jitter and merged[0][0] - start_ns < MIN_EDGE_FALLBACK_GAP_NS:
         merged[0][0] = start_ns
-    if allow_jitter and end_ns - merged[-1][1] < MIN_EDGE_FALLBACK_GAP_NS:
+    if (
+        allow_jitter
+        and not require_end_coverage
+        and end_ns - merged[-1][1] < MIN_EDGE_FALLBACK_GAP_NS
+    ):
         merged[-1][1] = end_ns
 
     gaps: list[tuple[int, int]] = []
@@ -264,6 +284,69 @@ def uncovered_intervals(
     return gaps
 
 
+def _replay_coverage(
+    root: Path, instrument: str, windows: list[tuple[int, int, bool]]
+) -> list[list[tuple[int, int]]] | None:
+    """Ask replay to resolve the market, compile schemas and select each seed."""
+    if not (root / "tardis").is_dir():
+        return None
+    repo = Path(__file__).resolve().parents[3]
+    binary = prebuilt_binary_override("MONTE_TARDIS_PREFETCH_BINARY")
+    release = repo / "target/release/tardis_prefetch"
+    if binary is not None:
+        command = [str(binary.resolve())]
+    elif release.is_file():
+        command = [str(release)]
+    else:
+        command = [
+            "cargo", "run", "--quiet", *cargo_profile_args(),
+            "--manifest-path", str(repo / "Cargo.toml"), "--bin", "tardis_prefetch",
+        ]
+    request = {
+        "root": str(root.resolve()),
+        "instrument": instrument,
+        "windows": [(start, end) for start, end, _ in windows],
+    }
+    result = subprocess.run(command, input=json.dumps(request), text=True, capture_output=True)
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or f"Tardis prefetch failed for {instrument}")
+    return json.loads(result.stdout)
+
+
+def _check_unresolved_market(
+    catalog_root: Path, data_root: Path, instrument: str, start_ns: int, end_ns: int,
+) -> None:
+    """Use manifest paths for diagnostics when no header identifies the market."""
+    venue, symbol = instrument.split(".", 1)
+    present = []
+    for day in _utc_dates_for_range(max(0, start_ns - FILE_SEARCH_SLACK_NS), end_ns):
+        manifest = resolve_contained_path(
+            catalog_root, f"{venue}/{symbol}/{DEFAULT_CHANNEL}/{day}/manifest.json"
+        )
+        if not manifest.is_file():
+            continue
+        for segment in json.loads(manifest.read_text()).get("segments", []):
+            if not isinstance(segment, dict):
+                continue
+            path = resolve_contained_path(data_root, segment["path"])
+            window = parse_avro_window(path)
+            if not window or window[0] >= end_ns or (window[1] is not None and window[1] <= start_ns):
+                continue
+            if not path.is_file():
+                continue
+            try:
+                read_avro_metadata(path, require_complete_header=True)
+            except (OSError, ValueError) as error:
+                raise ValueError(f"unreadable Tardis segment {path}: {error}") from error
+            present.append(str(path))
+    if present:
+        raise ValueError(
+            f"Replay could not resolve {instrument} from the Tardis archive. "
+            "Check the market definitions and sidecars for these manifest entries:\n"
+            + "\n".join(present)
+        )
+
+
 def prefetch_tardis_gaps(
     *,
     instruments: Sequence[str],
@@ -275,6 +358,7 @@ def prefetch_tardis_gaps(
     fallback_catalog_root: str | Path,
     fallback_store: ObjectStore,
     channel: str = "default",
+    require_end_coverage: bool = False,
     execute: bool = True,
     refresh_manifest: bool = False,
     rclone_bin: str = "rclone",
@@ -283,7 +367,9 @@ def prefetch_tardis_gaps(
     """Prefetch `trds` segments only for uncovered primary gaps on supported venues.
 
     Queries `trds` at `[gap_start - shift_ns, gap_end - shift_ns)` so the
-    downloaded segments cover the shifted target-colo window.
+    downloaded segments cover the shifted target-colo window. Verify the files
+    replay will read after all downloads for the instrument, including local
+    backfills. Reject overlapping segments before replay can duplicate events.
     Returns `(plans, missing_messages)` where `missing_messages` lists actionable
     archive-only backfill instructions for any gap that `trds` also does not cover.
     """
@@ -301,13 +387,20 @@ def prefetch_tardis_gaps(
             start_ns,
             end_ns,
             channel=channel,
+            require_end_coverage=require_end_coverage,
         )
+        windows = []
         for gap_start, gap_end in gaps:
             tardis_start = max(0, gap_start - shift_ns)
             tardis_end = max(0, gap_end - shift_ns)
+            if tardis_start >= tardis_end:
+                continue
+            windows.append((tardis_start, tardis_end, gap_end == end_ns))
             gap_plans = prefetch_market_data(
                 instruments=[instrument],
-                start=tardis_start,
+                # Fetch the previous partition when replay can see a segment
+                # spanning midnight. Keep the download filter on the exact gap.
+                start=max(0, tardis_start - FILE_SEARCH_SLACK_NS),
                 end=tardis_end,
                 market_data_root=fallback_market_data_root,
                 catalog_root=fallback_catalog_root,
@@ -322,21 +415,24 @@ def prefetch_tardis_gaps(
                 ignore_missing_manifest=True,
             )
             plans.extend(gap_plans)
-            if execute:
-                remaining = find_catalog_gaps(
-                    fallback_catalog_root,
-                    instrument,
-                    tardis_start,
-                    tardis_end,
-                    channel=channel,
-                )
-                for rem_start, rem_end in remaining:
-                    missing_messages.append(
-                        missing_tardis_backfill_message(
-                            instrument,
-                            rem_start,
-                            rem_end,
-                            fallback_market_data_root,
-                        )
+
+        if not execute or not windows:
+            continue
+        # Downloading a later gap can change which market directory replay selects.
+        data_root = Path(fallback_market_data_root)
+        coverage = _replay_coverage(data_root, instrument, windows) if channel == DEFAULT_CHANNEL else None
+        if coverage is None:
+            if channel == DEFAULT_CHANNEL:
+                for start, end, _ in windows:
+                    _check_unresolved_market(Path(fallback_catalog_root), data_root, instrument, start, end)
+            coverage = [[] for _ in windows]
+        for (start, end, final), intervals in zip(windows, coverage, strict=True):
+            for missing_start, missing_end in uncovered_intervals(
+                intervals, start, end, require_end_coverage=require_end_coverage and final
+            ):
+                missing_messages.append(
+                    missing_tardis_backfill_message(
+                        instrument, missing_start, missing_end, fallback_market_data_root
                     )
+                )
     return plans, missing_messages

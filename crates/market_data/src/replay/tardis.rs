@@ -126,7 +126,7 @@ impl TardisHistoricalSource {
     }
 }
 
-fn newest_snapshot_ns(
+pub(super) fn newest_snapshot_ns(
     partition_root: &Path,
     segments: &mut Segments,
     start_ns: i64,

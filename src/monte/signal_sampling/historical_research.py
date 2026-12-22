@@ -205,6 +205,7 @@ class HistoricalResearchClient:
         runner: Runner | None = None,
         segment_window_start: str | int | None = None,
         segment_window_end: str | int | None = None,
+        require_end_coverage: bool = False,
     ) -> list[FetchPlan]:
         """Fetch the day partitions `start` to `end` touch. With a segment
         window, fetch only the segments that overlap it, not whole days."""
@@ -294,6 +295,7 @@ class HistoricalResearchClient:
                 fallback_market_data_root=self.config.fallback_market_data_root,
                 fallback_catalog_root=self.config.fallback_catalog_root,
                 fallback_store=fallback_store,
+                require_end_coverage=require_end_coverage,
                 channel=channel,
                 execute=execute,
                 refresh_manifest=refresh_manifest,
@@ -1019,6 +1021,7 @@ class RemoteHistoricalResearchClient:
                 self._remote_prefetch_command(
                     instruments=instruments,
                     start=str(_simulation_prefetch_start(payload)),
+                    require_end_coverage=True,
                     end=str(payload["end_ns"]),
                     channel=channel,
                     refresh_manifest=refresh_manifest,
@@ -1084,6 +1087,7 @@ class RemoteHistoricalResearchClient:
         end: str,
         channel: str,
         refresh_manifest: bool,
+        require_end_coverage: bool = False,
     ) -> str:
         args = [
             self.config.python_bin,
@@ -1107,6 +1111,8 @@ class RemoteHistoricalResearchClient:
         ]
         if refresh_manifest:
             args.append("--refresh-manifest")
+        if require_end_coverage:
+            args.append("--require-end-coverage")
         for fc in self.config.fallback_colos:
             args.extend(["--fallback-colo", fc])
         if self.config.fallback_market_data_root is not None:
@@ -1217,6 +1223,7 @@ def main(argv: list[str] | None = None) -> int:
                 channel=args.channel,
                 execute=args.execute,
                 refresh_manifest=args.refresh_manifest,
+                require_end_coverage=args.require_end_coverage,
             )
         print(json.dumps({"plans": [plan.to_dict() for plan in plans]}, indent=2))
         return 0
@@ -1675,6 +1682,11 @@ def _arg_parser() -> argparse.ArgumentParser:
     prefetch.add_argument("--rclone-bin", default="rclone")
     prefetch.add_argument("--refresh-manifest", action="store_true")
     prefetch.add_argument("--funding", action="store_true", help="fetch universal funding, including today")
+    prefetch.add_argument(
+        "--require-end-coverage",
+        action="store_true",
+        help="Check Tardis fallback through the exact end of a simulation window.",
+    )
     prefetch.add_argument("--execute", action="store_true")
     return parser
 

@@ -41,6 +41,7 @@ pub(crate) mod recorded_markets;
 pub(crate) mod segments;
 mod size_rules;
 mod tardis;
+mod tardis_prefetch;
 mod travix;
 mod upbit;
 
@@ -63,6 +64,7 @@ pub(crate) use bybit::load_test_packets as load_bybit_test_packets;
 #[cfg(test)]
 pub(crate) use kraken::load_test_packets as load_kraken_test_packets;
 
+pub use tardis_prefetch::tardis_prefetch_coverage;
 pub use generic::{HistoricalArchiveSource, HistoricalFeedSource};
 pub use size_rules::{
     RecordedSizeRules, recorded_base_asset, recorded_kraken_futures_definition,

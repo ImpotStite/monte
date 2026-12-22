@@ -150,6 +150,28 @@ fn compiled_schema(schema_bytes: &[u8]) -> Result<Arc<CompiledSchema>> {
         .clone())
 }
 
+const MAX_HEADER_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Locate the sync marker with the bounded metadata scanner, then give the
+/// exact header to replay's parser, including every metadata key and codec.
+pub(crate) fn validate_record_header(path: &Path) -> Result<()> {
+    use std::io::{BufReader, Read, Seek};
+
+    let mut reader = BufReader::new(std::fs::File::open(path)?).take(MAX_HEADER_BYTES);
+    scan_header_metadata(&mut reader, "")?;
+    let len = (MAX_HEADER_BYTES - reader.limit()) as usize;
+    let mut reader = reader.into_inner();
+    reader.rewind()?;
+    let mut bytes = vec![0; len];
+    reader.read_exact(&mut bytes)?;
+    let header = Header::read(&mut bytes.as_slice())?;
+    ensure!(
+        matches!(header.schema.plan[header.schema.root], Node::Record(_)),
+        "expected an Avro record schema"
+    );
+    Ok(())
+}
+
 /// Every record in `path` as a `T`.
 pub(crate) fn read_all<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
     let mut rows = Vec::new();
@@ -167,9 +189,19 @@ pub(crate) fn read_all<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
 /// and the 16-byte sync marker so empty or half-written segments return `Err`,
 /// matching `apache_avro::Reader::new`'s readability check.
 pub(crate) fn read_header_metadata(path: &Path, target_key: &str) -> Result<Option<Vec<u8>>> {
-    use std::io::{BufRead, BufReader, Read};
+    use std::io::{BufReader, Read};
 
-    const MAX_HEADER_BYTES: u64 = 16 * 1024 * 1024;
+    let file =
+        std::fs::File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let reader = BufReader::with_capacity(8 * 1024, file.take(MAX_HEADER_BYTES));
+    scan_header_metadata(reader, target_key)
+}
+
+fn scan_header_metadata(
+    mut reader: impl std::io::BufRead,
+    target_key: &str,
+) -> Result<Option<Vec<u8>>> {
+    use std::io::{BufRead, Read};
 
     fn read_varint<R: Read>(reader: &mut R) -> Result<i64> {
         let mut raw = 0u64;
@@ -217,9 +249,6 @@ pub(crate) fn read_header_metadata(path: &Path, target_key: &str) -> Result<Opti
         Ok(out)
     }
 
-    let file =
-        std::fs::File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-    let mut reader = BufReader::with_capacity(8 * 1024, file.take(MAX_HEADER_BYTES));
     let mut magic = [0u8; 4];
     reader.read_exact(&mut magic)?;
     ensure!(&magic == MAGIC, "not an Avro object container file");
