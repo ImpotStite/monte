@@ -464,6 +464,9 @@ safety condition:
   missed and the position is wrong: graceful shutdown (`fill_unconfirmed`).
 - Not counted: a cancel refused by the venue's rate limit (`rate_limited`);
   see [Rate Limits](#rate-limits).
+- Not counted: a cancel refused while the venue recovers its connection
+  (`reconnecting`). It is sent again every 250 ms, and the venue's submits
+  stay muted until the order ends.
 - LiveViewer's **CxlRej** column counts applied cancel rejects, batch
   rollbacks excepted; **Rej** counts rejected orders.
 

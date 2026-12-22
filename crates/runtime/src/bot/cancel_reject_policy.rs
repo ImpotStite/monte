@@ -17,7 +17,8 @@ const FILL_UNCONFIRMED_SHUTDOWN: Duration = Duration::from_secs(60);
 /// after that reject, the fill was missed and the position is wrong: graceful
 /// shutdown. A venue's rate limit does not count either: the strategy's
 /// rate-limit backoff delays the venue's cancels and stops the strategy if
-/// the venue keeps refusing them.
+/// the venue keeps refusing them. Nor does a refusal while the venue recovers
+/// its connection, which the same backoff spaces out.
 #[derive(Default)]
 pub(in crate::bot) struct CancelRejectPolicy {
     pub(in crate::bot) counts: BTreeMap<InternalOrderId, usize>,
@@ -43,7 +44,8 @@ impl CancelRejectPolicy {
                 reason:
                     RejectReason::BatchRolledBack
                     | RejectReason::ModifyOvertaken
-                    | RejectReason::RateLimited(_),
+                    | RejectReason::RateLimited(_)
+                    | RejectReason::Reconnecting(_),
                 ..
             } => {}
             OrderEvent::CancelRejected {

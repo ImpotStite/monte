@@ -4282,16 +4282,22 @@ mod tests {
     /// The strategy's rate-limit backoff delays a venue's cancels and stops
     /// the strategy if they keep being refused, so a rate-limited cancel does
     /// not count here: a burst of them would shut down within milliseconds.
+    /// Neither does one refused while the venue recovers its connection.
     #[test]
-    fn rate_limited_cancel_rejects_are_left_to_the_backoff() {
+    fn rate_limited_and_reconnecting_cancel_rejects_are_left_to_the_backoff() {
         let mut policy = CancelRejectPolicy::default();
-        for timestamp in [0, 8, 59, 64, 1_000] {
-            policy.record_applied_order_event(&OrderEvent::CancelRejected {
-                timestamp,
-                internal_order_id: "burst".into(),
-                reason: RejectReason::RateLimited("HelloTrade error 4029".into()),
-                transaction_hash: None,
-            });
+        for reason in [
+            RejectReason::RateLimited("HelloTrade error 4029".into()),
+            RejectReason::Reconnecting("Bybit is recovering its connection".into()),
+        ] {
+            for timestamp in [0, 8, 59, 64, 1_000] {
+                policy.record_applied_order_event(&OrderEvent::CancelRejected {
+                    timestamp,
+                    internal_order_id: "burst".into(),
+                    reason: reason.clone(),
+                    transaction_hash: None,
+                });
+            }
         }
         assert!(policy.take_shutdown_reason().is_none());
         assert!(policy.stop_reason().is_none());

@@ -348,6 +348,44 @@ fn a_refused_cancel_delays_cancels_and_mutes_submits_until_the_order_ends() {
     assert!(submits_allowed(&mut engine, Side::Buy, T0 + 5 * SECOND));
 }
 
+/// A venue recovering its connection refuses every cancel at once. Each is
+/// sent again 250 ms later for as long as that takes, and the strategy runs on.
+#[test]
+fn a_cancel_refused_while_reconnecting_is_retried_without_stopping() {
+    let mut engine = engine();
+    let ask = resting(&mut engine, Side::Sell, 101.0, T0);
+    let mut now = T0;
+    engine.apply_order_intents(vec![cancel(&ask)], now).unwrap();
+    for _ in 0..20 {
+        let cycle = engine
+            .on_order_event(OrderEvent::CancelRejected {
+                timestamp: now,
+                internal_order_id: ask.clone(),
+                reason: RejectReason::Reconnecting("Bybit is recovering its connection".to_owned()),
+                transaction_hash: None,
+            })
+            .unwrap();
+        assert!(cycle.order_requests.is_empty(), "{:?}", cycle.order_requests);
+        now += 250 * MS;
+        assert_eq!(
+            engine.next_deadline(),
+            Some((now, ActionTriggerType::RateLimitBackoff))
+        );
+        let cycle = engine
+            .on_deadline(now, ActionTriggerType::RateLimitBackoff)
+            .unwrap();
+        assert!(
+            matches!(
+                cycle.order_requests.as_slice(),
+                [OrderRequest::Cancel(cancel)] if cancel.internal_order_id == ask
+            ),
+            "{:?}",
+            cycle.order_requests
+        );
+    }
+    assert_ne!(engine.strategy.state.mode, StrategyMode::Stopped);
+}
+
 /// The reject policies leave rate limits to the backoff: a burst of refused
 /// submits and cancels neither stops the strategy nor blocks a side for 30 s.
 #[test]
