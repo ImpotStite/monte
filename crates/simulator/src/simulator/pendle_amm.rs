@@ -11,15 +11,16 @@
 //! `PENDLE.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>` ID to:
 //! - invalidate the simulated book as soon as simulated time reaches maturity,
 //!   even without a subsequent snapshot; and
-//! - project consumed (`aggressed`) levels across pure time-decay and
-//!   `pyIndex` redraws at constant implied rate while leaving genuine
-//!   swap-driven price moves and newly added liquidity unblocked.
+//! - project consumed levels at constant implied rate for unclassified updates.
+//!   Tagged swaps skip projection. Repricing, Mint and Burn carry consumption
+//!   in cumulative token quantities independent of delivery latency.
 
 use super::pendle_lob::{PendleLobKind, parse_pendle_instrument};
 use super::{LevelBook, LevelKey};
-use crate::util::QTY_EPSILON;
-use monte_core::{InstrumentId, Timestamp};
-use std::collections::BTreeSet;
+use crate::util::{QTY_EPSILON, side_rank};
+use monte_core::{InstrumentId, Side, Timestamp};
+use monte_feed::BookUpdate;
+use std::{collections::BTreeSet, ops::Range};
 
 /// Seconds per Pendle 365-day year (`MarketMathCore.IMPLIED_RATE_TIME`), in ns.
 const YEAR_NS: f64 = 365.0 * 86_400.0 * 1_000_000_000.0;
@@ -74,12 +75,7 @@ impl PendleAmmModel {
     /// Project a drawn `accountingAsset` price from `from_ts` to `to_ts` at
     /// constant implied rate (preserving both exchange rate and fee decay,
     /// since both `E(T)` and `feeRate(T)` are exponential in `T`).
-    pub(super) fn implied_price_at(
-        self,
-        price: f64,
-        from_ts: Timestamp,
-        to_ts: Timestamp,
-    ) -> f64 {
+    pub(super) fn implied_price_at(self, price: f64, from_ts: Timestamp, to_ts: Timestamp) -> f64 {
         if from_ts == to_ts
             || from_ts >= self.expiry_ns
             || to_ts >= self.expiry_ns
@@ -115,15 +111,169 @@ pub(super) struct PendleAmmPreUpdate {
     old_aggressed: Vec<(LevelKey, f64)>,
 }
 
+/// The consumed intervals and the curve boundaries are independent. A single
+/// fill can span several slices, and a quiet redraw can merge those slices.
+#[derive(Clone, Debug, Default)]
+struct CurveSide {
+    consumed: Vec<Range<f64>>,
+    slice_ends: Vec<f64>,
+}
+
+impl CurveSide {
+    /// Replace the visible prefix and retain hidden levels by rank. A
+    /// merged level can cover several old boundaries. Remember even levels
+    /// beyond the last fill: a later fee change can shorten the first quote
+    /// enough that a previously untouched boundary limits a Burn.
+    fn remember_slices(&mut self, quantities: impl Iterator<Item = f64>) {
+        let mut end = 0.0;
+        let mut visible = 0;
+        for qty in quantities {
+            end += qty;
+            if visible < self.slice_ends.len() {
+                self.slice_ends[visible] = end;
+            } else {
+                self.slice_ends.push(end);
+            }
+            visible += 1;
+        }
+        let covered = self.slice_ends[visible..].partition_point(|&x| x <= end);
+        self.slice_ends.drain(visible..visible + covered);
+    }
+
+    fn resize(&mut self, scale: f64) {
+        resize_consumption(&mut self.consumed, &self.slice_ends, scale);
+        for end in &mut self.slice_ends {
+            *end *= scale;
+        }
+    }
+}
+
+/// Scale each slice's location, keeping the quantity taken up to its new size.
+fn resize_consumption(ranges: &mut Vec<Range<f64>>, slice_ends: &[f64], scale: f64) {
+    let mut resized = Vec::with_capacity(ranges.len());
+    let mut pending = ranges.as_slice();
+    let mut start: f64 = 0.0;
+    // A hidden tail with no known boundary has no known cap.
+    for end in slice_ends.iter().copied().chain([f64::INFINITY]) {
+        if pending.is_empty() {
+            break;
+        }
+        let count = pending.partition_point(|r| r.start < end);
+        // All units within a price level are interchangeable. Carry its
+        // total debit as a prefix so fill history cannot affect a later split.
+        let taken: f64 = pending[..count]
+            .iter()
+            .map(|r| r.end.min(end) - r.start.max(start))
+            .sum();
+        let left = start * scale;
+        let right = (left + taken).min(end * scale);
+        if right - left > QTY_EPSILON {
+            resized.push(left..right);
+        }
+        // A fill straddling this boundary also contributes to the next slice.
+        pending = &pending[pending.partition_point(|r| r.end <= end)..];
+        start = end;
+    }
+    *ranges = resized;
+}
+
 /// Live per-simulator state for `PENDLE.*` AMM books.
 #[derive(Clone, Debug, Default)]
 pub(super) struct PendleAmmState {
     last_book_ts: Option<Timestamp>,
+    // Each side is measured in cumulative token quantity from the best price.
+    // Keep the full ranges even when the current fee hides part of the curve.
+    sides: [CurveSide; 2],
 }
 
 impl PendleAmmState {
     pub(super) fn clear(&mut self) {
-        self.last_book_ts = None;
+        *self = Self::default();
+    }
+
+    /// A mint can leave fresh quantity between consumed slices. Preserve those
+    /// gaps through quiet redraws, including temporary merges and splits.
+    pub(super) fn apply_curve_reprice(
+        &mut self,
+        book: &mut LevelBook,
+        timestamp: Timestamp,
+        changes: &[BookUpdate],
+        pricing_ts: Timestamp,
+        scale: f64,
+    ) {
+        for side in [Side::Buy, Side::Sell] {
+            let curve = &mut self.sides[side_rank(side) as usize];
+            if curve.consumed.is_empty() && book.has_aggressed() {
+                let mut start = 0.0;
+                for (key, qty) in book.curve_levels(side) {
+                    let taken = book.aggressed_at(key);
+                    if taken > QTY_EPSILON {
+                        curve.consumed.push(start..start + taken);
+                    }
+                    start += qty;
+                }
+            }
+            // A fee change can hide a boundary before the first simulated fill.
+            curve.remember_slices(book.curve_levels(side).map(|(_, qty)| qty));
+            if scale != 1.0 {
+                curve.resize(scale);
+            }
+        }
+        book.clear_aggressed();
+        book.apply_changes_at(timestamp, changes, None, |_, _| {});
+        self.last_book_ts = book.has_levels().then_some(pricing_ts);
+        for side in [Side::Buy, Side::Sell] {
+            let mut ranges = self.sides[side_rank(side) as usize].consumed.as_slice();
+            if ranges.is_empty() {
+                continue;
+            }
+            let mut start = 0.0;
+            let mut projected = Vec::new();
+            for (key, qty) in book.curve_levels(side) {
+                let end = start + qty;
+                let mut taken = 0.0;
+                while let Some(range) = ranges.first() {
+                    if range.start >= end {
+                        break;
+                    }
+                    taken += range.end.min(end) - range.start.max(start);
+                    if range.end > end {
+                        break;
+                    }
+                    ranges = &ranges[1..];
+                }
+                if taken > QTY_EPSILON {
+                    projected.push((key, taken.min(qty)));
+                }
+                if ranges.is_empty() {
+                    break;
+                }
+                start = end;
+            }
+            for (key, taken) in projected {
+                book.aggress(key, taken);
+            }
+        }
+    }
+
+    /// Between reprices an IOC takes the earliest available units, filling
+    /// gaps in the saved ranges before extending the consumed prefix.
+    pub(super) fn record_fill(&mut self, side: Side, quantity: f64) {
+        let ranges = &mut self.sides[side_rank(side) as usize].consumed;
+        if ranges.is_empty() {
+            // The first reprice captures consumption from the level book.
+            return;
+        }
+        let mut end = quantity;
+        let mut merged = 0;
+        for range in ranges.iter() {
+            if range.start > end {
+                break;
+            }
+            end += range.end - range.start;
+            merged += 1;
+        }
+        ranges.splice(..merged, std::iter::once(0.0..end));
     }
 
     /// Capture existing keys and aggressed quantities before a `LevelBook`
@@ -139,8 +289,7 @@ impl PendleAmmState {
         })
     }
 
-    /// Update the tracked book timestamp and migrate any disappeared aggressed
-    /// levels onto their time-decayed / `pyIndex`-shifted counterparts.
+    /// Track the book timestamp and project levels for unclassified updates.
     pub(super) fn after_update(
         &mut self,
         model: PendleAmmModel,
@@ -148,6 +297,9 @@ impl PendleAmmState {
         pre: Option<PendleAmmPreUpdate>,
         new_ts: Timestamp,
     ) {
+        // A swap, snapshot or unclassified change establishes a new curve.
+        // Its visible levels become the baseline for the next quiet redraw.
+        self.sides = Default::default();
         if !book.has_levels() {
             self.last_book_ts = None;
             return;
@@ -176,7 +328,7 @@ impl PendleAmmState {
             let old_ln_rate = model.implied_ln_rate(old_price, old_ts);
 
             let best_match = book
-                .levels_on_side(side)
+                .curve_levels(side)
                 .filter(|(new_key, qty)| {
                     *qty > QTY_EPSILON
                         && !pre.pre_keys.contains(new_key)
@@ -191,7 +343,8 @@ impl PendleAmmState {
                     if let (Some(old_r), Some(new_r)) =
                         (old_ln_rate, model.implied_ln_rate(new_price, new_ts))
                     {
-                        let tol = BASE_IMPLIED_LN_RATE_TOL.max(old_r.abs() * REL_IMPLIED_LN_RATE_TOL);
+                        let tol =
+                            BASE_IMPLIED_LN_RATE_TOL.max(old_r.abs() * REL_IMPLIED_LN_RATE_TOL);
                         if (new_r - old_r).abs() > tol {
                             return None;
                         }
@@ -214,6 +367,112 @@ impl PendleAmmState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn liquidity_changes_split_consumption_and_cap_burns_without_overlap() {
+        let mut ranges: Vec<_> = std::iter::once(0.0..18.0).collect();
+        resize_consumption(&mut ranges, &[10.0, 20.0], 1.5);
+        assert_eq!(ranges, [0.0..10.0, 15.0..23.0]);
+        // Both ranges are now inside one merged slice. A Burn must not
+        // charge any part of the resized slice twice.
+        resize_consumption(&mut ranges, &[30.0], 0.5);
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0], 0.0..15.0);
+
+        let mut hidden: Vec<_> = std::iter::once(0.0..3.0).collect();
+        resize_consumption(&mut hidden, &[], 0.5);
+        assert_eq!(hidden[0], 0.0..3.0);
+    }
+
+    #[test]
+    fn resizing_preserves_consumption_up_to_each_slices_capacity() {
+        // Enumerate every fill pattern across eight units, with and without
+        // a slice boundary at each possible position.
+        for mask in 0u32..256 {
+            let mut ranges = Vec::<Range<f64>>::new();
+            for i in 0..8 {
+                if mask & (1 << i) != 0 {
+                    let start = f64::from(i);
+                    if let Some(last) = ranges.last_mut()
+                        && last.end == start
+                    {
+                        last.end += 1.0;
+                    } else {
+                        ranges.push(start..start + 1.0);
+                    }
+                }
+            }
+            for split in 1..=8 {
+                let boundary = f64::from(split);
+                let ends = if split == 8 {
+                    vec![8.0]
+                } else {
+                    vec![boundary, 8.0]
+                };
+                for scale in [0.25, 0.5, 0.75, 1.5] {
+                    let mut resized = ranges.clone();
+                    resize_consumption(&mut resized, &ends, scale);
+                    assert!(resized.windows(2).all(|w| w[0].end <= w[1].start));
+                    assert!(
+                        resized
+                            .iter()
+                            .all(|r| r.start >= 0.0 && r.start < r.end && r.end <= 8.0 * scale)
+                    );
+                    for (lo, hi) in [(0, split), (split, 8)] {
+                        let taken = (lo..hi).filter(|i| mask & (1 << i) != 0).count() as f64;
+                        let start = f64::from(lo) * scale;
+                        let end = f64::from(hi) * scale;
+                        let actual: f64 = resized
+                            .iter()
+                            .map(|r| (r.end.min(end) - r.start.max(start)).max(0.0))
+                            .sum();
+                        assert_eq!(
+                            actual,
+                            taken.min(end - start),
+                            "mask={mask}, split={split}, scale={scale}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shorter_first_quote_keeps_the_next_cap_even_before_the_first_fill() {
+        let mut curve = CurveSide::default();
+        curve.remember_slices([100.0, 100.0].into_iter());
+        curve.remember_slices([100.0].into_iter());
+        curve.consumed.push(0.0..90.0);
+        curve.remember_slices([20.0].into_iter());
+        curve.resize(0.25);
+        assert_eq!(curve.consumed, [0.0..5.0, 5.0..50.0]);
+    }
+
+    #[test]
+    fn a_visible_merge_replaces_old_boundaries_but_keeps_the_hidden_tail() {
+        let mut curve = CurveSide::default();
+        curve.consumed.push(0.0..25.0);
+        curve.remember_slices([10.0, 10.0, 10.0].into_iter());
+        curve.remember_slices([20.0].into_iter());
+        assert_eq!(curve.slice_ends, [20.0, 30.0]);
+        curve.resize(0.5);
+        assert_eq!(curve.consumed, [0.0..10.0, 10.0..15.0]);
+    }
+
+    #[test]
+    fn hidden_boundaries_follow_repeated_burns_and_mints() {
+        let mut curve = CurveSide::default();
+        curve.consumed.push(0.0..80.0);
+        curve.remember_slices([100.0, 100.0].into_iter());
+        curve.remember_slices(std::iter::empty());
+        curve.resize(0.5);
+        assert_eq!(curve.consumed[0], 0.0..50.0);
+        curve.remember_slices(std::iter::empty());
+        curve.resize(0.5);
+        assert_eq!(curve.consumed[0], 0.0..25.0);
+        curve.resize(4.0);
+        assert_eq!(curve.consumed[0], 0.0..25.0);
+    }
 
     #[test]
     fn parses_pendle_amm_instrument_and_rejects_lob_or_malformed() {

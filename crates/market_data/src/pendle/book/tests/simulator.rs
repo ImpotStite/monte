@@ -1,0 +1,695 @@
+//! Exercise the exchange simulator with the actual PT and YT curve drawings.
+use super::*;
+use monte_core::{ActorId, InternalOrderId, OrderType, TimeInForce};
+use monte_execution::{ExecutionVenue, Gateway, OrderEvent, SubmitOrderRequest};
+use monte_simulator::{OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig};
+
+fn ioc(
+    side: Side,
+    sim: &mut OrderBookExchangeSimulator,
+    book: &BookSnapshot,
+    id: &str,
+    price: f64,
+    quantity: f64,
+) -> f64 {
+    sim.submit(SubmitOrderRequest {
+        timestamp: book.timestamp,
+        internal_order_id: InternalOrderId::from(id),
+        actor_id: ActorId::from("Aggressor:a1"),
+        instrument: book.instrument.clone(),
+        side,
+        order_type: OrderType::Ioc,
+        time_in_force: TimeInForce::Ioc,
+        price,
+        quantity,
+        post_only: false,
+        reference_price: None,
+    })
+    .unwrap();
+    sim.advance_to(book.timestamp);
+    sim.poll_order_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            OrderEvent::Filled { quantity, .. } => Some(quantity),
+            _ => None,
+        })
+        .sum()
+}
+
+fn exhaust_best_ask(snapshot: &BookSnapshot) -> OrderBookExchangeSimulator {
+    let mut sim = OrderBookExchangeSimulator::new(
+        snapshot.instrument.clone(),
+        OrderBookExchangeSimulatorConfig::new(0, 0),
+    );
+    sim.on_book_snapshot(snapshot);
+    let ask = &snapshot.asks[0];
+    let qty = ask.quantity();
+    assert!((ioc(Side::Buy, &mut sim, snapshot, "first", ask.price, qty) - qty).abs() < 1e-8);
+    sim
+}
+
+const WAD: i128 = 1_000_000_000_000_000_000;
+
+fn balanced_pool() -> PendlePoolState {
+    PendlePoolState {
+        total_pt: 1_000_000 * WAD,
+        total_sy: 1_000_000 * WAD,
+        total_lp: 1_000_000 * WAD,
+        scalar_root: 80 * WAD,
+        py_index: WAD as u128,
+        ln_fee_rate_root: 1_000_000_000_000_000,
+        last_ln_implied_rate: (libm::log1p(0.120045) * 1e18) as u128,
+        ..monad_susde_state()
+    }
+}
+
+#[test]
+fn small_swap_replaces_consumed_asks_even_without_a_trade_print() {
+    let state = balanced_pool();
+    let t = (state.expiry - 30 * 86400) * 1_000_000_000;
+    let ctx = EventContext {
+        timestamp_ns: t + 1,
+        block_number: 1,
+        transaction_index: 0,
+        log_index: 0,
+        transaction_hash: "0xdead".to_owned(),
+    };
+    for is_yt_trade in [false, true] {
+        let mut book = PendlePoolBook::new(pt_market(), state.clone(), t);
+        let before = book.book_snapshot(t);
+        let mut sim = exhaust_best_ask(&before);
+        let swap = PendleEvent::Swap {
+            caller: "0x8888".to_owned(),
+            receiver: "0x8888".to_owned(),
+            net_pt_out: -2150 * WAD,
+            net_sy_out: 2130 * WAD,
+            net_sy_fee: 175_000_000_000_000_000,
+            net_sy_to_reserve: 140_000_000_000_000_000,
+            last_ln_implied_rate: Some((libm::log1p(0.12010437) * 1e18) as u128),
+            is_yt_trade,
+        };
+        let updates = book.apply(&swap, &ctx).unwrap();
+        assert_eq!(
+            updates.iter().any(|u| u.as_trade_update().is_some()),
+            !is_yt_trade
+        );
+        for update in &updates {
+            sim.on_market_data_update(update);
+        }
+        let after = book.book_snapshot(ctx.timestamp_ns);
+        let limit = after.asks[1].price;
+        assert!(limit < before.asks[0].price);
+        let expected = after.asks[0].quantity() + after.asks[1].quantity();
+        let filled = ioc(Side::Buy, &mut sim, &after, "second", limit, expected);
+        assert!((filled - expected).abs() < 1e-8, "{filled} vs {expected}");
+    }
+}
+
+#[test]
+fn quiet_minute_merging_yt_asks_preserves_consumed_quantity() {
+    let state = PendlePoolState {
+        ln_fee_rate_root: 0,
+        last_ln_implied_rate: 400_000_000_000_000,
+        ..monad_susde_state()
+    };
+    let t = (state.expiry - 120) * 1_000_000_000;
+    let mut book = PendlePoolBook::new(yt_market(), state.clone(), t);
+    let before = book.book_snapshot(t);
+    let mut sim = exhaust_best_ask(&before);
+    let next = t + 60_000_000_000;
+    sim.on_market_data_update(&book.refresh(state, next, 1).unwrap());
+    let after = book.book_snapshot(next);
+    let ask = &after.asks[0];
+    let consumed = before.asks[0].quantity();
+    assert!(ask.quantity() > 2.9 * consumed);
+    let filled = ioc(
+        Side::Buy,
+        &mut sim,
+        &after,
+        "second",
+        ask.price,
+        ask.quantity(),
+    );
+    let expected = ask.quantity() - consumed;
+    assert!((filled - expected).abs() < 1e-8, "{filled} vs {expected}");
+}
+
+#[test]
+fn quiet_minute_keeps_newly_minted_depth_at_each_ask() {
+    let state = balanced_pool();
+    let t = (state.expiry - 30 * 86400) * 1_000_000_000;
+    let mint_time = t + 1_000_000_000;
+    for quiet in [false, true] {
+        // Exhaust two asks, then grow each level by 5%.
+        let mut book = PendlePoolBook::new(pt_market(), state.clone(), t);
+        let before = book.book_snapshot(t);
+        let mut sim = OrderBookExchangeSimulator::new(
+            before.instrument.clone(),
+            OrderBookExchangeSimulatorConfig::new(0, 0),
+        );
+        sim.on_book_snapshot(&before);
+        let total = before.asks[0].quantity() + before.asks[1].quantity();
+        let filled = ioc(
+            Side::Buy,
+            &mut sim,
+            &before,
+            "first",
+            before.asks[1].price,
+            total,
+        );
+        assert!((filled - total).abs() < 1e-8);
+        let mut now = mint_time;
+        for update in mint_five_percent(&mut book, now) {
+            sim.on_market_data_update(&update);
+        }
+        if quiet {
+            now = t + 60_000_000_000;
+            sim.on_market_data_update(&book.refresh(book.pool().clone(), now, 2).unwrap());
+        }
+        let after = book.book_snapshot(now);
+        assert!(after.asks[0].price < 0.990811 && after.asks[1].price > 0.990811);
+        let qty = ioc(Side::Buy, &mut sim, &after, "second", 0.990811, 5_000.0);
+        let expected = after.asks[0].quantity() - before.asks[0].quantity();
+        assert!(expected > 81.0);
+        assert!(
+            (qty - expected).abs() < 1e-8,
+            "quiet={quiet}: {qty} vs {expected}"
+        );
+
+        // The second IOC must also stay consumed on the next redraw.
+        let next = t + 120_000_000_000;
+        sim.on_market_data_update(&book.refresh(book.pool().clone(), next, 3).unwrap());
+        let final_book = book.book_snapshot(next);
+        let [best, second, ..] = final_book.asks.as_slice() else {
+            panic!("expected at least two asks");
+        };
+        let left = best.quantity() + second.quantity() - total - qty;
+        let filled = ioc(
+            Side::Buy,
+            &mut sim,
+            &final_book,
+            "third",
+            second.price,
+            5_000.0,
+        );
+        assert!((filled - left).abs() < 1e-8, "{filled} vs {left}");
+    }
+}
+
+#[test]
+fn fee_change_cannot_replenish_a_temporarily_hidden_ask() {
+    let mut state = monad_susde_state();
+    state.last_ln_implied_rate = state.ln_fee_rate_root + 3_000_000_000_000;
+    let t = TS_NS / 60_000_000_000 * 60_000_000_000;
+    let mut book = PendlePoolBook::new(pt_market(), state.clone(), t);
+    let before = book.book_snapshot(t);
+    assert_eq!(before.asks.len(), 1);
+    let mut sim = exhaust_best_ask(&before);
+    let mut interim = state.clone();
+    interim.ln_fee_rate_root *= 2;
+    sim.on_market_data_update(&book.refresh(interim, t + 60_000_000_000, 1).unwrap());
+    assert!(book.asks().is_empty());
+    let now = t + 120_000_000_000;
+    sim.on_market_data_update(&book.refresh(state, now, 2).unwrap());
+    let after = book.book_snapshot(now);
+    let ask = &after.asks[0];
+    assert!(ask.quantity() > 374.0 && ask.quantity() <= before.asks[0].quantity());
+    assert_eq!(
+        ioc(
+            Side::Buy,
+            &mut sim,
+            &after,
+            "second",
+            ask.price,
+            ask.quantity()
+        ),
+        0.0
+    );
+}
+
+fn mint_five_percent(book: &mut PendlePoolBook, timestamp_ns: u64) -> Vec<MarketDataUpdate> {
+    let state = book.pool();
+    let mint = PendleEvent::Mint {
+        receiver: "0x8888".to_owned(),
+        net_lp_minted: (state.total_lp / 20) as u128,
+        net_sy_used: (state.total_sy / 20) as u128,
+        net_pt_used: (state.total_pt / 20) as u128,
+        last_ln_implied_rate: Some(state.last_ln_implied_rate),
+    };
+    let ctx = EventContext {
+        timestamp_ns,
+        block_number: 2,
+        transaction_index: 0,
+        log_index: 0,
+        transaction_hash: "0xdead".to_owned(),
+    };
+    book.apply(&mint, &ctx).unwrap()
+}
+
+#[test]
+fn mint_merging_yt_asks_preserves_consumption() {
+    let state = PendlePoolState {
+        ln_fee_rate_root: 0,
+        last_ln_implied_rate: 400_000_000_000_000,
+        ..monad_susde_state()
+    };
+    let t = (state.expiry - 120) * 1_000_000_000;
+    let mut book = PendlePoolBook::new(yt_market(), state, t);
+    let before = book.book_snapshot(t);
+    let mut sim = exhaust_best_ask(&before);
+    // The Mint redraws at 61s to expiry, just before the next minute tick.
+    let now = t + 59_000_000_000;
+    for update in mint_five_percent(&mut book, now) {
+        sim.on_market_data_update(&update);
+    }
+    let after = book.book_snapshot(now);
+    let ask = &after.asks[0];
+    let consumed = before.asks[0].quantity();
+    assert!(ask.quantity() > 3.0 * consumed);
+    let filled = ioc(
+        Side::Buy,
+        &mut sim,
+        &after,
+        "second",
+        ask.price,
+        ask.quantity(),
+    );
+    let expected = ask.quantity() - consumed;
+    assert!((filled - expected).abs() < 1e-8, "{filled} vs {expected}");
+}
+
+#[test]
+fn mint_keeps_consumption_hidden_by_a_temporary_fee_increase() {
+    let mut state = monad_susde_state();
+    state.last_ln_implied_rate = state.ln_fee_rate_root + 3_000_000_000_000;
+    let t = TS_NS / 60_000_000_000 * 60_000_000_000;
+    let mut book = PendlePoolBook::new(pt_market(), state.clone(), t);
+    let before = book.book_snapshot(t);
+    let mut sim = exhaust_best_ask(&before);
+    let mut interim = state.clone();
+    interim.ln_fee_rate_root *= 2;
+    sim.on_market_data_update(&book.refresh(interim, t + 60_000_000_000, 1).unwrap());
+    assert!(book.asks().is_empty());
+    for update in mint_five_percent(&mut book, t + 90_000_000_000) {
+        sim.on_market_data_update(&update);
+    }
+    assert!(book.asks().is_empty());
+    let mut restored = book.pool().clone();
+    restored.ln_fee_rate_root = state.ln_fee_rate_root;
+    let now = t + 120_000_000_000;
+    sim.on_market_data_update(&book.refresh(restored, now, 3).unwrap());
+    let after = book.book_snapshot(now);
+    let ask = &after.asks[0];
+    let expected = ask.quantity() - before.asks[0].quantity();
+    assert!(expected > 18.0 && expected < 19.0);
+    let filled = ioc(
+        Side::Buy,
+        &mut sim,
+        &after,
+        "second",
+        ask.price,
+        ask.quantity(),
+    );
+    assert!((filled - expected).abs() < 1e-8, "{filled} vs {expected}");
+}
+
+#[test]
+fn mint_preserves_bid_consumption_despite_receive_time_lag() {
+    let state = balanced_pool();
+    let t = (state.expiry - 120) * 1_000_000_000;
+    for (lag, legacy) in [(0, false), (1_000_000_000, false), (1_000_000_000, true)] {
+        let mut book = PendlePoolBook::new(pt_market(), state.clone(), t);
+        let before = book.book_snapshot(t);
+        let mut sim = OrderBookExchangeSimulator::new(
+            before.instrument.clone(),
+            OrderBookExchangeSimulatorConfig::new(0, 0),
+        );
+        sim.on_book_snapshot(&before);
+        let bid = &before.bids[0];
+        let first = ioc(
+            Side::Sell,
+            &mut sim,
+            &before,
+            "first",
+            bid.price,
+            bid.quantity(),
+        );
+        assert!((first - bid.quantity()).abs() < 1e-8);
+        let now = t + 10_000_000_000;
+        for mut update in mint_five_percent(&mut book, now) {
+            if legacy {
+                let mut diff = update.as_multi_level_book_update().unwrap().clone();
+                diff.pendle_redraw = None;
+                update = MarketDataUpdate::multi_level_book_update(before.instrument.clone(), diff);
+            }
+            // Replay and live simulation can both restamp the same update.
+            update.set_timestamp(now + lag / 2);
+            update.set_timestamp(now + lag);
+            assert_eq!(update.header.curve_timestamp_ns, (lag > 0).then_some(now));
+            sim.on_market_data_update(&update);
+        }
+        let after = book.book_snapshot(now + lag);
+        let bid = &after.bids[0];
+        let filled = ioc(
+            Side::Sell,
+            &mut sim,
+            &after,
+            "second",
+            bid.price,
+            bid.quantity(),
+        );
+        let expected = bid.quantity() - first;
+        assert!(
+            (filled - expected).abs() < 1e-8,
+            "lag {lag}, legacy {legacy}: {filled} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn proportional_burn_and_snapshot_repair_keep_partial_consumption() {
+    let state = balanced_pool();
+    let t = (state.expiry - 30 * 86400) * 1_000_000_000;
+    for snapshot in [false, true] {
+        let mut book = PendlePoolBook::new(pt_market(), state.clone(), t);
+        let before = book.book_snapshot(t);
+        let mut sim = OrderBookExchangeSimulator::new(
+            before.instrument.clone(),
+            OrderBookExchangeSimulatorConfig::new(0, 0),
+        );
+        sim.on_book_snapshot(&before);
+        let first = ioc(
+            Side::Buy,
+            &mut sim,
+            &before,
+            "first",
+            before.asks[0].price,
+            500.0,
+        );
+        assert_eq!(first, 500.0);
+        let now = t + 60_000_000_000;
+        if snapshot {
+            let mut half = state.clone();
+            half.total_pt /= 2;
+            half.total_sy /= 2;
+            half.total_lp /= 2;
+            sim.on_market_data_update(&book.refresh(half, now, 2).unwrap());
+        } else {
+            burn_fraction(&mut book, &mut sim, now, 2);
+        }
+        let after = book.book_snapshot(now);
+        let ask = &after.asks[0];
+        let expected = ask.quantity() - first;
+        assert!(expected > 300.0);
+        let filled = ioc(
+            Side::Buy,
+            &mut sim,
+            &after,
+            "second",
+            ask.price,
+            ask.quantity(),
+        );
+        assert!((filled - expected).abs() < 1e-8, "{filled} vs {expected}");
+    }
+}
+
+fn burn_fraction(
+    book: &mut PendlePoolBook,
+    sim: &mut OrderBookExchangeSimulator,
+    now: u64,
+    divisor: i128,
+) {
+    let state = book.pool();
+    let burn = PendleEvent::Burn {
+        receiver_sy: "0x8888".to_owned(),
+        receiver_pt: "0x8888".to_owned(),
+        net_lp_burned: (state.total_lp / divisor) as u128,
+        net_sy_out: (state.total_sy / divisor) as u128,
+        net_pt_out: (state.total_pt / divisor) as u128,
+        last_ln_implied_rate: Some(state.last_ln_implied_rate),
+    };
+    let ctx = EventContext {
+        timestamp_ns: now,
+        block_number: 3,
+        transaction_index: 0,
+        log_index: 0,
+        transaction_hash: "0xdead".to_owned(),
+    };
+    for update in book.apply(&burn, &ctx).unwrap() {
+        sim.on_market_data_update(&update);
+    }
+}
+
+#[test]
+fn burn_after_yt_merge_is_independent_of_when_the_prefix_was_taken() {
+    let state = PendlePoolState {
+        ln_fee_rate_root: 0,
+        last_ln_implied_rate: 400_000_000_000_000,
+        ..monad_susde_state()
+    };
+    let t = (state.expiry - 120) * 1_000_000_000;
+    for early in [false, true] {
+        let mut book = PendlePoolBook::new(yt_market(), state.clone(), t);
+        let before = book.book_snapshot(t);
+        let mut sim = exhaust_best_ask(&before);
+        let first = before.asks[0].quantity();
+        // Take the same additional quantity on either side of the quiet merge.
+        let extra = 1_000.0;
+        if early {
+            let price = before.asks[1].price;
+            assert_eq!(
+                ioc(Side::Buy, &mut sim, &before, "extra", price, extra),
+                extra
+            );
+        }
+        let now = t + 60_000_000_000;
+        sim.on_market_data_update(&book.refresh(state.clone(), now, 1).unwrap());
+        let merged = book.book_snapshot(now);
+        assert!(merged.asks[0].quantity() > first + extra);
+        if !early {
+            let price = merged.asks[0].price;
+            assert_eq!(
+                ioc(Side::Buy, &mut sim, &merged, "extra", price, extra),
+                extra
+            );
+        }
+        let burn_time = now + 1_000_000_000;
+        burn_fraction(&mut book, &mut sim, burn_time, 4);
+        let after = book.book_snapshot(burn_time);
+        let ask = &after.asks[0];
+        let expected = ask.quantity() - first - extra;
+        assert!(expected > 0.0);
+        let filled = ioc(
+            Side::Buy,
+            &mut sim,
+            &after,
+            "third",
+            ask.price,
+            ask.quantity(),
+        );
+        assert!(
+            (filled - expected).abs() < 1e-8,
+            "early={early}: {filled} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn burn_caps_consumption_at_the_first_ask_even_while_fees_hide_it() {
+    let mut state = balanced_pool();
+    state.last_ln_implied_rate = (libm::log1p(0.001545) * 1e18) as u128;
+    let t = (state.expiry - 30 * 86400) * 1_000_000_000;
+    for (hide, capped) in [(false, false), (true, false), (true, true)] {
+        if capped {
+            state.total_pt = 960_000 * WAD;
+            state.total_sy = 40_000 * WAD;
+        }
+        let mut book = PendlePoolBook::new(pt_market(), state.clone(), t);
+        let before = book.book_snapshot(t);
+        let mut sim = exhaust_best_ask(&before);
+        let mut interim = state.clone();
+        if hide {
+            interim.ln_fee_rate_root *= 2;
+        }
+        let mid = t + 60_000_000_000;
+        sim.on_market_data_update(&book.refresh(interim, mid, 1).unwrap());
+        assert_eq!(book.asks().is_empty(), hide);
+        assert_eq!(book.bids().is_empty(), capped);
+        burn_fraction(&mut book, &mut sim, mid + 30_000_000_000, 2);
+        let now = t + 120_000_000_000;
+        let mut restored = book.pool().clone();
+        restored.ln_fee_rate_root = state.ln_fee_rate_root;
+        sim.on_market_data_update(&book.refresh(restored, now, 4).unwrap());
+        let after = book.book_snapshot(now);
+        let second = &after.asks[1];
+        let filled = ioc(
+            Side::Buy,
+            &mut sim,
+            &after,
+            "second",
+            second.price,
+            10_000.0,
+        );
+        // Time decay moves the slice boundary by a few millionths of a PT.
+        let expected = second.quantity();
+        assert!(
+            (filled - expected).abs() < 1e-4,
+            "hide={hide}: {filled} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn burn_preserves_total_taken_across_gaps_in_a_merged_yt_ask() {
+    let state = PendlePoolState {
+        ln_fee_rate_root: 0,
+        last_ln_implied_rate: 400_000_000_000_000,
+        ..monad_susde_state()
+    };
+    let t = (state.expiry - 120) * 1_000_000_000;
+    for extra in [0.0, 100.0, 1_000.0, 3_000.0] {
+        let mut book = PendlePoolBook::new(yt_market(), state.clone(), t);
+        let before = book.book_snapshot(t);
+        let mut sim = exhaust_best_ask(&before);
+        let first = before.asks[0].quantity();
+        if extra > 0.0 {
+            assert_eq!(
+                ioc(
+                    Side::Buy,
+                    &mut sim,
+                    &before,
+                    "extra",
+                    before.asks[1].price,
+                    extra
+                ),
+                extra
+            );
+        }
+        let now = t + 59_000_000_000;
+        for update in mint_five_percent(&mut book, now) {
+            sim.on_market_data_update(&update);
+        }
+        // The Mint adds fresh depth between the fills while the YT asks merge.
+        let merged = book.book_snapshot(now);
+        assert!(merged.asks[0].quantity() > first + before.asks[1].quantity());
+        let burn_time = now + 2_000_000_000;
+        sim.on_market_data_update(
+            &book
+                .refresh(book.pool().clone(), now + 1_000_000_000, 3)
+                .unwrap(),
+        );
+        burn_fraction(&mut book, &mut sim, burn_time, 4);
+        let after = book.book_snapshot(burn_time);
+        let ask = &after.asks[0];
+        let filled = ioc(
+            Side::Buy,
+            &mut sim,
+            &after,
+            "third",
+            ask.price,
+            ask.quantity(),
+        );
+        let expected = ask.quantity() - first - extra;
+        assert!(expected > 0.0);
+        assert!(
+            (filled - expected).abs() < 1e-8,
+            "extra={extra}: {filled} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn burn_respects_the_last_visible_grid_boundary_after_an_index_change() {
+    let mut state = balanced_pool();
+    state.last_ln_implied_rate = 1_545_000_000_000_000;
+    let t = (state.expiry - 30 * 86400) * 1_000_000_000;
+    let mut book = PendlePoolBook::new(pt_market(), state.clone(), t);
+    let before = book.book_snapshot(t);
+    let mut sim = exhaust_best_ask(&before);
+    let extra = before.asks[1].quantity() * 0.2;
+    assert_eq!(
+        ioc(
+            Side::Buy,
+            &mut sim,
+            &before,
+            "more",
+            before.asks[1].price,
+            extra
+        ),
+        extra
+    );
+    let mut interim = state.clone();
+    interim.ln_fee_rate_root = 1_475_000_000_000_000;
+    interim.py_index += 100_000_000_000_000;
+    let mid = t + 60_000_000_000;
+    sim.on_market_data_update(&book.refresh(interim, mid, 1).unwrap());
+    let partial = book.book_snapshot(mid);
+    assert_eq!(partial.asks.len(), 1);
+    let first = partial.asks[0].quantity();
+    let old = before.asks[0].quantity();
+    assert!(first > old);
+    burn_fraction(&mut book, &mut sim, mid + 30_000_000_000, 2);
+    let now = t + 120_000_000_000;
+    let mut restored = book.pool().clone();
+    restored.ln_fee_rate_root = state.ln_fee_rate_root;
+    sim.on_market_data_update(&book.refresh(restored, now, 4).unwrap());
+    let after = book.book_snapshot(now);
+    let filled = ioc(
+        Side::Buy,
+        &mut sim,
+        &after,
+        "second",
+        after.asks[1].price,
+        10000.,
+    );
+    let expected =
+        after.asks[0].quantity() + after.asks[1].quantity() - first * 0.5 - (old + extra - first);
+    assert!((filled - expected).abs() < 1e-4, "{filled} vs {expected}");
+}
+
+#[test]
+fn snapshot_burn_allows_one_raw_unit_of_reserve_rounding() {
+    let mut state = balanced_pool();
+    state.last_ln_implied_rate = 1_545_000_000_000_000;
+    state.total_pt = 10_000_000_000;
+    state.total_sy = 10_000_000_001;
+    state.total_lp = 10_000_000_000;
+    let t = (state.expiry - 30 * 86400) * 1_000_000_000;
+    let mut market = pt_market();
+    market.pt_decimals = 6;
+    let mut book = PendlePoolBook::new(market, state.clone(), t);
+    let before = book.book_snapshot(t);
+    let mut sim = exhaust_best_ask(&before);
+    let mut interim = state.clone();
+    interim.ln_fee_rate_root *= 2;
+    let mid = t + 60_000_000_000;
+    sim.on_market_data_update(&book.refresh(interim.clone(), mid, 1).unwrap());
+    assert!(book.asks().is_empty());
+    interim.total_pt /= 2;
+    interim.total_sy -= interim.total_sy / 2;
+    interim.total_lp /= 2;
+    sim.on_market_data_update(
+        &book
+            .refresh(interim.clone(), mid + 60_000_000_000, 2)
+            .unwrap(),
+    );
+    let now = mid + 120_000_000_000;
+    interim.ln_fee_rate_root = state.ln_fee_rate_root;
+    sim.on_market_data_update(&book.refresh(interim, now, 3).unwrap());
+    let after = book.book_snapshot(now);
+    let filled = ioc(
+        Side::Buy,
+        &mut sim,
+        &after,
+        "second",
+        after.asks[0].price,
+        10000.,
+    );
+    assert!(
+        filled < 1e-4,
+        "{filled} vs zero, best={}",
+        after.asks[0].quantity()
+    );
+}
+
+mod differential;

@@ -19,7 +19,9 @@ use crate::clmm::EventContext;
 use anyhow::Result;
 use monte_core::Side;
 use monte_engine::{BookSnapshot, MarketDataUpdate};
-use monte_feed::{BlockchainAttrs, BookUpdate, FeedBookLevel, MultiLevelBookUpdate, TradeUpdate};
+use monte_feed::{
+    BlockchainAttrs, BookUpdate, FeedBookLevel, MultiLevelBookUpdate, PendleRedraw, TradeUpdate,
+};
 use monte_venues::pendle::definition::PendleTokenKind;
 use std::collections::BTreeMap;
 
@@ -111,6 +113,7 @@ impl PendlePoolBook {
         ctx: &EventContext,
     ) -> Result<Vec<MarketDataUpdate>> {
         let mut updates = Vec::new();
+        let old_pt = self.pool.total_pt;
         match *event {
             PendleEvent::Swap {
                 net_pt_out,
@@ -176,7 +179,19 @@ impl PendlePoolBook {
             log_index: ctx.log_index,
             transaction_hash: Some(ctx.transaction_hash.clone()),
         };
-        updates.extend(self.redraw(ctx.timestamp_ns, attrs));
+        let cause = match event {
+            PendleEvent::Swap { .. } => Some(PendleRedraw::Swap),
+            PendleEvent::NewInterestIndex { .. } => Some(PendleRedraw::Reprice),
+            PendleEvent::Mint { .. } | PendleEvent::Burn { .. }
+                if old_pt > 0 && self.pool.total_pt > 0 =>
+            {
+                Some(PendleRedraw::Liquidity {
+                    scale: self.pool.total_pt as f64 / old_pt as f64,
+                })
+            }
+            _ => None,
+        };
+        updates.extend(self.redraw(ctx.timestamp_ns, attrs, cause));
         Ok(updates)
     }
 
@@ -187,25 +202,50 @@ impl PendlePoolBook {
         timestamp_ns: u64,
         block_number: u64,
     ) -> Option<MarketDataUpdate> {
+        // A boundary snapshot may repair missed events. Only treat it as a
+        // quiet redraw when the reserves and implied rate are unchanged.
+        let cause = if pool.total_pt == self.pool.total_pt
+            && pool.total_sy == self.pool.total_sy
+            && pool.last_ln_implied_rate == self.pool.last_ln_implied_rate
+        {
+            Some(PendleRedraw::Reprice)
+        } else if (pool.total_pt > self.pool.total_pt && pool.total_sy < self.pool.total_sy)
+            || (pool.total_pt < self.pool.total_pt && pool.total_sy > self.pool.total_sy)
+        {
+            Some(PendleRedraw::Swap)
+        } else {
+            proportional_resize(&self.pool, &pool)
+        };
         self.pool = pool;
         self.redraw(
             timestamp_ns,
             BlockchainAttrs::new_optional(block_number, None, 0),
+            cause,
         )
     }
 
-    fn redraw(&mut self, timestamp_ns: u64, attrs: BlockchainAttrs) -> Option<MarketDataUpdate> {
+    fn redraw(
+        &mut self,
+        timestamp_ns: u64,
+        attrs: BlockchainAttrs,
+        cause: Option<PendleRedraw>,
+    ) -> Option<MarketDataUpdate> {
         let (bids, asks) = draw_book(&self.market, &self.pool, timestamp_ns);
         let mut changes = diff(Side::Buy, &self.bids, &bids, timestamp_ns, &attrs);
         changes.extend(diff(Side::Sell, &self.asks, &asks, timestamp_ns, &attrs));
         self.bids = bids;
         self.asks = asks;
-        (!changes.is_empty()).then(|| {
-            MarketDataUpdate::multi_level_book_update(
-                self.market.instrument.as_str(),
-                MultiLevelBookUpdate::new(timestamp_ns, changes),
-            )
-        })
+        // The simulator can still hold consumption when fees hide both sides.
+        // A resize or swap changes that state even without a visible diff.
+        if changes.is_empty() && matches!(cause, None | Some(PendleRedraw::Reprice)) {
+            return None;
+        }
+        let mut update = MultiLevelBookUpdate::new(timestamp_ns, changes);
+        update.pendle_redraw = cause;
+        Some(MarketDataUpdate::multi_level_book_update(
+            self.market.instrument.as_str(),
+            update,
+        ))
     }
 
     /// New subscribers must start from the exact baseline of the next diff.
@@ -272,6 +312,30 @@ impl PendlePoolBook {
         }
         Some(TradeUpdate::new(timestamp_ns, side, price, qty))
     }
+}
+
+/// A repair snapshot may span a missed Mint or Burn. Cross-multiply in raw
+/// units so one unit of reserve rounding is allowed even for low-decimal PT.
+/// The products of two on-chain quantities can exceed i128.
+fn proportional_resize(old: &PendlePoolState, new: &PendlePoolState) -> Option<PendleRedraw> {
+    use num_bigint::BigInt;
+    if old.is_empty()
+        || new.is_empty()
+        || old.total_lp <= 0
+        || new.total_lp <= 0
+        || old.total_lp == new.total_lp
+        || old.last_ln_implied_rate != new.last_ln_implied_rate
+    {
+        return None;
+    }
+    let proportional = |before: i128, after: i128| {
+        let error = BigInt::from(after) * old.total_lp - BigInt::from(before) * new.total_lp;
+        error.magnitude() <= &num_bigint::BigUint::from(old.total_lp as u128)
+    };
+    (proportional(old.total_pt, new.total_pt) && proportional(old.total_sy, new.total_sy))
+        .then_some(PendleRedraw::Liquidity {
+            scale: new.total_pt as f64 / old.total_pt as f64,
+        })
 }
 
 /// Draw `(bids, asks)` for `market` from `pool` at `timestamp_ns`.
@@ -638,6 +702,8 @@ mod tests {
     use super::*;
     use crate::pendle::math::{calc_yt_buy_cost, calc_yt_sell_proceeds};
 
+    mod simulator;
+
     fn monad_susde_state() -> PendlePoolState {
         PendlePoolState {
             total_pt: 6_439_981_011_968_969_223_184_988,
@@ -683,6 +749,18 @@ mod tests {
         }
         assert!(rem <= 1e-9, "book lacked depth: remaining {rem}");
         cost
+    }
+
+    #[test]
+    fn snapshot_repair_rejects_mixed_reserve_changes() {
+        let old = monad_susde_state();
+        let mut new = old.clone();
+        new.total_pt /= 2;
+        new.total_sy /= 2;
+        assert_eq!(proportional_resize(&old, &new), None);
+        new.total_lp /= 2;
+        new.total_sy += 10;
+        assert_eq!(proportional_resize(&old, &new), None);
     }
 
     #[test]

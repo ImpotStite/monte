@@ -106,10 +106,45 @@ The `PendleAmm` fill model uses neither a FIFO queue nor a book lead. IOC swaps
 (`Aggressor`) walk the drawn PT or YT marginal telescoping levels directly at
 their recorded fee-inclusive prices without de-grossing, and `default_fee_bps`
 is `0 / 0` so swap fees are not double-counted (simulations can still pass an
-explicit `fees_bps` override). Consumed depth carries across pure time-decay
-and `YT.NewInterestIndex` redraws by projecting disappeared levels at constant
-implied rate onto their shifted siblings, while genuine swap price moves and
-newly minted liquidity remain unblocked. The simulator parses UTC maturity from
+explicit `fees_bps` override).
+
+### Consumed liquidity invariants
+
+Each side has its own cumulative quantity axis, starting at the best price.
+For a limit covering `Q` tokens, let `C(Q)` be the amount already taken
+within that prefix of the curve.
+
+- **IOC.** Fill at most `Q - C(Q)`, taking the earliest available units.
+  A fill of `f` increases consumption at every prefix `x` to
+  `min(x, C(x) + f)`. Repeating an exhausted order fills zero.
+- **Time, index and fee changes.** Keep `C` unchanged. A redraw can move
+  prices, merge levels or hide the entire book. Restoring visibility alone
+  cannot restore consumed tokens.
+- **Mint and Burn.** Use the visible slices immediately before the change
+  and the last observed boundaries for hidden slices. A single interior
+  quote counts as the first visible slice. Deeper levels retain their
+  previous ends unless a merged level covers them. Even an empty book
+  must receive the resize. For each slice `[a, b]` and PT reserve scale `s`,
+  charge `min(C(b) - C(a), s * (b - a))` from the start of the new slice
+  at `s * a`. This makes the result independent of how many orders took
+  the same quantity inside a merged level. Two fills of 40 and 20 PT in
+  a slice shrinking from 100 to 75 PT leave 15 PT available. Excess
+  consumption never spills into another slice.
+- **Swap.** Both instruments receive the swap marker, even though only
+  one receives a trade print. A removed price transfers no consumption
+  to a nearby price.
+
+Replay can infer a missed proportional resize from the LP supply and both
+reserves when the implied rate is unchanged. Integer rounding may leave
+each reserve within one raw token unit of the proportional amount.
+
+For snapshots and older updates without a redraw cause, the simulator
+estimates which levels correspond by projecting prices at constant implied
+rate. When replay or live delivery restamps a Pendle update, the header
+retains the original block time for pricing. Receive time still controls
+order scheduling and expiry.
+
+The simulator parses UTC maturity from
 the canonical instrument ID and invalidates the book as soon as simulated time
 reaches maturity even without a new snapshot. An empty non-seed `BookSnapshot`
 signals a lost book and blocks partial level diffs until a fresh snapshot

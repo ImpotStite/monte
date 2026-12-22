@@ -1036,6 +1036,24 @@ impl LevelBook {
         simulated_only.then_some(CrossedRealLiquidity::SimulatedOnly)
     }
 
+    /// Walk the raw levels in IOC execution order, including exhausted levels.
+    pub(super) fn curve_levels(&self, side: Side) -> impl Iterator<Item = (LevelKey, f64)> + '_ {
+        let mut levels = self
+            .quantities
+            .range(LevelKey::range(side, (Bound::Unbounded, Bound::Unbounded)));
+        std::iter::from_fn(move || {
+            let (&key, &qty) = match side {
+                Side::Buy => levels.next_back(),
+                Side::Sell => levels.next(),
+            }?;
+            Some((key, qty))
+        })
+    }
+
+    pub(super) fn clear_aggressed(&mut self) {
+        self.aggressed.clear();
+    }
+
     pub(super) fn aggress(&mut self, key: LevelKey, quantity: f64) {
         *self.aggressed.entry(key).or_default() += quantity;
     }
@@ -1062,12 +1080,6 @@ impl LevelBook {
 
     pub(super) fn raw_quantity(&self, key: LevelKey) -> Option<f64> {
         self.quantities.get(&key).copied()
-    }
-
-    pub(super) fn levels_on_side(&self, side: Side) -> impl Iterator<Item = (LevelKey, f64)> + '_ {
-        self.quantities
-            .range(LevelKey::range(side, (Bound::Unbounded, Bound::Unbounded)))
-            .map(|(&key, &qty)| (key, qty))
     }
 
     /// The resting levels `taker_side` at `limit_price` crosses, best first,
@@ -1328,6 +1340,75 @@ mod tests {
         assert_eq!(bid(97.0), None);
         assert_eq!(ask(101.0), Some(3.0));
         assert_eq!(ask(102.0), None);
+    }
+
+    #[test]
+    fn curve_reprice_preserves_each_consumed_prefix_across_splits_and_merges() {
+        let mut book = LevelBook::new(LevelFeed::default());
+        book.apply_image(&image(&[(0.4, 10.0)], &[(0.6, 2.0), (0.7, 8.0)]));
+        book.aggress(LevelKey::new(Side::Buy, 0.4), 7.0);
+        book.aggress(LevelKey::new(Side::Sell, 0.6), 2.0);
+        book.aggress(LevelKey::new(Side::Sell, 0.7), 3.0);
+        // Split the bid and merge the asks, retaining one key on each side.
+        let mut state = crate::simulator::pendle_amm::PendleAmmState::default();
+        state.apply_curve_reprice(
+            &mut book,
+            1,
+            &[
+                BookUpdate::new(1, Side::Buy, 0.4, 10.0, 4.0),
+                BookUpdate::new(1, Side::Buy, 0.3, 0.0, 6.0),
+                BookUpdate::new(1, Side::Sell, 0.6, 2.0, 0.0),
+                BookUpdate::new(1, Side::Sell, 0.7, 8.0, 10.0),
+            ],
+            1,
+            1.0,
+        );
+        assert_eq!(
+            book.next_crossed_level(Side::Sell, 0.3),
+            Some((LevelKey::new(Side::Buy, 0.3), 3.0))
+        );
+        assert_eq!(
+            book.next_crossed_level(Side::Buy, 0.7),
+            Some((LevelKey::new(Side::Sell, 0.7), 5.0))
+        );
+    }
+
+    #[test]
+    fn quiet_redraw_restores_consumed_ranges_after_a_partial_depth_loss() {
+        let mut book = LevelBook::new(LevelFeed::default());
+        let mut state = crate::simulator::pendle_amm::PendleAmmState::default();
+        let best = LevelKey::new(Side::Buy, 0.4);
+        let next = LevelKey::new(Side::Buy, 0.3);
+        book.apply_image(&image(&[(0.4, 5.0), (0.3, 5.0)], &[]));
+        book.aggress(best, 3.0);
+        book.aggress(next, 4.0);
+        // Only the first six units are visible. One of the four consumed
+        // units at the second bid remains visible inside the merged bid.
+        state.apply_curve_reprice(
+            &mut book,
+            1,
+            &[
+                BookUpdate::new(1, Side::Buy, 0.4, 5.0, 6.0),
+                BookUpdate::new(1, Side::Buy, 0.3, 5.0, 0.0),
+            ],
+            1,
+            1.0,
+        );
+        assert_eq!(book.aggressed_at(best), 4.0);
+        book.aggress(best, 1.0);
+        state.record_fill(Side::Buy, 1.0);
+        state.apply_curve_reprice(
+            &mut book,
+            2,
+            &[
+                BookUpdate::new(2, Side::Buy, 0.4, 6.0, 5.0),
+                BookUpdate::new(2, Side::Buy, 0.3, 0.0, 5.0),
+            ],
+            2,
+            1.0,
+        );
+        assert_eq!(book.aggressed_at(best), 4.0);
+        assert_eq!(book.aggressed_at(next), 4.0);
     }
 
     #[test]

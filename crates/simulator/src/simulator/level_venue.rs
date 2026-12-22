@@ -36,6 +36,7 @@ impl OrderBookExchangeSimulator {
         &mut self,
         snapshot: &BookSnapshot,
         origin: monte_feed::GenericSourceEventType,
+        curve_timestamp_ns: Option<Timestamp>,
     ) {
         use monte_feed::GenericSourceEventType::{EmptyBookSeed, RecorderBookSnapshot};
         let recorder = origin == RecorderBookSnapshot;
@@ -68,8 +69,12 @@ impl OrderBookExchangeSimulator {
             }
             let pre = self.pendle_amm.before_update(&self.level_book);
             self.level_book.apply_image_with_origin(snapshot, recorder);
-            self.pendle_amm
-                .after_update(model, &mut self.level_book, pre, snapshot.timestamp);
+            self.pendle_amm.after_update(
+                model,
+                &mut self.level_book,
+                pre,
+                curve_timestamp_ns.unwrap_or(snapshot.timestamp),
+            );
         } else if matches!(self.queue_model, QueueModel::Clmm) {
             let fee = self.clmm_fee_rate();
             let mut degrossed = snapshot.clone();
@@ -94,6 +99,8 @@ impl OrderBookExchangeSimulator {
         timestamp: Timestamp,
         changes: &[BookUpdate],
         batch: Option<Timestamp>,
+        redraw: Option<monte_feed::PendleRedraw>,
+        curve_timestamp_ns: Option<Timestamp>,
     ) {
         if self.level_book.recovering()
             && super::SourceExchange::from_instrument(&self.instrument).feed_waits_for_a_snapshot()
@@ -105,11 +112,37 @@ impl OrderBookExchangeSimulator {
                 return;
             }
             self.level_book.next_order_sequence = self.next_order_sequence;
-            let pre = self.pendle_amm.before_update(&self.level_book);
+            let pricing_ts = curve_timestamp_ns.unwrap_or(timestamp);
+            let scale = match redraw {
+                Some(monte_feed::PendleRedraw::Reprice) => Some(1.0),
+                Some(monte_feed::PendleRedraw::Liquidity { scale })
+                    if scale.is_finite() && scale > 0.0 =>
+                {
+                    Some(scale)
+                }
+                _ => None,
+            };
+            if let Some(scale) = scale {
+                self.pendle_amm.apply_curve_reprice(
+                    &mut self.level_book,
+                    timestamp,
+                    changes,
+                    pricing_ts,
+                    scale,
+                );
+                return;
+            }
+            // Only unclassified updates need price matching. Never project
+            // disappeared levels across a swap.
+            let pre = if redraw.is_none() {
+                self.pendle_amm.before_update(&self.level_book)
+            } else {
+                None
+            };
             self.level_book
                 .apply_changes_at(timestamp, changes, None, |_, _| {});
             self.pendle_amm
-                .after_update(model, &mut self.level_book, pre, timestamp);
+                .after_update(model, &mut self.level_book, pre, pricing_ts);
             return;
         }
         self.level_book.next_order_sequence = self.next_order_sequence;

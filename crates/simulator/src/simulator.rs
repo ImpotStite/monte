@@ -641,7 +641,7 @@ impl OrderBookExchangeSimulator {
                 && let monte_feed::SourceEventType::Generic(origin) =
                     update.header.source_event_type
             {
-                self.apply_level_image(snapshot, origin);
+                self.apply_level_image(snapshot, origin, update.header.curve_timestamp_ns);
             } else {
                 self.on_book_snapshot(snapshot);
             }
@@ -660,11 +660,23 @@ impl OrderBookExchangeSimulator {
                     monte_feed::PublicTradeUpdate::KalshiBlock(_),
                 ) => return,
                 MarketDataUpdatePayload::Level(LevelUpdate::BookUpdate(change)) => {
-                    self.apply_level_changes(change.timestamp, std::slice::from_ref(change), batch);
+                    self.apply_level_changes(
+                        change.timestamp,
+                        std::slice::from_ref(change),
+                        batch,
+                        None,
+                        update.header.curve_timestamp_ns,
+                    );
                     return;
                 }
                 MarketDataUpdatePayload::Level(LevelUpdate::MultiLevelBookUpdate(changes)) => {
-                    self.apply_level_changes(changes.timestamp, &changes.updates, batch);
+                    self.apply_level_changes(
+                        changes.timestamp,
+                        &changes.updates,
+                        batch,
+                        changes.pendle_redraw,
+                        update.header.curve_timestamp_ns,
+                    );
                     return;
                 }
                 _ => {}
@@ -706,7 +718,7 @@ impl OrderBookExchangeSimulator {
                 | QueueModel::PendleAmm(_)
                 | QueueModel::PendleLob(_)
         ) {
-            self.apply_level_image(snapshot, monte_feed::GenericSourceEventType::BookSnapshot);
+            self.apply_level_image(snapshot, monte_feed::GenericSourceEventType::BookSnapshot, None);
             return;
         }
         self.real_queues.clear();
@@ -1595,6 +1607,9 @@ impl OrderBookExchangeSimulator {
                         .map(|(key, available)| {
                             let quantity = available.min(remaining_size);
                             self.level_book.aggress(key, quantity);
+                            if matches!(self.queue_model, QueueModel::PendleAmm(_)) {
+                                self.pendle_amm.record_fill(key.side(), quantity);
+                            }
                             (quantity, key.price())
                         })
                 }

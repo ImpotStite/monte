@@ -928,6 +928,17 @@ mod tests {
             CrystalSourceEventType, CrystalTradeOrderUpdate, Kuru2SourceEventType,
         };
         let mut cases = typed_cases();
+        // A Burn can resize consumed liquidity while fees hide the whole book.
+        let mut hidden = MultiLevelBookUpdate::new(T, Vec::new());
+        hidden.pendle_redraw = Some(monte_feed::PendleRedraw::Liquidity { scale: 0.5 });
+        cases.push((
+            "pendle",
+            "143.PT_SUSDE_28JAN2027_9BF15C",
+            MarketDataUpdate::multi_level_book_update(
+                "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+                hidden,
+            ),
+        ));
         cases.extend([
             (
                 "xnas",
