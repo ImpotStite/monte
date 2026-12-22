@@ -2174,6 +2174,17 @@ class CpuIsolationTests(unittest.TestCase):
         errors = self.errors(self.config(None, [by_hand]))
         self.assertTrue(any("sets MARKET_DATA_PIN_CPU" in e for e in errors), errors)
 
+    def test_every_recorder_listed_as_busy_polling_reads_the_settings(self) -> None:
+        from monte.deployment.cpu_isolation import BUSY_POLL_RECORDERS
+
+        bins = self.REPO_ROOT / "crates/market_data_recorder/src/bin"
+        on_the_feed_thread = {
+            path.stem
+            for path in bins.glob("*_recorder.rs")
+            if "feed_thread::run(" in path.read_text(encoding="utf-8")
+        }
+        self.assertEqual(on_the_feed_thread ^ BUSY_POLL_RECORDERS, set())
+
     def test_malformed_settings_are_refused_when_read(self) -> None:
         for bad in ("7", True, -1):
             with self.assertRaisesRegex(ValueError, "busy_poll_cpu"):

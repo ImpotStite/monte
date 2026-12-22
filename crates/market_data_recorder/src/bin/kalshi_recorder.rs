@@ -1,7 +1,4 @@
-#[tokio::main]
-async fn main() {
-    if let Err(err) = monte_market_data::kalshi::run_from_env().await {
-        eprintln!("kalshi_recorder error: {err:#}");
-        std::process::exit(1);
-    }
+fn main() -> anyhow::Result<()> {
+    eprintln!("{}", monte_core::startup_line!());
+    monte_market_data::feed_thread::run(monte_market_data::kalshi::run_from_env())
 }
