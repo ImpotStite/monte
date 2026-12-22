@@ -29,6 +29,7 @@ pub(crate) fn apply_accepted(
             order.updated_timestamp = timestamp;
             Ok(true)
         }
+        OrderStatus::Canceled | OrderStatus::Filled | OrderStatus::Expired => Ok(false),
         _ => Err(invalid_transition(order, "accepted")),
     }
 }

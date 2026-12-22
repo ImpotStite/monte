@@ -3596,3 +3596,161 @@ fn grouped_fill_is_accounted_once_without_assigning_a_modify() {
             .unwrap();
     }
 }
+
+#[test]
+fn late_ack_after_pre_ack_cancel_was_accepted_changes_nothing() {
+    let mut manager = OrderManager::new("Strategy:test");
+    let requests = manager
+        .apply_intents(
+            [OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU1.MONUSDC"),
+                side: Side::Buy,
+                price: 99.5,
+                quantity: 5.0,
+                post_only: false,
+            }],
+            100,
+        )
+        .unwrap();
+    let order_id = requests[0].internal_order_id().clone();
+
+    manager
+        .apply_intents(
+            [OrderIntent::CancelOrder {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU1.MONUSDC"),
+                internal_order_id: order_id.clone(),
+            }],
+            101,
+        )
+        .unwrap();
+    assert_eq!(status(&manager, &order_id), OrderStatus::PendingSubmitAndCancel);
+
+    manager
+        .apply_order_event(OrderEvent::CancelAccepted {
+            timestamp: 102,
+            internal_order_id: order_id.clone(),
+            transaction_hash: None,
+        })
+        .unwrap();
+    assert_eq!(status(&manager, &order_id), OrderStatus::Canceled);
+
+    let applied = manager
+        .apply_order_event(OrderEvent::Accepted {
+            timestamp: 103,
+            internal_order_id: order_id.clone(),
+            venue_order_id: VenueOrderId::from("late-v1"),
+            transaction_hash: None,
+        })
+        .unwrap();
+    assert_eq!(applied, None);
+    let order = manager.live_order(&order_id).unwrap();
+    assert_eq!(order.status, OrderStatus::Canceled);
+    assert_eq!(order.venue_order_id, None);
+    assert_eq!(order.updated_timestamp, 102);
+    assert!(!manager.has_open_orders());
+}
+
+#[test]
+fn late_ack_after_terminal_fill_or_expiry_changes_nothing_while_rejected_errors() {
+    let instrument = InstrumentId::from("KURU1.MONUSDC");
+    let submit = |manager: &mut OrderManager, ts: monte_core::Timestamp| {
+        manager
+            .apply_intents(
+                [OrderIntent::SubmitLimit {
+                    actor_id: ActorId::from("Quoter:q1"),
+                    instrument: instrument.clone(),
+                    side: Side::Buy,
+                    price: 99.5,
+                    quantity: 5.0,
+                    post_only: false,
+                }],
+                ts,
+            )
+            .unwrap()[0]
+            .internal_order_id()
+            .clone()
+    };
+
+    // Filled before Accepted
+    let mut filled_mgr = OrderManager::new("Strategy:test");
+    let filled_id = submit(&mut filled_mgr, 100);
+    filled_mgr
+        .apply_order_event(OrderEvent::Filled {
+            timestamp: 101,
+            internal_order_id: filled_id.clone(),
+            fill_id: "fill-1".to_owned(),
+            liquidity: FillLiquidity::Passive,
+            side: Side::Buy,
+            price: 99.5,
+            quantity: 5.0,
+            fee_quote: 0.0,
+            transaction_hash: None,
+            left_book: true,
+        })
+        .unwrap();
+    assert_eq!(
+        filled_mgr
+            .apply_order_event(OrderEvent::Accepted {
+                timestamp: 102,
+                internal_order_id: filled_id.clone(),
+                venue_order_id: VenueOrderId::from("v-filled"),
+                transaction_hash: None,
+            })
+            .unwrap(),
+        None
+    );
+    assert_eq!(status(&filled_mgr, &filled_id), OrderStatus::Filled);
+
+    // Expired before Accepted
+    let mut expired_mgr = OrderManager::new("Strategy:test");
+    let expired_id = submit(&mut expired_mgr, 200);
+    expired_mgr
+        .apply_order_event(OrderEvent::Expired {
+            timestamp: 201,
+            internal_order_id: expired_id.clone(),
+            transaction_hash: None,
+        })
+        .unwrap();
+    assert_eq!(
+        expired_mgr
+            .apply_order_event(OrderEvent::Accepted {
+                timestamp: 202,
+                internal_order_id: expired_id.clone(),
+                venue_order_id: VenueOrderId::from("v-expired"),
+                transaction_hash: None,
+            })
+            .unwrap(),
+        None
+    );
+    assert_eq!(status(&expired_mgr, &expired_id), OrderStatus::Expired);
+
+    // Rejected never reached the book, so Accepted remains an invalid transition.
+    let mut rejected_mgr = OrderManager::new("Strategy:test");
+    let rejected_id = submit(&mut rejected_mgr, 300);
+    rejected_mgr
+        .apply_order_event(OrderEvent::Rejected {
+            timestamp: 301,
+            internal_order_id: rejected_id.clone(),
+            reason: RejectReason::VenueError("post-only".to_owned()),
+            transaction_hash: None,
+        })
+        .unwrap();
+    let err = rejected_mgr
+        .apply_order_event(OrderEvent::Accepted {
+            timestamp: 302,
+            internal_order_id: rejected_id,
+            venue_order_id: VenueOrderId::from("v-rejected"),
+            transaction_hash: None,
+        })
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        OrderManagerError::InvalidTransition {
+            status: OrderStatus::Rejected,
+            event: "accepted",
+            ..
+        }
+    ));
+}
