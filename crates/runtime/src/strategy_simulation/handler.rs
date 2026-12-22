@@ -601,6 +601,41 @@ impl SimulationStrategyCase {
     }
 }
 
+struct BatchHold {
+    range: std::ops::RangeInclusive<f64>,
+    prune_at: Option<Timestamp>,
+}
+
+impl BatchHold {
+    fn intersect<'a>(
+        ranges: impl Iterator<Item = Option<(&'a std::ops::RangeInclusive<f64>, Option<Timestamp>)>>,
+    ) -> Option<Self> {
+        let mut hold = Self {
+            range: f64::NEG_INFINITY..=f64::INFINITY,
+            prune_at: None,
+        };
+        for entry in ranges {
+            let (range, prune) = entry?;
+            if range.is_empty() {
+                return None;
+            }
+            hold.range =
+                hold.range.start().max(*range.start())..=hold.range.end().min(*range.end());
+            if hold.range.is_empty() {
+                return None;
+            }
+            if let Some(at) = prune {
+                hold.prune_at = Some(hold.prune_at.map_or(at, |old| old.min(at)));
+            }
+        }
+        Some(hold)
+    }
+
+    fn contains(&self, timestamp: Timestamp, fair: f64) -> bool {
+        self.prune_at.is_none_or(|at| timestamp < at) && self.range.contains(&fair)
+    }
+}
+
 pub(crate) struct MultiSimulationReplayHandler {
     pub(crate) market_data: MarketDataEngine,
     pub(crate) cases: Vec<SimulationStrategyCase>,
@@ -621,6 +656,7 @@ pub(crate) struct MultiSimulationReplayHandler {
     next_venue_work: Option<Timestamp>,
     next_case_deadline: Option<Timestamp>,
     // Only valid after a full cycle with one shared mark and no signal tail.
+    batch_hold: Option<BatchHold>,
     quiet_mark: Option<u64>,
     last_wakeup_ns: Timestamp,
     pub(crate) funding: Schedule,
@@ -680,6 +716,7 @@ impl MultiSimulationReplayHandler {
         Self {
             market_data,
             next_case_deadline: Self::earliest_deadline(&cases),
+            batch_hold: None,
             quiet_mark: None,
             cases,
             share_pnl_marks,
@@ -947,6 +984,17 @@ impl MultiSimulationReplayHandler {
             .filter(|_| stable && self.next_case_deadline.is_none())
             .and_then(|marks| marks.values().next())
             .map(|price| price.to_bits());
+        // Same lifetime as quiet_mark. Only single-Actor cases with
+        // identical valuation IDs can share the fair value lookup.
+        self.batch_hold = if self.quiet_mark.is_some() && self.share_actor_notifications {
+            BatchHold::intersect(
+                self.cases
+                    .iter()
+                    .map(|case| case.runner.engine.batch_hold_range()),
+            )
+        } else {
+            None
+        };
     }
 
     fn finish_strategy_cycles(
@@ -1190,7 +1238,19 @@ impl MultiSimulationReplayHandler {
         );
         // A deadline can queue notifications for individual cases. It
         // invalidates quiet_mark until a full cycle has drained those queues.
-        let cycles = if reuse_metrics && feeds.quiet_inputs() {
+        let held = reuse_metrics
+            && feeds.shared_valuation_changed()
+            && self.batch_hold.as_ref().is_some_and(|hold| {
+                let actor = &self.cases[0].runner.engine.strategy.actors()[0];
+                actor
+                    .valuations()
+                    .next()
+                    .and_then(|id| fair_values.get(id))
+                    .filter(|snapshot| snapshot.is_valid)
+                    .and_then(|snapshot| snapshot.value.as_f64())
+                    .is_some_and(|fair| hold.contains(timestamp, fair))
+            });
+        let cycles = if held || (reuse_metrics && feeds.quiet_inputs()) {
             None
         } else {
             let mut cycles = Vec::with_capacity(self.cases.len());
@@ -1433,5 +1493,24 @@ fn count_order_event(
         Some(OrderEvent::CancelAccepted { .. }) => *cancelled_orders += 1,
         Some(OrderEvent::Filled { .. }) => *filled_orders += 1,
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod batch_hold_tests {
+    use super::BatchHold;
+
+    #[test]
+    fn all_cases_must_hold_until_first_cleanup() {
+        let left = Some((&(1.0..=2.0), Some(12)));
+        let right = Some((&(2.0..=3.0), Some(10)));
+        let hold = BatchHold::intersect([left, right].into_iter()).unwrap();
+        assert!(hold.contains(9, 2.0));
+        assert!(!hold.contains(9, 1.9));
+        assert!(!hold.contains(9, 2.1));
+        assert!(!hold.contains(10, 2.0));
+        assert!(!hold.contains(9, f64::NAN));
+        assert!(BatchHold::intersect([left, None].into_iter()).is_none());
+        assert!(BatchHold::intersect([left, Some((&(3.0..=4.0), None))].into_iter()).is_none());
     }
 }

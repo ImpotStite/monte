@@ -483,6 +483,14 @@ impl StrategyRuntime {
             .find(|slot| slot.actor.id() == actor_id && &slot.instrument == instrument)
     }
 
+    pub(crate) fn cached_hold_range(&self) -> Option<&std::ops::RangeInclusive<f64>> {
+        let (position, range) = self.quote_hold.as_ref()?;
+        let [slot] = self.actors.as_slice() else {
+            return None;
+        };
+        (*position == self.position_for_instrument(&slot.instrument)).then_some(range)
+    }
+
     pub(crate) fn holds_quotes(
         &mut self,
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,

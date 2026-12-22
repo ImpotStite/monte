@@ -36,6 +36,10 @@ pub struct SharedFeeds<'a> {
 }
 
 impl<'a> SharedFeeds<'a> {
+    pub fn shared_valuation_changed(&self) -> bool {
+        self.all_valid && self.actor_valuation_changed == Some(true)
+    }
+
     /// The batch has no valuation wakeup and no invalid or crossed feed.
     pub fn quiet_inputs(&self) -> bool {
         self.all_valid && self.actor_valuation_changed == Some(false)
@@ -335,6 +339,18 @@ impl StrategyEngine {
             #[cfg(feature = "profiling")]
             profile: StrategyEngineProfile::default(),
         })
+    }
+
+    /// Only for stable batch cycles with unchanged metrics. A normal hold
+    /// still synchronizes resting orders, retries cancels and prunes history.
+    pub fn batch_hold_range(&self) -> Option<(&std::ops::RangeInclusive<f64>, Option<Timestamp>)> {
+        if self.resting_orders_dirty || !self.cancel_recovery.is_empty() {
+            return None;
+        }
+        Some((
+            self.strategy.cached_hold_range()?,
+            self.order_manager.next_unfilled_prune_ns(),
+        ))
     }
 
     /// Whether a repeated valid mark can leave this case idle between events.

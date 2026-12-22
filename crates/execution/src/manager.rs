@@ -657,6 +657,12 @@ impl OrderManager {
         }
     }
 
+    pub fn next_unfilled_prune_ns(&self) -> Option<Timestamp> {
+        self.ended_unfilled
+            .front()
+            .map(|(at, _)| at.saturating_add(PRUNED_ORDER_RETENTION_NS))
+    }
+
     /// Drop orders that ended without filling completely at least
     /// [`PRUNED_ORDER_RETENTION_NS`] before `now`. Such an order rests
     /// nowhere, so no index refers to it.
