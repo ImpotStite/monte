@@ -38,6 +38,8 @@ weighted_ema = num / den
 - Maintains exponentially decayed `input * weight` and decayed `weight` using
   the same `alpha = 2.0 / (max(length, 2.0) + 1.0)` as [`EMA`](ema.md), and
   emits their ratio.
+- A clocked sample with zero weight leaves the value where it is, and older
+  samples keep fading relative to later ones.
 - Commonly used for size-weighted recent trade price
   (`input=trade_price`, `weight=trade_quantity`).
 

@@ -2456,6 +2456,47 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             self.assertIn(weighted_ema.id, header)
             self.assert_matches_fixture(output_path.read_text(), fixture_stem)
 
+    def test_kuru2_monusdc_weighted_ema_between_trades(self) -> None:
+        instrument = "KURU2.MONUSDC"
+        midpoint = Midpoint(instrument)
+        trade_quantity = TradePacketAccumulatorImpulse(instrument, attr="quantity")
+        clock = TimeClock(0.05)
+        weighted_ema = WeightedEMA(
+            input=midpoint,
+            weight=Accumulator(
+                input_signal=trade_quantity,
+                snap_signal=trade_quantity,
+                reset_signal=clock,
+            ),
+            clock=clock,
+            length=Constant(5.0),
+        )
+        fields = [midpoint, weighted_ema]
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "samples.csv"
+            spec = SignalSamplingSpec(
+                signals=fields,
+                output_signals=fields,
+                samplers=[ClockSampler(interval_ms=5_000)],
+                start_ts="2026-12-04T15:00:00 GMT",
+                end_ts="2026-12-04T15:05:00 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            SignalSampling.run(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                },
+            )
+
+            self.assert_matches_fixture(
+                output_path.read_text(),
+                "kuru2_monusdc_weighted_ema_between_trades_2026-12-04_150000_150500",
+            )
+
     def test_kuru_monusdc_volume_clocked_ema_trade_price_csv_signal_sampling_uses_rust_engine(
         self,
     ) -> None:

@@ -12,6 +12,7 @@
 //! - Uses `length = max(length, 2.0)` and `alpha = 2.0 / (length + 1.0)`.
 //! - Maintains decayed numerator `EMA(input * weight)` and denominator
 //!   `EMA(weight)`, then emits `numerator / denominator`.
+//! - A zero-weight sample leaves the output where it is.
 
 use monte_config::SignalConfig;
 use monte_core::SignalId;
@@ -99,6 +100,13 @@ impl WeightedEmaSignal {
         let (numerator, denominator) = if self.is_valid {
             let alpha = ema_alpha(length);
             let decay = 1.0 - alpha;
+            if weight == 0.0 {
+                // Both sums shrink alike, so the average holds. Dividing them
+                // again would not hold it once they underflow.
+                self.numerator *= decay;
+                self.denominator *= decay;
+                return SignalUpdate::none();
+            }
             (
                 alpha * input * weight + decay * self.numerator,
                 alpha * weight + decay * self.denominator,
@@ -403,6 +411,61 @@ mod tests {
 
         apply_trade(&mut runtime, 1, 1e200, 1e200);
         assert!(!runtime.is_valid(&monte_core::SignalId::from("WeightedEMA:a")));
+    }
+
+    #[test]
+    fn zero_weight_samples_hold_the_average_until_the_next_weighted_one() {
+        let mut runtime = SignalGraph::from_configs(
+            &[
+                signal_config(
+                    "TradeAttrImpulse:price",
+                    "TradeAttrImpulse",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("price".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "TradeAttrImpulse:quantity",
+                    "TradeAttrImpulse",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("quantity".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "Constant:length",
+                    "Constant",
+                    vec![("value", Value::from(5.0))],
+                ),
+                signal_config(
+                    "WeightedEMA:a",
+                    "WeightedEMA",
+                    vec![
+                        ("input", Value::String("TradeAttrImpulse:price".to_owned())),
+                        (
+                            "weight",
+                            Value::String("TradeAttrImpulse:quantity".to_owned()),
+                        ),
+                        ("clock", Value::String("TradeAttrImpulse:price".to_owned())),
+                        ("length", Value::String("Constant:length".to_owned())),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        apply_trade(&mut runtime, 1, 100.0, 1.0);
+        for timestamp in 2..3_000 {
+            runtime.on_after_packet();
+            apply_trade(&mut runtime, timestamp, 200.0, 0.0);
+        }
+        assert_signal_number_close(&runtime, "WeightedEMA:a", 100.0);
+
+        runtime.on_after_packet();
+        apply_trade(&mut runtime, 3_000, 200.0, 1.0);
+        assert_signal_number_close(&runtime, "WeightedEMA:a", 200.0);
     }
 
     #[test]
