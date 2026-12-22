@@ -7,9 +7,17 @@ The [changelog](../changelog.md) summarizes what changed for monte users each da
 1. Check the latest entry and review the first-parent history of the current
    `origin/main`. Include the latest listed day in your review so you catch
    changes merged later that day. Check existing links to avoid duplicates.
-2. Use the merge or squash commit’s date on main (`%cs` in Git). For example,
-   `git log --first-parent --format='%cs %h %s' origin/main` lists dates and
-   summaries. Read the diff or linked docs to verify what users can do.
+2. Group merges and squash commits by their committer timestamp on main in
+   Pacific time (`America/Los_Angeles`). Each day starts at midnight PT and
+   ends just before the next midnight, including daylight saving transitions.
+   Use the command below. Git’s `%cs` uses the commit’s recorded offset and
+   can put a late evening merge on the wrong day.
+
+   ```sh
+   TZ=America/Los_Angeles git log --first-parent --date=format-local:%F --format='%cd %h %s' origin/main
+   ```
+
+   Read the diff or linked docs to verify what users can do.
 3. Include new capabilities, behavior changes, important fixes, meaningful
    performance improvements, and required migrations. Skip routine tests,
    CI, refactors, and copy edits unless they affect users. Leave out unmerged
@@ -31,13 +39,18 @@ Place each change where users would look for it. For example, put a new
 trading venue with both market data and order entry under **Venues & Order
 Entry**. Put a later recorder fix under **Market Data & Signals**. Group
 related changes on the same day and split unrelated changes into separate
-bullets. Keep performance improvements with the feature they affect.
+bullets. Put each performance improvement in the section for the feature it
+affects. List all `(perf)` bullets last within each section.
 
 ## Write and verify
 
-- Start each bullet with a **bold subject** and explain the effect in one or
+- Give each bullet a **bold subject** and explain the effect in one or
   two sentences. State any action users need to take. Use the
   [glossary](../glossary.md) and put identifiers and flags in backticks.
+- For performance improvements, put `(perf)` before the bold subject, as in
+  `- (perf) **Replay** …`. State what gets faster,
+  uses less memory, or has lower latency. Include numbers only when supported
+  by measurements.
 - Link to relevant docs using paths relative to `docs/changelog.md`. End
   each bullet with the supporting pull request links in parentheses, separated
   by commas when there are several. Follow this example from the changelog.
