@@ -93,7 +93,11 @@ fn fake(scenario: Scenario) -> (rest::Rest, Arc<AtomicUsize>) {
         listener.set_nonblocking(true).unwrap();
         while !finished.load(Ordering::SeqCst) {
             let socket = match listener.accept() {
-                Ok((socket, _)) => socket,
+                Ok((socket, _)) => {
+                    // macOS hands on the listener's nonblocking mode.
+                    socket.set_nonblocking(false).unwrap();
+                    socket
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(1));
                     continue;
