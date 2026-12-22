@@ -341,21 +341,25 @@ def _classify_external_partition(
             f"external market directory {'/'.join(prefix)} names {instrument}, "
             f"not a {exchange_dir.upper()} instrument"
         )
-    catalog_channel = (
-        f"external_{channel}"
-        if exchange_dir.lower() in MARKET_DIR_LAYOUTS
-        and (channel == DEFAULT_CHANNEL or channel.startswith("external_"))
-        else channel
-    )
     return (
         PartitionKey(
             exchange=found_venue.upper(),
             instrument=symbol,
-            channel=catalog_channel,
+            channel=external_catalog_channel(exchange_dir, channel),
             date="",
         ),
         "events",
     )
+
+
+def external_catalog_channel(exchange_dir: str, channel: str) -> str:
+    """The catalog channel for `external/<exchange_dir>/<instrument>/<channel>`,
+    distinct from a built-in venue's native `default`."""
+    if exchange_dir.lower() in MARKET_DIR_LAYOUTS and (
+        channel == DEFAULT_CHANNEL or channel.startswith("external_")
+    ):
+        return f"external_{channel}"
+    return channel
 
 
 def _sidecar_instrument(segment_path: Path | None) -> str | None:

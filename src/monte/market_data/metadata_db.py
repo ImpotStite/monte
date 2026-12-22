@@ -32,6 +32,7 @@ from monte.market_data.catalog import (
     PartitionKey,
     Segment,
     classify_partition,
+    external_catalog_channel,
     segment_from_path,
     write_manifest,
 )
@@ -809,16 +810,13 @@ def write_manifests_from_segments_csv(
     with Path(csv_path).open(newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle)
         for row in reader:
-            key = _partition_key_from_row(row)
+            path = _relative_path_from_row(row, market_data_root=market_data_root, colo=colo)
+            key = _partition_key_from_row(row, path)
             manifests.setdefault(key, []).append(
                 Segment(
                     partition=key,
                     source_stream=row["stream"],
-                    path=_relative_path_from_row(
-                        row,
-                        market_data_root=market_data_root,
-                        colo=colo,
-                    ),
+                    path=path,
                     start_ns=int(row["segment_start_ns"]),
                     end_ns=int(row["segment_end_ns"]),
                     closed=True,
@@ -848,17 +846,22 @@ def index_name(table_name: str, suffix: str) -> str:
     return quote_table_name(f"{base}_{suffix}_idx")
 
 
-def _partition_key_from_row(row: dict[str, str]) -> PartitionKey:
+def _partition_key_from_row(row: dict[str, str], path: str) -> PartitionKey:
     exchange = row["exchange"].upper()
     instrument_id = row["instrument_id"]
     prefix = f"{exchange}."
     instrument = instrument_id.removeprefix(prefix)
     if instrument == instrument_id:
         instrument = row["venue_symbol"]
+    match path.split("/"):
+        case ["external", exchange_dir, _, external_channel, *_]:
+            channel = external_catalog_channel(exchange_dir, external_channel)
+        case _:
+            channel = DEFAULT_CHANNEL
     return PartitionKey(
         exchange=exchange,
         instrument=instrument,
-        channel=DEFAULT_CHANNEL,
+        channel=channel,
         date=row["date"],
     )
 

@@ -350,6 +350,56 @@ class MarketDataMetadataDbTests(unittest.TestCase):
             )
             self.assertEqual(manifest["segments"][0]["path"], "coinbase/events/MON-USD/2026/06/20/100_200.avro")
 
+    def test_write_manifests_from_segments_csv_keeps_external_channels_apart(self) -> None:
+        markets = {
+            "binance/usdm/events/BTCUSDT": "BINANCE/BTCUSDTP/default",
+            "external/binance/btcusdtp/default": "BINANCE/BTCUSDTP/external_default",
+            "external/binance/btcusdtp/bbo": "BINANCE/BTCUSDTP/bbo",
+            "external/ext_quote/btcusdc/default": "EXT_QUOTE/BTCUSDC/default",
+            "external/ext_quote/btcusdc/bbo": "EXT_QUOTE/BTCUSDC/bbo",
+        }
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            csv_path = root / "segments.csv"
+            with csv_path.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.DictWriter(handle, fieldnames=SEGMENT_COLUMNS, restval="")
+                writer.writeheader()
+                for market_dir, partition in markets.items():
+                    exchange, symbol, _ = partition.split("/")
+                    writer.writerow(
+                        {
+                            "exchange": exchange,
+                            "instrument_id": f"{exchange}.{symbol}",
+                            "stream": "events",
+                            "object_key": f"fal/market-data/v1/{market_dir}/2026/11/23/100_200.avro",
+                            "segment_start_ns": "100",
+                            "segment_end_ns": "200",
+                            "date": "2026-11-23",
+                            "byte_size": "6",
+                        }
+                    )
+
+            write_manifests_from_segments_csv(
+                csv_path=csv_path,
+                catalog_root=root / "catalog",
+                market_data_root=root / "market-data",
+                colo="fal",
+            )
+
+            exported = {
+                path.relative_to(root / "catalog").parent.as_posix(): [
+                    segment["path"] for segment in json.loads(path.read_text(encoding="utf-8"))["segments"]
+                ]
+                for path in (root / "catalog").rglob("manifest.json")
+            }
+            self.assertEqual(
+                exported,
+                {
+                    f"{partition}/2026-11-23": [f"{market_dir}/2026/11/23/100_200.avro"]
+                    for market_dir, partition in markets.items()
+                },
+            )
+
     @staticmethod
     def _write_file(path: Path, body: bytes) -> Path:
         """Write a segment, and its market directory's sidecar as the
