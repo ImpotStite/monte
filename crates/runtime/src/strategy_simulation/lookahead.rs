@@ -1,3 +1,4 @@
+use super::venue_stream::VenueTimeCursor;
 use monte_core::Timestamp;
 use monte_engine::{
     ClockTick, EventLoopHandler, EventLoopRunSummary, MarketDataPacket, VenueEventLoop,
@@ -105,26 +106,6 @@ impl SimulatorLookaheadCursor {
         }
         Ok(())
     }
-
-    pub(crate) fn advance_venue_time_to<H>(
-        &mut self,
-        public_timestamp: Timestamp,
-        handler: &mut H,
-    ) where
-        H: LookaheadReplayHandler,
-    {
-        for group in &mut self.groups {
-            debug_assert_eq!(group.timeline, SimulatorTimeline::Venue);
-            if group.timeline == SimulatorTimeline::Venue {
-                advance_venue_time_group(
-                    &self.venue_time_packets,
-                    &mut group.next_packet_index,
-                    public_timestamp,
-                    handler,
-                );
-            }
-        }
-    }
 }
 
 fn advance_venue_time_group<H>(
@@ -163,10 +144,10 @@ where
     event_loop.run_replay(packets.iter().cloned(), &mut adapter)
 }
 
-pub(crate) fn run_streaming_replay_with_venue_time<I, H>(
+pub(super) fn run_streaming_replay_with_venue_time<I, H>(
     event_loop: &mut VenueEventLoop,
     packets: I,
-    cursor: &mut SimulatorLookaheadCursor,
+    cursor: &mut VenueTimeCursor,
     handler: &mut H,
 ) -> Result<EventLoopRunSummary>
 where
@@ -178,7 +159,7 @@ where
 }
 
 struct VenueTimeStreamingAdapter<'a, H> {
-    cursor: &'a mut SimulatorLookaheadCursor,
+    cursor: &'a mut VenueTimeCursor,
     handler: &'a mut H,
 }
 
@@ -193,11 +174,11 @@ where
             return self.handler.on_public_clock_tick(tick);
         }
         let timestamp = tick.timestamp_ns;
-        self.cursor.advance_venue_time_to(timestamp, self.handler);
+        self.cursor.advance_to(timestamp, self.handler)?;
         self.handler
             .poll_simulator_until("before time clock", timestamp)?;
         self.handler.on_public_clock_tick(tick)?;
-        self.cursor.advance_venue_time_to(timestamp, self.handler);
+        self.cursor.advance_to(timestamp, self.handler)?;
         self.handler
             .poll_simulator_until("after time clock", timestamp)
     }
@@ -207,22 +188,22 @@ where
     }
 
     fn on_deadline(&mut self, timestamp: Timestamp) -> Result<()> {
-        self.cursor.advance_venue_time_to(timestamp, self.handler);
+        self.cursor.advance_to(timestamp, self.handler)?;
         self.handler
             .poll_simulator_until("before deadline", timestamp)?;
         self.handler.on_public_deadline(timestamp)?;
-        self.cursor.advance_venue_time_to(timestamp, self.handler);
+        self.cursor.advance_to(timestamp, self.handler)?;
         self.handler
             .poll_simulator_until("after deadline", timestamp)
     }
 
     fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<()> {
         let timestamp = packet.timestamp();
-        self.cursor.advance_venue_time_to(timestamp, self.handler);
+        self.cursor.advance_to(timestamp, self.handler)?;
         self.handler
             .poll_simulator_until("before packet", timestamp)?;
         self.handler.on_public_market_data_packet(packet)?;
-        self.cursor.advance_venue_time_to(timestamp, self.handler);
+        self.cursor.advance_to(timestamp, self.handler)?;
         self.handler.poll_simulator_until("after packet", timestamp)
     }
 }
@@ -489,6 +470,23 @@ mod tests {
     }
 
     #[test]
+    fn venue_cursor_finish_matches_through_end_and_reports_later_errors() {
+        let end = 200;
+        let packets = [
+            Ok(trade_packet(end)),
+            Ok(trade_packet(end + 1)),
+            Err(anyhow::anyhow!("late reader failure")),
+        ];
+        let cursor = VenueTimeCursor::from_packets(packets.into_iter());
+        let mut handler = RecordingHandler::default();
+
+        let error = cursor.finish(end, &mut handler).unwrap_err();
+
+        assert_eq!(handler.events, ["sim:venue:200", "advance:venue:200"]);
+        assert_eq!(error.to_string(), "late reader failure");
+    }
+
+    #[test]
     fn streaming_venue_time_replay_matches_buffered_lookahead_replay() {
         let packets = vec![trade_packet(100), trade_packet(140), trade_packet(180)];
         let venue_time_packets = vec![trade_packet(90), trade_packet(95), trade_packet(150)];
@@ -511,7 +509,7 @@ mod tests {
         let mut streaming_loop =
             VenueEventLoop::new(0, 200, EventLoopClockConfig::default()).unwrap();
         let mut streaming_cursor =
-            SimulatorLookaheadCursor::new(vec![SimulatorTimeline::Venue], venue_time_packets);
+            VenueTimeCursor::from_packets(venue_time_packets.into_iter().map(Ok));
         let mut streaming_handler = RecordingHandler::default();
         run_streaming_replay_with_venue_time(
             &mut streaming_loop,

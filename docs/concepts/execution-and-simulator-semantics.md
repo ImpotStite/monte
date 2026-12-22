@@ -296,11 +296,15 @@ Some feeds need particular care when interpreting venue time:
 - **Polymarket:** `last_trade_price.timestamp` reflects publish time, about
   24 ms after the book update that shows the match.
 
-When every simulator uses venue time, replay keeps the whole run's updates
-only for simulated instruments in the requested feed list. It reads those
-feeds twice, first for matching and then alongside the reference feeds for
-the strategy. Both passes use the same 60-second receive-time windows from
-`init_ns`, preserving file order within each window. A mix of venue and
+When every simulator uses venue time, matching and strategy replay both
+stream 60-second receive-time windows from `init_ns`. Each simulated
+instrument in the requested feed list has its own matching reader, which
+can read ahead of the strategy independently. Equal venue timestamps keep
+replay order, including file order within each feed and window.
+
+If the first nonempty window has no venue timestamp, matching may scan
+ahead and reopen that feed to apply the initial timestamp rule without
+holding the entire untimed prefix in memory. A mix of venue and
 receive clocks or a receive-time simulator with negative
 `fill_delta_vs_md_ms` still buffers all feeds.
 

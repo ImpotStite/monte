@@ -2326,7 +2326,7 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertAlmostEqual(stats["pass_volume"], 0.016)
         self.assertEqual(stats["num_submit_rejects"], 9)
 
-    def test_venue_time_preload_matches_public_windows(self) -> None:
+    def test_venue_time_stream_matches_public_windows(self) -> None:
         from tests.fixtures.market_data.external.generate_synthetic import (
             _book_snapshot, _canonical_row, _write_avro_ocf,
         )

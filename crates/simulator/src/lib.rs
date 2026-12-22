@@ -28,7 +28,7 @@ pub use orders::{
 pub use records::{SimulatedFillLogRecord, SimulatedOrderLogRecord};
 pub use reject_reason::RejectReason;
 pub use simulator::OrderBookExchangeSimulator;
-pub use venue_time::{supports_venue_time, venue_time_packets};
+pub use venue_time::{VenueTimeClock, supports_venue_time, venue_time_packets};
 
 #[cfg(test)]
 mod tests;

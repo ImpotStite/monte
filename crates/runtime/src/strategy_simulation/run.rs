@@ -1,3 +1,4 @@
+use super::venue_stream::VenueTimeCursor;
 use super::gas::{Gas, add_gas_to_summary, check_gas_marks};
 #[cfg(feature = "profiling")]
 use super::output::SimulationOutputCounts;
@@ -161,9 +162,10 @@ fn run_single_simulation(
     } else if timelines.only_venue_time() {
         #[cfg(feature = "profiling")]
         let replay_load_start = profile_start(profile.enabled());
-        let mut cursor = timelines.streaming_venue_cursor(spec, init_ns)?;
+        // Check all feeds for end coverage before matching scans any untimed prefix.
         let mut packet_stream =
             replay.load_continuous_packet_stream(CONTINUOUS_REPLAY_WINDOW_NS)?;
+        let mut cursor = timelines.streaming_venue_cursor(spec, init_ns)?;
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut profile.replay_load_total, replay_load_start);
         #[cfg(feature = "profiling")]
@@ -186,7 +188,7 @@ fn run_single_simulation(
 
         #[cfg(feature = "profiling")]
         let final_poll_start = profile_start(profile.enabled());
-        cursor.advance_venue_time_to(spec.end_ns, &mut handler);
+        cursor.finish(spec.end_ns, &mut handler)?;
         handler.poll_simulator_until("at end", spec.end_ns)?;
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut profile.final_venue_poll, final_poll_start);
@@ -379,9 +381,10 @@ fn run_multi_simulation(
     } else if timelines.only_venue_time() {
         #[cfg(feature = "profiling")]
         let replay_load_start = profile_start(profile.enabled());
-        let mut cursor = timelines.streaming_venue_cursor(spec, init_ns)?;
+        // Check all feeds for end coverage before matching scans any untimed prefix.
         let mut packet_stream =
             replay.load_continuous_packet_stream(CONTINUOUS_REPLAY_WINDOW_NS)?;
+        let mut cursor = timelines.streaming_venue_cursor(spec, init_ns)?;
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut profile.replay_load_total, replay_load_start);
         #[cfg(feature = "profiling")]
@@ -404,7 +407,7 @@ fn run_multi_simulation(
 
         #[cfg(feature = "profiling")]
         let final_poll_start = profile_start(profile.enabled());
-        cursor.advance_venue_time_to(spec.end_ns, &mut handler);
+        cursor.finish(spec.end_ns, &mut handler)?;
         handler.poll_simulator_until("at end", spec.end_ns)?;
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut profile.final_venue_poll, final_poll_start);
@@ -777,10 +780,8 @@ impl SimulatorTimelines {
             .all(|timeline| *timeline == SimulatorTimeline::Receive { lookahead_ns: 0 })
     }
 
-    /// Whether every simulator matches on venue time with no receive-time
-    /// lookahead, so replay can load only the traded venue-time instruments
-    /// upfront and stream all feeds (including reference venues) in bounded
-    /// windows.
+    /// Whether matching and strategy replay can stream independently on
+    /// venue time and receive time respectively.
     fn only_venue_time(&self) -> bool {
         !self.venue_time_instruments.is_empty()
             && self
@@ -824,20 +825,15 @@ impl SimulatorTimelines {
         &self,
         spec: &SimulationSpec,
         init_ns: Timestamp,
-    ) -> Result<SimulatorLookaheadCursor> {
-        let instruments = self.venue_feeds(&spec.instruments);
-        if instruments.is_empty() {
-            return Ok(self.cursor(&[]));
-        }
-        // A feed keeps file order within each window, so receive timestamps
-        // that step backwards across a boundary must see the same windows as
-        // public replay. Stamp the entire stream together for first-venue-time
-        // backfill and the per-instrument timestamp floor across windows.
-        let replay = replay_for_instruments(spec, &instruments, init_ns, spec.end_ns)?;
-        let mut stream = replay.load_continuous_packet_stream(CONTINUOUS_REPLAY_WINDOW_NS)?;
-        let packets: Vec<_> = stream.by_ref().collect();
-        stream.take_error()?;
-        Ok(self.cursor(&packets))
+    ) -> Result<VenueTimeCursor> {
+        let feeds = self.venue_feeds(&spec.instruments);
+        let replays = feeds
+            .iter()
+            .map(|instrument| {
+                replay_for_instruments(spec, std::slice::from_ref(instrument), init_ns, spec.end_ns)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        VenueTimeCursor::new(replays)
     }
 }
 
@@ -1106,7 +1102,7 @@ mod tests {
     }
 
     #[test]
-    fn venue_preload_keeps_only_requested_feeds_in_replay_order() {
+    fn venue_stream_keeps_only_requested_feeds_in_replay_order() {
         let bybit = InstrumentId::from("BYBIT.BTCUSDTP");
         let binance = InstrumentId::from("BINANCE.BTCUSDTP");
         let reference = InstrumentId::from("COINBASE.BTCUSD");
