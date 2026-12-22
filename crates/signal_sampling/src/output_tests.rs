@@ -178,6 +178,19 @@ fn csv_header_escapes_special_characters() {
 }
 
 #[test]
+fn lookahead_cells_write_in_column_order_across_empty_and_quoted_cells() {
+    let row = SampleRow {
+        csv_buffer: "100,1,42\"a,b\"300".into(),
+        prefix_len: 8,
+        lookahead_values: vec![13..16, 0..0, 8..13],
+        pending_lookaheads: 0,
+    };
+    let mut line = Vec::new();
+    row.write_csv_line_to(&mut line).unwrap();
+    assert_eq!(line, b"100,1,42,300,,\"a,b\"\n");
+}
+
+#[test]
 fn recycled_rows_clear_fulfilled_cells_before_an_unresolved_lookahead() {
     let (mut sampling, engine) = sampling(json!([
         {"id": "TimeLookahead:one", "type": "TimeLookahead", "signal": "Constant:x", "seconds": 1}

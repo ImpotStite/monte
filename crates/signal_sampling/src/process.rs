@@ -258,8 +258,8 @@ pub(crate) struct SignalSamplingProcess {
     packet_dirty_signals: BTreeSet<SignalId>,
     signal_ids: Vec<SignalId>,
     signal_indices: Option<Vec<usize>>,
-    /// The longest CSV prefix so far, to size the next row's string.
-    csv_prefix_capacity: usize,
+    /// The longest CSV row buffer so far, to size the next row's string.
+    csv_row_capacity: usize,
     /// One per output Signal, in `signal_indices` order.
     cell_caches: Vec<CellCache>,
     /// Each lookahead's Signal index, `None` if the graph lacks it, and its
@@ -284,8 +284,11 @@ pub(crate) struct SignalSamplingProcess {
 
 struct SampleRow {
     /// Timestamp, sampler flags and output Signals are known at sample time.
-    csv_prefix: String,
-    lookahead_values: Vec<Option<String>>,
+    csv_buffer: String,
+    // Resolved cells follow the prefix in the same buffer, in fulfillment
+    // order. Ranges put them back in column order at write time.
+    prefix_len: usize,
+    lookahead_values: Vec<std::ops::Range<usize>>,
     pending_lookaheads: usize,
 }
 
@@ -626,7 +629,7 @@ impl SignalSamplingProcess {
             packet_dirty_signals: BTreeSet::new(),
             signal_ids,
             signal_indices: None,
-            csv_prefix_capacity: 0,
+            csv_row_capacity: 0,
             cell_caches: Vec::new(),
             lookahead_signal_indices: Vec::new(),
             lookahead_cell_caches: Vec::new(),
@@ -1073,11 +1076,6 @@ impl SignalSamplingProcess {
         lookahead_index: usize,
         engine: &MarketDataEngine,
     ) {
-        let mut value = String::new();
-        if let Some(index) = self.lookahead_signal_indices[lookahead_index] {
-            self.lookahead_cell_caches[lookahead_index]
-                .write(&mut value, engine.signal_snapshot_by_index(index));
-        }
         let index = row_index
             .checked_sub(self.first_row_index)
             .expect("pending lookahead row has not been written");
@@ -1086,8 +1084,14 @@ impl SignalSamplingProcess {
             .get_mut(index)
             .expect("pending lookahead row exists");
         let column = &mut row.lookahead_values[lookahead_index];
-        debug_assert!(column.is_none());
-        *column = Some(value);
+        debug_assert_eq!(*column, 0..0);
+        let start = row.csv_buffer.len();
+        if let Some(index) = self.lookahead_signal_indices[lookahead_index] {
+            self.lookahead_cell_caches[lookahead_index]
+                .write(&mut row.csv_buffer, engine.signal_snapshot_by_index(index));
+        }
+        *column = start..row.csv_buffer.len();
+        self.csv_row_capacity = self.csv_row_capacity.max(row.csv_buffer.len());
         row.pending_lookaheads -= 1;
     }
 
@@ -1113,12 +1117,12 @@ impl SignalSamplingProcess {
         let row_index = self.first_row_index + self.rows.len();
         let (mut csv_prefix, lookahead_values) = match self.spare_rows.pop() {
             Some(mut row) => {
-                row.csv_prefix.clear();
-                (row.csv_prefix, row.lookahead_values)
+                row.csv_buffer.clear();
+                (row.csv_buffer, row.lookahead_values)
             }
             None => (
-                String::with_capacity(self.csv_prefix_capacity),
-                vec![None; self.lookaheads.len()],
+                String::with_capacity(self.csv_row_capacity),
+                vec![0..0; self.lookaheads.len()],
             ),
         };
         write!(csv_prefix, "{timestamp_ns}").expect("writing to a String cannot fail");
@@ -1139,7 +1143,7 @@ impl SignalSamplingProcess {
             csv_prefix.push(',');
             cache.write(&mut csv_prefix, engine.signal_snapshot_by_index(*index));
         }
-        self.csv_prefix_capacity = self.csv_prefix_capacity.max(csv_prefix.len());
+        self.csv_row_capacity = self.csv_row_capacity.max(csv_prefix.len());
         #[cfg(feature = "profiling")]
         if let Some(signal_start) = signal_start {
             self.profile
@@ -1147,7 +1151,8 @@ impl SignalSamplingProcess {
                 .record(signal_start.elapsed());
         }
         self.rows.push_back(SampleRow {
-            csv_prefix,
+            prefix_len: csv_prefix.len(),
+            csv_buffer: csv_prefix,
             lookahead_values,
             pending_lookaheads: 0,
         });
