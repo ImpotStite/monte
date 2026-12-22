@@ -1,4 +1,5 @@
 //! Order-by-order KURU2 replay, on the shared on-chain replay skeleton.
+mod direct;
 use super::book::Kuru2Book;
 use super::events::{DecodedRecord, Kuru2Event, LogContext, TradeFees};
 use super::store::ROOT_DIR;
@@ -117,6 +118,7 @@ fn deserialize_arc_str<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc
 /// `transactionHash` via `Arc<str>` across window slices.
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct ReplayEvent {
     timestamp_ns: i64,
     block_number: i64,
@@ -260,7 +262,9 @@ impl OnchainReplay for Kuru2Replay {
     }
 
     fn read_rows<'s>(&self, segments: &'s mut Segments, path: &Path) -> Result<&'s [ReplayEvent]> {
-        segments.rows(path).context("invalid Kuru2MarketEvent")
+        segments
+            .rows_with(path, direct::compile, direct::decode)
+            .context("invalid Kuru2MarketEvent")
     }
 
     fn newest_snapshot(&self, root: &Path, target_ns: i64) -> Result<Option<StoredSnapshot>> {
