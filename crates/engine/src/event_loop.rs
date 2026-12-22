@@ -78,10 +78,10 @@ pub trait EventLoopHandler {
     fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<(), Self::Error>;
 
     /// When the handler next needs to run with no packet or clock tick to run
-    /// it, such as a paused strategy's PnL-mark resume, or `None`. Replay
-    /// calls `on_deadline` at it, in time order with packets and clock ticks;
-    /// a clock tick at the same time goes first. Live runtimes schedule their
-    /// own.
+    /// it, such as a paused strategy's PnL-mark resume or a simulated order
+    /// event, or `None`. Replay calls `on_deadline` at it, in time order with
+    /// packets and clock ticks; a clock tick at the same time goes first. Live
+    /// runtimes schedule their own.
     fn next_deadline_ns(&self) -> Option<Timestamp> {
         None
     }

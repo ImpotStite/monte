@@ -9,11 +9,11 @@ timestamp,answer_observed_ts,venue_ts,response_apply_ts,latest_market_data_sourc
 1797821339346871506,,,,,,cancel_accepted,,Strategy:default,0,Quoter:edgex_btc,Quoter,4,sim-4,,,EDGEX.BTCUSDCP,buy,45700.6,0.001,0,0,-0.001,Midpoint:edgex_btc,45704.05,true,,45706.7,1.995,45707.5,1.84
 1797821339346871506,,,,,,accepted,,Strategy:default,0,Quoter:edgex_btc,Quoter,6,sim-5,,,EDGEX.BTCUSDCP,buy,45702.9,0.001,0.001,0,-0.001,Midpoint:edgex_btc,45704.05,true,,45706.7,1.995,45707.5,1.84
 1797821339346871506,,,,,,rejected,post_only_would_cross_resting_liquidity,Strategy:default,0,Quoter:edgex_btc,Quoter,7,,,,EDGEX.BTCUSDCP,sell,45705.2,0.001,,0,-0.001,Midpoint:edgex_btc,45704.05,true,,45706.7,1.995,45707.5,1.84
-1797821339396871506,,,,,,cancel_accepted,,Strategy:default,0,Quoter:edgex_btc,Quoter,6,sim-5,,,EDGEX.BTCUSDCP,buy,45702.9,0.001,0,0,-0.001,Midpoint:edgex_btc,45707.1,true,,45706.7,1.995,45707.4,2.188
-1797821339396871506,,,,,,accepted,,Strategy:default,0,Quoter:edgex_btc,Quoter,8,sim-6,,,EDGEX.BTCUSDCP,buy,45705.9,0.001,0.001,0,-0.001,Midpoint:edgex_btc,45707.1,true,,45706.7,1.995,45707.4,2.188
-1797821339396871506,,,,,,accepted,,Strategy:default,0,Quoter:edgex_btc,Quoter,9,sim-7,,,EDGEX.BTCUSDCP,sell,45708.3,0.001,0.001,0,-0.001,Midpoint:edgex_btc,45707.1,true,,45706.7,1.995,45707.4,2.188
-1797821339446871506,,,,,,cancel_accepted,,Strategy:default,0,Quoter:edgex_btc,Quoter,9,sim-7,,,EDGEX.BTCUSDCP,sell,45708.3,0.001,0,0,-0.001,Midpoint:edgex_btc,45707.05,true,,45706.7,1.995,45707.4,2.188
-1797821339446871506,,,,,,accepted,,Strategy:default,0,Quoter:edgex_btc,Quoter,10,sim-8,,,EDGEX.BTCUSDCP,sell,45708.2,0.001,0.001,0,-0.001,Midpoint:edgex_btc,45707.05,true,,45706.7,1.995,45707.4,2.188
+1797821339396871506,,,,,,cancel_accepted,,Strategy:default,0,Quoter:edgex_btc,Quoter,6,sim-5,,,EDGEX.BTCUSDCP,buy,45702.9,0.001,0,0,-0.001,Midpoint:edgex_btc,45707.1,true,,45706.7,1.995,45707.5,1.84
+1797821339396871506,,,,,,accepted,,Strategy:default,0,Quoter:edgex_btc,Quoter,8,sim-6,,,EDGEX.BTCUSDCP,buy,45705.9,0.001,0.001,0,-0.001,Midpoint:edgex_btc,45707.1,true,,45706.7,1.995,45707.5,1.84
+1797821339396871506,,,,,,accepted,,Strategy:default,0,Quoter:edgex_btc,Quoter,9,sim-7,,,EDGEX.BTCUSDCP,sell,45708.3,0.001,0.001,0,-0.001,Midpoint:edgex_btc,45707.1,true,,45706.7,1.995,45707.5,1.84
+1797821339473737064,,,,,,cancel_accepted,,Strategy:default,0,Quoter:edgex_btc,Quoter,9,sim-7,,,EDGEX.BTCUSDCP,sell,45708.3,0.001,0,0,-0.001,Midpoint:edgex_btc,45707.05,true,,45706.7,1.995,45707.4,2.188
+1797821339473737064,,,,,,accepted,,Strategy:default,0,Quoter:edgex_btc,Quoter,10,sim-8,,,EDGEX.BTCUSDCP,sell,45708.2,0.001,0.001,0,-0.001,Midpoint:edgex_btc,45707.05,true,,45706.7,1.995,45707.4,2.188
 1797821341108430822,,,,,,rejected,post_only_would_cross_resting_liquidity,Strategy:default,0,Quoter:edgex_btc,Quoter,11,,,,EDGEX.BTCUSDCP,sell,45708.2,0.001,,0,-0.002,Midpoint:edgex_btc,45707.05,true,,45708.6,1.433,45709.3,1.926
 1797821341108430822,,,,,,cancel_accepted,,Strategy:default,0,Quoter:edgex_btc,Quoter,8,sim-6,,,EDGEX.BTCUSDCP,buy,45705.9,0.001,0,0,-0.002,Midpoint:edgex_btc,45708.95,true,,45708.6,1.433,45709.3,1.926
 1797821341108430822,,,,,,accepted,,Strategy:default,0,Quoter:edgex_btc,Quoter,12,sim-9,,,EDGEX.BTCUSDCP,buy,45707.8,0.001,0.001,0,-0.002,Midpoint:edgex_btc,45708.95,true,,45708.6,1.433,45709.3,1.926

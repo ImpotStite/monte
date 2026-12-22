@@ -7,7 +7,6 @@ use monte_core::Timestamp;
 use monte_engine::MarketDataPacket;
 use monte_market_data::replay::{CONTINUOUS_REPLAY_WINDOW_NS, HistoricalReplayRun};
 use monte_simulator::{SimulatorTimeline, VenueTimeClock};
-use std::iter::Peekable;
 
 type Window = Vec<(Timestamp, MarketDataPacket)>;
 type FeedPacket = (usize, Timestamp, MarketDataPacket);
@@ -111,7 +110,8 @@ fn merge_feeds<I: Iterator<Item = Result<FeedPacket>>>(
 }
 
 pub(super) struct VenueTimeCursor {
-    packets: Peekable<Box<dyn Iterator<Item = Result<MarketDataPacket>>>>,
+    next_packet: Option<MarketDataPacket>,
+    packets: Box<dyn Iterator<Item = Result<MarketDataPacket>>>,
 }
 
 impl VenueTimeCursor {
@@ -124,16 +124,20 @@ impl VenueTimeCursor {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(Self::from_packets(merge_feeds(feeds)))
+        Self::from_packets(merge_feeds(feeds))
     }
 
     pub(super) fn from_packets(
-        packets: impl Iterator<Item = Result<MarketDataPacket>> + 'static,
-    ) -> Self {
-        let packets: Box<dyn Iterator<Item = _>> = Box::new(packets);
-        Self {
-            packets: packets.peekable(),
-        }
+        mut packets: impl Iterator<Item = Result<MarketDataPacket>> + 'static,
+    ) -> Result<Self> {
+        Ok(Self {
+            next_packet: packets.next().transpose()?,
+            packets: Box::new(packets),
+        })
+    }
+
+    pub(super) fn next_timestamp(&self) -> Option<Timestamp> {
+        self.next_packet.as_ref().map(MarketDataPacket::timestamp)
     }
 
     pub(super) fn advance_to(
@@ -141,11 +145,12 @@ impl VenueTimeCursor {
         timestamp: Timestamp,
         handler: &mut impl LookaheadReplayHandler,
     ) -> Result<()> {
-        while let Some(packet) = self
-            .packets
-            .next_if(|item| !matches!(item, Ok(packet) if packet.timestamp() > timestamp))
-        {
-            handler.on_simulator_market_data_packet(SimulatorTimeline::Venue, &packet?);
+        while let Some(packet) = self.next_packet.as_ref() {
+            if packet.timestamp() > timestamp {
+                break;
+            }
+            handler.on_simulator_market_data_packet(SimulatorTimeline::Venue, packet);
+            self.next_packet = self.packets.next().transpose()?;
         }
         handler.advance_simulator_to(SimulatorTimeline::Venue, timestamp);
         Ok(())

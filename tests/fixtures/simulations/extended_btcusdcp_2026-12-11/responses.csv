@@ -54,7 +54,7 @@ timestamp,answer_observed_ts,venue_ts,response_apply_ts,latest_market_data_sourc
 1797032306643404272,,,,,,rejected,post_only_would_cross_resting_liquidity,Strategy:default,0,Quoter:extended_btc,Quoter,35,,,,EXTENDED.BTCUSDCP,buy,46870,0.001,,0,-0.001,Midpoint:extended_btc,46870.5,true,,46867,0.35078,46868,0.01065
 1797032306643404272,,,,,,cancel_accepted,,Strategy:default,0,Quoter:extended_btc,Quoter,34,sim-8,,,EXTENDED.BTCUSDCP,sell,46871,0.001,0,0,-0.002,Midpoint:extended_btc,46870.5,true,,46867,0.35078,46868,0.01065
 1797032306643404272,,,,,,accepted,,Strategy:default,0,Quoter:extended_btc,Quoter,36,sim-8,,,EXTENDED.BTCUSDCP,sell,46868,0.001,0.001,0,-0.001,Midpoint:extended_btc,46867.5,true,,46867,0.35078,46868,0.01065
-1797032306693404272,,,,,,accepted,,Strategy:default,0,Quoter:extended_btc,Quoter,37,sim-9,,,EXTENDED.BTCUSDCP,buy,46867,0.001,0.001,0,-0.001,Midpoint:extended_btc,46867.5,true,,46867,0.35078,46869,0.0001
+1797032306693404272,,,,,,accepted,,Strategy:default,0,Quoter:extended_btc,Quoter,37,sim-9,,,EXTENDED.BTCUSDCP,buy,46867,0.001,0.001,0,-0.001,Midpoint:extended_btc,46867.5,true,,46867,0.35078,46868,0.01065
 1797032306784558006,,,,,,cancel_accepted,,Strategy:default,0,Quoter:extended_btc,Quoter,36,sim-8,,,EXTENDED.BTCUSDCP,sell,46868,0.001,0,0,-0.001,Midpoint:extended_btc,46867.5,true,,46867,0.35078,46869,0.0001
 1797032306784558006,,,,,,accepted,,Strategy:default,0,Quoter:extended_btc,Quoter,38,sim-8,,,EXTENDED.BTCUSDCP,sell,46869,0.001,0.001,0,-0.001,Midpoint:extended_btc,46868,true,,46867,0.35078,46869,0.0001
 1797032306862939436,,,,,,cancel_accepted,,Strategy:default,0,Quoter:extended_btc,Quoter,37,sim-9,,,EXTENDED.BTCUSDCP,buy,46867,0.001,0,0,-0.001,Midpoint:extended_btc,46870.5,true,,46868,0.10668,46873,0.02133

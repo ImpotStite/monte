@@ -149,7 +149,7 @@ In flow order:
   iteration or live single-packet processing, absolute `TimeClock` schedules,
   caller timer clocks (signal sampling's `ClockSampler`s), and handler
   deadlines (`EventLoopHandler::next_deadline_ns`, such as a paused
-  strategy's PnL-mark resume).
+  strategy's PnL-mark resume or a simulated order event).
 - **Terminal consumers** sit at the end of the signal graph; nothing in the
   graph depends on their output.
 

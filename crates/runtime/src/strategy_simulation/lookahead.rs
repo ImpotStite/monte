@@ -1,10 +1,10 @@
 use super::venue_stream::VenueTimeCursor;
+use anyhow::Result;
 use monte_core::Timestamp;
 use monte_engine::{
     ClockTick, EventLoopHandler, EventLoopRunSummary, MarketDataPacket, VenueEventLoop,
 };
 use monte_simulator::SimulatorTimeline;
-use anyhow::Result;
 
 pub(crate) trait LookaheadReplayHandler {
     fn on_simulator_market_data_packet(
@@ -21,6 +21,10 @@ pub(crate) trait LookaheadReplayHandler {
     fn next_deadline_ns(&self) -> Option<Timestamp> {
         None
     }
+
+    /// Restrict a wakeup between private packets to the cases due at it.
+    /// Passing None restores normal processing for all cases.
+    fn set_case_deadline(&mut self, _deadline: Option<Timestamp>) {}
 
     fn on_public_deadline(&mut self, timestamp: Timestamp) -> Result<()> {
         let _ = timestamp;
@@ -61,6 +65,28 @@ impl SimulatorLookaheadCursor {
                 .collect(),
             venue_time_packets,
         }
+    }
+
+    /// A private trade can generate a fill before the next public packet.
+    /// Wake when it first enters the simulator's lookahead window, even if
+    /// no case has a request or response queued.
+    fn next_private_packet_ns(&self, packets: &[MarketDataPacket]) -> Option<Timestamp> {
+        self.groups
+            .iter()
+            .filter_map(|group| {
+                let index = group.next_packet_index;
+                match group.timeline {
+                    SimulatorTimeline::Venue => self
+                        .venue_time_packets
+                        .get(index)
+                        .map(MarketDataPacket::timestamp),
+                    SimulatorTimeline::Receive { lookahead_ns: 0 } => None,
+                    SimulatorTimeline::Receive { lookahead_ns } => packets
+                        .get(index)
+                        .map(|packet| packet.timestamp().saturating_sub(lookahead_ns)),
+                }
+            })
+            .min()
     }
 
     pub(crate) fn advance_simulator_to_public_time<H>(
@@ -158,6 +184,29 @@ where
     event_loop.run_replay(packets, &mut adapter)
 }
 
+/// A private packet runs every case. Between packets only the cases with
+/// work due should advance, including the poll after the strategy responds.
+fn run_deadline<H: LookaheadReplayHandler>(
+    handler: &mut H,
+    timestamp: Timestamp,
+    next_packet: Option<Timestamp>,
+    mut advance: impl FnMut(&mut H) -> Result<()>,
+) -> Result<()> {
+    let case_only = next_packet != Some(timestamp);
+    if case_only {
+        handler.set_case_deadline(Some(timestamp));
+    }
+    advance(handler)?;
+    handler.poll_simulator_until("before deadline", timestamp)?;
+    handler.on_public_deadline(timestamp)?;
+    advance(handler)?;
+    handler.poll_simulator_until("after deadline", timestamp)?;
+    if case_only {
+        handler.set_case_deadline(None);
+    }
+    Ok(())
+}
+
 struct VenueTimeStreamingAdapter<'a, H> {
     cursor: &'a mut VenueTimeCursor,
     handler: &'a mut H,
@@ -184,17 +233,20 @@ where
     }
 
     fn next_deadline_ns(&self) -> Option<Timestamp> {
-        self.handler.next_deadline_ns()
+        self.handler
+            .next_deadline_ns()
+            .into_iter()
+            .chain(self.cursor.next_timestamp())
+            .min()
     }
 
     fn on_deadline(&mut self, timestamp: Timestamp) -> Result<()> {
-        self.cursor.advance_to(timestamp, self.handler)?;
-        self.handler
-            .poll_simulator_until("before deadline", timestamp)?;
-        self.handler.on_public_deadline(timestamp)?;
-        self.cursor.advance_to(timestamp, self.handler)?;
-        self.handler
-            .poll_simulator_until("after deadline", timestamp)
+        run_deadline(
+            self.handler,
+            timestamp,
+            self.cursor.next_timestamp(),
+            |handler| self.cursor.advance_to(timestamp, handler),
+        )
     }
 
     fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<()> {
@@ -246,29 +298,29 @@ where
     }
 
     fn next_deadline_ns(&self) -> Option<Timestamp> {
-        self.handler.next_deadline_ns()
+        self.handler
+            .next_deadline_ns()
+            .into_iter()
+            .chain(self.cursor.next_private_packet_ns(self.packets))
+            .min()
     }
 
     /// Like a clock tick: the simulator catches up to the deadline before the
     /// strategy runs, and takes what it sent after.
     fn on_deadline(&mut self, timestamp: Timestamp) -> Result<()> {
-        self.cursor.advance_simulator_to_public_time(
-            self.packets,
-            timestamp,
-            self.public_packet_index,
+        run_deadline(
             self.handler,
-        )?;
-        self.handler
-            .poll_simulator_until("before deadline", timestamp)?;
-        self.handler.on_public_deadline(timestamp)?;
-        self.cursor.advance_simulator_to_public_time(
-            self.packets,
             timestamp,
-            self.public_packet_index,
-            self.handler,
-        )?;
-        self.handler
-            .poll_simulator_until("after deadline", timestamp)
+            self.cursor.next_private_packet_ns(self.packets),
+            |handler| {
+                self.cursor.advance_simulator_to_public_time(
+                    self.packets,
+                    timestamp,
+                    self.public_packet_index,
+                    handler,
+                )
+            },
+        )
     }
 
     fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<()> {
@@ -351,6 +403,10 @@ mod tests {
             handler.events,
             vec![
                 "sim:40:100",
+                "advance:40:100",
+                "poll:before deadline:60",
+                "advance:40:100",
+                "poll:after deadline:60",
                 "sim:40:140",
                 "advance:40:140",
                 "poll:before packet:100",
@@ -448,7 +504,15 @@ mod tests {
             handler.events,
             vec![
                 "sim:venue:90",
+                "advance:venue:90",
+                "poll:before deadline:90",
+                "advance:venue:90",
+                "poll:after deadline:90",
                 "sim:venue:95",
+                "advance:venue:95",
+                "poll:before deadline:95",
+                "advance:venue:95",
+                "poll:after deadline:95",
                 "advance:venue:100",
                 "poll:before packet:100",
                 "public:100",
@@ -460,6 +524,10 @@ mod tests {
                 "advance:venue:140",
                 "poll:after packet:140",
                 "sim:venue:150",
+                "advance:venue:150",
+                "poll:before deadline:150",
+                "advance:venue:150",
+                "poll:after deadline:150",
                 "advance:venue:180",
                 "poll:before packet:180",
                 "public:180",
@@ -477,7 +545,7 @@ mod tests {
             Ok(trade_packet(end + 1)),
             Err(anyhow::anyhow!("late reader failure")),
         ];
-        let cursor = VenueTimeCursor::from_packets(packets.into_iter());
+        let cursor = VenueTimeCursor::from_packets(packets.into_iter()).unwrap();
         let mut handler = RecordingHandler::default();
 
         let error = cursor.finish(end, &mut handler).unwrap_err();
@@ -509,7 +577,7 @@ mod tests {
         let mut streaming_loop =
             VenueEventLoop::new(0, 200, EventLoopClockConfig::default()).unwrap();
         let mut streaming_cursor =
-            VenueTimeCursor::from_packets(venue_time_packets.into_iter().map(Ok));
+            VenueTimeCursor::from_packets(venue_time_packets.into_iter().map(Ok)).unwrap();
         let mut streaming_handler = RecordingHandler::default();
         run_streaming_replay_with_venue_time(
             &mut streaming_loop,

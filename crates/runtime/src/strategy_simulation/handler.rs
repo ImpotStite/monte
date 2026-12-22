@@ -17,6 +17,9 @@ use anyhow::{Result, anyhow};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+type SimulationRunner =
+    StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, SimulationPostTradeSink>;
+
 fn update_last_marks(
     last: &mut Option<BTreeMap<InstrumentId, f64>>,
     valuations: &BTreeMap<InstrumentId, f64>,
@@ -42,8 +45,7 @@ fn update_last_marks(
 }
 
 pub(crate) struct SimulationReplayHandler {
-    pub(crate) runner:
-        StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, SimulationPostTradeSink>,
+    pub(crate) runner: SimulationRunner,
     pub(crate) start_ns: Timestamp,
     pub(crate) submitted_orders: usize,
     pub(crate) cancel_requests: usize,
@@ -53,13 +55,14 @@ pub(crate) struct SimulationReplayHandler {
     pub(crate) last_metrics: Option<StrategyMetrics>,
     pub(crate) last_pnl_marks: Option<BTreeMap<InstrumentId, f64>>,
     pub(crate) state_records: Vec<SimulationStateRecord>,
+    last_wakeup_ns: Timestamp,
     #[cfg(feature = "profiling")]
     pub(crate) profile: SimulationHandlerProfile,
 }
 
 impl SimulationReplayHandler {
     pub(crate) fn new(
-        runner: StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, SimulationPostTradeSink>,
+        runner: SimulationRunner,
         start_ns: Timestamp,
         profile_enabled: bool,
     ) -> Self {
@@ -80,6 +83,7 @@ impl SimulationReplayHandler {
             last_metrics: None,
             last_pnl_marks: None,
             state_records: Vec::new(),
+            last_wakeup_ns: 0,
             #[cfg(feature = "profiling")]
             profile,
         }
@@ -181,10 +185,19 @@ impl SimulationReplayHandler {
         Ok(())
     }
 
+    /// The strategy's own deadline or its simulator's next order event,
+    /// whichever is first.
+    fn next_wakeup_ns(&self) -> Option<Timestamp> {
+        let venue_work = next_venue_work_ns(&self.runner, self.last_wakeup_ns);
+        let deadline = self.runner.engine.next_deadline_ns();
+        deadline.into_iter().chain(venue_work).min()
+    }
+
     /// The cycle for a PnL-mark resume or trading hours boundary that came
     /// due, unless an order event polled since already ran the mark that
     /// resumed the strategy.
     fn run_deadline_cycle(&mut self, timestamp: Timestamp) -> Result<()> {
+        self.last_wakeup_ns = timestamp;
         if !deadline_due(self.runner.engine.next_deadline_ns(), timestamp) {
             return Ok(());
         }
@@ -330,7 +343,7 @@ impl LookaheadReplayHandler for SimulationReplayHandler {
     }
 
     fn next_deadline_ns(&self) -> Option<Timestamp> {
-        self.runner.engine.next_deadline_ns()
+        self.next_wakeup_ns()
     }
 
     fn on_public_deadline(&mut self, timestamp: Timestamp) -> Result<()> {
@@ -342,7 +355,7 @@ impl EventLoopHandler for SimulationReplayHandler {
     type Error = anyhow::Error;
 
     fn next_deadline_ns(&self) -> Option<Timestamp> {
-        self.runner.engine.next_deadline_ns()
+        self.next_wakeup_ns()
     }
 
     fn on_deadline(&mut self, timestamp: Timestamp) -> Result<()> {
@@ -409,8 +422,7 @@ impl EventLoopHandler for SimulationReplayHandler {
 
 pub(crate) struct SimulationStrategyCase {
     pub(crate) name: String,
-    pub(crate) runner:
-        StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, SimulationPostTradeSink>,
+    pub(crate) runner: SimulationRunner,
     pub(crate) submitted_orders: usize,
     pub(crate) cancel_requests: usize,
     pub(crate) cancelled_orders: usize,
@@ -421,12 +433,13 @@ pub(crate) struct SimulationStrategyCase {
     /// Signal changes at another case's deadline. Alone, this case would see
     /// them in its next cycle.
     pending_notifications: Vec<SignalNotification>,
+    skip_peer_deadline: bool,
 }
 
 impl SimulationStrategyCase {
     pub(crate) fn new(
         name: String,
-        runner: StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, SimulationPostTradeSink>,
+        runner: SimulationRunner,
     ) -> Self {
         Self {
             name,
@@ -439,6 +452,7 @@ impl SimulationStrategyCase {
             last_pnl_marks: None,
             state_records: Vec::new(),
             pending_notifications: Vec::new(),
+            skip_peer_deadline: false,
         }
     }
 
@@ -595,12 +609,13 @@ pub(crate) struct MultiSimulationReplayHandler {
     share_actor_notifications: bool,
     warmup_started: bool,
     pending_warmup_marks: Option<BTreeMap<InstrumentId, f64>>,
-    // Only venue-time replays have one common cutoff. None disables skipping,
+    // Only replays with one common cutoff can cache this. None disables skipping,
     // zero forces a scan, and MAX means idle until a packet or request arrives.
     next_venue_work: Option<Timestamp>,
     next_case_deadline: Option<Timestamp>,
     // Only valid after a full cycle with one shared mark and no signal tail.
     quiet_mark: Option<u64>,
+    last_wakeup_ns: Timestamp,
     pub(crate) start_ns: Timestamp,
     pub(crate) packets_in_window: usize,
     #[cfg(feature = "profiling")]
@@ -613,7 +628,7 @@ impl MultiSimulationReplayHandler {
         cases: Vec<SimulationStrategyCase>,
         start_ns: Timestamp,
         profile_enabled: bool,
-        only_venue_time: bool,
+        shares_cutoff: bool,
     ) -> Self {
         #[cfg(not(feature = "profiling"))]
         let _ = profile_enabled;
@@ -663,7 +678,8 @@ impl MultiSimulationReplayHandler {
             share_actor_notifications,
             warmup_started: false,
             pending_warmup_marks: None,
-            next_venue_work: only_venue_time.then_some(0),
+            next_venue_work: shares_cutoff.then_some(0),
+            last_wakeup_ns: 0,
             fair_value_signal_ids,
             actor_instruments,
             start_ns,
@@ -717,6 +733,9 @@ impl MultiSimulationReplayHandler {
         // enter this poll. The usual empty batch needs no allocation.
         let mut events_by_case = Vec::new();
         for (index, case) in self.cases.iter_mut().enumerate() {
+            if case.skip_peer_deadline {
+                continue;
+            }
             let venue = &mut case.runner.venue;
             if !venue.has_pollable_events(until) {
                 continue;
@@ -773,10 +792,58 @@ impl MultiSimulationReplayHandler {
             .min()
     }
 
+    fn refresh_venue_work(&mut self) {
+        if let Some(next) = &mut self.next_venue_work {
+            *next = self
+                .cases
+                .iter()
+                .filter_map(|case| case.runner.venue.next_work_timestamp())
+                .min()
+                .unwrap_or(Timestamp::MAX);
+        }
+    }
+
+    fn run_venues_until(&mut self, context: &str, timestamp: Timestamp) -> Result<()> {
+        if self.next_venue_work == Some(0) {
+            self.refresh_venue_work();
+        }
+        if self.next_venue_work.is_some_and(|next| timestamp < next) {
+            return Ok(());
+        }
+        #[cfg(feature = "profiling")]
+        let advance_start = profile_start(self.profile.enabled());
+        for case in &mut self.cases {
+            if case.skip_peer_deadline {
+                continue;
+            }
+            case.runner.venue.advance_to(timestamp);
+        }
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.venue_advance, advance_start);
+        self.poll_all_venues(context, timestamp)?;
+        // Refresh after polling because an order event can trigger another request.
+        self.refresh_venue_work();
+        Ok(())
+    }
+
+    /// The earliest deadline or simulated order event of any case.
+    fn next_wakeup_ns(&self) -> Option<Timestamp> {
+        let venue_work = match self.next_venue_work {
+            Some(next) if next > self.last_wakeup_ns => Some(next),
+            _ => self
+                .cases
+                .iter()
+                .filter_map(|case| next_venue_work_ns(&case.runner, self.last_wakeup_ns))
+                .min(),
+        };
+        self.next_case_deadline.into_iter().chain(venue_work).min()
+    }
+
     /// A cycle for each case whose PnL-mark resume or trading hours boundary
     /// came due by `timestamp`, against the shared engine advanced to it. The
     /// other cases run nothing, as each would alone.
     fn run_deadline_cycles(&mut self, timestamp: Timestamp) -> Result<()> {
+        self.last_wakeup_ns = timestamp;
         let due = self
             .cases
             .iter()
@@ -1130,8 +1197,19 @@ impl MultiSimulationReplayHandler {
 }
 
 impl LookaheadReplayHandler for MultiSimulationReplayHandler {
+    fn set_case_deadline(&mut self, deadline: Option<Timestamp>) {
+        // Decide once for both polls. A peer waking up must not retry this
+        // case's zero-latency responses deferred at an earlier timestamp.
+        for case in &mut self.cases {
+            case.skip_peer_deadline = deadline.is_some_and(|timestamp| {
+                !deadline_due(case.runner.engine.next_deadline_ns(), timestamp)
+                    && !deadline_due(next_venue_work_ns(&case.runner, self.last_wakeup_ns), timestamp)
+            });
+        }
+    }
+
     fn next_deadline_ns(&self) -> Option<Timestamp> {
-        self.next_case_deadline
+        self.next_wakeup_ns()
     }
 
     fn on_public_deadline(&mut self, timestamp: Timestamp) -> Result<()> {
@@ -1162,6 +1240,9 @@ impl LookaheadReplayHandler for MultiSimulationReplayHandler {
         #[cfg(feature = "profiling")]
         let advance_start = profile_start(self.profile.enabled());
         for case in &mut self.cases {
+            if case.skip_peer_deadline {
+                continue;
+            }
             case.runner.venue.advance_timeline_to(timeline, timestamp);
         }
         #[cfg(feature = "profiling")]
@@ -1173,15 +1254,7 @@ impl LookaheadReplayHandler for MultiSimulationReplayHandler {
             return Ok(());
         }
         self.poll_cases_with(context, timestamp, Some(timestamp))?;
-        // Refresh after polling because an order event can trigger another request.
-        if let Some(next) = &mut self.next_venue_work {
-            *next = self
-                .cases
-                .iter()
-                .filter_map(|case| case.runner.venue.next_work_timestamp())
-                .min()
-                .unwrap_or(Timestamp::MAX);
-        }
+        self.refresh_venue_work();
         Ok(())
     }
 
@@ -1217,19 +1290,16 @@ impl EventLoopHandler for MultiSimulationReplayHandler {
     type Error = anyhow::Error;
 
     fn next_deadline_ns(&self) -> Option<Timestamp> {
-        self.next_case_deadline
+        self.next_wakeup_ns()
     }
 
     fn on_deadline(&mut self, timestamp: Timestamp) -> Result<()> {
-        for case in &mut self.cases {
-            case.runner.venue.advance_to(timestamp);
-        }
-        self.poll_all_venues("before deadline", timestamp)?;
+        self.set_case_deadline(Some(timestamp));
+        self.run_venues_until("before deadline", timestamp)?;
         self.run_deadline_cycles(timestamp)?;
-        for case in &mut self.cases {
-            case.runner.venue.advance_to(timestamp);
-        }
-        self.poll_all_venues("after deadline", timestamp)
+        self.run_venues_until("after deadline", timestamp)?;
+        self.set_case_deadline(None);
+        Ok(())
     }
 
     fn on_clock_tick(&mut self, tick: ClockTick) -> Result<()> {
@@ -1239,24 +1309,10 @@ impl EventLoopHandler for MultiSimulationReplayHandler {
 
         #[cfg(feature = "profiling")]
         let tick_start = profile_start(self.profile.enabled());
-        #[cfg(feature = "profiling")]
-        let advance_start = profile_start(self.profile.enabled());
-        for case in &mut self.cases {
-            case.runner.venue.advance_to(tick.timestamp_ns);
-        }
-        #[cfg(feature = "profiling")]
-        record_profile_counter(&mut self.profile.venue_advance, advance_start);
-        self.poll_all_venues("before time clock", tick.timestamp_ns)?;
+        self.run_venues_until("before time clock", tick.timestamp_ns)?;
 
         self.run_strategy_time_clock(&tick)?;
-        #[cfg(feature = "profiling")]
-        let advance_start = profile_start(self.profile.enabled());
-        for case in &mut self.cases {
-            case.runner.venue.advance_to(tick.timestamp_ns);
-        }
-        #[cfg(feature = "profiling")]
-        record_profile_counter(&mut self.profile.venue_advance, advance_start);
-        self.poll_all_venues("after time clock", tick.timestamp_ns)?;
+        self.run_venues_until("after time clock", tick.timestamp_ns)?;
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.time_clock_ticks, tick_start);
         Ok(())
@@ -1272,6 +1328,7 @@ impl EventLoopHandler for MultiSimulationReplayHandler {
 
         #[cfg(feature = "profiling")]
         let venue_start = profile_start(self.profile.enabled());
+        self.invalidate_venue_work();
         for case in &mut self.cases {
             case.runner.venue.on_market_data_packet(&packet);
         }
@@ -1280,18 +1337,21 @@ impl EventLoopHandler for MultiSimulationReplayHandler {
         self.poll_all_venues("before packet", timestamp)?;
 
         self.run_strategy_market_data(packet, timestamp)?;
-        #[cfg(feature = "profiling")]
-        let advance_start = profile_start(self.profile.enabled());
-        for case in &mut self.cases {
-            case.runner.venue.advance_to(timestamp);
-        }
-        #[cfg(feature = "profiling")]
-        record_profile_counter(&mut self.profile.venue_advance, advance_start);
-        self.poll_all_venues("after packet", timestamp)?;
+        self.run_venues_until("after packet", timestamp)?;
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.market_data_packets, packet_start);
         Ok(())
     }
+}
+
+/// When the simulator next has a request or order event to run. One wakeup per
+/// timestamp: zero-latency requests that keep answering each other would
+/// otherwise loop.
+fn next_venue_work_ns(runner: &SimulationRunner, last_wakeup_ns: Timestamp) -> Option<Timestamp> {
+    runner
+        .venue
+        .next_work_timestamp()
+        .filter(|&timestamp| timestamp > last_wakeup_ns)
 }
 
 /// Whether a strategy's deadline has come due by `timestamp`.

@@ -336,7 +336,7 @@ fn run_multi_simulation(
         cases,
         spec.start_ns,
         profile_enabled,
-        timelines.only_venue_time(),
+        timelines.only_venue_time() || timelines.only_receive_time_without_lookahead(),
     );
     let run_summary = if timelines.only_receive_time_without_lookahead() {
         #[cfg(feature = "profiling")]

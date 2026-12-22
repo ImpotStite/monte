@@ -114,8 +114,9 @@ Replay order around a packet at timestamp `t`:
 4. Interleaved in time order with all of the above: the handler's deadlines
    (`EventLoopHandler::next_deadline_ns`), moments the strategy needs a cycle
    with no packet or clock event to run one, such as a paused strategy's
-   PnL-mark resume. A clock event at the same time goes first, since its cycle
-   may already resume the strategy. Each deadline runs once.
+   PnL-mark resume or a simulated order event. A clock event at the same time
+   goes first, since its cycle may already resume the strategy. Each deadline
+   runs once.
 
 Live differences:
 

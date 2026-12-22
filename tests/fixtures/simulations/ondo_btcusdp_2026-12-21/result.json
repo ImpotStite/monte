@@ -1,22 +1,22 @@
 {
-  "closed_usd": 45.096518399999965,
+  "closed_usd": 108.72412788,
   "instr_stats": {
     "ONDO.BTCUSDP": {
       "aggr_volume": 0.0,
       "ending_mark_price": 45525.0,
-      "ending_position": -0.001,
-      "max_position": 0.001,
-      "min_position": -0.004200000000000001,
-      "num_cancel_attempts": 195,
-      "num_cancel_rejects": 2,
+      "ending_position": -0.0023999999999999994,
+      "max_position": 0.002,
+      "min_position": -0.0048,
+      "num_cancel_attempts": 193,
+      "num_cancel_rejects": 0,
       "num_cancel_successes": 193,
-      "num_fills": 19,
-      "num_submit_attempts": 217,
-      "num_submit_rejects": 10,
-      "num_submit_successes": 207,
-      "pass_volume": 0.0154,
-      "volume": 0.0154
+      "num_fills": 23,
+      "num_submit_attempts": 219,
+      "num_submit_rejects": 9,
+      "num_submit_successes": 210,
+      "pass_volume": 0.018800000000000004,
+      "volume": 0.018800000000000004
     }
   },
-  "pnl": -0.4284816000000333
+  "pnl": -0.5358721199999792
 }
