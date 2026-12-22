@@ -110,6 +110,12 @@ impl Quoter {
 }
 
 impl Actor for Quoter {
+    fn cancel_side_on_blocked_submit(&self) -> bool {
+        // A missing ladder level can be a refill. Cancelling by side could
+        // then remove a different level that is still at its desired price.
+        self.num_levels == 1 && self.price_change_mode == QuoterPriceChangeMode::SubmitThenCancel
+    }
+
     fn hold_range(
         &self,
         fair: f64,

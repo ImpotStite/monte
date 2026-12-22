@@ -312,6 +312,19 @@ impl OrderManager {
                             requests.push(request);
                         }
                     }
+                    OrderIntent::CancelAllForSide {
+                        actor_id,
+                        instrument,
+                        side,
+                    } => {
+                        requests.extend(self.cancel_all_for_actor(
+                            &actor_id,
+                            &instrument,
+                            Some(side),
+                            timestamp,
+                            &mut undo_log,
+                        )?);
+                    }
                     OrderIntent::CancelAllForActor {
                         actor_id,
                         instrument,
@@ -319,6 +332,7 @@ impl OrderManager {
                         requests.extend(self.cancel_all_for_actor(
                             &actor_id,
                             &instrument,
+                            None,
                             timestamp,
                             &mut undo_log,
                         )?);
@@ -875,15 +889,16 @@ impl OrderManager {
         &mut self,
         actor_id: &ActorId,
         instrument: &InstrumentId,
+        side: Option<Side>,
         timestamp: Timestamp,
         undo_log: &mut Vec<OrderUndo>,
     ) -> Result<Vec<OrderRequest>, OrderManagerError> {
         let internal_order_ids = self
             .resting_order_ids(actor_id, instrument)
             .filter(|internal_order_id| {
-                self.orders
-                    .get(*internal_order_id)
-                    .is_some_and(|order| self.is_cancelable(order))
+                self.orders.get(*internal_order_id).is_some_and(|order| {
+                    side.is_none_or(|side| side == order.side) && self.is_cancelable(order)
+                })
             })
             .cloned()
             .collect::<Vec<_>>();

@@ -202,6 +202,12 @@ pub enum OrderIntent {
         instrument: InstrumentId,
         side: Side,
     },
+    /// Cancel every cancellable order for this Actor on one side.
+    CancelAllForSide {
+        actor_id: ActorId,
+        instrument: InstrumentId,
+        side: Side,
+    },
     CancelOrder {
         actor_id: ActorId,
         instrument: InstrumentId,
@@ -255,6 +261,11 @@ pub struct ActorOrderEvent {
 }
 
 pub trait Actor {
+    /// Does a blocked limit submit imply the current quote on this side is stale?
+    fn cancel_side_on_blocked_submit(&self) -> bool {
+        false
+    }
+
     /// A conservative interval where a valid, single valuation in Normal
     /// mode produces no intents for this position and these resting orders.
     /// Only stateless Actors independent of the book in this interval opt in.

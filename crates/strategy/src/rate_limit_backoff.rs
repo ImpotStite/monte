@@ -317,6 +317,7 @@ impl RateLimitBackoff {
                     }
                 }
                 OrderIntent::Cancel { instrument, .. }
+                | OrderIntent::CancelAllForSide { instrument, .. }
                 | OrderIntent::CancelOrder { instrument, .. }
                 | OrderIntent::CancelAllForActor { instrument, .. } => {
                     if self.cancels_delayed(instrument, now) {
@@ -394,6 +395,11 @@ fn is_open(manager: &OrderManager, id: &InternalOrderId) -> bool {
 fn cancel_targets(intent: &OrderIntent, manager: &OrderManager) -> Vec<InternalOrderId> {
     let matches = |order: &LiveOrder| match intent {
         OrderIntent::Cancel {
+            actor_id,
+            instrument,
+            side,
+        }
+        | OrderIntent::CancelAllForSide {
             actor_id,
             instrument,
             side,

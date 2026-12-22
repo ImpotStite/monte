@@ -1236,6 +1236,121 @@ fn runtime_blocks_sell_intents_that_would_exceed_max_short_position() {
     );
 }
 
+#[test]
+fn blocked_submit_then_cancel_reprice_cancels_all_stale_sells() {
+    let instrument = InstrumentId::from("KURU1.MONUSDC");
+    for (collar, sell_count) in [(false, 1), (true, 1), (false, 2), (true, 2)] {
+        let mut state = flat_state(DrawdownParams::new(500.0, 1500.0));
+        if !collar {
+            state = state.with_max_short_position(1000.0 * (sell_count - 1) as f64);
+        }
+        let mut runtime = StrategyRuntime::new(state);
+        if collar {
+            runtime = runtime.with_max_order_price_deviation_bps(instrument.clone(), 100.0);
+        }
+        runtime.set_position_for_instrument(instrument.clone(), 1000.0);
+        let quoter = Quoter::with_price_change_mode(
+            ActorParams::new(
+                "Quoter:q1",
+                instrument.clone(),
+                1000.0,
+                monte_actors::IterationLimits::quoter(50.0, 100.0, 0.0),
+                2.0,
+                0.5,
+                0.25,
+            ),
+            0.5,
+            monte_actors::QuoterPriceChangeMode::SubmitThenCancel,
+        );
+        assert!(!monte_actors::Actor::cancel_side_on_blocked_submit(
+            &quoter.clone().with_levels(3, None)
+        ));
+        runtime.add_actor(ActorSlot::new(
+            Box::new(quoter),
+            "Midpoint:fair",
+            instrument.clone(),
+            0.01,
+        ));
+        let mut manager = OrderManager::new("Strategy:test");
+        let actor_id = ActorId::from("Quoter:q1");
+        let mut sell_ids = Vec::new();
+        // Keep a bid on the book to check that the fallback is side-specific.
+        for i in 0..=sell_count {
+            let side = if i == 0 { Side::Buy } else { Side::Sell };
+            let requests = manager
+                .apply_intents(
+                    [OrderIntent::SubmitLimit {
+                        actor_id: actor_id.clone(),
+                        instrument: instrument.clone(),
+                        side,
+                        price: 99.0 + i as f64,
+                        quantity: 1000.0,
+                        post_only: true,
+                    }],
+                    10 + i,
+                )
+                .unwrap();
+            let id = requests[0].internal_order_id().clone();
+            manager
+                .apply_order_event(OrderEvent::Accepted {
+                    timestamp: 10 + i,
+                    internal_order_id: id.clone(),
+                    venue_order_id: VenueOrderId::from(format!("v-{i}")),
+                    transaction_hash: None,
+                })
+                .unwrap();
+            if side == Side::Sell {
+                sell_ids.push(id);
+            }
+        }
+        if sell_count == 2 {
+            // The replacement rested but the venue refused to cancel its predecessor.
+            manager
+                .apply_intents(
+                    [OrderIntent::CancelOrder {
+                        actor_id: actor_id.clone(),
+                        instrument: instrument.clone(),
+                        internal_order_id: sell_ids[0].clone(),
+                    }],
+                    13,
+                )
+                .unwrap();
+            manager
+                .apply_order_event(OrderEvent::CancelRejected {
+                    timestamp: 14,
+                    internal_order_id: sell_ids[0].clone(),
+                    reason: RejectReason::VenueError("rejected".into()),
+                    transaction_hash: None,
+                })
+                .unwrap();
+        }
+        runtime.sync_resting_orders(&manager);
+        let intents = runtime.collect_actor_intents(fair_value(105.0, true), &books());
+        assert!(!intents.iter().any(|intent| matches!(
+            intent,
+            OrderIntent::SubmitLimit {
+                side: Side::Sell,
+                ..
+            }
+        )));
+        // The bid can independently hit the collar. Apply only the sell fallback.
+        let fallback = OrderIntent::CancelAllForSide {
+            actor_id,
+            instrument: instrument.clone(),
+            side: Side::Sell,
+        };
+        assert!(intents.contains(&fallback), "{intents:?}");
+        let requests = manager.apply_intents([fallback], 15).unwrap();
+        assert_eq!(requests.len(), sell_ids.len());
+        for id in sell_ids {
+            assert!(requests.iter().any(|request| matches!(
+                request,
+                OrderRequest::Cancel(cancel) if cancel.internal_order_id == id
+            )));
+        }
+    }
+}
+
 /// The resting sell can still fill until the venue confirms its cancel, so
 /// the cancel frees no short capacity for a replacement in the same cycle.
 #[test]
