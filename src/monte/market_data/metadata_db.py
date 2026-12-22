@@ -472,6 +472,9 @@ def write_spool_segments_csv(
             if not path.is_absolute():
                 path = market_data_root / path
             try:
+                # A missing file has no header to name its market, so look for
+                # the file before resolving the market.
+                path.stat()
                 segment = segment_from_path(
                     market_data_root,
                     path,

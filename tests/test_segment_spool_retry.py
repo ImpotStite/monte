@@ -83,6 +83,14 @@ class SegmentSpoolRetryTests(unittest.TestCase):
         self.assertFalse(report.exists())
         self.assertEqual(result.missing_events, ())
 
+    def test_missing_entry_is_reported_when_only_its_header_named_the_market(self):
+        (self.market / "crystal/incremental/0x1/legacy-market.json").unlink()
+        missing, event = self.event("100", exists=False)
+        result = self.ingest()
+        self.assertEqual([entry["local_path"] for entry in result.missing_events], [str(missing)])
+        self.assertFalse(event.exists())
+        self.assertTrue((self.spool / "retry" / event.name).exists())
+
     def test_database_failure_preserves_pending_and_retry_entries(self):
         missing, event = self.event("100", exists=False)
         self.ingest()
