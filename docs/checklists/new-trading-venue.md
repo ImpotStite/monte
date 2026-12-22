@@ -25,6 +25,8 @@
   `accepts_a_simulator_on_an_order_by_order_or_level_venue`, plus a Quoter
   fixture whose fills are checked against the recorded trades (#204 is
   the model).
+- Follow [Simulator Invariants](simulator-invariants.md#which-checks-apply)
+  to choose the checks for a new venue or queue model.
 - Add the venue to the venue capability table
   (`monte_core::venue_capabilities`), with a comment that says how each
   value was established (venue docs, or measured on testnet), and to

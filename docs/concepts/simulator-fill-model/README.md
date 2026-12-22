@@ -22,6 +22,9 @@ first for the simulation loop and latency. Level venues:
 [Level Venues](level-venues.md) and
 [Level Venue Measurements](level-venue-measurements.md).
 
+When adding a venue or changing fill rules, use the
+[Simulator Invariants](../../checklists/simulator-invariants.md) checklist.
+
 ## Contents
 
 - [Scope](#scope)
