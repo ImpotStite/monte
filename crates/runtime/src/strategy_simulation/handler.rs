@@ -599,6 +599,8 @@ pub(crate) struct MultiSimulationReplayHandler {
     // zero forces a scan, and MAX means idle until a packet or request arrives.
     next_venue_work: Option<Timestamp>,
     next_case_deadline: Option<Timestamp>,
+    // Only valid after a full cycle with one shared mark and no signal tail.
+    quiet_mark: Option<u64>,
     pub(crate) start_ns: Timestamp,
     pub(crate) packets_in_window: usize,
     #[cfg(feature = "profiling")]
@@ -655,6 +657,7 @@ impl MultiSimulationReplayHandler {
         Self {
             market_data,
             next_case_deadline: Self::earliest_deadline(&cases),
+            quiet_mark: None,
             cases,
             share_pnl_marks,
             share_actor_notifications,
@@ -732,6 +735,7 @@ impl MultiSimulationReplayHandler {
         if events_by_case.is_empty() {
             return Ok(());
         }
+        self.quiet_mark = None;
         self.flush_warmup_marks();
 
         let fair_values = self.snapshots();
@@ -781,6 +785,7 @@ impl MultiSimulationReplayHandler {
         if !due.contains(&true) {
             return Ok(());
         }
+        self.quiet_mark = None;
         self.flush_warmup_marks();
         self.invalidate_venue_work();
         let signal_notifications = self.market_data.set_now_ns(timestamp);
@@ -827,8 +832,13 @@ impl MultiSimulationReplayHandler {
         // a boundary at this exact tick). With none pending, only trading
         // hours and a paused strategy's mark recovery can create one here.
         let mut refresh = self.next_case_deadline.is_some();
+        let mut stable = shared_marks.is_some_and(|marks| marks.len() == 1);
         for (case, cycle) in self.cases.iter_mut().zip(cycles.iter_mut()) {
             let state = &case.runner.engine.strategy.state;
+            stable = stable
+                && cycle.metrics.is_some()
+                && cycle.order_requests.is_empty()
+                && case.runner.engine.stable_after_batch_cycle();
             refresh |= state.mode.is_paused() || state.trading_hours.is_some();
             #[cfg(feature = "profiling")]
             let record_start = profile_start(self.profile.enabled());
@@ -842,6 +852,10 @@ impl MultiSimulationReplayHandler {
         if refresh {
             self.next_case_deadline = Self::earliest_deadline(&self.cases);
         }
+        self.quiet_mark = shared_marks
+            .filter(|_| stable && self.next_case_deadline.is_none())
+            .and_then(|marks| marks.values().next())
+            .map(|price| price.to_bits());
     }
 
     fn finish_strategy_cycles(
@@ -849,7 +863,7 @@ impl MultiSimulationReplayHandler {
         timestamp: Timestamp,
         trigger: ActionTriggerType,
         tail_context: &str,
-        mut cycles: Vec<StrategyEngineCycle>,
+        cycles: Option<Vec<StrategyEngineCycle>>,
         shared_marks: Option<&BTreeMap<InstrumentId, f64>>,
         fair_values: BTreeMap<SignalId, SignalSnapshot>,
     ) -> Result<()> {
@@ -859,8 +873,26 @@ impl MultiSimulationReplayHandler {
             {
                 self.profile.empty_signal_tails += 1;
             }
-            self.record_strategy_cycles(timestamp, &mut cycles, &fair_values, shared_marks);
+            if let Some(mut cycles) = cycles {
+                self.record_strategy_cycles(timestamp, &mut cycles, &fair_values, shared_marks);
+            }
         } else {
+            // Late signals still run for every case. A quiet main cycle would
+            // have produced only the same metrics and no actions.
+            let mut cycles = cycles.unwrap_or_else(|| {
+                self.cases
+                    .iter()
+                    .map(|case| StrategyEngineCycle {
+                        metrics: case.last_metrics,
+                        signal_notifications: Vec::new(),
+                        end_of_packet_signal_notifications: Vec::new(),
+                        pnl_mark_values: None,
+                        order_intents: Vec::new(),
+                        order_requests: Vec::new(),
+                        action_records: Vec::new(),
+                    })
+                    .collect()
+            });
             let tail_fair_values = self.snapshots();
             let tail_books = self.books();
             for (case, cycle) in self.cases.iter_mut().zip(cycles.iter_mut()) {
@@ -1010,7 +1042,7 @@ impl MultiSimulationReplayHandler {
             tick.timestamp_ns,
             ActionTriggerType::TimeClock,
             "time clock tail",
-            cycles,
+            Some(cycles),
             marks.as_ref(),
             fair_values,
         )?;
@@ -1048,29 +1080,39 @@ impl MultiSimulationReplayHandler {
             &signal_notifications,
             marks.as_ref(),
         );
-        let mut cycles = Vec::with_capacity(self.cases.len());
-        for case in &mut self.cases {
-            let (notifications, feeds) =
-                case.with_pending_notifications(&signal_notifications, feeds);
-            let cycle = case
-                .runner
-                .on_shared_market_data_cycle(
-                    timestamp,
-                    self.start_ns,
-                    &notifications,
-                    &fair_values,
-                    &books,
-                    feeds,
-                )
-                .map_err(|error| {
-                    anyhow!(
-                        "failed to process strategy packet for strategy case {}: {error:?}",
-                        case.name
+        // A deadline can queue notifications for individual cases. It
+        // invalidates quiet_mark until a full cycle has drained those queues.
+        let cycles = if feeds.quiet_inputs()
+            && let Some(bits) = self.quiet_mark
+            && let Some(mark) = marks.as_ref().and_then(|m| m.values().next())
+            && mark.to_bits() == bits
+        {
+            None
+        } else {
+            let mut cycles = Vec::with_capacity(self.cases.len());
+            for case in &mut self.cases {
+                let (notifications, feeds) =
+                    case.with_pending_notifications(&signal_notifications, feeds);
+                let cycle = case
+                    .runner
+                    .on_shared_market_data_cycle(
+                        timestamp,
+                        self.start_ns,
+                        &notifications,
+                        &fair_values,
+                        &books,
+                        feeds,
                     )
-                })?;
-            cycles.push(cycle);
-        }
-
+                    .map_err(|error| {
+                        anyhow!(
+                            "failed to process strategy packet for strategy case {}: {error:?}",
+                            case.name
+                        )
+                    })?;
+                cycles.push(cycle);
+            }
+            Some(cycles)
+        };
         self.finish_strategy_cycles(
             timestamp,
             ActionTriggerType::EndOfPacket,

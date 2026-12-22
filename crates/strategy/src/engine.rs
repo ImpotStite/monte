@@ -35,6 +35,11 @@ pub struct SharedFeeds<'a> {
 }
 
 impl<'a> SharedFeeds<'a> {
+    /// The batch has no valuation wakeup and no invalid or crossed feed.
+    pub fn quiet_inputs(&self) -> bool {
+        self.all_valid && self.actor_valuation_changed == Some(false)
+    }
+
     pub fn for_batch(data: &'a MarketDataEngine) -> Self {
         let all_valid = data.feeds.indices().all(|i| data.feeds.is_valid_at(i));
         Self {
@@ -319,6 +324,22 @@ impl StrategyEngine {
             #[cfg(feature = "profiling")]
             profile: StrategyEngineProfile::default(),
         })
+    }
+
+    /// Whether a repeated valid mark can leave this case idle between events.
+    pub fn stable_after_batch_cycle(&self) -> bool {
+        let state = &self.strategy.state;
+        state.mode == StrategyMode::Normal
+            && state.launch_fair_value_initialized
+            && state.trading_hours.is_none()
+            && self.feed_indices.books_initialized()
+            && !self.held_for_unseeded_feeds
+            && self.crossed_feeds.is_empty()
+            && self.rate_limit_backoff.is_idle()
+            && self
+                .submit_reject_policy
+                .as_ref()
+                .is_none_or(|policy| policy.next_deadline_ns().is_none())
     }
 
     /// Whether every feed in this strategy's config has been seeded by a

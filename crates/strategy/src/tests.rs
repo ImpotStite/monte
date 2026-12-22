@@ -7095,6 +7095,8 @@ fn shared_actor_notifications_match_per_case_decisions() {
             },
         }];
         let cached = feeds.with_actor_notifications(&ordinary.strategy, &notifications);
+        assert!(!feeds.quiet_inputs());
+        assert_eq!(cached.quiet_inputs(), time == 10);
         let expected = ordinary
             .on_shared_market_data_cycle(time, 0, &notifications, &snapshots, &books, feeds)
             .unwrap();
@@ -7103,6 +7105,12 @@ fn shared_actor_notifications_match_per_case_decisions() {
             .unwrap();
         assert_eq!(actual, expected);
         assert_eq!(actual.order_requests.is_empty(), time == 10);
+        if time == 10 {
+            assert!(batch.stable_after_batch_cycle());
+            batch.strategy.state.mode = StrategyMode::Stopped;
+            assert!(!batch.stable_after_batch_cycle());
+            batch.strategy.state.mode = StrategyMode::Normal;
+        }
     }
 }
 

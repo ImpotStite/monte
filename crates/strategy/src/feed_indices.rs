@@ -145,6 +145,10 @@ impl FeedIndices {
         });
     }
 
+    pub(crate) fn books_initialized(&self) -> bool {
+        self.shared_complete && self.waiting.is_empty() && self.first_books.is_empty()
+    }
+
     pub(crate) fn take_first_books(&mut self) -> Vec<InstrumentId> {
         std::mem::take(&mut self.first_books)
     }

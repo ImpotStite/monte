@@ -157,6 +157,10 @@ pub(crate) struct RateLimitBackoff {
 }
 
 impl RateLimitBackoff {
+    pub(crate) fn is_idle(&self) -> bool {
+        self.venues.is_empty() && self.release_due_ns.is_none()
+    }
+
     /// Count a rate-limit refusal among the applied order events. Returns why
     /// the strategy stops, if this refusal comes after the last step and the
     /// strategy is not `already_stopped`. That is read from the strategy's
