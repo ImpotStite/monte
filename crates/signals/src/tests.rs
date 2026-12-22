@@ -945,3 +945,25 @@ fn feed_subscriptions_from_another_graph_fall_back_safely_by_signal_id() {
     );
 }
 
+#[test]
+fn notification_filter_keeps_dependency_updates_and_restores_full_output() {
+    let mut graph = sample_runtime();
+    let fair = SignalId::from("LinearCombination:fair");
+    let mut filter = Some(graph.notification_filter(std::iter::once(&fair)));
+    graph.swap_notification_filter(&mut filter);
+    let first = apply_book(&mut graph, "EX.A", 10.0, 12.0);
+    assert!(first.iter().all(|note| note.id == fair));
+    let second = apply_book(&mut graph, "EX.B", 100.0, 104.0);
+    assert!(second.iter().all(|note| note.id == fair));
+    assert_notification(&second, "LinearCombination:fair", true, true);
+    assert_eq!(graph.signal_value(&fair), Some(SignalValue::Number(56.5)));
+
+    let invalid = apply_book_from_levels(&mut graph, "EX.A", vec![(10.0, 1.0)], vec![]);
+    assert_notification(&invalid, "LinearCombination:fair", false, true);
+    assert!(invalid.iter().all(|note| note.id == fair));
+
+    graph.swap_notification_filter(&mut filter);
+    let restored = apply_book(&mut graph, "EX.A", 12.0, 14.0);
+    assert_notification(&restored, "Midpoint:a", true, true);
+    assert_notification(&restored, "LinearCombination:fair", true, true);
+}

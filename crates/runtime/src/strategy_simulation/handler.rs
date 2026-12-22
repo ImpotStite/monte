@@ -649,6 +649,8 @@ pub(crate) struct MultiSimulationReplayHandler {
     // Case configuration stays fixed for the lifetime of a replay.
     share_pnl_marks: bool,
     share_actor_notifications: bool,
+    packet_notifications: Vec<SignalNotification>,
+    packet_filter: Option<monte_signals::NotificationFilter>,
     warmup_started: bool,
     pending_warmup_marks: Option<BTreeMap<InstrumentId, f64>>,
     // Only replays with one common cutoff can cache this. None disables skipping,
@@ -713,6 +715,9 @@ impl MultiSimulationReplayHandler {
                 .iter()
                 .skip(1)
                 .all(|case| valuations(case).eq(valuations(&cases[0])));
+        let packet_filter = market_data
+            .signal_graph
+            .notification_filter(cases.iter().flat_map(valuations));
         Self {
             market_data,
             next_case_deadline: Self::earliest_deadline(&cases),
@@ -721,6 +726,8 @@ impl MultiSimulationReplayHandler {
             cases,
             share_pnl_marks,
             share_actor_notifications,
+            packet_notifications: Vec::new(),
+            packet_filter: Some(packet_filter),
             warmup_started: false,
             pending_warmup_marks: None,
             next_venue_work: shares_cutoff.then_some(0),
@@ -1246,7 +1253,17 @@ impl MultiSimulationReplayHandler {
     ) -> Result<()> {
         #[cfg(feature = "profiling")]
         let strategy_start = profile_start(self.profile.enabled());
-        let signal_notifications = self.market_data.on_packet_signal_notifications(packet);
+        // The engine appends updates. Retain capacity, but never carry
+        // notifications into a later packet, including across warmup.
+        self.packet_notifications.clear();
+        self.market_data
+            .signal_graph
+            .swap_notification_filter(&mut self.packet_filter);
+        self.market_data
+            .on_packet_signal_notifications_into(packet, &mut self.packet_notifications);
+        self.market_data
+            .signal_graph
+            .swap_notification_filter(&mut self.packet_filter);
         if self.finish_shared_warmup(timestamp) {
             self.market_data.on_after_packet();
             #[cfg(feature = "profiling")]
@@ -1261,7 +1278,7 @@ impl MultiSimulationReplayHandler {
             &self.market_data,
             &self.cases,
             self.share_actor_notifications,
-            &signal_notifications,
+            &self.packet_notifications,
             marks.as_ref(),
         );
         let cycles = if reuse_metrics && self.can_skip_batch(timestamp, feeds, &fair_values) {
@@ -1270,7 +1287,7 @@ impl MultiSimulationReplayHandler {
             let mut cycles = Vec::with_capacity(self.cases.len());
             for case in &mut self.cases {
                 let (notifications, feeds) =
-                    case.with_pending_notifications(&signal_notifications, feeds);
+                    case.with_pending_notifications(&self.packet_notifications, feeds);
                 let feeds = if reuse_metrics {
                     feeds.with_cached_metrics(case.last_metrics.as_ref())
                 } else {
