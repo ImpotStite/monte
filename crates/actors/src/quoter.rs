@@ -385,14 +385,20 @@ impl Quoter {
             }
         }
 
-        let Some(mut resting) = preferred_resting_order(&ctx.resting_orders, side) else {
+        // With one order per side there is no other candidate to prefer
+        // or cancel. Keep the usual status and acknowledgement checks below.
+        let (preferred, unique) = match ctx.resting_orders.as_ref() {
+            [a, b] if a.side != b.side => (Some(if a.side == side { a } else { b }), true),
+            orders => (preferred_resting_order(orders, side), false),
+        };
+        let Some(mut resting) = preferred else {
             self.submit_limit_side(ctx, side, desired_price, desired_quantity, intents);
             return;
         };
         let must_wait_for_ack = |order: &RestingOrder| {
             order.status == ActorOrderStatus::PendingSubmit && !ctx.can_cancel_pending_submit
         };
-        if self.price_change_mode == QuoterPriceChangeMode::CancelAndSubmit {
+        if !unique && self.price_change_mode == QuoterPriceChangeMode::CancelAndSubmit {
             // After a refused cancel, either order can match the desired quote
             // if fair value moved again. Only wait on a stale submit if neither does.
             resting = side_orders(ctx, side)

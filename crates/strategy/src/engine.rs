@@ -1371,12 +1371,18 @@ impl StrategyEngine {
         // A traded book can arrive after its valuation has settled. Wake
         // only Actors on that instrument, even without a Signal change.
         let first_books = self.feed_indices.take_first_books();
+        let mut single_update = None;
         if !feeds_valid
             || (!force_all
                 && first_books.is_empty()
                 && !actor_valuation_changed.unwrap_or_else(|| {
-                    self.strategy
-                        .actor_valuation_notifications_changed(notifications)
+                    single_update = self.strategy.single_valuation_update(notifications);
+                    match single_update {
+                        Some(update) => update.has_changes(),
+                        None => self
+                            .strategy
+                            .actor_valuation_notifications_changed(notifications),
+                    }
                 }))
         {
             // An invalid feed keeps Actors from running, so a cancel-only or
@@ -1467,6 +1473,7 @@ impl StrategyEngine {
                 notifications,
                 force_all,
                 &first_books,
+                single_update,
             );
             #[cfg(feature = "profiling")]
             record_profile_counter(&mut self.profile.actor_intents, actor_start);

@@ -1825,6 +1825,47 @@ fn actor_value_callbacks_run_before_actor_validity_callbacks() {
 }
 
 #[test]
+fn single_valuation_merges_split_updates_before_dispatch() {
+    let mut runtime = StrategyRuntime::new(flat_state(DrawdownParams::new(500.0, 1500.0)));
+    runtime.add_actor(ActorSlot::new(
+        Box::new(ProbeActor::new("Actor:test")),
+        "Midpoint:fair",
+        "KURU1.MONUSDC",
+        0.01,
+    ));
+    let id = SignalId::from("Midpoint:fair");
+    let fair_values = BTreeMap::from([(id.clone(), fair_value(100.0, false))]);
+    let notice = |id, value_dirty, validity_changed| SignalNotification {
+        id,
+        update: SignalUpdate {
+            value_dirty,
+            validity_changed,
+        },
+    };
+    let dispatch = |notifications: &[SignalNotification]| {
+        let update = runtime.single_valuation_update(notifications).unwrap();
+        runtime.collect_actor_intents_from_updates_and_books(
+            &fair_values,
+            &books(),
+            notifications,
+            false,
+            &[],
+            Some(update),
+        )
+    };
+    let mut notifications = [
+        notice(id.clone(), false, true),
+        notice("Midpoint:other".into(), true, false),
+        notice(id, true, false),
+    ];
+    assert_eq!(dispatch(&notifications[..2]), vec![cancel(Side::Sell)]);
+    let both = vec![cancel(Side::Buy), cancel(Side::Sell)];
+    assert_eq!(dispatch(&notifications), both);
+    notifications.reverse();
+    assert_eq!(dispatch(&notifications), both);
+}
+
+#[test]
 fn actor_valuation_change_filter_ignores_unrelated_clock_notifications() {
     let mut runtime = StrategyRuntime::new(flat_state(DrawdownParams::new(500.0, 1500.0)));
     runtime.add_actor(ActorSlot::new(
@@ -1941,6 +1982,7 @@ fn a_side_valuation_change_alone_wakes_the_quoter_and_prices_its_side() {
         },
     }];
 
+    assert_eq!(runtime.single_valuation_update(&notifications), None);
     assert!(runtime.actor_valuation_notifications_changed(&notifications));
     assert_eq!(
         runtime.collect_actor_intents_from_updates(&fair_values, &books(), &notifications, false),
