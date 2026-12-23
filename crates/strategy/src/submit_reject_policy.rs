@@ -148,6 +148,12 @@ impl SubmitRejectPolicy {
         self.side_blocked_until.values().copied().min()
     }
 
+    /// Only these two maps can block an intent. Skip fingerprinting the
+    /// batch when both are empty, even if reject counters remain.
+    pub fn has_blocks(&self) -> bool {
+        !self.same_intent_blocked_until.is_empty() || !self.side_blocked_until.is_empty()
+    }
+
     pub fn allows_intent(&mut self, intent: &OrderIntent, timestamp: Timestamp) -> bool {
         if let OrderIntent::ModifyLimit {
             actor_id,
@@ -491,6 +497,29 @@ fn time_in_force_key(time_in_force: TimeInForce) -> u8 {
 mod tests {
     use super::*;
     use monte_execution::{OrderEvent, OrderManager, RejectReason};
+
+    #[test]
+    fn either_cooldown_keeps_intent_filtering_enabled() {
+        let mut policy = policy();
+        let order = live_order(Side::Buy, 100.0, 1.0);
+        assert!(!policy.has_blocks());
+
+        policy.record_rejected_order(&order, &venue_error(), 0);
+        assert!(policy.has_blocks());
+        assert!(!policy.allows_intent(&submit(Side::Buy, 100.0, 1.0), 1));
+
+        policy.record_rejected_order(&order, &venue_error(), 1);
+        policy.record_rejected_order(&order, &venue_error(), 2);
+        // Looking up the expired fingerprint removes it, leaving only the side block.
+        let now = 5 * NANOS_PER_SECOND + 2;
+        assert!(!policy.allows_intent(&submit(Side::Buy, 100.0, 1.0), now));
+        assert!(policy.same_intent_blocked_until.is_empty());
+        assert!(policy.has_blocks());
+        assert!(!policy.allows_intent(&submit(Side::Buy, 100.01, 1.0), now));
+
+        assert!(policy.release_side_blocks(30 * NANOS_PER_SECOND + 2));
+        assert!(!policy.has_blocks());
+    }
 
     #[test]
     fn same_intent_reject_suppresses_matching_submit_only() {

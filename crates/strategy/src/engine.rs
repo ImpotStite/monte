@@ -2018,6 +2018,9 @@ impl StrategyEngine {
         let Some(policy) = &mut self.submit_reject_policy else {
             return order_intents;
         };
+        if !policy.has_blocks() {
+            return order_intents;
+        }
         order_intents
             .into_iter()
             .filter_map(|intent| {
