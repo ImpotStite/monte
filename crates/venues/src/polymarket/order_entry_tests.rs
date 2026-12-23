@@ -41,6 +41,7 @@ struct FakeClobState {
     trades: Vec<Value>,
     trade_reads: usize,
     trades_after: Option<u64>,
+    fail_fee_read: bool,
     fail_trade_read: Option<usize>,
     conditional_balance_atoms: u128,
     collateral_balance_atoms: u128,
@@ -296,6 +297,13 @@ fn route_http(
             })
             .to_string(),
         ),
+        ("GET", p) if p.starts_with("/clob-markets/") && st.fail_fee_read => {
+            (503, "fee lookup unavailable".to_owned())
+        }
+        ("GET", p) if p == format!("/clob-markets/{TEST_CONDITION_ID}") => (
+            200,
+            json!({ "c": TEST_CONDITION_ID, "fd": { "r": 0.05, "e": 1, "to": true } }).to_string(),
+        ),
         ("GET", "/balance-allowance") => {
             let bal = if query.contains("COLLATERAL") {
                 st.collateral_balance_atoms
@@ -544,8 +552,7 @@ async fn direct_post_only_fak_is_rejected_without_an_http_request() {
     assert_eq!(server.state.lock().unwrap().http_requests, 0);
 }
 
-#[test]
-fn submits_fills_deduplicates_and_cancels_orders() {
+fn with_stale_order() -> FakeClobState {
     let mut initial = FakeClobState::default();
     initial.conditional_balance_atoms = 10_000_000;
     // Seed a stale resting order on our token so startup cancels it.
@@ -558,7 +565,61 @@ fn submits_fills_deduplicates_and_cancels_orders() {
             "asset_id": TEST_TOKEN_ID
         }),
     );
+    initial
+}
+
+#[test]
+fn startup_cancels_resting_orders_before_failing_fee_lookup() {
+    let mut initial = with_stale_order();
+    initial.fail_fee_read = true;
     let server = FakeClobServer::start(initial);
+    let err = connect_polymarket_live_venue_with_limits(server.config(), RecoveryLimits::default())
+        .err()
+        .expect("startup must fail when fees are unavailable");
+    assert!(err.to_string().contains("503"), "{err}");
+    let state = server.state.lock().unwrap();
+    assert_eq!(state.cancel_market_orders_calls, 1);
+    assert!(state.open_orders.is_empty());
+}
+
+#[test]
+fn startup_fee_applies_to_taker_fill() {
+    let server = FakeClobServer::start(FakeClobState::default());
+    let (mut venue, _) =
+        connect_polymarket_live_venue_with_limits(server.config(), RecoveryLimits::default())
+            .unwrap();
+    venue
+        .submit(submit_req("take", Side::Buy, 0.50, 10.0, OrderType::Limit, false))
+        .unwrap();
+    let accepted = wait_for_events(&mut venue, 1);
+    let OrderEvent::Accepted { venue_order_id, .. } = &accepted[0] else {
+        panic!("expected acceptance, got {accepted:?}");
+    };
+    let trade = json!({
+        "event_type": "trade",
+        "id": "trade-taker",
+        "market": TEST_CONDITION_ID,
+        "asset_id": TEST_TOKEN_ID,
+        "taker_order_id": venue_order_id.as_str(),
+        "trader_side": "TAKER",
+        "side": "BUY",
+        "size": "5",
+        "price": "0.50",
+        "fee_rate_bps": "0",
+        "status": "MATCHED"
+    });
+    server.ws_tx.send(trade.to_string()).unwrap();
+    let fills = wait_for_events(&mut venue, 1);
+    assert!(matches!(
+        &fills[0],
+        OrderEvent::Filled { liquidity: FillLiquidity::Aggressive, fee_quote, .. }
+            if *fee_quote == 0.0625
+    ), "expected market taker fee, got {fills:?}");
+}
+
+#[test]
+fn submits_fills_deduplicates_and_cancels_orders() {
+    let server = FakeClobServer::start(with_stale_order());
     let (mut venue, info) =
         connect_polymarket_live_venue_with_limits(server.config(), RecoveryLimits::default())
             .unwrap();

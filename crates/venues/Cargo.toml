@@ -17,6 +17,7 @@ rand_core = "0.6"
 tonic = "0.14"
 prost-types = "0.14"
 base64.workspace = true
+bigdecimal = "0.4"
 chrono.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true

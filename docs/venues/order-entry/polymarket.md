@@ -1,6 +1,6 @@
 # Polymarket Order Entry
 
-Live trading on Polymarket CLOB prediction-market outcome tokens using EIP-712 CLOB V2/V3 order signatures and L2 HMAC-SHA256 authentication over REST with real-time order and trade updates over the User WebSocket, and no gas on order placement or cancellation. Each instrument is a binary outcome share priced in `(0, 1)` USDC (settling to `$1` if the event occurs or `$0` otherwise), so Polymarket's taker fee scales with `min(price, 1 - price)` — peaking at `0.50` and shrinking toward zero near `0` or `1` where price certainty leaves little room for fee drag.
+Live trading on Polymarket CLOB prediction-market outcome tokens using EIP-712 CLOB V2/V3 order signatures and L2 HMAC-SHA256 authentication over REST with real-time order and trade updates over the User WebSocket, and no gas on order placement or cancellation. Each instrument is a binary outcome share priced in `(0, 1)` USDC (settling to `$1` if the event occurs or `$0` otherwise), so Polymarket's taker fee scales with `price * (1 - price)` — peaking at `0.50` and shrinking toward zero near `0` or `1` where price certainty leaves little room for fee drag.
 
 | | |
 | --- | --- |
@@ -11,7 +11,7 @@ Live trading on Polymarket CLOB prediction-market outcome tokens using EIP-712 C
 | **Client order IDs** | No (`POST /order` returns CLOB-assigned `orderID`; cancels address `orderID`) |
 | **Native modify** | No (`price_change_mode: modify` refused; repricing uses cancel + submit) |
 | **Fills** | User WS `trade` events (`MATCHED`, deduplicated across `CONFIRMED` and legacy `MINED`) and REST `GET /data/trades` on reconnect recovery |
-| **Fees** | Reported per trade via `fee_rate_bps` and `trader_side` (`fills_report_fees: true`; fee config keys refused) |
+| **Fees** | The market's own taker fee, read at startup from `GET /clob-markets/{condition_id}` (`fills_report_fees: true`; fee config keys refused) |
 | **Position & margin** | Spot outcome shares: starting position is `CONDITIONAL` share balance (`GET /balance-allowance`) minus `target_base_quantity`; collateral is USDC/pUSD (`COLLATERAL`) |
 | **Startup** | Verifies instrument, `token_id`, and `tick_size` against `/book` and `/markets/{condition_id}`; cancels own market via `/cancel-market-orders`; resting orders in another market stop startup |
 | **Shutdown** | `DELETE /cancel-market-orders` scoped to `(condition_id, token_id)` (if resting orders remain); waits `shutdown_grace_secs` (`10` s) |
@@ -49,7 +49,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 
 - **User WebSocket (`wss://ws-subscriptions-clob.polymarket.com/ws/user`):** delivers authenticated `order` (`PLACEMENT`, `UPDATE`, `CANCELLATION`, including `INVALID` exchange removals) and `trade` (`MATCHED`, `CONFIRMED`, `FAILED`) events for the market's `condition_id` (10 s text `"PING"` / `"PONG"`, 30 s silence timeout).
 - **Fills:** applied once per `(trade_id, venue_order_id)` on `MATCHED`/`CONFIRMED` (deduplicated across status updates and REST `GET /data/trades` reconciliation, never by `transaction_hash`). Both taker legs (`taker_order_id`) and maker legs (`maker_orders[]`) are matched against tracked orders.
-- **Fees:** `fills_report_fees: true` (`maker_fee_bps` and `taker_fee_bps` are refused in live config). Maker fills record `fee_quote = 0.0` (maker rebates are paid out-of-band); taker fills record Polymarket's symmetric CTF Exchange fee `fee_quote = (fee_rate_bps / 10_000) * min(price, 1 - price) * quantity` (peaking at `0.50` and tapering toward `0` and `1`; BUY taker fees are deducted in outcome shares from net balance reconciliation).
+- **Fees:** `fills_report_fees: true` (`maker_fee_bps` and `taker_fee_bps` are refused in live config). Maker fills record `fee_quote = 0.0` (maker rebates are paid out-of-band); taker fills record [the market's fee](https://docs.polymarket.com/trading/fees) `fee_quote = quantity * rate * (price * (1 - price))^exponent`, rounded to `0.00001` USDC (peaking at `0.50` and tapering toward `0` and `1`). It is charged in USDC on top of the trade, so a BUY receives every share it bought. The `fee_rate_bps` on trades is deprecated and not the fee charged, so it is ignored. A builder's own taker fee is not included.
 - **Simulation default fees:** `default_fee_bps` returns `None` for `POLYMARKET` because Polymarket's fee schedule is market-dependent and nonlinear in price; simulation specs must set `fees_bps.<instrument>.maker` / `fees_bps.<instrument>.taker` explicitly.
 
 ## Position and Margin
@@ -65,9 +65,10 @@ Startup, before any order:
 1. Claims API key, EOA signer, and (if distinct) funder account wallet locks.
 2. Resolves `token_id` via `GET /book?token_id=...` and `GET /markets/{condition_id}`, verifying the canonical instrument ID, active order book (`!closed`, `!archived`), and configured `tick_size`.
 3. Lists all open orders via `GET /data/orders`: cancels resting orders on this `token_id` via `DELETE /cancel-market-orders` and refuses to start if any order rests on another asset.
-4. Seeds existing trade IDs from `GET /data/trades` and reads the starting `CONDITIONAL` share balance from `GET /balance-allowance`.
-5. Opens and subscribes to the authenticated User WebSocket for `condition_id`.
-6. When heartbeats are enabled, requires an accepted heartbeat before accepting orders. The timer covers all markets sharing the API key.
+4. Reads the market's taker fee from `GET /clob-markets/{condition_id}`. A failed request stops startup after resting orders have been cancelled.
+5. Seeds existing trade IDs from `GET /data/trades` and reads the starting `CONDITIONAL` share balance from `GET /balance-allowance`.
+6. Opens and subscribes to the authenticated User WebSocket for `condition_id`.
+7. When heartbeats are enabled, requires an accepted heartbeat before accepting orders. The timer covers all markets sharing the API key.
 
 Shutdown:
 

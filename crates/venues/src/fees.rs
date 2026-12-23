@@ -116,7 +116,7 @@ pub fn default_fee_bps(instrument: &str) -> Option<FeeBps> {
         // must specify fees explicitly until a public schedule is confirmed.
         travix::VENUE => None,
         // Polymarket fees vary per market (0% on many markets; nonlinear
-        // price-dependent taker fees `C * p * rate * (p * (1 - p))^exp` with
+        // price-dependent taker fees `C * rate * (p * (1 - p))^exp` with
         // maker rebates on fee-enabled markets, docs.polymarket.com, 2026-12),
         // so there is no single flat bps default.
         polymarket::VENUE => None,

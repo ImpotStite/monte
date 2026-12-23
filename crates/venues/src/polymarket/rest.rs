@@ -6,7 +6,10 @@ use super::signing::{
 };
 use super::units::{TickRounding, parse_raw_atoms};
 use super::{MarketDefinition, MarketId, fetch_definitions};
+use crate::market_rest::get_json;
+use bigdecimal::{BigDecimal, RoundingMode};
 use monte_execution::RejectReason;
+use num_traits::ToPrimitive;
 use reqwest::{Client, Method, StatusCode};
 use serde::{Deserialize, Deserializer};
 use serde::de::DeserializeOwned;
@@ -33,6 +36,52 @@ pub struct PolymarketMarketInfo {
     pub definition: MarketDefinition,
     pub rounding: TickRounding,
     pub min_order_size: f64,
+}
+
+/// What a market charges its takers: `fd` in `GET /clob-markets/{condition_id}`,
+/// missing when it charges nothing. Trades also carry a `fee_rate_bps`, but
+/// that is deprecated and not the fee charged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+pub struct TakerFeeCurve {
+    #[serde(rename = "r")]
+    pub rate: f64,
+    #[serde(rename = "e")]
+    pub exponent: f64,
+}
+
+impl TakerFeeCurve {
+    /// The fee on one fill in USDC, to the venue's five decimals. A buy pays
+    /// it on top, so it receives every share it bought.
+    pub(super) fn fee_quote(&self, price: &str, quantity: &str) -> Option<f64> {
+        if self.rate == 0.0 {
+            return Some(0.0);
+        }
+        // Use wire decimals before subtraction so complementary prices
+        // cannot land on opposite sides of a rounding tie.
+        let p = price.parse::<BigDecimal>().ok()?;
+        let quantity = quantity.parse::<BigDecimal>().ok()?;
+        let rate = self.rate.to_string().parse::<BigDecimal>().ok()?;
+        let base = &p * (BigDecimal::from(1) - &p).max(BigDecimal::default());
+        let curve = if self.exponent == 1.0 {
+            base
+        } else {
+            // Preserve support for non-linear exponents, including fractional powers.
+            base.to_f64()?
+                .powf(self.exponent)
+                .to_string()
+                .parse::<BigDecimal>()
+                .ok()?
+        };
+        (quantity * rate * curve)
+            .with_scale_round(5, RoundingMode::HalfUp)
+            .to_f64()
+    }
+}
+
+#[derive(Deserialize)]
+struct ClobMarketFees {
+    #[serde(default)]
+    fd: Option<TakerFeeCurve>,
 }
 
 /// Response from `POST /order`.
@@ -107,8 +156,6 @@ pub struct MakerOrderRecord {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub price: String,
     #[serde(default)]
-    pub fee_rate_bps: Option<String>,
-    #[serde(default)]
     pub side: Option<String>,
     #[serde(default)]
     pub owner: Option<String>,
@@ -130,8 +177,6 @@ pub struct TradeRecord {
     pub size: String,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub price: String,
-    #[serde(default)]
-    pub fee_rate_bps: Option<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub status: String,
     #[serde(default)]
@@ -266,6 +311,12 @@ impl PolymarketRestClient {
             rounding,
             min_order_size,
         })
+    }
+
+    pub(super) async fn fetch_taker_fee(&self, condition_id: &str) -> Result<TakerFeeCurve, String> {
+        let url = format!("{}/clob-markets/{condition_id}", self.base_url);
+        let fees: ClobMarketFees = get_json(&self.http, "Polymarket", &url).await?;
+        Ok(fees.fd.unwrap_or_default())
     }
 
     /// `POST /order`
@@ -722,6 +773,14 @@ pub fn classify_cancel_reject(status: Option<StatusCode>, message: &str) -> Reje
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn complementary_prices_round_the_same_half_unit_fee_up() {
+        let fee = TakerFeeCurve { rate: 0.05, exponent: 1.0 };
+        for price in ["0.23", "0.77"] {
+            assert_eq!(fee.fee_quote(price, "5"), Some(0.04428));
+        }
+    }
 
     #[test]
     fn classifies_polymarket_submit_and_cancel_rejects() {

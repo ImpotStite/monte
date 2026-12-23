@@ -219,6 +219,9 @@ pub(crate) fn connect_polymarket_live_venue_with_limits(
             cancel_resting_at_startup(&mut startup_cleaner, VENUE_NAME)
                 .map_err(|e| e.to_string())?;
 
+            // A fee endpoint outage must not prevent cleanup of stale orders.
+            let taker_fee = rt.block_on(rest.fetch_taker_fee(&info.definition.condition_id))?;
+
             // Capture session start timestamp (with 60s clock-skew buffer) for bounded
             // trade reconciliation on reconnect.
             let session_start_secs = SystemTime::now()
@@ -254,7 +257,8 @@ pub(crate) fn connect_polymarket_live_venue_with_limits(
                 config.token_id.clone(),
                 info.definition.condition_id.clone(),
             )
-            .with_owner(config.credentials.api_key.clone());
+            .with_owner(config.credentials.api_key.clone())
+            .with_taker_fee(taker_fee);
             tracker.seed_existing_trades(&existing_trades);
 
             let mut worker = PolymarketWorker {

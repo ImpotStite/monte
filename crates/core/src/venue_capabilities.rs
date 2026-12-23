@@ -411,7 +411,7 @@ pub fn venue_capabilities(venue: &str) -> VenueCapabilities {
         // there is no native modify or cancel-replace endpoint; limit orders
         // support GTC, GTD, FOK, and FAK (IOC) plus optional `postOnly: true`,
         // so resting orders need not be post-only; user WS `trade` events and
-        // `GET /data/trades` report `fee_rate_bps` and `trader_side`; and
+        // `GET /data/trades` report `trader_side` (`fee_rate_bps` is deprecated); and
         // `DELETE /cancel-market-orders` scoped by `market` + `asset_id` cancels
         // all resting orders on one outcome token and returns the `canceled`
         // order IDs alongside user WS `CANCELLATION` events.

@@ -8,8 +8,8 @@
 //! WebSocket `order`/`trade` messages into [`VenueEvent`]s.
 
 use super::rest::{
-    CancelOrdersResponse, MakerOrderRecord, OpenOrderRecord, PostOrderResponse, TradeRecord,
-    classify_cancel_reject, classify_submit_reject, deserialize_null_default,
+    CancelOrdersResponse, MakerOrderRecord, OpenOrderRecord, PostOrderResponse, TakerFeeCurve,
+    TradeRecord, classify_cancel_reject, classify_submit_reject, deserialize_null_default,
 };
 use crate::worker::{VenueEvent, now_timestamp_ns};
 use monte_core::{InternalOrderId, OrderType, Side, TimeInForce, Timestamp, VenueOrderId};
@@ -67,8 +67,6 @@ pub struct WsTradeMessage {
     pub taker_order_id: Option<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub maker_orders: Vec<MakerOrderRecord>,
-    #[serde(default)]
-    pub fee_rate_bps: Option<String>,
     #[serde(default)]
     pub trader_side: Option<String>,
     #[serde(default)]
@@ -168,25 +166,6 @@ impl TrackedOrder {
     }
 }
 
-/// Polymarket CTF Exchange taker fee in quote (USDC) and share units.
-///
-/// Polymarket's `CTFExchange` fee schedule is symmetric in price:
-/// `fee_quote = (fee_rate_bps / 10_000) * min(price, 1 - price) * qty`.
-/// For BUY taker fills, Polymarket deducts the fee in outcome shares
-/// (`fee_shares = fee_quote / price`), whereas for SELL taker fills the fee is
-/// deducted from USDC proceeds (`fee_shares = 0`).
-pub(crate) fn polymarket_taker_fee(side: Side, price: f64, qty: f64, fee_rate_bps: f64) -> (f64, f64) {
-    if !fee_rate_bps.is_finite() || fee_rate_bps <= 0.0 || !price.is_finite() || price <= 0.0 || price >= 1.0 {
-        return (0.0, 0.0);
-    }
-    let fee_quote = (fee_rate_bps / 10_000.0) * price.min(1.0 - price) * qty;
-    let fee_shares = match side {
-        Side::Buy => fee_quote / price,
-        Side::Sell => 0.0,
-    };
-    (fee_quote, fee_shares)
-}
-
 /// Tracks every order placed in this session and decodes Polymarket REST & WS
 /// events into `VenueEvent`s.
 pub struct PolymarketOrderTracker {
@@ -203,9 +182,10 @@ pub struct PolymarketOrderTracker {
     /// transitioned to `CONFIRMED`, mapped to first-seen time.
     failed_trades: HashMap<String, Instant>,
     confirmed_trades: HashSet<String>,
-    /// Net position change from our own fills in this session (in outcome shares,
-    /// net of BUY share-denominated taker fees, for balance reconciliation).
+    /// Net position change from our own fills in this session (in outcome
+    /// shares, for balance reconciliation).
     session_net_fill_qty: f64,
+    taker_fee: TakerFeeCurve,
 }
 
 impl PolymarketOrderTracker {
@@ -221,7 +201,13 @@ impl PolymarketOrderTracker {
             failed_trades: HashMap::new(),
             confirmed_trades: HashSet::new(),
             session_net_fill_qty: 0.0,
+            taker_fee: TakerFeeCurve::default(),
         }
+    }
+
+    pub(super) fn with_taker_fee(mut self, taker_fee: TakerFeeCurve) -> Self {
+        self.taker_fee = taker_fee;
+        self
     }
 
     /// Maker legs identify their owner by the API key used to submit the order.
@@ -577,7 +563,6 @@ impl PolymarketOrderTracker {
             &msg.size,
             msg.taker_order_id.as_deref(),
             &msg.maker_orders,
-            msg.fee_rate_bps.as_deref(),
             msg.trader_side.as_deref(),
             msg.transaction_hash.as_deref(),
             venue_ts,
@@ -606,7 +591,6 @@ impl PolymarketOrderTracker {
             &trade.size,
             Some(&trade.taker_order_id),
             &trade.maker_orders,
-            trade.fee_rate_bps.as_deref(),
             trade.trader_side.as_deref(),
             trade.transaction_hash.as_deref(),
             venue_ts,
@@ -651,7 +635,6 @@ impl PolymarketOrderTracker {
         size_str: &str,
         taker_order_id: Option<&str>,
         maker_orders: &[MakerOrderRecord],
-        fee_rate_bps_str: Option<&str>,
         trader_side: Option<&str>,
         tx_hash: Option<&str>,
         venue_ts: Option<Timestamp>,
@@ -720,17 +703,13 @@ impl PolymarketOrderTracker {
         let tx = tx_hash
             .filter(|h| !h.trim().is_empty() && !h.chars().all(|c| c == '0' || c == 'x'))
             .map(str::to_owned);
-        let fee_rate_bps: f64 = fee_rate_bps_str
-            .and_then(|s| s.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .unwrap_or(0.0);
         let mut events = Vec::new();
         let mut matched_any = false;
 
         // 1. Check if we are the taker on this trade.
         if let Some(taker_id) = taker_order_id
             && !taker_id.is_empty()
-            && let Some(taker_side) = self.by_venue_id.get(taker_id).map(|o| o.side)
+            && self.by_venue_id.contains_key(taker_id)
         {
             matched_any = true;
             let key = (trade_id.to_owned(), taker_id.to_owned());
@@ -738,9 +717,10 @@ impl PolymarketOrderTracker {
                 let price: f64 = price_str.parse().unwrap_or(0.0);
                 let qty: f64 = size_str.parse().unwrap_or(0.0);
                 if price.is_finite() && price > 0.0 && qty.is_finite() && qty > 0.0 {
+                    let fee_quote = self.taker_fee.fee_quote(price_str, size_str).ok_or_else(|| {
+                        ExecutionError::new(format!("invalid Polymarket taker fee for trade {trade_id}"))
+                    })?;
                     self.seen_fills.insert(key);
-                    let (fee_quote, fee_shares) =
-                        polymarket_taker_fee(taker_side, price, qty, fee_rate_bps);
                     events.extend(self.record_fill(
                         taker_id,
                         trade_id,
@@ -749,7 +729,6 @@ impl PolymarketOrderTracker {
                         price,
                         qty,
                         fee_quote,
-                        fee_shares,
                         tx.clone(),
                         event_ts,
                         venue_ts,
@@ -784,7 +763,6 @@ impl PolymarketOrderTracker {
                             FillLiquidity::Passive,
                             price,
                             qty,
-                            0.0,
                             0.0,
                             tx.clone(),
                             event_ts,
@@ -852,7 +830,6 @@ impl PolymarketOrderTracker {
         price: f64,
         quantity: f64,
         fee_quote: f64,
-        fee_shares: f64,
         transaction_hash: Option<String>,
         event_ts: Timestamp,
         venue_ts: Option<Timestamp>,
@@ -863,7 +840,7 @@ impl PolymarketOrderTracker {
         order.filled_quantity += quantity;
         let expected_fill = order.expected_trade_ids.remove(trade_id);
         let signed = match order.side {
-            Side::Buy => quantity - fee_shares,
+            Side::Buy => quantity,
             Side::Sell => -quantity,
         };
         self.session_net_fill_qty += signed;
@@ -998,8 +975,12 @@ mod tests {
     }
 
     #[test]
-    fn taker_fee_uses_symmetric_curve_and_buy_deducts_fee_shares() {
-        let mut tracker = PolymarketOrderTracker::new(TOK.to_owned(), COND.to_owned());
+    fn taker_fee_follows_the_market_curve_and_is_charged_in_usdc() {
+        let mut tracker = PolymarketOrderTracker::new(TOK.to_owned(), COND.to_owned())
+            .with_taker_fee(TakerFeeCurve {
+                rate: 0.05,
+                exponent: 1.0,
+            });
         let buy_req = submit_req("b1", Side::Buy, OrderType::Ioc, TimeInForce::Ioc, 10.0);
         tracker.on_post_order_response(
             &buy_req,
@@ -1014,8 +995,7 @@ mod tests {
                 trade_ids: vec!["t-buy".to_owned()],
             },
         );
-        // At price 0.80, min(p, 1-p) = 0.20; 1000 bps -> fee_quote = 0.10 * 0.20 * 10 = 0.20 USDC;
-        // BUY fee_shares = 0.20 / 0.80 = 0.25 shares -> net share delta = 9.75.
+        // 10 shares * 0.05 * 0.80 * 0.20 = 0.08 USDC, on top of the 10 shares.
         let evs = tracker
             .on_ws_trade(&WsTradeMessage {
                 id: "t-buy".to_owned(),
@@ -1027,7 +1007,6 @@ mod tests {
                 status: "MATCHED".to_owned(),
                 taker_order_id: Some("0xbuy".to_owned()),
                 maker_orders: vec![],
-                fee_rate_bps: Some("1000".to_owned()),
                 trader_side: Some("TAKER".to_owned()),
                 transaction_hash: None,
                 match_time_micro: None,
@@ -1044,14 +1023,14 @@ mod tests {
                 ..
             } => {
                 assert_eq!(*liquidity, FillLiquidity::Aggressive);
-                assert!((*fee_quote - 0.20).abs() < 1e-9);
+                assert!((*fee_quote - 0.08).abs() < 1e-9);
                 assert!(*left_book);
             }
             other => panic!("expected Filled, got {other:?}"),
         }
-        assert!((tracker.session_net_fill_qty() - 9.75).abs() < 1e-9);
+        assert_eq!(tracker.session_net_fill_qty(), 10.0);
 
-        // SELL taker at 0.80 pays fee in USDC (fee_shares = 0) -> net share delta -= 10.0.
+        // The curve is symmetric, so selling at 0.20 costs the same.
         let sell_req = submit_req("s1", Side::Sell, OrderType::Ioc, TimeInForce::Ioc, 10.0);
         tracker.on_post_order_response(
             &sell_req,
@@ -1061,7 +1040,7 @@ mod tests {
                 order_id: "0xsell".to_owned(),
                 status: "matched".to_owned(),
                 making_amount: "10".to_owned(),
-                taking_amount: "8".to_owned(),
+                taking_amount: "2".to_owned(),
                 transaction_hashes: vec![],
                 trade_ids: vec!["t-sell".to_owned()],
             },
@@ -1073,11 +1052,10 @@ mod tests {
                 asset_id: TOK.to_owned(),
                 side: "SELL".to_owned(),
                 size: "10".to_owned(),
-                price: "0.80".to_owned(),
+                price: "0.20".to_owned(),
                 status: "MATCHED".to_owned(),
                 taker_order_id: Some("0xsell".to_owned()),
                 maker_orders: vec![],
-                fee_rate_bps: Some("1000".to_owned()),
                 trader_side: Some("TAKER".to_owned()),
                 transaction_hash: None,
                 match_time_micro: None,
@@ -1085,8 +1063,12 @@ mod tests {
                 timestamp: None,
             })
             .unwrap();
-        assert_eq!(evs2.len(), 1);
-        assert!((tracker.session_net_fill_qty() - (-0.25)).abs() < 1e-9);
+        assert!(matches!(
+            &evs2[..],
+            [VenueEvent { event: OrderEvent::Filled { fee_quote, .. }, .. }]
+                if (*fee_quote - 0.08).abs() < 1e-9
+        ));
+        assert_eq!(tracker.session_net_fill_qty(), 0.0);
     }
 
     #[test]
@@ -1138,7 +1120,6 @@ mod tests {
                 status: "MATCHED".to_owned(),
                 taker_order_id: Some("0x2".to_owned()),
                 maker_orders: vec![],
-                fee_rate_bps: None,
                 trader_side: Some("TAKER".to_owned()),
                 transaction_hash: None,
                 match_time_micro: None,
@@ -1160,7 +1141,6 @@ mod tests {
                 status: "MATCHED".to_owned(),
                 taker_order_id: Some("0x2".to_owned()),
                 maker_orders: vec![],
-                fee_rate_bps: None,
                 trader_side: Some("TAKER".to_owned()),
                 transaction_hash: None,
                 match_time_micro: None,
@@ -1204,7 +1184,6 @@ mod tests {
                 status: "MATCHED".to_owned(),
                 taker_order_id: Some("0xstranger".to_owned()),
                 maker_orders: vec![],
-                fee_rate_bps: None,
                 trader_side: Some("TAKER".to_owned()),
                 transaction_hash: None,
                 match_time_micro: None,
@@ -1242,7 +1221,6 @@ mod tests {
                 status: "MATCHED".to_owned(),
                 taker_order_id: Some("0xg1".to_owned()),
                 maker_orders: vec![],
-                fee_rate_bps: None,
                 trader_side: Some("TAKER".to_owned()),
                 transaction_hash: None,
                 match_time_micro: None,
@@ -1262,7 +1240,6 @@ mod tests {
                 status: "FAILED".to_owned(),
                 taker_order_id: Some("0xg1".to_owned()),
                 maker_orders: vec![],
-                fee_rate_bps: None,
                 trader_side: Some("TAKER".to_owned()),
                 transaction_hash: None,
                 match_time_micro: None,
@@ -1282,7 +1259,6 @@ mod tests {
                 status: "CONFIRMED".to_owned(),
                 taker_order_id: Some("0xg1".to_owned()),
                 maker_orders: vec![],
-                fee_rate_bps: None,
                 trader_side: Some("TAKER".to_owned()),
                 transaction_hash: Some("0xnewtxhash".to_owned()),
                 match_time_micro: None,
@@ -1375,7 +1351,6 @@ mod tests {
                 status: "MATCHED".to_owned(),
                 taker_order_id: Some("0xstp1".to_owned()),
                 maker_orders: vec![],
-                fee_rate_bps: None,
                 trader_side: Some("TAKER".to_owned()),
                 transaction_hash: None,
                 match_time_micro: None,
@@ -1819,7 +1794,6 @@ mod tests {
                 status: "MATCHED".to_owned(),
                 taker_order_id: Some("0xo1".to_owned()),
                 maker_orders: vec![],
-                fee_rate_bps: None,
                 trader_side: Some("TAKER".to_owned()),
                 transaction_hash: None,
                 match_time_micro: None,
@@ -1856,7 +1830,6 @@ mod tests {
                 status: "MATCHED".to_owned(),
                 taker_order_id: Some("0xo1".to_owned()),
                 maker_orders: vec![],
-                fee_rate_bps: None,
                 trader_side: Some("TAKER".to_owned()),
                 transaction_hash: None,
                 match_time_micro: None,
@@ -2187,7 +2160,6 @@ mod tests {
             side: "BUY".to_owned(),
             size: "5".to_owned(),
             price: "0.20".to_owned(),
-            fee_rate_bps: None,
             status: "CONFIRMED".to_owned(),
             match_time: None,
             match_time_micro: None,
@@ -2199,7 +2171,6 @@ mod tests {
                 asset_id: TOK.to_owned(),
                 matched_amount: "5".to_owned(),
                 price: "0.80".to_owned(),
-                fee_rate_bps: None,
                 side: Some("BUY".to_owned()),
                 owner: None,
             }],
