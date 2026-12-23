@@ -141,6 +141,39 @@ impl AftermathPerpsOrderEntry {
         Ok(events)
     }
 
+    /// Report our resting orders that expired before `chain_ms`, the time of a
+    /// checkpoint whose events have been read. The venue emits nothing when an
+    /// order expires, and leaves it on the book. Later transactions run at or
+    /// after `chain_ms`, so none can still fill it.
+    pub fn expire_resting_orders(
+        &mut self,
+        chain_ms: u64,
+        timestamp: Timestamp,
+    ) -> Vec<OrderEvent> {
+        let mut events = Vec::new();
+        while let Some(&(expiration_ms, order_id)) = self.expirations.first()
+            && expiration_ms < chain_ms
+        {
+            self.expirations.pop_first();
+            // Not resting: it filled or was canceled first.
+            let Some(client_order_id) = self.resting_order_ids.remove(&order_id) else {
+                continue;
+            };
+            self.expired_order_ids.insert(order_id);
+            if let Some(internal_order_id) =
+                self.client_order_ids.internal(client_order_id).cloned()
+            {
+                self.client_order_ids.forget(client_order_id);
+                events.push(OrderEvent::Expired {
+                    timestamp,
+                    internal_order_id,
+                    transaction_hash: None,
+                });
+            }
+        }
+        events
+    }
+
     pub(super) fn taker_fills_in(&self, execution: &Execution) -> Result<Vec<TakerFill>, String> {
         let account_id = self.config.account.account_id;
         let market = self.config.market.clearing_house.id.into_inner();

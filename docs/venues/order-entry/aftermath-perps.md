@@ -107,7 +107,10 @@ The low-level PTB builder (`calls.rs`) also exposes:
 - **Order expiration (`order_ttl_ms`):** Every order sets
   `expiration_timestamp_ms = now_ms + order_ttl_ms`. Aftermath has no on-chain
   dead-man switch, so `order_ttl_ms` bounds how long a resting quote can
-  outlive a crashed process.
+  outlive a crashed process. Aftermath stops matching an expired order but
+  leaves it on the book and emits nothing, so the worker reports it `Expired`
+  at the first checkpoint past its expiration and cancels it in its next
+  transaction.
 - **No oracle update per order:** `start_session` reads the market's two shared
   `PriceFeedStorage` objects directly (resolved automatically at startup via
   Sui GraphQL) and checks oracle freshness on chain.

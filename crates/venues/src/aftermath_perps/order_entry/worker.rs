@@ -494,6 +494,8 @@ fn ingest_checkpoint_events(
             }
         }
     }
+    let expired = adapter.expire_resting_orders(checkpoint.timestamp_ms, stamp.timestamp());
+    emitted.extend(expired.into_iter().map(|ev| stamp.event(ev)));
     if !emitted.is_empty() {
         output.emit_all(emitted);
     }
@@ -1198,6 +1200,65 @@ mod tests {
         }
         assert_eq!(*execute_calls.lock().unwrap(), 3, "the sweep was not sent");
         assert!(venue.check_health().is_err());
+    }
+
+    /// Aftermath emits nothing when a resting order expires.
+    #[test]
+    fn a_checkpoint_past_an_orders_expiration_reports_it_expired() {
+        use crate::sui::chain::CheckpointEvents;
+        use crate::sui::exec::{Event as MoveEvent, Execution};
+
+        // `posted_order`'s expiration.
+        const EXPIRATION_MS: u64 = 1_796_792_597_381;
+        let mut adapter = test_adapter();
+        let request = OrderRequest::Submit(submit_req("o1", 1.35, 10.0));
+        let batch = adapter
+            .build(&[request], EXPIRATION_MS - 60_000, 1)
+            .unwrap()
+            .batch
+            .unwrap();
+        let oid = order_id(Side::Buy, 1_350_000_000, 7);
+        let market = fixtures::market().clearing_house.id.into_inner();
+        let posted = Execution {
+            events: vec![MoveEvent {
+                event_type: Deployment::mainnet().event_type("PostedOrder"),
+                sender: None,
+                contents: posted_order(market, 7, oid, Some(100), 10_000_000_000),
+            }],
+            ..Execution::default()
+        };
+        adapter.executed(&batch, &posted, 1).unwrap();
+
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let mut venue =
+            WorkerVenue::spawn("AftermathPerps", "checkpoints", tx, move |mut output| {
+                for timestamp_ms in [EXPIRATION_MS, EXPIRATION_MS + 1] {
+                    let checkpoint = CheckpointEvents {
+                        sequence: 1,
+                        digest: String::new(),
+                        timestamp_ms,
+                        events: Vec::new(),
+                    };
+                    let mut seen = BoundedSeenFills::new(1);
+                    ingest_checkpoint_events(
+                        &mut adapter,
+                        "",
+                        "",
+                        &mut seen,
+                        &checkpoint,
+                        &mut output,
+                    );
+                }
+            })
+            .unwrap();
+        let events = wait_events(&mut venue, 1);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [OrderEvent::Expired { internal_order_id, .. }] if internal_order_id.as_str() == "o1"
+            ),
+            "{events:?}"
+        );
     }
 
     #[test]
