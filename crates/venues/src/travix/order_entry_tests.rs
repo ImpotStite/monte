@@ -1303,6 +1303,8 @@ fn a_strategy_ioc_is_sent_as_ioc() {
 }
 
 impl crate::recovery_conformance::Fixture for FakeTravixServer {
+    const REARM: bool = false;
+
     fn connect() -> (Self, crate::WorkerVenue) {
         let server = Self::start(Default::default());
         let signer = TravixSigner::from_private_key_hex(TEST_KEY).unwrap();

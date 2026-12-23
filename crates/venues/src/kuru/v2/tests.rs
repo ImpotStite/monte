@@ -581,6 +581,7 @@ fn receipt_outcomes_map_to_each_leg_by_operation_index() {
         },
     ])];
     let events = events_from_receipt(&request.pending, &receipt(true, logs), &params, &context);
+    crate::recovery::kuru2::check_batch(&context, &events, false);
     assert!(matches!(
         &events[..],
         [
@@ -742,6 +743,7 @@ fn an_ioc_reports_each_fill_with_its_share_of_the_match_fee_then_expires() {
         },
     ])];
     let events = events_from_receipt(&request.pending, &receipt(true, logs), &params, &context);
+    crate::recovery::kuru2::check_partial_ioc(&context, &events);
     let [
         KuruOrderEvent::Accepted { venue_order_id, .. },
         KuruOrderEvent::Filled {
@@ -1578,6 +1580,7 @@ fn a_relayed_intent_that_failed_rejects_its_submits_and_rolls_back_its_cancels()
         "InsufficientBalance()",
     ))];
     let events = events_from_receipt(&request.pending, &receipt(true, logs), &params, &context);
+    crate::recovery::kuru2::check_batch(&context, &events, true);
     let reasons: Vec<(&str, &str)> = events
         .iter()
         .map(|event| match event {
@@ -2022,6 +2025,7 @@ fn a_lost_relay_reply_whose_intent_never_ran_rejects_the_quote() {
     ]);
 
     health.unwrap();
+    crate::recovery::kuru2::check_lost_intent(&context, &events, false);
     assert!(matches!(
         &events[..],
         [KuruOrderEvent::Rejected { internal_order_id, reason, transaction_hash: None, .. }]
@@ -2090,6 +2094,7 @@ fn a_lost_relay_reply_whose_intent_ran_is_answered_from_its_receipt() {
     ]);
 
     health.unwrap();
+    crate::recovery::kuru2::check_lost_intent(&context, &events, true);
     assert!(matches!(
         &events[..],
         [KuruOrderEvent::Accepted { internal_order_id, venue_order_id, .. }]

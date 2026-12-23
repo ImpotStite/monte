@@ -73,6 +73,7 @@ impl Account {
 }
 
 pub(crate) trait Fixture: Sized {
+    const REARM: bool;
     fn connect() -> (Self, WorkerVenue);
     fn disconnect(&self);
     fn order_update(&self, venue_id: &str, client_id: &str, canceled: bool);
@@ -163,7 +164,11 @@ pub(crate) fn missed_fill<F: Fixture>() {
         assert_eq!(a.placements.len(), 2);
         a.hidden = false;
     });
-    accepted(&fake, next(&mut venue), "pending", 2);
+    let acceptance = next(&mut venue);
+    fake.account(|a| {
+        crate::recovery::replay::missed_fill(a, &fill, &refusal, &acceptance, F::REARM)
+    });
+    accepted(&fake, acceptance, "pending", 2);
     // Force another history replay and prove the worker resumed.
     cancel(&fake, &mut venue, "pending", CancelFault::After);
     shutdown(venue);
@@ -208,6 +213,7 @@ fn cancel<F: Fixture>(fake: &F, venue: &mut WorkerVenue, id: &str, fault: Cancel
     let (wire, expected) = fake.account(|a| {
         assert_eq!(a.cancels.len(), count + 1, "{a:?}");
         assert_eq!(a.open, fault == CancelFault::Before);
+        crate::recovery::replay::cancel(a, id, &event, F::REARM);
         a.cancels[count].clone()
     });
     assert_eq!(wire, expected, "wrong cancel target for {id} ({fault:?})");

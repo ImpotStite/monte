@@ -1467,6 +1467,8 @@ fn submits_queued_during_reconnect_dms_rearm_are_refused() {
 }
 
 impl crate::recovery_conformance::Fixture for FakeServer {
+    const REARM: bool = true;
+
     fn connect() -> (Self, crate::WorkerVenue) {
         let server = Self::start(Default::default());
         let (venue, _) = connect_extended_live_venue(server.config()).unwrap();

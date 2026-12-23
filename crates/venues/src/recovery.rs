@@ -1,0 +1,438 @@
+//! One recovery episode for one instrument, isolated from live dispatch.
+//!
+//! The adapter normalizes quantities into integer size units, resolves client
+//! IDs, scopes history to the session and retains the wire data for each fill.
+//! It executes actions in order. A sweep is an attempt, never proof of closure.
+//! Keep driving the monotonic clock even if a network request hangs. Request
+//! numbers are local to this episode. Discard its callbacks when it ends.
+//!
+//! The worker owns backoff, protocol heartbeats and any periodic dead-man
+//! refresh. Report protection loss independently of reads. Arm is the final
+//! re-arm before draining queued commands. Only Resume allows trading.
+//!
+//! Deliberately test-only until adapters can shadow these decisions.
+
+use monte_core::{InternalOrderId as Id, Side, Timestamp, VenueOrderId};
+use std::collections::{BTreeMap, BTreeSet};
+
+mod ledger;
+use ledger::{Ledger, Order, OrderState};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Policy {
+    // Extended and Travix can keep resting orders after reconciliation.
+    Keep,
+    // Hyperliquid cancels again if a late order surfaces.
+    SweepMarket,
+    // Lighter with one key sweeps the market without a separate position budget.
+    SweepSingleKey,
+    // Lighter with split keys must target only pre-disconnect resting orders.
+    SweepByKey,
+    // Keep resting orders only after comparing finalized account slots.
+    Kuru2,
+}
+
+impl Policy {
+    fn keeps_resting(self) -> bool {
+        matches!(self, Self::Keep | Self::Kuru2)
+    }
+}
+
+#[derive(Debug)]
+struct Config {
+    policy: Policy,
+    rearm: bool,
+    reconnect_ns: Timestamp,
+    settle_ns: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Fill {
+    order: Id,
+    venue: VenueOrderId,
+    // Stable within the instrument, including across REST and socket replay.
+    trade: String,
+    quantity: u64,
+}
+
+#[derive(Debug)]
+enum Status {
+    Open(VenueOrderId),
+    // Authoritative terminal evidence, with the final cumulative fill size.
+    Closed(VenueOrderId, u64),
+    // Definitive non-placement. Never synthesized from an empty read.
+    Rejected,
+}
+
+#[derive(Default, Debug)]
+struct Snapshot {
+    orders: BTreeMap<Id, Status>,
+    fills: Vec<Fill>,
+    // Explicit cancellation evidence for orders without a local request.
+    canceled_untracked: BTreeSet<VenueOrderId>,
+    // False for incomplete pagination or unresolved attribution (including
+    // identical modifies). Net position alone cannot verify fill history.
+    history_complete: bool,
+    position: Option<i128>,
+    // Fresh final read, after settlement. None means unavailable.
+    book_empty: Option<bool>,
+}
+
+enum Input<'a> {
+    Tick,
+    Lost,
+    Submit(Id),
+    Cancel(Id),
+    Shutdown,
+    // Stream fills can arrive while a snapshot or re-arm is in flight.
+    Trade(Fill),
+    // A buffered order update invalidates the last open-orders read.
+    // The adapter includes its evidence in the next reconciliation.
+    AccountChanged,
+    // A delayed acknowledgment is weaker than a fresh open-orders read.
+    Acknowledged(Id, VenueOrderId),
+    // An unexpected resting order on the managed market, distinct from
+    // a delayed acceptance. Only market-wide sweeps may target it.
+    UnexpectedOpen(VenueOrderId),
+    ProtectionLost,
+    Reply(u64, Reply<'a>),
+}
+
+enum Reply<'a> {
+    Connected,
+    Snapshot(Snapshot),
+    Kuru2(&'a kuru2::Read<'a>),
+    Armed,
+    Drained,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Connect,
+    Read,
+    Arm,
+    Drain,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    Request(u64, Step),
+    // Adapter refreshes nonces and sends in key order, batching as required.
+    CancelByKey(BTreeMap<usize, Vec<Id>>),
+    CancelMarket,
+    // Close the signing gate and run the existing finalized Relay sweep once.
+    StartKuru2Sweep,
+    CancelVenueOrder(VenueOrderId),
+    RefuseSubmit(Id),
+    RefuseCancel(Id),
+    CoverCancel(Id),
+    Accepted(Id, VenueOrderId),
+    Rejected(Id),
+    Filled(Fill),
+    Cancel(Id, CancelOutcome),
+    Expired(Id),
+    Resume,
+    ShutdownComplete,
+    Stop(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CancelOutcome {
+    Accepted,
+    // Confirmed resting. OrderManager must allow another cancel.
+    Retryable,
+    // Fully executed, but the corresponding trades have not all arrived.
+    PendingFill,
+}
+
+struct RecoveryManager {
+    config: Config,
+    ledger: Ledger,
+    unexpected_open: BTreeSet<VenueOrderId>,
+    reconnect_deadline: Timestamp,
+    settle_deadline: Option<Timestamp>,
+    position_deadline: Option<Timestamp>,
+    pending: Option<Step>,
+    sequence: u64,
+    shutdown: bool,
+    done: bool,
+}
+
+impl RecoveryManager {
+    /// Position and order totals already include the supplied prior fills.
+    /// Seed the entire replay window, even trades on already closed orders.
+    fn start(
+        config: Config,
+        now: Timestamp,
+        position: i128,
+        orders: Vec<Order>,
+        prior: Vec<Fill>,
+    ) -> (Self, Vec<Action>) {
+        let mut manager = Self {
+            reconnect_deadline: now.saturating_add(config.reconnect_ns),
+            config,
+            ledger: Ledger::default(),
+            unexpected_open: BTreeSet::new(),
+            settle_deadline: None,
+            position_deadline: None,
+            pending: None,
+            sequence: 0,
+            shutdown: false,
+            done: false,
+        };
+        let mut actions = vec![];
+        match Ledger::start(position, &orders, prior) {
+            Ok(ledger) => {
+                for order in orders {
+                    if matches!(order.state, OrderState::Queued) {
+                        actions.push(Action::RefuseSubmit(order.id));
+                    }
+                }
+                manager.ledger = ledger;
+                manager.request(Step::Connect, &mut actions);
+            }
+            Err(why) => {
+                // Even a failure on the first trade must cover the entire input.
+                manager.done = true;
+                manager.sweep_from(orders.iter(), &mut actions);
+                actions.push(Action::Stop(why));
+            }
+        }
+        (manager, actions)
+    }
+
+    fn request(&mut self, step: Step, out: &mut Vec<Action>) {
+        self.sequence += 1;
+        self.pending = Some(step);
+        out.push(Action::Request(self.sequence, step));
+    }
+
+    fn sweep(&self, out: &mut Vec<Action>) {
+        self.sweep_from(self.ledger.orders.values(), out);
+    }
+
+    fn sweep_from<'a>(&self, orders: impl Iterator<Item = &'a Order>, out: &mut Vec<Action>) {
+        if self.config.policy == Policy::Kuru2 {
+            if !self.shutdown {
+                out.push(Action::StartKuru2Sweep);
+            }
+            return;
+        }
+        if self.config.policy == Policy::SweepByKey {
+            let mut targets = BTreeMap::<usize, Vec<Id>>::new();
+            for order in orders.filter(|o| !o.ioc && o.active()) {
+                targets.entry(order.key).or_default().push(order.id.clone());
+            }
+            for ids in targets.values_mut() {
+                ids.sort();
+                ids.dedup();
+            }
+            if !targets.is_empty() {
+                out.push(Action::CancelByKey(targets));
+            }
+        } else {
+            out.push(Action::CancelMarket);
+        }
+    }
+
+    fn stop(&mut self, why: &'static str, out: &mut Vec<Action>) {
+        self.done = true;
+        self.sweep(out);
+        out.push(Action::Stop(why));
+    }
+
+    fn apply(&mut self, now: Timestamp, input: Input) -> Vec<Action> {
+        let mut out = vec![];
+        if self.done {
+            return out;
+        }
+        let mut deadline = self
+            .position_deadline
+            .or(self.settle_deadline)
+            .unwrap_or(self.reconnect_deadline);
+        if self.pending == Some(Step::Connect) {
+            deadline = deadline.min(self.reconnect_deadline);
+        }
+        // Hyperliquid processes the last settlement poll before checking
+        // expiry. Only a current snapshot can earn the fresh position budget.
+        let final_poll = self.config.policy == Policy::SweepMarket
+            && self.position_deadline.is_none()
+            && self.pending == Some(Step::Read)
+            && self.settle_deadline == Some(deadline)
+            && matches!(&input, Input::Reply(token, Reply::Snapshot(_)) if *token == self.sequence);
+        if now >= deadline && !final_poll {
+            self.stop("recovery deadline exceeded", &mut out);
+            return out;
+        }
+        match input {
+            Input::Tick => {}
+            Input::AccountChanged => {
+                if self.pending != Some(Step::Connect) {
+                    self.request(Step::Read, &mut out);
+                }
+            }
+            Input::Submit(id) => out.push(Action::RefuseSubmit(id)),
+            Input::Cancel(id) => {
+                if let Some(order) = self.ledger.orders.get_mut(&id)
+                    && (!self.config.policy.keeps_resting() || self.shutdown)
+                    && order.active()
+                    && !order.cancel_pending
+                {
+                    order.cancel_pending = true;
+                    out.push(Action::CoverCancel(id));
+                } else {
+                    out.push(Action::RefuseCancel(id));
+                }
+            }
+            Input::Shutdown if !self.shutdown => {
+                self.sweep(&mut out);
+                self.shutdown = true;
+                self.request(Step::Read, &mut out);
+            }
+            Input::Shutdown => {}
+            Input::Lost => {
+                if now >= self.reconnect_deadline {
+                    self.stop("reconnect deadline exceeded", &mut out);
+                } else {
+                    self.request(Step::Connect, &mut out);
+                }
+            }
+            Input::UnexpectedOpen(venue) => {
+                if matches!(
+                    self.config.policy,
+                    Policy::SweepMarket | Policy::SweepSingleKey
+                ) {
+                    if self.config.policy == Policy::SweepMarket {
+                        self.unexpected_open.insert(venue.clone());
+                    }
+                    out.push(Action::CancelVenueOrder(venue));
+                    if self.pending != Some(Step::Connect) {
+                        self.request(Step::Read, &mut out);
+                    }
+                } else {
+                    self.stop("unmanaged open order", &mut out);
+                }
+            }
+            Input::ProtectionLost => self.stop("cancellation protection lost", &mut out),
+            Input::Acknowledged(id, venue) => {
+                if let Err(why) = self.ledger.acknowledge(&id, &venue, &mut out) {
+                    self.stop(why, &mut out);
+                }
+            }
+            Input::Trade(fill) => match self.ledger.fill(&fill, &mut out) {
+                Err(why) => self.stop(why, &mut out),
+                Ok(true) if self.pending != Some(Step::Connect) => {
+                    self.request(Step::Read, &mut out)
+                }
+                _ => {}
+            },
+            Input::Reply(token, reply) if token == self.sequence => {
+                let step = self.pending.take().unwrap();
+                match (step, reply) {
+                    (Step::Connect, Reply::Connected) => {
+                        self.settle_deadline
+                            .get_or_insert(now.saturating_add(self.config.settle_ns));
+                        if !self.config.policy.keeps_resting() || self.shutdown {
+                            self.sweep(&mut out);
+                        }
+                        self.request(Step::Read, &mut out);
+                    }
+                    (Step::Read, reply @ (Reply::Snapshot(_) | Reply::Kuru2(_))) => {
+                        if let Err(why) = self.reconcile(now, reply, &mut out) {
+                            self.stop(why, &mut out);
+                        }
+                    }
+                    (Step::Arm, Reply::Armed) => self.request(Step::Drain, &mut out),
+                    (Step::Drain, Reply::Drained) => {
+                        // Only confirmed resting orders survive settlement. A
+                        // newer update during re-arm or drain supersedes this token.
+                        for order in self.ledger.orders.values_mut().filter(|o| o.active()) {
+                            if std::mem::take(&mut order.cancel_pending) {
+                                out.push(Action::Cancel(
+                                    order.id.clone(),
+                                    CancelOutcome::Retryable,
+                                ));
+                            }
+                        }
+                        self.done = true;
+                        out.push(Action::Resume);
+                    }
+                    (Step::Arm, Reply::Failed) => self.stop("protection re-arm failed", &mut out),
+                    (Step::Read, Reply::Failed) if self.config.policy == Policy::SweepMarket => {
+                        // A late placement can miss the initial sweep even if
+                        // history stays unavailable for the entire retry window.
+                        self.sweep(&mut out);
+                        self.request(Step::Read, &mut out);
+                    }
+                    (_, Reply::Failed) => self.request(step, &mut out),
+                    _ => self.stop("unexpected recovery reply", &mut out),
+                }
+            }
+            Input::Reply(..) => {} // Superseded operation.
+        }
+        out
+    }
+
+    fn reconcile(
+        &mut self,
+        now: Timestamp,
+        reply: Reply,
+        out: &mut Vec<Action>,
+    ) -> Result<(), &'static str> {
+        // Validate against this episode only after checking the request token.
+        let snapshot = match (self.config.policy, reply) {
+            (Policy::Kuru2, Reply::Kuru2(read)) => {
+                let Some(snapshot) = read.snapshot(self)? else {
+                    self.request(Step::Read, out);
+                    return Ok(());
+                };
+                snapshot
+            }
+            (Policy::Kuru2, _) => return Err("missing finalized KURU2 evidence"),
+            (_, Reply::Snapshot(snapshot)) => snapshot,
+            _ => return Err("unexpected recovery evidence"),
+        };
+        let keep = self.config.policy.keeps_resting() && !self.shutdown;
+        let orders_settled = self.ledger.reconcile(&snapshot, keep, out)?;
+        self.unexpected_open
+            .retain(|id| !snapshot.canceled_untracked.contains(id));
+        let settled = orders_settled && self.unexpected_open.is_empty();
+        let has_active =
+            !self.unexpected_open.is_empty() || self.ledger.orders.values().any(Order::active);
+        if !settled
+            && self.settle_deadline.is_some_and(|deadline| now >= deadline)
+            && self.position_deadline.is_none()
+        {
+            return Err("recovery deadline exceeded");
+        }
+        if settled && self.config.policy == Policy::SweepMarket {
+            // Hyperliquid gives the final position check its own retry budget.
+            self.position_deadline
+                .get_or_insert(now.saturating_add(self.config.settle_ns));
+        }
+        let book_verified = snapshot.book_empty == Some(!(keep && has_active));
+        if !settled || !book_verified || snapshot.position != Some(self.ledger.position) {
+            let missing_history =
+                self.config.policy == Policy::SweepMarket && !snapshot.history_complete;
+            if !keep && (missing_history || has_active || snapshot.book_empty == Some(false)) {
+                self.sweep(out);
+            }
+            self.request(Step::Read, out);
+        } else if self.shutdown {
+            self.done = true;
+            out.push(Action::ShutdownComplete);
+        } else if self.config.rearm {
+            self.request(Step::Arm, out);
+        } else {
+            self.request(Step::Drain, out);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) mod kuru2;
+pub(crate) mod replay;
+
+#[cfg(test)]
+mod tests;
