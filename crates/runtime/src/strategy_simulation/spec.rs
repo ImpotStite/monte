@@ -6,6 +6,7 @@ use monte_engine::SourceExchange;
 use monte_execution::FeeBps;
 use monte_market_data::replay::{
     recorded_base_asset, recorded_kraken_futures_definition, recorded_size_rules,
+    size_units_for_step,
 };
 use monte_simulator::{
     KrakenFuturesRules, LighterAccountType, OrderBookExchangeSimulator,
@@ -700,8 +701,8 @@ pub(crate) fn validate_order_size_inputs(
     min_order_notionals: &BTreeMap<InstrumentId, f64>,
 ) -> Result<()> {
     for (instrument, step) in size_steps {
-        if size_units(*step).is_none() {
-            bail!("size_steps.{instrument} must be one over a whole number, not {step}");
+        if size_units_for_step(*step).is_none() {
+            bail!("size_steps.{instrument} must be 1/N or a whole number, not {step}");
         }
     }
     if let Some((instrument, minimum)) = min_order_notionals
@@ -720,21 +721,12 @@ pub(crate) fn build_order_rules(
     min_notional: Option<f64>,
 ) -> OrderSizeRules {
     OrderSizeRules {
-        size_units: size_step.and_then(size_units),
+        size_units: size_step.and_then(size_units_for_step),
         min_notional: min_notional
             .or_else(|| hyperliquid::min_order_notional(instrument.as_str()))
             .unwrap_or(0.0),
         min_quantity: 0.0,
     }
-}
-
-/// The size units per unit of an instrument whose size step is `step`:
-/// `1 / step`, which must be a whole number, as `100_000` for 0.00001.
-pub(crate) fn size_units(step: f64) -> Option<f64> {
-    let units = 1.0 / step;
-    let whole = units.round();
-    (step.is_finite() && step > 0.0 && whole >= 1.0 && (units - whole).abs() <= whole * 1e-9)
-        .then_some(whole)
 }
 
 #[cfg(test)]
@@ -814,12 +806,13 @@ mod tests {
     }
 
     #[test]
-    fn a_size_step_is_one_over_a_whole_number_of_units() {
-        assert_eq!(size_units(0.00001), Some(100_000.0));
-        assert_eq!(size_units(0.00000001), Some(100_000_000.0));
-        assert_eq!(size_units(1.0), Some(1.0));
-        for step in [0.3, 2.0, 0.0, -0.01, f64::NAN] {
-            assert_eq!(size_units(step), None, "{step}");
+    fn a_size_step_is_one_over_a_whole_number_or_a_whole_number() {
+        assert_eq!(size_units_for_step(0.00001), Some(100_000.0));
+        assert_eq!(size_units_for_step(0.00000001), Some(100_000_000.0));
+        assert_eq!(size_units_for_step(1.0), Some(1.0));
+        assert_eq!(size_units_for_step(100.0), Some(0.01));
+        for step in [0.3, 2.5, 0.0, -0.01, f64::NAN, f64::INFINITY] {
+            assert_eq!(size_units_for_step(step), None, "{step}");
         }
     }
 

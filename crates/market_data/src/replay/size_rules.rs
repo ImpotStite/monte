@@ -512,8 +512,8 @@ fn step_and_min_rules(
 ) -> Result<RecordedSizeRules> {
     let size_units = match decimal_field(definition, step_field)? {
         Some(step) => Some(
-            units_per_step(step)
-                .with_context(|| format!("{step_field} {step} is not one over a whole number"))?,
+            size_units_for_step(step)
+                .with_context(|| format!("{step_field} {step} is neither 1/N nor a whole number"))?,
         ),
         None => None,
     };
@@ -537,13 +537,20 @@ fn decimal_field(definition: &Value, field: &str) -> Result<Option<f64>> {
         .transpose()
 }
 /// `1 / step` when it is a whole number, as `100_000_000` for 0.00000001:
-/// the `size_units` of a size grid of `step`. `None` for a step no
-/// `size_units` can express, such as 0.3 or 10. Live trading reads a venue's
-/// step through this too, so the two size by the same grid.
+/// the `size_units` of a size grid of `step`. `None` for any other step, such
+/// as 0.3 or 10. Live trading reads a venue's step through this too, so the
+/// two size by the same grid.
 pub fn units_per_step(step: f64) -> Option<f64> {
     let units = 1.0 / step;
     let whole = units.round();
     (step > 0.0 && whole >= 1.0 && (units - whole).abs() <= whole * 1e-9).then_some(whole)
+}
+
+/// [`units_per_step`], or `1 / step` for a whole step above one, as 0.01 for
+/// Bybit's `1000PEPEUSDT`, sized in steps of 100. `None` for any other step,
+/// such as 0.3.
+pub fn size_units_for_step(step: f64) -> Option<f64> {
+    units_per_step(step).or_else(|| (step > 1.0 && step.fract() == 0.0).then(|| 1.0 / step))
 }
 
 /// A field written as a decimal string, as a chain integer too wide for a
@@ -931,6 +938,21 @@ mod tests {
                 min_quantity: Some(0.001),
             }
         );
+        // 1000PEPEUSDT trades in steps of 100.
+        assert_eq!(
+            bybit_rules(&json!({
+                "qty_step": "100",
+                "min_order_qty": "100",
+                "min_notional": "5"
+            }))
+            .unwrap(),
+            RecordedSizeRules {
+                size_units: Some(0.01),
+                min_notional: Some(5.0),
+                min_quantity: Some(100.0),
+            }
+        );
+        assert!(bybit_rules(&json!({"qty_step": "0.3"})).is_err());
         // Schema v1 definition without min_order_qty / min_notional still reads qty_step.
         assert_eq!(
             bybit_rules(&json!({"qty_step": "0.1"})).unwrap(),

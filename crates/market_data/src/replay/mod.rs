@@ -68,7 +68,7 @@ pub use tardis_prefetch::tardis_prefetch_coverage;
 pub use generic::{HistoricalArchiveSource, HistoricalFeedSource};
 pub use size_rules::{
     RecordedSizeRules, recorded_base_asset, recorded_kraken_futures_definition,
-    recorded_size_rules, units_per_step,
+    recorded_size_rules, size_units_for_step, units_per_step,
 };
 
 use crate::aftermath_perps::replay::AftermathPerpsHistoricalSource;
