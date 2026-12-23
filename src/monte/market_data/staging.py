@@ -30,7 +30,9 @@ def _fetch(spec, names, source, remote, catalog, rclone_bin):
     colo = spec["colo"] if source == "primary" else "trds"
     # Tardis also seeds from snapshots in the preceding segment.
     start = max(0, spec["start_ns"] - quality.SEED_LOOKBACK_NS)
-    end = spec["end_ns"]
+    # Older segments stop at their last packet, just short of the next one's
+    # start, so the next one may be what covers the end.
+    end = spec["end_ns"] + quality.SECOND
     root = Path(spec[source]).resolve()
     root.mkdir(parents=True, exist_ok=True)
     store = ObjectStore.for_colo(remote, colo)

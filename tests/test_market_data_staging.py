@@ -230,6 +230,13 @@ class DatasetStagingTests(unittest.TestCase):
         self.assertEqual(local.read_bytes(), seed.read_bytes())
         self.assertFalse(self.backfills)
 
+    def test_primary_fetch_includes_segment_starting_at_the_end(self):
+        root = Path(self.tok.data_path(""))
+        after = self.segment(root, self.healthy, "primary", self.b, self.b + 900 * quality.SECOND)
+        self.index(self.tok)
+        self.stage()
+        self.assertTrue((Path(self.spec["primary"]) / after.relative_to(root)).exists())
+
     def test_scanner_crash_aborts_before_archive_writes(self):
         killed = subprocess.CompletedProcess(["scanner"], -9, "", "")
         with patch.object(quality, "_scan", REAL_SCAN), patch.object(subprocess, "run", return_value=killed):
