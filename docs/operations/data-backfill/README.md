@@ -356,12 +356,17 @@ withholds a day if a nonzero hourly rate repeats from the preceding hour.
 This can reject legitimate repeated rates. A run of zero rates has no
 cash flow. The archive cannot distinguish all missing observations.
 
-The collector checks observed settlement intervals, allowing changes between
-one, two, four and eight hours. On Kalshi it also allows one day, and an hour
-either way when US clocks change. It withholds days with unexpected gaps,
-isolated longer intervals or overdue settlements based on the last interval.
-When the last interval lengthens, the collector withholds the affected days
-until another settlement can confirm a cadence change. The scheduled job
+The collector withholds days with missing or overdue settlements. For Kalshi
+it uses the market asset class. Crypto settles every eight hours and other
+known asset classes settle daily, with an hour of tolerance for US clock
+changes. The collector checks for overdue settlements at the same minute
+on the US Eastern clock, including when daylight saving starts or ends.
+Missing or unknown asset classes block publication for that market.
+
+For other venues the collector checks observed settlement intervals, allowing
+changes between one, two, four and eight hours. When the last interval
+lengthens, the collector withholds the affected days until another settlement
+can confirm a cadence change. The scheduled job
 continues with the remaining days and retries gaps daily.
 An explicit backfill reports an error for incomplete days. A sustained
 change in cadence can resemble missing rows, so this check cannot prove

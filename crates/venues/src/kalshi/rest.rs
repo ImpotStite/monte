@@ -25,6 +25,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Resolved market metadata plus parsed price/size rules.
 #[derive(Clone, Debug)]
 pub struct KalshiMarketInfo {
+    pub asset_class: Option<String>,
     pub definition: MarketDefinition,
     pub rules: KalshiMarketRules,
     pub status: String,
@@ -323,6 +324,7 @@ impl KalshiRestClient {
         };
         let rules = KalshiMarketRules::from_definition(&definition)?;
         Ok(KalshiMarketInfo {
+            asset_class: None,
             definition,
             rules,
             status: m.status.unwrap_or_default(),
@@ -382,6 +384,7 @@ impl KalshiRestClient {
         };
         let rules = KalshiMarketRules::from_definition(&definition)?;
         Ok(KalshiMarketInfo {
+            asset_class: m.asset_class,
             definition,
             rules,
             status: m.status.unwrap_or_default(),
