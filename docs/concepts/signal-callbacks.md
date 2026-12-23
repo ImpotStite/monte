@@ -188,7 +188,7 @@ Every callback follows the same topological-order rule; they differ only in
 | Reflecting post-read cleanup resets from upstream impulses | `dependencies()` and `resolve_dependencies()` | `on_after_packet_signal_changed` | Stateless derived Signals (`Expression`, `Cond`, `LinearCombination`); stateful EMA-family Signals ignore cleanup |
 | Synthetic periodic timer ticks | `time_clock_interval_ns()` | `on_time_clock` and `on_time_clock_cleanup` | `TimeClock` |
 | Event timestamp (`ctx.now_ns()`) whenever it advances | `now_subscribed()` | `on_now_changed` | `Now` |
-| This strategy's own resting orders (live mode only) | `own_resting_order_subscriptions()` | `on_own_resting_orders_update`, reading `ctx.own_resting_orders(instrument)` | `Microprice` with `exclude_own_orders` |
+| This strategy's own resting orders (live mode only) | `own_resting_order_subscriptions()` | `on_own_resting_orders_update`, reading `ctx.own_resting_orders(instrument)` | `Microprice`, `Midpoint`, and `BookField` with `exclude_own_orders` |
 
 ## Market-Data Callbacks
 

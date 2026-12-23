@@ -228,11 +228,13 @@ maker/taker fees default to each venue's rates in `bps` from `monte_venues::fees
   deadlines (>= 100 ms) preempt pending feed packets so they do not starve
   under busy feeds (without triggering feed-silence checks while packets are
   waiting).
-- **Known limits:** simulated orders never impact the real order book, on-chain
-  KURU2 gas is not metered in live-sim, and venue order size rules are not
-  queried from venue APIs (pass `size_steps` / `min_order_notionals` — minimum
-  order value in quote currency, `price × quantity` — in `--sim-config` to
-  enforce them).
+- **Known limits:** simulated orders never impact the real order book, so an
+  Actor valued with the book it quotes, such as a `Midpoint` without
+  `exclude_own_orders`, can look stable here and then chase its own quote live;
+  on-chain KURU2 gas is not metered in live-sim, and venue order size rules are
+  not queried from venue APIs (pass `size_steps` / `min_order_notionals` —
+  minimum order value in quote currency, `price × quantity` — in `--sim-config`
+  to enforce them).
 
 ## Live Mode
 
@@ -329,6 +331,9 @@ are uniform across venues:
 
    Rejects unknown config keys by name (so a misspelt limit like
    `max_short_postion` fails here instead of trading without a short limit).
+   Warns when an Actor is valued with a book the strategy quotes, our own orders
+   included: see `exclude_own_orders` in
+   [`Midpoint`](../signals/midpoint.md#behavior-and-validity).
 
 2. **Venue pre-check** (loads secrets, opens [output files](#output-files),
    takes the wallet lock, and runs venue startup checks including resting-order

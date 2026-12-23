@@ -1,5 +1,5 @@
 use crate::book_pricing::BookPricingCache;
-use crate::own_orders::OwnRestingOrders;
+use crate::own_orders::{AdjustedBook, OwnRestingOrders};
 use monte_core::{InstrumentId, Side, SignalId};
 use monte_feed::Feed;
 use std::cell::RefCell;
@@ -113,6 +113,7 @@ pub struct SignalContext {
     // Identical prints can arrive within a packet, even without an intervening
     // dependency propagation. Give each feed callback dispatch its own identity.
     pub(crate) feed_event_id: u64,
+    pub(crate) adjusted_books: BTreeMap<InstrumentId, AdjustedBook>,
     /// This strategy's orders the venue's book shows, by instrument; see
     /// `SignalGraph::set_own_resting_orders`. Empty outside a live strategy.
     own_resting_orders: BTreeMap<InstrumentId, OwnRestingOrders>,
@@ -128,6 +129,7 @@ impl Clone for SignalContext {
             now_ns: self.now_ns,
             propagation_id: self.propagation_id,
             feed_event_id: self.feed_event_id,
+            adjusted_books: self.adjusted_books.clone(),
             own_resting_orders: self.own_resting_orders.clone(),
             book_pricing_cache: RefCell::new(BookPricingCache::default()),
         }
@@ -143,6 +145,7 @@ impl SignalContext {
             now_ns: 0,
             propagation_id: 0,
             feed_event_id: 0,
+            adjusted_books: BTreeMap::new(),
             own_resting_orders: BTreeMap::new(),
             book_pricing_cache: RefCell::new(BookPricingCache::default()),
         }
@@ -156,6 +159,12 @@ impl SignalContext {
     /// the same dispatch see the same ID, even when timestamps repeat across events.
     pub fn feed_event_id(&self) -> u64 {
         self.feed_event_id
+    }
+
+    fn capture_book(&mut self, feed: &Feed) {
+        if let Some(book) = self.adjusted_books.get_mut(feed.instrument()) {
+            book.capture(feed, self.own_resting_orders.get(feed.instrument()));
+        }
     }
 
     pub fn now_ns(&self) -> u64 {
@@ -189,6 +198,9 @@ impl SignalContext {
         let current = self.own_resting_orders.get(instrument);
         if current.map_or(orders.is_empty(), |current| *current == orders) {
             return false;
+        }
+        if let Some(book) = self.adjusted_books.get_mut(instrument) {
+            book.refresh(Some(&orders));
         }
         if orders.is_empty() {
             self.own_resting_orders.remove(instrument);
@@ -268,8 +280,13 @@ impl SignalContext {
             .unwrap_or(false)
     }
 
-    pub(crate) fn clear_book_pricing_cache(&self) {
-        self.book_pricing_cache.borrow_mut().clear();
+    #[inline]
+    pub(crate) fn prepare_book_update(&mut self, feed: &Feed) {
+        self.book_pricing_cache.get_mut().clear();
+        // Keep the instrument lookup off the path for graphs that read only the feed.
+        if !self.adjusted_books.is_empty() {
+            self.capture_book(feed);
+        }
     }
 
     pub fn price_for_size(

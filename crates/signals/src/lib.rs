@@ -189,6 +189,12 @@ pub trait Signal {
         &[]
     }
 
+    /// Number of external levels needed on each own-order subscription,
+    /// in [bid, ask] order.
+    fn adjusted_depth(&self) -> [usize; 2] {
+        [0, 0]
+    }
+
     /// Resolves each `Dependency` the signal reads through. The graph calls this
     /// once, after building its context and before any callback.
     ///
@@ -512,10 +518,17 @@ impl SignalGraph {
         let feed_subscriptions = Self::build_feed_subscriptions(graph_id, &signals, &order);
         let (market_data_update_mask, market_data_update_subscribers) =
             Self::build_market_data_update_subscribers(&signals, &order);
-        let context = Self::build_context(&signals, &order, &signal_indices);
+        let mut context = Self::build_context(&signals, &order, &signal_indices);
         let mut signals = Self::build_ordered_signals(signals, &order);
         for signal in &mut signals {
             signal.resolve_dependencies(&context);
+            for instrument in signal.own_resting_order_subscriptions() {
+                context
+                    .adjusted_books
+                    .entry(instrument.clone())
+                    .or_default()
+                    .request(signal.adjusted_depth());
+            }
         }
         let candle_subscribers = signals
             .iter()
@@ -683,7 +696,7 @@ impl SignalGraph {
     ) {
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
-        self.context.clear_book_pricing_cache();
+        self.context.prepare_book_update(event.feed);
         let subs = event.feed.subscriptions();
         if let Some(indices) = subs.book_update_subscriber_indices_for_graph(self.id) {
             self.process_event_for_indices_into(
@@ -722,7 +735,7 @@ impl SignalGraph {
     ) {
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
-        self.context.clear_book_pricing_cache();
+        self.context.prepare_book_update(event.feed);
         let subs = event.feed.subscriptions();
         if let Some(indices) = subs.book_update_subscriber_indices_for_graph(self.id) {
             self.process_event_for_indices_into(

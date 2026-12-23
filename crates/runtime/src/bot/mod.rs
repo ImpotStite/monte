@@ -169,6 +169,9 @@ fn run_with_registry(
              starting_positions in its spec"
         );
     }
+    for warning in crate::own_order_valuation::warnings(&config.strategy) {
+        eprintln!("warning: {warning}");
+    }
 
     match args.mode {
         CliMode::ValidateOnly => Ok(format!(

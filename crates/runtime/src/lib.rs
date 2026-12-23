@@ -37,6 +37,7 @@ pub mod markout_mark;
 pub mod okx;
 mod onchain;
 pub mod order_rules;
+pub(crate) mod own_order_valuation;
 pub mod output_access;
 pub mod polymarket;
 pub mod kalshi;

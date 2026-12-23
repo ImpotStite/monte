@@ -9,9 +9,12 @@ use monte_signals::{SignalRegistry, SignalValue};
 const QUOTED: &str = "KURU1.MONUSDC";
 const WHOLE: &str = "Microprice:whole";
 const WITHOUT_OURS: &str = "Microprice:without_ours";
+const MIDPOINT_WITHOUT_OURS: &str = "Midpoint:without_ours";
+const BEST_BID_WITHOUT_OURS: &str = "BookField:best_bid_without_ours";
 
 /// A quoter on KURU valued off REF's midpoint, with two microprices of
-/// KURU's book: one whole, one without our orders.
+/// KURU's book, one whole and one without our orders, and the midpoint and
+/// best bid without them.
 fn engine(feeds_show_own_orders: bool) -> StrategyEngine {
     let config = StrategyConfig::from_json(&format!(
         r#"
@@ -38,6 +41,21 @@ fn engine(feeds_show_own_orders: bool) -> StrategyEngine {
               "id": "{WITHOUT_OURS}",
               "type": "Microprice",
               "instrument": "{QUOTED}",
+              "exclude_own_orders": true
+            }},
+            {{
+              "id": "{MIDPOINT_WITHOUT_OURS}",
+              "type": "Midpoint",
+              "instrument": "{QUOTED}",
+              "exclude_own_orders": true
+            }},
+            {{
+              "id": "{BEST_BID_WITHOUT_OURS}",
+              "type": "BookField",
+              "instrument": "{QUOTED}",
+              "side": "bid",
+              "field": "price",
+              "level": 0,
               "exclude_own_orders": true
             }}
           ],
@@ -130,6 +148,14 @@ fn live_microprice_prices_the_book_without_our_resting_bid() {
     assert!((value(&engine, WHOLE) - whole).abs() < 1e-9);
     // Without them, the market's best bid is 99 x 10,000, as at the start.
     assert!((value(&engine, WITHOUT_OURS) - 100.0).abs() < 1e-9);
+}
+
+#[test]
+fn our_best_bid_moves_neither_the_midpoint_nor_the_best_bid_read_without_it() {
+    let mut live = engine(true);
+    rest_our_bid_alone_at_the_best_bid(&mut live);
+    assert_eq!(value(&live, MIDPOINT_WITHOUT_OURS), 100.0);
+    assert_eq!(value(&live, BEST_BID_WITHOUT_OURS), 99.0);
 }
 
 #[test]

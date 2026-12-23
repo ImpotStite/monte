@@ -76,12 +76,12 @@ instrument's order book.
 
 | Signal | Description |
 | --- | --- |
-| [`Midpoint`](midpoint.md) | Best bid/ask midpoint: `(best_bid + best_ask) / 2`. |
+| [`Midpoint`](midpoint.md) | Best bid/ask midpoint: `(best_bid + best_ask) / 2`, optionally excluding this strategy's own resting orders. |
 | [`Microprice`](microprice.md) | Best-level quantity-weighted midpoint, optionally excluding this strategy's own resting orders. |
 | [`PriceForSize`](price-for-size.md) | Average fill price (VWAP) to execute a target base quantity, with optional `max_depth_bps`. |
 | [`PriceForNotional`](price-for-notional.md) | Average fill price (VWAP) to execute a target quote notional, with optional `max_depth_bps`. |
 | [`PriceForRestingQuantity`](price-for-resting-quantity.md) | Depth price inferred by walking opposite-side liquidity for the quantity resting on the inside levels. |
-| [`BookField`](book-field.md) | Price, quantity, or AMM curve range (`near_price`, `far_price`) at a zero-indexed aggregate book level. |
+| [`BookField`](book-field.md) | Price, quantity, or AMM curve range (`near_price`, `far_price`) at a zero-indexed aggregate book level, optionally excluding this strategy's own resting orders. |
 | [`PassiveOFIImpulse`](passive-ofi-impulse.md) | Packet-local passive order-flow imbalance impulse (net near-touch book additions minus cancellations, optionally excluding same-packet trades). |
 
 ## Trade And Metadata Signals

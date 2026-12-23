@@ -14,6 +14,7 @@ zero-indexed aggregate order book level for one instrument.
 | `side` | `str` | required | `"bid"` or `"ask"` |
 | `field` | `str` | required | `"price"`, `"quantity"`, `"near_price"`, or `"far_price"` |
 | `level` | `int` | `0` | Zero-based aggregate book level (`>= 0`) |
+| `exclude_own_orders` | `bool` | `false` | If `true`, reads the book without this strategy's own resting orders. `price` and `quantity` only |
 
 ## Behavior And Validity
 
@@ -32,8 +33,15 @@ zero-indexed aggregate order book level for one instrument.
   On these pools, `field="price"` emits the conservative full-level boundary
   price a taker receives after pool fees. Only UNIV3, UNIV4, and SLIPSTREAM
   levels carry curve ranges.
+- **Excluding own orders (`exclude_own_orders=true`):** our quantity is taken off
+  each level first and a level left empty is skipped, as in
+  [`Microprice`](microprice.md#behavior-and-validity), so `level` counts the
+  levels holding someone else's quantity. Recorded books never show our orders,
+  so offline both settings give the same value.
 - **Invalid when:**
   - The requested `level` does not exist on `side`.
+  - With `exclude_own_orders=true`, reaching the requested level would require
+    skipping 16 or more levels occupied entirely by our orders.
   - `field` is `near_price` or `far_price` and the level has no AMM curve
     range.
 

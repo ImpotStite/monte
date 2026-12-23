@@ -5,6 +5,7 @@ mod blockchain_attr;
 mod bollinger_band;
 mod book_field;
 mod book_price;
+mod book_signal;
 mod candle_field;
 mod cond;
 mod constant;

@@ -4,6 +4,7 @@ from monte.signals import (
     Accumulator,
     Aggregate,
     BollingerBand,
+    BookField,
     Cond,
     Constant,
     EMA,
@@ -23,6 +24,27 @@ from monte.signals import (
 
 
 class SignalDependencyTests(unittest.TestCase):
+    def test_exclude_own_orders_is_a_different_signal_only_when_set(self) -> None:
+        name = "BINANCE.BTCUSDTP"
+        for plain, excluding in (
+            (Midpoint(name), Midpoint(name, exclude_own_orders=True)),
+            (
+                BookField(name, "bid", "price"),
+                BookField(name, "bid", "price", exclude_own_orders=True),
+            ),
+        ):
+            with self.subTest(signal=plain.name):
+                # Left out when unset, so existing signal IDs stay the same.
+                self.assertNotIn("exclude_own_orders", plain.params)
+                self.assertIs(excluding.params["exclude_own_orders"], True)
+                self.assertNotEqual(plain.id, excluding.id)
+                self.assertEqual(
+                    deserialize_signal(excluding.id, [excluding.to_json()]), excluding
+                )
+
+        with self.assertRaisesRegex(ValueError, "'price' and 'quantity' only"):
+            BookField(name, "bid", "near_price", exclude_own_orders=True)
+
     def test_dependencies_require_signal_instances(self) -> None:
         price = Midpoint("KURU2.MONUSDC")
         clock = TimeClock(1)

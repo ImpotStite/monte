@@ -7,17 +7,30 @@ from .signal import Signal
 
 @dataclass(frozen=True)
 class Midpoint(Signal):
-    """Best-bid/best-ask midpoint signal for one instrument."""
+    """Best-bid/best-ask midpoint signal for one instrument.
 
-    def __init__(self, instrument: str) -> None:
-        super().__init__(name="Midpoint", params={"instrument": instrument})
+    With `exclude_own_orders`, a live strategy reads the best prices without
+    its own resting orders, as `Microprice` does.
+    """
+
+    def __init__(self, instrument: str, exclude_own_orders: bool = False) -> None:
+        params: dict[str, object] = {"instrument": instrument}
+        # Omitted when False so existing signal ids are unchanged.
+        if exclude_own_orders:
+            params["exclude_own_orders"] = True
+        super().__init__(name="Midpoint", params=params)
 
     @property
     def instrument(self) -> str:
         return str(self.params["instrument"])
 
+    @property
+    def exclude_own_orders(self) -> bool:
+        return bool(self.params.get("exclude_own_orders", False))
+
     def _readable_str(self) -> str:
-        return f"Midpoint({self.instrument})"
+        suffix = ", exclude_own_orders" if self.exclude_own_orders else ""
+        return f"Midpoint({self.instrument}{suffix})"
 
     @property
     def required_instruments(self) -> set[str]:
@@ -59,7 +72,11 @@ class Microprice(Signal):
 
 @dataclass(frozen=True)
 class BookField(Signal):
-    """Book field signal for a bid or ask price/quantity level."""
+    """Book field signal for a bid or ask price/quantity level.
+
+    With `exclude_own_orders`, a live strategy reads the level without its own
+    resting orders, as `Microprice` does.
+    """
 
     def __init__(
         self,
@@ -67,6 +84,7 @@ class BookField(Signal):
         side: str,
         field: str,
         level: int = 0,
+        exclude_own_orders: bool = False,
     ) -> None:
         if side not in {"bid", "ask"}:
             raise ValueError("side must be 'bid' or 'ask'")
@@ -78,15 +96,20 @@ class BookField(Signal):
             )
         if level < 0:
             raise ValueError("level must be non-negative")
-        super().__init__(
-            name="BookField",
-            params={
-                "instrument": instrument,
-                "side": side,
-                "field": field,
-                "level": level,
-            },
-        )
+        if exclude_own_orders and field not in {"price", "quantity"}:
+            raise ValueError(
+                "exclude_own_orders applies to 'price' and 'quantity' only"
+            )
+        params: dict[str, object] = {
+            "instrument": instrument,
+            "side": side,
+            "field": field,
+            "level": level,
+        }
+        # Omitted when False so existing signal ids are unchanged.
+        if exclude_own_orders:
+            params["exclude_own_orders"] = True
+        super().__init__(name="BookField", params=params)
 
     @property
     def instrument(self) -> str:
@@ -104,10 +127,15 @@ class BookField(Signal):
     def level(self) -> int:
         return int(self.params["level"])
 
+    @property
+    def exclude_own_orders(self) -> bool:
+        return bool(self.params.get("exclude_own_orders", False))
+
     def _readable_str(self) -> str:
+        suffix = ", exclude_own_orders" if self.exclude_own_orders else ""
         return (
             "BookField("
-            f"{self.instrument}, {self.side}.{self.field}[{self.level}]"
+            f"{self.instrument}, {self.side}.{self.field}[{self.level}]{suffix}"
             ")"
         )
 
