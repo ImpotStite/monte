@@ -118,6 +118,28 @@
   `wallet_telemetry`, and `wallet_balances`. These matches are exhaustive, so
   the compiler finds them, but check each one's meaning, not just that it
   compiles.
+- Test the venue's recovery policy against a fake account whose state is
+  independent of worker events. For every policy, lose a placement reply,
+  replay missed fills, and lose a cancel reply both before and after the
+  cancel takes effect. Verify that no placement is duplicated, each fill is
+  counted once, late acknowledgments cannot reopen terminal orders, and
+  unresolved exposure blocks trading. Exercise shutdown during failed reads.
+  - **Preserve resting orders.** For workers like Extended and Travix that
+    recover by client order ID and refuse cancels locally during recovery,
+    implement `Fixture` from `crates/venues/src/recovery_conformance.rs` and
+    register `recovery_suite!(YourServer, preserve_resting)`. The suite checks
+    that a still-open order can be canceled again, local refusals have no
+    send timestamps, and shutdown clears resting orders. Run it with
+    `cargo test -p monte-venues --lib recovery_conformance`.
+  - **Cancel on reconnect.** For workers like Hyperliquid and Lighter, test
+    that the sweep covers the intended orders, including pending cancels.
+    Check fills during cancellation and confirm settlement before resuming.
+    A cancel covered by the sweep can succeed without a separate send.
+  - **On-chain recovery.** Test the evidence needed for finality. For KURU2
+    Relay, an empty slot while a signed intent can still land is insufficient
+    to settle the placement.
+  - Keep protocol-specific checks, including cancellation timer refreshes,
+    in the venue tests. Add shared scenarios to the suite for their policy.
 - Test against a fake venue in the venue's crate: replies, rejects, fills,
   reconnect recovery, and the startup and shutdown cancels, including any
   signing checked byte for byte against the venue's reference SDK. Add a

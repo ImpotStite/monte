@@ -54,6 +54,8 @@ fn cancel_req(id: &str, side: Side) -> CancelOrderRequest {
 
 #[derive(Default)]
 struct FakeState {
+    ws_tx: Option<mpsc::UnboundedSender<WsCtrl>>,
+    account: Option<crate::recovery_conformance::Account>,
     open_orders: Vec<Value>,
     order_history: Vec<Value>,
     history_reads: usize,
@@ -89,7 +91,7 @@ struct FakeServer {
     base_http: String,
     base_ws: String,
     state: Arc<Mutex<FakeState>>,
-    ws_push_tx: mpsc::UnboundedSender<WsCtrl>,
+    _shutdown: tokio::sync::oneshot::Sender<()>,
 }
 
 enum WsCtrl {
@@ -101,8 +103,7 @@ enum WsCtrl {
 impl FakeServer {
     fn start(initial: FakeState) -> Self {
         let state = Arc::new(Mutex::new(initial));
-        let (ws_push_tx, ws_push_rx) = mpsc::unbounded_channel::<WsCtrl>();
-        let ws_push_rx = Arc::new(tokio::sync::Mutex::new(ws_push_rx));
+        let (shutdown, mut stop) = tokio::sync::oneshot::channel();
         let (ports_tx, ports_rx) = std::sync::mpsc::sync_channel::<(u16, u16)>(1);
         let thread_state = Arc::clone(&state);
 
@@ -149,6 +150,12 @@ impl FakeServer {
                                 }
                             }
 
+                            if method == "DELETE"
+                                && let Some(id) = path.strip_prefix("/api/v1/user/order?externalId=")
+                                && st.lock().unwrap().account.as_mut().is_some_and(|a| a.cancel(id, true))
+                            {
+                                return; // Drop the HTTP reply.
+                            }
                             let (code, resp_body) = handle_http(method, path, body_str, &st);
                             let response = format!(
                                 "HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -160,14 +167,19 @@ impl FakeServer {
                     }
                 });
 
-                let rx_shared = Arc::clone(&ws_push_rx);
-                while let Ok((stream, _)) = ws_listener.accept().await {
-                    let rx_shared = Arc::clone(&rx_shared);
+                loop {
+                    let Ok((stream, _)) = (tokio::select! {
+                        result = ws_listener.accept() => result,
+                        _ = &mut stop => break,
+                    }) else { break };
+                    // Install a fresh queue before the handshake can complete.
+                    // An old socket may still be draining during reconnect.
+                    let (tx, mut rx) = mpsc::unbounded_channel();
+                    thread_state.lock().unwrap().ws_tx = Some(tx);
                     tokio::spawn(async move {
                         let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
                             return;
                         };
-                        let mut rx = rx_shared.lock().await;
                         loop {
                             tokio::select! {
                                 ctrl = rx.recv() => {
@@ -203,7 +215,7 @@ impl FakeServer {
             base_http: format!("http://127.0.0.1:{http_port}"),
             base_ws: format!("ws://127.0.0.1:{ws_port}"),
             state,
-            ws_push_tx,
+            _shutdown: shutdown,
         }
     }
 
@@ -222,11 +234,16 @@ impl FakeServer {
     }
 
     fn push_ws(&self, v: Value) {
-        let _ = self.ws_push_tx.send(WsCtrl::Send(v.to_string()));
+        self.send_ws(WsCtrl::Send(v.to_string()));
     }
 
     fn close_ws(&self) {
-        let _ = self.ws_push_tx.send(WsCtrl::Close);
+        self.send_ws(WsCtrl::Close);
+    }
+
+    fn send_ws(&self, command: WsCtrl) {
+        let tx = self.state.lock().unwrap().ws_tx.clone().expect("WS connected");
+        tx.send(command).expect("current WS closed");
     }
 }
 
@@ -303,6 +320,15 @@ fn handle_http(method: &str, path: &str, body: &str, state: &Arc<Mutex<FakeState
         return (200, json!({"status": "OK", "data": st.order_history}).to_string());
     }
     if method == "GET" && path.starts_with("/api/v1/user/orders") {
+        if let Some(account) = &mut st.account {
+            if account.fail_read() {
+                return (503, "unavailable".to_owned());
+            }
+            st.open_orders = account.snapshot().map(|(id, client)| json!({
+                "id": id.parse::<u64>().unwrap(), "externalId": client,
+                "market": "BTC-USD", "status": "NEW"
+            })).into_iter().collect();
+        }
         let response = json!({"status": "OK", "data": st.open_orders}).to_string();
         if let Some(order) = st.hidden_order.take() {
             st.open_orders.push(order);
@@ -343,6 +369,9 @@ fn handle_http(method: &str, path: &str, body: &str, state: &Arc<Mutex<FakeState
         return (200, json!({"status": "OK"}).to_string());
     }
     if method == "POST" && path == "/api/v1/user/order/massCancel" {
+        if let Some(account) = &mut st.account {
+            account.open = false;
+        }
         st.mass_cancel_count += 1;
         st.open_orders.retain(|o| o["market"] != "BTC-USD");
         return (200, json!({"status": "OK"}).to_string());
@@ -357,6 +386,18 @@ fn handle_http(method: &str, path: &str, body: &str, state: &Arc<Mutex<FakeState
         st.placed_bodies.push(parsed);
         st.next_venue_id += 1;
         let vid = st.next_venue_id;
+        if let Some(account) = &mut st.account {
+            if let Some((id, client)) = account.place(vid.to_string(), ext_id) {
+                let trade = json!({
+                    "id": 777, "market": "BTC-USD", "orderId": id.parse::<u64>().unwrap(),
+                    "externalOrderId": client, "side": "BUY", "price": "50000", "qty": "0.002",
+                    "fee": "0", "tradeType": "TRADE", "createdTime": 1700000001000u64, "isTaker": false
+                });
+                st.trades.push(trade);
+                st.positions = vec![json!({"market": "BTC-USD", "side": "LONG", "size": "0.002"})];
+            }
+            return (503, json!({"status": "ERROR", "error": {"code": 503, "message": "gateway"}}).to_string());
+        }
         if let Some(status) = st.spot_status_before_trade {
             let mut order = json!({
                 "id": vid, "externalId": ext_id, "market": "BTC-USD", "status": status
@@ -567,7 +608,7 @@ fn liquidation_queued_during_ambiguous_submit_stops_before_reconnect() {
     arrived_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     push_liquidation(&server);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    server.ws_push_tx.send(WsCtrl::Flushed(tx)).unwrap();
+    server.send_ws(WsCtrl::Flushed(tx));
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
     release_tx.send(()).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -1424,3 +1465,38 @@ fn submits_queued_during_reconnect_dms_rearm_are_refused() {
     assert_eq!(server.state.lock().unwrap().placed_bodies.len(), 1);
     assert!(venue.check_health().is_ok());
 }
+
+impl crate::recovery_conformance::Fixture for FakeServer {
+    fn connect() -> (Self, crate::WorkerVenue) {
+        let server = Self::start(Default::default());
+        let (venue, _) = connect_extended_live_venue(server.config()).unwrap();
+        server.state.lock().unwrap().account = Some(Default::default());
+        (server, venue)
+    }
+
+    fn disconnect(&self) {
+        self.close_ws();
+    }
+
+    fn order_update(&self, venue_id: &str, client_id: &str, canceled: bool) {
+        self.push_ws(json!({
+            "type": "ORDER",
+            "data": {"orders": [{
+                "id": venue_id.parse::<u64>().unwrap(), "externalId": client_id,
+                "market": "BTC-USD", "side": "BUY",
+                "status": if canceled { "CANCELLED" } else { "NEW" },
+                "updatedTime": 1700000000100u64
+            }]}
+        }));
+    }
+
+    fn buy(id: &str) -> SubmitOrderRequest {
+        submit_req(id, Side::Buy, 50000.0, 0.002, true)
+    }
+
+    fn account<R>(&self, f: impl FnOnce(&mut crate::recovery_conformance::Account) -> R) -> R {
+        f(self.state.lock().unwrap().account.as_mut().unwrap())
+    }
+}
+
+crate::recovery_conformance::recovery_suite!(FakeServer, preserve_resting);

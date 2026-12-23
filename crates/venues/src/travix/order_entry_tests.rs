@@ -38,6 +38,7 @@ fn btc_def() -> MarketDefinition {
 
 #[derive(Default)]
 struct FakeState {
+    account: Option<crate::recovery_conformance::Account>,
     next_order_id: u64,
     position_reads: usize,
     delay_after_gateway_error: bool,
@@ -100,7 +101,7 @@ impl FakeTravixServer {
                     }
                 });
 
-                while shutdown_rx.try_recv().is_err() {
+                while matches!(shutdown_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
             });
@@ -243,6 +244,16 @@ async fn handle_http(mut stream: TcpStream, state: Arc<Mutex<FakeState>>) {
         ),
         ("GET", "/api/v1/order") => {
             let mut st = state.lock().unwrap();
+            if let Some(account) = &mut st.account {
+                if account.fail_read() {
+                    return; // Close before sending the snapshot.
+                }
+                st.open_orders = account.snapshot().map(|(id, client)| (id.clone(), json!({
+                    "orderId": id, "clientOrderId": client, "pairName": "BTC-USDC",
+                    "contractPairId": 1, "side": 1, "price": "50000", "quantity": "0.002",
+                    "filledQuantity": "0", "status": 0
+                }))).into_iter().collect();
+            }
             let orders: Vec<Value> = st.open_orders.values().cloned().collect();
             if let Some((id, order)) = st.hidden_order.take() {
                 st.open_orders.insert(id, order);
@@ -285,7 +296,18 @@ async fn handle_http(mut stream: TcpStream, state: Arc<Mutex<FakeState>>) {
                     "filledQuantity": "0",
                     "status": 0
                 });
-                if st.delay_after_gateway_error {
+                if let Some(account) = &mut st.account {
+                    if let Some((id, _)) = account.place(oid, cid) {
+                        let trade = json!({
+                            "trade_id": "777", "order_id": id, "pair_name": "BTC-USDC",
+                            "price": "50000", "quantity": "0.002", "actual_fee": "0",
+                            "actual_rebate": "0", "created_at": 1_765_490_002_000i64
+                        });
+                        st.trades.push(trade);
+                        st.positions = vec![json!({"pair_name": "BTC-USDC", "side": 1, "quantity": "0.002"})];
+                    }
+                    ("502 Bad Gateway", json!({"error": {"code": 502, "message": "gateway"}}))
+                } else if st.delay_after_gateway_error {
                     if st.cancel_during_recovery {
                         st.trades.push(json!({
                             "trade_id": "partial", "order_id": oid, "client_order_id": cid,
@@ -313,6 +335,9 @@ async fn handle_http(mut stream: TcpStream, state: Arc<Mutex<FakeState>>) {
         ("DELETE", p) if p.starts_with("/api/v1/order/") => {
             let oid = p.trim_start_matches("/api/v1/order/").to_string();
             let mut st = state.lock().unwrap();
+            if st.account.as_mut().is_some_and(|a| a.cancel(&oid, false)) {
+                return; // Drop the HTTP reply.
+            }
             st.canceled_ids.push(oid.clone());
             if !st.cancel_during_recovery {
                 st.open_orders.remove(&oid);
@@ -1276,3 +1301,40 @@ fn a_strategy_ioc_is_sent_as_ioc() {
     };
     assert_eq!(orders.prepare_submit(&ioc).unwrap().time_in_force, 2);
 }
+
+impl crate::recovery_conformance::Fixture for FakeTravixServer {
+    fn connect() -> (Self, crate::WorkerVenue) {
+        let server = Self::start(Default::default());
+        let signer = TravixSigner::from_private_key_hex(TEST_KEY).unwrap();
+        let limits = RecoveryLimits { poll: Duration::from_millis(20), ..Default::default() };
+        let venue = spawn_live_venue_with(test_config(&server), signer, limits).unwrap();
+        server.state.lock().unwrap().account = Some(Default::default());
+        (server, venue)
+    }
+
+    fn disconnect(&self) {
+        self.drop_ws();
+    }
+
+    fn order_update(&self, venue_id: &str, client_id: &str, canceled: bool) {
+        self.push_ws(json!({
+            "type": "channel_data", "channel": "v1_orders/42",
+            "contents": {
+                "order_id": venue_id, "client_order_id": client_id,
+                "pair_id": 1, "pair_name": "BTC-USDC",
+                "status": if canceled { 3 } else { 0 },
+                "updated_at": 1_765_490_001_000i64
+            }
+        }));
+    }
+
+    fn buy(id: &str) -> SubmitOrderRequest {
+        submit_req(id, Side::Buy, 50000.0, 0.002, true)
+    }
+
+    fn account<R>(&self, f: impl FnOnce(&mut crate::recovery_conformance::Account) -> R) -> R {
+        f(self.state.lock().unwrap().account.as_mut().unwrap())
+    }
+}
+
+crate::recovery_conformance::recovery_suite!(FakeTravixServer, preserve_resting);
