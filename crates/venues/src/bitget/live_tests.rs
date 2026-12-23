@@ -586,10 +586,15 @@ fn every_request_is_timed_sent_or_not() {
     live.venue.replace(replace).unwrap();
     live.wait("child rejected InvalidOrder");
     live.cancel(&["ok"]);
-    let mut timings = crate::worker::wait_for_timings(&mut live.venue, 4);
-    timings.sort();
-    let sent = [("bad", false), ("child", false), ("ok", true), ("ok", true)];
-    assert_eq!(timings, sent.map(|(id, sent)| (id.to_owned(), sent)));
+    crate::worker::assert_timings_unordered(
+        &mut live.venue,
+        [
+            ("bad", false),
+            ("child", false),
+            ("ok", true),
+            ("ok", true),
+        ],
+    );
 }
 
 /// Past the `batch-cancel` cap cancels go one by one at once, and a cap on all

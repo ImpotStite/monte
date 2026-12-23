@@ -1195,24 +1195,15 @@ fn every_request_is_timed_sent_or_not() {
         .unwrap();
     let _ = wait_for_events(&mut venue, 1);
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut timings = Vec::new();
-    while timings.len() < 4 && Instant::now() < deadline {
-        timings.extend(venue.poll_action_lifecycle_timestamps());
-        if timings.len() < 4 {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-    assert_eq!(timings.len(), 4);
-    assert_eq!(timings[0].internal_order_id.as_str(), "t_local_reject");
-    assert!(timings[0].timing.send_start_ts.is_none());
-    assert_eq!(timings[1].internal_order_id.as_str(), "t_sent");
-    assert!(timings[1].timing.send_start_ts.is_some());
-    assert!(timings[1].timing.send_done_ts.is_some());
-    assert_eq!(timings[2].internal_order_id.as_str(), "t_sent");
-    assert!(timings[2].timing.send_start_ts.is_some());
-    assert_eq!(timings[3].internal_order_id.as_str(), "t_unknown_cxl");
-    assert!(timings[3].timing.send_start_ts.is_none());
+    crate::worker::assert_timings(
+        &mut venue,
+        [
+            ("t_local_reject", false),
+            ("t_sent", true),
+            ("t_sent", true),
+            ("t_unknown_cxl", false),
+        ],
+    );
     assert_eq!(venue.name(), "Binance");
 }
 

@@ -1190,23 +1190,14 @@ fn every_request_is_timed_sent_or_not() {
     });
     assert!(!cancel_events.is_empty());
 
-    let timings = venue.poll_action_lifecycle_timestamps();
-    let bad_timing = timings
-        .iter()
-        .find(|t| t.internal_order_id.as_str() == "bad1")
-        .expect("bad1 must be timed");
-    assert!(bad_timing.timing.send_start_ts.is_none());
-
-    let ok_timings: Vec<_> = timings
-        .iter()
-        .filter(|t| t.internal_order_id.as_str() == "ok1")
-        .collect();
-    // Both submit and cancel of ok1 must be timed with send timestamps.
-    assert_eq!(ok_timings.len(), 2, "timings: {ok_timings:?}");
-    for t in ok_timings {
-        assert!(t.timing.send_start_ts.is_some());
-        assert!(t.timing.send_done_ts.is_some());
-    }
+    crate::worker::assert_timings_unordered(
+        &mut venue,
+        [
+            ("bad1", false),
+            ("ok1", true),
+            ("ok1", true),
+        ],
+    );
 }
 
 #[test]

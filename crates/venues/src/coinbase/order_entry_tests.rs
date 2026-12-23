@@ -3,7 +3,7 @@ use super::signing::CoinbaseSigner;
 use monte_core::{InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, VenueOrderId};
 use monte_execution::{
     CancelOrderRequest, ExecutionVenue, OrderEvent, RejectReason, ReplaceOrderRequest,
-    SubmitOrderRequest, TimedActionLifecycle,
+    SubmitOrderRequest,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -488,19 +488,6 @@ fn wait_events(venue: &mut crate::WorkerVenue, min_count: usize) -> Vec<OrderEve
     collected
 }
 
-fn wait_timings(venue: &mut crate::WorkerVenue, min_count: usize) -> Vec<TimedActionLifecycle> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut collected = Vec::new();
-    while collected.len() < min_count && Instant::now() < deadline {
-        collected.extend(venue.poll_action_lifecycle_timestamps());
-        if collected.len() >= min_count {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    collected
-}
-
 fn submit_req(id: &str, side: Side, price: f64, qty: f64, post_only: bool) -> SubmitOrderRequest {
     SubmitOrderRequest {
         timestamp: 0,
@@ -872,25 +859,16 @@ fn every_request_is_timed_sent_or_not() {
         .expect("t-sent accepted");
     venue.cancel(cancel_req("t-sent", Some(venue_id))).unwrap();
 
-    let timings = wait_timings(&mut venue, 5);
-    assert_eq!(timings.len(), 5);
-    let mut by_id: HashMap<String, Vec<TimedActionLifecycle>> = HashMap::new();
-    for t in timings {
-        by_id
-            .entry(t.internal_order_id.as_str().to_owned())
-            .or_default()
-            .push(t);
-    }
-
-    assert_eq!(by_id["t-local"][0].timing.send_start_ts, None);
-    assert_eq!(by_id["t-rep"][0].timing.send_start_ts, None);
-    assert_eq!(by_id["t-missing"][0].timing.send_start_ts, None);
-    assert_eq!(by_id["t-sent"].len(), 2, "both submit and cancel timed");
-    for entry in &by_id["t-sent"] {
-        let start = entry.timing.send_start_ts.unwrap();
-        let done = entry.timing.send_done_ts.unwrap();
-        assert!(start <= done);
-    }
+    crate::worker::assert_timings_unordered(
+        &mut venue,
+        [
+            ("t-local", false),
+            ("t-sent", true),
+            ("t-rep", false),
+            ("t-missing", false),
+            ("t-sent", true),
+        ],
+    );
 }
 
 #[test]

@@ -707,21 +707,15 @@ fn every_request_is_timed_sent_or_not() {
     ));
 
     let _ = wait_for_ws_method(&fake.state, "add_order");
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut timed = Vec::new();
-    while timed.len() < 4 && Instant::now() < deadline {
-        timed.extend(venue.poll_action_lifecycle_timestamps());
-        if timed.len() < 4 {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-    assert_eq!(timed.len(), 4, "every request must be timed: {timed:?}");
-    let good = timed
-        .iter()
-        .find(|t| t.internal_order_id.as_str() == "good-1")
-        .unwrap();
-    assert!(good.timing.send_start_ts.is_some());
-    assert!(good.timing.send_done_ts.is_some());
+    crate::worker::assert_timings_unordered(
+        &mut venue,
+        [
+            ("bad-tick", false),
+            ("too-small", false),
+            ("missing", false),
+            ("good-1", true),
+        ],
+    );
 }
 
 #[test]

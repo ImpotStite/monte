@@ -215,8 +215,7 @@ fn ioc_swap_fills_and_reports_pre_fee_price_and_positive_fee() {
     }
 }
 
-#[test]
-fn limit_order_auto_burns_when_pool_swap_crosses_far_edge_and_credits_rebate() {
+fn resting_v3_buy(id: &str) -> ClmmExecutionVenue<FakeTransport> {
     let params = v3_params();
     let pool_hash_hex = params.target.pool_key_hash_hex();
     let instrument = params.instrument.clone();
@@ -226,7 +225,7 @@ fn limit_order_auto_burns_when_pool_swap_crosses_far_edge_and_credits_rebate() {
     venue
         .submit(submit_req(
             &instrument,
-            "lim-1",
+            id,
             Side::Buy,
             TimeInForce::Gtc,
             0.025,
@@ -245,7 +244,7 @@ fn limit_order_auto_burns_when_pool_swap_crosses_far_edge_and_credits_rebate() {
             address: address_hex(&EXECUTOR),
             topics: vec![
                 event_topic_hex(LIMIT_PLACED_SIG),
-                pool_hash_hex.clone(),
+                pool_hash_hex,
                 topic_u64(1),
             ],
             data: words_hex(&[
@@ -262,6 +261,13 @@ fn limit_order_auto_burns_when_pool_swap_crosses_far_edge_and_credits_rebate() {
     let placed_events = venue.poll();
     assert_eq!(placed_events.len(), 1);
     assert!(matches!(&placed_events[0], OrderEvent::Accepted { .. }));
+    venue
+}
+
+#[test]
+fn limit_order_auto_burns_when_pool_swap_crosses_far_edge_and_credits_rebate() {
+    let mut venue = resting_v3_buy("lim-1");
+    let pool_hash_hex = venue.params().target.pool_key_hash_hex();
 
     // Another trader's Swap pushes the pool tick strictly below tick_lower (-330_000)
     venue.transport_mut().push_receipt(ChainReceipt {
@@ -399,8 +405,7 @@ fn pending_replace() -> ClmmExecutionVenue<FakeTransport> {
     venue
 }
 
-#[test]
-fn cancel_all_after_reverted_replace_expires_the_restored_parent() {
+fn cancel_after_reverted_replace(base_remaining: u128, quote_received: u128) -> Vec<OrderEvent> {
     let mut venue = pending_replace();
     let params = v4_params();
     venue
@@ -433,8 +438,8 @@ fn cancel_all_after_reverted_replace_expires_the_restored_parent() {
                 topic_u64(1),
             ],
             data: words_hex(&[
-                uint_word(50_000_000_000_000_000_000),
-                uint_word(0),
+                uint_word(base_remaining),
+                uint_word(quote_received),
                 uint_word(0),
                 uint_word(0),
             ]),
@@ -442,7 +447,13 @@ fn cancel_all_after_reverted_replace_expires_the_restored_parent() {
             removed: false,
         }],
     });
-    assert!(matches!(venue.try_poll().unwrap().as_slice(), [
+    venue.try_poll().unwrap()
+}
+
+#[test]
+fn cancel_all_after_reverted_replace_expires_the_restored_parent() {
+    let events = cancel_after_reverted_replace(50_000_000_000_000_000_000, 0);
+    assert!(matches!(events.as_slice(), [
         OrderEvent::CancelRejected { reason: RejectReason::BatchRolledBack, .. },
         OrderEvent::Rejected { .. },
         OrderEvent::Expired { internal_order_id, .. }
@@ -451,50 +462,8 @@ fn cancel_all_after_reverted_replace_expires_the_restored_parent() {
 
 #[test]
 fn cancel_all_after_reverted_replace_expires_partially_filled_restored_parent() {
-    let mut venue = pending_replace();
-    let params = v4_params();
-    venue
-        .cancel_all(vec![CancelOrderRequest {
-            timestamp: 3_100,
-            internal_order_id: InternalOrderId::from("lim-2"),
-            venue_order_id: None,
-            actor_id: ActorId::from("actor"),
-            instrument: params.instrument,
-            side: Side::Sell,
-        }])
-        .unwrap();
-    let replace_tx = venue.transport().sent[1].0.clone();
-    let cancel_tx = venue.transport().sent[2].0.clone();
-    venue.transport_mut().push_receipt(ChainReceipt {
-        transaction_hash: replace_tx,
-        timestamp: 4_000,
-        success: false,
-        logs: vec![],
-    });
-    // Restored parent (deposited 50 base) partially filled for 10 base (40 base
-    // remaining, 0.30 USDC received) when cancelAll burned it.
-    venue.transport_mut().push_receipt(ChainReceipt {
-        transaction_hash: cancel_tx,
-        timestamp: 4_001,
-        success: true,
-        logs: vec![ChainLog {
-            address: address_hex(&EXECUTOR),
-            topics: vec![
-                event_topic_hex(LIMIT_CANCELED_SIG),
-                params.target.pool_key_hash_hex(),
-                topic_u64(1),
-            ],
-            data: words_hex(&[
-                uint_word(40_000_000_000_000_000_000),
-                uint_word(300_000),
-                uint_word(0),
-                uint_word(0),
-            ]),
-            log_index: "0x0".to_owned(),
-            removed: false,
-        }],
-    });
-    let events = venue.try_poll().unwrap();
+    // The restored parent filled 10 of 50 base for 0.30 USDC.
+    let events = cancel_after_reverted_replace(40_000_000_000_000_000_000, 300_000);
     assert!(
         matches!(
             events.as_slice(),
@@ -628,47 +597,9 @@ fn limit_rejected_post_only_would_cross_maps_to_expected_reject() {
 
 #[test]
 fn burn_settlement_clamps_rounding_overfill_to_order_quantity() {
-    let params = v3_params();
-    let pool_hash_hex = params.target.pool_key_hash_hex();
-    let instrument = params.instrument.clone();
-    let mut venue = ClmmExecutionVenue::new(FakeTransport::default(), params).unwrap();
-
-    venue
-        .submit(submit_req(
-            &instrument,
-            "lim-over",
-            Side::Buy,
-            TimeInForce::Gtc,
-            0.025,
-            100.0,
-            true,
-        ))
-        .unwrap();
-    let place_tx = venue.transport().sent[0].0.clone();
-    venue.transport_mut().push_receipt(ChainReceipt {
-        transaction_hash: place_tx,
-        timestamp: 2_000,
-        success: true,
-        logs: vec![ChainLog {
-            address: address_hex(&EXECUTOR),
-            topics: vec![
-                event_topic_hex(LIMIT_PLACED_SIG),
-                pool_hash_hex.clone(),
-                topic_u64(1),
-            ],
-            data: words_hex(&[
-                int_word(-323_280),
-                int_word(-323_220),
-                uint_word(1_000_000),
-                uint_word(0),
-                uint_word(2_500_000),
-            ]),
-            log_index: "0x0".to_owned(),
-            removed: false,
-        }],
-    });
-    let _ = venue.poll();
-
+    let mut venue = resting_v3_buy("lim-over");
+    let pool_hash_hex = venue.params().target.pool_key_hash_hex();
+    let instrument = venue.params().instrument.clone();
     venue
         .cancel(CancelOrderRequest {
             timestamp: 3_000,

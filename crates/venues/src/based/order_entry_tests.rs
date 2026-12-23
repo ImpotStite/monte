@@ -5,7 +5,7 @@ use super::Category;
 use super::live::{
     BasedLiveConfig, RecoveryLimits, spawn_live_venue_configured, spawn_live_venue_with,
 };
-use crate::worker::{WorkerVenue, wait_for_timings};
+use crate::worker::WorkerVenue;
 use futures_util::{SinkExt, StreamExt};
 use monte_core::{ActorId, InstrumentId, InternalOrderId, OrderType, Side, TimeInForce};
 use monte_execution::{
@@ -798,15 +798,14 @@ fn every_request_is_timed_sent_or_not() {
     venue.cancel(cancel_req("good1", Side::Buy)).unwrap();
     let _ = wait_events(&mut venue, 1);
 
-    let timings = wait_for_timings(&mut venue, 4);
-    assert_eq!(
-        timings,
-        vec![
-            ("bad_tick".into(), false),
-            ("good1".into(), true),
-            ("good1".into(), true),
-            ("good1".into(), false),
-        ]
+    crate::worker::assert_timings(
+        &mut venue,
+        [
+            ("bad_tick", false),
+            ("good1", true),
+            ("good1", true),
+            ("good1", false),
+        ],
     );
 
     // Also test disconnect recovery keeps session healthy.

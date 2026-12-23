@@ -988,16 +988,14 @@ fn every_request_is_timed_sent_or_not() {
     assert!(matches!(&events[1], OrderEvent::Rejected { reason: RejectReason::PostOnlyWouldCross(_), .. }));
     assert!(matches!(&events[2], OrderEvent::Accepted { .. }));
 
-    let timed = venue.poll_action_lifecycle_timestamps();
-    assert_eq!(timed.len(), 3, "every request must be timed, sent or not");
-    assert_eq!(timed[0].internal_order_id.as_str(), "bad-tick");
-    assert!(timed[0].timing.send_start_ts.is_none());
-    assert_eq!(timed[1].internal_order_id.as_str(), "cross-po");
-    assert!(timed[1].timing.send_start_ts.is_some());
-    assert!(timed[1].timing.send_done_ts.is_some());
-    assert_eq!(timed[2].internal_order_id.as_str(), "good-1");
-    assert!(timed[2].timing.send_start_ts.is_some());
-    assert!(timed[2].timing.send_done_ts.is_some());
+    crate::worker::assert_timings(
+        &mut venue,
+        [
+            ("bad-tick", false),
+            ("cross-po", true),
+            ("good-1", true),
+        ],
+    );
 
     // 4. Cancel + CancelAll are also timed.
     let venue_id = match &events[2] {
@@ -1009,25 +1007,19 @@ fn every_request_is_timed_sent_or_not() {
         .unwrap();
     let cancel_ev = wait_for_events(&mut venue, 1);
     assert!(matches!(&cancel_ev[0], OrderEvent::CancelAccepted { .. }));
-    let cancel_timed = venue.poll_action_lifecycle_timestamps();
-    assert_eq!(cancel_timed.len(), 1);
-    assert!(cancel_timed[0].timing.send_start_ts.is_some());
-    assert!(cancel_timed[0].timing.send_done_ts.is_some());
+    crate::worker::assert_timings(&mut venue, [("good-1", true)]);
 
     venue
         .submit(submit_req("good-2", Side::Buy, 0.50, 10.0, OrderType::Limit, false))
         .unwrap();
     let _ = wait_for_events(&mut venue, 1);
-    let _ = venue.poll_action_lifecycle_timestamps();
+    crate::worker::assert_timings(&mut venue, [("good-2", true)]);
     venue
         .cancel_all(vec![cancel_req("good-2", None, Side::Buy, 5_000)])
         .unwrap();
     let ca_ev = wait_for_events(&mut venue, 1);
     assert!(matches!(&ca_ev[0], OrderEvent::CancelAccepted { .. }));
-    let ca_timed = venue.poll_action_lifecycle_timestamps();
-    assert_eq!(ca_timed.len(), 1);
-    assert!(ca_timed[0].timing.send_start_ts.is_some());
-    assert!(ca_timed[0].timing.send_done_ts.is_some());
+    crate::worker::assert_timings(&mut venue, [("good-2", true)]);
 }
 
 #[test]

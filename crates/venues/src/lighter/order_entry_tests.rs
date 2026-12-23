@@ -2499,18 +2499,17 @@ fn every_request_is_timed_sent_or_not() {
     }
     assert_eq!(after_window, 2);
 
-    let sent = crate::worker::wait_for_timings(&mut venue, 7);
-    assert_eq!(
-        sent,
+    crate::worker::assert_timings(
+        &mut venue,
         [
-            ("o2".to_owned(), false),
-            ("o2".to_owned(), false),
-            ("o2".to_owned(), false),
-            ("off-tick".to_owned(), false),
-            ("unknown".to_owned(), false),
-            ("w1".to_owned(), true),
-            ("o3".to_owned(), true),
-        ]
+            ("o2", false),
+            ("o2", false),
+            ("o2", false),
+            ("off-tick", false),
+            ("unknown", false),
+            ("w1", true),
+            ("o3", true),
+        ],
     );
 }
 

@@ -3786,7 +3786,6 @@ fn a_burst_of_submits_goes_out_at_once_in_batches() {
 /// order, and those nothing is sent for as soon as that is known.
 #[test]
 fn every_request_is_timed_sent_or_not() {
-    use crate::worker::wait_for_timings;
     let socket = MockSocket::start();
     let api = MockApi::start();
     let mut venue = spawn(live_config(&socket, &api), Duration::from_secs(1)).unwrap();
@@ -3796,7 +3795,7 @@ fn every_request_is_timed_sent_or_not() {
         .submit(submit("r1", Side::Buy, 60_000.0, 0.001))
         .unwrap();
     let place = socket.expect("order");
-    assert_eq!(wait_for_timings(&mut venue, 1), [("r1".to_owned(), true)]);
+    crate::worker::assert_timings(&mut venue, [("r1", true)]);
     socket.send(reply(&place, json!([{"resting": {"oid": 77}}])));
     wait_for(&mut venue, |events| {
         events.iter().any(|event| {
@@ -3810,7 +3809,7 @@ fn every_request_is_timed_sent_or_not() {
         })
         .unwrap();
     socket.expect("batchModify");
-    assert_eq!(wait_for_timings(&mut venue, 1), [("r2".to_owned(), true)]);
+    crate::worker::assert_timings(&mut venue, [("r2", true)]);
 
     // o1's placement goes out first, then its cancel goes out; its second
     // cancel adds nothing, and two requests are refused.
@@ -3824,15 +3823,15 @@ fn every_request_is_timed_sent_or_not() {
         .submit(submit("off-grid", Side::Buy, 60_000.5, 0.001))
         .unwrap();
     venue.cancel(cancel("unknown", Side::Buy)).unwrap();
-    assert_eq!(
-        wait_for_timings(&mut venue, 5),
+    crate::worker::assert_timings(
+        &mut venue,
         [
-            ("o1".to_owned(), true),
-            ("o1".to_owned(), true),
-            ("o1".to_owned(), false),
-            ("off-grid".to_owned(), false),
-            ("unknown".to_owned(), false),
-        ]
+            ("o1", true),
+            ("o1", true),
+            ("o1", false),
+            ("off-grid", false),
+            ("unknown", false),
+        ],
     );
 }
 

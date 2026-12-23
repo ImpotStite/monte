@@ -1136,7 +1136,6 @@ fn the_live_venue_trades_and_replaces() {
 /// nothing is sent for as soon as that is known.
 #[test]
 fn every_request_is_timed_sent_or_not() {
-    use crate::worker::wait_for_timings;
     let mock = MockVenue::start();
     let rest = RestMock::start();
     let mut venue = spawn_live_venue(live_config(&mock.url, &rest), signer()).unwrap();
@@ -1146,7 +1145,7 @@ fn every_request_is_timed_sent_or_not() {
         .submit(submit("o1", Side::Buy, 65000.5, 0.015))
         .unwrap();
     let id = mock.expect("placeOrder")["traderOrderId"].as_u64().unwrap();
-    assert_eq!(wait_for_timings(&mut venue, 1), [("o1".to_owned(), true)]);
+    crate::worker::assert_timings(&mut venue, [("o1", true)]);
 
     // Both cancels wait for o1's placement reply; two requests are refused.
     venue.cancel(cancel("o1", Side::Buy)).unwrap();
@@ -1155,21 +1154,12 @@ fn every_request_is_timed_sent_or_not() {
         .submit(submit("off-grid", Side::Buy, 65000.123456789, 0.015))
         .unwrap();
     venue.cancel(cancel("unknown", Side::Buy)).unwrap();
-    assert_eq!(
-        wait_for_timings(&mut venue, 2),
-        [
-            ("off-grid".to_owned(), false),
-            ("unknown".to_owned(), false)
-        ]
-    );
+    crate::worker::assert_timings(&mut venue, [("off-grid", false), ("unknown", false)]);
     // The reply sends the first cancel; the second adds nothing.
     mock.send(json!({"type": "orderPlaced", "traderOrderId": id, "orderId": 9_001}));
     mock.send(report("Add", id, json!({})));
     mock.expect("cancelOrder");
-    assert_eq!(
-        wait_for_timings(&mut venue, 2),
-        [("o1".to_owned(), true), ("o1".to_owned(), false)]
-    );
+    crate::worker::assert_timings(&mut venue, [("o1", true), ("o1", false)]);
 
     venue
         .submit(submit("o3", Side::Buy, 65000.5, 0.015))
@@ -1177,7 +1167,7 @@ fn every_request_is_timed_sent_or_not() {
     let id = mock.expect("placeOrder")["traderOrderId"].as_u64().unwrap();
     mock.send(json!({"type": "orderPlaced", "traderOrderId": id, "orderId": 9_002}));
     mock.send(report("Add", id, json!({})));
-    assert_eq!(wait_for_timings(&mut venue, 1), [("o3".to_owned(), true)]);
+    crate::worker::assert_timings(&mut venue, [("o3", true)]);
     venue
         .replace(monte_execution::ReplaceOrderRequest {
             cancel: cancel("o3", Side::Buy),
@@ -1185,7 +1175,7 @@ fn every_request_is_timed_sent_or_not() {
         })
         .unwrap();
     mock.expect("placeOrder");
-    assert_eq!(wait_for_timings(&mut venue, 1), [("o4".to_owned(), true)]);
+    crate::worker::assert_timings(&mut venue, [("o4", true)]);
 }
 
 /// Commands queued while reconnecting and drained by `try_recv()` at the end

@@ -721,6 +721,33 @@ pub(crate) fn wait_for_timings(
         .collect()
 }
 
+/// Each request produces one timing, including locally rejected requests.
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn assert_timings<const N: usize>(
+    venue: &mut impl ExecutionVenue,
+    expected: [(&str, bool); N],
+) {
+    assert_eq!(
+        wait_for_timings(venue, N),
+        expected.map(|(id, sent)| (id.to_owned(), sent))
+    );
+}
+
+/// Independent requests may finish out of order. Keep duplicate IDs so that
+/// submitting and cancelling the same order still requires two timings.
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn assert_timings_unordered<const N: usize>(
+    venue: &mut impl ExecutionVenue,
+    mut expected: [(&str, bool); N],
+) {
+    let mut actual = wait_for_timings(venue, N);
+    actual.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(actual, expected.map(|(id, sent)| (id.to_owned(), sent)));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -932,18 +932,12 @@ fn every_request_is_timed_sent_or_not() {
         } if internal_order_id.as_str() == "venue-cross"
     )));
 
-    let timings = venue.poll_action_lifecycle_timestamps();
-    assert!(
-        timings.iter().any(|t| t.internal_order_id.as_str() == "local-bad"),
-        "local reject must still produce an action timing"
-    );
-    assert!(
-        timings.iter().any(|t| {
-            t.internal_order_id.as_str() == "venue-cross"
-                && t.timing.send_start_ts.is_some()
-                && t.timing.send_done_ts.is_some()
-        }),
-        "sent request must record send_start_ts and send_done_ts"
+    crate::worker::assert_timings_unordered(
+        &mut venue,
+        [
+            ("local-bad", false),
+            ("venue-cross", true),
+        ],
     );
 }
 

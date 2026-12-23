@@ -820,18 +820,7 @@ fn every_request_is_timed_sent_or_not() {
     ));
     assert!(matches!(&evs[1], OrderEvent::Accepted { .. }));
 
-    let timings = venue.poll_action_lifecycle_timestamps();
-    let bad = timings
-        .iter()
-        .find(|t| t.internal_order_id.as_str() == "bad-tick")
-        .expect("bad-tick must be timed");
-    assert!(bad.timing.send_start_ts.is_none());
-    let good = timings
-        .iter()
-        .find(|t| t.internal_order_id.as_str() == "good-1")
-        .expect("good-1 must be timed");
-    assert!(good.timing.send_start_ts.is_some());
-    assert!(good.timing.send_done_ts.is_some());
+    crate::worker::assert_timings_unordered(&mut venue, [("bad-tick", false), ("good-1", true)]);
 }
 
 #[test]
