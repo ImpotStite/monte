@@ -1,27 +1,31 @@
 # Feed Validity
 
-- **While any feed in a strategy's config is invalid, the strategy evaluates
-  no Actor and submits no order.** PnL is still marked, the strategy keeps its
-  mode, and it requotes on the first cycle once every feed is valid again.
-- **There are four cases:** not yet seeded (live and replay), stale (live:
-  data more than 30 s old, or nothing at all for 30 s, 90 s on chain; valid
-  again once data arrives under 2 s old), crossed (live and replay: best bid
-  above best ask), and gapped (live: the publisher sequence skips, then a 10 s
-  hold).
-- **Stale, crossed, and gapped feeds cancel every open order;** an unseeded
-  feed leaves resting orders alone.
-- **A feed seeds from a snapshot, or from 30 level updates** on venues that
-  send a snapshot only on subscribe (Coinbase, OKX, Lighter) and Bybit. After
-  seeding, the live runtime ignores recorder book snapshots, except the first
-  after a feed's publisher session changes, which re-seeds it.
-- **A recorder that stops publishing goes stale on the wall clock;** a wrong
-  book that does not cross stays valid.
-- **A strategy can say it does not need a feed's book** (`requires_book:
-  false`): it holds no Actor back unless stale or gapped, and an Actor on
-  its instrument quotes it empty once it has shown any book at all.
+Suppose a strategy offers to buy at $99 and sell at $101. Its connection
+to the market goes quiet. If the market price falls to $95, someone can
+still sell to the strategy at $99. **Stopping new orders alone leaves the
+old orders exposed.**
 
-How each venue's book is built: [Market Data Feeds](market-data-feeds.md).
-Which clock age reads: [Timestamps](../concepts/timestamps.md).
+Monte keeps a local view of each instrument's market data, called a **Feed**.
+If any required feed becomes invalid, the strategy stops making new order
+decisions across **all** its instruments. If a feed goes stale, crosses, or
+loses messages, the strategy also tries to cancel every open order.
+Waiting for the initial book alone does not trigger cancellations.
+
+To understand the checks, follow the data from the trading venue to the strategy.
+
+- The **order book** lists orders waiting to trade. The highest buy price
+  is the **best bid** and the lowest sell price is the **best ask**.
+  The quantities available at each price are the book's **depth**.
+- A **recorder** subscribes to the venue and publishes numbered messages
+  called **envelopes**. An envelope can carry a **packet** of updates
+  sharing a timestamp, or no applicable updates.
+- A **venue snapshot** or a recorder's **book snapshot** replaces the
+  local book. A **delta** changes only part of it. A **trade** reports a
+  completed transaction. Trades can keep arriving even when the book
+  stops updating.
+
+A valid feed has passed Monte's checks. It can still contain [undetected
+errors](#what-does-not-make-a-feed-invalid).
 
 ## Contents
 
@@ -38,20 +42,25 @@ Which clock age reads: [Timestamps](../concepts/timestamps.md).
 
 ## What invalid means
 
-`MarketDataEngine::feed_is_valid` is the one place that decides: a feed is
-valid when it is seeded, not stale, not gapped, and not crossed. While any
-feed in a strategy's config is invalid (for a feed whose book the strategy
-does not need, see [A book the strategy does not
-need](#a-book-the-strategy-does-not-need)):
+An **Actor** is the part of a strategy that decides which orders to send
+for one instrument. Before running Actors, the strategy checks its feeds.
+For a required book, `MarketDataEngine::feed_is_valid` requires a starting
+book (the feed is **seeded**) and no stale, crossed, or gapped condition.
+With [`requires_book: false`](#a-book-the-strategy-does-not-need), only
+staleness and gaps block the strategy for that feed.
+
+While any feed blocks the strategy, the following rules apply.
 
 - No Actor is evaluated, so no Actor submits, modifies, or cancels an order.
-- PnL is still marked, so an operator sees the current value of any position
-  carried in (inventory already held when the feed went invalid).
-- The strategy keeps its mode. When every feed is valid again, the first cycle
-  evaluates every Actor rather than waiting for a Signal to move, so the
-  strategy quotes straight away.
-- Resting orders: left alone for an unseeded feed (a strategy has none before
-  its feeds first seed); cancelled for a stale, crossed, or gapped feed.
+- The strategy continues to estimate profit and loss (PnL) on positions
+  it already holds, even if the underlying market data is stale.
+- The strategy keeps its mode. On the first cycle after all requirements
+  are met, it evaluates Actors without waiting for a change in a Signal
+  (an input to an Actor's decision). This lets it resume quoting immediately
+  if its mode and inputs allow it.
+- A stale, crossed, or gapped feed triggers cancellation of open orders.
+  An unseeded feed alone leaves resting orders (orders waiting to trade)
+  in place.
 - Once every feed has been valid, a feed going invalid also changes what order
   events do: an event no longer wakes the order's Actor, so a cancel or fill
   cannot prompt a requote; instead the strategy cancels every order it can.
@@ -60,69 +69,71 @@ need](#a-book-the-strategy-does-not-need)):
 
 ## The cases
 
-| Case | Applies to | Becomes invalid when | Becomes valid when | Open orders |
-| --- | --- | --- | --- | --- |
-| [Not yet seeded](#not-yet-seeded) | Live and replay | At startup, always | A snapshot arrives, or 30 level updates do | None yet |
-| [Stale](#stale) | Live only | Data arrives more than 30 s old, or [nothing arrives](#silent-feeds) for 30 s (90 s on chain) | Data arrives less than 2 s old | Cancelled |
-| [Crossed](#crossed) | Live and replay | Its best bid is above its best ask | An update uncrosses it | Cancelled |
-| [Gapped](#gapped) | Live only | Its publisher sequence skips | 10 s later | Cancelled |
+The table uses the default time limits for required books. **Several
+conditions can apply at once.** For example, receiving a complete book
+can satisfy the book requirement after a gap while the timer is still
+running. The strategy waits for both.
 
-Stale, crossed, and gapped apply the same way in shadow live. In each, updates
-keep being applied to the book while the feed is invalid, and on recovery the
-strategy requotes in the mode it was in.
+| Condition | Applies to | What went wrong | What clears this condition |
+| --- | --- | --- | --- |
+| [Not yet seeded](#not-yet-seeded) | Live and replay | No starting book, or the recorder signaled that it lost the book | A nonempty venue or book snapshot, or 30 level updates on supported venues |
+| [Stale](#stale) | Live only | Data arrives over 30 s old, or the [silence timer](#silent-feeds) expires (30 s off-chain, 90 s on-chain) | A qualifying update less than 2 s old. Aster and Kalshi book feeds require a book update |
+| [Crossed](#crossed) | Live and replay | The best bid exceeds the best ask | An update removes the crossing |
+| [Gapped](#gapped) | Live only | The recorder's message sequence skips a number | At least 10 s **and** a qualifying book update. Aster and Kalshi require a nonempty full book. Scalar-only feeds need only the timer |
+
+The live checks also run in shadow live. The runtime continues to process
+updates during a hold so the book can catch up.
 
 ### Not yet seeded
 
-Every feed starts invalid. A book built from a few deltas lacks what was
-already resting when the consumer connected, which is the depth nearest the
-touch (best bid and ask), so it is too thin (missing liquidity) and usually too
-wide (an artificially large bid-ask spread). Per-venue timing:
-[How each venue seeds](market-data-feeds.md#how-each-venue-seeds).
+A delta can tell us that 10 units are now available at $99 without saying
+anything about orders already waiting at $100. Starting from deltas alone
+can therefore make the gap between the best bid and ask (the **spread**)
+look wider than it is. See [how each venue seeds](market-data-feeds.md#how-each-venue-seeds).
 
-A feed seeds in one of two ways:
+A [scalar-only feed](../signals/external-scalar.md#behavior-and-validity)
+receives individual values instead of a book and can seed from a scalar
+update. The rules below describe book feeds.
 
-- **A snapshot.** It replaces the book outright, however deep the
-  subscription reaches (Databento's `MBP-1`/`CMBP-1` is the best bid and ask
-  alone, `MBP-10` is 10 levels, and `MBO` is order-by-order). Either a venue
-  snapshot, or a recorder's book snapshot for an order-by-order venue (Kuru,
-  KURU2, Crystal, Databento MBO), which a live strategy waits up to
-  about a minute for. After seeding, the live runtime ignores a recorder's
-  later book snapshots. Venue snapshots are applied, except on a seeded
-  order-by-order feed: its recorder sends its own, so a venue snapshot there
-  came from elsewhere and is dropped, reported once per feed as an error.
-- **`LEVEL_UPDATES_TO_SEED` (30) level updates**, only for venues that send a
-  snapshot only on subscribe (Coinbase, OKX, Lighter), plus Bybit: its
-  recorder has sent an image every minute since 2026-10-29, but a replay of an
-  older recording would wait for one that never comes.
-  - Every other venue has a whole book coming within the minute, so its feed
-    waits rather than pricing against whatever levels happen to have moved.
-    Binance's diff-depth stream, Bitget's `books50`/`books` stream, CDC's book
-    stream, Gate's OBU stream, KuCoin's OBU stream, Kraken's `book` channel,
-    and Polymarket's CLOB `market` stream send level updates
-    and book images both, and seed only from the images
-    (`SourceExchange::feed_waits_for_a_snapshot`).
-  - Enough absolute level quantities fill in the book around the touch, but
-    this measures activity, not completeness: a quiet market takes longer and
-    arrives with less depth.
-  - Order updates from an order-by-order venue never count; those feeds wait
-    for a book snapshot.
+A book feed can seed in two ways.
 
-Seeding is not a latch:
+- **A nonempty venue or book snapshot** replaces the book to the depth
+  covered by the subscription. For example, Databento's `MBP-1` covers
+  only the best bid and ask, while `MBP-10` covers ten price levels.
+  Order-by-order feeds such as Kuru, KURU2, Crystal, and Databento MBO
+  can wait about a minute for the recorder's book snapshot.
+- **30 level updates** (`LEVEL_UPDATES_TO_SEED`) can also seed ATLAS,
+  Coinbase, OKX, Lighter, and Bybit. The first four send a venue snapshot
+  only on subscription. Older Bybit recordings lack the periodic book
+  snapshots introduced on 2026-10-29.
+  - Aster, Kalshi, and other venues where
+    `SourceExchange::feed_waits_for_a_snapshot` is true wait for a full
+    book even if many levels have changed.
+  - A level update gives the quantity at one price. Counting updates
+    measures activity, so even 30 updates can leave some prices missing.
+    Individual order updates never count toward this threshold.
 
-- A snapshot with no levels on either side means the recorder has lost the
-  book, not that the book is empty. It leaves the feed unseeded until the next
-  snapshot with levels.
-- The Binance diff-depth, CDC, Gate OBU, KuCoin OBU, and Polymarket recorders
-  send one when a diff goes missing or BBO verification fails, and drop level
-  updates for that market until a fresh snapshot restores the book, so the feed
-  is invalid while the book is unknown.
+Once seeded, the live runtime skips recorder book snapshots while the
+feed is **valid**, unless it needs to reseed after a publisher restart.
+An invalid feed can accept a recorder book snapshot even if it was
+already seeded. The runtime applies venue snapshots except on seeded
+order-by-order feeds, where it drops unexpected venue snapshots and
+reports an error once per feed.
+
+A feed can lose its starting book.
+
+- An accepted venue or book snapshot with no levels on either side
+  leaves a required book unseeded. A one-sided book is enough to seed.
+- Recorders including Aster, Binance diff-depth, CDC, Gate OBU, Kalshi,
+  KuCoin OBU, and Polymarket use empty books to signal that they lost
+  track of the book. They withhold level updates for the affected market
+  until they restore it.
 - The Kraken recorder sends no such marker. When a book message fails its
   checksum it publishes that pair's trades alone until the snapshot its
   resubscribe brings replaces the book, so a seeded feed stays seeded and
   holds a stale book for that gap. Three mismatches with no verified update
   between them end the recorder, so the feed goes stale after the silence
   timeout rather than unseeding immediately.
-- A one-sided book is still a book, and seeds.
 
 Replay holds a strategy the same way, seeding from the newest archived book
 snapshot at or before the start. A run whose feed never seeds fails rather
@@ -130,7 +141,15 @@ than reporting a flat result.
 
 ### Stale
 
-Live only. A feed goes stale when an update arrives more than 30 seconds old.
+Live only. There are two ways to go stale. Data can arrive too late, or
+the feed can go [silent](#silent-feeds). By default, the first check trips
+when data arrives more than 30 seconds old.
+
+The [runtime config](../reference/config-schema.md#runtime-config) can set
+`feed_overrides.<instrument>.stale_age_seconds`. Recovery requires data
+younger than half that limit or 2 seconds, whichever is shorter. For
+example, a 2-second limit requires data younger than 1 second to recover.
+The examples below use the defaults.
 
 - **Age** is wall clock minus the time the data describes: the recorder's
   receive time (the update's timestamp) or, for an on-chain venue, the block
@@ -157,6 +176,10 @@ Recovery:
   soon as one is under 30: a recorder working through a backlog crosses 30
   seconds on its way down, and quoting then would price against data still
   most of 30 seconds behind.
+- On Aster and Kalshi book feeds, a late trade can make the feed stale.
+  Only a fresh book update can clear that hold. A
+  [scalar-only feed](../signals/external-scalar.md#behavior-and-validity)
+  on the same instrument ID can recover on a fresh scalar update.
 - Why 2 seconds: an on-chain venue's block time is in whole seconds and the
   `default` channel carries finalized blocks (about 0.57 s after proposal),
   so its data arrives up to about 2 seconds old even when caught up. The
@@ -164,33 +187,42 @@ Recovery:
 - Logs `live feed <instrument> fresh again: data arrived <age>s old (under
   2s)`, written as info to the strategy log.
 
-Limits: `STALE_FEED_AGE_NS` and `FRESH_FEED_AGE_NS` in `monte_bot`.
+See `FeedAgePolicy` in `crates/runtime/src/live_feed_health/mod.rs`.
 
 #### Silent feeds
 
 Age measures only data that arrives, and a recorder that has died sends
 nothing to measure: the book stops moving and the strategy would keep quoting
 around it. So the live loop also checks on its own clock, and a feed goes
-stale when **no envelope has arrived for it** for longer than its limit:
+stale when its **silence timer** runs past the configured limit.
 
 | Feed | Default limit | Why |
 | --- | --- | --- |
-| Off-chain venue (Binance, Bitget, Bybit, CDC, Coinbase, Extended, Gate, Kalshi, KuCoin, OKX, Kraken, Hyperliquid, Lighter, PENDLELOB, Polymarket, QFEX, Travix, Upbit, Databento, HelloTrade, Pyth Pro) | 30 s | Each recorder publishes every venue stream message it receives, and a venue stream keeps sending while its market trades. The same 30 s that makes arriving data stale. |
-| On chain (Kuru, KURU2, Crystal, PENDLE, SLIPSTREAM, UNIV3, UNIV4) | 90 s | The recorder publishes only blocks that touch the market, so a quiet market can send no update for minutes. It also publishes the whole book every minute of block time, which is the signal a healthy quiet feed always sends: one minute, plus the same 30 s. |
+| Off-chain | 30 s | Defaults to the arriving-data age limit. |
+| On-chain | 90 s | Defaults to 60 s plus the age limit. A quiet market may publish only a recorder book snapshot each minute. |
 
 In the committed fixture recordings, no off-chain venue feed goes longer than about
 11 s without an envelope (Binance and Coinbase MON), and a quiet Crystal MON
 market goes over 5 minutes without an update while its minute snapshots keep
 coming; the silent-feed tests replay both.
 
-- **Any envelope counts,** with or without a packet: a recorder publishes
-  every envelope it numbers, even one that normalizes to no update (see
-  [Gapped](#gapped)). So does an on-chain recorder's minute book snapshot,
-  though the runtime does not apply it to a seeded book. One exception: an
-  off-chain recorder's synthetic minute book image carries the receive time of
-  the last venue book update applied to that book, so an off-chain envelope
-  whose packet timestamp has not advanced past the last one seen in the
-  current publisher session does not reset silence or feed age.
+- By default, any envelope resets the timer, even one that normalizes to
+  no update (see [Gapped](#gapped)). An on-chain minute snapshot counts
+  even when the runtime skips it on a seeded book.
+- An off-chain recorder timestamps a minute image with the receipt time
+  of the last venue book update it applied. Within a publisher session,
+  off-chain packets with a repeated or older timestamp cannot reset
+  silence or refresh feed age.
+- **Aster and Kalshi book feeds** track depth independently of trades.
+  The first envelope starts the timer. After that, only a book update with a newer
+  timestamp resets it. Trades, scalar updates and empty envelopes cannot extend the
+  deadline or advance the book timestamp. A scalar-only subscription on
+  either venue follows the default rule.
+- On these book feeds, the first depth packet in a session and any
+  recorder book snapshot with a newer timestamp start the timer from the depth receipt time,
+  capped at the current time. This applies both on joining and after a
+  gap. For example, if a minute image arrives with 29-second-old depth,
+  only one second remains under the default 30-second limit.
 - Recorders send no heartbeat on a market's subject. A `heartbeat` envelope
   names no instrument, so it could not keep a feed alive even if one were
   sent. Each recorder's instrument list, on `md.<venue>.instruments`, is
@@ -212,14 +244,14 @@ coming; the silent-feed tests replay both.
   [Pyth Pro](../venues/market-data/pyth.md#gaps-and-validity)).
 - The check runs only when no message is waiting, so a packet already
   received counts before its feed is judged silent.
-- Limits: `OFFCHAIN_FEED_SILENCE_LIMIT_NS` and `ONCHAIN_FEED_SILENCE_LIMIT_NS`
-  in `crates/runtime/src/bot/feed_silence.rs`.
+- An explicit silence limit overrides the age-based default without
+  changing the arriving-data age check.
 
 When a feed goes silent, the live runtime does what late data does: marks
 the feed stale, cancels every open order with action trigger `stale_feed`,
 and logs `live feed <instrument> stale: nothing arrived for <seconds>s (limit
 <limit>s); ...` as an error to the strategy log. It recovers the same way
-too, once data arrives under 2 seconds old, logging `fresh again`. When that
+too, once a [qualifying update](#stale) arrives, logging `fresh again`. When that
 data is an on-chain recorder's minute snapshot, which the runtime does not
 apply, the strategy requotes in a cycle of its own (action trigger
 `feed_hold_released`) rather than waiting for the next update.
@@ -227,9 +259,10 @@ apply, the strategy requotes in a cycle of its own (action trigger
 ### Crossed
 
 Live and replay. A feed is crossed while its best bid is above its best ask,
-as the strategy's own book sees it after a packet. No venue's book can cross,
-so a crossed book is missing an update or holds one it should not, and cannot
-be quoted against. A locked book (bid equals ask) is not held invalid live,
+as the strategy's own book sees it after a packet. For example,
+a $101 bid and a $100 ask could trade immediately on a continuous matching
+engine. Seeing both still resting can indicate a missing update.
+A locked book (bid equals ask) is allowed live,
 though the offline correctness invariant in
 [Market Data Correctness](market-data-correctness.md) flags locked books during
 feed validation.
@@ -277,19 +310,24 @@ still reaches the hold:
   deliberately applied and left crossed for this hold;
 - a book a snapshot seeds crossed.
 
-Such a book stays crossed until an update happens to correct it, since the
-live runtime does not resync from recorder snapshots after seeding.
+A later update, including an accepted recorder book snapshot, can
+uncross the book.
 
 ### Gapped
 
-Live only. Every recorder numbers the envelopes it publishes for an instrument
-from zero, one up per envelope, in `publisher_sequence`. The live stream is
-Core NATS, best effort with no redelivery, so a skipped sequence means
-messages were dropped between recorder and strategy. The book is then missing
-an update, and nothing resyncs it: the live runtime does not re-seed from
-recorder snapshots once a feed is seeded.
+Live only. A **publisher sequence gap** means the strategy saw a jump in
+the recorder's message numbers, for example from 41 to 43. It cannot tell
+whether message 42 was a trade or a change to the book. The recorder
+numbers envelopes per instrument from zero in `publisher_sequence`.
+The live stream uses Core NATS, which does not redeliver missed messages.
 
-When a feed skips a sequence, the strategy:
+A **venue sequence gap** occurs one step earlier, between the venue and
+the recorder. For example, Aster and Kalshi recorders can detect a missing
+venue update and publish an empty book to mark the feed unseeded. The
+strategy can receive that message without missing any publisher sequence
+numbers.
+
+When the strategy detects a publisher sequence gap, it takes three steps.
 
 1. treats the feed as invalid, so no Actor runs;
 2. cancels every open order, with action trigger `feed_gap`;
@@ -305,11 +343,11 @@ Recovery:
   each scalar key until the publisher updates or invalidates it.
 - All other feeds also need an accepted book update. The envelope that
   detected the gap qualifies only if it carries a non-empty full book
-  snapshot. Kalshi keeps this requirement until a nonempty venue snapshot
-  or recorder minute image restores the full book. A delta at one price
-  cannot repair a lost deletion at another. For other venues, any book
-  update on the next consecutive sequence or on sequence zero of a new
-  session qualifies. Trades, scalar updates and empty envelopes leave the
+  snapshot. Aster and Kalshi keep this requirement until a nonempty venue
+  snapshot or recorder minute image restores the full book. A delta at one
+  price cannot repair a lost deletion at another. Other venues generally accept a book
+  update on a subsequent consecutive sequence or on sequence zero of a
+  new session. Kraken Futures requires a full book on restart. Trades, scalar updates and empty envelopes leave the
   book requirement in place.
 - Repeated, regressing or missing publisher sequences cannot satisfy the
   book requirement. Neither can strictly older off-chain packets. Equal
@@ -322,13 +360,13 @@ Recovery:
   of its own (action trigger `feed_hold_released`) once no packet is waiting.
 - A gap that lands while a feed is already held is logged in its own right and
   pushes the hold out from when it arrived.
-- The hold is a wait, not a repair. Most gaps are one message in a busy book,
-  which later updates to the same levels supersede. What a gap leaves behind
-  is a level whose removal was lost, and the next update that crosses it drops
-  it (see [Removal of stale orders and
-  levels](market-update-types.md#removal-of-stale-orders-and-levels)); the
-  hold buys time for that before the strategy prices. A book still wrong after
-  the hold shows up as [crossed](#crossed) or [stale](#stale).
+
+For example, suppose message 42 removed the last order at $99. Message
+43 updates $101. Even if message 44 updates $102, the local book still
+shows an order at $99 that no longer exists. On Aster and Kalshi the
+strategy waits for a full replacement book. On venues that accept a
+later delta, the error can survive the hold undetected if the book stays
+fresh and uncrossed.
 
 What counts:
 
@@ -344,20 +382,20 @@ What counts:
   published as an envelope with no updates rather than skipped.
 - Venue-agnostic: every recorder numbers envelopes the same way, so one check
   covers every feed.
-- Not gaps: a sequence at or below the furthest seen (a repeat or reordering,
-  which loses nothing), and a changed `publisher_session_id`: a recorder that
-  restarted and began numbering again, or the on-chain proposed channel's
+- A repeated or lower sequence number within a session does not start a gap.
+- A changed `publisher_session_id` restarts sequence tracking. This can
+  happen on a recorder restart or an on-chain proposed channel
   [resync](../reference/market-data-spec/onchain-engine.md#proposed-channel).
-  That restarts the tracking, and the feed re-seeds from the new session's
-  first recorder book snapshot, applied even though the feed is seeded. The
-  change is logged (`publisher session changed from <old> to <new>`) but does
-  not hold the feed or cancel orders. Anyone who can publish to NATS can
-  start a session too, so until NATS authentication is on, a forged session
-  can replace a book this way, a risk accepted in exchange for not canceling
-  resting orders on every recorder restart. A new
-  session numbers from zero, so one whose first envelope here is past zero
-  lost the ones before it, and is a gap like any other (logged as
-  `publisher_sequence began a new session at <seen>`).
+  The runtime logs `publisher session changed from <old> to <new>` and
+  accepts a new recorder book snapshot even if already seeded. On level
+  feeds, a nonempty venue snapshot can reseed the book first.
+- A new session starting at zero normally leaves orders in place. Kraken
+  Futures holds the feed until the book is restored even at sequence zero.
+  If the first observed sequence of a new session is above zero, the
+  runtime reports a gap (`publisher_sequence began a new session at <seen>`).
+- The runtime trusts publisher session IDs. On an unauthenticated NATS
+  connection, anyone with publish access can forge a new session and
+  replace a book.
 
 ## A book the strategy does not need
 
@@ -417,22 +455,19 @@ Each of these leaves a feed valid though its book may be wrong or old. Each is
 a known gap.
 
 - **A recorder that stops publishing, until its limit runs out.** A
-  [silent feed](#silent-feeds) is caught only after 30 s (90 s on chain),
-  and quotes rest at their last prices until then.
+  [silent feed](#silent-feeds) can leave quotes resting until the
+  configured silence limit expires.
 - **A missed message the sequence does not show.**
   - A recorder that restarts drops whatever arrived while it was down without
     skipping a sequence (the new session numbers from zero). Venues that
     snapshot on subscribe repair themselves there, since the restart
     resubscribes; an order-by-order venue repairs at its new session's first
     recorder book snapshot, which an on-chain recorder publishes for every
-    market as it starts. Until then the feed stays valid on the old book.
-  - A drop between the venue and the recorder: outside Binance diff-depth
-    (`U`/`u`), Bitget (`seq`/`pseq`), CDC (`pu`/`u`), Gate OBU (`U`/`u`),
-    KuCoin OBU (`O`/`C`), Kraken (CRC32 checksum), and Polymarket (reported
-    `best_bid`/`best_ask` verification), recorders do not check
-    the venue's own sequence.
+    market as it starts. Until then the old book can remain valid.
+  - A drop between the venue and recorder can leave publisher numbers
+    consecutive. Detection depends on the venue. For example, Aster checks
+    depth update IDs, Kalshi checks per-subscription sequence numbers, and
+    Kraken verifies a checksum.
 - **A wrong book that is not crossed.** A recorder that misparses an event, a
   KURU2 recorder whose book differs from the chain's (logged once per window,
-  not repaired), or a missed message gives data that is fresh and wrong. Past
-  the 10 s hold a gap buys, only a wrong book that crosses is caught, and a
-  level or order it crosses is then dropped rather than held against.
+  not repaired), or a missed message gives data that is fresh and wrong.

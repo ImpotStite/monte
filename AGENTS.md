@@ -15,6 +15,19 @@
 - Before updating `docs/changelog.md`, read and follow the
   [changelog checklist](docs/checklists/updating-the-changelog.md).
 
+## Writing Documentation
+
+- Write all documentation for a software engineer who is new to quant
+  trading. Assume familiarity with software engineering. Explain the trading
+  concepts and Monte terminology needed to follow the page.
+- Start with what the reader is trying to do or understand and why it
+  matters. Use a small, concrete example when it makes the behavior clearer.
+- Define trading terms and expand unfamiliar acronyms on first use. Link to
+  `docs/trading-primer.md` or `docs/glossary.md` for deeper background.
+- Explain the common case before implementation details and exceptions.
+  Keep summaries and tables accurate about defaults, overrides, and any
+  conditions that change the outcome.
+
 ## Terminology
 
 - Use the terms in `docs/glossary.md` in code, docs, config, and commit
