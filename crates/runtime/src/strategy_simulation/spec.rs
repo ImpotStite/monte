@@ -1682,6 +1682,45 @@ mod tests {
         format!("{:#}", simulation_spec(instrument).unwrap_err())
     }
 
+    #[test]
+    fn replay_records_the_effective_mode_during_an_external_hold() {
+        use crate::strategy_simulation::records::record_latest_metrics_and_state;
+        use monte_strategy::{RuntimeBuildOptions, StrategyEngine, StrategyMode, StrategyRunner};
+
+        let config = monte_config::StrategyConfig::from_json(
+            r#"{
+            "actors": [{"id":"Quoter:q","type":"Quoter","valuation":"Midpoint:fair",
+                "instrument":"KURU1.MONUSDC","quantity":1,"iterations_widen":50,
+                "iterations_max":100,"baseline_edge_bps":2,"prop_skew_entry":0.5,
+                "prop_skew_exit":0.25,"prop_maintain":0.3}],
+            "signals": [{"id":"Midpoint:fair","type":"Midpoint","instrument":"KURU1.MONUSDC"}],
+            "feeds": [{"instrument":"KURU1.MONUSDC"}],
+            "pnl_monitor_params": {"drawdown_reduce":1,"drawdown_shutdown":2}
+        }"#,
+        )
+        .unwrap();
+        let engine = StrategyEngine::from_config(
+            &config,
+            &RuntimeBuildOptions::new(0.01),
+            &monte_signals::SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+        let mut runner = StrategyRunner::new(
+            engine,
+            monte_execution::RecordingExecutionVenue::new(),
+            monte_post_trade::InMemoryPostTradeSink::new(),
+        );
+        let key = runner.engine.strategy.register_hold("feed");
+        runner.hold(key, 1).unwrap();
+        runner.engine.strategy.state.reset_to_normal();
+        let mut records = Vec::new();
+        record_latest_metrics_and_state(1, None, &runner.engine.strategy, &mut None, &mut records);
+        assert_eq!(records[0].mode, StrategyMode::Stopped);
+        runner.lift(key, 2).unwrap();
+        record_latest_metrics_and_state(2, None, &runner.engine.strategy, &mut None, &mut records);
+        assert_eq!(records[1].mode, runner.engine.strategy.state.mode);
+    }
+
     fn minimal_strategy_json() -> &'static str {
         r#"{
           "actors": [],

@@ -192,6 +192,7 @@ impl GlobalPositionProjector {
 
 pub struct StrategyRuntime {
     pub state: StrategyState,
+    pub(crate) trading_holds: crate::hold::TradingHolds,
     actors: Vec<ActorSlot>,
     quote_hold: Option<(f64, std::ops::RangeInclusive<f64>)>,
     positions_by_instrument: BTreeMap<InstrumentId, f64>,
@@ -352,6 +353,7 @@ impl StrategyRuntime {
             state,
             actors: Vec::new(),
             quote_hold: None,
+            trading_holds: Default::default(),
             positions_by_instrument: BTreeMap::new(),
             starting_positions_by_instrument: BTreeMap::new(),
             global_position_projectors: BTreeMap::new(),
@@ -499,6 +501,9 @@ impl StrategyRuntime {
     }
 
     pub(crate) fn cached_hold_range(&self) -> Option<&std::ops::RangeInclusive<f64>> {
+        if self.is_held() {
+            return None;
+        }
         let (position, range) = self.quote_hold.as_ref()?;
         let [slot] = self.actors.as_slice() else {
             return None;
@@ -513,7 +518,7 @@ impl StrategyRuntime {
         let [slot] = self.actors.as_slice() else {
             return false;
         };
-        if self.state.mode != StrategyMode::Normal
+        if self.effective_mode() != StrategyMode::Normal
             || slot.bid_valuation.is_some()
             || slot.ask_valuation.is_some()
             || slot.global_position_projector.is_some()
@@ -756,11 +761,12 @@ impl StrategyRuntime {
         held: bool,
     ) -> Vec<OrderIntent> {
         let mut intents = Vec::new();
+        let held = held || self.is_held();
         let evaluate_all = mode_changed
             || events
                 .iter()
                 .any(|event| matches!(event.event, ActorOrderEventKind::Filled { .. }));
-        let allows_only_cancels = self.state.mode.allows_only_cancels();
+        let allows_only_cancels = self.effective_mode().allows_only_cancels();
 
         self.collect_actor_intents_phase(
             books,
@@ -832,12 +838,15 @@ impl StrategyRuntime {
         snapshot_for: impl Fn(&SignalId) -> Option<SignalSnapshot>,
         mut actor_intents: impl FnMut(&ActorSlot, &ActorContext) -> Vec<OrderIntent>,
     ) {
+        if !deliver_only && self.is_held() {
+            return;
+        }
         let mut projected_sell_quantities = None;
         // In cancel-only modes, still evaluate Actors when the book is empty or
         // the valuation has no snapshot, so Quoters can cancel resting orders
         // (for example, orders accepted before public book depth arrives).
         // `gate_intent` ensures only cancel intents can pass in these modes.
-        let allow_missing = deliver_only || self.state.mode.allows_only_cancels();
+        let allow_missing = deliver_only || self.effective_mode().allows_only_cancels();
         for slot in &self.actors {
             let book = match books.get(&slot.instrument) {
                 Some(book) => Cow::Borrowed(book),
@@ -869,7 +878,7 @@ impl StrategyRuntime {
             let ctx = ActorContext {
                 instrument_position: self.position_for_instrument(&slot.instrument),
                 global_position: self.global_position_for_slot(slot),
-                mode: self.state.mode,
+                mode: self.effective_mode(),
                 fair_value,
                 bid_fair_value: side_fair_value(&slot.bid_valuation),
                 ask_fair_value: side_fair_value(&slot.ask_valuation),
@@ -928,7 +937,7 @@ impl StrategyRuntime {
         intent: OrderIntent,
         book: Option<&BookEvent>,
     ) -> Option<OrderIntent> {
-        let intent = match self.state.mode {
+        let intent = match self.effective_mode() {
             StrategyMode::Normal => intent,
             StrategyMode::NormalPaused
             | StrategyMode::ReducePositionPaused

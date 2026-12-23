@@ -209,6 +209,36 @@ fn a_burst_of_refusals_counts_once() {
     assert!(submits_allowed(&mut engine, Side::Buy, T0 + 3 * SECOND));
 }
 
+#[test]
+fn external_hold_does_not_mask_a_rate_limit_stop() {
+    let mut engine = engine();
+    let mut now = T0;
+    for wait_s in [1, 2, 4, 8, 16] {
+        refuse_submit(&mut engine, Side::Sell, 101.0, now);
+        now += wait_s * SECOND;
+    }
+    let pending = engine
+        .apply_order_intents(vec![submit(Side::Sell, 101.0)], now)
+        .unwrap();
+    let mut runner = crate::StrategyRunner::new(
+        engine,
+        monte_execution::RecordingExecutionVenue::new(),
+        monte_post_trade::InMemoryPostTradeSink::new(),
+    );
+    let key = runner.engine.strategy.register_hold("feed");
+    runner.hold(key, now).unwrap();
+    runner
+        .on_order_event(OrderEvent::Rejected {
+            timestamp: now + 1,
+            internal_order_id: pending[0].internal_order_id().clone(),
+            reason: rate_limited(),
+            transaction_hash: None,
+        })
+        .unwrap();
+    runner.lift(key, now + 2).unwrap();
+    assert_eq!(runner.engine.strategy.effective_mode(), StrategyMode::Stopped);
+}
+
 /// Refused after each of the 1, 2, 4, 8 and 16 s mutes, the strategy goes to
 /// `Stopped` mode.
 #[test]

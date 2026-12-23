@@ -661,7 +661,7 @@ where
         result.map(|()| cycles)
     }
 
-    fn run_cycle(
+    pub(crate) fn run_cycle(
         &mut self,
         run: impl FnOnce(&mut StrategyEngine) -> Result<StrategyEngineCycle, OrderManagerError>,
     ) -> Result<StrategyEngineCycle, StrategyRunnerError<S::Error>> {

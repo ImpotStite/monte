@@ -1,4 +1,6 @@
 use super::*;
+#[path = "hold_tests.rs"]
+mod hold_tests;
 use crate::feed_indices::FeedIndices;
 use monte_actors::{
     Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, ActorParams,

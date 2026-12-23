@@ -99,7 +99,7 @@ impl SimulationReplayHandler {
         record_latest_metrics_and_state(
             timestamp,
             cycle.metrics,
-            &self.runner.engine.strategy.state,
+            &self.runner.engine.strategy,
             &mut self.last_metrics,
             &mut self.state_records,
         );
@@ -179,7 +179,7 @@ impl SimulationReplayHandler {
         record_latest_metrics_and_state(
             event_timestamp,
             cycle.metrics,
-            &self.runner.engine.strategy.state,
+            &self.runner.engine.strategy,
             &mut self.last_metrics,
             &mut self.state_records,
         );
@@ -488,7 +488,7 @@ impl SimulationStrategyCase {
         record_latest_metrics_and_state(
             timestamp,
             cycle.metrics,
-            &self.runner.engine.strategy.state,
+            &self.runner.engine.strategy,
             &mut self.last_metrics,
             &mut self.state_records,
         );
@@ -587,7 +587,7 @@ impl SimulationStrategyCase {
         record_latest_metrics_and_state(
             event_timestamp,
             cycle.metrics,
-            &self.runner.engine.strategy.state,
+            &self.runner.engine.strategy,
             &mut self.last_metrics,
             &mut self.state_records,
         );

@@ -57,6 +57,8 @@ pub(crate) struct StrategyStatusSnapshot {
     #[serde(default)]
     pub(crate) wallets: Vec<crate::wallet_telemetry::WalletSnapshot>,
     pub(crate) mode: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) active_holds: Vec<String>,
     pub(crate) positions: Vec<StrategyPositionSnapshot>,
     pub(crate) pnl: Option<f64>,
     pub(crate) high_water_mark: f64,
@@ -135,7 +137,8 @@ pub(crate) fn build_status_snapshot(
         sequence,
         wallet: wallets.first().cloned(),
         wallets,
-        mode: strategy_mode_text(engine.strategy.state.mode).to_owned(),
+        mode: strategy_mode_text(engine.strategy.effective_mode()).to_owned(),
+        active_holds: engine.strategy.active_holds().map(str::to_owned).collect(),
         positions: positions(engine),
         pnl: last_metrics.map(|metrics| metrics.pnl),
         high_water_mark: engine.strategy.state.high_water_mark,

@@ -4,6 +4,8 @@ mod cancel_recovery;
 pub mod engine;
 mod feed_indices;
 mod flat;
+mod hold;
+pub use hold::{TradingHold, TradingHoldError};
 mod order_minimum;
 mod price_collar;
 #[cfg(feature = "profiling")]

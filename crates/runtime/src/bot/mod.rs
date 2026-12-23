@@ -2473,6 +2473,42 @@ mod tests {
         assert!(!runtime.release_expired_feed_holds(past_hold));
     }
 
+    #[test]
+    fn external_hold_is_visible_in_status_without_changing_the_operator_mode() {
+        let config = RuntimeConfig::from_json(runtime_config_json()).unwrap();
+        let sink = open_post_trade_sink(&config, &test_output()).unwrap();
+        let mut runtime = ShadowRuntime::from_config(&config, sink, 0).unwrap();
+        let runner = &mut runtime.runner;
+        let context = strategy_control::StrategyStatusContext {
+            strategy_id: "test".into(),
+            prod_strategy_id: 0,
+            session_id: "test".into(),
+            status_subject: String::new(),
+            control_subject: String::new(),
+            wallet_monitors: Vec::new(),
+        };
+        let snapshot = |engine: &StrategyEngine| {
+            strategy_control::build_status_snapshot(
+                engine,
+                &context,
+                1,
+                1,
+                None,
+                Default::default(),
+                &Default::default(),
+            )
+        };
+        let before = serde_json::to_value(snapshot(&runner.engine)).unwrap();
+        assert!(before.get("active_holds").is_none());
+        let key = runner.engine.strategy.register_hold("connection");
+        runner.hold(key, 1).unwrap();
+        runner.engine.strategy.state.reset_to_normal();
+        let held = snapshot(&runner.engine);
+        assert_eq!(held.mode, "Stopped");
+        assert_eq!(held.active_holds, ["connection"]);
+        assert_eq!(runner.engine.strategy.state.mode, StrategyMode::Normal);
+    }
+
     fn timed_event_triggers(cycles: &[StrategyEngineCycle]) -> Vec<ActionTriggerType> {
         cycles
             .iter()
