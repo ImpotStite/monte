@@ -236,9 +236,15 @@ and already included in `pnl`. Funding does not change positions or fill fees.
 Register `univ` in the control repo's `deploy/colos.csv` and set
 `"colo": "univ"` and `"funding_sync": true` in one designated host's
 `deploy/hosts/<host>/production-services.json`. Generate and deploy the host
-with the usual spool, segment index and upload settings. Deploy the updated
-catalog upload job once on each recorder host. All hosts must use the same
-archive remote. The recorder hosts need write access to their own
+with the usual spool, segment index and upload settings.
+
+When adding a venue such as HelloTrade, deploy the updated collector and its
+timer on `univ` first. Then regenerate and deploy the catalog upload job on
+each recorder host. An older collector rejects the entire registration list
+if any host publishes a venue it does not recognize.
+
+All hosts must use the same archive remote. The recorder hosts need write
+access to their own
 `univ/funding-registrations/v1/<colo>-<hostname>.json` object. The collector
 needs list and read access there.
 
@@ -247,9 +253,11 @@ its configured units and publishes just venue and native ID pairs. A failed
 publication logs an error and retries at the next upload. When retiring or
 renaming a host, remove its old registration object after its last upload.
 
-`monte-funding-sync.timer` runs at five minutes past every UTC hour. Each run
-downloads and combines the host lists before starting the collector. A missing
-registry, failed download or invalid list fails that run. The next run retries.
+`monte-funding-sync.timer` runs at 20 minutes past every UTC hour for all
+venues. This gives HelloTrade time to refresh its 15-minute cache before
+the collector checks for the latest settlement. Each run downloads and
+combines the host lists before starting the collector. A missing registry,
+failed download or invalid list fails that run. The next run retries.
 After a recorder publishes a new perpetual, the next sync backfills its
 available history without a collector deployment. Removing the last registration
 stops collection and retains archived history.
@@ -279,6 +287,7 @@ path and native ID. Numeric IDs come from the recorder configuration.
 | Crypto.com | `cdc/funding/<instrument_name>` | Hourly `funding_hist` valuation |
 | Extended | `extended/perp/funding/<market>` | Settled rate |
 | Gate | `gate/perp/funding/<symbol>` | USDT futures history |
+| HelloTrade | `hellotrade/funding/<native_id>` | Settled rate and mark price from [market funding history](https://docs.hello.trade/developer-tools/rest-api/public-endpoints#get-api-historic-funding-rates) |
 | Hyperliquid | `hyperliquid/funding/<coin>` | Per-coin history including builder-deployed perpetuals |
 | Kalshi | `kalshi/perp/funding/<ticker>` | Margin funding history, with the replay mark because the reported price is per contract |
 | KuCoin | `kucoin/perp/funding/<symbol>` | Linear contract history |
@@ -287,8 +296,16 @@ path and native ID. Numeric IDs come from the recorder configuration.
 | QFEX | `qfex/funding/<symbol>` | Hourly historical buckets, subject to the coverage limitation below |
 | Travix | `travix/funding/<symbol>` | Hourly settlement rate and oracle price |
 
-HelloTrade exposes wallet payments and is outside this collector. Aftermath
-uses the public market funding history in `univ`. Its separate on-chain
+For HelloTrade, use `--instrument HELLOTRADE.BTCUSDCP` or
+`--venue HELLOTRADE --native BTC`. The collector looks up the numeric market
+ID and reads 30 days at a time. For a delisted market, add
+`--hellotrade-segment /path/to/segment.avro` to the backfill command. Choose
+a HelloTrade recording of the same instrument from the period you want to
+replay. The collector reads the numeric ID from the segment's
+`market_definition` header and skips the live listing. A missing header or
+mismatched instrument fails the backfill.
+
+Aftermath uses the public market funding history in `univ`. Its separate on-chain
 recorder stream contains cumulative indices and account settlements and
 cannot be substituted for these files.
 
@@ -301,7 +318,7 @@ access to this prefix and researchers read access. Local and remote Python
 simulations fetch just the requested instruments for today into
 `<funding_root>/.funding-open/`. Replay checks the instrument, coverage and
 row count and fails if a snapshot ends before the requested window. For
-example, a sync through 10:05 UTC cannot support replay through 10:30 yet.
+example, a sync through 10:20 UTC cannot support replay through 10:30 yet.
 
 Closed days enter the segment spool and become available remotely after
 upload and manifest export. Finalized files always take precedence. Rolling

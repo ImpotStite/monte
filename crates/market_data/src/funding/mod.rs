@@ -40,6 +40,7 @@ fn stream(venue: &str) -> Option<&'static str> {
     match venue {
         "BINANCE" => Some("binance/usdm/funding"),
         "BYBIT" => Some("bybit/linear/funding"),
+        "HELLOTRADE" => Some("hellotrade/funding"),
         "HYPERLIQUID" => Some("hyperliquid/funding"),
         "AFPERPS" => Some("afperps/funding"),
         "ATLAS" => Some("atlas/perp/funding"),

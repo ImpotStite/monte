@@ -209,7 +209,7 @@ MARKET_DIR_LAYOUTS: dict[str, tuple[frozenset[str], int, int]] = {
     "coinbase": (frozenset({"events"}), 1, 3),
     "cdc": (frozenset({"events", "funding"}), 1, 3),
     "kraken": (frozenset({"events"}), 1, 3),
-    "hellotrade": (frozenset({"events"}), 1, 3),
+    "hellotrade": (frozenset({"events", "funding"}), 1, 3),
     "hyperliquid": (frozenset({"events", "funding"}), 1, 3),
     "pendlelob": (frozenset({"events"}), 1, 3),
     "polymarket": (frozenset({"events"}), 1, 3),

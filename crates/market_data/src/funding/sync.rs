@@ -3,7 +3,9 @@ use crate::avro_files::{require_segment_spool, write_segment_spool_event};
 use anyhow::{anyhow, bail};
 use apache_avro::{Schema, Writer};
 use monte_venues::{
-    aftermath_perps::definition as af, atlas, based, binance, bitget, bybit, cdc, extended, gate,
+    aftermath_perps::definition as af,
+    atlas, based, binance, bitget, bybit, cdc, extended, gate,
+    hellotrade::{self, HelloTradeNetwork},
     hyperliquid, kalshi, kucoin, lighter, okx, qfex, travix,
 };
 mod history;
@@ -33,7 +35,7 @@ impl Market {
         ensure!(is_perp_instrument(id), "expected a perpetual instrument");
         let suffix = match venue {
             "BINANCE" | "BYBIT" | "BASED" | "BITGET" => ("P", ""),
-            "HYPERLIQUID" if !symbol.contains('.') => ("USDCP", ""),
+            "HELLOTRADE" | "HYPERLIQUID" if !symbol.contains('.') => ("USDCP", ""),
             "OKX" => ("USDTP", "-USDT-SWAP"),
             "GATE" => ("USDTP", "_USDT"),
             "QFEX" => ("USDP", "-USD"),
@@ -51,12 +53,19 @@ impl Market {
         })
     }
 
-    async fn definition(&self, http: &Client) -> Result<(Value, Option<u64>)> {
+    async fn definition(
+        &self,
+        http: &Client,
+        segment: Option<&Path>,
+    ) -> Result<(Value, Option<u64>)> {
         let symbol = self.native.clone();
         ensure!(
             !symbol.is_empty() && !symbol.contains('/') && symbol != "." && symbol != "..",
             "invalid native ID"
         );
+        if let Some(path) = segment {
+            return Ok((self.hellotrade_definition(path)?, None));
+        }
         let definition = match self.venue.as_str() {
             "BINANCE" => one_definition(
                 binance::fetch_definitions(
@@ -78,6 +87,13 @@ impl Market {
                         category: bybit::Category::Linear,
                         symbol,
                     }],
+                )
+                .await,
+            ),
+            "HELLOTRADE" => one_definition(
+                hellotrade::market::fetch_definitions(
+                    HelloTradeNetwork::Mainnet.market_data_url(),
+                    &[symbol],
                 )
                 .await,
             ),
@@ -490,8 +506,8 @@ struct Job {
 }
 
 impl Job {
-    async fn sync(&self, market: &Market) -> Result<()> {
-        let (definition, fixed_hours) = market.definition(&self.http).await?;
+    async fn sync(&self, market: &Market, segment: Option<&Path>) -> Result<()> {
+        let (definition, fixed_hours) = market.definition(&self.http, segment).await?;
         self.sync_history(market, &definition, fixed_hours, |from, until| {
             market.history(&self.http, &definition, from, until)
         })
@@ -693,23 +709,24 @@ pub async fn run() -> Result<()> {
         return Ok(());
     }
     let arg = |key: &str| {
-        args.windows(2)
-            .find(|a| a[0] == key)
-            .map(|a| a[1].as_str())
+        args[1..]
+            .chunks_exact(2)
+            .find(|pair| pair[0] == key)
+            .map(|pair| pair[1].as_str())
             .with_context(|| format!("missing {key}"))
     };
+    let segment = arg("--hellotrade-segment").ok().map(Path::new);
     let explicit = args.len() > 1;
     if explicit {
         let keys: Vec<_> = args[1..].iter().step_by(2).map(String::as_str).collect();
+        let required = keys.len() - usize::from(segment.is_some());
         ensure!(
             args.len() == 1 + keys.len() * 2
                 && keys.contains(&"--start-ns")
                 && keys.contains(&"--end-ns")
-                && ((keys.len() == 3 && keys.contains(&"--instrument"))
-                    || (keys.len() == 4
-                        && keys.contains(&"--venue")
-                        && keys.contains(&"--native"))),
-            "usage: funding_sync [ (--instrument ID | --venue VENUE --native SYMBOL) --start-ns NS --end-ns NS ]"
+                && ((required == 3 && keys.contains(&"--instrument"))
+                    || (required == 4 && keys.contains(&"--venue") && keys.contains(&"--native"))),
+            "usage: funding_sync [ (--instrument ID | --venue VENUE --native SYMBOL) [--hellotrade-segment PATH] --start-ns NS --end-ns NS ]"
         );
     }
     let markets: Vec<Market> = if explicit {
@@ -742,7 +759,7 @@ pub async fn run() -> Result<()> {
     };
     let mut failed = 0;
     for market in markets {
-        if let Err(error) = job.sync(&market).await {
+        if let Err(error) = job.sync(&market, segment).await {
             eprintln!("{market:?}: {error:#}");
             failed += 1;
         }
@@ -818,6 +835,10 @@ mod tests {
         let check = |hours: &[u64], end| check_interval(None, hours, end);
         assert!(check(&[0, 8, 16, 20, 24, 25, 26], 26).unwrap().is_empty());
         assert!(check(&[16, 24, 32], 36).unwrap().is_empty());
+        // A cached hourly response must not certify the current day until
+        // the newest settlement appears.
+        assert_eq!(check(&[7, 8, 9], 10).unwrap(), BTreeSet::from([DAY]));
+        assert!(check(&[7, 8, 9, 10], 10).unwrap().is_empty());
         assert_eq!(check(&[0, 1, 3, 4], 4).unwrap(), BTreeSet::from([DAY]));
         // At 00:05 we cannot yet tell whether 23:00 was skipped. The next
         // settlement either confirms the gap or establishes a two-hour cadence.

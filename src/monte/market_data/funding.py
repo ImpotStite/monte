@@ -26,6 +26,7 @@ FUNDING_VENUES = frozenset(
         "CDC",
         "EXTENDED",
         "GATE",
+        "HELLOTRADE",
         "KALSHI",
         "KUCOIN",
         "LIGHTER",

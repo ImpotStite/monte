@@ -37,8 +37,12 @@ class FundingTests(unittest.TestCase):
 
     def segment(self, rows, *, count=None, through=None, instrument=ID):
         day = self.start // DAY * DAY
-        stream = {ID: "binance/usdm", "BYBIT.BTCUSDTP": "bybit/linear"}[instrument]
-        path = self.root / f"univ/{stream}/funding/BTCUSDT/2026/10/22/{day}_{day + DAY}.avro"
+        stream, native = {
+            ID: ("binance/usdm", "BTCUSDT"),
+            "BYBIT.BTCUSDTP": ("bybit/linear", "BTCUSDT"),
+            "HELLOTRADE.BTCUSDCP": ("hellotrade", "BTC"),
+        }[instrument]
+        path = self.root / f"univ/{stream}/funding/{native}/2026/10/22/{day}_{day + DAY}.avro"
         path.parent.mkdir(parents=True, exist_ok=True)
         header = _avro_header(
             {
@@ -120,12 +124,19 @@ class FundingTests(unittest.TestCase):
         self.assertEqual(funding_instruments(self.config), [ID, hedge])
         self.assertEqual(self.simulate()["strategies"]["long"]["funding_quote"], -20.0)
 
+    def test_hellotrade_uses_settlement_mark_without_a_book(self):
+        instrument = "HELLOTRADE.BTCUSDCP"
+        self.config["starting_positions"] = {instrument: 2.0}
+        self.segment([])
+        self.segment([(self.time, -0.0000125, 46000.5)], instrument=instrument)
+        self.assertAlmostEqual(self.simulate()["funding_quote"], 2 * 0.0000125 * 46000.5)
+
     def test_unsupported_perpetual_fails_before_replay(self):
         from monte.market_data.funding import funding_instruments
 
         self.segment([])
-        self.config["starting_positions"] = {"HELLOTRADE.BTCUSDCP": 1}
-        error = "unsupported funding instrument HELLOTRADE.BTCUSDCP"
+        self.config["starting_positions"] = {"UNKNOWN.BTCUSDCP": 1}
+        error = "unsupported funding instrument UNKNOWN.BTCUSDCP"
         with self.assertRaisesRegex(ValueError, error):
             funding_instruments(self.config)
         self.simulate(error)
@@ -215,7 +226,7 @@ else:
         out = self.root / "collector"
         generate_deployment(DeploymentConfig.from_dict(dict(settings, colo="univ", funding_sync=True)), out)
         timer = out / "systemd/monte-funding-sync.timer"
-        self.assertIn("*:05:00 UTC", timer.read_text())
+        self.assertIn("*:20:00 UTC", timer.read_text())
         self.assertIn("*:35:00 UTC", (timer.parent / "monte-funding-health.timer").read_text())
         self.assertIn("monte.deployment.funding check", (timer.parent / "monte-funding-health.service").read_text())
         unit = (out / "systemd/monte-funding-sync.service").read_text()
@@ -284,6 +295,7 @@ else:
             "CDC": ({"instrument_name": "BTCUSD-PERP"}, "BTCUSD-PERP", "BTCUSDP"),
             "EXTENDED": ({"market": "BTC-USD"}, "BTC-USD", "BTCUSDCP"),
             "GATE": ({"category": "perp", "symbol": "BTC_USDT"}, "BTC_USDT", "BTCUSDTP"),
+            "HELLOTRADE": ({"native_id": "BTC"}, "BTC", "BTCUSDCP"),
             "KALSHI": ({"category": "perp", "ticker": "KXBTCPERP"}, "KXBTCPERP", "PERP.BTCUSDP"),
             "KUCOIN": ({"category": "perp", "symbol": "XBTUSDTM"}, "XBTUSDTM", "BTCUSDTP"),
             "LIGHTER": ({"market_index": 4097}, "4097", "PRLUSDCP"),
@@ -334,6 +346,7 @@ else:
             ("okx/swap", "BTC-USDT-SWAP", "OKX.BTCUSDTP"),
             ("qfex", "AAPL-USD", "QFEX.AAPLUSDP"),
             ("kalshi/perp", "KXBTCPERP", "KALSHI.PERP.BTCUSDP"),
+            ("hellotrade", "BTC", "HELLOTRADE.BTCUSDCP"),
             ("travix", "BTC-USDC", "TRAVIX.BTCUSDCP"),
         ]:
             path = self.root / f"{prefix}/funding/{native}/2026/10/22/{day}_{day + DAY}.avro"
