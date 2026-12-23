@@ -14,9 +14,8 @@ use monte_signals::{SignalNotification, SignalSnapshot};
 use monte_simulator::{MultiInstrumentOrderBookExchangeSimulator, SimulatorTimeline};
 use monte_strategy::{
     ReplayTrigger, SharedFeeds, StrategyEngineCycle, StrategyEngineOrderEventCycle,
-    StrategyMetrics, StrategyRunner,
+    StrategyMetrics, StrategyRunner, TradedBookPrices, ValuationBatch,
 };
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 type SimulationRunner =
@@ -440,9 +439,8 @@ pub(crate) struct SimulationStrategyCase {
     pub(crate) last_metrics: Option<StrategyMetrics>,
     pub(crate) last_pnl_marks: Option<BTreeMap<InstrumentId, f64>>,
     pub(crate) state_records: Vec<SimulationStateRecord>,
-    /// Signal changes at another case's deadline. Alone, this case would see
-    /// them in its next cycle.
-    pending_notifications: Vec<SignalNotification>,
+    /// First peer deadline whose notifications this case has yet to see.
+    pending_since: Option<Timestamp>,
     skip_peer_deadline: bool,
 }
 
@@ -458,7 +456,7 @@ impl SimulationStrategyCase {
             last_metrics: None,
             last_pnl_marks: None,
             state_records: Vec::new(),
-            pending_notifications: Vec::new(),
+            pending_since: None,
             skip_peer_deadline: false,
         }
     }
@@ -466,15 +464,17 @@ impl SimulationStrategyCase {
     fn with_pending_notifications<'a, 'b>(
         &mut self,
         notifications: &'a [SignalNotification],
+        pending: &'a BTreeMap<Timestamp, DeferredNotifications>,
         feeds: SharedFeeds<'b>,
-    ) -> (Cow<'a, [SignalNotification]>, SharedFeeds<'b>) {
-        if self.pending_notifications.is_empty() {
-            return (Cow::Borrowed(notifications), feeds);
-        }
-        let mut all = std::mem::take(&mut self.pending_notifications);
-        all.extend_from_slice(notifications);
-        let feeds = feeds.with_actor_notifications(&self.runner.engine.strategy, &all);
-        (Cow::Owned(all), feeds)
+    ) -> (&'a [SignalNotification], SharedFeeds<'b>) {
+        let Some(start) = self.pending_since.take() else {
+            return (notifications, feeds);
+        };
+        let all = &pending[&start].notifications;
+        (
+            all,
+            feeds.with_actor_notifications(&self.runner.engine.strategy, all),
+        )
     }
 
     fn record_strategy_cycle(
@@ -650,6 +650,24 @@ impl BatchHold {
     }
 }
 
+/// Cases that first deferred the same deadline share the starting values
+/// and all intervening notifications until their next evaluation.
+struct DeferredNotifications {
+    before: ValuationBatch,
+    notifications: Vec<SignalNotification>,
+    waiting: usize,
+}
+
+impl DeferredNotifications {
+    fn finish(&mut self, data: &MarketDataEngine, current: &[SignalNotification]) {
+        self.notifications.extend_from_slice(current);
+        self.notifications = self
+            .before
+            .actor_notifications(data, std::mem::take(&mut self.notifications))
+            .into_owned();
+    }
+}
+
 pub(crate) struct MultiSimulationReplayHandler {
     pub(crate) market_data: MarketDataEngine,
     pub(crate) cases: Vec<SimulationStrategyCase>,
@@ -663,6 +681,9 @@ pub(crate) struct MultiSimulationReplayHandler {
     // Case configuration stays fixed for the lifetime of a replay.
     share_pnl_marks: bool,
     share_actor_notifications: bool,
+    valuation_batch: ValuationBatch,
+    deferred: BTreeMap<Timestamp, DeferredNotifications>,
+    traded_prices: TradedBookPrices,
     packet_notifications: Vec<SignalNotification>,
     packet_filter: Option<monte_signals::NotificationFilter>,
     warmup_started: bool,
@@ -706,7 +727,7 @@ impl MultiSimulationReplayHandler {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let actor_instruments = cases
+        let actor_instruments: Vec<_> = cases
             .iter()
             .flat_map(|case| case.runner.engine.actor_instruments())
             .cloned()
@@ -743,6 +764,8 @@ impl MultiSimulationReplayHandler {
             .filter(|_| share_actor_notifications)
             .and_then(|case| valuations(case).next())
             .and_then(|id| market_data.signal_index(id));
+        let traded_prices = TradedBookPrices::new(&market_data, actor_instruments.iter());
+        let valuation_batch = ValuationBatch::new(&market_data, cases.iter().flat_map(valuations));
         let packet_filter = market_data
             .signal_graph
             .notification_filter(cases.iter().flat_map(valuations));
@@ -757,6 +780,9 @@ impl MultiSimulationReplayHandler {
             cases,
             share_pnl_marks,
             share_actor_notifications,
+            valuation_batch,
+            deferred: BTreeMap::new(),
+            traded_prices,
             packet_notifications: Vec::new(),
             packet_filter: Some(packet_filter),
             warmup_started: false,
@@ -950,16 +976,50 @@ impl MultiSimulationReplayHandler {
                 settle(&mut case.runner.engine, &case.runner.venue, rows, &marks)?;
             }
         }
+        self.valuation_batch.capture(&self.market_data);
         let signal_notifications = self.market_data.set_now_ns(timestamp);
         let fair_values = self.snapshots();
         let books = self.books();
+        for batch in self.deferred.values_mut() {
+            batch.notifications.extend_from_slice(&signal_notifications);
+        }
+        // Cases due together can have different starting values. Resolve
+        // each distinct history once, keeping raw updates for later cases.
+        let mut resolved = BTreeMap::new();
+        let current = self
+            .valuation_batch
+            .actor_notifications(&self.market_data, signal_notifications.as_slice());
         for (case, due) in self.cases.iter_mut().zip(due) {
-            case.pending_notifications
-                .extend_from_slice(&signal_notifications);
             if !due {
+                if case.pending_since.is_none() && !signal_notifications.is_empty() {
+                    let batch =
+                        self.deferred
+                            .entry(timestamp)
+                            .or_insert_with(|| DeferredNotifications {
+                                before: self.valuation_batch.clone(),
+                                notifications: signal_notifications.clone(),
+                                waiting: 0,
+                            });
+                    batch.waiting += 1;
+                    case.pending_since = Some(timestamp);
+                }
                 continue;
             }
-            let signal_notifications = std::mem::take(&mut case.pending_notifications);
+            let notifications = if let Some(start) = case.pending_since.take() {
+                let batch = self.deferred.get_mut(&start).expect("deferred deadline");
+                batch.waiting -= 1;
+                resolved
+                    .entry(start)
+                    .or_insert_with(|| {
+                        batch
+                            .before
+                            .actor_notifications(&self.market_data, batch.notifications.clone())
+                            .into_owned()
+                    })
+                    .as_slice()
+            } else {
+                current.as_ref()
+            };
             let trigger = if funding.is_some() {
                 ActionTriggerType::Funding
             } else {
@@ -970,7 +1030,7 @@ impl MultiSimulationReplayHandler {
                 .on_shared_deadline_cycle(
                     timestamp,
                     trigger,
-                    &signal_notifications,
+                    notifications,
                     &fair_values,
                     &books,
                     &self.market_data,
@@ -983,6 +1043,7 @@ impl MultiSimulationReplayHandler {
                 })?;
             case.record_strategy_cycle(timestamp, &mut cycle, &fair_values, None);
         }
+        self.deferred.retain(|_, batch| batch.waiting > 0);
         self.next_case_deadline = Self::earliest_deadline(&self.cases);
         Ok(())
     }
@@ -1054,7 +1115,11 @@ impl MultiSimulationReplayHandler {
         shared_marks: Option<&BTreeMap<InstrumentId, f64>>,
         fair_values: BTreeMap<SignalId, SignalSnapshot>,
     ) -> Result<()> {
+        self.valuation_batch.capture(&self.market_data);
         let tail_notifications = self.market_data.on_before_end_of_packet();
+        let tail_notifications = self
+            .valuation_batch
+            .actor_notifications(&self.market_data, tail_notifications);
         if tail_notifications.is_empty() {
             #[cfg(feature = "profiling")]
             {
@@ -1221,6 +1286,7 @@ impl MultiSimulationReplayHandler {
     fn run_strategy_time_clock(&mut self, tick: &ClockTick) -> Result<()> {
         #[cfg(feature = "profiling")]
         let strategy_start = profile_start(self.profile.enabled());
+        self.valuation_batch.capture(&self.market_data);
         let signal_notifications = self
             .market_data
             .on_time_clock(tick.timestamp_ns, &tick.time_clock_intervals_ns);
@@ -1231,6 +1297,9 @@ impl MultiSimulationReplayHandler {
             record_profile_counter(&mut self.profile.strategy_time_clock, strategy_start);
             return Ok(());
         }
+        let signal_notifications = self
+            .valuation_batch
+            .actor_notifications(&self.market_data, signal_notifications);
         if self.can_skip_batch(tick.timestamp_ns, &signal_notifications) {
             self.finish_strategy_cycles(
                 tick.timestamp_ns,
@@ -1254,6 +1323,9 @@ impl MultiSimulationReplayHandler {
                 marks.as_ref(),
             );
             let mut cycles = Vec::with_capacity(self.cases.len());
+            for batch in self.deferred.values_mut() {
+                batch.finish(&self.market_data, &signal_notifications);
+            }
             let group_fair = self.group_fair(reuse_metrics, feeds);
             for (i, cases) in self.cases.chunks_mut(GROUP_SIZE).enumerate() {
                 if group_fair.is_some_and(|fair| {
@@ -1265,8 +1337,11 @@ impl MultiSimulationReplayHandler {
                     continue;
                 }
                 for case in cases {
-                    let (notifications, feeds) =
-                        case.with_pending_notifications(&signal_notifications, feeds);
+                    let (notifications, feeds) = case.with_pending_notifications(
+                        &signal_notifications,
+                        &self.deferred,
+                        feeds,
+                    );
                     let feeds = if reuse_metrics {
                         feeds.with_cached_metrics(case.last_metrics.as_ref())
                     } else {
@@ -1277,7 +1352,7 @@ impl MultiSimulationReplayHandler {
                         .on_shared_time_clock_cycle(
                             tick.timestamp_ns,
                             self.start_ns,
-                            &notifications,
+                            notifications,
                             &fair_values,
                             &books,
                             feeds,
@@ -1291,6 +1366,7 @@ impl MultiSimulationReplayHandler {
                     cycles.push(cycle);
                 }
             }
+            self.deferred.clear();
             self.finish_strategy_cycles(
                 tick.timestamp_ns,
                 ActionTriggerType::TimeClock,
@@ -1321,6 +1397,7 @@ impl MultiSimulationReplayHandler {
         let packet_trigger = ReplayTrigger::from_packet(&packet);
         // The engine appends updates. Retain capacity, but never carry
         // notifications into a later packet, including across warmup.
+        self.valuation_batch.capture(&self.market_data);
         self.packet_notifications.clear();
         self.market_data
             .signal_graph
@@ -1330,13 +1407,25 @@ impl MultiSimulationReplayHandler {
         self.market_data
             .signal_graph
             .swap_notification_filter(&mut self.packet_filter);
+        // An active clock can establish a quiet mark before the next
+        // packet. Compare that packet with the last book seen in warmup.
+        let mut prices_changed = false;
+        self.traded_prices
+            .update(&self.market_data, |_| prices_changed = true);
         if self.finish_shared_warmup(timestamp) {
             self.market_data.on_after_packet();
             #[cfg(feature = "profiling")]
             record_profile_counter(&mut self.profile.strategy_market_data, strategy_start);
             return Ok(());
         }
-        if self.can_skip_batch(timestamp, &self.packet_notifications) {
+        self.packet_notifications = self
+            .valuation_batch
+            .actor_notifications(
+                &self.market_data,
+                std::mem::take(&mut self.packet_notifications),
+            )
+            .into_owned();
+        if !prices_changed && self.can_skip_batch(timestamp, &self.packet_notifications) {
             self.finish_strategy_cycles(
                 timestamp,
                 ActionTriggerType::EndOfPacket,
@@ -1359,7 +1448,10 @@ impl MultiSimulationReplayHandler {
                 marks.as_ref(),
             );
             let mut cycles = Vec::with_capacity(self.cases.len());
-            let group_fair = self.group_fair(reuse_metrics, feeds);
+            for batch in self.deferred.values_mut() {
+                batch.finish(&self.market_data, &self.packet_notifications);
+            }
+            let group_fair = self.group_fair(reuse_metrics && !prices_changed, feeds);
             for (i, cases) in self.cases.chunks_mut(GROUP_SIZE).enumerate() {
                 if group_fair.is_some_and(|fair| {
                     self.group_holds[i]
@@ -1370,8 +1462,11 @@ impl MultiSimulationReplayHandler {
                     continue;
                 }
                 for case in cases {
-                    let (notifications, feeds) =
-                        case.with_pending_notifications(&self.packet_notifications, feeds);
+                    let (notifications, feeds) = case.with_pending_notifications(
+                        &self.packet_notifications,
+                        &self.deferred,
+                        feeds,
+                    );
                     let feeds = if reuse_metrics {
                         feeds.with_cached_metrics(case.last_metrics.as_ref())
                     } else {
@@ -1382,7 +1477,7 @@ impl MultiSimulationReplayHandler {
                         .on_shared_market_data_cycle(
                             timestamp,
                             self.start_ns,
-                            &notifications,
+                            notifications,
                             &fair_values,
                             &books,
                             feeds,
@@ -1397,6 +1492,7 @@ impl MultiSimulationReplayHandler {
                     cycles.push(cycle);
                 }
             }
+            self.deferred.clear();
             self.finish_strategy_cycles(
                 timestamp,
                 ActionTriggerType::EndOfPacket,

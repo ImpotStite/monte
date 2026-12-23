@@ -627,7 +627,7 @@ impl StrategyRuntime {
         books: &BTreeMap<InstrumentId, BookEvent>,
         signal_notifications: &[SignalNotification],
         force_all: bool,
-        first_books: &[InstrumentId],
+        book_wakeups: &[InstrumentId],
         single_update: Option<SignalUpdate>,
     ) -> Vec<OrderIntent> {
         let mut intents = Vec::new();
@@ -640,7 +640,7 @@ impl StrategyRuntime {
                 let update = single_update
                     .unwrap_or_else(|| valuation_update(signal_notifications, &slot.valuation));
                 let value_or_side_changed = force_all
-                    || first_books.contains(&slot.instrument)
+                    || book_wakeups.contains(&slot.instrument)
                     || update.value_dirty
                     || slot
                         .side_valuations()

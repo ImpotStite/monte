@@ -5,7 +5,7 @@ use crate::{MarketDataEngine, StrategyEngine};
 use monte_core::{BookEvent, InstrumentId};
 use monte_engine::{FeedIndex, Feeds};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Whether the feed at `index` in `feeds` lets the strategy's Actors run: a
 /// valid book when the strategy needs it, otherwise a feed neither stale nor
@@ -18,6 +18,48 @@ fn lets_actors_run(requires_book: bool, feeds: &Feeds, index: Option<FeedIndex>)
             !feeds.is_stale_at(index) && !feeds.is_gapped_at(index)
         }
     })
+}
+
+/// Best prices at the last market data cycle, once per traded instrument.
+/// A missing side is distinct from every price. Quantity and deeper levels
+/// do not affect this wakeup.
+#[derive(Default)]
+pub struct TradedBookPrices {
+    books: Vec<(FeedIndex, [Option<f64>; 2])>,
+}
+
+impl TradedBookPrices {
+    pub fn new<'a>(
+        data: &MarketDataEngine,
+        instruments: impl Iterator<Item = &'a InstrumentId>,
+    ) -> Self {
+        let books = instruments
+            .filter_map(|instrument| data.feeds.index_of(instrument))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|index| (index, Self::prices(data, index)))
+            .collect();
+        Self { books }
+    }
+
+    fn prices(data: &MarketDataEngine, index: FeedIndex) -> [Option<f64>; 2] {
+        let feed = data.feeds.at(index);
+        [
+            feed.best_bid().map(|b| b.price),
+            feed.best_ask().map(|a| a.price),
+        ]
+    }
+
+    /// Read the final book once per packet, after every update has applied.
+    pub fn update(&mut self, data: &MarketDataEngine, mut changed: impl FnMut(&InstrumentId)) {
+        for (index, previous) in &mut self.books {
+            let prices = Self::prices(data, *index);
+            if *previous != prices {
+                *previous = prices;
+                changed(data.feeds.at(*index).instrument());
+            }
+        }
+    }
 }
 
 /// This strategy's feeds, in its own engine's index order, as indices into
@@ -39,6 +81,9 @@ pub(crate) struct FeedIndices {
     /// First frames since the last strategy cycle, including those seen
     /// while handling an order event.
     first_books: Vec<InstrumentId>,
+    pub(crate) book_wakeups: Vec<InstrumentId>,
+    traded_prices: TradedBookPrices,
+    price_source: Option<(u64, usize)>,
     shared: Option<(u64, Box<[Option<FeedIndex>]>)>,
     /// All strategy feeds exist in the most recently indexed shared engine.
     pub(crate) shared_complete: bool,
@@ -75,6 +120,9 @@ impl FeedIndices {
             own: own.feeds.indices().map(Some).collect(),
             waiting: (0..requires_book.len()).filter(|&i| !requires_book[i]).collect(),
             first_books: Vec::new(),
+            book_wakeups: Vec::new(),
+            traded_prices: Default::default(),
+            price_source: None,
             requires_book,
             shown_book_data: own.feeds.indices().map(|_| false).collect(),
             shared: None,
@@ -149,8 +197,24 @@ impl FeedIndices {
         self.shared_complete && self.waiting.is_empty() && self.first_books.is_empty()
     }
 
-    pub(crate) fn take_first_books(&mut self) -> Vec<InstrumentId> {
-        std::mem::take(&mut self.first_books)
+    pub(crate) fn track_traded_books(
+        &mut self,
+        data: &MarketDataEngine,
+        actors: &[crate::ActorSlot],
+    ) {
+        let source = (data.id(), actors.len());
+        if self.price_source != Some(source) {
+            self.traded_prices = TradedBookPrices::new(data, actors.iter().map(|a| &a.instrument));
+            self.price_source = Some(source);
+        }
+    }
+
+    pub(crate) fn update_book_wakeups(&mut self, data: &MarketDataEngine) {
+        self.book_wakeups.clear();
+        self.book_wakeups.append(&mut self.first_books);
+        self.traded_prices.update(data, |instrument| {
+            self.book_wakeups.push(instrument.clone());
+        });
     }
 
     /// Map this strategy's feeds into `shared`, unless they already are.

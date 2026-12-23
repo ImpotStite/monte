@@ -324,9 +324,9 @@ class StrategySimulationTests(unittest.TestCase):
                 fees_bps={"KURU2.MONUSDC": {"maker": 0, "taker": 0}},
             )
             result = simulation.run(self.REPO_ROOT, cargo=cargo)
-            self.assertEqual(result.summary["instr_stats"]["KURU2.MONUSDC"]["num_fills"], 72)
+            self.assertEqual(result.summary["instr_stats"]["KURU2.MONUSDC"]["num_fills"], 76)
             self.assertAlmostEqual(
-                result.summary["pnl"], -0.5378248071999678 + 0.2335564522
+                result.summary["pnl"], -0.8448772071999713 + 0.2466088522
             )
             with output.fills_csv.open() as handle:
                 fees = {row["fee_quote"] for row in csv.DictReader(handle)}
@@ -945,8 +945,14 @@ class StrategySimulationTests(unittest.TestCase):
                 SimulationOutput(root / "lagged", SIMULATION_CSVS),
                 valuation=TimeLag(Midpoint("COINBASE.MONUSD"), 7),
             )
+            # Both lagged cases defer the same change. Neither should consume
+            # the other's notification when the next packet arrives.
+            peer = SimulationOutput(root / "peer", SIMULATION_CSVS)
             actions = []
-            for others in ([], [SimulationCase("gated", gated.strategy, gated.output)]):
+            for others in ([], [
+                SimulationCase("gated", gated.strategy, gated.output),
+                SimulationCase("peer", lagged.strategy, peer),
+            ]):
                 StrategySimulationBatch(
                     cases=[SimulationCase("lagged", lagged.strategy, lagged.output), *others],
                     market_data_root=self.FIXTURES / "market_data",
@@ -959,6 +965,7 @@ class StrategySimulationTests(unittest.TestCase):
                 ).run(self.REPO_ROOT)
                 actions.append(lagged.output.actions_csv.read_text())
             self.assertEqual(*actions)
+            self.assertEqual(peer.actions_csv.read_text(), actions[0])
 
     def test_trading_hours_confine_orders_to_their_window(self) -> None:
         cargo = shutil.which("cargo")
@@ -1236,10 +1243,10 @@ class StrategySimulationTests(unittest.TestCase):
                 output, max_short_position=None, iterations_max_with_inflights=1e9
             ).run(self.REPO_ROOT, cargo=cargo)
             stats = result.summary["instr_stats"]["KURU2.MONUSDC"]
-            self.assertEqual(stats["num_submit_attempts"], 144)
-            self.assertEqual(stats["num_fills"], 73)
+            self.assertEqual(stats["num_submit_attempts"], 159)
+            self.assertEqual(stats["num_fills"], 77)
             self.assertEqual(stats["ending_position"], -21_999.989999999998)
-            self.assertAlmostEqual(result.summary["pnl"], -0.542114407199989)
+            self.assertAlmostEqual(result.summary["pnl"], -0.8291708071999722)
             with output.actions_csv.open() as handle:
                 positions = [float(row["position_instr"]) for row in csv.DictReader(handle)]
             self.assertEqual(min(positions), -21_999.989999999998)
@@ -1381,16 +1388,16 @@ class StrategySimulationTests(unittest.TestCase):
             )
             self.assert_summary_pnl_identity(result.summary)
             stats = result.summary["instr_stats"]["KURU2.MONUSDC"]
-            self.assertEqual(stats["num_submit_attempts"], 143)
+            self.assertEqual(stats["num_submit_attempts"], 158)
             self.assertEqual(stats["num_cancel_successes"], 0)
-            self.assertEqual(stats["num_fills"], 72)
+            self.assertEqual(stats["num_fills"], 76)
             self.assertEqual(stats["ending_position"], -19_999.989999999998)
             self.assertEqual(stats["ending_mark_price"], 0.0082245)
-            self.assertAlmostEqual(result.summary["pnl"], -0.5378248071999678)
+            self.assertAlmostEqual(result.summary["pnl"], -0.8448772071999713)
             # Every fill takes, at KURU2's 2 bps taker fee.
             with output.fills_csv.open() as handle:
                 fees = sum(float(row["fee_quote"]) for row in csv.DictReader(handle))
-            self.assertAlmostEqual(fees, 0.2335564522)
+            self.assertAlmostEqual(fees, 0.2466088522)
             self.assert_matches_path(output.actions_csv, expected_dir / "actions.csv")
             self.assert_matches_path(output.responses_csv, expected_dir / "responses.csv")
             self.assert_matches_path(output.fills_csv, expected_dir / "fills.csv")
@@ -1416,9 +1423,9 @@ class StrategySimulationTests(unittest.TestCase):
 
             response_rows = self.read_responses_and_fills(output.directory)
             response_types = [row["response_type"] for row in response_rows]
-            self.assertEqual(response_types.count("accepted"), 143)
-            self.assertEqual(response_types.count("fill"), 72)
-            self.assertEqual(response_types.count("expired"), 73)
+            self.assertEqual(response_types.count("accepted"), 158)
+            self.assertEqual(response_types.count("fill"), 76)
+            self.assertEqual(response_types.count("expired"), 84)
             self.assertEqual({row["prod_strategy_id"] for row in response_rows}, {"0"})
             response_deltas_ns = {
                 int(row["timestamp"]) - action_timestamps[row["internal_order_id"]]
@@ -2411,6 +2418,66 @@ class StrategySimulationTests(unittest.TestCase):
             for name in ("first", "second"):
                 self.assertEqual((root / f"{name}.csv").read_bytes(), (root / "single.csv").read_bytes())
 
+    def test_batch_prices_follow_warmup_before_first_active_clock(self) -> None:
+        """A clock at start sees a wide book. The first active packet restores
+        the first warmup ask, which is now executable at unchanged fair value.
+        """
+        from tests.fixtures.market_data.external.generate_synthetic import (
+            _book_snapshot, _canonical_row, _write_avro_ocf,
+        )
+
+        if not shutil.which("cargo"):
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        fixture = self.FIXTURES / "simulations/bybit_btcusdtp_venue_time_2026-10-26_023020_023120"
+        config = json.loads((fixture / "simulation.json").read_text())
+        strategy = json.loads((fixture / "strategy.json").read_text())
+        instrument = "BYBIT.BTCUSDTP"
+        strategy["feed_settings"] = {instrument: {"archive_source": "external"}}
+        strategy["actors"] = [{
+            "id": "Aggressor:test", "type": "Aggressor", "instrument": instrument,
+            "valuation": "Constant:fair", "quantity": 0.001, "iterations_max": 5,
+            "baseline_edge_bps": 0, "prop_skew_entry": 0, "prop_skew_exit": 0,
+        }]
+        strategy["pnl_mark_signal"] = "Constant:fair"
+        strategy["signals"] = [
+            {"id": "Constant:fair", "type": "Constant", "value": 80001.5},
+            {"id": "TimeClock:tick", "type": "TimeClock", "interval_seconds": 1},
+        ]
+        start = config["start_ns"]
+        init, end = start - 500_000_000, start + 500_000_000
+        rows = [
+            _canonical_row(
+                ts, "BYBIT", instrument, "default", seq,
+                [_book_snapshot([(80000 - width, 1)], [(80000 + width, 1)])],
+            )
+            for seq, (ts, width) in enumerate([
+                (init + 1_000_000, 1), (start - 3_000_000, 2), (start + 100_000_000, 1),
+            ])
+        ]
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            day = root / "external/bybit/btcusdtp/default/2026/10/26"
+            _write_avro_ocf(day / f"{init}_{end}.avro", {}, rows)
+            (root / "strategy.json").write_text(json.dumps(strategy))
+            config.update(market_data_root=tmp, init_ns=init, end_ns=end)
+            config.pop("output")
+            config.pop("strategy_path")
+
+            def run(**settings: Any) -> dict:
+                path = root / "simulation.json"
+                path.write_text(json.dumps({**config, **settings}))
+                result = run_strategy_simulation_binary(path, self.REPO_ROOT)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads(result.stdout)
+
+            single = run(strategy_path="strategy.json", output={})
+            self.assertEqual(single["instr_stats"][instrument]["num_fills"], 5)
+            batch = run(strategy_cases=[
+                {"name": name, "strategy_path": "strategy.json", "output": {}}
+                for name in ("first", "second")
+            ])
+            self.assertEqual(batch["strategies"], {"first": single, "second": single})
+
     def test_batch_retains_last_valid_warmup_mark(self) -> None:
         from tests.fixtures.market_data.external.generate_synthetic import (
             _book_snapshot, _canonical_row, _write_avro_ocf,
@@ -3081,10 +3148,10 @@ class StrategySimulationTests(unittest.TestCase):
             "univ4_monusdc_500_2026-11-29_074510_080000",
             "UNIV4.143.MONUSDC_500",
         )
-        self.assertEqual(stats["num_fills"], 80)
-        self.assertAlmostEqual(stats["pass_volume"], 6000.020376986257)
-        self.assertAlmostEqual(stats["aggr_volume"], 1700.0)
-        self.assertEqual(stats["num_submit_rejects"], 44)
+        self.assertEqual(stats["num_fills"], 86)
+        self.assertAlmostEqual(stats["pass_volume"], 6700.0246160216475)
+        self.assertAlmostEqual(stats["aggr_volume"], 1500.0)
+        self.assertEqual(stats["num_submit_rejects"], 46)
 
     def test_pendle_lob_monad_pt_and_yt_simulation(self) -> None:
         """PENDLELOB PT (6 decimals, USDat) and YT (18 decimals, sUSDe) over

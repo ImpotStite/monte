@@ -1,3 +1,4 @@
+use crate::ValuationBatch;
 use crate::feed_indices::FeedIndices;
 #[cfg(feature = "profiling")]
 use crate::profile::{StrategyEngineProfile, profile_start, record_profile_counter};
@@ -187,6 +188,8 @@ pub struct StrategyEngine {
     pub(crate) action_snapshots: Option<Vec<ActionSnapshot>>,
     pub market_data: MarketDataEngine,
     pub strategy: StrategyRuntime,
+    pub(crate) valuation_batch: ValuationBatch,
+    pub(crate) valuation_actor_count: usize,
     pub order_manager: OrderManager,
     pub prod_strategy_id: u64,
     pub pnl_mark_signals: BTreeMap<InstrumentId, SignalId>,
@@ -400,6 +403,8 @@ impl StrategyEngine {
             rate_limit_backoff: RateLimitBackoff::default(),
             last_deadline_ns: None,
             action_snapshots: None,
+            valuation_batch: Default::default(),
+            valuation_actor_count: 0,
             fair_values_scratch: BTreeMap::new(),
             intent_scratch: Vec::new(),
             own_resting_order_instruments,
@@ -510,11 +515,26 @@ impl StrategyEngine {
         self.on_market_data_packet(MarketDataPacket::trade_update(instrument, update))
     }
 
+    fn capture_valuations(&mut self) {
+        let actors = self.strategy.actors();
+        if actors.len() != self.valuation_actor_count {
+            self.valuation_batch = ValuationBatch::new(
+                &self.market_data,
+                actors.iter().flat_map(ActorSlot::valuations),
+            );
+            self.valuation_actor_count = actors.len();
+        }
+        self.valuation_batch.capture(&self.market_data);
+    }
+
     pub fn on_market_data_packet(
         &mut self,
         packet: MarketDataPacket,
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
         let timestamp = self.market_data.cycle_timestamp(packet.timestamp());
+        self.feed_indices
+            .track_traded_books(&self.market_data, self.strategy.actors());
+        self.capture_valuations();
         let own_order_notifications = self.sync_own_resting_orders_for_packet(&packet);
         let signal_notifications = with_own_order_notifications(
             own_order_notifications,
@@ -556,6 +576,7 @@ impl StrategyEngine {
         intervals_ns: &[Timestamp],
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
         let force_actor_evaluation = !self.strategy.state.launch_fair_value_initialized;
+        self.capture_valuations();
         let own_order_notifications = self.sync_own_resting_orders();
         let signal_notifications = with_own_order_notifications(
             own_order_notifications,
@@ -632,6 +653,9 @@ impl StrategyEngine {
         } else {
             let timestamp = self.market_data.cycle_timestamp(packet.timestamp());
             let force_actor_evaluation = !self.strategy.state.launch_fair_value_initialized;
+            self.feed_indices
+                .track_traded_books(&self.market_data, self.strategy.actors());
+            self.capture_valuations();
             let own_order_notifications = self.sync_own_resting_orders_for_packet(&packet);
             let signal_notifications = with_own_order_notifications(
                 own_order_notifications,
@@ -1334,7 +1358,13 @@ impl StrategyEngine {
             mode: self.strategy.state.mode,
             ..metrics
         });
-        let notifications = signal_notifications.as_slice();
+        let actor_notifications = match &signal_notifications {
+            CycleNotifications::Store(raw) => self
+                .valuation_batch
+                .actor_notifications(&self.market_data, raw.as_slice()),
+            CycleNotifications::Omit(shared) => std::borrow::Cow::Borrowed(*shared),
+        };
+        let notifications = actor_notifications.as_ref();
         // A rate-limit wait or submit-reject side block that ended evaluates
         // every Actor, which a quiet book need not prompt soon.
         let rate_limit_released = self
@@ -1368,13 +1398,19 @@ impl StrategyEngine {
             || side_block_released
             || self.strategy.state.mode != prior_mode
             || (feeds_valid && std::mem::take(&mut self.held_for_unseeded_feeds));
-        // A traded book can arrive after its valuation has settled. Wake
-        // only Actors on that instrument, even without a Signal change.
-        let first_books = self.feed_indices.take_first_books();
+        // A first frame or a changed best price wakes only the Actors trading
+        // that instrument, even when their valuations are unchanged.
+        let data = match &books {
+            CycleBooks::Deferred => &self.market_data,
+            CycleBooks::Shared { feeds, .. } => feeds.data,
+        };
+        self.feed_indices
+            .track_traded_books(data, self.strategy.actors());
+        self.feed_indices.update_book_wakeups(data);
         let mut single_update = None;
         if !feeds_valid
             || (!force_all
-                && first_books.is_empty()
+                && self.feed_indices.book_wakeups.is_empty()
                 && !actor_valuation_changed.unwrap_or_else(|| {
                     single_update = self.strategy.single_valuation_update(notifications);
                     match single_update {
@@ -1460,7 +1496,7 @@ impl StrategyEngine {
         self.sync_resting_orders_if_dirty();
         let order_intents = if matches!(signal_notifications, CycleNotifications::Omit(_))
             && !force_all
-            && first_books.is_empty()
+            && self.feed_indices.book_wakeups.is_empty()
             && self.strategy.holds_quotes(fair_values)
         {
             Vec::new()
@@ -1472,7 +1508,7 @@ impl StrategyEngine {
                 books,
                 notifications,
                 force_all,
-                &first_books,
+                &self.feed_indices.book_wakeups,
                 single_update,
             );
             #[cfg(feature = "profiling")]
@@ -1544,6 +1580,7 @@ impl StrategyEngine {
         timestamp: Timestamp,
         cycle: &mut StrategyEngineCycle,
     ) -> Result<(), OrderManagerError> {
+        self.capture_valuations();
         let signal_notifications = self.market_data.on_before_end_of_packet();
         self.collect_signal_tail(
             timestamp,
@@ -1560,6 +1597,7 @@ impl StrategyEngine {
         timestamp: Timestamp,
         cycle: &mut StrategyEngineCycle,
     ) -> Result<(), OrderManagerError> {
+        self.capture_valuations();
         let signal_notifications = self.market_data.on_before_end_of_packet();
         self.collect_signal_tail(
             timestamp,
@@ -1581,11 +1619,15 @@ impl StrategyEngine {
     ) -> Result<(), OrderManagerError> {
         #[cfg(feature = "profiling")]
         let cycle_start = profile_start(self.profile.enabled());
-        let notifications = signal_notifications.as_slice();
+        let raw = signal_notifications.as_slice();
+        let actor_notifications = self
+            .valuation_batch
+            .actor_notifications(&self.market_data, raw);
+        let notifications = actor_notifications.as_ref();
         let actor_values_changed = self
             .strategy
             .actor_valuation_notifications_changed(notifications);
-        let pnl_values_changed = self.pnl_mark_signal_notifications_changed(notifications);
+        let pnl_values_changed = self.pnl_mark_signal_notifications_changed(raw);
         if actor_values_changed || pnl_values_changed {
             let fair_values = self.signal_snapshots();
             if pnl_values_changed {

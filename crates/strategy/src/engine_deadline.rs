@@ -77,6 +77,7 @@ impl StrategyEngine {
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
         let timestamp = self.market_data.cycle_timestamp(timestamp);
         self.serve_deadline(timestamp);
+        self.capture_valuations();
         let signal_notifications = self.market_data.set_now_ns(timestamp);
         let force_actor_evaluation = !self.strategy.state.launch_fair_value_initialized;
         self.collect_cycle(
