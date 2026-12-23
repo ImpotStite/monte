@@ -3642,6 +3642,10 @@ fn grouped_fill_is_accounted_once_without_assigning_a_modify() {
         transaction_hash: None,
     };
     let mut invalid = trade.clone();
+    // A numeric suffix could collide with a future individual order.
+    invalid.venue_order_id = "88|buy|5".into();
+    assert!(manager.apply_order_event(invalid.into_event(125)).is_err());
+    let mut invalid = trade.clone();
     // Acknowledged orders still cannot be candidates.
     invalid.candidates[1] = parent;
     assert!(manager.apply_order_event(invalid.into_event(125)).is_err());
@@ -3861,4 +3865,108 @@ fn inline_order_batch_spills_and_rolls_back_in_reverse_order() {
         batch[2].internal_order_id().as_str(),
         "Strategy:test|Quoter:q1|buy|3"
     );
+}
+
+#[test]
+fn numeric_handles_verify_wire_ids_and_survive_wrap_and_revert() {
+    let mut manager = OrderManager::new("Strategy:test");
+    let batch = manager
+        .apply_intents((0..130).map(|_| submit_bid_on("KURU1.MONUSDC")), 100)
+        .unwrap();
+    let id = |n| InternalOrderId::from(format!("Strategy:test|Quoter:q1|buy|{n}"));
+    assert_eq!(manager.orders().len(), 130);
+    assert_eq!(
+        manager.ordered_values().nth(70),
+        manager.orders().values().nth(70)
+    );
+    {
+        let mut orders = manager.ordered_values();
+        for (remaining, expected) in (1..=130).rev().zip(manager.orders().values()) {
+            assert_eq!(orders.size_hint(), (remaining, Some(remaining)));
+            assert_eq!(orders.next(), Some(expected));
+        }
+        assert_eq!(orders.size_hint(), (0, Some(0)));
+        assert_eq!(orders.next(), None);
+    }
+    for n in 1..=130 {
+        assert_eq!(manager.live_order(&id(n)).unwrap().nonce, n);
+    }
+    for wrong in [
+        "Strategy:other|Quoter:q1|buy|1",
+        "Strategy:test|Quoter:q1|sell|65",
+        "Strategy:test|Quoter:q1|buy|01",
+    ] {
+        assert!(manager.live_order(&InternalOrderId::from(wrong)).is_none());
+    }
+    manager.revert_unsent_requests(&batch[..1]);
+    assert!(manager.live_order(&id(1)).is_none());
+    assert_eq!(manager.orders().len(), 129);
+    for n in [65, 129] {
+        assert_eq!(manager.live_order(&id(n)).unwrap().nonce, n);
+    }
+    manager.revert_unsent_requests(&batch[1..]);
+    assert!(manager.orders().is_empty());
+    assert!(!manager.has_open_orders());
+}
+
+#[test]
+fn archived_fills_keep_wire_identity_after_slot_reuse() {
+    let mut manager = OrderManager::new("Strategy:test");
+    for i in 1..=130 {
+        let requests = manager
+            .apply_intents([submit_bid_on("KURU1.MONUSDC")], 100)
+            .unwrap();
+        assert_eq!(manager.direct_order_count(), 1);
+        let id = InternalOrderId::from(requests[0].internal_order_id().as_str());
+        manager
+            .apply_order_event(OrderEvent::Accepted {
+                timestamp: 101,
+                internal_order_id: id.clone(),
+                venue_order_id: VenueOrderId::from(format!("v{i}")),
+                transaction_hash: None,
+            })
+            .unwrap();
+        manager
+            .apply_order_event(bid_fill(102, &id, "fill", 10.0))
+            .unwrap();
+        assert_eq!(manager.direct_order_count(), 0);
+    }
+    manager
+        .apply_intents([submit_bid_on("KURU1.MONUSDC")], 103)
+        .unwrap();
+    assert_eq!(manager.ordered_values().count(), 131);
+    assert!(manager.ordered_values().eq(manager.orders().values()));
+    for i in 1..=130 {
+        let id = InternalOrderId::from(format!("Strategy:test|Quoter:q1|buy|{i}"));
+        assert_eq!(manager.live_order(&id).unwrap().status, OrderStatus::Filled);
+        assert!(
+            manager
+                .apply_order_event(bid_fill(104, &id, "fill", 10.0))
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn spilled_resting_orders_cancel_oldest_first_across_slot_wraps() {
+    let mut manager = OrderManager::new("Strategy:test");
+    let batch = manager
+        .apply_intents((0..130).map(|_| submit_bid_on("KURU1.MONUSDC")), 100)
+        .unwrap();
+    for submit in batch {
+        let cancel = manager.apply_intents([cancel_bid()], 101).unwrap();
+        assert_eq!(cancel[0].internal_order_id(), submit.internal_order_id());
+        manager
+            .apply_order_event(OrderEvent::CancelAccepted {
+                timestamp: 102,
+                internal_order_id: submit.internal_order_id().clone(),
+                transaction_hash: None,
+            })
+            .unwrap();
+    }
+    assert!(!manager.has_open_orders());
+    assert_eq!(manager.unordered_values().count(), 130);
+    manager.prune_ended_unfilled(102 + PRUNED_ORDER_RETENTION_NS);
+    assert_eq!(manager.unordered_values().count(), 0);
 }

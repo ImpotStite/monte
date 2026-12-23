@@ -414,8 +414,7 @@ fn cancel_targets(intent: &OrderIntent, manager: &OrderManager) -> Vec<InternalO
         _ => false,
     };
     manager
-        .orders()
-        .values()
+        .ordered_values()
         .filter(|order| order.is_resting() && matches(order))
         .map(|order| order.internal_order_id.clone())
         .collect()

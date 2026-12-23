@@ -80,7 +80,7 @@ impl CancelRecovery {
 /// while), so a modify that already failed must not keep the parent out of
 /// recovery when a later standalone cancel of it rolls back too.
 fn has_replace_in_flight(manager: &OrderManager, internal_order_id: &InternalOrderId) -> bool {
-    manager.orders().values().any(|order| {
+    manager.unordered_values().any(|order| {
         order.parent_internal_order_id.as_ref() == Some(internal_order_id)
             && matches!(
                 order.status,

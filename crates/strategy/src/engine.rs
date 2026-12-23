@@ -925,8 +925,7 @@ impl StrategyEngine {
 
     fn cancel_all_intents(&self) -> Vec<OrderIntent> {
         self.order_manager
-            .orders()
-            .values()
+            .unordered_values()
             .filter(|order| {
                 order
                     .is_cancelable_with(self.order_manager.cancel_identifier_for(&order.instrument))

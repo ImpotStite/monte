@@ -75,6 +75,14 @@ impl InternalOrderId {
         Self::from(value.into())
     }
 
+    /// Candidate numeric handle only. Always verify the full ID after lookup.
+    pub fn nonce_hint(&self) -> Option<u64> {
+        match self.0.as_ref() {
+            Repr::Generated { nonce, .. } => Some(*nonce),
+            Repr::Text(text) => text.rsplit_once('|')?.1.parse().ok(),
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         match self.0.as_ref() {
             Repr::Text(text) => text,

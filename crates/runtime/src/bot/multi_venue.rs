@@ -506,7 +506,7 @@ impl LiveVenue for MultiLiveVenue {
                 // Matching is by instrument and venue order id, and the fills
                 // are this account's, which no other venue of ours trades.
                 let orders: Vec<&LiveOrder> =
-                    runner.engine.order_manager.orders().values().collect();
+                    runner.engine.order_manager.ordered_values().collect();
                 let unmatched =
                     kuru2_unmatched_own_fills(packet, &venue.instrument, &orders, account_id);
                 kuru.hold_fills(unmatched, wall_now_ns);
@@ -523,13 +523,13 @@ impl LiveVenue for MultiLiveVenue {
 
     fn sync_positions(&mut self, engine: &StrategyEngine) {
         let wall_now_ns = now_timestamp_ns();
-        let orders = engine.order_manager.orders();
         for venue in &mut self.venues {
             if let LiveVenueSlot::Kuru2(kuru) = &mut venue.slot {
                 kuru.prune_expired_held_fills(wall_now_ns);
                 let position = engine.strategy.position_for_instrument(&venue.instrument);
-                let open_ids: BTreeSet<u64> = orders
-                    .values()
+                let open_ids: BTreeSet<u64> = engine
+                    .order_manager
+                    .unordered_values()
                     .filter(|order| order.instrument == venue.instrument && order.is_open())
                     .filter_map(|order| {
                         order

@@ -25,6 +25,12 @@ pub const PRUNED_ORDER_RETENTION_NS: Timestamp = 120 * 1_000_000_000;
 /// still waiting for replies after a newer modify was acknowledged.
 pub const MAX_PIPELINED_MODIFY_DEPTH: usize = 8;
 
+mod store;
+use store::OrderStore;
+
+// Usually one bid and ask plus their replacements. Preserve nonce order on spill.
+type RestingIds = smallvec::SmallVec<[(u64, InternalOrderId); 4]>;
+
 pub struct OrderManager {
     strategy_id: StrategyId,
     next_nonce: u64,
@@ -33,9 +39,8 @@ pub struct OrderManager {
     kalshi_count_fixed_at_intent: bool,
     default_cancel_identifier: CancelOrderIdentifier,
     cancel_identifiers_by_instrument: BTreeMap<InstrumentId, CancelOrderIdentifier>,
-    orders: BTreeMap<InternalOrderId, LiveOrder>,
-    resting_order_ids_by_actor_instrument:
-        BTreeMap<RestingOrderIndexKey, BTreeMap<u64, InternalOrderId>>,
+    orders: OrderStore,
+    resting_order_ids_by_actor_instrument: BTreeMap<RestingOrderIndexKey, RestingIds>,
     open_ioc_ids_by_actor_instrument: BTreeMap<RestingOrderIndexKey, BTreeSet<InternalOrderId>>,
     /// Orders in the order they ended without filling completely, with
     /// when, for pruning.
@@ -74,7 +79,7 @@ impl OrderManager {
             kalshi_count_fixed_at_intent: false,
             default_cancel_identifier: CancelOrderIdentifier::default(),
             cancel_identifiers_by_instrument: BTreeMap::new(),
-            orders: BTreeMap::new(),
+            orders: OrderStore::default(),
             resting_order_ids_by_actor_instrument: BTreeMap::new(),
             open_ioc_ids_by_actor_instrument: BTreeMap::new(),
             ended_unfilled: VecDeque::new(),
@@ -119,8 +124,21 @@ impl OrderManager {
             .unwrap_or(self.default_cancel_identifier)
     }
 
+    /// Borrow retained orders without sorting. Iteration order is unspecified.
+    pub fn unordered_values(&self) -> impl Iterator<Item = &LiveOrder> {
+        self.orders.values()
+    }
+
+    /// Borrow all retained orders in the same ID order as `orders().values()`.
+    pub fn ordered_values(&self) -> impl ExactSizeIterator<Item = &LiveOrder> {
+        self.orders.ordered_values()
+    }
+
+    /// Compatibility snapshot. The first read after mutation clones all retained
+    /// orders and the next mutation drops the copy. Prefer `ordered_values`
+    /// for scans and `live_order` for lookups.
     pub fn orders(&self) -> &BTreeMap<InternalOrderId, LiveOrder> {
-        &self.orders
+        self.orders.sorted()
     }
 
     pub fn live_order(&self, internal_order_id: &InternalOrderId) -> Option<&LiveOrder> {
@@ -175,7 +193,7 @@ impl OrderManager {
         self.resting_order_ids_by_actor_instrument
             .iter()
             .filter(move |(key, _)| &key.instrument == instrument)
-            .flat_map(|(_, ids)| ids.values())
+            .flat_map(|(_, ids)| ids.iter().map(|(_, id)| id))
             .filter_map(|internal_order_id| self.orders.get(internal_order_id))
             .filter(|order| {
                 order.time_in_force == TimeInForce::Gtc
@@ -582,6 +600,7 @@ impl OrderManager {
         self.apply_resting_index_update(index_update);
         if changed && let OrderEvent::Filled { quantity, .. } = &event {
             self.adjust_kalshi_amend_quantity(&internal_order_id, *quantity);
+            self.orders.archive_fill(&internal_order_id);
         }
         Ok(changed.then_some(event))
     }
@@ -600,6 +619,9 @@ impl OrderManager {
         };
         if fill.candidates.len() < 2
             || id != fill.accounting_id()
+            // A venue ID containing separators could otherwise impersonate
+            // a future order with the same numeric suffix.
+            || id.nonce_hint().is_some()
             || fill.candidates.windows(2).any(|pair| pair[0] >= pair[1])
             || fill.fill_id.is_empty()
             || fill.venue_order_id.as_str().is_empty()
@@ -662,7 +684,7 @@ impl OrderManager {
         )? {
             return Ok(None);
         }
-        if self.orders.insert(id.clone(), record).is_none() {
+        if self.orders.insert_group(id.clone(), record).is_none() {
             self.ended_unfilled.push_back((timestamp, id.clone()));
         }
         Ok(Some(OrderEvent::Filled {
@@ -825,7 +847,7 @@ impl OrderManager {
                 .or_default()
                 .insert(order.internal_order_id.clone());
         }
-        self.orders.insert(internal_order_id.clone(), order);
+        self.orders.insert_pending(order);
         undo_log.push(OrderUndo::RemoveOrder(internal_order_id.clone()));
 
         SubmitOrderRequest {
@@ -857,7 +879,7 @@ impl OrderManager {
             instrument,
         };
         let ids = self.resting_order_ids_by_actor_instrument.get(&key)?;
-        ids.values().find_map(|id| {
+        ids.iter().find_map(|(_, id)| {
             Self::try_cancel(
                 &mut self.orders,
                 id,
@@ -889,7 +911,7 @@ impl OrderManager {
     }
 
     fn try_cancel(
-        orders: &mut BTreeMap<InternalOrderId, LiveOrder>,
+        orders: &mut OrderStore,
         id: &InternalOrderId,
         identifier: CancelOrderIdentifier,
         matches: impl FnOnce(&LiveOrder) -> bool,
@@ -929,7 +951,7 @@ impl OrderManager {
             .resting_order_ids(actor_id, instrument)
             .find(|internal_order_id| {
                 self.orders
-                    .get(*internal_order_id)
+                    .get(internal_order_id)
                     .is_some_and(|order| order.side == side && self.is_replaceable(order))
             })
             .cloned()
@@ -952,7 +974,7 @@ impl OrderManager {
         let internal_order_ids = self
             .resting_order_ids(actor_id, instrument)
             .filter(|internal_order_id| {
-                self.orders.get(*internal_order_id).is_some_and(|order| {
+                self.orders.get(internal_order_id).is_some_and(|order| {
                     side.is_none_or(|side| side == order.side) && self.is_cancelable(order)
                 })
             })
@@ -1115,10 +1137,7 @@ impl OrderManager {
         )
     }
 
-    fn pipeline_parent_status(
-        orders: &BTreeMap<InternalOrderId, LiveOrder>,
-        order: &LiveOrder,
-    ) -> Option<OrderStatus> {
+    fn pipeline_parent_status(orders: &OrderStore, order: &LiveOrder) -> Option<OrderStatus> {
         let mut parent = order.parent_internal_order_id.as_ref();
         while let Some(ancestor) = parent.and_then(|id| orders.get(id)) {
             if ancestor.status != OrderStatus::PendingSubmitAndCancel {
@@ -1129,7 +1148,7 @@ impl OrderManager {
         None
     }
 
-    fn is_doomed_modify(orders: &BTreeMap<InternalOrderId, LiveOrder>, order: &LiveOrder) -> bool {
+    fn is_doomed_modify(orders: &OrderStore, order: &LiveOrder) -> bool {
         order.status == OrderStatus::PendingSubmit
             && match Self::pipeline_parent_status(orders, order) {
                 Some(OrderStatus::Filled) => true,
@@ -1155,7 +1174,7 @@ impl OrderManager {
         self.resting_order_ids_by_actor_instrument
             .get(&key)
             .into_iter()
-            .flat_map(BTreeMap::values)
+            .flat_map(|ids| ids.iter().map(|(_, id)| id))
     }
 
     fn index_resting_order(&mut self, order: &LiveOrder) {
@@ -1175,15 +1194,25 @@ impl OrderManager {
         nonce: u64,
         internal_order_id: InternalOrderId,
     ) {
-        self.resting_order_ids_by_actor_instrument
+        let ids = self
+            .resting_order_ids_by_actor_instrument
             .entry(key)
-            .or_default()
-            .insert(nonce, internal_order_id);
+            .or_default();
+        if ids.last().is_none_or(|(n, _)| *n < nonce) {
+            ids.push((nonce, internal_order_id));
+        } else {
+            match ids.binary_search_by_key(&nonce, |x| x.0) {
+                Ok(i) => ids[i].1 = internal_order_id,
+                Err(i) => ids.insert(i, (nonce, internal_order_id)),
+            }
+        }
     }
 
     fn remove_resting_order_id(&mut self, key: &RestingOrderIndexKey, nonce: u64) {
         if let Some(internal_order_ids) = self.resting_order_ids_by_actor_instrument.get_mut(key) {
-            internal_order_ids.remove(&nonce);
+            if let Ok(i) = internal_order_ids.binary_search_by_key(&nonce, |x| x.0) {
+                internal_order_ids.remove(i);
+            }
             if internal_order_ids.is_empty() {
                 self.resting_order_ids_by_actor_instrument.remove(key);
             }

@@ -112,6 +112,17 @@ pub(crate) fn build_status_snapshot(
         .iter()
         .map(|monitor| monitor.snapshot(engine))
         .collect();
+    let mut active_orders = Vec::new();
+    let mut recently_filled_orders = Vec::new();
+    for order in engine.order_manager.ordered_values() {
+        if order.is_open() {
+            active_orders.push(order_snapshot(order));
+        } else if order.status == OrderStatus::Filled
+            && timestamp_ns.saturating_sub(order.updated_timestamp) < 3_000_000_000
+        {
+            recently_filled_orders.push(order_snapshot(order));
+        }
+    }
     StrategyStatusSnapshot {
         schema_version: 1,
         message_type: "strategy_status".to_owned(),
@@ -144,23 +155,8 @@ pub(crate) fn build_status_snapshot(
         feeds_valid: engine.feeds_valid(),
         feeds: feed_snapshots(engine),
         actors: actor_snapshots(engine),
-        active_orders: engine
-            .order_manager
-            .orders()
-            .values()
-            .filter(|order| order.is_open())
-            .map(order_snapshot)
-            .collect(),
-        recently_filled_orders: engine
-            .order_manager
-            .orders()
-            .values()
-            .filter(|order| {
-                order.status == OrderStatus::Filled
-                    && timestamp_ns.saturating_sub(order.updated_timestamp) < 3_000_000_000
-            })
-            .map(order_snapshot)
-            .collect(),
+        active_orders,
+        recently_filled_orders,
     }
 }
 

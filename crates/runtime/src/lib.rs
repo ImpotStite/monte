@@ -140,7 +140,7 @@ where
     }
     let events = kuru_market_data_order_fill_events(
         packet,
-        runner.engine.order_manager.orders().values().collect(),
+        runner.engine.order_manager.ordered_values().collect(),
     )
     .map_err(StrategyRunnerError::Strategy)?;
     if events.is_empty() {

@@ -1212,8 +1212,7 @@ impl<V: LiveVenue> LiveRuntime<V> {
         self.runner
             .engine
             .order_manager
-            .orders()
-            .values()
+            .unordered_values()
             .filter(|order| order.is_open())
             .count()
     }
@@ -1222,8 +1221,7 @@ impl<V: LiveVenue> LiveRuntime<V> {
         self.runner
             .engine
             .order_manager
-            .orders()
-            .values()
+            .unordered_values()
             .filter(|order| order.is_open())
             .map(|order| order.instrument.clone())
             .collect()
