@@ -4622,7 +4622,7 @@ mod tests {
             metrics: None,
             response_bbo: None,
             order_intents: Vec::new(),
-            order_requests: Vec::new(),
+            order_requests: Default::default(),
             action_records: Vec::new(),
             fill_record: None,
         }

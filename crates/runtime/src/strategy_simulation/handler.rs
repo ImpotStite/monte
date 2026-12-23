@@ -608,7 +608,7 @@ fn idle_cycle(case: &SimulationStrategyCase) -> StrategyEngineCycle {
         end_of_packet_signal_notifications: Vec::new(),
         pnl_mark_values: None,
         order_intents: Vec::new(),
-        order_requests: Vec::new(),
+        order_requests: Default::default(),
         action_records: Vec::new(),
     }
 }

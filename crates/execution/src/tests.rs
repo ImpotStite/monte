@@ -3832,3 +3832,33 @@ fn late_ack_after_terminal_fill_or_expiry_changes_nothing_while_rejected_errors(
         }
     ));
 }
+
+#[test]
+fn inline_order_batch_spills_and_rolls_back_in_reverse_order() {
+    let mut manager = OrderManager::new("Strategy:test");
+    let submit = || submit_bid_on("KURU1.MONUSDC");
+    let pair = manager
+        .apply_intents_inline([submit(), submit()], 1)
+        .unwrap();
+    assert!(!pair.spilled());
+    let mut invalid = submit();
+    if let OrderIntent::SubmitLimit { quantity, .. } = &mut invalid {
+        *quantity = 0.0;
+    }
+    assert!(
+        manager
+            .apply_intents_inline([cancel_bid(), cancel_bid(), submit(), invalid], 2)
+            .is_err()
+    );
+    assert_eq!(manager.orders().len(), 2);
+    let batch = manager
+        .apply_intents_inline([cancel_bid(), cancel_bid(), submit()], 3)
+        .unwrap();
+    assert!(batch.spilled());
+    assert_eq!(batch[0].internal_order_id(), pair[0].internal_order_id());
+    assert_eq!(batch[1].internal_order_id(), pair[1].internal_order_id());
+    assert_eq!(
+        batch[2].internal_order_id().as_str(),
+        "Strategy:test|Quoter:q1|buy|3"
+    );
+}

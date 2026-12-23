@@ -809,6 +809,10 @@ where
             Send::Shutdown => self.venue.send_shutdown_cancels(requests),
         };
         if let Err(error) = sent {
+            #[expect(
+                clippy::mutable_key_type,
+                reason = "Only the immutable ID’s text rendering is cached"
+            )]
             let mut sent_counts: BTreeMap<&InternalOrderId, usize> = BTreeMap::new();
             for id in &error.sent_internal_order_ids {
                 *sent_counts.entry(id).or_default() += 1;
@@ -945,6 +949,10 @@ where
     }
 }
 
+#[expect(
+    clippy::mutable_key_type,
+    reason = "Only the immutable ID’s text rendering is cached"
+)]
 fn consume_sent_id(
     sent_counts: &mut BTreeMap<&InternalOrderId, usize>,
     id: &InternalOrderId,

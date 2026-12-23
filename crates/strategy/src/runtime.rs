@@ -1013,6 +1013,10 @@ fn working_sell_quantity_of(orders: &[RestingOrder]) -> f64 {
     if sells().any(|order| order.modify_group.is_some()) {
         // Several versions can be open locally even after their common
         // parent has left. Independent quotes must still count separately.
+        #[expect(
+            clippy::mutable_key_type,
+            reason = "Only the immutable ID’s text rendering is cached"
+        )]
         let mut groups = BTreeMap::new();
         let mut pending = 0.0;
         for order in sells() {

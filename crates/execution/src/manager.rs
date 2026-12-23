@@ -7,12 +7,12 @@ use crate::{
     OrderRequest, OrderStatus, ReplaceOrderRequest, SubmitOrderRequest,
 };
 use monte_actors::{ActorOrderStatus, InFlightIoc, OrderIntent, RestingOrder};
+use monte_core::OrderIdBuffer;
 use monte_core::venue_capabilities::venue_capabilities_for_instrument;
 use monte_core::{
     ActorId, InstrumentId, InternalOrderId, OrderType, Side, StrategyId, TimeInForce, Timestamp,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fmt::Write;
 
 /// How long an order that ended without filling completely (`Canceled`,
 /// `Rejected`, or `Expired`) stays in the order manager. A fill can still
@@ -51,36 +51,6 @@ pub struct OrderManager {
 struct RestingOrderIndexKey {
     actor_id: ActorId,
     instrument: InstrumentId,
-}
-
-/// One reusable prefix per side. Bound storage independently of the number
-/// of actors and orders. A different actor replaces the cached prefix.
-#[derive(Default)]
-struct OrderIdBuffer {
-    actor: Option<ActorId>,
-    prefix_len: usize,
-    text: String,
-}
-
-impl OrderIdBuffer {
-    fn next_id(
-        &mut self,
-        strategy: &StrategyId,
-        actor: &ActorId,
-        side: Side,
-        nonce: u64,
-    ) -> InternalOrderId {
-        if self.actor.as_ref() != Some(actor) {
-            self.text.clear();
-            write!(self.text, "{strategy}|{actor}|{}|", side.as_str())
-                .expect("writing to a String cannot fail");
-            self.prefix_len = self.text.len();
-            self.actor = Some(actor.clone());
-        }
-        self.text.truncate(self.prefix_len);
-        write!(self.text, "{nonce}").expect("writing to a String cannot fail");
-        InternalOrderId::from(self.text.as_str())
-    }
 }
 
 struct OrderDraft {
@@ -250,11 +220,18 @@ impl OrderManager {
         intents: impl IntoIterator<Item = OrderIntent>,
         timestamp: Timestamp,
     ) -> Result<Vec<OrderRequest>, OrderManagerError> {
+        self.apply_intents_inline(intents, timestamp)
+            .map(crate::OrderRequests::into_vec)
+    }
+
+    pub fn apply_intents_inline(
+        &mut self,
+        intents: impl IntoIterator<Item = OrderIntent>,
+        timestamp: Timestamp,
+    ) -> Result<crate::OrderRequests, OrderManagerError> {
         self.prune_ended_unfilled(timestamp);
         let saved_next_nonce = self.next_nonce;
-        let intents = intents.into_iter();
-        // Most nonempty batches issue one request or a cancel and a submit.
-        let mut requests = Vec::with_capacity(intents.size_hint().0.min(2));
+        let mut requests = crate::OrderRequests::new();
         let mut undo_log = std::mem::take(&mut self.undo_scratch);
         let result = (|| {
             for intent in intents {

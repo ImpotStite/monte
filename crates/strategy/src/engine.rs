@@ -161,7 +161,7 @@ pub struct StrategyEngineCycle {
     pub metrics: Option<StrategyMetrics>,
     pub pnl_mark_values: Option<BTreeMap<InstrumentId, f64>>,
     pub order_intents: Vec<OrderIntent>,
-    pub order_requests: Vec<OrderRequest>,
+    pub order_requests: monte_execution::OrderRequests,
     pub action_records: Vec<ActionRecord>,
 }
 
@@ -172,7 +172,7 @@ pub struct StrategyEngineOrderEventCycle {
     pub metrics: Option<StrategyMetrics>,
     pub response_bbo: Option<BboRecord>,
     pub order_intents: Vec<OrderIntent>,
-    pub order_requests: Vec<OrderRequest>,
+    pub order_requests: monte_execution::OrderRequests,
     pub action_records: Vec<ActionRecord>,
     pub fill_record: Option<FillRecord>,
 }
@@ -189,7 +189,7 @@ pub(crate) struct OrderEventGroupFailure {
 #[derive(Default)]
 struct CycleActions {
     order_intents: Vec<OrderIntent>,
-    order_requests: Vec<OrderRequest>,
+    order_requests: monte_execution::OrderRequests,
     action_records: Vec<ActionRecord>,
 }
 
@@ -460,7 +460,7 @@ impl StrategyEngine {
             metrics: None,
             pnl_mark_values: None,
             order_intents: Vec::new(),
-            order_requests: Vec::new(),
+            order_requests: Default::default(),
             action_records: Vec::new(),
         }
     }
@@ -521,7 +521,7 @@ impl StrategyEngine {
             metrics: None,
             pnl_mark_values: None,
             order_intents: Vec::new(),
-            order_requests: Vec::new(),
+            order_requests: Default::default(),
             action_records: Vec::new(),
         }
     }
@@ -584,7 +584,7 @@ impl StrategyEngine {
                 metrics: None,
                 pnl_mark_values: None,
                 order_intents: Vec::new(),
-                order_requests: Vec::new(),
+                order_requests: Default::default(),
                 action_records: Vec::new(),
             });
         }
@@ -623,7 +623,7 @@ impl StrategyEngine {
                 metrics: None,
                 pnl_mark_values: None,
                 order_intents: Vec::new(),
-                order_requests: Vec::new(),
+                order_requests: Default::default(),
                 action_records: Vec::new(),
             });
         }
@@ -1180,7 +1180,7 @@ impl StrategyEngine {
             metrics,
             response_bbo,
             order_intents: Vec::new(),
-            order_requests: Vec::new(),
+            order_requests: Default::default(),
             action_records: Vec::new(),
             fill_record,
         };
@@ -1404,7 +1404,7 @@ impl StrategyEngine {
                 metrics,
                 pnl_mark_values,
                 order_intents,
-                order_requests: Vec::new(),
+                order_requests: Default::default(),
                 action_records: Vec::new(),
             };
             #[cfg(feature = "profiling")]
@@ -1857,7 +1857,7 @@ impl StrategyEngine {
         &mut self,
         order_intents: Vec<OrderIntent>,
         timestamp: Timestamp,
-    ) -> Result<Vec<OrderRequest>, OrderManagerError> {
+    ) -> Result<monte_execution::OrderRequests, OrderManagerError> {
         let order_intents = self
             .cancel_recovery
             .filter_intents(order_intents, &self.order_manager);
@@ -1867,7 +1867,7 @@ impl StrategyEngine {
                 .filter_intents(order_intents, timestamp, &self.order_manager);
         let result = self
             .order_manager
-            .apply_intents(order_intents.drain(..), timestamp);
+            .apply_intents_inline(order_intents.drain(..), timestamp);
         if order_intents.capacity() > self.intent_scratch.capacity() {
             self.intent_scratch = order_intents;
         }

@@ -1,3 +1,6 @@
+/// A single quote replacement fits inline. Larger batches spill to the heap.
+pub type OrderRequests = smallvec::SmallVec<[OrderRequest; 2]>;
+
 mod error;
 mod event;
 mod fees;

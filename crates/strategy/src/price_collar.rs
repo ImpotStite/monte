@@ -89,7 +89,7 @@ impl StrategyEngine {
         order_intents: &[OrderIntent],
         timestamp: Timestamp,
         books: &BTreeMap<InstrumentId, BookEvent>,
-    ) -> Result<Vec<OrderRequest>, OrderManagerError> {
+    ) -> Result<monte_execution::OrderRequests, OrderManagerError> {
         let mut intents = std::mem::take(&mut self.intent_scratch);
         intents.extend_from_slice(order_intents);
         let mut order_requests = self.apply_order_intents(intents, timestamp)?;

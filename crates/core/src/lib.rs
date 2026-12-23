@@ -218,7 +218,8 @@ id_type!(SignalId, interned_id);
 id_type!(ActorId, interned_id);
 id_type!(StrategyId, interned_id);
 id_type!(OrderId, allocated_id);
-id_type!(InternalOrderId, allocated_id);
+mod internal_order_id;
+pub use internal_order_id::{InternalOrderId, OrderIdBuffer};
 id_type!(VenueOrderId, allocated_id);
 
 /// Event timestamp in nanoseconds since the Unix epoch.

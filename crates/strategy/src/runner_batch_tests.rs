@@ -415,7 +415,7 @@ fn response_cycle(event: OrderEvent) -> StrategyEngineOrderEventCycle {
         metrics: None,
         response_bbo: None,
         order_intents: Vec::new(),
-        order_requests: Vec::new(),
+        order_requests: Default::default(),
         action_records: Vec::new(),
         fill_record: None,
     }
@@ -866,7 +866,7 @@ fn post_trade_write_failure_before_send_reverts_unsent_order_requests() {
         )
         .unwrap();
     let mut cycle = response_cycle(accepted("other"));
-    cycle.order_requests = cancel_requests;
+    cycle.order_requests = cancel_requests.into();
 
     let err = runner
         .handle_order_event_cycle_outputs_with_timing(

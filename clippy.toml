@@ -1,1 +1,4 @@
 allow-unwrap-in-tests = true
+# Only the cached wire spelling can be initialized. Neither the nonce nor the
+# prefix changes after construction, so ordering and hashing are immutable.
+ignore-interior-mutability = ["monte_core::internal_order_id::Repr"]
