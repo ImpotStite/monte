@@ -35,6 +35,9 @@ impl AftermathPerpsOrderEntry {
         if decoded.ch_id != market || decoded.account_id != account_id {
             return Ok(None);
         }
+        if self.ended_orders.remove(&decoded.order_id).is_some() {
+            return Ok(None);
+        }
         let client_order_id = decoded
             .client_order_id
             .or_else(|| self.resting_order_ids.get(&decoded.order_id).copied());
@@ -75,17 +78,19 @@ impl AftermathPerpsOrderEntry {
                 continue;
             }
             let fill_id = format!("{tx_digest}:{event_index}:{fill_idx}:maker");
-            let internal_order_id = fill
-                .client_order_id
-                .and_then(|id| self.client_order_ids.internal(id).cloned());
+            let internal_order_id = fill.client_order_id.and_then(|id| {
+                self.client_order_ids
+                    .internal(id)
+                    .or_else(|| self.ended_orders.get(&fill.order_id))
+                    .cloned()
+            });
             let (Some(client_order_id), Some(internal_order_id)) =
                 (fill.client_order_id, internal_order_id)
             else {
-                // One of ours that has ended (a repeat delivery, or our own
-                // self-match already answered) is skipped, as is a removal
-                // without a trade. A trade on our account by an order this
-                // venue never sent is another client's: the position would
-                // drift unseen.
+                // One of ours that has ended (a repeat delivery) is skipped,
+                // as is a removal without a trade. A trade on our account by
+                // an order this venue never sent is another client's: the
+                // position would drift unseen.
                 let ours = fill
                     .client_order_id
                     .is_some_and(|id| self.client_order_ids.issued(id));
@@ -103,6 +108,10 @@ impl AftermathPerpsOrderEntry {
                 if fill.canceled_size > 0 && fill.remaining_size == 0 {
                     self.resting_order_ids.remove(&fill.order_id);
                     self.client_order_ids.forget(client_order_id);
+                    // Our own self-match, already answered.
+                    if self.ended_orders.remove(&fill.order_id).is_some() {
+                        continue;
+                    }
                     events.push(OrderEvent::Expired {
                         timestamp,
                         internal_order_id,
@@ -218,6 +227,8 @@ impl AftermathPerpsOrderEntry {
                 {
                     self.resting_order_ids.remove(&fill.order_id);
                     self.client_order_ids.forget(client_order_id);
+                    self.ended_orders
+                        .insert(fill.order_id, internal_order_id.clone());
                     removed.push(internal_order_id);
                 }
             }

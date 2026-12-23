@@ -134,7 +134,9 @@ startup against live chain state.
   order emits `PostedOrder` and transitions to resting.
 - **Passive (maker) fills:** Resting orders filled by other accounts arrive in
   subsequent finalized Sui checkpoints read by the worker's `CheckpointFeed`
-  subscription (`decode_checkpoint_maker_events`). Low-latency pre-checkpoint
+  subscription (`decode_checkpoint_maker_events`). A cancel or replace is
+  answered before the checkpoint with the fills that came before it, so a fill
+  can follow its order's `CancelAccepted`. Low-latency pre-checkpoint
   streaming (`AftermathExecutedFeed`) is **coming soon**.
 - **Fee schedule & RGP toxicity filter:** Default fees in `crates/venues/src/fees.rs`
   are **-0.5 bps maker (rebate)** and **4.5 bps taker** (verified against live

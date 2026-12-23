@@ -156,6 +156,9 @@ pub struct AftermathPerpsOrderEntry {
     pub(super) config: OrderEntryConfig,
     pub(super) client_order_ids: ClientOrderIds,
     pub(super) resting_order_ids: HashMap<u128, u64>,
+    /// Orders our own transactions took off the book, until the checkpoint
+    /// stream shows it: fills from before then are still to come.
+    pub(super) ended_orders: HashMap<u128, InternalOrderId>,
 }
 
 fn rejected(
@@ -194,6 +197,7 @@ impl AftermathPerpsOrderEntry {
             config,
             client_order_ids: ClientOrderIds::starting_at(first_client_order_id),
             resting_order_ids: HashMap::new(),
+            ended_orders: HashMap::new(),
         }
     }
 
@@ -622,6 +626,8 @@ impl AftermathPerpsOrderEntry {
                         if let Some(cid) = prev_cid {
                             self.client_order_ids.forget(cid);
                         }
+                        self.ended_orders
+                            .insert(*order_id, internal_order_id.clone());
                         events.push(OrderEvent::CancelAccepted {
                             timestamp,
                             internal_order_id: internal_order_id.clone(),
@@ -654,6 +660,8 @@ impl AftermathPerpsOrderEntry {
                     if let Some(parent_cid) = self.resting_order_ids.remove(parent_order_id) {
                         self.client_order_ids.forget(parent_cid);
                     }
+                    self.ended_orders
+                        .insert(*parent_order_id, replacement.parent.clone());
                     let posted_id = posted.get(client_order_id).copied();
                     match posted_id {
                         // `cancel_orders` aborts unless it cancels every order,
@@ -1995,6 +2003,74 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// Our transaction is answered before the checkpoint that carries the
+    /// fills before it.
+    #[test]
+    fn a_partial_fill_read_after_its_order_left_the_book_still_counts() {
+        let deployment = Deployment::mainnet();
+        let oid = super::super::ids::order_id(Side::Buy, 1_350_000_000, 1);
+        let entry = || self_match(oid, Some(FIRST_CLIENT_ID));
+        let canceled = canceled_order(market_bytes(), ACCOUNT_ID, oid);
+        let self_matched = filled_maker_orders(market_bytes(), &[entry()]);
+        for (request, name, removal) in [
+            (
+                OrderRequest::Cancel(cancel("bid", Some(oid))),
+                "CanceledOrder",
+                &canceled,
+            ),
+            (
+                replace("bid", oid, submit("new", Side::Buy, 1.34, 10.0)),
+                "CanceledOrder",
+                &canceled,
+            ),
+            (
+                OrderRequest::Submit(submit("new", Side::Sell, 1.35, 10.0)),
+                "FilledMakerOrders",
+                &self_matched,
+            ),
+        ] {
+            let mut adapter = adapter();
+            resting_bid(&mut adapter, "bid", oid);
+            let batch = built(&mut adapter, &[request]);
+            let outcome = execution(vec![
+                event(&deployment, name, removal.clone()),
+                event(&deployment, "PostedOrder", posted(900, FIRST_CLIENT_ID + 1)),
+            ]);
+            adapter.executed(&batch, &outcome, TS).unwrap();
+
+            let partial_fill = MakerEntry {
+                taker_account_id: 99,
+                filled_size: 4_000_000_000,
+                remaining_size: 6_000_000_000,
+                canceled_size: 0,
+                cancelation_reason: None,
+                ..entry()
+            };
+            let contents = filled_maker_orders(market_bytes(), &[partial_fill]);
+            let events = adapter
+                .decode_checkpoint_maker_events("taker-tx", 0, &contents, TS)
+                .unwrap();
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [OrderEvent::Filled { internal_order_id, quantity: 4.0, left_book: false, .. }]
+                        if internal_order_id.as_str() == "bid"
+                ),
+                "{:?}: {events:?}",
+                batch.legs
+            );
+            // The checkpoint's copy of our own transaction, already answered.
+            if name == "CanceledOrder" {
+                let event = adapter.decode_checkpoint_cancel_event("own-tx", removal, TS);
+                assert_eq!(event, Ok(None));
+            } else {
+                let events = adapter.decode_checkpoint_maker_events("own-tx", 0, removal, TS);
+                assert_eq!(events, Ok(vec![]));
+            }
+            assert!(adapter.ended_orders.is_empty());
+        }
     }
 
     #[test]
