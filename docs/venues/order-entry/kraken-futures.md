@@ -59,6 +59,7 @@ Live Simulation runs without exchange API access. In each Kraken Futures entry i
 | --- | --- |
 | Local size or price refusal | Reject locally and time the unsent action |
 | Post-only cross or rate limit | Report the corresponding reject reason |
+| IOC that finds nothing to match (`IOC_WOULD_ENTER_BOOK`) | Expire the order; it is not a reject |
 | Unknown fill, liquidation or persistent position mismatch | Stop and attempt a product-specific sweep |
 | Ambiguous placement or cancellation reply | Stop and keep unresolved placements eligible for cleanup |
 | Lost connection, stalled write, silence or execution sequence gap | Stop, reconnect for cleanup and require restart |

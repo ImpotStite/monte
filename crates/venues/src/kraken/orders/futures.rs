@@ -122,6 +122,7 @@ enum Failure {
     Missing,
     PostOnly,
     RateLimited,
+    Unfilled,
     InvalidOrder,
     Other,
 }
@@ -142,13 +143,19 @@ fn failure(error: &str) -> Failure {
         "ORDER_FOR_CANCELLATION_NOT_FOUND" | "Unknown order" => Failure::Missing,
         "POST_WOULD_EXECUTE" | "postOnlyWouldExecute" => Failure::PostOnly,
         "Rate limit exceeded" => Failure::RateLimited,
+        "IOC_WOULD_ENTER_BOOK" => Failure::Unfilled,
         "CLIENT_ORDER_ID_IN_USE"
         | "VIOLATES_REDUCE_ONLY"
-        | "IOC_WOULD_ENTER_BOOK"
         | "Bad request"
         | "Unknown asset" => Failure::InvalidOrder,
         _ => Failure::Other,
     }
+}
+
+/// Whether `error` is how Kraken reports an IOC that found nothing to match,
+/// including one that Maker Protection held until the liquidity was gone.
+pub(super) fn is_unfilled_ioc(error: &str) -> bool {
+    failure(error) == Failure::Unfilled
 }
 
 pub(super) fn rejection(error: &str) -> RejectReason {

@@ -2346,6 +2346,38 @@ fn kraken_futures_refuses_post_only_cross_and_cancels_on_shutdown() {
     );
 }
 
+/// Kraken answers an IOC that finds nothing to match with an error. It missed
+/// rather than being refused: three refusals in a row stop the strategy.
+#[test]
+fn a_kraken_futures_ioc_that_matches_nothing_expires() {
+    let fake = FakeKraken::start();
+    let mut venue = connect_futures(&fake).unwrap();
+    venue
+        .submit(SubmitOrderRequest {
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            post_only: false,
+            ..futures_submit("miss", 0.01)
+        })
+        .unwrap();
+    let sent = wait_for_ws_method(&fake.state, "add_order");
+    fake.push_ws(json!({
+        "method":"add_order", "req_id":sent["req_id"], "success":false,
+        "error":"Other:IOC_WOULD_ENTER_BOOK", "time_in":"2026-12-20T12:01:00.000000Z"
+    }));
+    let events = poll_events_until(&mut venue, 1);
+    assert!(
+        matches!(
+            &events[0].event,
+            OrderEvent::Expired { internal_order_id, .. } if internal_order_id.as_str() == "miss"
+        ),
+        "{:?}",
+        events[0].event
+    );
+    assert!(events[0].timing.venue_ts.is_some());
+    assert!(venue.check_health().is_ok());
+}
+
 #[test]
 fn kraken_futures_wallet_reports_collateral_then_signed_position() {
     let fake = FakeKraken::start();

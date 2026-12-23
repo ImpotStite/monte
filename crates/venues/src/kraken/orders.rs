@@ -528,17 +528,25 @@ impl KrakenOrders {
                     order.internal_order_id
                 )));
             }
-            let reason = if self.derivatives() {
-                futures::rejection(error)
+            let event = if self.derivatives() && futures::is_unfilled_ioc(error) {
+                OrderEvent::Expired {
+                    timestamp: stamp.timestamp(),
+                    internal_order_id: order.internal_order_id,
+                    transaction_hash: None,
+                }
             } else {
-                classify_submit_error(error)
+                OrderEvent::Rejected {
+                    timestamp: stamp.timestamp(),
+                    internal_order_id: order.internal_order_id,
+                    reason: if self.derivatives() {
+                        futures::rejection(error)
+                    } else {
+                        classify_submit_error(error)
+                    },
+                    transaction_hash: None,
+                }
             };
-            let mut events = vec![stamp.event(OrderEvent::Rejected {
-                timestamp: stamp.timestamp(),
-                internal_order_id: order.internal_order_id,
-                reason,
-                transaction_hash: None,
-            })];
+            let mut events = vec![stamp.event(event)];
             events.extend(self.drain_parked_fills(now)?);
             Ok(events)
         }
