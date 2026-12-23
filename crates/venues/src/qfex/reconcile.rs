@@ -446,4 +446,22 @@ impl QfexOrderTracker {
         events
     }
 
+    /// Only infer a lost cancel after replaying responses buffered during recovery.
+    pub(super) fn release_pending_cancels(&mut self, local_ts: Timestamp) -> Vec<VenueEvent> {
+        let mut events = Vec::new();
+        for order in self.orders.values_mut() {
+            if !order.terminal && order.cancel_requested {
+                order.cancel_requested = false;
+                events.push(VenueEvent::local(OrderEvent::CancelRejected {
+                    timestamp: local_ts,
+                    internal_order_id: order.internal_id.clone(),
+                    reason: RejectReason::NotSent("order still open after reconnect".to_owned()),
+                    transaction_hash: None,
+                }));
+            }
+        }
+
+        events
+    }
+
 }

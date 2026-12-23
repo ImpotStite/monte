@@ -15,7 +15,7 @@ Live trading on Polymarket CLOB prediction-market outcome tokens using EIP-712 C
 | **Position & margin** | Spot outcome shares: starting position is `CONDITIONAL` share balance (`GET /balance-allowance`) minus `target_base_quantity`; collateral is USDC/pUSD (`COLLATERAL`) |
 | **Startup** | Verifies instrument, `token_id`, and `tick_size` against `/book` and `/markets/{condition_id}`; cancels own market via `/cancel-market-orders`; resting orders in another market stop startup |
 | **Shutdown** | `DELETE /cancel-market-orders` scoped to `(condition_id, token_id)` (if resting orders remain); waits `shutdown_grace_secs` (`10` s) |
-| **Dead-man switch** | Optional — `POST /v1/heartbeats` every `5` s when `enable_heartbeats: true` |
+| **Dead-man switch** | `POST /v1/heartbeats` every `5` s when `enable_heartbeats: true` |
 | **Reconnect & recovery** | Rejects submits while reconnecting; reconnects User WS, cancels resting orders on the market, polls `GET /data/trades`, `GET /data/order/{id}`, and `CONDITIONAL` share balance until settled |
 | **Market data** | [Polymarket Market Data](../market-data/polymarket.md) |
 
@@ -67,13 +67,14 @@ Startup, before any order:
 3. Lists all open orders via `GET /data/orders`: cancels resting orders on this `token_id` via `DELETE /cancel-market-orders` and refuses to start if any order rests on another asset.
 4. Seeds existing trade IDs from `GET /data/trades` and reads the starting `CONDITIONAL` share balance from `GET /balance-allowance`.
 5. Opens and subscribes to the authenticated User WebSocket for `condition_id`.
+6. When heartbeats are enabled, requires an accepted heartbeat before accepting orders. The timer covers all markets sharing the API key.
 
 Shutdown:
 
 | Event | Behavior |
 | --- | --- |
 | **Graceful shutdown** | Sends `DELETE /cancel-market-orders` scoped to `(condition_id, token_id)` if resting orders remain; waits `shutdown_grace_secs` (`10` s) |
-| **Dead-man switch** | Optional `POST /v1/heartbeats` every `5` s when `enable_heartbeats: true` |
+| **Dead-man switch** | `POST /v1/heartbeats` every `5` s when `enable_heartbeats: true` |
 | **Fatal / drop sweep** | Sends best-effort `DELETE /cancel-market-orders` for `(condition_id, token_id)` |
 
 ## Failures and Recovery
@@ -82,6 +83,8 @@ Shutdown:
 | --- | --- | --- |
 | **Local price / tick / size check failure** | Reject | Rejected immediately without hitting REST (`InvalidPrice`, `InvalidSize`, `InvalidOrder`) |
 | **Definitive REST reject** (e.g. post-only cross, `503 post_only_mode`, `425 Too Early`, `429`) | Reject / Backoff | Maps to specific `RejectReason`; `429` and `425` trigger strategy backoff |
+| **Heartbeat timeout** | Recovery or stop | Each heartbeat, including any ID retry, has a five-second deadline. A timeout blocks startup or resumption of trading. During trading it triggers recovery. If a slow request could have crossed the ten-second expiry threshold, the worker reconciles orders and fills before accepting another submit. |
+| **Heartbeat ID mismatch** | Retry once | Retries with the ID returned by the venue. On reconnect, keeps the last ID and requires a successful heartbeat before resuming order entry. If that fails, stops trading. |
 | **User WS disconnect or 30 s silence** | Recoverable | Rejects submits while reconnecting (`Reconnecting`), reconnects User WS with backoff (up to `60` s), reconciles missed fills (`GET /data/trades`) and open orders (`GET /data/order/{id}`), verifies `CONDITIONAL` share balance |
 | **Reconnect timeout (`60` s)** | Fatal | Cancels market orders and stops |
 | **Unknown placement or fill on strategy `token_id`** | Fatal | Cancels market orders and stops. This includes unknown maker orders identified by the configured API key on Mint/Merge trades, even when the taker trades the complementary token. |

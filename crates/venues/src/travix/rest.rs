@@ -131,6 +131,12 @@ impl RestClient {
             .await
             .map_err(|err| format!("Travix POST /api/v1/order: {}", err.without_url()))?;
         let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            // The status alone settles the submit even if reading the body fails.
+            return Ok(Err(RejectReason::Reconnecting(
+                "Travix submit refused (HTTP 401)".to_owned(),
+            )));
+        }
         let body = resp
             .text()
             .await
@@ -287,6 +293,9 @@ fn parse_order_response(
     status: reqwest::StatusCode,
     body: &str,
 ) -> Result<Result<OrderAck, RejectReason>, String> {
+    if status.is_server_error() {
+        return Err(format!("Travix {context} HTTP {status}: outcome unknown"));
+    }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         return Ok(Err(RejectReason::RateLimited(format!(
             "Travix {context} HTTP 429: {body}"
@@ -300,10 +309,11 @@ fn parse_order_response(
             && !err.is_ok()
         {
             if is_auth_error(err.code, &err.message) {
-                return Err(format!(
-                    "Travix {context} auth error {}: {}",
-                    err.code, err.message
-                ));
+                let message = format!("Travix {context} auth error {}: {}", err.code, err.message);
+                if context.starts_with("POST ") {
+                    return Ok(Err(RejectReason::Reconnecting(message)));
+                }
+                return Err(message);
             }
             return Ok(Err(classify_reject(err.code, &err.message)));
         }
@@ -735,4 +745,10 @@ pub(crate) fn format_wallet_balances(
             kind: "position".into(),
         },
     ])
+}
+
+#[test]
+fn server_error_with_a_json_error_requires_recovery() {
+    let body = r#"{"error":{"code":500,"message":"unavailable"}}"#;
+    assert!(parse_order_response("POST /api/v1/order", reqwest::StatusCode::BAD_GATEWAY, body).is_err());
 }

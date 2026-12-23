@@ -74,7 +74,7 @@ Shutdown:
 | Condition | Severity | Behavior |
 | --- | --- | --- |
 | **`RATE_LIMITED` / `RateLimited`** | Backoff | `RejectReason::RateLimited` → strategy rate-limit backoff |
-| **WS disconnect or silence (>60 s)** | Recoverable | Reconnects, re-authenticates, queries `get_user_trades` + `get_user_orders`, settles open orders/modifies, and confirms account position via `GET /user/positions`. Starts over if the new connection drops too |
+| **WS disconnect or silence (>60 s)** | Recoverable | Reconnects, re-authenticates, queries `get_user_trades` + `get_user_orders`, settles open orders/modifies, and confirms account position via `GET /user/positions`. After each position read, replays queued fills and cancel confirmations, including frames following the trade response. Confirms the position before emitting `CancelRejected` for pending cancels on orders still open. Starts over if the new connection drops too |
 | **Unknown order fill or other-symbol fill** | Fatal | Cancels open orders and stops |
 | **Liquidation (`execution_type: "LIQUIDATION"` or `USER_IN_LIQUIDATION`)** | Fatal | Cancels open orders and stops |
 | **Post-reconnect position mismatch** | Fatal | Cancels open orders and stops |

@@ -18,6 +18,7 @@
 //!   `assetName` and appends `USDC`: `BTCSPOT-USD` (`assetName: "BTCSPOT"`) ->
 //!   `EXTENDED.BTCUSDC`.
 
+mod account;
 mod live;
 #[cfg(test)]
 mod order_entry_tests;

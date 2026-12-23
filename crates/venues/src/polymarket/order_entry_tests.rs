@@ -47,6 +47,10 @@ struct FakeClobState {
     reject_post_order_with: Option<(u16, String)>,
     unmatched_next_order: bool,
     cancel_market_orders_calls: usize,
+    heartbeat_delay: Duration,
+    order_delay: Duration,
+    heartbeat_ids: Vec<Value>,
+    heartbeat_mismatches: usize,
     http_requests: usize,
     ws_connections: usize,
     submitted_orders: Vec<Value>,
@@ -226,6 +230,14 @@ async fn handle_http_connection(stream: &mut tokio::net::TcpStream, state: &Arc<
     let body = String::from_utf8_lossy(&raw[body_start..body_end]);
 
     let (status, resp_body) = route_http(method, path, query, &body, state);
+    if path == "/order" && method == "POST" {
+        let delay = state.lock().unwrap().order_delay;
+        tokio::time::sleep(delay).await;
+    }
+    if path == "/v1/heartbeats" {
+        let delay = state.lock().unwrap().heartbeat_delay;
+        tokio::time::sleep(delay).await;
+    }
     let response = format!(
         "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
         resp_body.len()
@@ -243,6 +255,17 @@ fn route_http(
     let mut st = state.lock().unwrap();
     st.http_requests += 1;
     match (method, path) {
+        ("POST", "/v1/heartbeats") => {
+            let request: Value = serde_json::from_str(body).unwrap();
+            st.heartbeat_ids.push(request["heartbeat_id"].clone());
+            if st.heartbeat_mismatches > 0 {
+                st.heartbeat_mismatches -= 1;
+                return (400, json!({
+                    "error_msg": "Invalid Heartbeat ID", "heartbeat_id": "expected"
+                }).to_string());
+            }
+            (200, json!({"heartbeat_id": format!("id-{}", st.heartbeat_ids.len())}).to_string())
+        }
         ("GET", "/book") => (
             200,
             json!({
@@ -663,6 +686,89 @@ fn cancel_all_cancels_multiple_resting_orders() {
     let canceled = wait_for_events(&mut venue, 2);
     assert_eq!(canceled.len(), 2);
     assert!(canceled.iter().all(|e| matches!(e, OrderEvent::CancelAccepted { .. })));
+}
+
+#[test]
+fn reconnect_preserves_heartbeat_and_retries_with_expected_id() {
+    let server = FakeClobServer::start(Default::default());
+    let mut config = server.config();
+    config.enable_heartbeats = true;
+    let (mut venue, _) =
+        connect_polymarket_live_venue_with_limits(config, RecoveryLimits::default()).unwrap();
+    {
+        let mut state = server.state.lock().unwrap();
+        assert_eq!(state.heartbeat_ids, [json!("")]);
+        state.heartbeat_mismatches = 1;
+    }
+    server.drop_ws_tx.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while server.state.lock().unwrap().heartbeat_ids.len() < 3 {
+        venue.check_health().unwrap();
+        assert!(Instant::now() < deadline, "heartbeat not restored on reconnect");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let state = server.state.lock().unwrap();
+    assert_eq!(state.heartbeat_ids, [json!(""), json!("id-1"), json!("expected")]);
+    assert_eq!(state.ws_connections, 2);
+}
+
+#[test]
+fn slow_order_crossing_heartbeat_expiry_reconciles_before_queued_submit() {
+    let server = FakeClobServer::start(FakeClobState {
+        order_delay: Duration::from_secs(11),
+        ..Default::default()
+    });
+    let mut config = server.config();
+    config.enable_heartbeats = true;
+    let (mut venue, _) =
+        connect_polymarket_live_venue_with_limits(config, RecoveryLimits::default()).unwrap();
+    for id in ["slow", "queued"] {
+        venue.submit(submit_req(id, Side::Buy, 0.50, 10.0, OrderType::Limit, true)).unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(16);
+    while server.state.lock().unwrap().heartbeat_ids.len() < 2 {
+        venue.check_health().unwrap();
+        assert!(Instant::now() < deadline, "heartbeat was not restored");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let state = server.state.lock().unwrap();
+    assert_eq!(state.submitted_orders.len(), 1);
+    assert_eq!(state.cancel_market_orders_calls, 1);
+    assert_eq!(state.ws_connections, 2);
+    assert!(state.open_orders.is_empty());
+    assert!(venue.poll().iter().any(|event| matches!(
+        event, OrderEvent::Rejected { internal_order_id, reason: RejectReason::Reconnecting(_), .. }
+            if internal_order_id.as_str() == "queued"
+    )));
+}
+
+#[test]
+fn slow_heartbeat_does_not_enable_order_entry() {
+    let server = FakeClobServer::start(FakeClobState {
+        heartbeat_delay: Duration::from_secs(6),
+        ..Default::default()
+    });
+    let mut config = server.config();
+    config.enable_heartbeats = true;
+    let error = connect_polymarket_live_venue_with_limits(config, RecoveryLimits::default())
+        .err()
+        .expect("delayed heartbeat must block startup");
+    assert!(error.to_string().contains("heartbeat timed out"), "{error}");
+}
+
+#[test]
+fn repeated_heartbeat_mismatch_blocks_startup_after_one_retry() {
+    let server = FakeClobServer::start(FakeClobState {
+        heartbeat_mismatches: 2,
+        ..Default::default()
+    });
+    let mut config = server.config();
+    config.enable_heartbeats = true;
+    let error = connect_polymarket_live_venue_with_limits(config, RecoveryLimits::default())
+        .err()
+        .expect("startup must fail without a valid heartbeat");
+    assert!(error.to_string().contains("heartbeat failed"), "{error}");
+    assert_eq!(server.state.lock().unwrap().heartbeat_ids, [json!(""), json!("expected")]);
 }
 
 #[test]

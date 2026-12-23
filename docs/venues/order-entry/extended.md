@@ -14,7 +14,7 @@ Live trading on Extended order-book perpetual and spot markets using Starknet SN
 | **Fees** | Reported per trade (`fills_report_fees: true`; fee config keys refused); signed upper bound from `GET /api/v1/user/fees` |
 | **Position & margin** | Perps read position from `GET /api/v1/user/positions` (optional `leverage` set at startup); spot uses `spot/balances` minus `target_base_quantity` |
 | **Startup** | Verifies market, `tick_size`, `l2Key`/`l2Vault`; cancels own market via `massCancel`; resting orders on another market stop startup |
-| **Shutdown** | One `massCancel` for the market (if resting orders remain), clears DMS (`countdownTime=0`), waits `shutdown_grace_secs` (`10` s) |
+| **Shutdown** | One `massCancel` for the market (if resting orders remain), clears DMS only after confirming no open orders, waits `shutdown_grace_secs` (`10` s) |
 | **Dead-man switch** | Yes — `POST /api/v1/user/deadmanswitch` (`30` s countdown, refreshed every `10` s; cleared on graceful shutdown, left armed on fatal) |
 | **Reconnect & recovery** | Rejects submits while reconnecting; indexes `open` + `history` venue IDs, replays missed trades, settles open/absent/`PendingCancel` orders, verifies perp position |
 | **Market data** | [Extended Market Data](../market-data/extended.md) |
@@ -24,7 +24,7 @@ Live trading on Extended order-book perpetual and spot markets using Starknet SN
   - **Synchronous local or REST reject** (other than `ReplacedOrderGone`): the request never reached the matching engine, so the parent stays resting (`CancelRejected(BatchRolledBack)` for the parent, `Rejected` for the child).
   - **Matching-engine reject** (such as a crossing `POST_ONLY_FAILED` arriving asynchronously on the account WS after REST `200 OK`): the matching engine cancels **both** the parent and the child. Pipelined modifies are disabled (`modify_pipelining: None`).
 - **One account, one strategy:** the wallet lock claims the API key fingerprint, derived Stark public key, and `l2Vault` ID; startup refuses to run if open orders exist on any other market. Use a dedicated Extended sub-account per strategy.
-- **Account-wide liquidation / negative equity is fatal:** any `LIQUIDATION`, `DELEVERAGE`, `FORCE_CLOSE`, `ACCOUNT_LIQUIDATION`, or `NEGATIVE_EQUITY` event on the account (even on another market) immediately triggers a fatal stop and `massCancel`.
+- **Account-wide liquidation / negative equity is fatal:** any `LIQUIDATION`, `DELEVERAGE`, `FORCE_CLOSE`, `ACCOUNT_LIQUIDATION`, or `NEGATIVE_EQUITY` event on the account (even on another market) immediately triggers a fatal stop and `massCancel`. Recovery checks each open-order and history snapshot before requesting more data. It checks queued events on the original account WebSocket before reconnecting and monitors the replacement socket throughout settlement and the final switch refresh.
 - **`Gtc` maps to 1-hour `GTT` (Good-Til-Time):** Extended requires an expiration timestamp on limit orders (capped at 90 days on mainnet, 28 days on Sepolia testnet), so Monte `Gtc` orders carry a 1-hour TTL and untouched quotes expire after 1 hour.
 - **Live order entry not yet tested against funded credentials:** SNIP-12 signing is verified byte-for-byte against `x10xchange/python_sdk` test vectors and full lifecycle paths are tested against an in-process fake HTTP+WS server; live authenticated placement has not yet been run on mainnet/testnet.
 :::
@@ -43,7 +43,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 | **Price grid** | Startup checks `tick_size` is a positive integer multiple of `minPriceChange` (`price_tick`); off-tick orders are rejected locally without hitting the network |
 | **Size & notional limits** | Whole steps of `minOrderSizeChange` (`size_step`), >= `minOrderSize`, and <= `maxLimitOrderValue` (when set); checked locally before signing (`order_rules.rs` uses `units_per_step`, matching simulation) |
 | **Send times** | `send_start_ts` (immediately before HTTP dispatch, after signing) and `send_done_ts` (on HTTP reply) recorded on every submit, replace, cancel, and `massCancel` ([Latency Timestamps](../../core-workflow/post-trade-analysis.md#latency-timestamps)) |
-| **Rate limits** | HTTP `429` and rate-limit error codes map to `RejectReason::RateLimited` -> strategy backoff |
+| **Rate limits** | HTTP `429` (even with an empty body) and rate-limit error codes map to `RejectReason::RateLimited` -> strategy backoff |
 
 ## Fills and Fees
 
@@ -77,13 +77,13 @@ Startup, before any order:
 5. For perpetuals with `leverage` configured, calls `PATCH /api/v1/user/leverage`.
 6. Lists open orders via `GET /api/v1/user/orders`: any open order on another market stops startup; cancels resting orders on this market via `POST /api/v1/user/order/massCancel` and confirms they cleared.
 7. Seeds `seen_trade_ids` from `GET /api/v1/user/trades` so prior trade history is ignored on reconnect, then reads the starting [account position](../../operations/live-strategies.md#position-at-startup).
-8. Opens the authenticated account WebSocket and arms the dead-man's switch (`30` s countdown, refreshed every `10` s).
+8. Opens the authenticated account WebSocket and arms the dead-man's switch (`30` s countdown, refreshed every `10` s). Arming and refresh failures stop trading. Ambiguous submit responses, including server errors, trigger reconciliation.
 
 Shutdown:
 
 | Event | Behavior |
 | --- | --- |
-| **Graceful shutdown** | Sends `POST /api/v1/user/order/massCancel` for the market (if resting orders remain), clears DMS (`countdownTime=0`), and waits for open orders to settle |
+| **Graceful shutdown** | Sends `POST /api/v1/user/order/massCancel` for the market (if resting orders remain), clears DMS only after confirming no open orders, and waits for open orders to settle |
 | **Shutdown grace** | `shutdown_grace_secs` (default `10` s) |
 | **Dead-man switch** | `POST /api/v1/user/deadmanswitch` (`30` s countdown, refreshed every `10` s); cleared on graceful shutdown, left armed on fatal |
 | **Fatal / drop sweep** | Sends best-effort `massCancel` for the market and leaves DMS armed as a backstop |
@@ -94,7 +94,8 @@ Shutdown:
 | --- | --- | --- |
 | **Local tick / size / notional check failure** | Reject | Rejected immediately without hitting REST (`InvalidPrice`, `InvalidSize`, `InvalidOrder`) |
 | **Definitive REST reject** (e.g. `POST_ONLY_FAILED`, `OrderNotLive`, `429`) | Reject / Backoff | Maps to `RejectReason`; reverts `cancel_requested` on failed cancel or rolls back parent with `CancelRejected(BatchRolledBack)` on failed replace; `429` triggers strategy backoff |
-| **WS disconnect, 30 s silence, or ambiguous submit/cancel transport error** | Recoverable | Rejects new submits while reconnecting, reconnects account WS, fetches `open` + `history` to index venue IDs, replays missed trades, emits `CancelRejected` for still-open `PendingCancel` orders, `CancelAccepted` / `Rejected` / `Expired` for absent orders, and verifies perp position. Failed reads are retried |
+| **Uncertain submit or replacement** | Recoverable until the reconnect deadline | Refreshes the dead-man switch during reconnect and settlement. Each poll merges buffered WebSocket trades with the latest REST page, deduplicates by trade ID and checks open orders and history for the external ID. A terminal WebSocket report can settle an order missing from REST. Recovery retains history reports for tracked orders even if they leave the REST page before the trades arrive. Recovery waits for trades to cover the highest `filledQty` reported by either source, including partial fills before cancellation. A `FILLED` order requires the full quantity. Comparisons allow rounding differences smaller than half a size step. The 60-second deadline includes REST reads, switch refreshes and the final re-arm. On timeout, attempts a market-wide cancellation and stops with the switch armed. |
+| **WS disconnect, 30 s silence, or ambiguous cancel transport error** | Recoverable | Rejects new submits while reconnecting, reconnects account WS, fetches `open` + `history` to index venue IDs, replays missed trades, emits `CancelRejected` for still-open `PendingCancel` orders, `CancelAccepted` / `Rejected` / `Expired` for absent orders, and verifies perp position. Failed reads are retried |
 | **Reconnect or its REST reads still failing after `60` s** | Fatal | Sends best-effort `massCancel` (DMS stays armed) and stops |
 | **Malformed `ORDER`/`TRADE` WS JSON or non-finite/non-positive trade values** | Fatal | Sends best-effort `massCancel` and stops |
 | **Unknown fill on strategy market** | Fatal | Sends best-effort `massCancel` and stops |

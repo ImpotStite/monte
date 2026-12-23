@@ -494,13 +494,23 @@ impl PolymarketRestClient {
         &self,
         heartbeat_id: Option<&str>,
     ) -> Result<HeartbeatResponse, RestError> {
-        let serialized = serde_json::to_string(&json!({ "heartbeat_id": heartbeat_id })).map_err(
-            |e| RestError {
-                status: None,
-                message: format!("failed to serialize heartbeat body: {e}"),
-            },
-        )?;
-        self.send_json(Method::POST, "/v1/heartbeats", None, Some(serialized))
+        let first = self.send_heartbeat(heartbeat_id.unwrap_or_default()).await;
+        match first {
+            Err(err) if err.status == Some(StatusCode::BAD_REQUEST) => {
+                // A lost response can leave the server one ID ahead. Sign a
+                // fresh request with the expected ID, retrying only once.
+                let Ok(expected) = serde_json::from_str::<HeartbeatResponse>(&err.message) else {
+                    return Err(err);
+                };
+                self.send_heartbeat(&expected.heartbeat_id).await
+            }
+            result => result,
+        }
+    }
+
+    async fn send_heartbeat(&self, id: &str) -> Result<HeartbeatResponse, RestError> {
+        let body = json!({ "heartbeat_id": id }).to_string();
+        self.send_json(Method::POST, "/v1/heartbeats", None, Some(body))
             .await
     }
 
@@ -564,7 +574,11 @@ impl PolymarketRestClient {
         if !status.is_success() {
             return Err(RestError {
                 status: Some(status),
-                message: extract_error_message(&text),
+                message: if path == "/v1/heartbeats" && status == StatusCode::BAD_REQUEST {
+                    text
+                } else {
+                    extract_error_message(&text)
+                },
             });
         }
         serde_json::from_str(&text).map_err(|e| RestError {
