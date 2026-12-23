@@ -840,6 +840,20 @@ fn refuse_shared_signers(config: &RuntimeConfig) -> Result<(), CliError> {
                 }
                 format!("kalshi:api:{key_fp}")
             }
+            VenueConfig::Lighter(lighter) => {
+                strategy_key::from_env_named(venue.private_key_env())
+                    .map_err(|error| CliError::Live(format!("Lighter: {error}")))?;
+                let account = crate::lighter::lighter_account(lighter)
+                    .map_err(|error| CliError::Live(format!("Lighter: {error}")))?;
+                // Lighter numbers an account's API keys, and each has its own nonces.
+                let key = |index: u8| format!("lighter:account:{account}:key:{index}");
+                if let Some(taker) = lighter.taker_key() {
+                    by_address.entry(key(taker.api_key_index)).or_default().push(venue);
+                }
+                let index = crate::lighter::lighter_api_key_index(lighter)
+                    .map_err(|error| CliError::Live(format!("Lighter: {error}")))?;
+                key(index)
+            }
             VenueConfig::Hyperliquid(hl) => {
                 let signer_addr = strategy_key::from_env_named(venue.private_key_env())
                     .and_then(|key| strategy_key::address(&key))

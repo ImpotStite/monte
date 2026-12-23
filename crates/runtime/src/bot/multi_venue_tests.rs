@@ -513,6 +513,38 @@ fn hyperliquid_distinct_api_wallets_cannot_share_a_vault_balance() {
     assert!(!error.contains("nonce"), "{error}");
 }
 
+/// A Lighter API key is 40 bytes and has no Ethereum address. Beside another
+/// venue it starts, and two venues signing with one key are still refused.
+#[test]
+fn a_lighter_venue_runs_beside_another_but_not_on_the_same_api_key() {
+    use serde_json::json;
+    // Names only this test reads.
+    unsafe {
+        std::env::set_var("MULTI_VENUE_LIGHTER_TEST_EVM", format!("0x{:064x}", 7));
+        std::env::set_var("MULTI_VENUE_LIGHTER_TEST_KEY_A", "07".repeat(40));
+        std::env::set_var("MULTI_VENUE_LIGHTER_TEST_KEY_B", "07".repeat(40));
+    }
+    let lighter = |coin: &str, market_index: i64, env: &str| {
+        json!({"type": "Lighter", "instrument": format!("LIGHTER.{coin}USDCP"), "tick_size": 0.1,
+               "market_index": market_index, "account_index": 7, "api_key_index": 5,
+               "private_key_env": format!("MULTI_VENUE_LIGHTER_TEST_{env}")})
+    };
+    let json = two_venue_config_json()
+        .replace("KURU2_PRIVATE_KEY", "MULTI_VENUE_LIGHTER_TEST_EVM")
+        .replace(CRYSTAL, "LIGHTER.BTCUSDCP")
+        .replace(r#""modify""#, r#""cancel_and_submit""#);
+    let mut config: serde_json::Value = serde_json::from_str(&json).unwrap();
+    config["venues"][1] = lighter("BTC", 1, "KEY_A");
+    refuse_shared_signers(&RuntimeConfig::from_json(&config.to_string()).unwrap()).unwrap();
+
+    let json = config.to_string().replace(KURU2, "LIGHTER.ETHUSDCP");
+    let mut config: serde_json::Value = serde_json::from_str(&json).unwrap();
+    config["venues"][0] = lighter("ETH", 0, "KEY_B");
+    let config = RuntimeConfig::from_json(&config.to_string()).unwrap();
+    let error = refuse_shared_signers(&config).unwrap_err().to_string();
+    assert!(error.contains("sign with the same key"), "{error}");
+}
+
 /// Two Bitget perpetuals of one strategy whose API keys trade `uids`, on a fake
 /// REST API that names each key's account and keeps every request line.
 fn two_bitget_venues(uids: [&'static str; 2]) -> (RuntimeConfig, Arc<Mutex<Vec<String>>>) {

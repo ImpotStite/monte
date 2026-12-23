@@ -65,6 +65,17 @@ pub fn lighter_account(venue: &LighterVenueConfig) -> Result<String, String> {
         .ok_or_else(|| "venue.account_index is required".to_owned())
 }
 
+/// The index of the API key that signs for the venue: the maker's, when
+/// takers have a key of their own.
+pub fn lighter_api_key_index(venue: &LighterVenueConfig) -> Result<u8, RuntimeBuildError> {
+    // Validation keeps it from 4 to 254.
+    venue
+        .primary_key()
+        .map(|key| key.api_key_index)
+        .or(venue.api_key_index.map(|index| index as u8))
+        .ok_or(RuntimeBuildError::MissingField("venue.api_key_index"))
+}
+
 /// The market's order size rules: whole steps of `10^-size_decimals`, at
 /// least `min_base_amount`, and worth at least `min_quote_amount`, as the
 /// venue checks them before an order rests. A simulation reads the same
@@ -97,13 +108,7 @@ pub fn build_lighter_live_venue(
     let account_index = venue
         .account_index
         .ok_or(RuntimeBuildError::MissingField("venue.account_index"))?;
-    // Validation keeps it from 4 to 254.
-    let api_key_index = venue
-        .primary_key()
-        .map(|k| u64::from(k.api_key_index))
-        .or(venue.api_key_index)
-        .ok_or(RuntimeBuildError::MissingField("venue.api_key_index"))?
-        as u8;
+    let api_key_index = lighter_api_key_index(venue)?;
     let network = lighter_network(venue);
     let api_private_key_hex =
         strategy_key::from_env_named(venue_config.private_key_env()).map_err(venue_error)?;
