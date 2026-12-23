@@ -4799,8 +4799,7 @@ fn engine_action_records_carry_only_the_actors_instrument_position() {
     }
 }
 
-#[test]
-fn engine_routes_end_of_packet_actor_decisions_before_impulse_reset() {
+fn seeded_packet_probe() -> (StrategyEngine, SignalId) {
     let packet_signal = SignalId::from("TradePacketAccumulatorImpulse:signed");
     let accumulator_signal = SignalId::from("Accumulator:signed");
     let fair_signal = SignalId::from("Expression:eop_fair");
@@ -4885,6 +4884,7 @@ fn engine_routes_end_of_packet_actor_decisions_before_impulse_reset() {
         cancel_recovery: Default::default(),
         rate_limit_backoff: Default::default(),
         last_deadline_ns: None,
+        action_snapshots: None,
         fair_values_scratch: BTreeMap::new(),
         intent_scratch: Vec::new(),
         #[cfg(feature = "profiling")]
@@ -4900,6 +4900,12 @@ fn engine_routes_end_of_packet_actor_decisions_before_impulse_reset() {
         )))
         .unwrap();
 
+    (engine, fair_signal)
+}
+
+#[test]
+fn engine_routes_end_of_packet_actor_decisions_before_impulse_reset() {
+    let (mut engine, fair_signal) = seeded_packet_probe();
     let cycle = engine
         .on_market_data_packet(MarketDataPacket::trade_update(
             "KURU1.MONUSDC",
@@ -4907,14 +4913,28 @@ fn engine_routes_end_of_packet_actor_decisions_before_impulse_reset() {
         ))
         .unwrap();
 
-    assert_eq!(
-        cycle.order_intents,
-        vec![OrderIntent::Cancel {
-            actor_id: ActorId::from("Actor:eop"),
-            instrument: InstrumentId::from("KURU1.MONUSDC"),
-            side: Side::Buy,
-        }]
+    assert_eq!(cycle.action_records.len(), 2);
+    let first = &cycle.action_records[0];
+    let tail = &cycle.action_records[1];
+    assert_eq!(first.trigger_type, ActionTriggerType::MarketData);
+    assert_eq!(tail.trigger_type, ActionTriggerType::EndOfPacket);
+    assert_eq!(first.fair_value, 3.0);
+    assert_eq!(tail.fair_value, 6.0);
+    assert_eq!(tail.action_type, ActionType::Cancel);
+    assert_eq!(tail.side, Side::Buy);
+
+    let mut runner = StrategyRunner::new(
+        seeded_packet_probe().0,
+        RecordingExecutionVenue::new(),
+        InMemoryPostTradeSink::new(),
     );
+    let deferred = runner
+        .on_market_data_packet(MarketDataPacket::trade_update(
+            "KURU1.MONUSDC",
+            TradeUpdate::new(2, Side::Buy, 100.0, 3.0),
+        ))
+        .unwrap();
+    assert_eq!(deferred, cycle);
     assert_eq!(
         engine.market_data.signal_snapshot(&fair_signal),
         Some(SignalSnapshot {
@@ -6855,8 +6875,18 @@ impl Actor for EopFairValueProbeActor {
         &self.id
     }
 
-    fn on_signal_update(&self, _ctx: &ActorContext) -> Vec<OrderIntent> {
-        Vec::new()
+    fn on_signal_update(&self, ctx: &ActorContext) -> Vec<OrderIntent> {
+        if ctx.fair_value_number().unwrap_or_default() <= 0.0 {
+            return Vec::new();
+        }
+        vec![OrderIntent::SubmitLimit {
+            actor_id: self.id.clone(),
+            instrument: InstrumentId::from("KURU1.MONUSDC"),
+            side: Side::Buy,
+            price: 99.0,
+            quantity: 1.0,
+            post_only: true,
+        }]
     }
 
     fn on_signal_valid_update(&self, _ctx: &ActorContext) -> Vec<OrderIntent> {
@@ -8250,4 +8280,65 @@ fn empty_batch_skips_order_processing_after_submit_backoff() {
     assert!(cycle.order_requests.is_empty());
     assert_eq!(engine.profile.collect_cycle.count, 1);
     assert_eq!(engine.profile.order_manager_apply_intents.count, 0);
+}
+
+#[test]
+fn missing_valuation_does_not_block_a_protective_cancel() {
+    let mut runner = runner_with_two_pending_quotes(
+        RuntimeBuildOptions::new(0.01)
+            .with_strategy_id("Strategy:runner")
+            .with_cancel_identifier(CancelOrderIdentifier::VenueOrderId),
+    );
+    let id = runner.venue.requests()[0].internal_order_id().clone();
+    let gap = runner
+        .cancel_all_for_invalid_feed(6, ActionTriggerType::FeedGap)
+        .unwrap();
+    assert!(gap.order_requests.is_empty());
+    let cycle = runner
+        .on_order_event_with_context(
+            OrderEvent::Accepted {
+                timestamp: 7,
+                internal_order_id: id.clone(),
+                venue_order_id: "77".into(),
+                transaction_hash: None,
+            },
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+    assert!(
+        matches!(runner.venue.requests().last(), Some(OrderRequest::Cancel(c)) if c.internal_order_id == id)
+    );
+    assert_eq!(cycle.action_records.len(), 1);
+    let record = &cycle.action_records[0];
+    assert_eq!(record.internal_order_id.as_ref(), Some(&id));
+    assert!(!record.fair_value_is_valid);
+    assert!(!record.top_level_signals[0].is_valid);
+}
+
+#[test]
+fn feed_gap_cancels_keep_their_decision_context() {
+    let mut runner = runner_with_two_pending_quotes(
+        RuntimeBuildOptions::new(0.01).with_strategy_id("Strategy:runner"),
+    );
+    #[cfg(feature = "profiling")]
+    runner.engine.set_profiling_enabled(true);
+    let cycle = runner
+        .cancel_all_for_invalid_feed(6, ActionTriggerType::FeedGap)
+        .unwrap();
+    assert_eq!(cycle.action_records.len(), 2);
+    assert_eq!(runner.venue.requests().len(), 4);
+    for record in cycle.action_records {
+        assert_eq!(record.action_type, ActionType::Cancel);
+        assert_eq!(record.trigger_type, ActionTriggerType::FeedGap);
+        assert_eq!(record.fair_value, 100.5);
+        assert!(record.price.is_some());
+    }
+    #[cfg(feature = "profiling")]
+    {
+        let profile = &runner.engine.profile;
+        assert_eq!(profile.action_snapshot_capture.count, 1);
+        assert_eq!(profile.action_records_after_send.count, 1);
+        assert_eq!(profile.action_records, profile.action_records_after_send);
+    }
 }

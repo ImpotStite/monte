@@ -21,7 +21,13 @@ pub struct StrategyEngineProfile {
     pub sync_resting_orders: TimedCounter,
     pub actor_intents: TimedCounter,
     pub order_manager_apply_intents: TimedCounter,
+    pub action_snapshot_capture: TimedCounter,
+    /// Total construction time across both eager and deferred cycles.
+    /// Eager calls include empty decisions. Deferred calls count nonempty
+    /// batches and combine decisions from the packet and its tail.
     pub action_records: TimedCounter,
+    /// Subset of action_records spent after venue dispatch.
+    pub action_records_after_send: TimedCounter,
     pub fill_records: TimedCounter,
 }
 
@@ -64,7 +70,17 @@ impl StrategyEngineProfile {
             "order_manager_apply_intents",
             &self.order_manager_apply_intents,
         );
+        write_profile_counter_line(
+            &mut output,
+            "action_snapshot_capture",
+            &self.action_snapshot_capture,
+        );
         write_profile_counter_line(&mut output, "action_records", &self.action_records);
+        write_profile_counter_line(
+            &mut output,
+            "action_records_after_send",
+            &self.action_records_after_send,
+        );
         write_profile_counter_line(&mut output, "fill_records", &self.fill_records);
         output
     }

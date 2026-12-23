@@ -145,6 +145,18 @@ Good first reads:
 - `actor_intents`, `order_manager_apply_intents`, `action_records`, or
   `fill_records` large: focus on actor/order state, not signal evaluation.
 
+### Action record timing
+
+For live batches, `action_snapshot_capture` measures the decision inputs saved
+before venue handoff. The runner builds full records after handing off orders,
+on the same thread, so that work can still delay the next packet.
+
+`action_records` includes both eager and deferred construction.
+`action_records_after_send` is the portion after venue handoff and is already
+included in that total. Compare totals over the same workload. Eager calls
+include empty decisions, while deferred calls count nonempty batches and
+combine the packet and its end-of-packet decisions.
+
 ## Benchmarking Workflow
 
 Use the built-in profiler, wall-clock timing, and callgrind instruction counts

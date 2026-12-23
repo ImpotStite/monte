@@ -104,7 +104,19 @@ impl<'a> From<&'a mut MarketDataEngine> for SharedFeeds<'a> {
     }
 }
 
+/// Decision inputs that can change between the packet and its signal tail.
+/// Actor configuration and order terms stay fixed until the next venue poll.
+pub(crate) struct ActionSnapshot {
+    actor: Option<usize>,
+    mode: StrategyMode,
+    position: f64,
+    fair: SignalSnapshot,
+    bbo: BboRecord,
+    trigger: ActionTriggerType,
+}
+
 pub struct StrategyEngine {
+    pub(crate) action_snapshots: Option<Vec<ActionSnapshot>>,
     pub market_data: MarketDataEngine,
     pub strategy: StrategyRuntime,
     pub order_manager: OrderManager,
@@ -319,6 +331,7 @@ impl StrategyEngine {
             cancel_recovery: Default::default(),
             rate_limit_backoff: RateLimitBackoff::default(),
             last_deadline_ns: None,
+            action_snapshots: None,
             fair_values_scratch: BTreeMap::new(),
             intent_scratch: Vec::new(),
             own_resting_order_instruments,
@@ -1898,6 +1911,56 @@ impl StrategyEngine {
             .collect()
     }
 
+    pub(crate) fn build_captured_actions(
+        &mut self,
+        requests: &[OrderRequest],
+        snapshots: &[ActionSnapshot],
+        #[cfg(feature = "profiling")] dispatched: bool,
+    ) -> Vec<ActionRecord> {
+        debug_assert_eq!(requests.len(), snapshots.len());
+        #[cfg(feature = "profiling")]
+        let start = profile_start(self.profile.enabled());
+        let records = requests
+            .iter()
+            .zip(snapshots)
+            .filter_map(|(request, snapshot)| {
+                let slot = self.strategy.actors().get(snapshot.actor?)?;
+                let mut context = DecisionContextRecord::new(
+                    self.order_manager.strategy_id().clone(),
+                    self.prod_strategy_id,
+                    slot.actor_type.clone(),
+                    snapshot.mode,
+                    snapshot.position,
+                    slot.valuation.clone(),
+                    &snapshot.fair,
+                    None,
+                )
+                .with_top_level_signals(vec![SignalRecord::from_snapshot(
+                    slot.valuation.clone(),
+                    &snapshot.fair,
+                )]);
+                context.bbo = snapshot.bbo;
+                Some(
+                    ActionRecord::from_order_request_with_live_order_and_trigger(
+                        request,
+                        context,
+                        self.order_manager.live_order(request.internal_order_id()),
+                        snapshot.trigger,
+                    ),
+                )
+            })
+            .collect();
+        #[cfg(feature = "profiling")]
+        if let Some(start) = start {
+            let elapsed = start.elapsed();
+            self.profile.action_records.record(elapsed);
+            if dispatched {
+                self.profile.action_records_after_send.record(elapsed);
+            }
+        }
+        records
+    }
+
     fn action_records_for_requests_from(
         &mut self,
         requests: &[OrderRequest],
@@ -1907,6 +1970,43 @@ impl StrategyEngine {
     ) -> Vec<ActionRecord> {
         #[cfg(feature = "profiling")]
         let start = profile_start(self.profile.enabled());
+        if let Some(snapshots) = &mut self.action_snapshots {
+            for request in requests {
+                let actor_id = match request {
+                    OrderRequest::Submit(r) => &r.actor_id,
+                    OrderRequest::Replace(r) => &r.submit.actor_id,
+                    OrderRequest::Cancel(r) => &r.actor_id,
+                };
+                let instrument = request.instrument();
+                let actor =
+                    self.strategy.actors().iter().position(|slot| {
+                        slot.actor.id() == actor_id && &slot.instrument == instrument
+                    });
+                // A protective cancel can be due even when a caller provides
+                // no valuation. Keep its record and mark the value invalid.
+                let fair = actor
+                    .and_then(|index| fair_values.get(&self.strategy.actors()[index].valuation))
+                    .cloned()
+                    .unwrap_or(SignalSnapshot {
+                        value: monte_signals::SignalValue::Number(0.0),
+                        is_valid: false,
+                    });
+                snapshots.push(ActionSnapshot {
+                    actor,
+                    mode: self.strategy.state.mode,
+                    position: self.strategy.position_for_instrument(instrument),
+                    fair,
+                    bbo: books
+                        .get(instrument)
+                        .map(BboRecord::from_book)
+                        .unwrap_or_default(),
+                    trigger: trigger_type,
+                });
+            }
+            #[cfg(feature = "profiling")]
+            record_profile_counter(&mut self.profile.action_snapshot_capture, start);
+            return Vec::new();
+        }
         let records = requests
             .iter()
             .filter_map(|request| {
