@@ -320,9 +320,21 @@ impl Market {
     }
 }
 
+// The longest settlement interval in hours. Kalshi settles its crypto
+// perpetuals every eight hours and the rest once a day.
+fn longest_interval(venue: &str) -> u64 {
+    if venue == "KALSHI" { 24 } else { 8 }
+}
+
 // Check the observed settlement cadence, allowing changes in interval and
 // exchange timestamp jitter. Never extrapolate today's interval over history.
-fn uncovered_days(rows: &[Settlement], start: u64, end: u64) -> Result<BTreeSet<u64>> {
+fn uncovered_days(
+    venue: &str,
+    rows: &[Settlement],
+    start: u64,
+    end: u64,
+) -> Result<BTreeSet<u64>> {
+    let longest = longest_interval(venue);
     let first = rows.first().context("no funding settlements returned")?;
     let last = rows.last().unwrap();
     let slot = |ts: u64| (ts + HOUR / 2) / HOUR;
@@ -333,7 +345,16 @@ fn uncovered_days(rows: &[Settlement], start: u64, end: u64) -> Result<BTreeSet<
     let mut gaps = BTreeSet::new();
     let intervals = rows
         .windows(2)
-        .map(|pair| slot(pair[1].timestamp_ns).saturating_sub(slot(pair[0].timestamp_ns)))
+        .map(|pair| {
+            let hours = slot(pair[1].timestamp_ns).saturating_sub(slot(pair[0].timestamp_ns));
+            // Kalshi settles at fixed US Eastern times, so the step across a
+            // clock change is an hour shorter or longer.
+            match hours {
+                7 | 9 if venue == "KALSHI" => 8,
+                23 | 25 if venue == "KALSHI" => 24,
+                _ => hours,
+            }
+        })
         .collect::<Vec<_>>();
     for (i, &hours) in intervals.iter().enumerate() {
         ensure!(
@@ -347,7 +368,8 @@ fn uncovered_days(rows: &[Settlement], start: u64, end: u64) -> Result<BTreeSet<
         // midnight. Withhold the affected days until the next interval can
         // distinguish a cadence change from an isolated gap.
         let missed_step = prev.filter(|&n| n < hours && (next.is_none() || next == prev));
-        if !matches!(hours, 1 | 2 | 4 | 8) || missed_step.is_some() {
+        let known = matches!(hours, 1 | 2 | 4 | 8) || hours == longest;
+        if !known || missed_step.is_some() {
             let step = missed_step.unwrap_or(1);
             let left = slot(rows[i].timestamp_ns);
             let right = slot(rows[i + 1].timestamp_ns);
@@ -357,7 +379,7 @@ fn uncovered_days(rows: &[Settlement], start: u64, end: u64) -> Result<BTreeSet<
         }
     }
     let interval = intervals.last().copied().unwrap_or(8);
-    let expected = (slot(last.timestamp_ns) + interval.min(8)) * HOUR;
+    let expected = (slot(last.timestamp_ns) + interval.min(longest)) * HOUR;
     if end > expected {
         let mut day = expected / DAY * DAY;
         while day < end {
@@ -523,7 +545,7 @@ impl Job {
             if day == 0 {
                 day = first / DAY * DAY;
             }
-            let mut gaps = uncovered_days(&rows, day, until)?;
+            let mut gaps = uncovered_days(&market.venue, &rows, day, until)?;
             if market.venue == "QFEX" {
                 withhold_forward_fills(&rows, &mut gaps);
             }
@@ -537,7 +559,7 @@ impl Job {
                     .get(1)
                     .map(|r| (r.timestamp_ns - first + HOUR / 2) / HOUR)
                     .unwrap_or(1)
-                    .clamp(1, 8);
+                    .clamp(1, longest_interval(&market.venue));
                 if first - day >= hours * HOUR {
                     gaps.insert(day);
                 }
@@ -739,7 +761,7 @@ mod tests {
 
     #[test]
     fn history_can_change_interval_but_cannot_skip_settlements() {
-        let check = |hours: &[u64], end: u64| {
+        let check_venue = |venue: &str, hours: &[u64], end: u64| {
             let rows = hours
                 .iter()
                 .map(|h| Settlement {
@@ -748,8 +770,9 @@ mod tests {
                     reference_price: None,
                 })
                 .collect::<Vec<_>>();
-            uncovered_days(&rows, DAY, DAY + end * HOUR + 300 * SECOND)
+            uncovered_days(venue, &rows, DAY, DAY + end * HOUR + 300 * SECOND)
         };
+        let check = |hours: &[u64], end| check_venue("BINANCE", hours, end);
         assert!(check(&[0, 8, 16, 20, 24, 25, 26], 26).unwrap().is_empty());
         assert!(check(&[16, 24, 32], 36).unwrap().is_empty());
         assert_eq!(check(&[0, 1, 3, 4], 4).unwrap(), BTreeSet::from([DAY]));
@@ -765,6 +788,16 @@ mod tests {
         assert_eq!(check(&[0, 8, 24], 24).unwrap(), BTreeSet::from([DAY]));
         assert_eq!(check(&[0, 8, 16], 24).unwrap(), BTreeSet::from([2 * DAY]));
         assert!(check(&[0, 8, 8], 8).is_err());
+
+        // Kalshi settles once a day or every eight hours on US Eastern time.
+        // Both steps are an hour longer when daylight saving ends.
+        let kalshi = |hours: &[u64], end| check_venue("KALSHI", hours, end).unwrap();
+        assert!(kalshi(&[20, 44, 69, 93], 94).is_empty());
+        assert!(kalshi(&[4, 13, 21, 29], 29).is_empty());
+        assert!(!check(&[20, 44, 68], 69).unwrap().is_empty());
+        // A skipped settlement still withholds its day.
+        assert_eq!(kalshi(&[20, 44, 92], 93), BTreeSet::from([3 * DAY]));
+        assert_eq!(kalshi(&[4, 12, 28, 36], 36), BTreeSet::from([DAY]));
     }
 
     #[test]

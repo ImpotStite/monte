@@ -357,7 +357,8 @@ This can reject legitimate repeated rates. A run of zero rates has no
 cash flow. The archive cannot distinguish all missing observations.
 
 The collector checks observed settlement intervals, allowing changes between
-one, two, four and eight hours. It withholds days with unexpected gaps,
+one, two, four and eight hours. On Kalshi it also allows one day, and an hour
+either way when US clocks change. It withholds days with unexpected gaps,
 isolated longer intervals or overdue settlements based on the last interval.
 When the last interval lengthens, the collector withholds the affected days
 until another settlement can confirm a cadence change. The scheduled job
