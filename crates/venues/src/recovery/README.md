@@ -1,64 +1,85 @@
 # RecoveryManager
 
-Extended and Travix use RecoveryManager for one reconnect episode on one
-instrument. Both use the `KeepRecovery` driver for request tokens, deadlines
-and step transitions. Their adapters convert wire quantities to integer size
-steps with the same checks.
-Other workers still use their own recovery implementations. The worker owns
-network I/O, timers, credentials, order identity mapping, command refusals
-and the normal trading loop.
+A socket can drop after the venue receives an order but before the worker
+receives its acknowledgment. An empty open-orders response could mean the
+order filled, was rejected, or hasn't appeared yet. Resuming too early risks
+placing a second order or trading with the wrong position.
 
-## Extended
+[RecoveryManager](../recovery.rs) decides when one instrument can resume
+trading after a disconnect. It reconciles order identities, fills and the
+signed position across repeated reads. Workers share these checks so that
+the same evidence leads to the same order events even when venues use
+different protocols.
 
-The adapter in `extended/orders/recovery.rs` seeds outstanding orders and
-the starting position plus already published fills in size steps. The session
-tracker filters prior trade IDs, retains cumulative fill reports across
-failed REST reads and keeps the wire metadata needed to publish decisions.
-The manager applies attributed fills and terminal reports atomically.
-When a trade first proves acceptance, the acceptance uses the trade's
-venue time. A deferred closure retains its report across reads.
+**Extended and Travix use the manager live.** Both keep confirmed resting
+orders. The [other venue policies](#venue-policies) model recovery in tests.
+Those workers still run their own recovery code.
 
-- A fresh open-orders read can confirm a resting order. Absence alone
-  cannot settle an uncertain submit or a lost cancel. A cancellation needs
-  terminal history or a stream report with the final cumulative quantity.
-  An explicit rejection or complete fill can also close an order.
-- `Reply::Orders` separates order settlement from the final position read.
-  Perpetuals use the venue position. Spot cross-checks the tracker's signed
-  fills against the ledger, with no independent position endpoint.
-- A position mismatch requests another order read. A buffered account report
-  invalidates an in-flight position check or re-arm. Losing the replacement
-  socket requests another connection within the original worker deadline.
-  A socket loss cannot interrupt a periodic dead-man switch refresh.
-  The worker keeps polling the socket for fatal account events during the
-  refresh. A liquidation interrupts it immediately.
-- After re-arm, drain queued commands before releasing retryable cancels
-  and resuming trading. An unresolved order or mismatch at the deadline
-  stops the session and triggers a market cancellation attempt.
-- The worker owns shutdown and fatal cleanup. On shutdown it leaves the
-  switch armed after a failed sweep, while a placement is uncertain or
-  when the account cannot be confirmed empty.
+## Who does what
 
-## Travix
+```mermaid
+flowchart LR
+    W[Venue worker] -->|Wire reports and commands| A[Venue adapter]
+    A -->|Normalized inputs| M[RecoveryManager]
+    M -->|Order evidence| L[Ledger]
+    L -->|Order decisions and position| M
+    M -->|Ordered actions| A
+    A -->|Requests and order events| W
+```
 
-The worker authenticates a replacement socket, then starts a single settlement
-budget. While reading REST it monitors the private stream for account events
-and refuses stale commands. It retains order observations across retries and
-checks position only after the ledger accounts for the orders. Travix skips the
-re-arm step because the venue has no dead-man switch.
+- The **worker** owns the socket, credentials, network requests, timers,
+  command refusals and cleanup. It continues processing account updates
+  while requests are in flight.
+- The **adapter** maps order IDs, converts quantities to integer size steps
+  and retains the wire data needed to publish events. Both live adapters
+  use [KeepRecovery](keep.rs) to track the current request and its token.
+- The **manager** takes one input at a time and returns actions in order.
+  It can publish a proven fill while still waiting for another order.
+  Only `Resume` authorizes trading.
+- The **[ledger](ledger.rs)** retains evidence for the whole episode. It
+  counts each fill once and tracks the resulting signed position. The
+  manager compares that position with the adapter's position report.
 
-An open order, a private update or a trade can bind a client ID to its venue ID.
-If an order disappears, `GET /api/v1/order/history` can supply a terminal
-status and cumulative size. The worker submits attributable trades and
-private reports to the ledger before waiting for history. A complete fill
-can therefore avoid history entirely. Before validating open orders the
-worker indexes buffered history and private reports. When an uncertain
-placement has a trade without a client ID, the worker keeps its wire record
-across socket loss and asks history for the missing identity. Other trades
-on the same page can publish immediately. The worker reads up to 100 recent history rows
-and 100 recent trades per pass. A missing row never proves cancellation.
-An unresolved order at the deadline triggers a best-effort sweep and stops
-the session. If a trade first establishes identity, the adapter emits acceptance
-before the fill. It waits for outstanding trades before publishing a new closure.
+## When trading can resume
+
+Both live workers use the `Keep` policy. They check the position separately
+after reconciling orders. Extended also re-arms its dead-man switch.
+
+```mermaid
+flowchart TD
+    Connect -->|Connected| Read
+    Read -->|Incomplete evidence or failed read| Read
+    Read -->|Orders settled and book verified| Position
+    Position -->|Mismatch| Read
+    Position -->|Match on Extended| Arm
+    Position -->|Match on Travix| Drain
+    Arm -->|Armed| Drain
+    Drain -->|Drained| Resume
+    Drain -->|Account changed| Read
+    Arm -->|Account changed| Read
+    Arm -->|Re-arm failed| Stop
+    Read -->|Contradictory evidence| Stop
+```
+
+A new account update can also invalidate an in-flight position check.
+The manager requests a fresh read and ignores replies carrying the old
+token. Another disconnect returns recovery to `Connect` without resetting
+the settlement budget. Running out of time or losing protection stops
+recovery. The worker handles fatal cleanup.
+
+## Example of a missed fill
+
+In [the missed-fill test](tests.rs), two buy orders, A and B, each for
+10 size steps, are unacknowledged when the socket drops. The starting
+position is zero. The test uses `Keep` with no re-arm and includes the
+position in each snapshot.
+
+| Observation | Manager decision |
+| --- | --- |
+| The first read shows no open orders, a fill for all 10 steps of A and a position of +10. | Emit `Accepted` for A before `Filled`. Read again because B is still uncertain, even though the position matches. |
+| A new submit and a cancel for B arrive during recovery. | Refuse both commands. |
+| The next read repeats A's fill, shows B resting and still reports +10. | Count no additional fill. Emit `Accepted` for B and request `Drain`. |
+| The worker drains queued commands and reports `Drained` with no intervening account change. | Emit `Resume`. B remains live and the position is +10. |
 
 ## Order evidence
 
@@ -116,26 +137,6 @@ can predate a fill, so a stale open blocks readiness until a fresh read.
 Only active orders are candidates for cancellation. An order can be closed
 and still block readiness while the worker waits for missing trades.
 
-## Offline comparisons
-
-The Extended and Travix conformance tests also replay lost cancels (including
-generated sequences) and the missed fill during an uncertain submit. The
-model takes order IDs and resting state from the fake account. Tests compare
-the ordered decisions with worker events and keep the original independent
-wire and quantity assertions. Each recovery episode starts fresh. These
-comparisons cover outcomes, not network timing or every intermediate read.
-
-## Venue policies
-
-| Worker | Policy | Recovery behavior |
-| --- | --- | --- |
-| Extended | `Keep` with re-arm | Preserve an uncertain placement through empty reads, process other fills and re-arm protection before trading. |
-| Travix | `Keep` | Recover the venue order ID by client order ID and release an unsuccessful cancel when the order is confirmed resting. |
-| Hyperliquid | `SweepMarket` | Cover cancels during recovery, sweep late opens, verify complete fill history and give the final position check a fresh budget. Re-arm when enabled. |
-| Lighter, one key | `SweepSingleKey` | Sweep the market and verify the position within the original settlement budget. |
-| Lighter, split keys | `SweepByKey` | Cancel only pre-disconnect orders eligible to rest, using the originating key. Still settle IOC fills. |
-| KURU2 Relay | `Kuru2` | Compare finalized account slots with the local slot book and require a verified signing-gate sweep on shutdown. |
-
 ## Worker contract
 
 1. Start from one consistent snapshot of outstanding requests, already
@@ -169,6 +170,71 @@ the final drain. Its rejection reason must return the order to resting.
 A terminal report for the entire quantity with missing trades produces
 `PendingFill` once and blocks readiness until the trades arrive. A confirmed
 cancellation with all trades accounted for produces `Accepted`.
+
+## Venue policies
+
+| Worker | Manager integration | Policy | Recovery behavior |
+| --- | --- | --- | --- |
+| Extended | Live | `Keep` with re-arm | Preserve an uncertain placement through empty reads, process other fills and re-arm protection before trading. |
+| Travix | Live | `Keep` | Recover the venue order ID by client order ID and release an unsuccessful cancel when the order is confirmed resting. |
+| Hyperliquid | Tests only | `SweepMarket` | Cover cancels during recovery, sweep late opens, verify complete fill history and give the final position check a fresh budget. Re-arm when enabled. |
+| Lighter, one key | Tests only | `SweepSingleKey` | Sweep the market and verify the position within the original settlement budget. |
+| Lighter, split keys | Tests only | `SweepByKey` | Cancel only pre-disconnect orders eligible to rest, using the originating key. Still settle IOC fills. |
+| KURU2 Relay | Tests only | `Kuru2` | Compare finalized account slots with the local slot book and require a verified signing-gate sweep on shutdown. |
+
+## Extended
+
+The adapter in `extended/orders/recovery.rs` seeds outstanding orders and
+the starting position plus already published fills in size steps. The session
+tracker filters prior trade IDs, retains cumulative fill reports across
+failed REST reads and keeps the wire metadata needed to publish decisions.
+The manager applies attributed fills and terminal reports atomically.
+When a trade first proves acceptance, the acceptance uses the trade's
+venue time. A deferred closure retains its report across reads.
+
+- A fresh open-orders read can confirm a resting order. Absence alone
+  cannot settle an uncertain submit or a lost cancel. A cancellation needs
+  terminal history or a stream report with the final cumulative quantity.
+  An explicit rejection or complete fill can also close an order.
+- `Reply::Orders` separates order settlement from the final position read.
+  Perpetuals use the venue position. Spot cross-checks the tracker's signed
+  fills against the ledger, with no independent position endpoint.
+- A position mismatch requests another order read. A buffered account report
+  invalidates an in-flight position check or re-arm. Losing the replacement
+  socket requests another connection within the original worker deadline.
+  A socket loss cannot interrupt a periodic dead-man switch refresh.
+  The worker keeps polling the socket for fatal account events during the
+  refresh. A liquidation interrupts it immediately.
+- After re-arm, drain queued commands before releasing retryable cancels
+  and resuming trading. An unresolved order or mismatch at the deadline
+  stops the session and triggers a market cancellation attempt.
+- The worker owns shutdown and fatal cleanup. On shutdown it leaves the
+  switch armed after a failed sweep, while a placement is uncertain or
+  when the account cannot be confirmed empty.
+
+## Travix
+
+The worker authenticates a replacement socket, then starts a single settlement
+budget. While reading REST it monitors the private stream for account events
+and refuses stale commands. It retains order observations across retries and
+checks position only after the ledger accounts for the orders. Travix skips the
+re-arm step because the venue has no dead-man switch.
+
+An open order, a private update or a trade can bind a client ID to its venue ID.
+If an order disappears, `GET /api/v1/order/history` can supply a terminal
+status and cumulative size. The worker submits attributable trades and
+private reports to the ledger before waiting for history. A complete fill
+can therefore avoid history entirely. Before validating open orders the
+worker indexes buffered history and private reports. When an uncertain
+placement has a trade without a client ID, the worker keeps its wire record
+across socket loss and asks history for the missing identity. Other trades
+on the same page can publish immediately. The worker reads up to 100 recent history rows
+and 100 recent trades per pass. A missing row never proves cancellation.
+An unresolved order at the deadline triggers a best-effort sweep and stops
+the session. If a trade first establishes identity, the adapter emits acceptance
+before the fill. It waits for outstanding trades before publishing a new closure.
+
+## Hyperliquid and Lighter models
 
 Hyperliquid tracks unexpected opens by venue ID until the adapter supplies
 explicit cancellation evidence in `canceled_untracked`. An empty book alone
@@ -219,6 +285,15 @@ keeps the original settlement deadline across repeated disconnects.
 Native modify groups, Hyperliquid group fill attribution, transaction nonces,
 venue-specific history pagination and the conversion of decisions into timed
 order events are adapter responsibilities.
+
+## Offline comparisons
+
+The Extended and Travix conformance tests also replay lost cancels (including
+generated sequences) and the missed fill during an uncertain submit. The
+model takes order IDs and resting state from the fake account. Tests compare
+the ordered decisions with worker events and keep the original independent
+wire and quantity assertions. Each recovery episode starts fresh. These
+comparisons cover outcomes, not network timing or every intermediate read.
 
 Run `cargo test -p monte-venues --lib -- extended:: travix::` for both workers.
 Run `cargo test -p monte-venues --lib recovery::tests` for the pure model or
