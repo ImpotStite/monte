@@ -33,6 +33,10 @@ struct LinearCombinationSignal {
 }
 
 impl Signal for LinearCombinationSignal {
+    fn packet_formula(&mut self) -> Option<&mut dyn crate::PacketFormula> {
+        Some(self)
+    }
+
     fn id(&self) -> &SignalId {
         &self.id
     }
@@ -79,13 +83,23 @@ impl LinearCombinationSignal {
     }
 
     fn recompute(&mut self, ctx: &SignalContext) -> SignalUpdate {
+        self.set_number_and_validity(crate::PacketFormula::evaluate(self, ctx))
+    }
+}
+
+impl crate::PacketFormula for LinearCombinationSignal {
+    fn starts_batch(&self) -> bool {
+        true
+    }
+
+    fn evaluate(&self, ctx: &SignalContext) -> Option<f64> {
         let mut total = 0.0;
         for (weight, input) in self.weights.iter().zip(&self.inputs) {
             // Preserve summation order. Invalid inputs poison the sum even
             // at zero weight, and the final finite check rejects it.
             total += weight * ctx.numeric_or_nan(input);
         }
-        self.set_number_and_validity(Some(total).filter(|value| value.is_finite()))
+        total.is_finite().then_some(total)
     }
 }
 

@@ -152,6 +152,52 @@ fn feed_trade(
 }
 
 #[test]
+fn live_runtime_batches_actor_valuations_but_keeps_marks_eager() {
+    let _clock = SimulatedClock::install(BASE_NS);
+    let mut config: serde_json::Value =
+        serde_json::from_str(lighter_runtime_config_json()).unwrap();
+    let strategy = &mut config["strategy"];
+    strategy["signals"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "LinearCombination:fair",
+            "type": "LinearCombination",
+            "signals": ["Microprice:mid"],
+            "weights": [1.0]
+        }));
+    strategy["actors"][0]["valuation"] = serde_json::json!("LinearCombination:fair");
+    let snapshot = |bid: f64| {
+        MarketDataUpdate::book_snapshot(BookSnapshot::new(
+            BASE_NS,
+            "LIGHTER.ETHUSDCP",
+            vec![FeedBookLevel::aggregate(bid, 5.0)],
+            vec![FeedBookLevel::aggregate(bid + 2.0, 5.0)],
+        ))
+    };
+    let fair = monte_core::SignalId::from("LinearCombination:fair");
+    for (mark, expected_updates) in [("Microprice:mid", 1), ("LinearCombination:fair", 2)] {
+        config["strategy"]["pnl_mark_signal"] = serde_json::json!(mark);
+        let mut runtime = build_sim_runtime(
+            &config.to_string(),
+            Some(r#"{"default_submit_latency_ms": 12, "default_cancel_latency_ms": 12}"#),
+        );
+        let data = &mut runtime.runner.engine.market_data;
+        let packet = MarketDataPacket::new(vec![snapshot(100.0), snapshot(101.0)]);
+        let notifications = data.on_packet_signal_notifications(packet);
+        assert_eq!(
+            notifications.iter().filter(|n| n.id == fair).count(),
+            expected_updates,
+            "PnL mark {mark}"
+        );
+        assert_eq!(
+            data.signal_graph.signal_value(&fair),
+            Some(monte_signals::SignalValue::Number(102.0))
+        );
+    }
+}
+
+#[test]
 fn submit_and_cancel_latencies_are_enforced() {
     let clock = SimulatedClock::install(BASE_NS);
     let mut runtime = build_sim_runtime(

@@ -32,6 +32,8 @@ mod book_pricing;
 mod candles;
 mod context;
 mod own_orders;
+mod packet;
+pub use packet::PacketFormula;
 mod pending;
 mod profile;
 mod signals;
@@ -114,6 +116,11 @@ impl MarketDataUpdateFilter {
 }
 
 pub trait Signal {
+    /// Opt in only when the full PacketFormula contract holds.
+    fn packet_formula(&mut self) -> Option<&mut dyn PacketFormula> {
+        None
+    }
+
     fn id(&self) -> &SignalId;
     fn dependencies(&self) -> &[SignalId];
 
@@ -422,6 +429,8 @@ pub struct NotificationFilter {
 }
 
 pub struct SignalGraph {
+    packet_plan: Option<Box<packet::PacketPlan>>,
+    batching: bool,
     notification_filter: Option<NotificationFilter>,
     id: u64,
     signals: Vec<Box<dyn Signal>>,
@@ -536,6 +545,8 @@ impl SignalGraph {
             .filter_map(|(index, signal)| signal.candle_instrument().map(|_| index))
             .collect();
         let mut runtime = Self {
+            packet_plan: None,
+            batching: false,
             id: graph_id,
             notification_filter: None,
             signals,
@@ -1458,6 +1469,9 @@ impl SignalGraph {
             notifications,
             event_kind,
         );
+        if self.batching {
+            self.packet_plan.as_mut().unwrap().end_step();
+        }
     }
 
     fn process_signal_dependency_changes_up_to(
@@ -1493,6 +1507,9 @@ impl SignalGraph {
                 *propagation_started = true;
             }
 
+            if self.batching && self.packet_plan.as_mut().unwrap().defer(index) {
+                continue;
+            }
             if dependency_value_dirty {
                 #[cfg(feature = "profiling")]
                 let callback_start = self.profile.enabled().then(Instant::now);
@@ -1930,6 +1947,12 @@ impl SignalGraph {
         }
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
+        if self.batching {
+            self.packet_plan
+                .as_mut()
+                .unwrap()
+                .remember(index, &self.context);
+        }
         self.refresh_context_snapshot(index);
         #[cfg(feature = "profiling")]
         if let Some(start) = start {

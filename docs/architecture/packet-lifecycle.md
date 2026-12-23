@@ -233,10 +233,21 @@ notifications, so it gets no cycles at all.
 
 ## Strategy Consumer
 
-`StrategyEngine::on_market_data_packet` gives the whole packet to
-`MarketDataEngine::on_packet`, flattens the returned cycle notifications, and
-evaluates actors once for the packet, after every update has finished Feed and
-signal processing:
+The Strategy reads the packet's notifications through
+`MarketDataEngine::on_packet_signal_notifications`. Live trading, live simulation
+and single-case simulation can evaluate a `LinearCombination` and its
+downstream `Expression` Signals once at the end of a multi-update packet
+when all consumers need only the final valuation.
+A stateful dependent or a PnL mark keeps its inputs eager.
+Shadow live, shared replay and Signal sampling still process every update.
+
+If a deferred result is invalid, its stored number can come from an earlier
+update in the packet. The graph replays the deferred formulas on the saved
+inputs to recover that number and preserve Actor callbacks. It also takes
+this path for zero results to preserve the sign of zero. End-of-packet
+callbacks and cleanup remain separate.
+
+After the packet's main updates the Strategy takes these steps.
 
 1. Snapshot signal values.
 2. Mark strategy PnL with the configured PnL mark signal.

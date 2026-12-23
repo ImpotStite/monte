@@ -64,7 +64,7 @@ pub(crate) struct SimulationReplayHandler {
 
 impl SimulationReplayHandler {
     pub(crate) fn new(
-        runner: SimulationRunner,
+        mut runner: SimulationRunner,
         start_ns: Timestamp,
         profile_enabled: bool,
     ) -> Self {
@@ -74,6 +74,7 @@ impl SimulationReplayHandler {
         let mut profile = SimulationHandlerProfile::default();
         #[cfg(feature = "profiling")]
         profile.set_enabled(profile_enabled);
+        crate::configure_packet_valuations(&mut runner.engine);
         Self {
             runner,
             funding: Schedule::new(),

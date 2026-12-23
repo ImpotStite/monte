@@ -792,10 +792,12 @@ impl MarketDataEngine {
     }
 
     /// [`Self::on_packet`] for a caller that reads only the signal
-    /// notifications, in the order `flatten_signal_notifications` would give
-    /// them. Each update's cycles are dropped before the next update applies,
-    /// so the feed copies they hold do not make that update copy a book side
-    /// they still share. The caller runs the packet tail as for `on_packet`.
+    /// notifications. By default their order matches `flatten_signal_notifications`.
+    /// An explicitly configured private valuation replay can instead coalesce
+    /// selected formulas at the end of the packet. Each update's cycles are
+    /// dropped before the next update applies, so their feed copies do not
+    /// force a copy of a shared book side. The caller runs the packet tail
+    /// as for `on_packet`.
     pub fn on_packet_signal_notifications(
         &mut self,
         packet: MarketDataPacket,
@@ -815,8 +817,15 @@ impl MarketDataEngine {
         let updates = packet.into_updates();
         #[cfg(feature = "profiling")]
         let update_count = updates.len();
+        let multi = updates.len() > 1;
+        if multi {
+            self.signal_graph.begin_packet_valuations();
+        }
         for update in updates {
             self.apply_update(update, &mut CycleSink::Notifications(notifications));
+        }
+        if multi {
+            self.signal_graph.finish_packet_valuations(notifications);
         }
         #[cfg(feature = "profiling")]
         if let Some(start) = start {

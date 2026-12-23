@@ -100,7 +100,7 @@ pub struct SignalContext {
     snapshots: Vec<SignalSnapshot>,
     // Dense numeric view for repeated dependency reads. NaN represents
     // invalid or nonnumeric values and never escapes to a valid output.
-    numeric: Vec<f64>,
+    pub(super) numeric: Vec<f64>,
     /// Timestamp of the event the graph is responding to: a market data
     /// packet, a time-clock event, or a signal sampling clock tick; never the
     /// wall clock. It holds one value from a packet's first update through its
@@ -219,6 +219,10 @@ impl SignalContext {
         );
         self.numeric[index] = Self::numeric_value(&snapshot);
         self.snapshots[index] = snapshot;
+    }
+
+    pub(super) fn restore_numeric(&mut self, index: usize) {
+        self.numeric[index] = Self::numeric_value(&self.snapshots[index]);
     }
 
     fn numeric_value(snapshot: &SignalSnapshot) -> f64 {

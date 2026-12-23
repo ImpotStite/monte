@@ -118,6 +118,10 @@ struct ExpressionSignal {
 }
 
 impl Signal for ExpressionSignal {
+    fn packet_formula(&mut self) -> Option<&mut dyn crate::PacketFormula> {
+        Some(self)
+    }
+
     fn id(&self) -> &SignalId {
         &self.id
     }
@@ -155,11 +159,13 @@ impl Signal for ExpressionSignal {
 
 impl ExpressionSignal {
     fn recompute(&mut self, ctx: &SignalContext) -> SignalUpdate {
-        let value = self
-            .expression
-            .eval(ctx, &self.inputs)
-            .filter(|value| value.is_finite());
-        self.set_number_and_validity(value)
+        self.set_number_and_validity(crate::PacketFormula::evaluate(self, ctx))
+    }
+}
+
+impl crate::PacketFormula for ExpressionSignal {
+    fn evaluate(&self, ctx: &SignalContext) -> Option<f64> {
+        self.expression.eval(ctx, &self.inputs)
     }
 }
 

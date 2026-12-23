@@ -596,6 +596,19 @@ pub(crate) fn build_live_sim_strategy_engine(
     )
 }
 
+/// Only for runners that consume final Actor valuations and do not expose
+/// intermediate Signal notifications. PnL marks must remain eager.
+fn configure_packet_valuations(engine: &mut StrategyEngine) {
+    engine.market_data.signal_graph.configure_packet_valuations(
+        engine
+            .strategy
+            .actors()
+            .iter()
+            .flat_map(|actor| actor.valuations()),
+        engine.pnl_mark_signals.values(),
+    );
+}
+
 enum ExecutionMode {
     Live,
     Simulated,
