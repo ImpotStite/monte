@@ -9,8 +9,9 @@ use monte_core::{
     ActorId, BookEvent, BookLevel, InternalOrderId, OrderType, Side, TimeInForce, VenueOrderId,
 };
 use monte_execution::{
-    CancelOrderIdentifier, FillLiquidity, OrderEvent, OrderManager, OrderRequest,
-    RecordingExecutionVenue, RejectReason,
+    BatchSendError, CancelOrderIdentifier, CancelOrderRequest, ExecutionError, ExecutionVenue,
+    FillLiquidity, OrderEvent, OrderManager, OrderRequest, RecordingExecutionVenue, RejectReason,
+    ReplaceOrderRequest, SubmitOrderRequest,
 };
 use monte_feed::{BookOrder, BookUpdate, FeedBookLevel, TradeUpdate};
 use monte_post_trade::{ActionTriggerType, ActionType, InMemoryPostTradeSink, PostTradeRecord};
@@ -301,7 +302,7 @@ fn runtime_global_gating_blocks_risk_increasing_intents_in_reduce_only() {
     let mut state = flat_state(DrawdownParams::new(500.0, 1500.0));
     state.mode = StrategyMode::ReducePosition;
     let mut runtime = StrategyRuntime::new(state);
-    runtime.set_position_for_instrument("KURU1.MONUSDC", 500.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), 500.0);
 
     assert_eq!(runtime.gate_intent(submit_ioc(Side::Buy), None), None);
     assert_eq!(
@@ -462,7 +463,7 @@ fn runtime_price_collar_blocks_out_of_band_orders_and_cancels_modifies() {
     reduce_state.mode = StrategyMode::ReducePosition;
     let mut reduce_runtime = StrategyRuntime::new(reduce_state)
         .with_max_order_price_deviation_bps(instrument.clone(), 500.0);
-    reduce_runtime.set_position_for_instrument(instrument.clone(), 100.0);
+    reduce_runtime.set_position_for_instrument(&instrument, 100.0);
     assert_eq!(
         reduce_runtime.gate_intent(submit_limit(Side::Sell, 96.0), Some(&book)),
         Some(submit_limit(Side::Sell, 96.0))
@@ -863,7 +864,7 @@ fn runtime_skips_actors_in_trading_modes_when_book_or_valuation_missing() {
         let mut state = flat_state(DrawdownParams::new(500.0, 1500.0));
         state.mode = mode;
         let mut runtime = StrategyRuntime::new(state);
-        runtime.set_position_for_instrument("KURU1.MONUSDC", 10.0);
+        runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), 10.0);
         runtime.add_actor(ActorSlot::new(
             Box::new(sample_quoter()),
             "Midpoint:fair",
@@ -918,7 +919,7 @@ fn marks_at(price: f64) -> BTreeMap<InstrumentId, f64> {
 #[test]
 fn reduce_position_stops_once_flat() {
     let mut runtime = reduce_position_runtime();
-    runtime.set_position_for_instrument("KURU1.MONUSDC", 0.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), 0.0);
 
     runtime.stop_reduce_position_when_flat(false, Some(&marks_at(5.0)));
 
@@ -940,7 +941,7 @@ fn reduce_position_stops_once_flat() {
 fn reduce_position_counts_an_untradable_leftover_as_flat() {
     for (position, mark) in [(0.0004, 5.0), (-0.0004, 5.0), (1.999, 5.0), (-1.999, 5.0)] {
         let mut runtime = reduce_position_runtime();
-        runtime.set_position_for_instrument("KURU1.MONUSDC", position);
+        runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), position);
 
         runtime.stop_reduce_position_when_flat(false, Some(&marks_at(mark)));
 
@@ -958,7 +959,7 @@ fn reduce_position_counts_an_untradable_leftover_as_flat() {
 fn reduce_position_names_the_leftover_it_counts_as_flat() {
     let reason = |position: f64| {
         let mut runtime = reduce_position_runtime();
-        runtime.set_position_for_instrument("KURU1.MONUSDC", position);
+        runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), position);
         runtime.stop_reduce_position_when_flat(false, Some(&marks_at(5.0)));
         runtime
             .state
@@ -987,7 +988,7 @@ fn reduce_position_names_the_leftover_it_counts_as_flat() {
 fn reduce_position_keeps_reducing_a_tradable_position() {
     for position in [2.0, -2.0, 1_000.0] {
         let mut runtime = reduce_position_runtime();
-        runtime.set_position_for_instrument("KURU1.MONUSDC", position);
+        runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), position);
 
         runtime.stop_reduce_position_when_flat(false, Some(&marks_at(5.0)));
 
@@ -1004,8 +1005,8 @@ fn reduce_position_keeps_reducing_a_tradable_position() {
 #[test]
 fn reduce_position_waits_for_every_instrument_to_be_flat() {
     let mut runtime = reduce_position_runtime();
-    runtime.set_position_for_instrument("KURU1.MONUSDC", 0.0);
-    runtime.set_position_for_instrument("REF.MONUSDC", 1e-9);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), 0.0);
+    runtime.set_position_for_instrument(&"REF.MONUSDC".into(), 1e-9);
 
     runtime.stop_reduce_position_when_flat(false, Some(&marks_at(5.0)));
 
@@ -1178,7 +1179,7 @@ fn runtime_collects_reduce_only_aggressor_sell_after_drawdown() {
     state.mode = StrategyMode::ReducePosition;
 
     let mut runtime = StrategyRuntime::new(state);
-    runtime.set_position_for_instrument("KURU1.MONUSDC", 500.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), 500.0);
     runtime.add_actor(ActorSlot::new(
         Box::new(sample_aggressor()),
         "Midpoint:fair",
@@ -1213,7 +1214,7 @@ fn runtime_blocks_sell_intents_that_would_exceed_max_short_position() {
     let state = flat_state(DrawdownParams::new(500.0, 1500.0)).with_max_short_position(1000.0);
 
     let mut runtime = StrategyRuntime::new(state);
-    runtime.set_position_for_instrument("KURU1.MONUSDC", -600.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), -600.0);
     runtime.add_actor(ActorSlot::new(
         Box::new(sample_aggressor()),
         "Midpoint:fair",
@@ -1249,7 +1250,7 @@ fn blocked_submit_then_cancel_reprice_cancels_all_stale_sells() {
         if collar {
             runtime = runtime.with_max_order_price_deviation_bps(instrument.clone(), 100.0);
         }
-        runtime.set_position_for_instrument(instrument.clone(), 1000.0);
+        runtime.set_position_for_instrument(&instrument, 1000.0);
         let quoter = Quoter::with_price_change_mode(
             ActorParams::new(
                 "Quoter:q1",
@@ -1359,7 +1360,7 @@ fn runtime_short_limit_counts_a_sell_until_its_cancel_is_confirmed() {
     let state = flat_state(DrawdownParams::new(500.0, 1500.0)).with_max_short_position(1000.0);
 
     let mut runtime = StrategyRuntime::new(state);
-    runtime.set_position_for_instrument("KURU1.MONUSDC", -900.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), -900.0);
     runtime.add_actor(
         ActorSlot::new(
             Box::new(StaticIntentActor::new(
@@ -1422,7 +1423,7 @@ fn runtime_short_limit_counts_unanswered_ioc_sells() {
     };
 
     let mut runtime = StrategyRuntime::new(state);
-    runtime.set_position_for_instrument("KURU1.MONUSDC", -600.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), -600.0);
     runtime.add_actor(ActorSlot::new(
         Box::new(StaticIntentActor::new(
             "Actor:test",
@@ -1469,7 +1470,7 @@ fn runtime_short_limit_counts_a_modify_in_flight_once() {
     };
 
     let mut runtime = StrategyRuntime::new(state);
-    runtime.set_position_for_instrument("KURU1.MONUSDC", -800.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), -800.0);
     runtime.add_actor(
         ActorSlot::new(
             Box::new(StaticIntentActor::new("Actor:test", vec![submit.clone()])),
@@ -1617,7 +1618,7 @@ fn runtime_short_limit_for_modify_counts_only_added_sell_quantity() {
     let state = flat_state(DrawdownParams::new(500.0, 1500.0)).with_max_short_position(1000.0);
 
     let mut runtime = StrategyRuntime::new(state);
-    runtime.set_position_for_instrument("KURU1.MONUSDC", -880.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), -880.0);
     runtime.add_actor(
         ActorSlot::new(
             Box::new(StaticIntentActor::new(
@@ -1665,7 +1666,7 @@ fn runtime_short_limit_converts_blocked_modify_to_cancel() {
     let mut runtime = StrategyRuntime::new(state);
     // Position -950 plus resting sell 100 already exceeds max_short_position 1000:
     // a ModifyLimit trying to reprice the resting sell is blocked and must cancel it.
-    runtime.set_position_for_instrument("KURU1.MONUSDC", -950.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), -950.0);
     runtime.add_actor(
         ActorSlot::new(
             Box::new(StaticIntentActor::new(
@@ -3299,6 +3300,60 @@ fn the_runtime_starts_at_the_positions_its_build_options_give() {
         runtime.position_for_instrument(&InstrumentId::from("CRYSTAL.MONUSDC")),
         0.0
     );
+}
+
+#[test]
+fn correcting_inventory_with_a_cash_adjustment_preserves_marked_pnl() {
+    let instrument = InstrumentId::from("KURU1.MONUSDC");
+    let config = starting_position_config(&[quoter_config_json("Quoter:kuru", "KURU1.MONUSDC")]);
+    let options = RuntimeBuildOptions::new(0.01).with_starting_position(instrument.clone(), 100.0);
+    let mut runtime = StrategyRuntime::from_config(&config, &options).unwrap();
+    let mark = 20.0;
+    let marks = BTreeMap::from([(instrument.clone(), mark)]);
+    let starting = runtime.starting_position_value(&marks).unwrap();
+    let before = runtime
+        .state
+        .mark_to_position_value_at(mark, starting, starting, 1)
+        .unwrap();
+
+    // The caller books the cash leg once, even if a snapshot is repeated.
+    for timestamp in [2, 3] {
+        let change = 105.0 - runtime.position_for_instrument(&instrument);
+        runtime.state.quote_pnl -= change * mark;
+        assert!(runtime.set_position_for_instrument(&instrument, 105.0));
+        let value = runtime.position_value(&marks).unwrap();
+        assert_eq!(value, 2100.0);
+        assert_eq!(runtime.starting_position_value(&marks), Some(starting));
+        assert_eq!(runtime.state.quote_pnl, -100.0);
+        let after = runtime
+            .state
+            .mark_to_position_value_at(mark, value, starting, timestamp);
+        assert_eq!(after, Some(before));
+    }
+
+    runtime.apply_fill(&instrument, Fill::new(Side::Sell, mark, 2.0, 0.5));
+    assert_eq!(runtime.position_for_instrument(&instrument), 103.0);
+    assert_eq!(runtime.state.quote_pnl, -60.5);
+}
+
+#[test]
+fn position_correction_requires_a_finite_quantity_but_not_a_mark() {
+    let mut runtime = StrategyRuntime::new(flat_state(DrawdownParams::new(500.0, 1500.0)));
+    let instrument = InstrumentId::from("KURU1.MONUSDC");
+    let other = InstrumentId::from("CRYSTAL.MONUSDC");
+    let state = runtime.state.clone();
+    assert!(runtime.set_position_for_instrument(&other, 7.0));
+    assert!(runtime.set_position_for_instrument(&instrument, -4.0));
+    assert_eq!(runtime.position_value(&BTreeMap::new()), None);
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(!runtime.set_position_for_instrument(&instrument, invalid));
+        assert_eq!(runtime.position_for_instrument(&instrument), -4.0);
+    }
+    assert!(runtime.set_position_for_instrument(&instrument, 0.0));
+    assert_eq!(runtime.position_for_instrument(&instrument), 0.0);
+    assert_eq!(runtime.position_for_instrument(&other), 7.0);
+    assert!(runtime.starting_positions_by_instrument().is_empty());
+    assert_eq!(runtime.state, state);
 }
 
 #[test]
@@ -6434,8 +6489,8 @@ fn a_stale_or_gapped_feed_holds_the_strategy_though_its_book_is_not_needed() {
 
 /// A fill still reaches its Actor while a book the strategy does not need
 /// (`requires_book: false`) has been emptied, so the Actor requotes; were
-/// the book needed, the fill would cancel every order and no Actor would see
-/// it.
+/// the book needed, emptying it would cancel every order, and the fill
+/// would send nothing.
 #[test]
 fn a_fill_reaches_its_actor_while_a_book_the_strategy_does_not_need_is_empty() {
     for requires_book in [true, false] {
@@ -6451,13 +6506,21 @@ fn a_fill_reaches_its_actor_while_a_book_the_strategy_does_not_need_is_empty() {
                 Vec::<FeedBookLevel>::new(),
                 Vec::<FeedBookLevel>::new(),
             ));
-        runner
+        let emptied = runner
             .on_book_update(
                 "REF.MONUSDC",
                 BookUpdate::new(8, Side::Buy, 100.0, 10_000.0, 20_000.0),
             )
             .unwrap();
         assert_eq!(runner.engine.feeds_valid(), !requires_book);
+        assert_eq!(
+            (emptied.order_requests.iter())
+                .filter(|request| matches!(request, OrderRequest::Cancel(_)))
+                .count(),
+            if requires_book { 2 } else { 0 },
+            "emptying a book cancels both quotes only if it is needed, got {:?}",
+            emptied.order_requests
+        );
         let bid = runner
             .venue
             .requests()
@@ -6494,8 +6557,8 @@ fn a_fill_reaches_its_actor_while_a_book_the_strategy_does_not_need_is_empty() {
         if requires_book {
             assert_eq!(
                 (submits, cancels),
-                (0, 1),
-                "the fill cancels the other quote, got {after_fill:?}"
+                (0, 0),
+                "both quotes were already cancelled, got {after_fill:?}"
             );
         } else {
             assert!(
@@ -6503,6 +6566,87 @@ fn a_fill_reaches_its_actor_while_a_book_the_strategy_does_not_need_is_empty() {
                 "the Quoter saw the fill and requoted, got {after_fill:?}"
             );
         }
+    }
+}
+
+/// A failed batch leaves the quotes live. Retry until sent, then wait for the acks.
+#[test]
+fn a_refused_cancel_for_an_unusable_book_is_sent_again_on_the_next_cycle() {
+    for crossed in [false, true] {
+        let (runner, quotes) = runner_with_two_resting_quotes(true);
+        let mut runner = StrategyRunner::new(
+            runner.engine,
+            RefusingVenue {
+                inner: runner.venue,
+                refuse: true,
+            },
+            runner.post_trade_sink,
+        );
+        let (bids, asks) = if crossed {
+            (
+                vec![FeedBookLevel::aggregate(102.0, 10_000.0)],
+                vec![FeedBookLevel::aggregate(101.0, 10_000.0)],
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        runner
+            .engine
+            .market_data
+            .on_book_snapshot(BookSnapshot::new(7, "KURU1.MONUSDC", bids, asks));
+        let reference =
+            |timestamp| BookUpdate::new(timestamp, Side::Buy, 100.0, 10_000.0, 20_000.0);
+        assert!(
+            runner.on_book_update("REF.MONUSDC", reference(8)).is_err(),
+            "crossed {crossed}: the venue refused the cancels"
+        );
+        assert!(!runner.engine.feeds_valid());
+
+        runner.venue.refuse = false;
+        let sent_before = runner.venue.inner.requests().len();
+        runner.on_book_update("REF.MONUSDC", reference(9)).unwrap();
+        runner.on_book_update("REF.MONUSDC", reference(10)).unwrap();
+        let cancelled: Vec<_> = (runner.venue.inner.requests()[sent_before..].iter())
+            .filter(|request| matches!(request, OrderRequest::Cancel(_)))
+            .map(|request| request.internal_order_id().clone())
+            .collect();
+        assert_eq!(
+            cancelled, quotes,
+            "crossed {crossed}: the next cycle cancels both quotes once, and the one after sends nothing"
+        );
+    }
+}
+
+struct RefusingVenue {
+    inner: RecordingExecutionVenue,
+    refuse: bool,
+}
+
+impl ExecutionVenue for RefusingVenue {
+    fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError> {
+        self.inner.submit(request)
+    }
+
+    fn cancel(&mut self, request: CancelOrderRequest) -> Result<(), ExecutionError> {
+        self.inner.cancel(request)
+    }
+
+    fn replace(&mut self, request: ReplaceOrderRequest) -> Result<(), ExecutionError> {
+        self.inner.replace(request)
+    }
+
+    fn poll(&mut self) -> Vec<OrderEvent> {
+        self.inner.poll()
+    }
+
+    fn send_batch(&mut self, requests: &[OrderRequest]) -> Result<(), BatchSendError> {
+        if self.refuse {
+            return Err(BatchSendError {
+                error: ExecutionError::new("the command queue is full"),
+                sent_internal_order_ids: Vec::new(),
+            });
+        }
+        self.inner.send_batch(requests)
     }
 }
 
@@ -7556,7 +7700,7 @@ fn a_single_mark_must_cover_every_position() {
     let feeds = SharedFeeds::for_batch(shared).with_pnl_marks(&marks);
     engine
         .strategy
-        .set_position_for_instrument("REF.MONUSDC", 1.0);
+        .set_position_for_instrument(&"REF.MONUSDC".into(), 1.0);
     for at in [10, 11] {
         let cycle = engine
             .on_shared_market_data_cycle(at, 0, &[], &snapshots, &books, feeds)
@@ -7564,7 +7708,7 @@ fn a_single_mark_must_cover_every_position() {
         assert!(cycle.metrics.is_none());
         engine
             .strategy
-            .set_position_for_instrument("KURU1.MONUSDC", 2.0);
+            .set_position_for_instrument(&"KURU1.MONUSDC".into(), 2.0);
     }
 }
 
@@ -7581,7 +7725,7 @@ fn borrowed_batch_marks_preserve_independent_inventory_and_cycle_outputs() {
         for engine in [&mut ordinary, &mut borrowed] {
             engine
                 .strategy
-                .set_position_for_instrument("KURU1.MONUSDC", position);
+                .set_position_for_instrument(&"KURU1.MONUSDC".into(), position);
         }
         let mut expected = ordinary
             .on_shared_market_data_cycle(time, 0, &[], &snapshots, &books, feeds)
@@ -8072,7 +8216,8 @@ fn runner_with_resting_orders_and_emptied_book() -> (
             Vec::<FeedBookLevel>::new(),
         )))
         .unwrap();
-    assert!(unseed_cycle.order_requests.is_empty());
+    assert_eq!(unseed_cycle.order_requests.len(), 2);
+    assert_eq!(sent_cancel_ids(&runner), order_ids);
     assert!(!runner.engine.feeds_valid());
     (runner, order_ids)
 }
@@ -8107,8 +8252,7 @@ fn recorded_cancel_ids(
         .collect()
 }
 
-/// A lost diff's empty book snapshot leaves the quoted feed with no book; when
-/// the PnL mark then goes invalid, the pause cancels both resting orders. Each
+/// Losing the book cancels both quotes before the subsequent pause. Each
 /// cancel sent to the venue writes exactly one action record for that order,
 /// with an empty BBO, so a simulation's cancel count matches its actions.
 #[test]
@@ -8128,12 +8272,7 @@ fn runner_records_each_cancel_sent_while_the_quoted_book_is_empty() {
         runner.engine.strategy.state.mode,
         StrategyMode::NormalPaused
     );
-    assert!(
-        pause_cycle
-            .order_requests
-            .iter()
-            .all(|request| matches!(request, OrderRequest::Cancel(_)))
-    );
+    assert!(pause_cycle.order_requests.is_empty());
     let sent = sent_cancel_ids(&runner);
     assert_eq!(sent, order_ids);
     assert_eq!(recorded_cancel_ids(&runner), sent);
@@ -8141,7 +8280,7 @@ fn runner_records_each_cancel_sent_while_the_quoted_book_is_empty() {
         if let PostTradeRecord::Action(action) = record
             && action.action_type == ActionType::Cancel
         {
-            assert_eq!(action.trigger_type, ActionTriggerType::MarketData);
+            assert_eq!(action.trigger_type, ActionTriggerType::UnseededFeed);
             assert_eq!(action.bbo, monte_post_trade::BboRecord::default());
         }
     }
@@ -8159,8 +8298,7 @@ fn runner_records_each_cancel_sent_while_the_quoted_book_is_empty() {
 }
 
 /// A resting order filled while its book is empty still writes its fill record,
-/// so a simulation's strategy and post-trade fill counts agree, and the cancels
-/// its order-event cycle sends are recorded too.
+/// so a simulation's strategy and post-trade fill counts agree, without repeating the cancels.
 #[test]
 fn runner_records_a_fill_while_the_quoted_book_is_empty() {
     let (mut runner, order_ids) = runner_with_resting_orders_and_emptied_book();
@@ -8213,8 +8351,7 @@ fn runner_records_a_fill_while_the_quoted_book_is_empty() {
             .position_for_instrument(&InstrumentId::from("KURU1.MONUSDC")),
         400.0
     );
-    // The fill's own cycle sees the feed invalid, so it cancels both resting
-    // orders rather than placing new ones, and each cancel has its record.
+    // The fill neither requotes nor repeats a pending cancel.
     let submits = runner
         .venue
         .requests()
@@ -8228,7 +8365,7 @@ fn runner_records_a_fill_while_the_quoted_book_is_empty() {
         if let PostTradeRecord::Action(action) = record
             && action.action_type == ActionType::Cancel
         {
-            assert_eq!(action.trigger_type, ActionTriggerType::Fill);
+            assert_eq!(action.trigger_type, ActionTriggerType::UnseededFeed);
             assert_eq!(action.bbo, monte_post_trade::BboRecord::default());
         }
     }
@@ -8453,9 +8590,9 @@ fn batch_quote_hold_requires_current_orders_position_mode_and_valuation() {
     runtime.state.mode = StrategyMode::Stopped;
     assert!(!runtime.holds_quotes(&values));
     runtime.state.mode = StrategyMode::Normal;
-    runtime.set_position_for_instrument("KURU1.MONUSDC", 100_000.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), 100_000.0);
     assert!(!runtime.holds_quotes(&values));
-    runtime.set_position_for_instrument("KURU1.MONUSDC", 0.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), 0.0);
     assert!(runtime.holds_quotes(&values));
     runtime.sync_resting_orders(&OrderManager::new("test"));
     assert!(!runtime.holds_quotes(&values));

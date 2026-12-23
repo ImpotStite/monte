@@ -7,8 +7,9 @@ old orders exposed.**
 
 Monte keeps a local view of each instrument's market data, called a **Feed**.
 If any required feed becomes invalid, the strategy stops making new order
-decisions across **all** its instruments. If a feed goes stale, crosses, or
-loses messages, the strategy also tries to cancel every open order.
+decisions across **all** its instruments. The strategy also tries to cancel
+every open order if a feed goes stale, crosses, loses messages, or loses
+a required book after the strategy has started quoting.
 Waiting for the initial book alone does not trigger cancellations.
 
 To understand the checks, follow the data from the trading venue to the strategy.
@@ -43,7 +44,7 @@ errors](#what-does-not-make-a-feed-invalid).
 ## What invalid means
 
 An **Actor** is the part of a strategy that decides which orders to send
-for one instrument. Before running Actors, the strategy checks its feeds.
+for one instrument. Before asking Actors for quotes, the strategy checks its feeds.
 For a required book, `MarketDataEngine::feed_is_valid` requires a starting
 book (the feed is **seeded**) and no stale, crossed, or gapped condition.
 With [`requires_book: false`](#a-book-the-strategy-does-not-need), only
@@ -51,7 +52,7 @@ staleness and gaps block the strategy for that feed.
 
 While any feed blocks the strategy, the following rules apply.
 
-- No Actor is evaluated, so no Actor submits, modifies, or cancels an order.
+- The engine skips quote evaluation and handles cancellations itself.
 - The strategy continues to estimate profit and loss (PnL) on positions
   it already holds, even if the underlying market data is stale.
 - The strategy keeps its mode. On the first cycle after all requirements
@@ -59,11 +60,13 @@ While any feed blocks the strategy, the following rules apply.
   (an input to an Actor's decision). This lets it resume quoting immediately
   if its mode and inputs allow it.
 - A stale, crossed, or gapped feed triggers cancellation of open orders.
-  An unseeded feed alone leaves resting orders (orders waiting to trade)
-  in place.
-- Once every feed has been valid, a feed going invalid also changes what order
-  events do: an event no longer wakes the order's Actor, so a cancel or fill
-  cannot prompt a requote; instead the strategy cancels every order it can.
+  After the first valid cycle, losing a required book also triggers
+  cancellation (`unseeded_feed`). While a required book is missing or
+  crossed, the engine retries eligible cancellations each cycle. It respects
+  rate limits and skips cancellations already in flight.
+- After the first valid cycle, Actors still receive their own order events
+  during a hold so they can account for fills. The engine discards any
+  order intents they return and cancels orders as they become eligible.
   That covers a submit acknowledged after the feed went invalid, which a venue
   that cancels by venue order ID could not cancel before.
 
@@ -163,7 +166,7 @@ The examples below use the defaults.
 
 When a feed goes stale, the live runtime:
 
-1. marks the feed invalid, so no Actor runs;
+1. marks the feed invalid, so no Actor quotes;
 2. cancels every open order, with action trigger `stale_feed`, because quotes
    left resting were priced from data the strategy can no longer see;
 3. logs `live feed <instrument> stale: data arrived <age>s old ...` and writes
@@ -273,8 +276,8 @@ entries.
 
 When a required book crosses, the strategy takes the following steps.
 
-1. treats the feed as invalid, so no Actor runs;
-2. cancels every open order, with action trigger `crossed_book`;
+1. treats the feed as invalid, so no Actor quotes;
+2. tries to cancel every eligible order each cycle until recovery (`crossed_book`);
 3. in live and shadow, logs `live feed <instrument> crossed at
    publisher_sequence <sequence>, publisher_session_id <session>: best bid
    <bid> above best ask <ask>; ...` and writes it as an error to the strategy
@@ -329,7 +332,7 @@ numbers.
 
 When the strategy detects a publisher sequence gap, it takes three steps.
 
-1. treats the feed as invalid, so no Actor runs;
+1. treats the feed as invalid, so no Actor quotes;
 2. cancels every open order, with action trigger `feed_gap`;
 3. logs `live feed <instrument> lost <n> messages: publisher_sequence went from
    <last> to <seen> on publisher_session_id <session>; ...` and writes it as

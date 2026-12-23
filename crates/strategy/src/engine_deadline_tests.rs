@@ -5,6 +5,8 @@ use monte_engine::BookSnapshot;
 use monte_execution::OrderRequest;
 use monte_feed::{BookUpdate, FeedBookLevel};
 use monte_signals::SignalRegistry;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 const RESUME_DELAY_NS: Timestamp = 5_000_000_000;
 
@@ -411,8 +413,9 @@ fn empty_snapshot(timestamp: Timestamp, instrument: &str) -> MarketDataPacket {
     ))
 }
 
-/// Switching to `Stopped` while a feed is unseeded must still cancel resting
-/// orders rather than letting the invalid-feed early return skip them.
+/// An empty snapshot on a feed the strategy needs cancels every resting
+/// order, which would otherwise rest at the old prices while no Actor runs,
+/// and a later stop has nothing left to cancel.
 #[test]
 fn manual_stop_cancels_resting_orders_while_feed_is_unseeded() {
     let mut engine = paused_with_marks_valid_since_1ns();
@@ -430,31 +433,33 @@ fn manual_stop_cancels_resting_orders_while_feed_is_unseeded() {
         .unwrap();
     assert!(!engine.feeds_valid());
     assert_eq!(engine.strategy.state.mode, StrategyMode::Normal);
-    assert_eq!(cancels(&unseed_cycle), 0);
+    assert_eq!(submits(&unseed_cycle), 0);
+    assert_eq!(cancels(&unseed_cycle), 2);
+    assert!(
+        unseed_cycle
+            .action_records
+            .iter()
+            .all(|record| record.trigger_type == ActionTriggerType::UnseededFeed)
+    );
 
+    // Orders are now PendingCancel, so neither a later packet nor the stop
+    // re-cancels them.
+    let still_unseeded = engine
+        .on_market_data_packet(empty_snapshot(resumed_ns + 3, "KURU1.MONUSDC"))
+        .unwrap();
+    assert_eq!(cancels(&still_unseeded), 0);
     engine
         .strategy
         .state
         .set_mode(StrategyMode::Stopped, "set by control command");
-    let stop_cycle = engine.on_manual_control(resumed_ns + 3).unwrap();
+    let stop_cycle = engine.on_manual_control(resumed_ns + 4).unwrap();
     assert_eq!(engine.strategy.state.mode, StrategyMode::Stopped);
     assert_eq!(submits(&stop_cycle), 0);
-    assert_eq!(cancels(&stop_cycle), 2);
-    assert_eq!(stop_cycle.action_records.len(), 2);
-    assert!(
-        stop_cycle
-            .action_records
-            .iter()
-            .all(|record| record.trigger_type == ActionTriggerType::ManualControl)
-    );
-
-    // Orders are now PendingCancel, so another cycle does not re-cancel them.
-    let follow_up = engine.on_manual_control(resumed_ns + 4).unwrap();
-    assert_eq!(cancels(&follow_up), 0);
+    assert_eq!(cancels(&stop_cycle), 0);
 }
 
-/// A trading-hours close boundary must cancel resting orders even when a feed
-/// is unseeded at the close timestamp.
+/// A trading-hours close boundary while a feed is unseeded quotes nothing:
+/// the feed emptying already cancelled the resting orders.
 #[test]
 fn trading_hours_close_cancels_resting_orders_while_feed_is_unseeded() {
     let mut engine = engine_with_trading_hours(Some(TEN_TO_TWENTY_SECONDS));
@@ -465,11 +470,12 @@ fn trading_hours_close_cancels_resting_orders_while_feed_is_unseeded() {
     assert_eq!(submits(&open_cycle), 2);
     accept_all_submits(&mut engine, &open_cycle, 11 * SECOND_NS);
 
-    engine
+    let unseed_cycle = engine
         .on_market_data_packet(empty_snapshot(15 * SECOND_NS, "KURU1.MONUSDC"))
         .unwrap();
     assert!(!engine.feeds_valid());
     assert_eq!(engine.strategy.state.mode, StrategyMode::Normal);
+    assert_eq!(cancels(&unseed_cycle), 2, "the empty feed cancels them");
 
     let close = 20 * SECOND_NS;
     let close_cycle = engine
@@ -480,18 +486,11 @@ fn trading_hours_close_cancels_resting_orders_while_feed_is_unseeded() {
         StrategyMode::NormalOutsideTradingHours
     );
     assert_eq!(submits(&close_cycle), 0);
-    assert_eq!(cancels(&close_cycle), 2);
-    assert_eq!(close_cycle.action_records.len(), 2);
-    assert!(
-        close_cycle
-            .action_records
-            .iter()
-            .all(|record| record.trigger_type == ActionTriggerType::TradingHours)
-    );
+    assert_eq!(cancels(&close_cycle), 0, "already cancelled");
 }
 
-/// Switching to `ReducePosition` while a feed is unseeded must cancel resting
-/// orders rather than leaving risk-increasing or unmanageable orders live.
+/// Switching to `ReducePosition` while a feed is unseeded leaves no order
+/// live: the feed emptying already cancelled them, and nothing requotes.
 #[test]
 fn manual_reduce_position_cancels_resting_orders_while_feed_is_unseeded() {
     let mut engine = paused_with_marks_valid_since_1ns();
@@ -502,11 +501,12 @@ fn manual_reduce_position_cancels_resting_orders_while_feed_is_unseeded() {
     assert_eq!(submits(&quote_cycle), 2);
     accept_all_submits(&mut engine, &quote_cycle, resumed_ns + 1);
 
-    engine
+    let unseed_cycle = engine
         .on_market_data_packet(empty_snapshot(resumed_ns + 2, "KURU1.MONUSDC"))
         .unwrap();
     assert!(!engine.feeds_valid());
     assert_eq!(engine.strategy.state.mode, StrategyMode::Normal);
+    assert_eq!(cancels(&unseed_cycle), 2, "the empty feed cancels them");
 
     engine
         .strategy
@@ -515,14 +515,7 @@ fn manual_reduce_position_cancels_resting_orders_while_feed_is_unseeded() {
     let reduce_cycle = engine.on_manual_control(resumed_ns + 3).unwrap();
     assert_eq!(engine.strategy.state.mode, StrategyMode::ReducePosition);
     assert_eq!(submits(&reduce_cycle), 0);
-    assert_eq!(cancels(&reduce_cycle), 2);
-    assert_eq!(reduce_cycle.action_records.len(), 2);
-    assert!(
-        reduce_cycle
-            .action_records
-            .iter()
-            .all(|record| record.trigger_type == ActionTriggerType::ManualControl)
-    );
+    assert_eq!(cancels(&reduce_cycle), 0, "already cancelled");
 }
 
 /// An empty book snapshot on the PnL-mark feed both unseeds the feed and pauses
@@ -553,6 +546,171 @@ fn invalid_pnl_mark_pause_cancels_resting_orders_when_empty_snapshot_unseeds_fee
     );
 }
 
+/// An Actor that keeps what it learns of its orders, as a ledger would, and
+/// counts the times it is asked to evaluate.
+struct LedgerActor {
+    id: ActorId,
+    fills: Arc<Mutex<Vec<f64>>>,
+    evaluations: Arc<AtomicUsize>,
+}
+
+impl monte_actors::Actor for LedgerActor {
+    fn id(&self) -> &ActorId {
+        &self.id
+    }
+
+    fn on_signal_update(&self, _ctx: &monte_actors::ActorContext) -> Vec<OrderIntent> {
+        self.evaluations.fetch_add(1, Ordering::SeqCst);
+        Vec::new()
+    }
+
+    fn on_signal_valid_update(&self, _ctx: &monte_actors::ActorContext) -> Vec<OrderIntent> {
+        Vec::new()
+    }
+
+    fn on_order_event(
+        &self,
+        _ctx: &monte_actors::ActorContext,
+        event: &ActorOrderEvent,
+    ) -> Vec<OrderIntent> {
+        if let ActorOrderEventKind::Filled { quantity, .. } = &event.event {
+            self.fills.lock().unwrap().push(*quantity);
+        }
+        // Whatever it returns while quoting is held is dropped.
+        vec![OrderIntent::SubmitIoc {
+            actor_id: self.id.clone(),
+            instrument: event.instrument.clone(),
+            side: Side::Sell,
+            limit_price: 100.0,
+            quantity: 1.0,
+        }]
+    }
+}
+
+/// The engine's quoted Actor swapped for a [`LedgerActor`] of the same id.
+fn install_ledger_actor(engine: &mut StrategyEngine) -> (Arc<Mutex<Vec<f64>>>, Arc<AtomicUsize>) {
+    let fills = Arc::new(Mutex::new(Vec::new()));
+    let evaluations = Arc::new(AtomicUsize::new(0));
+    let slot = &mut engine.strategy.actors_mut()[0];
+    slot.actor = Box::new(LedgerActor {
+        id: slot.actor.id().clone(),
+        fills: Arc::clone(&fills),
+        evaluations: Arc::clone(&evaluations),
+    });
+    (fills, evaluations)
+}
+
+/// Quotes, accepts the quotes, installs a [`LedgerActor`], and returns what
+/// a fill of the first quote needs.
+fn quoted_with_ledger_actor() -> (
+    StrategyEngine,
+    (Arc<Mutex<Vec<f64>>>, Arc<AtomicUsize>),
+    OrderEvent,
+) {
+    let mut engine = paused_with_marks_valid_since_1ns();
+    let resumed_ns = 1 + RESUME_DELAY_NS;
+    let quote_cycle = engine
+        .on_deadline(resumed_ns, ActionTriggerType::PnlMarkResume)
+        .unwrap();
+    assert_eq!(submits(&quote_cycle), 2);
+    accept_all_submits(&mut engine, &quote_cycle, resumed_ns + 1);
+    let submit = quote_cycle
+        .order_requests
+        .iter()
+        .find_map(|request| match request {
+            OrderRequest::Submit(submit) => Some(submit.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let ledger = install_ledger_actor(&mut engine);
+    let fill = OrderEvent::Filled {
+        timestamp: resumed_ns + 10,
+        internal_order_id: submit.internal_order_id,
+        fill_id: "fill-1".to_owned(),
+        liquidity: monte_execution::FillLiquidity::Passive,
+        side: submit.side,
+        price: submit.price,
+        quantity: 1.0,
+        fee_quote: 0.0,
+        transaction_hash: None,
+        left_book: false,
+    };
+    (engine, ledger, fill)
+}
+
+/// While a feed the strategy needs is crossed, nothing quotes and every order
+/// is cancelled, but a fill still reaches the Actor that placed the order: it
+/// may be the only place that keeps it.
+#[test]
+fn a_fill_while_a_needed_feed_is_crossed_still_reaches_its_actor() {
+    let (mut engine, (fills, evaluations), fill) = quoted_with_ledger_actor();
+    let resumed_ns = 1 + RESUME_DELAY_NS;
+    // A bid above the 101 ask crosses the quoted book.
+    engine
+        .on_market_data_packet(MarketDataPacket::book_update(
+            "KURU1.MONUSDC",
+            BookUpdate::new(resumed_ns + 5, Side::Buy, 101.5, 0.0, 10_000.0),
+        ))
+        .unwrap();
+    assert!(!engine.feeds_valid());
+    let evaluated = evaluations.load(Ordering::SeqCst);
+
+    let cycle = engine.on_order_event(fill).unwrap();
+
+    assert_eq!(
+        *fills.lock().unwrap(),
+        [1.0],
+        "the Actor learns of the fill"
+    );
+    assert_eq!(
+        evaluations.load(Ordering::SeqCst),
+        evaluated,
+        "the Actor is not woken to quote"
+    );
+    assert!(
+        cycle
+            .order_requests
+            .iter()
+            .all(|request| matches!(request, OrderRequest::Cancel(_))),
+        "only cancels go out while the feed is held, got {:?}",
+        cycle.order_requests
+    );
+}
+
+/// The same when the feed has no levels, which leaves its book unseeded and
+/// an Actor with no book to run against.
+#[test]
+fn a_fill_while_a_needed_feed_is_unseeded_still_reaches_its_actor() {
+    let (mut engine, (fills, evaluations), fill) = quoted_with_ledger_actor();
+    let resumed_ns = 1 + RESUME_DELAY_NS;
+    engine
+        .on_market_data_packet(empty_snapshot(resumed_ns + 5, "KURU1.MONUSDC"))
+        .unwrap();
+    assert!(!engine.feeds_valid());
+    let evaluated = evaluations.load(Ordering::SeqCst);
+
+    let cycle = engine.on_order_event(fill).unwrap();
+
+    assert_eq!(
+        *fills.lock().unwrap(),
+        [1.0],
+        "the Actor learns of the fill"
+    );
+    assert_eq!(
+        evaluations.load(Ordering::SeqCst),
+        evaluated,
+        "the Actor is not woken to quote"
+    );
+    assert!(
+        cycle
+            .order_requests
+            .iter()
+            .all(|request| matches!(request, OrderRequest::Cancel(_))),
+        "only cancels go out while the feed is held, got {:?}",
+        cycle.order_requests
+    );
+}
+
 /// The internal order IDs of a cycle's cancels and of its cancel action records.
 fn cancel_ids(cycle: &StrategyEngineCycle) -> (Vec<String>, Vec<String>) {
     let requests = cycle
@@ -572,9 +730,7 @@ fn cancel_ids(cycle: &StrategyEngineCycle) -> (Vec<String>, Vec<String>) {
     (requests, records)
 }
 
-/// A lost diff empties the quoted feed's book, then the PnL mark goes invalid
-/// and pauses the strategy: the pause's cancels must each still write their
-/// action record, with no BBO, rather than being sent with none.
+/// Losing the quoted book must still record each cancel without a BBO.
 #[test]
 fn cancels_while_the_quoted_book_is_empty_each_write_an_action_record() {
     let mut engine = paused_with_marks_valid_since_1ns();
@@ -588,17 +744,12 @@ fn cancels_while_the_quoted_book_is_empty_each_write_an_action_record() {
     let unseed_cycle = engine
         .on_market_data_packet(empty_snapshot(resumed_ns + 2, "KURU1.MONUSDC"))
         .unwrap();
-    assert_eq!(cancels(&unseed_cycle), 0);
-    let pause_cycle = engine
-        .on_market_data_packet(empty_snapshot(resumed_ns + 3, "REF.MONUSDC"))
-        .unwrap();
-    assert_eq!(engine.strategy.state.mode, StrategyMode::NormalPaused);
-    assert_eq!(submits(&pause_cycle), 0);
-    assert_eq!(pause_cycle.action_records.len(), 2);
-    let (requested, recorded) = cancel_ids(&pause_cycle);
+    assert_eq!(submits(&unseed_cycle), 0);
+    assert_eq!(unseed_cycle.action_records.len(), 2);
+    let (requested, recorded) = cancel_ids(&unseed_cycle);
     assert_eq!(requested.len(), 2);
     assert_eq!(recorded, requested);
-    for record in &pause_cycle.action_records {
+    for record in &unseed_cycle.action_records {
         assert_eq!(record.bbo, monte_post_trade::BboRecord::default());
     }
 }

@@ -940,34 +940,22 @@ impl StrategyEngine {
             .collect()
     }
 
-    /// Track which required books are crossed, and cancel every open
-    /// order when one becomes crossed: prices from a book that cannot exist
-    /// are not to be quoted against. The feed is invalid until it uncrosses,
-    /// so no Actor quotes meanwhile. The question is asked of the feeds rather
-    /// than of `books`, which holds only the instruments Actors quote.
-    fn cancel_all_on_newly_crossed_feed(
-        &mut self,
-        timestamp: Timestamp,
-        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
-        books: &CycleBooks<'_>,
-    ) -> Result<CycleActions, OrderManagerError> {
+    /// Track crossed books for diagnostics, including the transition back to normal.
+    fn update_crossed_feeds(&mut self, books: &CycleBooks<'_>) {
         let market_data = match books {
-            // A formerly crossed feed still needs the transition back to uncrossed.
             CycleBooks::Shared { feeds, .. }
                 if feeds.all_valid && self.crossed_feeds.is_empty() =>
             {
-                return Ok(CycleActions::default());
+                return;
             }
             CycleBooks::Shared { feeds, .. } => feeds.data,
             CycleBooks::Deferred => &self.market_data,
         };
         let mut changed = false;
-        let mut newly_crossed = false;
         let crossed_now = self.feed_indices.needed_books_crossed(market_data);
         for (was_crossed, crossed) in self.feeds_crossed.iter_mut().zip(crossed_now) {
             if crossed != *was_crossed {
                 changed = true;
-                newly_crossed |= crossed;
                 *was_crossed = crossed;
             }
         }
@@ -981,23 +969,6 @@ impl StrategyEngine {
                 .map(|(index, _)| self.market_data.feeds.at(index).instrument().clone())
                 .collect();
         }
-        if !newly_crossed {
-            return Ok(CycleActions::default());
-        }
-        let owned_books;
-        let books = match books {
-            CycleBooks::Shared { books, .. } => *books,
-            CycleBooks::Deferred => {
-                owned_books = self.aggregate_books();
-                &owned_books
-            }
-        };
-        self.cancel_all_open_orders_with(
-            timestamp,
-            ActionTriggerType::CrossedBook,
-            fair_values,
-            books,
-        )
     }
 
     /// Feeds whose required book was crossed at the last cycle.
@@ -1116,19 +1087,17 @@ impl StrategyEngine {
             self.sync_resting_orders_if_dirty();
             #[cfg(feature = "profiling")]
             let actor_start = profile_start(self.profile.enabled());
-            // While a feed that was valid is invalid, no Actor runs. An order
-            // that has just become cancelable, such as a submit acknowledged
-            // after the feed went invalid, is cancelled instead.
-            let order_intents = if self.feed_invalid_since_seen_valid {
-                self.cancel_all_intents()
-            } else {
-                self.strategy.collect_actor_intents_from_order_events(
-                    fair_values,
-                    books,
-                    &actor_order_events,
-                    mode_changed,
-                )
-            };
+            // Keep Actor accounting current even when the engine owns cancellation.
+            let mut order_intents = self.strategy.dispatch_order_events(
+                fair_values,
+                books,
+                &actor_order_events,
+                mode_changed,
+                self.feed_invalid_since_seen_valid,
+            );
+            if self.feed_invalid_since_seen_valid {
+                order_intents = self.cancel_all_intents();
+            }
             #[cfg(feature = "profiling")]
             record_profile_counter(&mut self.profile.actor_intents, actor_start);
             #[cfg(feature = "profiling")]
@@ -1379,8 +1348,7 @@ impl StrategyEngine {
             .as_ref()
             .map(|policy| policy.blocked_sides(timestamp))
             .unwrap_or_default();
-        let mut crossed_cancels =
-            self.cancel_all_on_newly_crossed_feed(timestamp, fair_values, &books)?;
+        self.update_crossed_feeds(&books);
         if feeds_valid {
             self.feeds_seen_valid = true;
         }
@@ -1420,29 +1388,27 @@ impl StrategyEngine {
                     }
                 }))
         {
-            // An invalid feed keeps Actors from running, so a cancel-only or
-            // `ReducePosition` mode must cancel open orders here rather than
-            // leaving resting orders live until reseed or an order event.
-            if !feeds_valid
-                && (self.strategy.state.mode.allows_only_cancels()
-                    || self.strategy.state.mode == StrategyMode::ReducePosition)
+            // Retry refused cancels until recovery. Pending cancels are excluded
+            // by cancel_all_intents and the usual rate-limit backoff still applies.
+            let cancel_trigger = if feeds_valid {
+                None
+            } else if !self.crossed_feeds.is_empty() {
+                Some(ActionTriggerType::CrossedBook)
+            } else if self.strategy.state.mode.allows_only_cancels()
+                || self.strategy.state.mode == StrategyMode::ReducePosition
             {
-                let mode_cancels = self.cancel_all_open_orders_if_any(
-                    timestamp,
-                    trigger_type,
-                    fair_values,
-                    &books,
-                )?;
-                crossed_cancels
-                    .order_intents
-                    .extend(mode_cancels.order_intents);
-                crossed_cancels
-                    .order_requests
-                    .extend(mode_cancels.order_requests);
-                crossed_cancels
-                    .action_records
-                    .extend(mode_cancels.action_records);
-            }
+                Some(trigger_type)
+            } else if self.feeds_seen_valid && self.feed_indices.needed_book_unseeded(data) {
+                Some(ActionTriggerType::UnseededFeed)
+            } else {
+                None
+            };
+            let mut cancels = match cancel_trigger {
+                Some(trigger) => {
+                    self.cancel_all_open_orders_if_any(timestamp, trigger, fair_values, &books)?
+                }
+                None => CycleActions::default(),
+            };
             // Cancels the backoff held back are owed even when no Actor runs,
             // as while a feed is invalid.
             if self
@@ -1458,10 +1424,10 @@ impl StrategyEngine {
                     }
                 };
                 let order_requests = self.apply_order_intents(Vec::new(), timestamp)?;
-                crossed_cancels
+                cancels
                     .order_intents
                     .extend(order_requests.iter().filter_map(owed_cancel_intent));
-                crossed_cancels
+                cancels
                     .action_records
                     .extend(self.action_records_for_requests_from(
                         &order_requests,
@@ -1469,16 +1435,16 @@ impl StrategyEngine {
                         owed_books,
                         ActionTriggerType::RateLimitBackoff,
                     ));
-                crossed_cancels.order_requests.extend(order_requests);
+                cancels.order_requests.extend(order_requests);
             }
             let cycle = StrategyEngineCycle {
                 signal_notifications: signal_notifications.into_stored(),
                 end_of_packet_signal_notifications: Vec::new(),
                 metrics,
                 pnl_mark_values,
-                order_intents: crossed_cancels.order_intents,
-                order_requests: crossed_cancels.order_requests,
-                action_records: crossed_cancels.action_records,
+                order_intents: cancels.order_intents,
+                order_requests: cancels.order_requests,
+                action_records: cancels.action_records,
             };
             #[cfg(feature = "profiling")]
             record_profile_counter(&mut self.profile.collect_cycle, cycle_start);
@@ -1540,13 +1506,7 @@ impl StrategyEngine {
         }
         #[cfg(feature = "profiling")]
         let order_manager_start = profile_start(self.profile.enabled());
-        let order_requests = match self.apply_intents_with_books(&order_intents, timestamp, books) {
-            Ok(requests) => requests,
-            Err(error) => {
-                self.revert_unsent_requests(&crossed_cancels.order_requests);
-                return Err(error);
-            }
-        };
+        let order_requests = self.apply_intents_with_books(&order_intents, timestamp, books)?;
         #[cfg(feature = "profiling")]
         record_profile_counter(
             &mut self.profile.order_manager_apply_intents,

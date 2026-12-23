@@ -900,6 +900,7 @@ fn trigger_type_text(trigger_type: ActionTriggerType) -> &'static str {
         ActionTriggerType::Shutdown => "shutdown",
         ActionTriggerType::StaleFeed => "stale_feed",
         ActionTriggerType::CrossedBook => "crossed_book",
+        ActionTriggerType::UnseededFeed => "unseeded_feed",
         ActionTriggerType::FeedGap => "feed_gap",
         ActionTriggerType::Funding => "funding",
         ActionTriggerType::PnlMarkResume => "pnl_mark_resume",

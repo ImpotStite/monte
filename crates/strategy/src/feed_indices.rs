@@ -151,6 +151,16 @@ impl FeedIndices {
             })
     }
 
+    /// Whether a feed whose book the strategy needs has none in
+    /// `market_data`: unseeded, as at startup or after an empty snapshot.
+    pub(crate) fn needed_book_unseeded(&self, market_data: &MarketDataEngine) -> bool {
+        (self.in_engine(market_data).iter())
+            .zip(&self.requires_book)
+            .any(|(index, &requires_book)| {
+                requires_book && index.is_some_and(|index| !market_data.feeds.at(index).is_valid())
+            })
+    }
+
     /// Whether every feed lets the Actors run in `market_data`, the
     /// strategy's own engine or the shared engine `index_in` last mapped.
     pub(crate) fn needs_met(&self, market_data: &MarketDataEngine) -> bool {
