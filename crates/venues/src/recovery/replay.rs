@@ -32,7 +32,7 @@ pub(crate) fn cancel(account: &Account, id: &str, event: &OrderEvent, rearm: boo
     let status = if account.open {
         Status::Open(venue)
     } else {
-        Status::Closed(venue, 0)
+        Status::Closed(venue, Some(0))
     };
     let actions = settle(&mut m, snapshot(0, vec![(id, status)]), rearm);
     let outcome = match event {

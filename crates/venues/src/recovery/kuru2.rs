@@ -156,7 +156,7 @@ impl Read<'_> {
                         RejectReason::Reverted(_) | RejectReason::PostOnlyWouldCross(_) => {}
                         _ => continue,
                     }
-                    snapshot.orders.insert(id.clone(), Status::Rejected);
+                    snapshot.orders.push((id.clone(), Status::Rejected));
                 }
                 Event::Expired { .. } | Event::CancelAccepted { .. } => {
                     closed.insert(id.clone());
@@ -167,7 +167,7 @@ impl Read<'_> {
             }
         }
         for (id, venue) in accepted {
-            if snapshot.orders.contains_key(&id) {
+            if snapshot.orders.iter().any(|(other, _)| other == &id) {
                 return Err("rejected KURU2 order also accepted");
             }
             let open = resting.remove(&venue);
@@ -176,10 +176,10 @@ impl Read<'_> {
                     return Ok(None);
                 }
                 if let Some(total) = totals.get(&id) {
-                    snapshot.orders.insert(id, Status::Closed(venue, *total));
+                    snapshot.orders.push((id, Status::Closed(venue, Some(*total))));
                 }
             } else if open {
-                snapshot.orders.insert(id, Status::Open(venue));
+                snapshot.orders.push((id, Status::Open(venue)));
             }
         }
         if !resting.is_empty() {
@@ -191,7 +191,10 @@ impl Read<'_> {
 
 impl RecoveryManager {
     fn kuru2_read(&mut self, now: Timestamp, token: u64, read: &Read<'_>) -> Vec<Action> {
-        self.apply(now, Input::Reply(token, Reply::Kuru2(read)))
+        if token != self.sequence || self.done {
+            return self.apply(now, Input::Tick);
+        }
+        self.apply(now, Input::Reply(token, Reply::Kuru2(read.snapshot(self))))
     }
 }
 

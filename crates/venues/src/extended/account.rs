@@ -67,7 +67,7 @@ impl AccountUpdate {
 }
 
 pub(super) struct Snapshot {
-    pub open: Vec<WsOrder>,
+    pub open: Vec<monte_core::InternalOrderId>,
     pub trades: Vec<WsTrade>,
 }
 
@@ -75,8 +75,8 @@ pub(super) struct Snapshot {
 /// order reports until their cumulative quantities have been reconciled.
 #[derive(Default)]
 pub(super) struct RecoveryUpdates {
-    orders: Vec<WsOrder>,
-    trades: Vec<WsTrade>,
+    pub orders: Vec<WsOrder>,
+    pub trades: Vec<WsTrade>,
 }
 
 impl RecoveryUpdates {
@@ -95,47 +95,6 @@ impl RecoveryUpdates {
 
     pub fn is_empty(&self) -> bool {
         self.orders.is_empty() && self.trades.is_empty()
-    }
-
-    /// Index order IDs before matching fills. Defer terminal reports until
-    /// all fills they imply have been emitted, regardless of the source.
-    pub(super) fn reconcile(
-        &mut self,
-        tracker: &mut OrderTracker,
-        snapshot: &mut Snapshot,
-        pending: Option<&str>,
-        output: &WorkerOutput,
-    ) -> Result<bool, ExecutionError> {
-        tracker.index_snapshot(&self.orders)?;
-        let trades = &mut snapshot.trades;
-        trades.append(&mut self.trades);
-        trades.sort_by_key(|trade| trade.id);
-        let now = now_timestamp_ns();
-        for trade in trades.iter() {
-            let events = tracker.on_trade_update(trade, now)?;
-            if !events.is_empty() {
-                output.emit_all(events);
-            }
-        }
-        if tracker.needs_fill_replay() {
-            return Ok(false);
-        }
-        let history = tracker.take_history();
-        for order in snapshot
-            .open
-            .iter()
-            .chain(history.values())
-            .chain(&self.orders)
-        {
-            let events = tracker.on_order_update(order, now)?;
-            if !events.is_empty() {
-                output.emit_all(events);
-            }
-        }
-        self.orders.clear();
-        Ok(pending.is_none_or(|id| {
-            tracker.is_terminal_external_id(id) || snapshot.open.iter().any(|o| o.external_id == id)
-        }))
     }
 
     /// A REST failure can end a session with frames already queued on the
@@ -157,19 +116,20 @@ impl RecoveryUpdates {
     }
 
     /// Service the private stream while a REST read, poll delay or switch
-    /// refresh is pending. Fatal account events interrupt the operation.
+    /// refresh is pending. None means the socket was lost. Keep all updates
+    /// across the next connection, including those from the interrupted read.
     pub(super) async fn monitor<T>(
         &mut self,
         socket: &mut Socket,
         settlement: impl Future<Output = Result<T, Interrupt>>,
-    ) -> Result<T, Interrupt> {
+    ) -> Result<Option<T>, Interrupt> {
         tokio::pin!(settlement);
         loop {
             let frame = tokio::select! {
                 // Check queued fatal events before accepting a ready re-arm.
                 biased;
                 frame = socket.next() => frame,
-                result = &mut settlement => return result,
+                result = &mut settlement => return result.map(Some),
             };
             match frame {
                 Some(Ok(Message::Binary(bytes))) => {
@@ -178,11 +138,13 @@ impl RecoveryUpdates {
                     }
                 }
                 other => {
-                    if let Some(text) = read_frame(socket, other, "Extended")
-                        .await
-                        .map_err(Interrupt::Lost)?
-                    {
-                        self.push(&text).map_err(Interrupt::Failed)?;
+                    match read_frame(socket, other, "Extended").await {
+                        Ok(Some(text)) => self.push(&text).map_err(Interrupt::Failed)?,
+                        Ok(None) => {}
+                        Err(error) => {
+                            eprintln!("Extended lost recovery socket: {error}");
+                            return Ok(None);
+                        }
                     }
                 }
             }

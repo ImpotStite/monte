@@ -1,4 +1,4 @@
-//! One recovery episode for one instrument, isolated from live dispatch.
+//! One recovery episode for one instrument, independent of network I/O.
 //!
 //! The adapter normalizes quantities into integer size units, resolves client
 //! IDs, scopes history to the session and retains the wire data for each fill.
@@ -9,22 +9,22 @@
 //! The worker owns backoff, protocol heartbeats and any periodic dead-man
 //! refresh. Report protection loss independently of reads. Arm is the final
 //! re-arm before draining queued commands. Only Resume allows trading.
-//!
-//! Deliberately test-only until adapters can shadow these decisions.
 
 use monte_core::{InternalOrderId as Id, Side, Timestamp, VenueOrderId};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod ledger;
-use ledger::{Ledger, Order, OrderState};
+use ledger::Ledger;
+pub(crate) use ledger::{Order, OrderState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Policy {
+pub(crate) enum Policy {
     // Extended and Travix can keep resting orders after reconciliation.
     Keep,
     // Hyperliquid cancels again if a late order surfaces.
     SweepMarket,
     // Lighter with one key sweeps the market without a separate position budget.
+    #[cfg_attr(not(test), allow(dead_code))]
     SweepSingleKey,
     // Lighter with split keys must target only pre-disconnect resting orders.
     SweepByKey,
@@ -39,46 +39,52 @@ impl Policy {
 }
 
 #[derive(Debug)]
-struct Config {
-    policy: Policy,
-    rearm: bool,
-    reconnect_ns: Timestamp,
-    settle_ns: Timestamp,
+pub(crate) struct Config {
+    pub(crate) policy: Policy,
+    pub(crate) rearm: bool,
+    pub(crate) reconnect_ns: Timestamp,
+    pub(crate) settle_ns: Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Fill {
-    order: Id,
-    venue: VenueOrderId,
+pub(crate) struct Fill {
+    pub(crate) order: Id,
+    pub(crate) venue: VenueOrderId,
     // Stable within the instrument, including across REST and socket replay.
-    trade: String,
-    quantity: u64,
+    pub(crate) trade: String,
+    pub(crate) quantity: u64,
 }
 
 #[derive(Debug)]
-enum Status {
+pub(crate) enum Status {
+    // An acknowledgment establishes identity but cannot prove current exposure.
+    Accepted(VenueOrderId),
     Open(VenueOrderId),
-    // Authoritative terminal evidence, with the final cumulative fill size.
-    Closed(VenueOrderId, u64),
+    // A closure proves the order left the book. Only an explicit cumulative
+    // size or a full fill can establish how many executions to expect.
+    Closed(VenueOrderId, Option<u64>),
     // Definitive non-placement. Never synthesized from an empty read.
     Rejected,
 }
 
 #[derive(Default, Debug)]
-struct Snapshot {
-    orders: BTreeMap<Id, Status>,
-    fills: Vec<Fill>,
+pub(crate) struct Snapshot {
+    // Preserve independent observations until the ledger validates the batch.
+    pub(crate) orders: Vec<(Id, Status)>,
+    pub(crate) fills: Vec<Fill>,
     // Explicit cancellation evidence for orders without a local request.
-    canceled_untracked: BTreeSet<VenueOrderId>,
+    pub(crate) canceled_untracked: BTreeSet<VenueOrderId>,
     // False for incomplete pagination or unresolved attribution (including
     // identical modifies). Net position alone cannot verify fill history.
-    history_complete: bool,
-    position: Option<i128>,
+    pub(crate) history_complete: bool,
+    pub(crate) position: Option<i128>,
     // Fresh final read, after settlement. None means unavailable.
-    book_empty: Option<bool>,
+    pub(crate) book_empty: Option<bool>,
 }
 
-enum Input<'a> {
+// Other venue adapters exercise additional inputs in conformance tests.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum Input {
     Tick,
     Lost,
     Submit(Id),
@@ -95,28 +101,35 @@ enum Input<'a> {
     // a delayed acceptance. Only market-wide sweeps may target it.
     UnexpectedOpen(VenueOrderId),
     ProtectionLost,
-    Reply(u64, Reply<'a>),
+    Reply(u64, Reply),
 }
 
-enum Reply<'a> {
+pub(crate) enum Reply {
     Connected,
+    #[cfg_attr(not(test), allow(dead_code))]
     Snapshot(Snapshot),
-    Kuru2(&'a kuru2::Read<'a>),
+    // Some workers obtain position only after settling the order read.
+    Orders(Snapshot),
+    Position(i128),
+    #[cfg(test)]
+    Kuru2(Result<Option<Snapshot>, &'static str>),
     Armed,
     Drained,
+    #[cfg_attr(not(test), allow(dead_code))]
     Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Step {
+pub(crate) enum Step {
     Connect,
     Read,
+    Position,
     Arm,
     Drain,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Action {
+pub(crate) enum Action {
     Request(u64, Step),
     // Adapter refreshes nonces and sends in key order, batching as required.
     CancelByKey(BTreeMap<usize, Vec<Id>>),
@@ -138,7 +151,7 @@ enum Action {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CancelOutcome {
+pub(crate) enum CancelOutcome {
     Accepted,
     // Confirmed resting. OrderManager must allow another cancel.
     Retryable,
@@ -146,7 +159,7 @@ enum CancelOutcome {
     PendingFill,
 }
 
-struct RecoveryManager {
+pub(crate) struct RecoveryManager {
     config: Config,
     ledger: Ledger,
     unexpected_open: BTreeSet<VenueOrderId>,
@@ -162,7 +175,7 @@ struct RecoveryManager {
 impl RecoveryManager {
     /// Position and order totals already include the supplied prior fills.
     /// Seed the entire replay window, even trades on already closed orders.
-    fn start(
+    pub(crate) fn start(
         config: Config,
         now: Timestamp,
         position: i128,
@@ -200,6 +213,16 @@ impl RecoveryManager {
             }
         }
         (manager, actions)
+    }
+
+    // Adapters filter pre-episode history but must keep replaying facts
+    // learned during this episode so the ledger can detect contradictions.
+    pub(crate) fn tracks_order(&self, id: &Id) -> bool {
+        self.ledger.orders.contains_key(id)
+    }
+
+    pub(crate) fn tracks_trade(&self, trade: &str) -> bool {
+        self.ledger.seen.contains_key(trade)
     }
 
     fn request(&mut self, step: Step, out: &mut Vec<Action>) {
@@ -242,7 +265,7 @@ impl RecoveryManager {
         out.push(Action::Stop(why));
     }
 
-    fn apply(&mut self, now: Timestamp, input: Input) -> Vec<Action> {
+    pub(crate) fn apply(&mut self, now: Timestamp, input: Input) -> Vec<Action> {
         let mut out = vec![];
         if self.done {
             return out;
@@ -338,7 +361,14 @@ impl RecoveryManager {
                         }
                         self.request(Step::Read, &mut out);
                     }
-                    (Step::Read, reply @ (Reply::Snapshot(_) | Reply::Kuru2(_))) => {
+                    (Step::Position, Reply::Position(position)) => {
+                        if position == self.ledger.position {
+                            self.settled(&mut out);
+                        } else {
+                            self.request(Step::Read, &mut out);
+                        }
+                    }
+                    (Step::Read, reply) if !matches!(reply, Reply::Failed) => {
                         if let Err(why) = self.reconcile(now, reply, &mut out) {
                             self.stop(why, &mut out);
                         }
@@ -381,16 +411,18 @@ impl RecoveryManager {
         out: &mut Vec<Action>,
     ) -> Result<(), &'static str> {
         // Validate against this episode only after checking the request token.
+        let separate_position = matches!(reply, Reply::Orders(_));
         let snapshot = match (self.config.policy, reply) {
+            #[cfg(test)]
             (Policy::Kuru2, Reply::Kuru2(read)) => {
-                let Some(snapshot) = read.snapshot(self)? else {
+                let Some(snapshot) = read? else {
                     self.request(Step::Read, out);
                     return Ok(());
                 };
                 snapshot
             }
             (Policy::Kuru2, _) => return Err("missing finalized KURU2 evidence"),
-            (_, Reply::Snapshot(snapshot)) => snapshot,
+            (Policy::Keep, Reply::Orders(snapshot)) | (_, Reply::Snapshot(snapshot)) => snapshot,
             _ => return Err("unexpected recovery evidence"),
         };
         let keep = self.config.policy.keeps_resting() && !self.shutdown;
@@ -412,14 +444,23 @@ impl RecoveryManager {
                 .get_or_insert(now.saturating_add(self.config.settle_ns));
         }
         let book_verified = snapshot.book_empty == Some(!(keep && has_active));
-        if !settled || !book_verified || snapshot.position != Some(self.ledger.position) {
+        if settled && book_verified && separate_position {
+            self.request(Step::Position, out);
+        } else if !settled || !book_verified || snapshot.position != Some(self.ledger.position) {
             let missing_history =
                 self.config.policy == Policy::SweepMarket && !snapshot.history_complete;
             if !keep && (missing_history || has_active || snapshot.book_empty == Some(false)) {
                 self.sweep(out);
             }
             self.request(Step::Read, out);
-        } else if self.shutdown {
+        } else {
+            self.settled(out);
+        }
+        Ok(())
+    }
+
+    fn settled(&mut self, out: &mut Vec<Action>) {
+        if self.shutdown {
             self.done = true;
             out.push(Action::ShutdownComplete);
         } else if self.config.rearm {
@@ -427,11 +468,12 @@ impl RecoveryManager {
         } else {
             self.request(Step::Drain, out);
         }
-        Ok(())
     }
 }
 
+#[cfg(test)]
 pub(crate) mod kuru2;
+#[cfg(test)]
 pub(crate) mod replay;
 
 #[cfg(test)]

@@ -28,7 +28,6 @@ pub mod lighter;
 mod live_session;
 #[cfg(test)]
 mod recovery_conformance;
-#[cfg(test)]
 mod recovery;
 mod market_rest;
 pub mod okx;
