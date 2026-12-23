@@ -140,16 +140,16 @@ The factory key contains the Signal IDs for `input`, `clock`, `length`, and
 `num_std`. The `output` selector belongs in each Signal's deterministic ID
 but stays out of the factory key.
 
-1. Implement `SignalFactory` and `Default`. Use `register_factory` in
-   `SignalRegistry::with_builtins()`, as in
+1. Implement `monte_signals::SignalFactory` and `Default`. Call `register_factory`
+   on your extension registry or in `SignalRegistry::with_builtins()`, as in
    `registry.register_factory::<BollingerBandFactory>("BollingerBand")`.
    Each `SignalGraph` gets its own factory for that type.
 2. In `build`, look up or create one shared object per combination of parameters
    that affect the calculation or its timing. Return a lightweight Signal that
    references it, keeps its own ID, value, and validity, and reports its own
    dirty flags.
-3. Advance shared state once per relevant event. Use `PropagationGate` for
-   dependency propagation or `ctx.feed_event_id` for feed callbacks. Two
+3. Advance shared state once per relevant event. Use `monte_signals::PropagationGate` for
+   dependency propagation or `ctx.feed_event_id()` for feed callbacks. Two
    identical trades can share a timestamp and still count as separate events.
    See [`TradePacketAccumulatorImpulse`](../../crates/signals/src/signals/trade_packet_accumulator_impulse.rs)
    for accumulation and packet cleanup.

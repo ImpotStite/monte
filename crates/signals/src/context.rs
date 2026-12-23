@@ -152,6 +152,12 @@ impl SignalContext {
         self.feed_event_id = self.feed_event_id.wrapping_add(1);
     }
 
+    /// Identifies a feed callback dispatch within this graph. Subscribers to
+    /// the same dispatch see the same ID, even when timestamps repeat across events.
+    pub fn feed_event_id(&self) -> u64 {
+        self.feed_event_id
+    }
+
     pub fn now_ns(&self) -> u64 {
         self.now_ns
     }

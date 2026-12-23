@@ -47,7 +47,6 @@ pub use profile::{
     format_profile_duration, format_profile_ns, profile_start, record_profile_counter,
     write_indented_profile_counter_line, write_profile_counter_line,
 };
-pub use signals::time_clock_interval_ns;
 use signals::{
     AggressorTradeFactory, BollingerBandFactory, PassiveOfiFactory, TradePacketFactory,
     build_accumulator_signal, build_aggregate_signal, build_blockchain_attr_signal,
@@ -61,6 +60,7 @@ use signals::{
     build_trade_impact_impulse_signal, build_tree_ensemble_signal,
     build_volume_clocked_ema_signal, build_weighted_ema_signal,
 };
+pub use signals::{PropagationGate, time_clock_interval_ns};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ContextRefreshPhase {
@@ -285,7 +285,7 @@ pub type SignalConstructor = fn(&SignalConfig) -> Result<Box<dyn Signal>, BuildE
 
 /// One factory per registered type per graph. Implementations group outputs by
 /// their computation parameters and retain shared state through the outputs.
-trait SignalFactory {
+pub trait SignalFactory {
     fn build(&mut self, config: &SignalConfig) -> Result<Box<dyn Signal>, BuildError>;
 }
 
@@ -352,7 +352,10 @@ impl SignalRegistry {
             .insert(signal_type.into(), Constructor::Single(constructor));
     }
 
-    fn register_factory<F: SignalFactory + Default + 'static>(&mut self, signal_type: &str) {
+    /// Register a factory that is created lazily for each graph and signal type.
+    /// The factory is dropped after construction. Returned signals must retain
+    /// any state they share at runtime.
+    pub fn register_factory<F: SignalFactory + Default + 'static>(&mut self, signal_type: &str) {
         self.constructors.insert(
             signal_type.into(),
             Constructor::Factory(|| Box::<F>::default()),

@@ -73,14 +73,14 @@ pub(crate) use weighted_ema::build_weighted_ema_signal;
 /// Deduplicates `on_signal_update` and `on_signal_valid_update` calls within a
 /// single dependency propagation pass.
 #[derive(Clone, Copy, Debug, Default)]
-struct PropagationGate {
+pub struct PropagationGate {
     last_propagation_id: Option<u64>,
 }
 
 impl PropagationGate {
     /// Returns `true` on the first call for a propagation pass and `false` on
     /// subsequent calls within the same pass.
-    fn enter(&mut self, ctx: &crate::SignalContext) -> bool {
+    pub fn enter(&mut self, ctx: &crate::SignalContext) -> bool {
         let propagation_id = ctx.propagation_id();
         if self.last_propagation_id == Some(propagation_id) {
             return false;
