@@ -4,6 +4,7 @@
 
 pub(super) mod recovery;
 
+use crate::recovery::{FillProgress, keep::size};
 use crate::worker::{Stamp, VenueEvent};
 use monte_core::{InternalOrderId, Side, Timestamp, VenueOrderId};
 use monte_execution::{
@@ -74,21 +75,11 @@ pub(crate) struct TrackedOrder {
     pub qty: f64,
     side: Side,
     ioc: bool,
-    pub filled_qty: f64,
-    reported_filled_qty: f64,
-    awaiting_final_qty: bool,
+    fills: FillProgress,
     pub accepted: bool,
     pub cancel_requested: bool,
     pub is_replace: bool,
     pub terminal: bool,
-}
-
-impl TrackedOrder {
-    fn filled_through(&self, target: f64, size_step: f64) -> bool {
-        // A sum of decimal fills can fall a few ulps short of the snapshot.
-        // Quantities are on the size grid, so a whole missing step still counts.
-        target - self.filled_qty < size_step * 0.5
-    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -258,9 +249,7 @@ impl OrderTracker {
                 qty: req.quantity,
                 side: req.side,
                 ioc: req.time_in_force == monte_core::TimeInForce::Ioc,
-                filled_qty: 0.0,
-                reported_filled_qty: 0.0,
-                awaiting_final_qty: false,
+                fills: FillProgress::default(),
                 accepted: false,
                 cancel_requested: false,
                 is_replace: false,
@@ -288,9 +277,7 @@ impl OrderTracker {
                 qty: req.submit.quantity,
                 side: req.submit.side,
                 ioc: req.submit.time_in_force == monte_core::TimeInForce::Ioc,
-                filled_qty: 0.0,
-                reported_filled_qty: 0.0,
-                awaiting_final_qty: false,
+                fills: FillProgress::default(),
                 accepted: false,
                 cancel_requested: false,
                 is_replace: true,
@@ -362,6 +349,11 @@ impl OrderTracker {
             }
             self.by_venue_id.insert(msg.id, id.clone());
             order.venue_id = Some(msg.id);
+            if msg.status == "REJECTED"
+                || (msg.status == "CANCELLED" && msg.status_reason.as_deref() == Some("POST_ONLY_FAILED"))
+            {
+                order.fills.reject().map_err(ExecutionError::new)?;
+            }
             let reported = match (msg.status.as_str(), msg.filled_qty.as_deref()) {
                 ("FILLED", _) => order.qty,
                 ("PARTIALLY_FILLED", None) => {
@@ -379,13 +371,10 @@ impl OrderTracker {
                         "invalid Extended filledQty {raw:?} for order {}", msg.id
                     )))?,
             };
-            if matches!(msg.status.as_str(), "FILLED" | "CANCELLED" | "EXPIRED") {
-                if reported < order.reported_filled_qty {
-                    return Err(ExecutionError::new("inconsistent Extended terminal quantity"));
-                }
-                order.awaiting_final_qty = false;
-            }
-            order.reported_filled_qty = order.reported_filled_qty.max(reported);
+            let terminal = matches!(msg.status.as_str(), "FILLED" | "CANCELLED" | "EXPIRED");
+            order.fills.observe(
+                size(order.qty, self.size_step)?, size(reported, self.size_step)?, terminal,
+            ).map_err(ExecutionError::new)?;
         }
         Ok(())
     }
@@ -398,17 +387,17 @@ impl OrderTracker {
             .is_some_and(|order| order.terminal)
     }
 
-    pub(crate) fn needs_fill_replay(&self, incoming: &HashMap<InternalOrderId, f64>) -> bool {
-        self.orders.iter().any(|(id, order)| {
-            let pending = incoming.get(id).copied().unwrap_or_default();
-            !order.filled_through(order.reported_filled_qty - pending, self.size_step)
-        })
+    #[cfg(test)]
+    pub(crate) fn needs_fill_replay(&self) -> bool {
+        self.orders.values().any(|order| order.fills.missing())
     }
 
-    pub(crate) fn mark_terminal(&mut self, id: &InternalOrderId) {
+    pub(crate) fn mark_rejected(&mut self, id: &InternalOrderId) -> Result<(), ExecutionError> {
         if let Some(order) = self.orders.get_mut(id) {
+            order.fills.reject().map_err(ExecutionError::new)?;
             order.terminal = true;
         }
+        Ok(())
     }
 
     pub(crate) fn has_live_orders(&self) -> bool {
@@ -479,7 +468,6 @@ impl OrderTracker {
                 order.terminal = true;
                 let rejected = !order.accepted && msg.status_reason.as_deref() == Some("POST_ONLY_FAILED");
                 order.accepted = !rejected;
-                order.awaiting_final_qty = !rejected && msg.filled_qty.is_none();
                 if rejected {
                     out.push(stamp.event(OrderEvent::Rejected {
                         timestamp: ts,
@@ -504,7 +492,6 @@ impl OrderTracker {
             "EXPIRED" => {
                 order.terminal = true;
                 order.accepted = true;
-                order.awaiting_final_qty = msg.filled_qty.is_none();
                 out.push(stamp.event(OrderEvent::Expired {
                     timestamp: ts,
                     internal_order_id: internal_id,
@@ -568,11 +555,11 @@ impl OrderTracker {
             }));
         }
 
-        order.filled_qty += qty;
-        let left_book = order.filled_through(order.qty, self.size_step);
+        let quantity = size(order.qty, self.size_step)?;
+        order.fills.execute(quantity, size(qty, self.size_step)?).map_err(ExecutionError::new)?;
+        let left_book = order.fills.executed() == quantity;
         if left_book {
             order.terminal = true;
-            order.awaiting_final_qty = false;
         }
         match side {
             Side::Buy => self.filled_net_qty += qty,

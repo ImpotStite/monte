@@ -90,7 +90,7 @@ impl Read<'_> {
             if let Some(venue) = order.venue() {
                 accepted.insert(order.id.clone(), venue.clone());
             }
-            totals.insert(order.id.clone(), order.filled);
+            totals.insert(order.id.clone(), order.fills.executed());
         }
         let mut seen = manager.ledger.seen.clone();
         let mut closed = BTreeSet::new();

@@ -16,7 +16,7 @@ Live trading on Travix perpetuals using EIP-191 wallet-login Bearer JWT over RES
 | **Startup** | Cancels own market; resting orders on another market stop startup |
 | **Shutdown** | Per-order REST `DELETE` + open-orders sweep (`shutdown_grace_secs`: `10` s) |
 | **Dead-man switch** | None |
-| **Reconnect & recovery** | Re-authenticates JWT, reconnects WS, reconciles `order`, `order/trades`, and `position` |
+| **Reconnect & recovery** | Re-authenticates JWT, reconnects WS, uses RecoveryManager to reconcile `order`, `order/history`, `order/trades`, and `position` |
 | **Market data** | [Travix Market Data](../market-data/travix.md) |
 
 ::: warning Watch out
@@ -47,7 +47,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 
 - **Acceptance:** `POST /api/v1/order` ack (or earlier `v1_orders` WS update) accepts the order.
 - **Fills & exact fees:** `v1_orders` partial/full fill updates trigger `GET /api/v1/order/trades` reconciliation, emitting each fill with `trade_id`, price/quantity, venue timestamp, and exact net fee (`actual_fee - actual_rebate`, or `fee_balance_delta`).
-- **Order end:** terminal `v1_orders` statuses (`filled`, `cancelled`, `expired`, `rejected`) close the tracked order once fills reconcile. Unsolicited venue cancels map to `Expired`.
+- **Order end:** During recovery, a complete fill or a terminal report with the final cumulative quantity settles the order once all its fills are accounted for. Unsolicited venue cancels map to `Expired`.
 - **No fee overrides:** `maker_fee_bps` and `taker_fee_bps` are refused live (`fills_report_fees: true`).
 
 ## Position and Margin
@@ -76,6 +76,30 @@ Shutdown:
 
 ## Failures and Recovery
 
+RecoveryManager keeps confirmed resting orders. It checks open orders,
+recent trades, and queued private updates before verifying position. When
+an order disappears, the worker queries `GET /api/v1/order/history` if it
+still needs the order’s identity or terminal status.
+A live cancellation without a final cumulative quantity starts recovery
+immediately. The worker waits for outstanding fills before publishing that
+cancellation. The worker reconciles attributable trades and private updates
+before waiting for history. A full fill can settle an order on its own.
+If another trade on the same page needs an order ID lookup, the worker
+retains that trade across reconnects and blocks resumption until it can
+attribute the execution. The ledger also keeps terminal reports without
+client IDs until it can match the venue order ID. A deferred cancellation
+keeps the original private update’s venue timestamp when history supplies
+the missing quantity.
+
+An empty book and a matching position cannot rule out offsetting fills.
+A lost cancel stays unresolved until the venue confirms a terminal outcome
+or a fresh read shows the order still resting.
+
+Each pass requests at most 100 recent trades and 100 recent history records.
+If required evidence has already rolled off those pages and the private
+stream cannot supply it, settlement can time out. The worker then attempts
+to cancel outstanding orders and stops.
+
 | Condition | Severity | Behavior |
 | --- | --- | --- |
 | **HTTP 429 / rate limit** | Backoff | `RejectReason::RateLimited` → strategy backoff |
@@ -83,7 +107,7 @@ Shutdown:
 | **WS disconnect or auth expiry** | Recoverable | Rejects a submit refused with HTTP 401 or an explicit authentication error as `Reconnecting`. Re-authenticates via wallet login, reconnects private WS, fetches `GET /api/v1/order`, `GET /api/v1/order/trades`, and `GET /api/v1/position`, reconciles fills/closures, and verifies position matches expected fills. If a settled order still appears open, recovery waits for the snapshot to catch up within the settlement deadline. Unknown open orders still stop recovery. Replays queued cancel confirmations before releasing pending cancels for orders still open. If a WebSocket update reports fills ahead of the trade feed, recovery waits for those trades even after cancellation and even when the net position matches. |
 | **Unknown order or fill** | Fatal | Per-order REST cancel + open-orders sweep and stop |
 | **Liquidation** (`position_liquidated` on `v1_positions`) | Fatal | Per-order REST cancel + open-orders sweep and stop |
-| **Post-reconnect position drift** | Fatal | Per-order REST cancel + open-orders sweep and stop |
+| **Post-reconnect position drift** | Recoverable until the settlement deadline | Repeat reconciliation. If the mismatch persists, attempt cancellation and stop |
 
 ## Configuration
 
@@ -125,7 +149,8 @@ Shutdown:
 | --- | --- |
 | Worker (`travix-oe`) | `crates/venues/src/travix/live.rs` |
 | EIP-191 login signing | `crates/venues/src/travix/signing.rs` |
-| Order state & reconciliation | `crates/venues/src/travix/orders.rs` |
+| Order state | `crates/venues/src/travix/orders.rs` |
+| Recovery adapter | `crates/venues/src/travix/orders/recovery.rs` |
 | REST client & reject mapping | `crates/venues/src/travix/rest.rs` |
 | Unit validation & formatting | `crates/venues/src/travix/units.rs` |
 | Runtime wiring | `crates/runtime/src/travix.rs` |

@@ -440,7 +440,9 @@ impl SessionState {
         let (child_ext, parent_ext) = self.tracker.register_replace(&req);
         let Some(parent_ext) = parent_ext else {
             let child_id = req.submit.internal_order_id.clone();
-            self.tracker.mark_terminal(&child_id);
+            if let Err(err) = self.tracker.mark_rejected(&child_id) {
+                return Some(fatal(err));
+            }
             self.untimed.not_sent(output, &child_id);
             let ts = now_timestamp_ns();
             output.emit(OrderEvent::Rejected {
@@ -465,9 +467,11 @@ impl SessionState {
         reason: RejectReason,
         replace_parent: Option<&monte_core::InternalOrderId>,
         output: &WorkerOutput,
-    ) {
+    ) -> Option<SessionEnd> {
         let ts = now_timestamp_ns();
-        self.tracker.mark_terminal(&id);
+        if let Err(err) = self.tracker.mark_rejected(&id) {
+            return Some(fatal(err));
+        }
         if let Some(parent_id) = replace_parent
             && !matches!(reason, RejectReason::ReplacedOrderGone)
         {
@@ -485,6 +489,7 @@ impl SessionState {
             reason,
             transaction_hash: None,
         });
+        None
     }
 
     async fn handle_submit(
@@ -504,16 +509,14 @@ impl SessionState {
             Ok(p) => p,
             Err(reason) => {
                 self.untimed.not_sent(output, &id);
-                self.emit_submit_reject(id, reason, parent_id.as_ref(), output);
-                return None;
+                return self.emit_submit_reject(id, reason, parent_id.as_ref(), output);
             }
         };
         let qty_str = match self.units.format_qty(req.quantity, req.price) {
             Ok(q) => q,
             Err(reason) => {
                 self.untimed.not_sent(output, &id);
-                self.emit_submit_reject(id, reason, parent_id.as_ref(), output);
-                return None;
+                return self.emit_submit_reject(id, reason, parent_id.as_ref(), output);
             }
         };
 
@@ -548,13 +551,12 @@ impl SessionState {
             Ok(s) => s,
             Err(err) => {
                 self.untimed.not_sent(output, &id);
-                self.emit_submit_reject(
+                return self.emit_submit_reject(
                     id,
                     RejectReason::InvalidOrder(format!("Extended signing failed: {err}")),
                     parent_id.as_ref(),
                     output,
                 );
-                return None;
             }
         };
 
@@ -599,8 +601,7 @@ impl SessionState {
             }
             Ok((status, text)) => {
                 if let Some(reason) = parse_rest_reject(status, &text, is_replace, false) {
-                    self.emit_submit_reject(id, reason, parent_id.as_ref(), output);
-                    return None;
+                    return self.emit_submit_reject(id, reason, parent_id.as_ref(), output);
                 }
                 if let Ok(env) = serde_json::from_str::<ApiEnvelope<PlaceOrderData>>(&text)
                     && let Some(data) = env.data
@@ -645,7 +646,7 @@ impl SessionState {
             &self.tracker, self.starting_position + self.tracker.filled_net_qty, deadline,
         ).map_err(Interrupt::Failed)?;
         let mut socket = None;
-        while let Some(step) = recovery.step {
+        while let Some(step) = recovery.episode.step {
             if step == Step::Connect {
                 socket = with_switch_refresh(&rest, &mut refresh, None, async {
                     retry_until_or_shutdown(
@@ -672,7 +673,7 @@ impl SessionState {
                     let Some(snapshot) = with_switch_refresh(
                         &rest, &mut refresh, Some((&mut updates, ws)), read,
                     ).await? else {
-                        recovery.lost().map_err(Interrupt::Failed)?;
+                        recovery.episode.lost().map_err(Interrupt::Failed)?;
                         continue;
                     };
                     recovery.reconcile(&mut self.tracker, snapshot, &mut updates, output)
@@ -686,7 +687,7 @@ impl SessionState {
                         let Some(position) = with_switch_refresh(
                             &rest, &mut refresh, Some((&mut updates, ws)), read,
                         ).await? else {
-                            recovery.lost().map_err(Interrupt::Failed)?;
+                            recovery.episode.lost().map_err(Interrupt::Failed)?;
                             continue;
                         };
                         position
@@ -694,7 +695,7 @@ impl SessionState {
                         self.starting_position + self.tracker.filled_net_qty
                     };
                     if !updates.is_empty() {
-                        recovery.invalidate().map_err(Interrupt::Failed)?;
+                        recovery.episode.invalidate().map_err(Interrupt::Failed)?;
                         continue;
                     }
                     recovery.position(position, &mut self.tracker, output).map_err(Interrupt::Failed)?;
@@ -705,11 +706,11 @@ impl SessionState {
                             .map_err(|err| Interrupt::Lost(format!("Extended re-arm failed: {err}")))
                     };
                     if updates.monitor(ws, arm).await?.is_none() {
-                        recovery.lost().map_err(Interrupt::Failed)?;
+                        recovery.episode.lost().map_err(Interrupt::Failed)?;
                         continue;
                     }
                     if !updates.is_empty() {
-                        recovery.invalidate().map_err(Interrupt::Failed)?;
+                        recovery.episode.invalidate().map_err(Interrupt::Failed)?;
                         continue;
                     }
                     recovery.reply(Reply::Armed, &mut self.tracker, output).map_err(Interrupt::Failed)?;
@@ -721,10 +722,10 @@ impl SessionState {
                     recovery.reply(Reply::Drained, &mut self.tracker, output).map_err(Interrupt::Failed)?;
                 }
             }
-            if recovery.step == Some(Step::Read) {
+            if recovery.episode.step == Some(Step::Read) {
                 let delay = wait_poll_commands(Duration::from_millis(250), rx, output, "Extended");
                 if updates.monitor(ws, delay).await?.is_none() {
-                    recovery.lost().map_err(Interrupt::Failed)?;
+                    recovery.episode.lost().map_err(Interrupt::Failed)?;
                 }
             }
         }

@@ -228,6 +228,24 @@ impl RestClient {
         Err("Travix GET /api/v1/order exceeded 20-page (2000-order) pagination limit".to_string())
     }
 
+    /// Recent terminal evidence only. Failure to find an order on this page
+    /// says nothing about whether it was placed or how it ended.
+    pub(super) async fn order_history(
+        &self,
+        token: &str,
+        pair: &str,
+    ) -> Result<Vec<super::orders::WsOrderUpdate>, String> {
+        #[derive(Deserialize)]
+        struct History {
+            error: Option<ApiError>,
+            orders: Vec<super::orders::WsOrderUpdate>,
+        }
+        let path = format!("/api/v1/order/history?pair_name={pair}&limit=100");
+        let history: History = self.get_json(&path, "GET /api/v1/order/history", token).await?;
+        check_error("GET /api/v1/order/history", history.error.as_ref())?;
+        Ok(history.orders)
+    }
+
     pub(crate) async fn recent_trades(
         &self,
         token: &str,
@@ -470,6 +488,8 @@ pub(crate) struct OpenOrderRecord {
     pub(crate) pair_name: String,
     #[serde(default, alias = "contractPairId", alias = "pairId", alias = "pair_id")]
     pub(crate) contract_pair_id: Option<i64>,
+    #[serde(default, alias = "filled_qty", alias = "filledQty", alias = "filledQuantity")]
+    pub(crate) filled_quantity: Option<String>,
 }
 
 impl OpenOrderRecord {

@@ -13,7 +13,10 @@
 use monte_core::{InternalOrderId as Id, Side, Timestamp, VenueOrderId};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod keep;
 mod ledger;
+mod progress;
+pub(crate) use progress::FillProgress;
 use ledger::Ledger;
 pub(crate) use ledger::{Order, OrderState};
 
@@ -55,8 +58,28 @@ pub(crate) struct Fill {
     pub(crate) quantity: u64,
 }
 
+// Facts can arrive before the venue order ID is linked to this session.
+// History can also include other sessions, so it only constrains a match.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum VenueFact {
+    Trade { trade: String, quantity: u64 },
+    Report {
+        cumulative: Option<u64>,
+        end: Option<OrderEnd>,
+        history: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OrderEnd {
+    Filled,
+    Canceled,
+}
+
 #[derive(Debug)]
 pub(crate) enum Status {
+    // A cumulative lower bound is independent of acceptance and book freshness.
+    Reported(u64),
     // An acknowledgment establishes identity but cannot prove current exposure.
     Accepted(VenueOrderId),
     Open(VenueOrderId),
@@ -72,6 +95,7 @@ pub(crate) struct Snapshot {
     // Preserve independent observations until the ledger validates the batch.
     pub(crate) orders: Vec<(Id, Status)>,
     pub(crate) fills: Vec<Fill>,
+    pub(crate) unattributed: Vec<(VenueOrderId, VenueFact)>,
     // Explicit cancellation evidence for orders without a local request.
     pub(crate) canceled_untracked: BTreeSet<VenueOrderId>,
     // False for incomplete pagination or unresolved attribution (including
@@ -221,6 +245,10 @@ impl RecoveryManager {
         self.ledger.orders.contains_key(id)
     }
 
+    pub(crate) fn fill_progress(&self, id: &Id) -> Option<FillProgress> {
+        self.ledger.orders.get(id).map(|order| order.fills)
+    }
+
     pub(crate) fn tracks_trade(&self, trade: &str) -> bool {
         self.ledger.seen.contains_key(trade)
     }
@@ -338,18 +366,23 @@ impl RecoveryManager {
                 }
             }
             Input::ProtectionLost => self.stop("cancellation protection lost", &mut out),
-            Input::Acknowledged(id, venue) => {
-                if let Err(why) = self.ledger.acknowledge(&id, &venue, &mut out) {
+            Input::Acknowledged(..) | Input::Trade(_) => {
+                // A binding can resolve multiple prior observations. Validate
+                // the entire transition before emitting any of its actions.
+                let mut batch = Snapshot::default();
+                match input {
+                    Input::Acknowledged(id, venue) => batch.orders.push((id, Status::Accepted(venue))),
+                    Input::Trade(fill) => batch.fills.push(fill),
+                    _ => unreachable!(),
+                }
+                if let Err(why) = self.ledger.reconcile(&batch, true, &mut out) {
                     self.stop(why, &mut out);
+                } else if self.pending != Some(Step::Connect)
+                    && out.iter().any(|action| matches!(action, Action::Filled(_)))
+                {
+                    self.request(Step::Read, &mut out);
                 }
             }
-            Input::Trade(fill) => match self.ledger.fill(&fill, &mut out) {
-                Err(why) => self.stop(why, &mut out),
-                Ok(true) if self.pending != Some(Step::Connect) => {
-                    self.request(Step::Read, &mut out)
-                }
-                _ => {}
-            },
             Input::Reply(token, reply) if token == self.sequence => {
                 let step = self.pending.take().unwrap();
                 match (step, reply) {

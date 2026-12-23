@@ -59,7 +59,6 @@ struct FakeState {
     open_orders: Vec<Value>,
     order_history: Vec<Value>,
     history_reads: usize,
-    hide_history: bool,
     position_reads: usize,
     trades: Vec<Value>,
     positions: Vec<Value>,
@@ -338,7 +337,7 @@ fn handle_http(method: &str, path: &str, body: &str, state: &Arc<Mutex<FakeState
     }
     if method == "GET" && path.starts_with("/api/v1/user/orders/history") {
         st.history_reads += 1;
-        if st.hide_history {
+        if st.account.as_mut().is_some_and(|a| a.hide_history()) {
             return (200, json!({"status": "OK", "data": []}).to_string());
         }
         return (200, json!({"status": "OK", "data": st.order_history}).to_string());
@@ -793,7 +792,7 @@ fn cumulative_fills_allow_rounding_but_require_the_last_size_step() {
                 "tradeType": "TRADE", "createdTime": 1700000001000u64, "isTaker": false
             })).unwrap();
             tracker.on_trade_update(&trade, 1).unwrap();
-            assert_eq!(tracker.needs_fill_replay(&Default::default()), id == 1);
+            assert_eq!(tracker.needs_fill_replay(), id == 1);
         }
         assert_eq!(tracker.is_terminal_external_id(&ext), status == "FILLED");
         if status == "PARTIALLY_FILLED" {
@@ -802,7 +801,7 @@ fn cumulative_fills_allow_rounding_but_require_the_last_size_step() {
                 "status": status, "filledQty": "20000.8"
             })).unwrap();
             tracker.index_snapshot(&[next]).unwrap();
-            assert!(tracker.needs_fill_replay(&Default::default()));
+            assert!(tracker.needs_fill_replay());
         }
     }
 }
@@ -1454,49 +1453,6 @@ fn persistent_position_mismatch_sweeps_and_stops_at_the_deadline() {
 }
 
 #[test]
-fn lost_cancel_waits_for_terminal_history_even_when_position_matches() {
-    use crate::recovery_conformance::{CancelFault, Fixture};
-    let (server, mut venue) = FakeServer::connect();
-    venue.submit(FakeServer::buy("resting")).unwrap();
-    assert!(matches!(poll_events(&mut venue, 1).as_slice(), [OrderEvent::Accepted { .. }]));
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let before = {
-        let mut st = server.state.lock().unwrap();
-        st.hide_history = true;
-        st.account.as_mut().unwrap().cancel_fault = Some(CancelFault::After);
-        st.history_reads
-    };
-    // Acceptance may precede re-arm. Retry only a local refusal.
-    loop {
-        venue.cancel(cancel_req("resting", Side::Buy)).unwrap();
-        while server.state.lock().unwrap().order_history.is_empty() {
-            venue.check_health().unwrap();
-            assert!(std::time::Instant::now() < deadline);
-            let events = venue.poll();
-            if !events.is_empty() {
-                assert!(matches!(events.as_slice(), [OrderEvent::CancelRejected {
-                    reason: RejectReason::Reconnecting(_), ..
-                }]));
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        if !server.state.lock().unwrap().order_history.is_empty() {
-            break;
-        }
-    }
-    while server.state.lock().unwrap().history_reads < before + 2 {
-        venue.check_health().unwrap();
-        assert!(venue.poll().is_empty(), "absence cannot settle a cancel");
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(venue.poll().is_empty());
-    server.state.lock().unwrap().hide_history = false;
-    assert!(matches!(poll_events(&mut venue, 1).as_slice(), [OrderEvent::CancelAccepted { .. }]));
-}
-
-#[test]
 fn unknown_normal_trade_and_cross_market_liquidation_are_fatal() {
     // 1. Unknown normal TRADE on our market is fatal.
     let server1 = FakeServer::start(FakeState::default());
@@ -1898,4 +1854,44 @@ fn interrupted_open_read_retains_acceptance_across_socket_loss() {
     }
     assert!(venue.poll().is_empty());
     assert_eq!(server.state.lock().unwrap().mass_cancel_count, 1);
+}
+
+#[test]
+fn cumulative_fill_above_terminal_total_is_invalid_in_either_order() {
+    for reverse in [false, true] {
+        let mut tracker = super::orders::OrderTracker::new("BTC-USD".into(), 0.1);
+        let ext = tracker.register_submit(&submit_req("a", Side::Buy, 1.0, 2.0, true));
+        let row = |status: &str, qty: &str| serde_json::from_value(json!({
+            "id": 1, "externalId": ext, "market": "BTC-USD", "status": status, "filledQty": qty
+        })).unwrap();
+        let mut rows = [row("CANCELLED", "0"), row("PARTIALLY_FILLED", "0.1")];
+        if reverse {
+            rows.reverse();
+        }
+        tracker.index_snapshot(&rows[..1]).unwrap();
+        assert!(tracker.index_snapshot(&rows[1..]).is_err());
+    }
+}
+
+#[test]
+fn rejection_before_reconnect_rules_out_later_fill_reports() {
+    for status in ["REST", "REJECTED", "CANCELLED"] {
+        let mut tracker = super::orders::OrderTracker::new("BTC-USD".into(), 0.1);
+        let req = submit_req("a", Side::Buy, 1.0, 2.0, true);
+        let ext = tracker.register_submit(&req);
+        if status == "REST" {
+            tracker.mark_rejected(&req.internal_order_id).unwrap();
+        } else {
+            let rejected = serde_json::from_value(json!({
+                "id": 1, "externalId": ext, "market": "BTC-USD", "status": status,
+                "statusReason": "POST_ONLY_FAILED"
+            })).unwrap();
+            tracker.on_order_update(&rejected, 1).unwrap();
+        }
+        let late = serde_json::from_value(json!({
+            "id": 1, "externalId": ext, "market": "BTC-USD", "status": "FILLED"
+        })).unwrap();
+        let err = tracker.remember_reports(vec![late]).unwrap_err();
+        assert!(err.to_string().contains("inconsistent terminal quantity"), "{err}");
+    }
 }

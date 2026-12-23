@@ -30,6 +30,8 @@ pub(crate) struct Account {
     failed_reads: usize,
     fail_reads_until_cancel: bool,
     pub empty_reads: usize,
+    withhold_history: bool,
+    hidden_history_reads: usize,
     cancels: Vec<(String, String)>, // wire ID, expected ID at request time
     pub cancel_fault: Option<CancelFault>,
 }
@@ -48,6 +50,14 @@ impl Account {
     pub fn fail_read(&mut self) -> bool {
         if std::mem::take(&mut self.fail_next_read) || (self.fail_reads_until_cancel && self.open) {
             self.failed_reads += 1;
+            return true;
+        }
+        false
+    }
+
+    pub fn hide_history(&mut self) -> bool {
+        if self.withhold_history && !self.open {
+            self.hidden_history_reads += 1;
             return true;
         }
         false
@@ -217,6 +227,36 @@ fn cancel<F: Fixture>(fake: &F, venue: &mut WorkerVenue, id: &str, fault: Cancel
         a.cancels[count].clone()
     });
     assert_eq!(wire, expected, "wrong cancel target for {id} ({fault:?})");
+}
+
+pub(crate) fn delayed_history<F: Fixture>() {
+    let (fake, mut venue) = F::connect();
+    venue.submit(F::buy("resting")).unwrap();
+    accepted(&fake, next(&mut venue), "resting", 1);
+    let request = fake.account(|a| {
+        a.withhold_history = true;
+        a.cancel_fault = Some(CancelFault::After);
+        cancel_request::<F>("resting", a.placements[0].0.clone())
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    venue.cancel(request.clone()).unwrap();
+    while fake.account(|a| a.hidden_history_reads) < 2 {
+        venue.check_health().unwrap();
+        assert!(Instant::now() < deadline, "did not retry the missing terminal report");
+        for event in venue.poll() {
+            // Acceptance can precede the final position check. Only a local
+            // refusal allows us to retry sending this command.
+            assert!(matches!(event, OrderEvent::CancelRejected {
+                reason: RejectReason::Reconnecting(_), ..
+            }), "absence settled a cancel: {event:?}");
+            venue.cancel(request.clone()).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(venue.poll().is_empty());
+    fake.account(|a| a.withhold_history = false);
+    assert!(matches!(next(&mut venue), OrderEvent::CancelAccepted { .. }));
+    shutdown(venue);
 }
 
 pub(crate) fn lost_cancel<F: Fixture>() {
@@ -396,6 +436,10 @@ macro_rules! recovery_suite {
         #[test]
         fn recovery_conformance_missed_fill_during_uncertain_submit() {
             crate::recovery_conformance::missed_fill::<$fake>();
+        }
+        #[test]
+        fn recovery_conformance_lost_cancel_waits_for_terminal_history() {
+            crate::recovery_conformance::delayed_history::<$fake>();
         }
         #[test]
         fn recovery_conformance_lost_cancel_before_and_after_commit() {

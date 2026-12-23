@@ -23,10 +23,13 @@
 //!   `GET /api/v1/order/trades` on fill notifications.
 //! - Recovers a lost or silent connection (or expired JWT) by re-logging in,
 //!   reconnecting the private WebSocket, and reconciling open orders, fills,
-//!   and position via `TravixOrders::reconcile_recovery`.
+//!   and position via `RecoveryManager`.
 //! - Cancels every open order on shutdown or on a fatal error.
 
 use super::MarketDefinition;
+use super::orders::recovery::Recovery;
+use crate::recovery::{Reply, Step};
+use crate::live_session::{Interrupt, reject_command_during_recovery};
 use super::orders::{TravixOrders, WsOrderUpdate, WsPositionUpdate};
 use super::rest::{AuthSession, RestClient, net_position_for_pair};
 use super::signing::TravixSigner;
@@ -328,9 +331,8 @@ impl Session {
                     return;
                 }
                 SessionEnd::Disconnected(reason) => {
-                    self.socket = None;
                     eprintln!("Travix order entry disconnected ({reason}); recovering");
-                    match self.recover().await {
+                    match Box::pin(self.recover()).await {
                         Ok(Some(socket)) => {
                             self.socket = Some(socket);
                         }
@@ -534,7 +536,7 @@ impl Session {
         match resp {
             Ok(Ok(_ack)) => {
                 // CancelAccepted is emitted when WS v1_orders confirms CANCELED
-                // (or during recovery if the order is no longer open).
+                // or when history confirms the final quantity during recovery.
                 Ok(())
             }
             Ok(Err(reason)) => {
@@ -550,52 +552,27 @@ impl Session {
         }
     }
 
-    async fn handle_ws_text(&mut self, text: &str) -> Option<SessionEnd> {
-        let msg: Value = match serde_json::from_str(text) {
-            Ok(v) => v,
-            Err(_) => return None,
-        };
+    fn account_update(&self, text: &str) -> Result<Option<WsOrderUpdate>, Interrupt> {
+        let msg: Value = serde_json::from_str(text)
+            .map_err(|_| Interrupt::Lost("malformed Travix account message".into()))?;
         match msg.get("type").and_then(Value::as_str) {
-            Some("pong" | "welcome" | "authenticated" | "subscribed" | "unsubscribed") => {
-                return None;
-            }
             Some("error") => {
                 let code = msg.get("code").and_then(Value::as_i64).unwrap_or(-1);
                 if matches!(code, 4001 | 4002 | 4004) {
-                    return Some(disconnected(format!("WS auth expired (code {code})")));
+                    return Err(Interrupt::Lost(format!("WS auth expired (code {code})")));
                 }
-                return None;
+                return Ok(None);
             }
             Some("channel_data") => {}
-            _ => return None,
+            _ => return Ok(None),
         }
-        let channel = msg.get("channel").and_then(Value::as_str)?;
-        let contents = msg.get("contents")?;
-        let now = now_timestamp_ns();
-
+        let channel = msg.get("channel").and_then(Value::as_str).unwrap_or_default();
+        let contents = &msg["contents"];
         if channel.starts_with("v1_orders/") {
-            let update: WsOrderUpdate = match serde_json::from_value(contents.clone()) {
-                Ok(u) => u,
-                Err(_) => return None,
-            };
-            match self.orders.on_ws_order_update(&update, now) {
-                Ok(res) => {
-                    for ev in res.events {
-                        self.output.emit(ev);
-                    }
-                    if res.needs_trade_sync {
-                        if let Some(end) = self.sync_trades().await {
-                            return Some(end);
-                        }
-                        // During recovery the settlement loop already polls trades.
-                        if self.socket.is_some() && self.orders.has_missing_fills() {
-                            return Some(disconnected("Travix trades behind reported fills".to_owned()));
-                        }
-                    }
-                }
-                Err(error) => return Some(fatal(error)),
-            }
-        } else if channel.starts_with("v1_positions/") {
+            return serde_json::from_value(contents.clone()).map(Some)
+                .map_err(|_| Interrupt::Lost("malformed Travix order update".into()));
+        }
+        if channel.starts_with("v1_positions/") {
             let mut contents_obj = contents.clone();
             if let (Some(obj), Some(ws_ev)) = (
                 contents_obj.as_object_mut(),
@@ -607,7 +584,34 @@ impl Session {
             if let Ok(update) = serde_json::from_value::<WsPositionUpdate>(contents_obj)
                 && let Err(error) = self.orders.on_ws_position_update(&update)
             {
-                return Some(fatal(error));
+                return Err(Interrupt::Failed(error));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn handle_ws_text(&mut self, text: &str) -> Option<SessionEnd> {
+        let update = match self.account_update(text) {
+            Ok(Some(order)) => order,
+            Ok(None) => return None,
+            Err(Interrupt::Lost(reason)) => return Some(disconnected(reason)),
+            Err(Interrupt::Failed(err)) => return Some(fatal(err)),
+            Err(Interrupt::Shutdown) => return Some(SessionEnd::Shutdown),
+        };
+        let result = match self.orders.on_ws_order_update(&update, now_timestamp_ns()) {
+            Ok(result) => result,
+            Err(error) => return Some(fatal(error)),
+        };
+        self.output.emit_all(result.events);
+        if result.needs_recovery {
+            return Some(disconnected("Travix cancellation missing final size".into()));
+        }
+        if result.needs_trade_sync {
+            if let Some(end) = self.sync_trades().await {
+                return Some(end);
+            }
+            if self.orders.has_missing_fills() {
+                return Some(disconnected("Travix trades behind reported fills".to_owned()));
             }
         }
         None
@@ -657,26 +661,32 @@ impl Session {
     }
 
     async fn recover(&mut self) -> Result<Option<Socket>, ExecutionError> {
-        let reconnect_deadline = Instant::now() + self.limits.reconnect;
-        let Some(socket) = self.reconnect(reconnect_deadline).await? else {
+        // A failed HTTP request may leave private updates queued on the old socket.
+        let mut updates = Vec::new();
+        if let Some(mut old) = self.socket.take() {
+            while let Some(Some(Ok(frame))) = old.next().now_or_never() {
+                if let tokio_tungstenite::tungstenite::Message::Text(text) = frame {
+                    match self.account_update(&text) {
+                        Ok(Some(order)) => updates.push(order),
+                        Err(Interrupt::Failed(err)) => return Err(err),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let Some(socket) = self.reconnect(Instant::now() + self.limits.reconnect).await? else {
             return Ok(None);
         };
-        // All settlement attempts share one deadline, including authentication
-        // on a replacement socket after a transient read failure.
+        // Subsequent logins, requests and backoff all share the original budget.
         let deadline = Instant::now() + self.limits.settle;
-        let socket = tokio::select! {
-            biased;
-            _ = tokio::time::sleep_until(deadline) => return Err(self.settlement_timeout()),
-            result = self.settle_with_retries(socket, deadline) => result?,
-        };
-        if Instant::now() >= deadline {
-            return Err(self.settlement_timeout());
+        let result = tokio::time::timeout_at(deadline, self.settle(socket, updates, deadline)).await;
+        match result {
+            Ok(Ok(socket)) if Instant::now() < deadline => Ok(Some(socket)),
+            Ok(Err(Interrupt::Shutdown)) => Ok(None),
+            Ok(Err(Interrupt::Failed(err))) if Instant::now() < deadline => Err(err),
+            Ok(Err(Interrupt::Lost(reason))) => Err(ExecutionError::new(reason)),
+            _ => Err(self.settlement_timeout()),
         }
-        // Refuse anything queued during the final position read.
-        if drain_commands_during_recovery(&mut self.commands, &self.output, VENUE) {
-            return Ok(None);
-        }
-        Ok(socket)
     }
 
     fn settlement_timeout(&self) -> ExecutionError {
@@ -687,116 +697,112 @@ impl Session {
         }
     }
 
-    async fn settle_with_retries(
+    async fn settle(
         &mut self,
         mut socket: Socket,
+        mut updates: Vec<WsOrderUpdate>,
         deadline: Instant,
-    ) -> Result<Option<Socket>, ExecutionError> {
+    ) -> Result<Socket, Interrupt> {
+        let mut recovery = Recovery::start(&self.orders, deadline).map_err(Interrupt::Failed)?;
         let mut backoff = Duration::from_millis(250);
-        loop {
-            match self.settle(socket, deadline).await {
-                Ok(result) => return Ok(result),
-                Err(RecoveryAttemptError::Fatal(err)) => return Err(err),
-                Err(RecoveryAttemptError::Transient(err)) => {
-                    eprintln!("Travix settlement read failed ({err}); reconnecting");
+        while let Some(step) = recovery.episode.step {
+            if step == Step::Connect {
+                wait_poll_commands(backoff, &mut self.commands, &self.output, VENUE).await?;
+                backoff = (backoff * 2).min(Duration::from_secs(5));
+                socket = self.reconnect(deadline).await.map_err(Interrupt::Failed)?.ok_or(Interrupt::Shutdown)?;
+                recovery.episode.reply(Reply::Connected).map_err(Interrupt::Failed)?;
+                continue;
+            }
+            match self.recovery_step(&mut socket, &mut updates, &mut recovery, step).await {
+                Ok(()) => {}
+                Err(Interrupt::Lost(err)) => {
+                    eprintln!("Travix recovery interrupted ({err}); reconnecting");
+                    recovery.episode.lost().map_err(Interrupt::Failed)?;
                 }
+                Err(other) => return Err(other),
             }
-            if wait_poll_commands(backoff, &mut self.commands, &self.output, VENUE)
-                .await
-                .is_err()
-            {
-                return Ok(None);
-            }
-            backoff = (backoff * 2).min(Duration::from_secs(5));
-            let Some(new_socket) = self.reconnect(deadline).await? else {
-                return Ok(None);
-            };
-            socket = new_socket;
         }
+        Ok(socket)
     }
 
-    async fn replay_recovery_frames(
+    async fn recovery_step(
         &mut self,
         socket: &mut Socket,
-    ) -> Result<(), RecoveryAttemptError> {
-        while let Some(frame) = socket.next().now_or_never() {
-            let Some(text) = read_frame(socket, frame, VENUE)
-                .await
-                .map_err(RecoveryAttemptError::Transient)?
-            else {
-                continue;
-            };
-            match self.handle_ws_text(&text).await {
-                None => {}
-                Some(SessionEnd::Disconnected(reason)) => {
-                    return Err(RecoveryAttemptError::Transient(reason));
+        updates: &mut Vec<WsOrderUpdate>,
+        recovery: &mut Recovery,
+        step: Step,
+    ) -> Result<(), Interrupt> {
+        let rest = self.rest.clone();
+        let token = self.auth.token.clone();
+        let pair = self.orders.venue_symbol().to_owned();
+        match step {
+            Step::Read => {
+                let open = self.monitor(socket, updates, rest.open_orders(&token, Some(&pair))).await?;
+                let read = recovery.open(&mut self.orders, &open, updates).map_err(Interrupt::Failed)?;
+                let trades = self.monitor(socket, updates, rest.recent_trades(&token, &pair, 100)).await?;
+                let events = recovery.reconcile(&mut self.orders, read, &trades, updates, now_timestamp_ns())
+                    .map_err(Interrupt::Failed)?;
+                self.output.emit_all(events);
+
+                // Publish attributable executions before waiting for additional
+                // evidence. Carry any terminal reports into the next fresh read.
+                if recovery.episode.step == Some(Step::Read)
+                    && recovery.needs_history(&open, &self.orders)
+                {
+                    let rows = self.monitor(socket, updates, rest.order_history(&token, &pair)).await?;
+                    recovery.remember_history(rows);
                 }
-                Some(SessionEnd::Fatal { error, .. }) => {
-                    return Err(RecoveryAttemptError::Fatal(error));
-                }
-                Some(SessionEnd::Shutdown) => unreachable!("WS frames cannot request shutdown"),
             }
+            Step::Position => {
+                let positions = self.monitor(socket, updates, rest.positions(&token)).await?;
+                if !updates.is_empty() {
+                    recovery.episode.invalidate().map_err(Interrupt::Failed)?;
+                    return Ok(());
+                }
+                let position = net_position_for_pair(&positions, &pair).map_err(Interrupt::Lost)?;
+                recovery.position(position).map_err(Interrupt::Failed)?;
+            }
+            Step::Drain => {
+                if drain_commands_during_recovery(&mut self.commands, &self.output, VENUE) {
+                    return Err(Interrupt::Shutdown);
+                }
+                self.output.emit_all(recovery.drain(&mut self.orders, now_timestamp_ns()).map_err(Interrupt::Failed)?);
+            }
+            Step::Connect | Step::Arm => unreachable!("Travix keeps orders without a dead-man switch"),
+        }
+        if recovery.episode.step == Some(Step::Read) {
+            let poll = self.limits.poll;
+            self.monitor(socket, updates, async {
+                tokio::time::sleep(poll).await;
+                Ok(())
+            }).await?;
         }
         Ok(())
     }
 
-    async fn settle(
+    // Keep accepting evidence and refusing stale commands while REST is in flight.
+    async fn monitor<T>(
         &mut self,
-        mut socket: Socket,
-        settle_deadline: Instant,
-    ) -> Result<Option<Socket>, RecoveryAttemptError> {
+        socket: &mut Socket,
+        updates: &mut Vec<WsOrderUpdate>,
+        operation: impl Future<Output = Result<T, String>>,
+    ) -> Result<T, Interrupt> {
+        tokio::pin!(operation);
         loop {
-            let open_orders = self
-                .rest
-                .open_orders(&self.auth.token, Some(self.orders.venue_symbol()))
-                .await
-                .map_err(RecoveryAttemptError::Transient)?;
-            let recent_trades = self
-                .rest
-                .recent_trades(&self.auth.token, self.orders.venue_symbol(), 100)
-                .await
-                .map_err(RecoveryAttemptError::Transient)?;
-
-            if Instant::now() >= settle_deadline {
-                return Err(RecoveryAttemptError::Fatal(self.settlement_timeout()));
-            }
-            let events = self
-                .orders
-                .reconcile_open_orders_and_trades(&open_orders, &recent_trades, now_timestamp_ns())
-                .map_err(RecoveryAttemptError::Fatal)?;
-            for ev in events {
-                self.output.emit(ev);
-            }
-
-            // REST may only show a partial fill. The socket can already have
-            // the terminal cancellation for the remaining quantity.
-            self.replay_recovery_frames(&mut socket).await?;
-            if !self.orders.has_unresolved_submit() {
-                let positions = self
-                    .rest
-                    .positions(&self.auth.token)
-                    .await
-                    .map_err(RecoveryAttemptError::Transient)?;
-                let position = net_position_for_pair(&positions, self.orders.venue_symbol())
-                    .map_err(RecoveryAttemptError::Transient)?;
-                self.replay_recovery_frames(&mut socket).await?;
-                if self.orders.check_position(position).is_ok()
-                    && !self.orders.has_stale_open_orders(&open_orders)
-                {
-                    for event in self
-                        .orders
-                        .finish_recovery(&open_orders, now_timestamp_ns())
+            tokio::select! {
+                biased;
+                frame = socket.next() => {
+                    if let Some(text) = read_frame(socket, frame, VENUE).await.map_err(Interrupt::Lost)?
+                        && let Some(order) = self.account_update(&text)?
                     {
-                        self.output.emit(event);
+                        updates.push(order);
                     }
-                    return Ok(Some(socket));
                 }
-            }
-            if wait_poll_commands(self.limits.poll, &mut self.commands, &self.output, VENUE)
-                .await
-                .is_err()
-            {
-                return Ok(None);
+                result = &mut operation => return result.map_err(Interrupt::Lost),
+                command = self.commands.recv() => {
+                    let command = command.ok_or(Interrupt::Shutdown)?;
+                    reject_command_during_recovery(command, &self.output, VENUE);
+                }
             }
         }
     }
@@ -849,9 +855,4 @@ impl Session {
     fn drain_untimed_with_default(&mut self) {
         self.untimed.settle(&self.output, |_| false);
     }
-}
-
-enum RecoveryAttemptError {
-    Transient(String),
-    Fatal(ExecutionError),
 }
