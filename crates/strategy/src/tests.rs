@@ -4871,7 +4871,7 @@ fn seeded_packet_probe() -> (StrategyEngine, SignalId) {
             InstrumentId::from("KURU1.MONUSDC"),
             fair_signal.clone(),
         )]),
-        resting_orders_dirty: true,
+        resting_order_sync: crate::RestingOrderSync::Full,
         own_resting_order_instruments: Vec::new(),
         own_resting_orders_dirty: true,
         held_for_unseeded_feeds: false,
@@ -6422,6 +6422,7 @@ fn a_modify_quoter_pipelines_reprices_only_where_the_venue_allows_it() {
         let mut runner = runner_with_quotes_on(
             instrument,
             RuntimeBuildOptions::new(0.01)
+                .with_feeds_show_own_orders(true)
                 .with_strategy_id("Strategy:runner")
                 .with_cancel_identifier_for_instrument(
                     instrument,
@@ -6445,6 +6446,7 @@ fn a_modify_quoter_pipelines_reprices_only_where_the_venue_allows_it() {
         }
         runner.poll_venue().unwrap();
 
+        let before = runner.engine.strategy.own_venue_book_orders.clone().unwrap();
         let first = runner
             .on_book_update(
                 "REF.MONUSDC",
@@ -6468,6 +6470,12 @@ fn a_modify_quoter_pipelines_reprices_only_where_the_venue_allows_it() {
                 BookUpdate::new(8, Side::Buy, 100.6, 100.2, 10_000.0),
             )
             .unwrap();
+        // Neither the resting parent nor the unacknowledged child changes
+        // the venue-visible quantity while the modifies are in flight.
+        assert_eq!(
+            runner.engine.strategy.own_venue_book_orders.as_ref(),
+            Some(&before)
+        );
         let second_parents = second
             .order_requests
             .iter()
@@ -6526,6 +6534,10 @@ fn a_modify_quoter_pipelines_reprices_only_where_the_venue_allows_it() {
                 transaction_hash: None,
             });
             runner.on_order_events(updates).unwrap();
+            let runtime = &mut runner.engine.strategy;
+            let incremental = runtime.own_venue_book_orders.take();
+            runtime.sync_own_venue_book_orders(&runner.engine.order_manager);
+            assert_eq!(incremental, runtime.own_venue_book_orders);
             let cycle = runner
                 .on_order_event(OrderEvent::CancelRejected {
                     timestamp: 13,

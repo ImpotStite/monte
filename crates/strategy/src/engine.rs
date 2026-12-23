@@ -104,6 +104,74 @@ impl<'a> From<&'a mut MarketDataEngine> for SharedFeeds<'a> {
     }
 }
 
+/// Coalesce changes until the next actor evaluation. A mixed batch or
+/// rollback uses the same full refresh as startup.
+#[derive(Default)]
+pub(crate) enum RestingOrderSync {
+    #[default]
+    Clean,
+    Full,
+    One {
+        actor: ActorId,
+        instrument: InstrumentId,
+        refresh_book: bool,
+    },
+}
+
+impl RestingOrderSync {
+    fn mark(
+        &mut self,
+        runtime: &StrategyRuntime,
+        actor: &ActorId,
+        instrument: &InstrumentId,
+        refresh_book: bool,
+    ) {
+        // With one actor and no own-order book, tracking a key saves no work.
+        if !runtime.feeds_show_own_orders && runtime.actors().len() <= 1 {
+            *self = Self::Full;
+            return;
+        }
+        match self {
+            Self::Clean => {
+                *self = Self::One {
+                    actor: actor.clone(),
+                    instrument: instrument.clone(),
+                    refresh_book,
+                };
+            }
+            Self::One {
+                actor: prior,
+                instrument: market,
+                refresh_book: book,
+            } if prior == actor && market == instrument => *book |= refresh_book,
+            _ => *self = Self::Full,
+        }
+    }
+
+    fn mark_requests(&mut self, runtime: &StrategyRuntime, requests: &[OrderRequest]) {
+        // Submits are invisible until accepted. A pending cancel or modify
+        // preserves the parent's prior visibility, even for pipelined modifies.
+        for request in requests {
+            if matches!(self, Self::Full) {
+                break;
+            }
+            self.mark(runtime, request.actor_id(), request.instrument(), false);
+        }
+    }
+
+    fn sync(&mut self, runtime: &mut StrategyRuntime, manager: &OrderManager) {
+        match std::mem::take(self) {
+            Self::Clean => {}
+            Self::Full => runtime.sync_resting_orders(manager),
+            Self::One {
+                actor,
+                instrument,
+                refresh_book,
+            } => runtime.sync_resting_orders_for(manager, &actor, &instrument, refresh_book),
+        }
+    }
+}
+
 /// Decision inputs that can change between the packet and its signal tail.
 /// Actor configuration and order terms stay fixed until the next venue poll.
 pub(crate) struct ActionSnapshot {
@@ -122,7 +190,7 @@ pub struct StrategyEngine {
     pub order_manager: OrderManager,
     pub prod_strategy_id: u64,
     pub pnl_mark_signals: BTreeMap<InstrumentId, SignalId>,
-    pub(crate) resting_orders_dirty: bool,
+    pub(crate) resting_order_sync: RestingOrderSync,
     /// Set while an unseeded feed holds the strategy back, so the cycle that
     /// releases it evaluates every Actor.
     pub(crate) held_for_unseeded_feeds: bool,
@@ -321,7 +389,7 @@ impl StrategyEngine {
             order_manager: order_manager_from_options(options),
             prod_strategy_id: options.prod_strategy_id,
             pnl_mark_signals,
-            resting_orders_dirty: true,
+            resting_order_sync: RestingOrderSync::Full,
             held_for_unseeded_feeds: false,
             feed_indices,
             feeds_crossed,
@@ -351,7 +419,9 @@ impl StrategyEngine {
     /// Only for stable batch cycles with unchanged metrics. A normal hold
     /// still synchronizes resting orders, retries cancels and prunes history.
     pub fn batch_hold_range(&self) -> Option<(&std::ops::RangeInclusive<f64>, Option<Timestamp>)> {
-        if self.resting_orders_dirty || !self.cancel_recovery.is_empty() {
+        if !matches!(self.resting_order_sync, RestingOrderSync::Clean)
+            || !self.cancel_recovery.is_empty()
+        {
             return None;
         }
         Some((
@@ -1116,12 +1186,14 @@ impl StrategyEngine {
         if let Some(applied_order_event) = &applied_order_event {
             self.cancel_recovery
                 .record_event(applied_order_event, &self.order_manager);
-            self.mark_resting_orders_dirty();
             let internal_order_id = applied_order_event.internal_order_id();
             let Some(order) = self.order_manager.live_order(internal_order_id) else {
                 return Err(OrderManagerError::UnknownOrder(internal_order_id.clone()));
             };
             let order = order.clone();
+            self.resting_order_sync
+                .mark(&self.strategy, &order.actor_id, &order.instrument, true);
+            self.own_resting_orders_dirty = true;
             if let Some(policy) = &mut self.submit_reject_policy {
                 match applied_order_event {
                     OrderEvent::Accepted { .. } => policy.record_accepted_order(&order),
@@ -1846,22 +1918,18 @@ impl StrategyEngine {
             return;
         }
         self.order_manager.revert_unsent_requests(requests);
-        self.mark_resting_orders_dirty();
-    }
-
-    fn mark_resting_orders_dirty(&mut self) {
-        self.resting_orders_dirty = true;
+        self.resting_order_sync = RestingOrderSync::Full;
         self.own_resting_orders_dirty = true;
     }
 
     fn sync_resting_orders_if_dirty(&mut self) {
-        if !self.resting_orders_dirty {
+        if matches!(self.resting_order_sync, RestingOrderSync::Clean) {
             return;
         }
         #[cfg(feature = "profiling")]
         let start = profile_start(self.profile.enabled());
-        self.strategy.sync_resting_orders(&self.order_manager);
-        self.resting_orders_dirty = false;
+        self.resting_order_sync
+            .sync(&mut self.strategy, &self.order_manager);
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.sync_resting_orders, start);
     }
@@ -1886,7 +1954,9 @@ impl StrategyEngine {
         }
         let order_requests = result?;
         if !order_requests.is_empty() {
-            self.mark_resting_orders_dirty();
+            self.resting_order_sync
+                .mark_requests(&self.strategy, &order_requests);
+            self.own_resting_orders_dirty = true;
         }
         Ok(order_requests)
     }
@@ -2053,12 +2123,12 @@ impl StrategyEngine {
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,
     ) -> Option<DecisionContextRecord> {
-        let (actor_id, instrument) = match request {
-            OrderRequest::Submit(r) => (&r.actor_id, &r.instrument),
-            OrderRequest::Replace(r) => (&r.submit.actor_id, &r.submit.instrument),
-            OrderRequest::Cancel(r) => (&r.actor_id, &r.instrument),
-        };
-        self.decision_context_for_actor(actor_id, instrument, fair_values, books)
+        self.decision_context_for_actor(
+            request.actor_id(),
+            request.instrument(),
+            fair_values,
+            books,
+        )
     }
 
     fn decision_context_for_order(

@@ -133,10 +133,25 @@ impl OrderManager {
         actor_id: &ActorId,
         instrument: &InstrumentId,
     ) -> Vec<RestingOrder> {
-        self.resting_order_ids(actor_id, instrument)
-            .filter_map(|internal_order_id| self.orders.get(internal_order_id))
-            .map(|order| self.resting_order_for_actor(order))
-            .collect()
+        let mut orders = Vec::new();
+        self.resting_orders_into(actor_id, instrument, &mut orders);
+        orders
+    }
+
+    /// Replace the contents of a reusable buffer in the same creation order
+    /// as [`Self::resting_orders_for`].
+    pub fn resting_orders_into(
+        &self,
+        actor_id: &ActorId,
+        instrument: &InstrumentId,
+        orders: &mut Vec<RestingOrder>,
+    ) {
+        orders.clear();
+        orders.extend(
+            self.resting_order_ids(actor_id, instrument)
+                .filter_map(|internal_order_id| self.orders.get(internal_order_id))
+                .map(|order| self.resting_order_for_actor(order)),
+        );
     }
 
     fn resting_order_for_actor(&self, order: &LiveOrder) -> RestingOrder {
@@ -181,6 +196,9 @@ impl OrderManager {
     /// The actor's open IOC orders on `instrument`, per side: their unfilled
     /// quantity and their most aggressive limit.
     pub fn in_flight_ioc_for(&self, actor_id: &ActorId, instrument: &InstrumentId) -> InFlightIoc {
+        if self.open_ioc_ids_by_actor_instrument.is_empty() {
+            return InFlightIoc::default();
+        }
         let key = RestingOrderIndexKey {
             actor_id: actor_id.clone(),
             instrument: instrument.clone(),

@@ -603,7 +603,7 @@ fn failed_send_batch_reverts_unsent_orders_so_shutdown_cancels_them() {
     let sell_new = requests[3].internal_order_id().clone();
     let records: Vec<_> = requests.iter().map(action_record).collect();
 
-    runner.engine.resting_orders_dirty = false;
+    runner.engine.resting_order_sync = crate::RestingOrderSync::Clean;
     let err = runner
         .send_requests_and_write_action_records(&requests, &records)
         .unwrap_err();
@@ -628,7 +628,10 @@ fn failed_send_batch_reverts_unsent_orders_so_shutdown_cancels_them() {
         OrderStatus::Resting
     );
     assert!(runner.engine.order_manager.live_order(&sell_new).is_none());
-    assert!(runner.engine.resting_orders_dirty);
+    assert!(!matches!(
+        runner.engine.resting_order_sync,
+        crate::RestingOrderSync::Clean
+    ));
 
     // Graceful shutdown must now include the reverted sell order (and buy_new,
     // which is PendingSubmit and cancelable by internal order ID).

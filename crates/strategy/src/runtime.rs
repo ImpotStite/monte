@@ -42,6 +42,12 @@ pub struct ActorSlot {
 }
 
 impl ActorSlot {
+    fn sync_orders(&mut self, manager: &OrderManager) {
+        let actor = self.actor.id();
+        manager.resting_orders_into(actor, &self.instrument, &mut self.resting_orders);
+        self.in_flight_ioc = manager.in_flight_ioc_for(actor, &self.instrument);
+    }
+
     pub fn new(
         actor: Box<dyn Actor>,
         valuation: impl Into<SignalId>,
@@ -535,11 +541,27 @@ impl StrategyRuntime {
     pub fn sync_resting_orders(&mut self, order_manager: &OrderManager) {
         self.quote_hold = None;
         for slot in &mut self.actors {
-            slot.resting_orders =
-                order_manager.resting_orders_for(slot.actor.id(), &slot.instrument);
-            slot.in_flight_ioc = order_manager.in_flight_ioc_for(slot.actor.id(), &slot.instrument);
+            slot.sync_orders(order_manager);
         }
         self.sync_own_venue_book_orders(order_manager);
+    }
+
+    pub(crate) fn sync_resting_orders_for(
+        &mut self,
+        order_manager: &OrderManager,
+        actor: &ActorId,
+        instrument: &InstrumentId,
+        refresh_book: bool,
+    ) {
+        self.quote_hold = None;
+        for slot in &mut self.actors {
+            if slot.actor.id() == actor && &slot.instrument == instrument {
+                slot.sync_orders(order_manager);
+            }
+        }
+        if self.feeds_show_own_orders {
+            self.sync_own_venue_book_for(order_manager, instrument, refresh_book);
+        }
     }
 
     #[cfg(test)]

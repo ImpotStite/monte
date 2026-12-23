@@ -28,6 +28,14 @@ impl OrderRequest {
         }
     }
 
+    pub fn actor_id(&self) -> &ActorId {
+        match self {
+            Self::Submit(request) => &request.actor_id,
+            Self::Replace(request) => &request.submit.actor_id,
+            Self::Cancel(request) => &request.actor_id,
+        }
+    }
+
     /// The instrument the request trades; for a replace, the new order's.
     pub fn instrument(&self) -> &InstrumentId {
         match self {
