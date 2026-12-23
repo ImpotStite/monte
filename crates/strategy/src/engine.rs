@@ -1729,7 +1729,9 @@ impl StrategyEngine {
     ) -> Option<StrategyMetrics> {
         #[cfg(feature = "profiling")]
         let mark_start = profile_start(self.profile.enabled());
-        let metrics = if let Some(valuations) = pnl_mark_values {
+        // Resolve both inventories before marking so missing coverage follows
+        // the same pause and resume rules as an unavailable PnL mark signal.
+        let values = pnl_mark_values.and_then(|valuations| {
             let (instrument, &representative_fair_value) = valuations.first_key_value()?;
             let (position_value, starting_position_value) = if valuations.len() == 1 {
                 let value = |positions: &BTreeMap<InstrumentId, f64>| {
@@ -1752,8 +1754,15 @@ impl StrategyEngine {
                     self.strategy.starting_position_value(valuations)?,
                 )
             };
-            self.strategy.state.mark_to_position_value_at(
+            Some((
                 representative_fair_value,
+                position_value,
+                starting_position_value,
+            ))
+        });
+        let metrics = if let Some((mark, position_value, starting_position_value)) = values {
+            self.strategy.state.mark_to_position_value_at(
+                mark,
                 position_value,
                 starting_position_value,
                 timestamp,

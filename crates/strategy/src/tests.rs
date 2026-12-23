@@ -7692,25 +7692,52 @@ fn shared_actor_notifications_match_per_case_decisions() {
 }
 
 #[test]
-fn a_single_mark_must_cover_every_position() {
+fn incomplete_pnl_marks_pause_trading_and_restart_the_resume_delay() {
     let shared = &runner_with_two_resting_quotes(true).0.engine.market_data;
     let mut engine = runner_with_two_resting_quotes(true).0.engine;
     let snapshots = shared.signal_snapshots_for(engine.fair_value_signal_ids());
     let books = shared.aggregate_books_for(engine.actor_instruments());
     let marks = engine.pnl_mark_values_from(&snapshots).unwrap();
     assert_eq!(marks.len(), 1);
-    let feeds = SharedFeeds::for_batch(shared).with_pnl_marks(&marks);
+    engine
+        .strategy
+        .state
+        .drawdown_params
+        .pnl_mark_resume_delay_ns = 5;
     engine
         .strategy
         .set_position_for_instrument(&"REF.MONUSDC".into(), 1.0);
-    for at in [10, 11] {
+    let mut incomplete = marks.clone();
+    incomplete.insert(InstrumentId::from("CRYSTAL.MONUSDC"), 1.0);
+    let mut complete = marks.clone();
+    complete.insert(InstrumentId::from("REF.MONUSDC"), 1.0);
+
+    // Exercise both single-mark mismatches, then interrupt recovery with
+    // multiple marks that still leave one position uncovered.
+    for (at, values, expected_mode) in [
+        (10, &marks, StrategyMode::NormalPaused),
+        (11, &marks, StrategyMode::NormalPaused),
+        (12, &complete, StrategyMode::NormalPaused),
+        (13, &incomplete, StrategyMode::NormalPaused),
+        (14, &complete, StrategyMode::NormalPaused),
+        (18, &complete, StrategyMode::NormalPaused),
+        (19, &complete, StrategyMode::Normal),
+    ] {
+        let feeds = SharedFeeds::for_batch(shared).with_pnl_marks(values);
         let cycle = engine
             .on_shared_market_data_cycle(at, 0, &[], &snapshots, &books, feeds)
             .unwrap();
-        assert!(cycle.metrics.is_none());
-        engine
-            .strategy
-            .set_position_for_instrument(&"KURU1.MONUSDC".into(), 2.0);
+        assert_eq!(
+            cycle.metrics.is_some(),
+            values.contains_key(&InstrumentId::from("REF.MONUSDC")),
+            "at {at}"
+        );
+        assert_eq!(engine.strategy.state.mode, expected_mode, "at {at}");
+        if at == 10 {
+            engine
+                .strategy
+                .set_position_for_instrument(&"KURU1.MONUSDC".into(), 2.0);
+        }
     }
 }
 
