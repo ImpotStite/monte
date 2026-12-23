@@ -50,6 +50,7 @@ pub enum SourceExchange {
     /// venue prefix.
     DatabentoMbo(String),
     Other(String),
+    Aster,
 }
 
 fn is_databento_mbo_instrument(venue: &str, rest: &str) -> bool {
@@ -74,6 +75,7 @@ impl SourceExchange {
     pub fn from_instrument(instrument: &InstrumentId) -> Self {
         match instrument.as_str().split_once('.') {
             Some(("AFPERPS", _)) => Self::AftermathPerps,
+            Some(("ASTER", _)) => Self::Aster,
             Some(("ATLAS", _)) => Self::Atlas,
             Some(("BASED", _)) => Self::Based,
             Some(("BINANCE", _)) => Self::Binance,
@@ -127,7 +129,8 @@ impl SourceExchange {
             | Self::Univ4
             | Self::Slipstream
             | Self::Pendle => true,
-            Self::Atlas
+            Self::Aster
+            | Self::Atlas
             | Self::Based
             | Self::Binance
             | Self::Bitget
@@ -167,7 +170,8 @@ impl SourceExchange {
             | Self::Kuru2
             | Self::Crystal
             | Self::DatabentoMbo(_) => true,
-            Self::Atlas
+            Self::Aster
+            | Self::Atlas
             | Self::Based
             | Self::Binance
             | Self::Bitget
@@ -231,7 +235,10 @@ impl SourceExchange {
             | Self::Univ3
             | Self::Univ4
             | Self::Slipstream => true,
-            Self::AftermathPerps
+            // Aster consumers skip periodic images. A trimmed level can
+            // move back inside the cap without receiving another delta.
+            Self::Aster
+            | Self::AftermathPerps
             | Self::Hyperliquid
             | Self::Kalshi
             | Self::Kuru
@@ -271,7 +278,7 @@ impl SourceExchange {
     /// snapshot (`MarketDataUpdate::is_recorder_book_snapshot`). All three
     /// wait. See `Feed::is_valid` and `docs/architecture/feed-validity.md`.
     ///
-    /// Only Binance, Bitget, CDC, Extended, Gate, Kalshi, KuCoin, Kraken,
+    /// Only Aster, Binance, Bitget, CDC, Extended, Gate, Kalshi, KuCoin, Kraken,
     /// Polymarket, and Travix are held back by this. Every other venue answering true
     /// publishes no level update for the seeding count to reach: the four
     /// above send whole books alone, and an order-keyed venue's updates go
@@ -284,6 +291,7 @@ impl SourceExchange {
     pub fn feed_waits_for_a_snapshot(&self) -> bool {
         match self {
             Self::AftermathPerps
+            | Self::Aster
             | Self::Based
             | Self::Binance
             | Self::Bitget
@@ -340,6 +348,7 @@ impl SourceExchange {
             // ATLAS uses sequence-gated cleaning (`trades_lead_the_book_by_sequence`);
             // Based and Kalshi are not measured yet.
             Self::AftermathPerps
+            | Self::Aster
             | Self::Atlas
             | Self::Based
             | Self::Coinbase

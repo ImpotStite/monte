@@ -10,9 +10,9 @@
 //! A venue with no fee confirmed has no default, so a simulation must give one.
 
 use crate::{
-    atlas, based, binance, bitget, bybit, cdc, coinbase, crystal, extended, gate, hellotrade,
-    hyperliquid, kraken, kucoin, kuru, kuru2, lighter, okx, polymarket, qfex, travix, univ3,
-    univ4,
+    aster, atlas, based, binance, bitget, bybit, cdc, coinbase, crystal, extended, gate,
+    hellotrade, hyperliquid, kraken, kucoin, kuru, kuru2, lighter, okx, polymarket, qfex, travix,
+    univ3, univ4,
 };
 use monte_execution::FeeBps;
 
@@ -37,6 +37,8 @@ pub fn default_fee_bps(instrument: &str) -> Option<FeeBps> {
     let (venue, symbol) = instrument.split_once('.')?;
     let perp = monte_core::is_perp_symbol(symbol);
     match venue {
+        // Market data only. No execution model or assumed fee tier.
+        aster::VENUE => None,
         // docs.based.trade/concepts/fees (U0 base tier, 2026-12): 1.5 bps maker / 4.5 bps taker
         // on perpetuals (matches GET /fapi/v1/commissionRate). Spot is not yet live on Based API.
         based::VENUE if perp => bps(1.5, 4.5),
@@ -249,6 +251,7 @@ mod tests {
             "PYTH.METAL.XAUUSD",
             "NOWHERE.BTCUSD",
             "BTCUSD",
+            "ASTER.BTCUSDTP",
             "TRAVIX.BTCUSDCP",
             "UNIV3.143.MONUSDC_10000",
             // Slipstream suffixes tick spacing, not fee, and uses dynamic fees.

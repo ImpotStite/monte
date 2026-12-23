@@ -57,6 +57,7 @@ NATIVE_ID_RECORDERS: dict[str, dict[str, type]] = {
     "edgex_recorder": {"contract_id": str},
     "extended_recorder": {"market": str},
     "lighter_recorder": {"market_index": int},
+    "aster_recorder": {"symbol": str},
     "atlas_recorder": {"market_id": int},
     "qfex_recorder": {"symbol": str},
     "travix_recorder": {"symbol": str},

@@ -432,8 +432,8 @@ fn scalar_only_gap_hold_expires_on_timer_while_mixed_feed_waits_for_book() {
 }
 
 #[test]
-fn kalshi_gap_waits_for_a_full_book_before_releasing_the_hold() {
-    for symbol in ["KALSHI.TEST", "KALSHI.PERP.XRPUSDP"] {
+fn incremental_depth_gap_waits_for_a_full_book_before_releasing_the_hold() {
+    for symbol in ["ASTER.BTCUSDTP", "KALSHI.TEST", "KALSHI.PERP.XRPUSDP"] {
         let id = InstrumentId::from(symbol);
         let mut md = MarketDataEngine::from_signal_configs(
             &[],
@@ -928,4 +928,310 @@ fn kraken_futures_restart_gap_outlives_the_timer_until_a_snapshot() {
     );
     health.release_expired_holds(&mut md, ts);
     assert!(md.feed_is_valid(&id));
+}
+
+#[test]
+fn trades_cannot_refresh_silent_depth_or_mask_an_old_join_image() {
+    for symbol in ["ASTER.BTCUSDTP", "KALSHI.TEST"] {
+        let id = InstrumentId::from(symbol);
+        let setup = || {
+            (
+                MarketDataEngine::from_signal_configs(
+                    &[],
+                    [id.clone()],
+                    &SignalRegistry::with_builtins(),
+                )
+                .unwrap(),
+                LiveFeedHealth::new(Default::default(), &BTreeMap::new(), 10 * SECOND),
+            )
+        };
+        let trade = |ts| {
+            MarketDataPacket::trade_update(
+                id.clone(),
+                monte_feed::TradeUpdate::new(ts, monte_core::Side::Buy, 0.60, 1.0),
+            )
+        };
+        let (mut md, mut h) = setup();
+        deliver_envelope(
+            &mut h,
+            &mut md,
+            make_meta(symbol, SECOND, 0, "s"),
+            Some(snapshot_packet(symbol, SECOND, 0.50, 0.60)),
+            SECOND,
+        );
+        deliver_envelope(
+            &mut h,
+            &mut md,
+            make_meta(symbol, 25 * SECOND, 1, "s"),
+            Some(trade(25 * SECOND)),
+            25 * SECOND,
+        );
+        h.hold_silent_feeds(&mut md, 32 * SECOND);
+        assert!(md.feed_is_stale(&id));
+        deliver_envelope(
+            &mut h,
+            &mut md,
+            make_meta(symbol, 33 * SECOND, 2, "s"),
+            Some(trade(33 * SECOND)),
+            33 * SECOND,
+        );
+        assert!(md.feed_is_stale(&id));
+        deliver_envelope(
+            &mut h,
+            &mut md,
+            make_meta(symbol, 34 * SECOND, 3, "s"),
+            Some(snapshot_packet(symbol, 34 * SECOND, 0.50, 0.60)),
+            34 * SECOND,
+        );
+        assert!(md.feed_is_valid(&id));
+        // A subscriber joining mid-session may see only trades before
+        // the publisher disappears. The first trade starts the timer.
+        let (mut md, mut h) = setup();
+        for (seq, ts) in [(101, SECOND), (102, 25 * SECOND)] {
+            deliver_envelope(
+                &mut h,
+                &mut md,
+                make_meta(symbol, ts, seq, "s"),
+                Some(trade(ts)),
+                ts,
+            );
+            assert_eq!(h.next_silence_check_ns(), Some(31 * SECOND + 1));
+            assert!(!md.feed_is_stale(&id));
+        }
+        h.hold_silent_feeds(&mut md, 32 * SECOND);
+        assert!(md.feed_is_stale(&id));
+        deliver_envelope(
+            &mut h,
+            &mut md,
+            make_meta(symbol, 33 * SECOND, 103, "s"),
+            Some(snapshot_packet(symbol, 33 * SECOND, 0.50, 0.60)),
+            33 * SECOND,
+        );
+        assert!(md.feed_is_valid(&id));
+
+        let (mut md, mut h) = setup();
+        deliver_envelope(
+            &mut h,
+            &mut md,
+            make_meta(symbol, 59 * SECOND, 101, "s"),
+            Some(trade(59 * SECOND)),
+            59 * SECOND,
+        );
+        assert!(!md.feed_is_valid(&id));
+        deliver_envelope(
+            &mut h,
+            &mut md,
+            make_meta(symbol, SECOND, 102, "s"),
+            Some(recorder_snapshot_packet(symbol, SECOND, 0.50, 0.60)),
+            60 * SECOND,
+        );
+        assert!(md.feed_is_stale(&id));
+        assert!(!md.feed_is_valid(&id));
+    }
+}
+
+#[test]
+fn aster_keeps_unchanged_depth_when_the_midpoint_moves() {
+    let symbol = "ASTER.BTCUSDTP";
+    let id = InstrumentId::from(symbol);
+    let engine = || {
+        MarketDataEngine::from_signal_configs(&[], [id.clone()], &SignalRegistry::with_builtins())
+            .unwrap()
+    };
+    let image = |ts, start| {
+        BookSnapshot::new(
+            ts,
+            id.clone(),
+            (start..=20)
+                .map(|i| FeedBookLevel::aggregate(100.0 - f64::from(i) / 10., 1.))
+                .collect::<Vec<_>>(),
+            vec![FeedBookLevel::aggregate(100.1, 1.)],
+        )
+    };
+    let mut live = engine();
+    let mut replay = engine();
+    let mut health = LiveFeedHealth::new(Default::default(), &BTreeMap::new(), 10 * SECOND);
+    let mut send = |seq, update| {
+        let ts = (seq + 1) * SECOND;
+        deliver_envelope(
+            &mut health,
+            &mut live,
+            make_meta(symbol, ts, seq, "s"),
+            Some(MarketDataPacket::single(update)),
+            ts,
+        );
+    };
+    send(0, MarketDataUpdate::book_snapshot(image(SECOND, 0)));
+    // The unchanged 98 bid moves from 205 to 195 bps from the midpoint.
+    for (seq, price) in [(1, 100.), (2, 99.9)] {
+        send(
+            seq,
+            MarketDataUpdate::book_update(
+                symbol,
+                monte_feed::BookUpdate::new(
+                    (seq + 1) * SECOND,
+                    monte_core::Side::Buy,
+                    price,
+                    1.,
+                    0.,
+                ),
+            ),
+        );
+    }
+    send(
+        3,
+        MarketDataUpdate::recorder_book_snapshot(image(3 * SECOND, 2)),
+    );
+    replay.on_book_snapshot(image(4 * SECOND, 2));
+    for md in [&live, &replay] {
+        assert!(md.feed_is_valid(&id));
+        let bids = md.feeds.get(&id).unwrap().buy_book().levels();
+        assert_eq!(bids.len(), 19);
+        assert_eq!(bids.back().unwrap().price, 98.);
+    }
+}
+
+#[test]
+fn recorder_image_silence_deadline_uses_depth_time_on_join_and_gap_recovery() {
+    for symbol in ["ASTER.BTCUSDTP", "KALSHI.TEST", "KALSHI.PERP.XRPUSDP"] {
+        let id = InstrumentId::from(symbol);
+        for (trade_first, recovering) in [(false, false), (true, false), (true, true)] {
+            let mut md = MarketDataEngine::from_signal_configs(
+                &[],
+                [id.clone()],
+                &SignalRegistry::with_builtins(),
+            )
+            .unwrap();
+            let mut health = LiveFeedHealth::new(Default::default(), &BTreeMap::new(), 10 * SECOND);
+            if recovering {
+                // Miss sequence 100, then discover the gap on a trade.
+                let ts = 30 * SECOND + SECOND / 2;
+                deliver_envelope(
+                    &mut health,
+                    &mut md,
+                    make_meta(symbol, ts, 99, "s"),
+                    Some(snapshot_packet(symbol, ts, 0.49, 0.60)),
+                    ts,
+                );
+                assert!(md.feed_is_valid(&id));
+            }
+            if trade_first {
+                let ts = if recovering { 32 } else { 59 } * SECOND;
+                let trade = MarketDataPacket::trade_update(
+                    id.clone(),
+                    monte_feed::TradeUpdate::new(ts, monte_core::Side::Buy, 0.60, 1.),
+                );
+                deliver_envelope(
+                    &mut health,
+                    &mut md,
+                    make_meta(symbol, ts, 101, "s"),
+                    Some(trade),
+                    ts,
+                );
+            }
+            assert_eq!(md.feed_is_gapped(&id), recovering);
+            // The image has only one second of freshness left on arrival.
+            let depth = 31 * SECOND;
+            deliver_envelope(
+                &mut health,
+                &mut md,
+                make_meta(symbol, depth, 102, "s"),
+                Some(recorder_snapshot_packet(symbol, depth, 0.50, 0.60)),
+                60 * SECOND,
+            );
+            health.release_expired_holds(&mut md, 60 * SECOND);
+            assert!(md.feed_is_valid(&id));
+            assert_eq!(health.next_silence_check_ns(), Some(61 * SECOND + 1));
+            health.hold_silent_feeds(&mut md, 62 * SECOND);
+            assert!(md.feed_is_stale(&id));
+        }
+    }
+}
+
+#[test]
+fn overdue_trades_can_trip_the_stale_hold_but_only_depth_can_clear_it() {
+    for symbol in ["ASTER.BTCUSDTP", "KALSHI.TEST", "KALSHI.PERP.XRPUSDP"] {
+        let id = InstrumentId::from(symbol);
+        let mut md = MarketDataEngine::from_signal_configs(
+            &[],
+            [id.clone()],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+        let mut health = LiveFeedHealth::new(Default::default(), &BTreeMap::new(), 10 * SECOND);
+        for (seq, ts, now) in [(0, SECOND, SECOND), (1, 2 * SECOND, 31 * SECOND)] {
+            deliver_envelope(
+                &mut health,
+                &mut md,
+                make_meta(symbol, ts, seq, "s"),
+                Some(snapshot_packet(symbol, ts, 0.50, 0.60)),
+                now,
+            );
+        }
+        assert!(md.feed_is_valid(&id));
+        let deadline = health.next_silence_check_ns();
+        for (seq, ts, now) in [(2, 3 * SECOND, 34 * SECOND), (3, 35 * SECOND, 35 * SECOND)] {
+            let trade = MarketDataPacket::trade_update(
+                id.clone(),
+                monte_feed::TradeUpdate::new(ts, monte_core::Side::Buy, 0.60, 1.),
+            );
+            deliver_envelope(
+                &mut health,
+                &mut md,
+                make_meta(symbol, ts, seq, "s"),
+                Some(trade),
+                now,
+            );
+            assert!(md.feed_is_stale(&id));
+            assert_eq!(health.next_silence_check_ns(), deadline);
+        }
+        let ts = 36 * SECOND;
+        deliver_envelope(
+            &mut health,
+            &mut md,
+            make_meta(symbol, ts, 4, "s"),
+            Some(snapshot_packet(symbol, ts, 0.50, 0.60)),
+            ts,
+        );
+        assert!(md.feed_is_valid(&id));
+    }
+}
+
+#[test]
+fn scalar_only_channels_on_depth_venues_refresh_and_recover_after_silence() {
+    for symbol in ["ASTER.BTCUSDTP", "KALSHI.TEST", "KALSHI.PERP.XRPUSDP"] {
+        let id = InstrumentId::from(symbol);
+        let config = serde_json::from_value(json!({
+            "id": "ExternalScalar:fair", "type": "ExternalScalar",
+            "instrument": symbol, "key": "fair"
+        }))
+        .unwrap();
+        let mut md = MarketDataEngine::from_signal_configs(
+            &[config],
+            [id.clone()],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+        let mut health = LiveFeedHealth::new(Default::default(), &BTreeMap::new(), 10 * SECOND);
+        for (seq, seconds) in [(0, 1), (1, 20), (2, 35), (3, 70)] {
+            let ts = seconds * SECOND;
+            health.hold_silent_feeds(&mut md, ts);
+            assert_eq!(md.feed_is_stale(&id), seconds == 70);
+            let scalar = MarketDataPacket::scalar_update(monte_feed::ScalarUpdate::new(
+                ts,
+                id.clone(),
+                "fair",
+                Some(10.5),
+            ));
+            deliver_envelope(
+                &mut health,
+                &mut md,
+                make_meta(symbol, ts, seq, "s"),
+                Some(scalar),
+                ts,
+            );
+            assert!(md.feed_is_valid(&id));
+            assert_eq!(health.next_silence_check_ns(), Some(ts + 30 * SECOND + 1));
+        }
+    }
 }

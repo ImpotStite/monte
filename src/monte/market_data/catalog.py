@@ -214,6 +214,7 @@ MARKET_DIR_LAYOUTS: dict[str, tuple[frozenset[str], int, int]] = {
     "pendlelob": (frozenset({"events"}), 1, 3),
     "polymarket": (frozenset({"events"}), 1, 3),
     "qfex": (frozenset({"events", "funding"}), 1, 3),
+    "aster": (frozenset({"events"}), 1, 3),
     "travix": (frozenset({"events", "funding"}), 1, 3),
     "upbit": (frozenset({"events"}), 1, 3),
     "pyth": (frozenset({"events"}), 1, 3),

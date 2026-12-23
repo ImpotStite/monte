@@ -350,6 +350,7 @@ class MarketDataCatalogTests(unittest.TestCase):
         # Coinbase, Kraken, Lighter, Databento, and HelloTrade recorders name
         # each market themselves and write its definition into every segment.
         cases = [
+            (("aster", "events", "BTCUSDT"), "ASTER.BTCUSDTP", "events"),
             (("bitget", "spot", "events", "BTCUSDT"), "BITGET.BTCUSDT", "events"),
             (("bitget", "perp", "events", "BTCUSDT"), "BITGET.BTCUSDTP", "events"),
             (("cdc", "events", "BTC_USD"), "CDC.BTCUSD", "events"),
@@ -627,6 +628,7 @@ class MarketDataCatalogTests(unittest.TestCase):
             "okx/swap/events/MON-USDT-SWAP": "OKX.MONUSDTP",
             "lighter/perp/events/BTC": "LIGHTER.BTCUSDCP",
             "binance/usdm/events/XAUTUSDT": "BINANCE.XAUTUSDTP",
+            "aster/events/BTCUSDT": "ASTER.BTCUSDTP",
             "external/ext_synth/monusdc/default": "EXT_SYNTH.MONUSDC",
             "external/ext_synth/macro/default": "EXT_SYNTH.MACRO",
             "slipstream/99901/incremental/0x97796d80b6a1db78632f7451196b04f307329eb6": "SLIPSTREAM.99901.HYPEUSDC_100",

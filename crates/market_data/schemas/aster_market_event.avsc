@@ -1,0 +1,209 @@
+{
+  "type": "record",
+  "name": "MarketEvent",
+  "namespace": "com.aster.marketdata.v1",
+  "doc": "Aster USD-M public depth and per-fill trades.",
+  "fields": [
+    {
+      "name": "eventType",
+      "type": {
+        "type": "enum",
+        "name": "EventType",
+        "symbols": [
+          "Reserved0",
+          "Snapshot",
+          "L2Update",
+          "Trade"
+        ]
+      },
+      "doc": "Valid binary enum codes are Snapshot=1, L2Update=2, Trade=3. Reserved0 is invalid."
+    },
+    {
+      "name": "sequenceNumber",
+      "type": "long",
+      "doc": "Writer sequence per instrument."
+    },
+    {
+      "name": "sourceSequence",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null,
+      "doc": "Last depth update ID u or trade ID t. Null on invalidation."
+    },
+    {
+      "name": "firstUpdateId",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null,
+      "doc": "First update ID U."
+    },
+    {
+      "name": "previousFinalUpdateId",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null,
+      "doc": "Previous final update ID pu."
+    },
+    {
+      "name": "eventTimestampNs",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null,
+      "doc": "Publish time E in epoch nanoseconds, absent on synthetic images."
+    },
+    {
+      "name": "timestampNs",
+      "type": "long",
+      "doc": "Transaction time T in epoch nanoseconds, receive time for synthetic images."
+    },
+    {
+      "name": "receivedTimestampNs",
+      "type": "long",
+      "doc": "Local socket-read receive time in Unix epoch nanoseconds."
+    },
+    {
+      "name": "venueSymbol",
+      "type": "string",
+      "doc": "Native perpetual symbol, e.g. BTCUSDT."
+    },
+    {
+      "name": "payload",
+      "type": [
+        {
+          "type": "record",
+          "name": "SnapshotPayload",
+          "fields": [
+            {
+              "name": "bids",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotBidLevel",
+                  "fields": [
+                    {
+                      "name": "price",
+                      "type": "double"
+                    },
+                    {
+                      "name": "size",
+                      "type": "double"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "asks",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotAskLevel",
+                  "fields": [
+                    {
+                      "name": "price",
+                      "type": "double"
+                    },
+                    {
+                      "name": "size",
+                      "type": "double"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "L2UpdatePayload",
+          "fields": [
+            {
+              "name": "changes",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "LevelChange",
+                  "fields": [
+                    {
+                      "name": "side",
+                      "type": {
+                        "type": "enum",
+                        "name": "BookSide",
+                        "symbols": [
+                          "Reserved0",
+                          "Buy",
+                          "Sell"
+                        ]
+                      }
+                    },
+                    {
+                      "name": "price",
+                      "type": "double"
+                    },
+                    {
+                      "name": "size",
+                      "type": "double",
+                      "doc": "Updated aggregate quantity at the price level. Zero removes the level."
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "TradePayload",
+          "fields": [
+            {
+              "name": "side",
+              "type": {
+                "type": "enum",
+                "name": "TradeSide",
+                "symbols": [
+                  "Reserved0",
+                  "Buy",
+                  "Sell"
+                ]
+              },
+              "doc": "Aggressor side, Sell when the buyer was maker."
+            },
+            {
+              "name": "price",
+              "type": "double"
+            },
+            {
+              "name": "size",
+              "type": "double"
+            },
+            {
+              "name": "tradeId",
+              "type": "string"
+            },
+            {
+              "name": "tradeType",
+              "type": [
+                "null",
+                "string"
+              ],
+              "default": null,
+              "doc": "Venue execution type X (e.g. MARKET)."
+            }
+          ]
+        }
+      ],
+      "doc": "Event-specific payload. The branch must agree with eventType."
+    }
+  ]
+}

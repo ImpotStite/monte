@@ -39,6 +39,7 @@ struct MetadataFile {
 /// `10^base_decimals`).
 const BASE_UNIT_VENUES: &[&str] = &[
     monte_venues::aftermath_perps::definition::VENUE,
+    monte_venues::aster::VENUE,
     monte_venues::atlas::VENUE,
     monte_venues::hyperliquid::VENUE,
     monte_venues::based::VENUE,

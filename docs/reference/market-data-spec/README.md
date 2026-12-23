@@ -115,6 +115,8 @@ nanoseconds:
 | Venue (stream) | Receive time (replay clock) | Venue time (`timestampNs` → `venue_timestamp_ns`) | Publish / message time (`eventTimestampNs`) |
 | --- | --- | --- | --- |
 | **HelloTrade** | `timestampNs` (recorder receive time) | `sourceTimestampNs` (0 when absent) | — (not archived separately) |
+| **Aster** perp — book (`depth@100ms`) | `receivedTimestampNs` | `T` (transaction time, ms → ns; minute images and empty invalidation snapshots use receive time) | `E` (publish time, ms → ns; `null` on synthetic images) |
+| **Aster** perp — trades (`trade`) | `receivedTimestampNs` | `T` (transaction time, ms → ns) | `E` (publish time, ms → ns) |
 | **ATLAS** — book (`order_book` + `bbo`) | `receivedTimestampNs` | `order_book` `timestamp` (ms) / `bbo` `T` (ms); empty unseed snapshots use `receivedTimestampNs` | — (not archived separately) |
 | **ATLAS** — trades (`trades`) | `receivedTimestampNs` | Trade `timestamp` (ms) | — (not archived separately) |
 | **Based** perp — book (`depth@0ms`) | `receivedTimestampNs` | `T` (Atlas matching-engine time; falls back to `E`; minute images use write time) | `E` (Based API publish time; `null` on minute images) |

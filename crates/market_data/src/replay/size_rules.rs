@@ -132,6 +132,7 @@ fn recorded(market_data_root: &Path, instrument: &str) -> Result<Option<Recorded
         return Ok(None);
     };
     let (stream, read): (&str, ReadRules) = match venue {
+        "ASTER" => ("aster/events", aster_rules),
         "AFPERPS" => ("afperps/order_events", afperps_rules),
         "KURU2" => ("kuru2/incremental", kuru2_rules),
         "KURU1" | "KURU" => ("kuru/incremental", kuru_rules),
@@ -333,6 +334,21 @@ fn atlas_rules(definition: &Value) -> Result<RecordedSizeRules> {
         size_units: Some(units_per_step(lot).unwrap_or(1.0 / lot)),
         min_notional,
         min_quantity,
+    })
+}
+
+/// Aster USD-M perpetuals: whole steps of `qty_step`. Supports markets with
+/// `qty_step > 1` (e.g. `10` or `100`) via fractional `size_units = 1.0 / step`.
+fn aster_rules(definition: &Value) -> Result<RecordedSizeRules> {
+    let step = decimal_field(definition, "qty_step")?.context("has no qty_step")?;
+    anyhow::ensure!(
+        step.is_finite() && step > 0.0,
+        "qty_step {step} is not a positive finite number"
+    );
+    Ok(RecordedSizeRules {
+        size_units: Some(units_per_step(step).unwrap_or(1.0 / step)),
+        min_notional: None,
+        min_quantity: None,
     })
 }
 
@@ -1057,6 +1073,26 @@ mod tests {
                 size_units: Some(0.01),
                 min_notional: Some(10.0),
                 min_quantity: Some(100.0),
+            }
+        );
+    }
+
+    #[test]
+    fn aster_rules_support_fractional_and_integer_qty_steps() {
+        assert_eq!(
+            aster_rules(&json!({"qty_step": "0.001"})).unwrap(),
+            RecordedSizeRules {
+                size_units: Some(1_000.0),
+                min_notional: None,
+                min_quantity: None,
+            }
+        );
+        assert_eq!(
+            aster_rules(&json!({"qty_step": "10"})).unwrap(),
+            RecordedSizeRules {
+                size_units: Some(0.1),
+                min_notional: None,
+                min_quantity: None,
             }
         );
     }

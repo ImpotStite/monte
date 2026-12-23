@@ -34,7 +34,9 @@ refresh immediately from the cleaned `Feed`.
   `tradeId` (`core:<seq>:<idx>`) shares `order_book`'s `updateId` sequence
   space, allowing the Engine to clean leading trades without double-subtracting
   book-first or `bbo`-first fills.
-- **Leave disabled** for `COINBASE`, `EXTENDED` (see
+- **Leave disabled** for `ASTER` (see
+  [Aster](../venues/market-data/aster.md#trades-and-book-alignment)),
+  `COINBASE`, `EXTENDED` (see
   [Extended](../venues/market-data/extended.md#trades-and-book-alignment)),
   `GATE` (see [Gate](../venues/market-data/gate.md#trades-and-book-alignment)),
   `HYPERLIQUID`, `KUCOIN` (see

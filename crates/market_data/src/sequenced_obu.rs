@@ -1134,7 +1134,10 @@ impl MarketRuntime {
         payload: LevelPayload<E>,
     ) -> Result<()> {
         let updates = if self.images_only {
-            image_updates(
+            if matches!(payload, LevelPayload::L2Update { .. }) {
+                bail!("unexpected delta on image stream");
+            }
+            crate::level_events::full_level_updates(
                 self.live.instrument_id(),
                 &payload,
                 live_timestamp_ns,
@@ -1208,43 +1211,6 @@ fn ondo_disconnect_unseeds_and_forgets_trade_sequence() {
     assert_eq!(last, None);
 }
 
-// Preserve the venue clock on each print even when LiveBatcher combines rows.
-// The flat wire variants only carry the envelope clock.
-fn image_updates<E>(
-    instrument: &monte_core::InstrumentId,
-    payload: &LevelPayload<E>,
-    venue_ns: i64,
-    received_ns: i64,
-) -> Result<Vec<crate::live_publish::LiveMarketDataUpdate>> {
-    use crate::replay::level_archive::{LevelEvent, LevelEventKind};
-    let kind = match payload {
-        LevelPayload::Snapshot { bids, asks } => LevelEventKind::Snapshot {
-            snapshot_kind: 0,
-            bids: bids.clone(),
-            asks: asks.clone(),
-        },
-        LevelPayload::Trade {
-            side, price, size, ..
-        } => LevelEventKind::Trade {
-            side: *side,
-            price: *price,
-            size: *size,
-            book_trade: true,
-            extra: Default::default(),
-        },
-        LevelPayload::L2Update { .. } => bail!("unexpected delta on image stream"),
-    };
-    let event = LevelEvent {
-        timestamp_ns: received_ns,
-        venue_timestamp_ns: crate::replay::venue_time(venue_ns, received_ns),
-        source_sequence: None,
-        kind,
-    };
-    Ok(crate::live_publish::live_updates_from_market_data_updates(
-        event.into_updates(instrument.clone())?,
-    ))
-}
-
 #[test]
 fn ondo_live_prints_preserve_common_venue_time_across_receipts() {
     use crate::live_publish::LiveMarketDataUpdate;
@@ -1256,7 +1222,9 @@ fn ondo_live_prints_preserve_common_venue_time_across_receipts() {
             trade_id: received.to_string(),
             extra: (),
         };
-        let updates = image_updates(&"ONDO.BTCUSDP".into(), &trade, 100, received).unwrap();
+        let updates =
+            crate::level_events::full_level_updates(&"ONDO.BTCUSDP".into(), &trade, 100, received)
+                .unwrap();
         let LiveMarketDataUpdate::Update(update) = &updates[0] else {
             panic!()
         };

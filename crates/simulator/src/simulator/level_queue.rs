@@ -152,6 +152,8 @@ impl QueueModel {
                 },
             )
             .map(Self::PendleLob),
+            // Aggregate trades may already be reflected in Aster depth.
+            SourceExchange::Aster => None,
             // Slipstream has dynamic fees, while Clmm assumes a static rate.
             SourceExchange::Slipstream
             | SourceExchange::DatabentoMbo(_)

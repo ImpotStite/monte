@@ -1449,6 +1449,18 @@ mod tests {
     }
 
     #[test]
+    fn aster_waits_for_a_snapshot_and_applies_only_depth_to_the_book() {
+        let aster = exchange("ASTER.BTCUSDTP");
+        assert_eq!(aster, SourceExchange::Aster);
+        assert!(!aster.is_onchain());
+        assert!(!aster.is_order_by_order());
+        assert!(!aster.caps_book_depth());
+        assert!(aster.feed_waits_for_a_snapshot());
+        assert!(!aster.trades_lead_the_book());
+        assert!(!aster.trades_lead_the_book_by_sequence());
+    }
+
+    #[test]
     fn atlas_uses_sequence_gated_trade_cleaning() {
         for instrument in ["ATLAS.BTCUSDTP", "ATLAS.ZROUSDT"] {
             let atlas = exchange(instrument);

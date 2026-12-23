@@ -156,6 +156,16 @@ impl<T> BookSync<T> {
         self.position.map(|position| position.last_update_id)
     }
 
+    /// The last diff waiting for a snapshot, before the bridge is known.
+    pub(crate) fn last_buffered_update_id(&self) -> Option<i64> {
+        self.buffer.back().map(|diff| diff.final_update_id)
+    }
+
+    /// A USD-M snapshot alone cannot establish continuity until a diff spans it.
+    pub(crate) fn linked(&self) -> bool {
+        self.position.is_some_and(|position| position.linked)
+    }
+
     /// Whether the book waits for a snapshot it has asked for.
     pub(crate) fn awaiting_snapshot(&self) -> bool {
         self.awaiting_snapshot

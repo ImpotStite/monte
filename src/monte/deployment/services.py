@@ -360,7 +360,14 @@ def validate_deployment(
             errors.append(f"duplicate recorder unit {service.unit_name}")
         seen_units.add(service.unit_name)
 
+        if service.binary == "aster_recorder" and len(service.instruments) > 100:
+            errors.append(
+                f"{service.name} exceeds the Aster limit of 100 markets "
+                "(two streams per market)."
+            )
+
         venue = {
+            "aster_recorder": "ASTER",
             "pendle_lob_recorder": "PENDLELOB",
             "kraken_futures_recorder": "KRAKEN",
         }.get(service.binary)

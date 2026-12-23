@@ -97,6 +97,25 @@ pub(crate) enum FeedAgeChange {
     },
 }
 
+// These feeds publish independent trades and incremental depth. Only depth
+// establishes book freshness, and only a full image repairs a missed level.
+fn independent_depth(instrument: &InstrumentId) -> bool {
+    matches!(
+        SourceExchange::from_instrument(instrument),
+        SourceExchange::Kalshi | SourceExchange::Aster
+    )
+}
+
+// External scalar-only channels can share a venue instrument ID. They
+// establish freshness from scalar packets and never receive depth.
+fn tracks_depth_freshness(market_data: &MarketDataEngine, instrument: &InstrumentId) -> bool {
+    independent_depth(instrument)
+        && !market_data
+            .feeds
+            .get(instrument)
+            .is_some_and(monte_feed::Feed::seed_on_scalar)
+}
+
 /// Mark the packet's feed stale or fresh by how old its data is on arrival:
 /// wall clock minus the time the data describes. That is the recorder's
 /// receive time, the packet's timestamp, for off-chain venues, and the
@@ -115,6 +134,12 @@ pub(crate) fn update_feed_age(
     let age_ns = now_ns.saturating_sub(block_ns.unwrap_or(packet.timestamp()));
     let (stale_limit_ns, fresh_limit_ns) = policy.stale_and_fresh_limits_ns(&instrument);
     let stale = if market_data.feed_is_stale(&instrument) {
+        // Overdue trades can make a feed stale, but only fresh depth
+        // can establish that the book has caught up.
+        if tracks_depth_freshness(market_data, &instrument) && !packet.updates_book_for(&instrument)
+        {
+            return None;
+        }
         age_ns >= fresh_limit_ns
     } else {
         age_ns > stale_limit_ns
@@ -255,12 +280,10 @@ impl FeedSequences {
         tracked.last_sequence = sequence;
         let feed = market_data.feeds.get(instrument)?;
         if missing == 0 {
-            // A missed Kalshi deletion can be at any price. Once valid, the
+            // A missed deletion can be at any price. Once valid, the
             // feed skips minute images, so keep accepting them until a full
             // book has repaired the gap.
-            tracked.recovery = if tracked.awaiting_book
-                && SourceExchange::from_instrument(instrument) == SourceExchange::Kalshi
-            {
+            tracked.recovery = if tracked.awaiting_book && independent_depth(instrument) {
                 BookRecovery::SnapshotOnly
             } else {
                 BookRecovery::AnyBookUpdate
@@ -531,6 +554,15 @@ impl FeedSilence {
         now_ns: u64,
     ) {
         let instrument = &envelope.meta.instrument;
+        // First contact starts the silence timer even for a trade-only
+        // subscriber. Only depth may reset it or advance the watermark
+        // used to check a delayed image's age.
+        let tracks_depth = tracks_depth_freshness(market_data, instrument);
+        let without_depth = tracks_depth
+            && !envelope
+                .packet
+                .as_ref()
+                .is_some_and(|p| p.updates_book_for(instrument));
         if envelope
             .packet
             .as_ref()
@@ -545,13 +577,27 @@ impl FeedSilence {
         let packet_ts_ns = envelope
             .packet
             .as_ref()
-            .filter(|_| !SourceExchange::from_instrument(instrument).is_onchain())
+            .filter(|_| !without_depth && !SourceExchange::from_instrument(instrument).is_onchain())
             .map(MarketDataPacket::timestamp);
         if let Some(feed) = self.feeds.get_mut(instrument) {
+            if without_depth {
+                feed.last_packet_order = PacketTimeOrder::New;
+                return;
+            }
             if feed.session.as_deref() != session {
                 feed.session = session.map(str::to_owned);
                 feed.last_packet_ts_ns = None;
             }
+            // A join or recovery image can arrive long after the depth it
+            // describes. Only the remaining silence interval is available.
+            let use_depth_time = tracks_depth
+                && (feed.last_packet_ts_ns.is_none()
+                    || envelope.packet.as_ref().is_some_and(|packet| {
+                        packet
+                            .updates()
+                            .iter()
+                            .any(MarketDataUpdate::is_recorder_book_snapshot)
+                    }));
             if let Some(ts) = packet_ts_ns {
                 if let Some(prev) = feed.last_packet_ts_ns {
                     match ts.cmp(&prev) {
@@ -569,7 +615,11 @@ impl FeedSilence {
                 feed.last_packet_ts_ns = Some(ts);
             }
             feed.last_packet_order = PacketTimeOrder::New;
-            feed.last_heard_ns = now_ns;
+            feed.last_heard_ns = if use_depth_time {
+                now_ns.min(packet_ts_ns.unwrap_or(now_ns))
+            } else {
+                now_ns
+            };
             feed.silent = false;
             return;
         }

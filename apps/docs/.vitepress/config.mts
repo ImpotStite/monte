@@ -425,6 +425,7 @@ const config = withMermaid({
               { text: "Crystal", link: "/venues/market-data/crystal" },
               { text: "Aero Slipstream (SLIPSTREAM)", link: "/venues/market-data/slipstream" },
               { text: "Aftermath Perps (AFPERPS)", link: "/venues/market-data/aftermath-perps" },
+              { text: "Aster", link: "/venues/market-data/aster" },
               { text: "ATLAS", link: "/venues/market-data/atlas" },
               { text: "Based (Atlas)", link: "/venues/market-data/based" },
               { text: "Binance", link: "/venues/market-data/binance" },
