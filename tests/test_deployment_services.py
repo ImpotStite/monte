@@ -1514,6 +1514,7 @@ class DeploymentServicesTests(unittest.TestCase):
         # would otherwise hide instruments whose files are on this host.
         self.assertIn("--status closed_local", script)
         self.assertIn("--status upload_pending", script)
+        self.assertIn("--status uploading", script)
         self.assertIn('--catalog-root "$DISCOVERY_ROOT"', script)
         self.assertIn('DISCOVERY_ROOT="$CATALOG_ROOT"', script)
         # A failed instrument skips; computed rows still upload, and the
