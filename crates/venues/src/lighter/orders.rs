@@ -41,7 +41,7 @@
 mod settle;
 mod updates;
 
-use super::signing::LighterSigner;
+use super::signing::{LighterSigner, PrecomputedCommitment, refill::Refill};
 use super::tx::{SignedTx, TimeInForce, Tx, TxContext};
 use super::units::MarketUnits;
 use crate::worker::{Stamp, VenueEvent};
@@ -401,6 +401,32 @@ impl LighterOrders {
     pub(crate) fn needs_precompute(&self) -> bool {
         self.keys.iter().any(|key| key.signer.needs_precompute())
     }
+    pub(super) fn start_refill(&mut self, refill: &mut Refill) -> Result<(), String> {
+        for (index, key) in self.keys.iter_mut().enumerate() {
+            if key.signer.needs_precompute() {
+                return refill.start(index, &mut key.signer);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_refill(&mut self, key: usize, item: PrecomputedCommitment) {
+        self.keys[key].signer.install(item);
+    }
+
+    /// Pick up a completed refill even when commands continuously win select.
+    pub(super) fn take_for_flush(
+        &mut self,
+        refill: &mut Refill,
+        key: usize,
+        now: Timestamp,
+    ) -> Result<Option<OutgoingBatch>, String> {
+        if let Some((destination, item)) = refill.try_next()? {
+            self.finish_refill(destination, item);
+        }
+        self.take_for(key, now)
+    }
+
     pub(crate) fn precompute_one(&mut self) -> Result<bool, String> {
         for key in &mut self.keys {
             if key.signer.precompute_one()? {

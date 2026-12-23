@@ -37,7 +37,7 @@ mod recovery;
 mod rest;
 
 use super::orders::{CancelAction, LighterOrders, OutgoingBatch, SendReply, SendReplyView};
-use super::signing::LighterSigner;
+use super::signing::{LighterSigner, refill::Refill};
 use super::tx::{TxContext, auth_token};
 use super::units::MarketUnits;
 use super::{MarketDefinition, MarketKind};
@@ -300,6 +300,7 @@ fn start(
     };
     while orders.precompute_one()? {}
     Ok(Session {
+        refill: Refill::new()?,
         websocket_url: config.websocket_url,
         rest,
         limits,
@@ -435,6 +436,7 @@ where
 }
 
 struct Session {
+    refill: Refill,
     taker: Option<TakerConnection>,
     websocket_url: String,
     rest: Rest,
@@ -516,7 +518,7 @@ impl Session {
                 .sent_at
                 .front()
                 .map(|(_, at)| *at + SEND_REPLY_TIMEOUT);
-            let needs_precompute = self.orders.needs_precompute();
+            let needs_precompute = !self.refill.busy() && self.orders.needs_precompute();
             tokio::select! {
                 biased;
                 command = self.commands.recv() => match command {
@@ -577,8 +579,15 @@ impl Session {
                         return end;
                     }
                 }
+                result = self.refill.next() => match result {
+                    Ok((key, item)) => self.orders.finish_refill(key, item),
+                    Err(error) => return SessionEnd::Fatal {
+                        error: ExecutionError::new(error),
+                        connected: true,
+                    },
+                },
                 _ = tokio::task::yield_now(), if needs_precompute => {
-                    if let Err(error) = self.orders.precompute_one() {
+                    if let Err(error) = self.orders.start_refill(&mut self.refill) {
                         return SessionEnd::Fatal {
                             error: ExecutionError::new(error),
                             connected: true,
@@ -773,7 +782,7 @@ impl Session {
             }
             while let Some(batch) =
                 self.orders
-                    .take_for(key, now_timestamp_ns())
+                    .take_for_flush(&mut self.refill, key, now_timestamp_ns())
                     .map_err(|error| SessionEnd::Fatal {
                         error: ExecutionError::new(error),
                         connected: true,

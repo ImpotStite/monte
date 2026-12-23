@@ -3008,6 +3008,41 @@ fn split_orders() -> LighterOrders {
 }
 
 #[test]
+fn flush_consumes_ready_refill_before_signing_queued_order() {
+    let mut o = orders();
+    let (mut refill, finish) = super::signing::refill::Refill::controlled();
+    o.start_refill(&mut refill).unwrap();
+    o.submit(&submit("maker", Side::Buy, 0.0098, 2500.), NOW).unwrap();
+    finish();
+    assert!(o.take_for_flush(&mut refill, 0, NOW).unwrap().is_some());
+    assert!(!refill.busy());
+    // A refill installed after signing would leave one unused entry.
+    let mut missing = 0;
+    while o.precompute_one().unwrap() {
+        missing += 1;
+    }
+    assert_eq!(missing, super::signing::PRECOMPUTE_POOL_SIZE);
+}
+
+#[tokio::test]
+async fn split_refill_replenishes_only_the_depleted_taker() {
+    let mut o = split_orders();
+    while o.precompute_one().unwrap() {}
+    o.submit(&ioc("taker", Side::Buy, 0.0102, 2500.), NOW).unwrap();
+    assert!(o.take_for(1, NOW).unwrap().is_some());
+    assert!(!o.signer().needs_precompute());
+    assert!(o.needs_precompute());
+
+    let mut refill = super::signing::refill::Refill::new().unwrap();
+    o.start_refill(&mut refill).unwrap();
+    let (key, item) = refill.next().await.unwrap();
+    assert_eq!(key, 1);
+    o.finish_refill(key, item);
+    assert!(!o.needs_precompute());
+    assert!(!o.signer().needs_precompute());
+}
+
+#[test]
 fn split_keys_keep_cancels_after_their_placements_and_isolate_nonce_failures() {
     let mut o = split_orders();
     let mut gtc = submit("gtc", Side::Sell, 0.0102, 2500.);

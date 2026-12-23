@@ -34,6 +34,8 @@
 //! The official signer (`lighter-go`, through `poseidon_crypto`) draws `k`
 //! uniformly from Go's `crypto/rand`; the venue cannot tell the two apart.
 
+pub(super) mod refill;
+
 use goldilocks_crypto::{AffinePoint, Fp5Element, Goldilocks, Point, ScalarField};
 use num_bigint::BigUint;
 use poseidon_hash::hash_to_quintic_extension;
@@ -315,14 +317,17 @@ pub(crate) const PRECOMPUTE_POOL_SIZE: usize = 16;
 /// Separates precomputed counter-hedged nonces from message-hedged nonces.
 const PRECOMPUTE_NONCE_DOMAIN: &[u8] = b"monte/lighter/precomputed-schnorr-nonce/v1";
 
-struct PrecomputedCommitment {
-    nonce: [u8; ELEMENT_BYTES],
+type Nonce = Box<zeroize::Zeroizing<[u8; ELEMENT_BYTES]>>;
+
+pub(super) struct PrecomputedCommitment {
+    nonce: Nonce,
     r_encoded: Fp5Element,
 }
 
-impl Drop for PrecomputedCommitment {
-    fn drop(&mut self) {
-        self.nonce.zeroize();
+impl PrecomputedCommitment {
+    fn compute(nonce: Nonce) -> Self {
+        let r_encoded = canonicalize_fp5(mul_generator(&nonce).encode());
+        Self { nonce, r_encoded }
     }
 }
 
@@ -427,6 +432,17 @@ impl LighterSigner {
         if self.precomputed.len() >= PRECOMPUTE_POOL_SIZE {
             return Ok(false);
         }
+        let nonce = self.next_precompute_nonce()?;
+        self.install(PrecomputedCommitment::compute(nonce));
+        Ok(true)
+    }
+
+    pub(super) fn install(&mut self, item: PrecomputedCommitment) {
+        debug_assert!(self.needs_precompute());
+        self.precomputed.push_back(item);
+    }
+
+    fn next_precompute_nonce(&mut self) -> Result<Nonce, String> {
         let mut fresh = [0u8; 32];
         getrandom::fill(&mut fresh)
             .map_err(|error| format!("no randomness from the OS to precompute with: {error}"))?;
@@ -434,11 +450,7 @@ impl LighterSigner {
         self.precompute_counter = self.precompute_counter.wrapping_add(1);
         let nonce = precomputed_nonce(&self.secret, &self.precompute_seed, counter, &fresh);
         fresh.zeroize();
-        let nonce = nonce?;
-        let r_encoded = canonicalize_fp5(mul_generator(&nonce).encode());
-        self.precomputed
-            .push_back(PrecomputedCommitment { nonce, r_encoded });
-        Ok(true)
+        Ok(Box::new(zeroize::Zeroizing::new(nonce?)))
     }
 
     /// Sign a transaction's 40-byte message hash. An error is fatal: the OS
