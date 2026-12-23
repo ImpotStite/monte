@@ -15,7 +15,7 @@ Live trading on Polymarket CLOB prediction-market outcome tokens using EIP-712 C
 | **Position & margin** | Spot outcome shares: starting position is `CONDITIONAL` share balance (`GET /balance-allowance`) minus `target_base_quantity`; collateral is USDC/pUSD (`COLLATERAL`) |
 | **Startup** | Verifies instrument, `token_id`, and `tick_size` against `/book` and `/markets/{condition_id}`; cancels own market via `/cancel-market-orders`; resting orders in another market stop startup |
 | **Shutdown** | `DELETE /cancel-market-orders` scoped to `(condition_id, token_id)` (if resting orders remain); waits `shutdown_grace_secs` (`10` s) |
-| **Dead-man switch** | `POST /v1/heartbeats` every `5` s when `enable_heartbeats: true` |
+| **Dead-man switch** | `POST /v1/heartbeats` every `5` s unless `enable_heartbeats: false` |
 | **Reconnect & recovery** | Rejects submits while reconnecting; reconnects User WS, cancels resting orders on the market, polls `GET /data/trades`, `GET /data/order/{id}`, and `CONDITIONAL` share balance until settled |
 | **Market data** | [Polymarket Market Data](../market-data/polymarket.md) |
 
@@ -74,7 +74,7 @@ Shutdown:
 | Event | Behavior |
 | --- | --- |
 | **Graceful shutdown** | Sends `DELETE /cancel-market-orders` scoped to `(condition_id, token_id)` if resting orders remain; waits `shutdown_grace_secs` (`10` s) |
-| **Dead-man switch** | `POST /v1/heartbeats` every `5` s when `enable_heartbeats: true` |
+| **Dead-man switch** | `POST /v1/heartbeats` every `5` s unless `enable_heartbeats: false` |
 | **Fatal / drop sweep** | Sends best-effort `DELETE /cancel-market-orders` for `(condition_id, token_id)` |
 
 ## Failures and Recovery
@@ -121,7 +121,7 @@ Shutdown:
 | `funder_address` | Smart wallets | — | `0x...` funder/deposit wallet address; required when `signature_type != "eoa"` |
 | `builder_code` | No | *(none)* (`0x00…00`) | Optional `0x`-prefixed 64-hex-char `bytes32` builder attribution code included in signed V2/V3 orders (`Order.builder`) |
 | `use_exchange_v3` | No | `false` | Sign against Protocol V2 `ExchangeV3` (domain version `"3"`) instead of CTF Exchange V2 (`"2"`) |
-| `enable_heartbeats` | No | `false` | Send `POST /v1/heartbeats` every 5 s |
+| `enable_heartbeats` | No | `true` | Send `POST /v1/heartbeats` every 5 s |
 | `api_key_env` | No | `"POLYMARKET_API_KEY"` | Env var holding `POLY_API_KEY` UUID |
 | `api_secret_env` | No | `"POLYMARKET_API_SECRET"` | Env var holding L2 HMAC base64 secret |
 | `api_passphrase_env` | No | `"POLYMARKET_API_PASSPHRASE"` | Env var holding `POLY_PASSPHRASE` |

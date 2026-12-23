@@ -116,6 +116,10 @@ pub fn build_polymarket_live_venue(
         crate::wallet_lock::claim_polymarket_account(&funder_addr)?;
     }
 
+    let enable_heartbeats = venue.enable_heartbeats.unwrap_or(true);
+    if !enable_heartbeats {
+        eprintln!("warning: Polymarket heartbeats disabled, resting orders can outlive the process");
+    }
     let (live, info) = connect_polymarket_live_venue(PolymarketLiveConfig {
         instrument,
         token_id,
@@ -126,7 +130,7 @@ pub fn build_polymarket_live_venue(
         private_key_hex,
         credentials,
         use_exchange_v3: venue.use_exchange_v3.unwrap_or(false),
-        enable_heartbeats: venue.enable_heartbeats.unwrap_or(false),
+        enable_heartbeats,
         builder_code: venue.builder_code.clone(),
         rest_url_override: None,
         ws_url_override: None,

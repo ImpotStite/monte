@@ -45,7 +45,7 @@ pub struct PolymarketVenueConfig {
     #[serde(default)]
     pub use_exchange_v3: Option<bool>,
     /// Enable automatic `POST /v1/heartbeats` every 5 s (Polymarket's server-side
-    /// dead-man's switch). Defaults to `false`.
+    /// dead-man's switch). Defaults to `true`.
     #[serde(default)]
     pub enable_heartbeats: Option<bool>,
     /// How long graceful shutdown waits for cancels to be confirmed.
