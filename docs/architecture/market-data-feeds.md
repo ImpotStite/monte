@@ -19,11 +19,10 @@
   `LEVEL_UPDATES_TO_SEED` level updates, never proven complete.
 - **Core NATS is at-most-once.** A dropped message, an unparseable envelope,
   or a consumer bug desynchronizes a book, and on an order-keyed book can
-  leave a phantom order. The viewer's next book snapshot repairs it within 60
-  seconds; the live strategy ignores snapshots once seeded, so nothing repairs
-  its book until the recorder restarts and its new session re-seeds the feed.
-- **Not built yet:** level venues never re-seed, and a sequence gap is held
-  for 10 seconds but never resynced.
+  leave a phantom order. The viewer applies each recorder book snapshot.
+  A live strategy skips periodic recorder images while its feed is valid
+  in the same publisher session. It still applies venue snapshots on level
+  feeds. See [Two kinds of snapshot](#two-kinds-of-snapshot).
 
 What each venue sends: [Market Data](../concepts/market-data.md). When a feed
 may be traded on: [Feed Validity](feed-validity.md). Update taxonomy:
@@ -89,30 +88,45 @@ order it already knows about.
 
 ## Two kinds of snapshot
 
-Both arrive as a `BookSnapshot` update and are easy to confuse. A recorder's
-book snapshot is the one whose source event type is its venue's
-`OrderBookSnapshot` (`MarketDataUpdate::is_recorder_book_snapshot`).
+Both kinds carry a `BookSnapshot` payload. The live runtime uses the
+**source event type** to decide whether to apply it. The same level feed can
+send both kinds.
 
-| | Book snapshot | Venue snapshot |
+| Live update | How to publish it | What a live strategy does |
 | --- | --- | --- |
-| Produced by | our order-keyed recorders (on-chain `venue.live_snapshot()` and Databento MBO) | the venue itself; also the Binance, Bybit, CDC, Gate, Kraken, KuCoin, and Polymarket recorders' own book images (below) |
-| Venues | order-keyed only | level venues |
-| Cadence | every round UTC minute, plus when recording starts and when a market joins | per venue; see [What a recorder's listeners receive](venue-book-messages.md#what-a-recorders-listeners-receive) |
-| Purpose | seed and resync a consumer | that venue's normal way of publishing a book |
+| Recorder book snapshot | For a periodic image built from the recorder's local book, use `MarketDataUpdate::recorder_book_snapshot` (`GenericSourceEventType::RecorderBookSnapshot`). Some order-by-order venues have their own `OrderBookSnapshot` type. | Accepts it to seed a feed or reseed after a publisher restart. Skips it while the feed is valid in the same session. |
+| Venue snapshot | For a level book supplied by the venue, including an initial or recovery image built from a REST snapshot and bridging diffs, use `MarketDataUpdate::book_snapshot` (`GenericSourceEventType::BookSnapshot`). | Replaces the level book even when the feed is valid. A seeded order-by-order feed rejects unexpected venue snapshots. |
 
-- Binance's recorder publishes its REST snapshot on start and after a lost
-  diff, and an image of its book every round UTC minute; Bybit's publishes its
-  merged book whole when it starts and when a depth deeper than 1 restarts,
-  and an image every round UTC minute; CDC's, Gate's, Kraken's, KuCoin's, and
-  Polymarket's likewise publish minute book images. All of these go out as
-  venue snapshots.
-- A book snapshot is published **in band**, on the instrument's own subject,
-  through the same sink as the block deltas around it
-  (`onchain/engine.rs`, `sink.publish(...)` for both). NATS keeps per-subject
-  order, so it cannot rewind a book. There is no separate snapshot subject on
-  the live path.
-- The archive differs: book snapshots go to their own snapshot stream, one
-  segment per window, so a replay can seed near any start time.
+Use `MarketDataUpdate::is_recorder_book_snapshot()` to recognize both generic
+and venue-specific recorder book snapshots. An **empty invalidation marker**
+on a level feed must reach a consumer that still considers its book valid.
+Send it as an ordinary empty `BookSnapshot`. Marking it as
+`RecorderBookSnapshot` would let that consumer skip it.
+
+For example, Binance diff depth publishes its initial and recovery books as
+venue snapshots. It marks periodic live images as `RecorderBookSnapshot`.
+Binance partial depth sends venue snapshots on every update. Some older
+level recorders still encode their periodic images as venue snapshots, so
+consumers apply those images even on valid feeds.
+
+Live book snapshots travel **in band** on the instrument's NATS subject,
+in order with its deltas. Off-chain synthetic images carry the receive time
+of the last venue book update applied to the book, so a timer cannot refresh
+a stale feed. See [Feed Validity](feed-validity.md).
+
+When trades arrive independently of depth, consumers should track book
+freshness separately. A trade can arrive just before the silence deadline
+or after the book has gone stale. Process the trade without resetting the
+deadline or clearing the stale hold. A late subscriber might see a fresh
+trade first, followed by a minute image of old depth. Check the age of that
+image against the wall clock using its last venue book receipt. Using
+the trade timestamp as the book watermark can bypass the age check.
+
+Archive layout and replay tagging depend on the venue. Order-by-order
+recorders write a separate snapshot stream with one segment per window.
+Level recorders can write periodic images in the events stream at image
+creation time. Replay uses these images to seed near the requested start
+and can retain the ordinary `BookSnapshot` type.
 
 ## Initializing a feed
 
@@ -141,6 +155,21 @@ no-op.
   created since it started: too thin (missing resting liquidity), and usually
   too wide (an artificially large bid-ask spread), because the levels nearest
   the touch (best bid and ask) are the ones already resting.
+
+### Joining REST snapshots to incremental depth
+
+When a recorder buffers diffs during a REST request, the first diff that
+links the snapshot to the stream establishes continuity. If it arrives
+twice, the second copy still refers to the same predecessor. Suppress the
+duplicate before checking the next link. Preserve the first bridge even
+when its final ID equals the snapshot ID if the venue requires that link.
+Use the same rules at startup and when rebuilding after a gap.
+
+Per-market backoff alone cannot enforce a shared REST quota. Budget the
+weight of all initial snapshots and retries together, reserve capacity for
+other endpoints, and account for other processes sharing the quota. On a
+throttle response, defer new requests across the affected markets for
+`Retry-After` while continuing to buffer WebSocket updates.
 
 ### How each venue seeds
 
@@ -222,16 +251,24 @@ forever: the add was applied and the cancel never was.
 
 - **Viewer**: the next book snapshot replaces the feed wholesale, bounding
   the damage to 60 seconds, with no signal that it happened.
-- **Live strategy**: ignores book snapshots once a feed is seeded, so nothing
-  repairs its book. What it does detect is in
-  [Feed Validity](feed-validity.md).
+- A **live strategy** skips periodic recorder images while it considers the
+  feed valid. An undetected error can therefore persist. See
+  [Feed Validity](feed-validity.md) for the checks that trigger recovery.
+
+For new incremental level feeds that skip periodic images while valid,
+require a nonempty full image after a publisher sequence gap. For example,
+if NATS loses a best-bid deletion, later ask updates leave the obsolete bid
+in place even after the hold timer expires. Keep the feed invalid so it
+accepts the next full image. The recorder may still have a correct book
+and a continuous venue sequence, so waiting for a venue reconnect can
+leave the consumer wrong indefinitely.
 
 ## Not implemented yet
 
 Known gaps, in planned order.
 
-**Level venues never re-seed.** Coinbase, OKX and Lighter publish a snapshot
-only when their recorder subscribes, so a consumer that joins later never
+**Late joins on subscribe-only streams.** Coinbase, OKX and Lighter publish
+a venue snapshot only when their recorder subscribes. A consumer that joins later never
 holds a book it can prove complete, only one that has seen enough level
 updates to stand in for it. The fix is either a recorder republishing a
 snapshot on a timer (as the order-keyed ones do every minute) or moving those
@@ -241,11 +278,12 @@ neither is worth its overhead yet. Bybit's recorder does republish every
 minute, but its feed still seeds from level updates while its recordings from
 before 2026-10-29, which carry no image, are replayed.
 
-**No resync after a gap.** The live strategy detects a `publisher_sequence`
-gap but only holds the feed for 10 seconds; it does not re-seed. A
-`publisher_session_id` change (a recorder restart) restarts the tracking and
-re-seeds the feed from the new session's first recorder book snapshot (see
-[Gapped](feed-validity.md#gapped)).
+**A sequence gap does not guarantee a full resync.** A gap in
+`publisher_sequence` starts a 10-second hold. Most book feeds can recover
+on a subsequent qualifying update without waiting for a full book. A
+publisher restart lets the new session's first recorder book snapshot
+reseed the feed even if the old book was valid. On level feeds a nonempty
+venue snapshot can also reseed it. See [Gapped](feed-validity.md#gapped).
 
 **Durable transport: considered, not chosen.** Sequence gaps measure at zero
 today, the live path is latency sensitive, and durability would not address
