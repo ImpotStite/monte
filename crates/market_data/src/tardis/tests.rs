@@ -676,29 +676,19 @@ async fn cross_colo_tardis_fallback_shifts_coinbase_receive_timestamps_for_tok()
     );
 }
 
-#[tokio::test]
-async fn mid_day_seed_snapshot_does_not_leak_future_delta() {
-    let tmp = TempDir::new("midday-no-lookahead");
+async fn replay_midday_book(
+    tag: &str,
+    l2_csv: &str,
+    write_start_ns: i64,
+    write_end_ns: i64,
+) -> Vec<monte_engine::MarketDataPacket> {
+    let tmp = TempDir::new(tag);
     let datasets_root = tmp.0.join("datasets");
     let market_data_root = tmp.0.join("market_data");
 
-    let day_start_us: i64 = 1_796_083_200_000_000;
-    let write_start_ns = (day_start_us + 10_000_000) * 1_000;
-    let write_end_ns = (day_start_us + 30_000_000) * 1_000;
-
-    // Pre-window bid is 100.0 @ 5.0; future delta at t+15s changes bid to 100.0 @ 9.0.
-    // The seed snapshot at write_start_ns MUST still show 5.0, not 9.0.
-    let l2_csv = format!(
-        "exchange,symbol,timestamp,local_timestamp,is_snapshot,side,price,amount\n\
-         binance,BTCUSDT,{t0},{t0},true,bid,100.0,5.0\n\
-         binance,BTCUSDT,{t0},{t0},true,ask,101.0,4.0\n\
-         binance,BTCUSDT,{t15},{t15},false,bid,100.0,9.0\n",
-        t0 = day_start_us + 1_000_000,
-        t15 = day_start_us + 15_000_000,
-    );
     write_gz(
         &datasets_root.join("binance/incremental_book_L2/2026/12/01/BTCUSDT.csv.gz"),
-        &l2_csv,
+        l2_csv,
     );
 
     let def = MarketDefinition {
@@ -724,13 +714,33 @@ async fn mid_day_seed_snapshot_does_not_leak_future_delta() {
     run_backfill(config).await.unwrap();
 
     let reader = HistoricalMarketDataReader::new(Some(market_data_root)).unwrap();
-    let packets = reader
+    reader
         .load_packets(
             &InstrumentId::new("BINANCE.BTCUSDT"),
             write_start_ns as u64,
             write_end_ns as u64,
         )
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test]
+async fn mid_day_seed_snapshot_does_not_leak_future_delta() {
+    let day_start_us: i64 = 1_796_083_200_000_000;
+    let write_start_ns = (day_start_us + 10_000_000) * 1_000;
+    let write_end_ns = (day_start_us + 30_000_000) * 1_000;
+
+    // Pre-window bid is 100.0 @ 5.0; future delta at t+15s changes bid to 100.0 @ 9.0.
+    // The seed snapshot at write_start_ns MUST still show 5.0, not 9.0.
+    let l2_csv = format!(
+        "exchange,symbol,timestamp,local_timestamp,is_snapshot,side,price,amount\n\
+         binance,BTCUSDT,{t0},{t0},true,bid,100.0,5.0\n\
+         binance,BTCUSDT,{t0},{t0},true,ask,101.0,4.0\n\
+         binance,BTCUSDT,{t15},{t15},false,bid,100.0,9.0\n",
+        t0 = day_start_us + 1_000_000,
+        t15 = day_start_us + 15_000_000,
+    );
+    let packets =
+        replay_midday_book("midday-no-lookahead", &l2_csv, write_start_ns, write_end_ns).await;
 
     let first_snap = packets
         .iter()
@@ -979,10 +989,6 @@ fn rotation_gap_at_a_window_edge_needs_no_fallback() {
 
 #[tokio::test]
 async fn mid_day_seed_snapshot_precedes_future_full_snapshot() {
-    let tmp = TempDir::new("mid-day-full-snap");
-    let datasets_root = tmp.0.join("datasets");
-    let market_data_root = tmp.0.join("market_data");
-
     // 2026-12-01 00:00:00 UTC.
     // Pre-window snapshot at +1s (bid=100.0), write window [10s, 30s),
     // first in-window L2 batch is a FULL snapshot (is_snapshot=true) at +15s (bid=200.0).
@@ -999,41 +1005,8 @@ async fn mid_day_seed_snapshot_precedes_future_full_snapshot() {
         t0 = day_start_us + 1_000_000,
         t15 = day_start_us + 15_000_000,
     );
-    write_gz(
-        &datasets_root.join("binance/incremental_book_L2/2026/12/01/BTCUSDT.csv.gz"),
-        &l2_csv,
-    );
-
-    let def = MarketDefinition {
-        schema_version: DEFINITION_SCHEMA_VERSION,
-        instrument: "BINANCE.BTCUSDT".to_owned(),
-        tardis_exchange: TardisExchange::Binance,
-        tardis_symbol: "BTCUSDT".to_owned(),
-        kind: MarketKind::Spot,
-        base: Some("BTC".to_owned()),
-        quote: Some("USDT".to_owned()),
-    };
-    let config = BackfillConfig::for_definition(
-        market_data_root.join("tardis"),
-        format!("file://{}", datasets_root.display()),
-        write_start_ns,
-        write_end_ns,
-        Some(Duration::from_secs(900)),
-        def,
-        false,
-        false,
-    )
-    .unwrap();
-    run_backfill(config).await.unwrap();
-
-    let reader = HistoricalMarketDataReader::new(Some(market_data_root)).unwrap();
-    let packets = reader
-        .load_packets(
-            &InstrumentId::new("BINANCE.BTCUSDT"),
-            write_start_ns as u64,
-            write_end_ns as u64,
-        )
-        .unwrap();
+    let packets =
+        replay_midday_book("mid-day-full-snap", &l2_csv, write_start_ns, write_end_ns).await;
 
     let snaps: Vec<_> = packets
         .iter()

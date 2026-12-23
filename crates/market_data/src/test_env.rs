@@ -53,6 +53,33 @@ const RECORDER_DEFAULTS: &[(&str, Option<&str>)] = &[
     (crate::recorder_websocket::RECONNECT_LIMIT_ENV, Some("0")),
 ];
 
+/// A recorder claims its archive once. Reloading its configuration while
+/// the lock is held must succeed without trying to claim it again.
+#[track_caller]
+pub(crate) fn startup_and_reload<T>(
+    load: impl Fn() -> anyhow::Result<T>,
+    archive: impl Fn(&T) -> &Path,
+) -> (T, T) {
+    let startup = load().expect("startup config");
+    crate::archive_lock::claim(archive(&startup)).expect("startup claims the archive");
+    let reloaded = load().expect("reload while this process holds the archive");
+    assert_eq!(archive(&startup), archive(&reloaded));
+    (startup, reloaded)
+}
+
+#[track_caller]
+pub(crate) fn assert_event_schema<T>(
+    schema: &str,
+    events: impl IntoIterator<Item = T>,
+    encode: impl Fn(T, i64) -> apache_avro::types::Value,
+) {
+    let schema = apache_avro::Schema::parse_str(schema).unwrap();
+    for (sequence, event) in events.into_iter().enumerate() {
+        let value = encode(event, sequence as i64);
+        assert!(value.validate(&schema), "event {sequence}: {value:?}");
+    }
+}
+
 /// For tests that construct a recorder directly. Hold through the run since
 /// startup reads the NATS address, then the run loop reads refresh and
 /// reconnect settings. Another test's NATS server accepts only one client.
@@ -598,6 +625,23 @@ where
     })
 }
 
+/// Check the reason for stopping so an unrelated startup error or the
+/// harness timeout cannot satisfy a disconnect test.
+#[track_caller]
+pub(crate) fn assert_recorder_stops<F>(
+    runtime: &tokio::runtime::Runtime,
+    run: impl FnOnce() -> F,
+    expected: &str,
+) where
+    F: std::future::Future<Output = anyhow::Result<()>>,
+{
+    let error = run_until_done(runtime, run).expect_err("recorder should stop");
+    assert!(
+        error.to_string().contains(expected),
+        "expected {expected}, got {error:#}"
+    );
+}
+
 pub(crate) fn captured_envelopes(
     payloads: &Mutex<Vec<Vec<u8>>>,
     instrument: &str,
@@ -734,4 +778,60 @@ pub(crate) fn assert_live_replay_equivalence(
         live_engine.on_after_packet();
         replay_engine.on_after_packet();
     }
+}
+
+pub(crate) async fn assert_recent_block_verification<V: crate::onchain::OnchainVenue>(
+    number: u64,
+    setup: impl FnOnce(String) -> (V, V::State),
+) {
+    use crate::onchain::BlockRef;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let server_hits = Arc::clone(&hits);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            server_hits.fetch_add(1, Ordering::SeqCst);
+            let body = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"boom"}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+        }
+    });
+
+    let (venue, mut state) = setup(format!("http://{addr}"));
+
+    let old = BlockRef {
+        number,
+        hash: format!("0x{:064x}", number),
+        timestamp_ns: 1_700_000_000_000_000_000,
+    };
+    venue.verify(&mut state, &old).await.unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "old block must not hit RPC");
+
+    let now_ns = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    )
+    .unwrap();
+    let recent = BlockRef {
+        number,
+        hash: format!("0x{:064x}", number),
+        timestamp_ns: now_ns,
+    };
+    venue.verify(&mut state, &recent).await.unwrap();
+    assert!(
+        hits.load(Ordering::SeqCst) > 0,
+        "recent block must attempt RPC and swallow errors non-fatally"
+    );
+    server.abort();
 }

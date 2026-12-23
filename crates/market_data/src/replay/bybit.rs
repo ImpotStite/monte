@@ -85,30 +85,17 @@ fn market_dir(market_data_root: &Path, instrument: &InstrumentId) -> Result<Path
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::replay::recorded_markets::write_legacy_market;
     use serde_json::json;
 
     #[test]
     fn a_sidecar_names_a_market_recorded_before_headers() {
-        let root = std::env::temp_dir().join(format!("bybit_sidecar_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        write_legacy_market(
-            &root.join("bybit/linear/events/MONUSDT"),
+        crate::replay::recorded_markets::assert_legacy_market_dir(
             "bybit",
+            "bybit/linear/events/MONUSDT",
             "BYBIT.MONUSDTP",
             json!({"category": "perp", "symbol": "MONUSDT"}),
-            json!({}),
+            &["BYBIT.MONUSDT", "BYBIT_PERP.MONUSDT"],
+            market_dir,
         );
-        assert_eq!(
-            market_dir(&root, &InstrumentId::from("BYBIT.MONUSDTP")).unwrap(),
-            root.join("bybit/linear/events/MONUSDT")
-        );
-        for other in ["BYBIT.MONUSDT", "BYBIT_PERP.MONUSDT"] {
-            assert!(
-                market_dir(&root, &InstrumentId::from(other)).is_err(),
-                "{other} should not resolve"
-            );
-        }
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

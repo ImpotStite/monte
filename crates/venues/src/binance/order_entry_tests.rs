@@ -1209,55 +1209,9 @@ fn every_request_is_timed_sent_or_not() {
 
 #[test]
 fn perp_modify_sends_total_orig_qty_and_handles_racing_pre_modify_fills() {
-    use super::orders::{BinanceOrders, classify_reject};
-    use super::signing::BinanceSigner;
-    use super::units::OrderUnits;
-    use super::MarketDefinition;
+    use super::orders::classify_reject;
 
-    let def = MarketDefinition {
-        schema_version: 2,
-        instrument: "BINANCE.BTCUSDTP".into(),
-        category: Category::Perp,
-        symbol: "BTCUSDT".into(),
-        base: "BTC".into(),
-        quote: "USDT".into(),
-        tick_size: "0.10".into(),
-        step_size: "0.001".into(),
-        min_qty: Some("0.001".into()),
-        min_notional: Some("100".into()),
-    };
-    let units = OrderUnits::from_definition(&def).unwrap();
-    let signer = BinanceSigner::new("k".into(), "s".into()).unwrap();
-    let mut orders = BinanceOrders::new(
-        InstrumentId::from("BINANCE.BTCUSDTP"),
-        Category::Perp,
-        "BTCUSDT".into(),
-        "BTC".into(),
-        "USDT".into(),
-        units,
-        signer,
-        42,
-    );
-
-    // 1. Place p1 for 0.010 BTC and accept.
-    let place_req = orders
-        .prepare_submit(
-            &submit("p1", "BINANCE.BTCUSDTP", Side::Buy, 80000.0, 0.010, true),
-            1_000,
-            1_700_000_000_000,
-        )
-        .unwrap();
-    let place_json: Value = serde_json::from_str(&place_req.payload).unwrap();
-    let cloid = place_json["params"]["newClientOrderId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let _ = orders
-        .on_ws_reply(
-            &json!({"id": place_json["id"], "status": 200, "result": {"orderId": 500, "updateTime": 1_700_000_000_001u64}}),
-            2_000,
-        )
-        .unwrap();
+    let (mut orders, cloid) = accepted_perp_order(0.010, true, 42, 500);
 
     // 2. Partial fill of 0.003 arrives on p1 before modify.
     let _ = orders
@@ -1394,50 +1348,9 @@ fn perp_modify_sends_total_orig_qty_and_handles_racing_pre_modify_fills() {
 
 #[test]
 fn perp_in_flight_modify_during_recovery_queries_parent_only_and_rejects_child() {
-    use super::orders::{BinanceOrders, RestOrderStatus};
-    use super::signing::BinanceSigner;
-    use super::units::OrderUnits;
-    use super::MarketDefinition;
+    use super::orders::RestOrderStatus;
 
-    let def = MarketDefinition {
-        schema_version: 2,
-        instrument: "BINANCE.BTCUSDTP".into(),
-        category: Category::Perp,
-        symbol: "BTCUSDT".into(),
-        base: "BTC".into(),
-        quote: "USDT".into(),
-        tick_size: "0.10".into(),
-        step_size: "0.001".into(),
-        min_qty: Some("0.001".into()),
-        min_notional: Some("100".into()),
-    };
-    let units = OrderUnits::from_definition(&def).unwrap();
-    let signer = BinanceSigner::new("k".into(), "s".into()).unwrap();
-    let mut orders = BinanceOrders::new(
-        InstrumentId::from("BINANCE.BTCUSDTP"),
-        Category::Perp,
-        "BTCUSDT".into(),
-        "BTC".into(),
-        "USDT".into(),
-        units,
-        signer,
-        77,
-    );
-
-    let place_req = orders
-        .prepare_submit(
-            &submit("p1", "BINANCE.BTCUSDTP", Side::Buy, 80000.0, 0.010, true),
-            1_000,
-            1_700_000_000_000,
-        )
-        .unwrap();
-    let place_json: Value = serde_json::from_str(&place_req.payload).unwrap();
-    let _ = orders
-        .on_ws_reply(
-            &json!({"id": place_json["id"], "status": 200, "result": {"orderId": 600, "updateTime": 1_700_000_000_001u64}}),
-            2_000,
-        )
-        .unwrap();
+    let (mut orders, _) = accepted_perp_order(0.010, true, 77, 600);
 
     // Send modify p1 -> p2, then disconnect before reply arrives.
     let _ = orders
@@ -1712,7 +1625,11 @@ fn rotation_applies_a_fill_sent_on_the_old_connection() {
     }
 }
 
-fn perp_orders_with_submit_in_flight(qty: f64) -> (super::orders::BinanceOrders, Value) {
+fn perp_orders_with_submit_in_flight(
+    qty: f64,
+    post_only: bool,
+    run_id_seed: u64,
+) -> (super::orders::BinanceOrders, Value) {
     use super::MarketDefinition;
     use super::orders::BinanceOrders;
     use super::signing::BinanceSigner;
@@ -1738,11 +1655,11 @@ fn perp_orders_with_submit_in_flight(qty: f64) -> (super::orders::BinanceOrders,
         "USDT".into(),
         OrderUnits::from_definition(&def).unwrap(),
         BinanceSigner::new("k".into(), "s".into()).unwrap(),
-        42,
+        run_id_seed,
     );
     let place = orders
         .prepare_submit(
-            &submit("p1", "BINANCE.BTCUSDTP", Side::Buy, 80000.0, qty, false),
+            &submit("p1", "BINANCE.BTCUSDTP", Side::Buy, 80000.0, qty, post_only),
             1_000,
             1_700_000_000_000,
         )
@@ -1753,7 +1670,7 @@ fn perp_orders_with_submit_in_flight(qty: f64) -> (super::orders::BinanceOrders,
 
 #[test]
 fn perp_cancel_all_retries_a_placement_acknowledged_after_rest_success() {
-    let (mut orders, place) = perp_orders_with_submit_in_flight(0.010);
+    let (mut orders, place) = perp_orders_with_submit_in_flight(0.010, false, 42);
     let super::orders::CancelAllAction::Rest { internal_order_ids } = orders.prepare_cancel_all(
         &[cancel("p1", "BINANCE.BTCUSDTP", Side::Buy)],
         1_700_000_000_001,
@@ -1798,7 +1715,7 @@ fn perp_cancel_all_retries_a_placement_acknowledged_after_rest_success() {
 
 #[test]
 fn perp_cancel_all_retries_on_stream_new_before_the_placement_reply() {
-    let (mut orders, place) = perp_orders_with_submit_in_flight(0.010);
+    let (mut orders, place) = perp_orders_with_submit_in_flight(0.010, false, 42);
     let super::orders::CancelAllAction::Rest { internal_order_ids } = orders.prepare_cancel_all(
         &[cancel("p1", "BINANCE.BTCUSDTP", Side::Buy)],
         1_700_000_000_001,
@@ -1953,6 +1870,24 @@ fn spot_cancel_all_retries_only_missed_placements() {
     }
 }
 
+fn accepted_perp_order(
+    qty: f64,
+    post_only: bool,
+    run_id_seed: u64,
+    order_id: u64,
+) -> (super::orders::BinanceOrders, String) {
+    let (mut orders, place) = perp_orders_with_submit_in_flight(qty, post_only, run_id_seed);
+    let cloid = place["params"]["newClientOrderId"].as_str().unwrap().to_owned();
+    let accepted = orders
+        .on_ws_reply(
+            &json!({"id": place["id"], "status": 200, "result": {"orderId": order_id, "updateTime": 1_700_000_000_001u64}}),
+            2_000,
+        )
+        .unwrap();
+    assert_eq!(accepted.len(), 1);
+    (orders, cloid)
+}
+
 /// USD-M orders for `BTCUSDT` (step 0.001) with one resting order `p1` of
 /// `qty`, Binance `orderId` 500, and a modify of it to `p2` for `child_qty`
 /// sent but unanswered. Returns the orders, the shared `clientOrderId`, and
@@ -1969,15 +1904,7 @@ fn perp_modify_at_price(
     child_qty: f64,
     price: f64,
 ) -> (super::orders::BinanceOrders, String, Value) {
-    let (mut orders, place) = perp_orders_with_submit_in_flight(qty);
-    let cloid = place["params"]["newClientOrderId"].as_str().unwrap().to_owned();
-    let accepted = orders
-        .on_ws_reply(
-            &json!({"id": place["id"], "status": 200, "result": {"orderId": 500, "updateTime": 1_700_000_000_001u64}}),
-            2_000,
-        )
-        .unwrap();
-    assert_eq!(accepted.len(), 1);
+    let (mut orders, cloid) = accepted_perp_order(qty, false, 42, 500);
     let modify = orders
         .prepare_replace(
             &ReplaceOrderRequest {
@@ -2933,7 +2860,7 @@ fn spot_cancel_all_waits_for_partial_fill_despite_late_individual_rejection() {
 /// An IOC as `OrderManager` builds a strategy's: both fields say so.
 #[test]
 fn a_strategy_ioc_is_sent_as_ioc() {
-    let (perp, _) = perp_orders_with_submit_in_flight(0.010);
+    let (perp, _) = perp_orders_with_submit_in_flight(0.010, false, 42);
     for (mut orders, instrument) in [
         (spot_orders_machine(), "BINANCE.BTCUSDT"),
         (perp, "BINANCE.BTCUSDTP"),

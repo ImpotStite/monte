@@ -109,15 +109,11 @@ fn a_close_frame_on_one_category_ends_the_recorder() {
         &[("spot", "BTCUSDT"), ("linear", "BTCUSDT")],
         (&spot.url, &linear.url),
         None,
-        |_| {
-            let error = run_until_done(&runtime, run_from_env).expect_err("closed");
-            assert!(
-                error
-                    .to_string()
-                    .contains("Bybit spot websocket closed by the venue"),
-                "{error:#}"
-            );
-        },
+        |_| crate::test_env::assert_recorder_stops(
+            &runtime,
+            run_from_env,
+            "Bybit spot websocket closed by the venue",
+        ),
     );
 }
 
@@ -245,17 +241,16 @@ fn reloading_config_does_not_reclaim_the_archive() {
         ("ws://unused", "ws://unused"),
         None,
         |_| {
-            let config = runtime.block_on(Config::from_env()).expect("startup");
+            let (config, _) = crate::test_env::startup_and_reload(
+                || runtime.block_on(Config::from_env()),
+                |config| &config.data_dir,
+            );
             let names: Vec<&str> = config
                 .markets
                 .iter()
                 .map(|market| market.instrument_symbol.as_str())
                 .collect();
             assert_eq!(names, ["BTCUSDT", "BTCUSDTP"]);
-            crate::archive_lock::claim(&config.data_dir).expect("startup claims the archive");
-            runtime
-                .block_on(Config::from_env())
-                .expect("a config reload while this process holds the archive");
         },
     );
 }
@@ -406,15 +401,11 @@ fn a_silent_connection_ends_the_recorder() {
         &[("linear", "BTCUSDT")],
         ("ws://unused", &linear.url),
         Some("perp"),
-        |_| {
-            let error = run_until_done(&runtime, run_from_env).expect_err("silent");
-            assert!(
-                error
-                    .to_string()
-                    .contains("Bybit linear websocket silent for"),
-                "{error:#}"
-            );
-        },
+        |_| crate::test_env::assert_recorder_stops(
+            &runtime,
+            run_from_env,
+            "Bybit linear websocket silent for",
+        ),
     );
 }
 

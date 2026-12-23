@@ -1052,15 +1052,7 @@ fn make_susde_index_log(block_hex: &str, tx_hash: &str, log_index_hex: &str, py_
     })
 }
 
-#[test]
-fn delayed_fill_across_segment_rotation_does_not_reopen_finalized_segment() {
-    use super::fills::{NormalizedFill, order_filled_v2_topic};
-    use crate::pendle::events::yt_new_interest_index_topic;
-    use monte_core::Side;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    // Part 1: Deterministic lower-bound check on App::record_trade after
-    // close_expired_writers finalizes a segment.
+fn recorder_with_flushed_snapshot() -> (std::path::PathBuf, super::App, i64, i64) {
     let tmp = std::env::temp_dir().join(format!(
         "monte_pendle_lob_rotation_clamp_{}",
         now_timestamp_ns().unwrap()
@@ -1108,8 +1100,6 @@ fn delayed_fill_across_segment_rotation_does_not_reopen_finalized_segment() {
     .unwrap();
     let base_ns = (now_timestamp_ns().unwrap() / 1_000_000_000 + 2) * 1_000_000_000;
     let snap_ts = base_ns + 100_000_000;
-    let stale_fill_ts = base_ns + 900_000_000; // inside segment [base, base+1s)
-    let rotation_ts = base_ns + 1_050_000_000; // finalizes [base, base+1s)
     super::record_snapshot(
         &mut app.instruments[0],
         snap_ts,
@@ -1124,6 +1114,21 @@ fn delayed_fill_across_segment_rotation_does_not_reopen_finalized_segment() {
         }],
     );
     app.flush_all().unwrap();
+    (tmp, app, base_ns, snap_ts)
+}
+
+#[test]
+fn delayed_fill_across_segment_rotation_does_not_reopen_finalized_segment() {
+    use super::fills::{NormalizedFill, order_filled_v2_topic};
+    use crate::pendle::events::yt_new_interest_index_topic;
+    use monte_core::Side;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    // Part 1: Deterministic lower-bound check on App::record_trade after
+    // close_expired_writers finalizes a segment.
+    let (tmp, mut app, base_ns, _) = recorder_with_flushed_snapshot();
+    let stale_fill_ts = base_ns + 900_000_000; // inside segment [base, base+1s)
+    let rotation_ts = base_ns + 1_050_000_000; // finalizes [base, base+1s)
     app.close_expired_writers(rotation_ts).unwrap();
     // Stale fill from before the rotation must be clamped to >= rotation_ts,
     // landing in the next segment rather than reopening the finalized file.
@@ -1983,68 +1988,8 @@ fn separately_flushed_snapshot_and_delayed_trade_replay_separately() {
 
     use monte_core::Side;
 
-    let tmp = std::env::temp_dir().join(format!(
-        "monte_pendle_lob_rotation_clamp_{}",
-        now_timestamp_ns().unwrap()
-    ));
-    let _ = std::fs::remove_dir_all(&tmp);
-    let schema = Box::leak(Box::new(
-        apache_avro::Schema::parse_str(include_str!("../../schemas/pendle_lob_event.avsc"))
-            .unwrap(),
-    ));
-    let def = MarketDefinition {
-        schema_version: 1,
-        instrument: SUSDE_PT.to_owned(),
-        chain_id: 143,
-        token_kind: monte_venues::pendle::definition::PendleTokenKind::Pt,
-        market_address: SUSDE_MARKET.to_owned(),
-        sy_address: "0xd1279361528c3c4588506e1746f81175dfa5f64e".to_owned(),
-        pt_address: "0x39148079bca3abf3f3b40f6f1c1b1ae1f2927d13".to_owned(),
-        yt_address: "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd".to_owned(),
-        accounting_asset_address: "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34".to_owned(),
-        pt_symbol: "PT-sUSDE-28JAN2027".to_owned(),
-        sy_symbol: "SY-sUSDE".to_owned(),
-        accounting_asset_symbol: "USDe".to_owned(),
-        pt_decimals: 18,
-        sy_decimals: 18,
-        accounting_asset_decimals: 18,
-        expiry: 1_801_094_400,
-        precision_decimal: 3,
-    };
-    let inst_cfg = super::config::InstrumentConfig::from_definition(&def).unwrap();
-    let cfg = super::config::Config {
-        data_dir: tmp.join("pendlelob"),
-        ws_url: "ws://127.0.0.1:1".to_owned(),
-        run_seconds: None,
-        segment_duration: Some(Duration::from_secs(1)),
-        avro_codec: crate::recorder_common::AvroCodecChoice::Null,
-        silence_limit: Duration::from_secs(5),
-        instruments: vec![inst_cfg],
-        fill_chains: Vec::new(),
-    };
-    let mut app = super::App::from_config_with_publisher(
-        cfg,
-        schema,
-        crate::live_publish::BestEffortNatsPublisher::disabled(),
-    )
-    .unwrap();
-    let base_ns = (now_timestamp_ns().unwrap() / 1_000_000_000 + 2) * 1_000_000_000;
-    let snap_ts = base_ns + 100_000_000;
+    let (tmp, mut app, base_ns, snap_ts) = recorder_with_flushed_snapshot();
     let stale_fill_ts = snap_ts - 1;
-    super::record_snapshot(
-        &mut app.instruments[0],
-        snap_ts,
-        app.last_rotation_ns,
-        vec![crate::level_events::Level {
-            price: 0.99,
-            size: 100.0,
-        }],
-        vec![crate::level_events::Level {
-            price: 0.995,
-            size: 100.0,
-        }],
-    );
-    app.flush_all().unwrap();
     super::record_trade(
         &mut app.instruments[0],
         stale_fill_ts,

@@ -2322,6 +2322,48 @@ pub(crate) mod test_support {
     use monte_core::Side;
     use monte_feed::{BookUpdate, Feed, FeedBookLevel, FeedBookUpdate};
 
+    // Each trade makes the clock valid again with the same value of one.
+    pub(crate) fn validity_clock_inputs() -> Vec<SignalConfig> {
+        vec![
+            signal_config(
+                "Midpoint:a",
+                "Midpoint",
+                vec![("instrument", Value::String("EX.B".to_owned()))],
+            ),
+            signal_config(
+                "TradeAttrImpulse:qty",
+                "TradeAttrImpulse",
+                vec![
+                    ("instrument", Value::String("EX.A".to_owned())),
+                    ("attr", Value::String("quantity".to_owned())),
+                ],
+            ),
+            signal_config(
+                "Constant:one",
+                "Constant",
+                vec![("value", Value::from(1.0))],
+            ),
+            signal_config("Invalid:off", "Invalid", vec![]),
+            signal_config(
+                "Cond:clock",
+                "Cond",
+                vec![
+                    (
+                        "condition",
+                        Value::String("TradeAttrImpulse:qty".to_owned()),
+                    ),
+                    ("signal_if_true", Value::String("Constant:one".to_owned())),
+                    ("signal_if_false", Value::String("Invalid:off".to_owned())),
+                ],
+            ),
+            signal_config(
+                "Constant:length",
+                "Constant",
+                vec![("value", Value::from(3.0))],
+            ),
+        ]
+    }
+
     pub(crate) fn signal_config(
         id: &str,
         signal_type: &str,

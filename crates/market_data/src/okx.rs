@@ -1687,11 +1687,11 @@ mod tests {
 
     #[test]
     fn recorded_events_match_the_schema() {
-        let schema = Schema::parse_str(include_str!("../schemas/okx_market_event.avsc")).unwrap();
-        for (sequence_number, event) in sample_events().into_iter().enumerate() {
-            let value = event.to_avro(sequence_number as i64);
-            assert!(value.validate(&schema), "{value:?}");
-        }
+        crate::test_env::assert_event_schema(
+            include_str!("../schemas/okx_market_event.avsc"),
+            sample_events(),
+            OkxEvent::to_avro,
+        );
     }
 
     #[test]

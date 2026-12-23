@@ -586,10 +586,7 @@ mod tests {
                 assert_eq!((config.start, config.end), (Some(10), Some(20)));
             },
         );
-    }
-
-    #[test]
-    fn start_block_without_end_block_is_a_follow_mode_fallback() {
+        // A start block alone still selects follow mode.
         with_env(&env_with(&[("START_BLOCK", Some("10"))]), || {
             let config = RunConfig::from_env().unwrap();
             assert_eq!((config.start, config.end), (Some(10), None));

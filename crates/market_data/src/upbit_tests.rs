@@ -401,10 +401,10 @@ fn the_recorded_instruments_file_lists_markets_once() {
 fn reloading_config_does_not_reclaim_the_archive() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     with_recorder_env(&runtime, "upbit_reload_lock", &["KRW-BTC"], &[], |_| {
-        let config = runtime.block_on(Config::from_env()).unwrap();
-        crate::archive_lock::claim(&config.data_dir).unwrap();
-        // Simulates what the config watcher calls while the recorder holds the lock.
-        let reloaded = runtime.block_on(Config::from_env()).unwrap();
+        let (_, reloaded) = crate::test_env::startup_and_reload(
+            || runtime.block_on(Config::from_env()),
+            |config| &config.data_dir,
+        );
         assert_eq!(reloaded.markets.len(), 1);
     });
 }

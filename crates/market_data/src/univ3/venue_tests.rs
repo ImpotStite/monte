@@ -233,62 +233,13 @@ fn pool_book_reset_preserves_state_when_draw_fails() {
 
 #[tokio::test]
 async fn verify_skips_old_blocks_and_logs_rpc_errors_for_recent_blocks() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-    use tokio::io::AsyncWriteExt;
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let hits = Arc::new(AtomicUsize::new(0));
-    let server_hits = Arc::clone(&hits);
-    let server = tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
-            server_hits.fetch_add(1, Ordering::SeqCst);
-            let body = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"boom"}}"#;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = stream.write_all(response.as_bytes()).await;
-        }
-    });
-
-    let rpc = EvmRpcClient::new(format!("http://{addr}"), None, 1).unwrap();
-    let venue = PoolVenue::<Univ3>::new(143, vec![mon_usdc()], vec!["{}".to_owned()], rpc);
-    let mut state = seeded();
-
-    let old = BlockRef {
-        number: 16,
-        hash: format!("0x{:064x}", 16),
-        timestamp_ns: 1_700_000_000_000_000_000,
-    };
-    venue.verify(&mut state, &old).await.unwrap();
-    assert_eq!(hits.load(Ordering::SeqCst), 0, "old block must not hit RPC");
-
-    let now_ns = i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
-    )
-    .unwrap();
-    let recent = BlockRef {
-        number: 16,
-        hash: format!("0x{:064x}", 16),
-        timestamp_ns: now_ns,
-    };
-    venue.verify(&mut state, &recent).await.unwrap();
-    assert!(
-        hits.load(Ordering::SeqCst) > 0,
-        "recent block must attempt RPC and swallow errors non-fatally"
-    );
-    server.abort();
+    crate::test_env::assert_recent_block_verification(16, |url| {
+        let rpc = EvmRpcClient::new(url, None, 1).unwrap();
+        let venue = PoolVenue::<Univ3>::new(143, vec![mon_usdc()], vec!["{}".to_owned()], rpc);
+        let state = seeded();
+        (venue, state)
+    })
+    .await;
 }
 
 #[test]

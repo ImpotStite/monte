@@ -16,7 +16,7 @@ from monte.market_data.catalog import (
     classify_partition,
     main,
 )
-from monte.market_data.legacy_market import render_sidecar, sidecar_payload
+from tests.market_data_fixture import write_file, write_sidecar
 
 
 class MarketDataCatalogTests(unittest.TestCase):
@@ -27,7 +27,7 @@ class MarketDataCatalogTests(unittest.TestCase):
             catalog_root = root / "catalog"
             self._write_sidecars(market_data_root)
             address = "0x065c9d28e428a0db40191a54d33d5b7c71a9c394"
-            incremental = self._write_avro(
+            incremental = write_file(
                 market_data_root
                 / "kuru"
                 / "incremental"
@@ -38,7 +38,7 @@ class MarketDataCatalogTests(unittest.TestCase):
                 / "100_200.avro",
                 b"incremental",
             )
-            snapshot = self._write_avro(
+            snapshot = write_file(
                 market_data_root
                 / "kuru"
                 / "snapshot"
@@ -49,7 +49,7 @@ class MarketDataCatalogTests(unittest.TestCase):
                 / "50_90.avro",
                 b"snapshot",
             )
-            self._write_avro(
+            write_file(
                 market_data_root
                 / "coinbase"
                 / "events"
@@ -60,7 +60,7 @@ class MarketDataCatalogTests(unittest.TestCase):
                 / "300.avro",
                 b"active coinbase",
             )
-            self._write_avro(
+            write_file(
                 market_data_root
                 / "okx"
                 / "swap"
@@ -72,7 +72,7 @@ class MarketDataCatalogTests(unittest.TestCase):
                 / "400_450.avro",
                 b"okx",
             )
-            self._write_avro(
+            write_file(
                 market_data_root
                 / "lighter"
                 / "perp"
@@ -152,7 +152,7 @@ class MarketDataCatalogTests(unittest.TestCase):
             market_data_root = root / "market_data"
             catalog_root = root / "catalog"
             self._write_sidecars(market_data_root)
-            self._write_avro(
+            write_file(
                 market_data_root
                 / "coinbase"
                 / "events"
@@ -163,7 +163,7 @@ class MarketDataCatalogTests(unittest.TestCase):
                 / "100.avro",
                 b"active",
             )
-            self._write_avro(
+            write_file(
                 market_data_root
                 / "coinbase"
                 / "events"
@@ -200,7 +200,7 @@ class MarketDataCatalogTests(unittest.TestCase):
             root = Path(tmp)
             market_data_root = root / "market_data"
             catalog_root = root / "catalog"
-            self._write_avro(
+            write_file(
                 market_data_root
                 / "hyperliquid"
                 / "events"
@@ -211,7 +211,7 @@ class MarketDataCatalogTests(unittest.TestCase):
                 / "100_200.avro",
                 b"hl",
             )
-            _write_sidecar(market_data_root / "hyperliquid" / "events" / "MON", "HYPERLIQUID.MONUSDCP")
+            write_sidecar(market_data_root / "hyperliquid" / "events" / "MON", "HYPERLIQUID.MONUSDCP")
 
             stdout = io.StringIO()
             with contextlib.redirect_stdout(stdout):
@@ -246,7 +246,7 @@ class MarketDataCatalogTests(unittest.TestCase):
             root = Path(tmp)
             market_data_root = root / "market_data"
             catalog_root = root / "catalog"
-            self._write_avro(
+            write_file(
                 market_data_root / "hyperliquid" / "events" / "xyz:TSLA" / "2026" / "06" / "02"
                 / "100_200.avro",
                 _avro_header(
@@ -284,13 +284,13 @@ class MarketDataCatalogTests(unittest.TestCase):
         # Older segments' `market_symbol` was the recorder's spelling, not
         # always the instrument's: the migration wrote a sidecar where it was.
         with TemporaryDirectory() as tmp:
-            segment = self._write_avro(
+            segment = write_file(
                 Path(tmp) / "hyperliquid" / "events" / "MON" / "2026" / "06" / "02" / "100_200.avro",
                 _avro_header({"coin": b"MON", "market_symbol": b"MON"}),
             )
             with self.assertRaises(UnresolvedMarketError):
                 classify_partition(("hyperliquid", "events", "MON"), segment_path=segment)
-            _write_sidecar(Path(tmp) / "hyperliquid" / "events" / "MON", "HYPERLIQUID.MONUSDCP")
+            write_sidecar(Path(tmp) / "hyperliquid" / "events" / "MON", "HYPERLIQUID.MONUSDCP")
             key, _ = classify_partition(("hyperliquid", "events", "MON"), segment_path=segment)
             self.assertEqual(key.instrument_id, "HYPERLIQUID.MONUSDCP")
 
@@ -301,11 +301,11 @@ class MarketDataCatalogTests(unittest.TestCase):
             catalog_root = root / "catalog"
             self._write_sidecars(market_data_root)
             for name in ("100_200.avro", "200_300.avro"):
-                self._write_avro(
+                write_file(
                     market_data_root / "crystal" / "incremental" / "0x99" / "2026" / "06" / "02" / name,
                     b"unresolved",
                 )
-            self._write_avro(
+            write_file(
                 market_data_root / "coinbase" / "events" / "MON-USD" / "2026" / "06" / "02"
                 / "100_200.avro",
                 b"resolved",
@@ -328,7 +328,7 @@ class MarketDataCatalogTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             market_data_root = root / "market_data"
-            segment = self._write_avro(
+            segment = write_file(
                 market_data_root / "okx" / "swap" / "events" / "DOGE-USDT-SWAP" / "2026" / "06"
                 / "02" / "100_200.avro",
                 _avro_header(
@@ -407,7 +407,7 @@ class MarketDataCatalogTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             for prefix, instrument, expected_stream in cases:
                 with self.subTest(instrument=instrument, stream=expected_stream):
-                    path = self._write_avro(
+                    path = write_file(
                         Path(tmp).joinpath(*prefix, "2026", "06", "02", "100_200.avro"),
                         _avro_header(
                             {"market_definition": json.dumps({"instrument": instrument}).encode()}
@@ -471,7 +471,7 @@ class MarketDataCatalogTests(unittest.TestCase):
             catalog_root = root / "catalog"
             for prefix, exchange, symbol in partitions:
                 definition = json.dumps({"instrument": f"{exchange}.{symbol}"}).encode()
-                self._write_avro(
+                write_file(
                     market_data_root.joinpath(*prefix, "2026", "06", "02", "100_200.avro"),
                     _avro_header({"market_definition": definition}),
                 )
@@ -499,7 +499,7 @@ class MarketDataCatalogTests(unittest.TestCase):
             root = Path(tmp)
             market_data_root = root / "market_data"
             catalog_root = root / "catalog"
-            default_segment = self._write_avro(
+            default_segment = write_file(
                 market_data_root
                 / "external"
                 / "ext_synth"
@@ -517,7 +517,7 @@ class MarketDataCatalogTests(unittest.TestCase):
                     }
                 ),
             )
-            bbo_segment = self._write_avro(
+            bbo_segment = write_file(
                 market_data_root
                 / "external"
                 / "ext_quote"
@@ -555,7 +555,7 @@ class MarketDataCatalogTests(unittest.TestCase):
             # Missing header or mismatched exchange must stay unresolved.
             with self.assertRaises(UnresolvedMarketError):
                 classify_partition(("external", "ext_synth", "monusdc", "default"))
-            mismatched = self._write_avro(
+            mismatched = write_file(
                 root / "mismatch" / "external" / "ext_synth" / "monusdc" / "default"
                 / "2026" / "11" / "23" / "100_200.avro",
                 _avro_header(
@@ -587,7 +587,7 @@ class MarketDataCatalogTests(unittest.TestCase):
 
     def test_header_symbol_reads_only_the_market_definition(self) -> None:
         with TemporaryDirectory() as tmp:
-            path = self._write_avro(
+            path = write_file(
                 Path(tmp) / "segment.avro",
                 _avro_header(
                     {
@@ -600,7 +600,7 @@ class MarketDataCatalogTests(unittest.TestCase):
             )
             self.assertEqual(header_symbol(path), "XYZ.TSLAUSDCP")
             self.assertIsNone(header_symbol(Path(tmp) / "missing.avro"))
-            legacy = self._write_avro(
+            legacy = write_file(
                 Path(tmp) / "legacy.avro", _avro_header({"market_symbol": b"MONUSDCP"})
             )
             self.assertIsNone(header_symbol(legacy))
@@ -650,7 +650,7 @@ class MarketDataCatalogTests(unittest.TestCase):
             root = Path(tmp)
             market_data_root = root / "market_data"
             catalog_root = root / "catalog"
-            native_seg = self._write_avro(
+            native_seg = write_file(
                 market_data_root / "binance" / "usdm" / "events" / "BTCUSDT" / "2026" / "06" / "02"
                 / "100_200.avro",
                 _avro_header(
@@ -661,7 +661,7 @@ class MarketDataCatalogTests(unittest.TestCase):
                     }
                 ),
             )
-            ext_seg = self._write_avro(
+            ext_seg = write_file(
                 market_data_root / "external" / "binance" / "btcusdt" / "default" / "2026" / "06"
                 / "02" / "100_200.avro",
                 _avro_header(
@@ -725,7 +725,7 @@ class MarketDataCatalogTests(unittest.TestCase):
                         "kind": kind,
                     }
                 ).encode("utf-8")
-                self._write_avro(
+                write_file(
                     market_data_root
                     / "tardis"
                     / tardis_exchange
@@ -758,7 +758,7 @@ class MarketDataCatalogTests(unittest.TestCase):
 
     def test_slipstream_depth3_partition_returns_none(self) -> None:
         with TemporaryDirectory() as tmp:
-            segment = self._write_avro(
+            segment = write_file(
                 Path(tmp) / "segment.avro",
                 _avro_header(
                     {
@@ -776,12 +776,6 @@ class MarketDataCatalogTests(unittest.TestCase):
             )
 
     @staticmethod
-    def _write_avro(path: Path, body: bytes) -> Path:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(body)
-        return path
-
-    @staticmethod
     def _write_sidecars(market_data_root: Path) -> None:
         """The sidecars the migration wrote for these market directories."""
         for market_dir, instrument in {
@@ -791,22 +785,7 @@ class MarketDataCatalogTests(unittest.TestCase):
             "okx/swap/events/MON-USDT-SWAP": "OKX.MONUSDTP",
             "lighter/perp/events/MON": "LIGHTER.MONUSDCP",
         }.items():
-            _write_sidecar(market_data_root / market_dir, instrument)
-
-
-def _write_sidecar(market_dir: Path, instrument: str) -> None:
-    market_dir.mkdir(parents=True, exist_ok=True)
-    (market_dir / "legacy-market.json").write_text(
-        render_sidecar(
-            sidecar_payload(
-                venue=instrument.split(".")[0].lower(),
-                instrument=instrument,
-                market={},
-                venue_config={},
-            )
-        ),
-        encoding="utf-8",
-    )
+            write_sidecar(market_data_root / market_dir, instrument)
 
 
 def _zigzag(value: int) -> bytes:

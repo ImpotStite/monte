@@ -379,30 +379,32 @@ fn time_clock_trace_drives_ema_before_cleanup() {
     assert_eq!(ema.value.as_f64(), Some(10.0));
 }
 
-#[test]
-fn book_sampler_snapshots_signals_at_packet_end_by_default() {
-    let json = r#"{
-          "samplers": [
-            {
-              "id": "BookSampler:any",
-              "type": "BookSampler",
-              "instrument": "KURU1.MONUSDC"
-            }
-          ],
-          "signals": [
-            {
-              "id": "Midpoint:mid",
-              "type": "Midpoint",
-              "instrument": "KURU1.MONUSDC"
-            }
-          ],
-          "output_signals": ["Midpoint:mid"],
-          "feeds": [{ "instrument": "KURU1.MONUSDC" }],
-          "start_ts": 0,
-          "end_ts": 1000,
-          "output_format": "csv"
-        }"#;
-    let config = SignalSamplingConfig::from_json(json).unwrap();
+fn sample_two_book_snapshots(intra_packet: bool) -> String {
+    let mut json = serde_json::json!({
+      "samplers": [
+        {
+          "id": "BookSampler:any",
+          "type": "BookSampler",
+          "instrument": "KURU1.MONUSDC"
+        }
+      ],
+      "signals": [
+        {
+          "id": "Midpoint:mid",
+          "type": "Midpoint",
+          "instrument": "KURU1.MONUSDC"
+        }
+      ],
+      "output_signals": ["Midpoint:mid"],
+      "feeds": [{ "instrument": "KURU1.MONUSDC" }],
+      "start_ts": 0,
+      "end_ts": 1000,
+      "output_format": "csv"
+    });
+    if intra_packet {
+        json["samplers"][0]["intra_packet"] = true.into();
+    }
+    let config = SignalSamplingConfig::from_json(&json.to_string()).unwrap();
     let mut market_data = MarketDataEngine::from_signal_configs(
         &config.signals,
         BTreeSet::from([InstrumentId::from("KURU1.MONUSDC")]),
@@ -430,68 +432,21 @@ fn book_sampler_snapshots_signals_at_packet_end_by_default() {
         &mut signal_sampling,
     );
     finish_packet_sampling(100, &mut market_data, &mut signal_sampling);
+    signal_sampling.to_csv()
+}
 
+#[test]
+fn book_sampler_snapshots_signals_at_packet_end_by_default() {
     assert_eq!(
-        signal_sampling.to_csv(),
+        sample_two_book_snapshots(false),
         "timestamp,BookSampler:any,Midpoint:mid\n100,1,21\n"
     );
 }
 
 #[test]
 fn book_sampler_intra_packet_snapshots_signals_at_callback_time() {
-    let json = r#"{
-          "samplers": [
-            {
-              "id": "BookSampler:any",
-              "type": "BookSampler",
-              "instrument": "KURU1.MONUSDC",
-              "intra_packet": true
-            }
-          ],
-          "signals": [
-            {
-              "id": "Midpoint:mid",
-              "type": "Midpoint",
-              "instrument": "KURU1.MONUSDC"
-            }
-          ],
-          "output_signals": ["Midpoint:mid"],
-          "feeds": [{ "instrument": "KURU1.MONUSDC" }],
-          "start_ts": 0,
-          "end_ts": 1000,
-          "output_format": "csv"
-        }"#;
-    let config = SignalSamplingConfig::from_json(json).unwrap();
-    let mut market_data = MarketDataEngine::from_signal_configs(
-        &config.signals,
-        BTreeSet::from([InstrumentId::from("KURU1.MONUSDC")]),
-        &SignalRegistry::with_builtins(),
-    )
-    .unwrap();
-    let mut signal_sampling = SignalSamplingProcess::new(&config, 0, 1000).unwrap();
-
-    apply_packet_to_sampling(
-        MarketDataPacket::new(vec![
-            MarketDataUpdate::book_snapshot(BookSnapshot::new(
-                100,
-                "KURU1.MONUSDC",
-                vec![FeedBookLevel::aggregate(10.0, 1.0)],
-                vec![FeedBookLevel::aggregate(12.0, 1.0)],
-            )),
-            MarketDataUpdate::book_snapshot(BookSnapshot::new(
-                100,
-                "KURU1.MONUSDC",
-                vec![FeedBookLevel::aggregate(20.0, 1.0)],
-                vec![FeedBookLevel::aggregate(22.0, 1.0)],
-            )),
-        ]),
-        &mut market_data,
-        &mut signal_sampling,
-    );
-    finish_packet_sampling(100, &mut market_data, &mut signal_sampling);
-
     assert_eq!(
-        signal_sampling.to_csv(),
+        sample_two_book_snapshots(true),
         "timestamp,BookSampler:any,Midpoint:mid\n100,1,11\n100,1,21\n"
     );
 }

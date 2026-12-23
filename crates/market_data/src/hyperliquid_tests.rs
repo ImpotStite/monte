@@ -328,19 +328,16 @@ fn reloading_config_does_not_reclaim_the_archive() {
         &["MON", "@107"],
         &[],
         |_| {
-            let config = runtime
-                .block_on(Config::from_env())
-                .expect("startup config");
+            let (config, _) = crate::test_env::startup_and_reload(
+                || runtime.block_on(Config::from_env()),
+                |config| &config.data_dir,
+            );
             let symbols: Vec<&str> = config
                 .markets
                 .iter()
                 .map(|market| market.symbol.as_str())
                 .collect();
             assert_eq!(symbols, ["MONUSDCP", "HYPEUSDC"]);
-            crate::archive_lock::claim(&config.data_dir).expect("startup claims the archive");
-            runtime
-                .block_on(Config::from_env())
-                .expect("a config reload while this process holds the archive");
         },
     );
 }

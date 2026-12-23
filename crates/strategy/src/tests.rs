@@ -4187,9 +4187,8 @@ fn engine_accepts_instrument_pnl_mark_signal_map() {
     );
 }
 
-#[test]
-fn engine_processes_book_events_through_valuation_and_strategy() {
-    let config = StrategyConfig::from_json(
+fn engine_quoter_config() -> StrategyConfig {
+    StrategyConfig::from_json(
         r#"
         {
           "actors": [
@@ -4230,7 +4229,12 @@ fn engine_processes_book_events_through_valuation_and_strategy() {
         }
         "#,
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn engine_processes_book_events_through_valuation_and_strategy() {
+    let config = engine_quoter_config();
     let mut engine = StrategyEngine::from_config(
         &config,
         &RuntimeBuildOptions::new(0.01),
@@ -4482,48 +4486,7 @@ fn reject_buy_quote(
 /// quotes both sides around 100, and the venue accepts its ask (venue order
 /// ID `ask`). Returns the pending bid's ID and price.
 fn quote_with_ask_resting(options: RuntimeBuildOptions) -> (StrategyEngine, InternalOrderId, f64) {
-    let config = StrategyConfig::from_json(
-        r#"
-        {
-          "actors": [
-            {
-              "id": "Quoter:engine",
-              "type": "Quoter",
-              "valuation": "Midpoint:fair",
-              "instrument": "KURU1.MONUSDC",
-              "quantity": 1000,
-              "iterations_widen": 50,
-              "iterations_max": 100,
-              "baseline_edge_bps": 2,
-              "prop_skew_entry": 0.5,
-              "prop_skew_exit": 0.25,
-              "prop_maintain": 0.3
-            }
-          ],
-          "signals": [
-            {
-              "id": "Midpoint:fair",
-              "type": "Midpoint",
-              "instrument": "REF.MONUSDC"
-            }
-          ],
-          "feeds": [
-            {
-              "instrument": "KURU1.MONUSDC"
-            },
-            {
-              "instrument": "REF.MONUSDC"
-            }
-          ],
-          "pnl_monitor_params": {
-            "drawdown_reduce": 500,
-            "drawdown_shutdown": 1500,
-            "pnl_mark_resume_delay_seconds": 0
-          }
-        }
-        "#,
-    )
-    .unwrap();
+    let config = engine_quoter_config();
     let mut engine =
         StrategyEngine::from_config(&config, &options, &SignalRegistry::with_builtins()).unwrap();
     seed_feeds(&mut engine);
@@ -5006,48 +4969,7 @@ fn submit_then_cancel_cancels_stale_order_during_side_block_and_requotes_on_dead
 
 #[test]
 fn engine_action_records_carry_only_the_actors_instrument_position() {
-    let config = StrategyConfig::from_json(
-        r#"
-        {
-          "actors": [
-            {
-              "id": "Quoter:engine",
-              "type": "Quoter",
-              "valuation": "Midpoint:fair",
-              "instrument": "KURU1.MONUSDC",
-              "quantity": 1000,
-              "iterations_widen": 50,
-              "iterations_max": 100,
-              "baseline_edge_bps": 2,
-              "prop_skew_entry": 0.5,
-              "prop_skew_exit": 0.25,
-              "prop_maintain": 0.3
-            }
-          ],
-          "signals": [
-            {
-              "id": "Midpoint:fair",
-              "type": "Midpoint",
-              "instrument": "REF.MONUSDC"
-            }
-          ],
-          "feeds": [
-            {
-              "instrument": "KURU1.MONUSDC"
-            },
-            {
-              "instrument": "REF.MONUSDC"
-            }
-          ],
-          "pnl_monitor_params": {
-            "drawdown_reduce": 500,
-            "drawdown_shutdown": 1500,
-            "pnl_mark_resume_delay_seconds": 0
-          }
-        }
-        "#,
-    )
-    .unwrap();
+    let config = engine_quoter_config();
     let mut engine = StrategyEngine::from_config(
         &config,
         &RuntimeBuildOptions::new(0.01),
@@ -5265,48 +5187,7 @@ fn engine_routes_end_of_packet_actor_decisions_before_impulse_reset() {
 
 #[test]
 fn engine_warmup_updates_market_data_without_trading() {
-    let config = StrategyConfig::from_json(
-        r#"
-        {
-          "actors": [
-            {
-              "id": "Quoter:engine",
-              "type": "Quoter",
-              "valuation": "Midpoint:fair",
-              "instrument": "KURU1.MONUSDC",
-              "quantity": 1000,
-              "iterations_widen": 50,
-              "iterations_max": 100,
-              "baseline_edge_bps": 2,
-              "prop_skew_entry": 0.5,
-              "prop_skew_exit": 0.25,
-              "prop_maintain": 0.3
-            }
-          ],
-          "signals": [
-            {
-              "id": "Midpoint:fair",
-              "type": "Midpoint",
-              "instrument": "REF.MONUSDC"
-            }
-          ],
-          "feeds": [
-            {
-              "instrument": "KURU1.MONUSDC"
-            },
-            {
-              "instrument": "REF.MONUSDC"
-            }
-          ],
-          "pnl_monitor_params": {
-            "drawdown_reduce": 500,
-            "drawdown_shutdown": 1500,
-            "pnl_mark_resume_delay_seconds": 0
-          }
-        }
-        "#,
-    )
-    .unwrap();
+    let config = engine_quoter_config();
     let mut engine = StrategyEngine::from_config(
         &config,
         &RuntimeBuildOptions::new(0.01),
@@ -5505,48 +5386,7 @@ fn engine_time_clock_updates_clocked_valuation_and_trades_after_start() {
 
 #[test]
 fn engine_applies_order_events_to_execution_and_strategy_state() {
-    let config = StrategyConfig::from_json(
-        r#"
-        {
-          "actors": [
-            {
-              "id": "Quoter:engine",
-              "type": "Quoter",
-              "valuation": "Midpoint:fair",
-              "instrument": "KURU1.MONUSDC",
-              "quantity": 1000,
-              "iterations_widen": 50,
-              "iterations_max": 100,
-              "baseline_edge_bps": 2,
-              "prop_skew_entry": 0.5,
-              "prop_skew_exit": 0.25,
-              "prop_maintain": 0.3
-            }
-          ],
-          "signals": [
-            {
-              "id": "Midpoint:fair",
-              "type": "Midpoint",
-              "instrument": "REF.MONUSDC"
-            }
-          ],
-          "feeds": [
-            {
-              "instrument": "KURU1.MONUSDC"
-            },
-            {
-              "instrument": "REF.MONUSDC"
-            }
-          ],
-          "pnl_monitor_params": {
-            "drawdown_reduce": 500,
-            "drawdown_shutdown": 1500,
-            "pnl_mark_resume_delay_seconds": 0
-          }
-        }
-        "#,
-    )
-    .unwrap();
+    let config = engine_quoter_config();
     let mut engine = StrategyEngine::from_config(
         &config,
         &RuntimeBuildOptions::new(0.01).with_strategy_id("Strategy:engine"),
@@ -7384,48 +7224,7 @@ fn assert_close(actual: f64, expected: f64) {
 
 #[test]
 fn strategy_quotes_only_once_every_feed_has_applied_a_snapshot() {
-    let config = StrategyConfig::from_json(
-        r#"
-        {
-          "actors": [
-            {
-              "id": "Quoter:engine",
-              "type": "Quoter",
-              "valuation": "Midpoint:fair",
-              "instrument": "KURU1.MONUSDC",
-              "quantity": 1000,
-              "iterations_widen": 50,
-              "iterations_max": 100,
-              "baseline_edge_bps": 2,
-              "prop_skew_entry": 0.5,
-              "prop_skew_exit": 0.25,
-              "prop_maintain": 0.3
-            }
-          ],
-          "signals": [
-            {
-              "id": "Midpoint:fair",
-              "type": "Midpoint",
-              "instrument": "REF.MONUSDC"
-            }
-          ],
-          "feeds": [
-            {
-              "instrument": "KURU1.MONUSDC"
-            },
-            {
-              "instrument": "REF.MONUSDC"
-            }
-          ],
-          "pnl_monitor_params": {
-            "drawdown_reduce": 500,
-            "drawdown_shutdown": 1500,
-            "pnl_mark_resume_delay_seconds": 0
-          }
-        }
-        "#,
-    )
-    .unwrap();
+    let config = engine_quoter_config();
     let mut engine = StrategyEngine::from_config(
         &config,
         &RuntimeBuildOptions::new(0.01),

@@ -1890,18 +1890,6 @@ fn a_late_open_after_a_full_fill_only_ignores_the_filled_oid() {
     );
 }
 
-#[test]
-fn an_update_can_accept_the_order_before_its_reply() {
-    let mut orders = orders();
-    orders
-        .submit(&submit("o1", Side::Buy, 60_000.0, 0.003), NOW)
-        .unwrap();
-    let post = posts(&mut orders).remove(0);
-    let accepted = events(&mut orders, update(cloid(1), 77, "open", "0.003", "0.003"));
-    assert!(matches!(accepted.as_slice(), [OrderEvent::Accepted { .. }]));
-    assert!(events(&mut orders, reply(&post, json!([{"resting": {"oid": 77}}]))).is_empty());
-}
-
 /// A cancel goes out by cloid at the next flush, without waiting for its
 /// placement's acknowledgment.
 #[test]
@@ -2072,19 +2060,6 @@ fn an_early_cancel_refused_as_never_placed_is_sent_again_at_the_acknowledgment()
     );
     assert!(matches!(filled.as_slice(), [OrderEvent::Filled { .. }]));
     assert!(!orders.has_open_orders());
-}
-
-/// A cancel sent after the acknowledgment and refused as never placed raced a
-/// fill or another cancel: it is not sent again.
-#[test]
-fn a_late_cancel_refused_as_never_placed_is_not_sent_again() {
-    let mut orders = orders();
-    resting(&mut orders, "o1", 0.003, 77);
-    orders.cancel(&cancel("o1", Side::Buy));
-    let post = posts(&mut orders).remove(0);
-    let gone = json!([{"error": "Order was never placed, already canceled, or filled. asset=0"}]);
-    assert!(events(&mut orders, reply(&post, gone)).is_empty());
-    assert!(posts(&mut orders).is_empty());
 }
 
 /// The cancel's update can overtake the report of the fill before it: the
@@ -2413,7 +2388,8 @@ fn a_failed_cancel_is_rejected_unless_the_order_already_left() {
     let post = posts(&mut orders).remove(0);
     let gone = json!([{"error": "Order was never placed, already canceled, or filled. asset=0"}]);
     assert!(events(&mut orders, reply(&post, gone)).is_empty());
-    // Its fill ends it, as requested.
+    // The cancel raced a fill. Do not retry it while waiting for that fill.
+    assert!(posts(&mut orders).is_empty());
     let filled = events(
         &mut orders,
         fills(vec![fill_json(77, 3, "B", "0.003", false)]),
@@ -4703,13 +4679,14 @@ fn dead_man_switch_refresh_failure_and_rearm_failure_is_fatal() {
     );
 }
 
-#[test]
-fn dead_man_switch_not_disarmed_when_shutdown_sweep_fails() {
-    let socket = MockSocket::start();
-    let api = MockApi::start();
+fn armed_venue_with_open_order(
+    socket: &MockSocket,
+    api: &MockApi,
+    oid: u64,
+) -> crate::worker::WorkerVenue {
     let signer = HyperliquidSigner::new(KEY, true).unwrap();
     let mut venue = spawn_live_venue_with(
-        live_config(&socket, &api),
+        live_config(socket, api),
         signer,
         RecoveryLimits {
             reconnect: Duration::from_secs(2),
@@ -4719,47 +4696,22 @@ fn dead_man_switch_not_disarmed_when_shutdown_sweep_fails() {
     )
     .unwrap();
 
-    // Consume startup arm and record openOrders count before shutdown.
-    let _armed = api.expect_action("scheduleCancel");
-    let open_orders_before = api.route_count("openOrders");
-
-    // Submit an order and accept it so `has_open_orders()` is true on drop.
+    api.expect_action("scheduleCancel");
     venue
         .submit(submit("open1", Side::Buy, 60_000.0, 0.001))
         .unwrap();
     let post = socket.expect("order");
-    let post_id = post["id"].as_u64().unwrap();
-    socket.send(json!({
-        "channel": "post",
-        "data": {
-            "id": post_id,
-            "response": {
-                "type": "action",
-                "payload": {
-                    "status": "ok",
-                    "response": {
-                        "type": "order",
-                        "data": {"statuses": [{"resting": {"oid": 7001}}]}
-                    }
-                }
-            }
-        }
-    }));
+    socket.send(reply(&post, json!([{"resting": {"oid": oid}}])));
     wait_for(&mut venue, |events| {
         events.iter().any(|e| {
             matches!(e, OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "open1")
         })
     });
+    venue
+}
 
-    // Make the REST sweep fail (openOrders returns a non-array error payload).
-    api.reply("openOrders", json!({"error": "rest unavailable"}));
-
-    // WorkerVenue::drop synchronously joins the worker thread.
-    drop(venue);
-    assert!(
-        api.route_count("openOrders") > open_orders_before,
-        "shutdown sweep must have queried openOrders"
-    );
+#[track_caller]
+fn assert_switch_stays_armed(api: &MockApi) {
     while let Ok(body) = api.actions.try_recv() {
         if body["action"]["type"] == "scheduleCancel" {
             assert!(
@@ -4771,49 +4723,29 @@ fn dead_man_switch_not_disarmed_when_shutdown_sweep_fails() {
 }
 
 #[test]
+fn dead_man_switch_not_disarmed_when_shutdown_sweep_fails() {
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    let venue = armed_venue_with_open_order(&socket, &api, 7001);
+    let open_orders_before = api.route_count("openOrders");
+
+    // Make the REST sweep fail (openOrders returns a non-array error payload).
+    api.reply("openOrders", json!({"error": "rest unavailable"}));
+
+    // WorkerVenue::drop synchronously joins the worker thread.
+    drop(venue);
+    assert!(
+        api.route_count("openOrders") > open_orders_before,
+        "shutdown sweep must have queried openOrders"
+    );
+    assert_switch_stays_armed(&api);
+}
+
+#[test]
 fn dead_man_switch_not_disarmed_when_cancel_oids_returns_per_order_error() {
     let socket = MockSocket::start();
     let api = MockApi::start();
-    let signer = HyperliquidSigner::new(KEY, true).unwrap();
-    let mut venue = spawn_live_venue_with(
-        live_config(&socket, &api),
-        signer,
-        RecoveryLimits {
-            reconnect: Duration::from_secs(2),
-            settle: Duration::from_secs(2),
-            poll: Duration::from_millis(50),
-        },
-    )
-    .unwrap();
-
-    let _armed = api.expect_action("scheduleCancel");
-    venue
-        .submit(submit("open1", Side::Buy, 60_000.0, 0.001))
-        .unwrap();
-    let post = socket.expect("order");
-    let post_id = post["id"].as_u64().unwrap();
-    socket.send(json!({
-        "channel": "post",
-        "data": {
-            "id": post_id,
-            "response": {
-                "type": "action",
-                "payload": {
-                    "status": "ok",
-                    "response": {
-                        "type": "order",
-                        "data": {"statuses": [{"resting": {"oid": 7002}}]}
-                    }
-                }
-            }
-        }
-    }));
-    wait_for(&mut venue, |events| {
-        events.iter().any(|e| {
-            matches!(e, OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "open1")
-        })
-    });
-
+    let venue = armed_venue_with_open_order(&socket, &api, 7002);
     // REST openOrders still sees the order, and /exchange cancel returns top-level
     // status "ok" with a per-order error entry.
     api.reply("openOrders", json!([{"coin": "BTC", "oid": 7002}]));
@@ -4827,14 +4759,7 @@ fn dead_man_switch_not_disarmed_when_cancel_oids_returns_per_order_error() {
         api.route_count("exchange:cancel") >= 1,
         "shutdown REST sweep must have attempted cancel_oids"
     );
-    while let Ok(body) = api.actions.try_recv() {
-        if body["action"]["type"] == "scheduleCancel" {
-            assert!(
-                body["action"].get("time").is_some(),
-                "must not disarm scheduleCancel when cancel_oids reports per-order error: {body}"
-            );
-        }
-    }
+    assert_switch_stays_armed(&api);
 }
 
 #[test]

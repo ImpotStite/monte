@@ -79,31 +79,17 @@ fn l2_update_with_no_changes_emits_no_updates() {
 }
 
 #[test]
-fn trade_with_no_price_or_size_emits_no_updates() {
-    assert!(
-        updates(LevelEventKind::Trade {
+fn empty_or_off_book_trades_emit_no_updates() {
+    for (price, size, book_trade) in [(0.0, 0.0, true), (101.0, 3.0, false)] {
+        let trade = LevelEventKind::Trade {
             side: Side::Buy,
-            price: 0.0,
-            size: 0.0,
-            book_trade: true,
+            price,
+            size,
+            book_trade,
             extra: Default::default(),
-        })
-        .is_empty()
-    );
-}
-
-#[test]
-fn trade_that_did_not_print_on_the_book_emits_no_updates() {
-    assert!(
-        updates(LevelEventKind::Trade {
-            side: Side::Buy,
-            price: 101.0,
-            size: 3.0,
-            book_trade: false,
-            extra: Default::default(),
-        })
-        .is_empty()
-    );
+        };
+        assert!(updates(trade).is_empty(), "book_trade={book_trade}");
+    }
 }
 
 fn empty_archived_trade(side: ArchivedSide, trade_type: Option<ArchivedTradeType>) -> ArchivedPayload {

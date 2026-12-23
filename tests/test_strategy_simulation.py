@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 import csv
 import os
 import json
@@ -103,6 +105,46 @@ class StrategySimulationTests(unittest.TestCase):
             self.write_json_fixture(expected_path, produced)
             return
         self.assertEqual(produced, json.loads(expected_path.read_text()))
+
+    @contextmanager
+    def run_simulation_fixture(
+        self, expected_dir: Path, expected_config: dict[str, Any], cargo: str
+    ) -> Iterator[tuple[Path, dict[str, Any]]]:
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            config = dict(expected_config)
+            config["market_data_root"] = str(self.FIXTURES / "market_data")
+            config["output"] = {
+                "actions_csv": str(tmp_path / "actions.csv"),
+                "responses_csv": str(tmp_path / "responses.csv"),
+                "states_csv": str(tmp_path / "states.csv"),
+                "fills_csv": str(tmp_path / "fills.csv"),
+            }
+            config_path = tmp_path / "simulation.json"
+            config_path.write_text(
+                json.dumps(config, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            shutil.copyfile(expected_dir / "strategy.json", tmp_path / "strategy.json")
+
+            completed = run_strategy_simulation_binary(
+                config_path, self.REPO_ROOT, cargo=cargo
+            )
+            self.assertEqual(
+                completed.returncode,
+                0,
+                "strategy simulation failed\n"
+                f"stdout:\n{completed.stdout}\n"
+                f"stderr:\n{completed.stderr}",
+            )
+
+            expected_result = self.load_result_fixture(expected_dir, completed.stdout)
+            self.assert_summary_pnl_identity(expected_result)
+            yield tmp_path, expected_result
+
+    def assert_simulation_csvs(self, tmp_path: Path, expected_dir: Path) -> None:
+        for name in SIMULATION_CSVS:
+            self.assert_matches_fixture(tmp_path, expected_dir, f"{name}.csv")
 
     def load_result_fixture(
         self, expected_dir: Path, produced_stdout: str, name: str = "result.json"
@@ -1462,36 +1504,10 @@ class StrategySimulationTests(unittest.TestCase):
             "LinearCombination:839606388d1efa4e",
         )
 
-        with TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            config = dict(expected_config)
-            config["market_data_root"] = str(self.FIXTURES / "market_data")
-            config["output"] = {
-                "actions_csv": str(tmp_path / "actions.csv"),
-                "responses_csv": str(tmp_path / "responses.csv"),
-                "states_csv": str(tmp_path / "states.csv"),
-                "fills_csv": str(tmp_path / "fills.csv"),
-            }
-            config_path = tmp_path / "simulation.json"
-            config_path.write_text(
-                json.dumps(config, indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-            shutil.copyfile(expected_strategy_path, tmp_path / "strategy.json")
-
-            completed = run_strategy_simulation_binary(
-                config_path, self.REPO_ROOT, cargo=cargo
-            )
-            self.assertEqual(
-                completed.returncode,
-                0,
-                "strategy simulation failed\n"
-                f"stdout:\n{completed.stdout}\n"
-                f"stderr:\n{completed.stderr}",
-            )
-
-            expected_result = self.load_result_fixture(expected_dir, completed.stdout)
-            self.assert_summary_pnl_identity(expected_result)
+        with self.run_simulation_fixture(expected_dir, expected_config, cargo) as (
+            tmp_path,
+            expected_result,
+        ):
             stats = expected_result["instr_stats"]["KURU2.MONUSDC"]
             self.assertEqual(stats["num_submit_attempts"], 3603)
             self.assertEqual(stats["num_cancel_successes"], 3590)
@@ -1499,10 +1515,7 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(stats["ending_position"], -40_579.1374748854)
             self.assertEqual(stats["ending_mark_price"], 0.008225)
             self.assertAlmostEqual(expected_result["pnl"], -0.5907536624550289)
-            self.assert_matches_fixture(tmp_path, expected_dir, "actions.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "responses.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "fills.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "states.csv")
+            self.assert_simulation_csvs(tmp_path, expected_dir)
             with (tmp_path / "states.csv").open() as handle:
                 state_rows = list(csv.DictReader(handle))
             self.assertEqual(
@@ -1835,45 +1848,16 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertEqual(expected_strategy["actors"][0]["level_spacing"], 0.5)
         self.assertNotIn("level_cancel_ahead_exponent", expected_config["simulator"])
 
-        with TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            config = dict(expected_config)
-            config["market_data_root"] = str(self.FIXTURES / "market_data")
-            config["output"] = {
-                "actions_csv": str(tmp_path / "actions.csv"),
-                "responses_csv": str(tmp_path / "responses.csv"),
-                "states_csv": str(tmp_path / "states.csv"),
-                "fills_csv": str(tmp_path / "fills.csv"),
-            }
-            config_path = tmp_path / "simulation.json"
-            config_path.write_text(
-                json.dumps(config, indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-            shutil.copyfile(expected_strategy_path, tmp_path / "strategy.json")
-
-            completed = run_strategy_simulation_binary(
-                config_path, self.REPO_ROOT, cargo=cargo
-            )
-            self.assertEqual(
-                completed.returncode,
-                0,
-                "strategy simulation failed\n"
-                f"stdout:\n{completed.stdout}\n"
-                f"stderr:\n{completed.stderr}",
-            )
-
-            expected_result = self.load_result_fixture(expected_dir, completed.stdout)
-            self.assert_summary_pnl_identity(expected_result)
+        with self.run_simulation_fixture(expected_dir, expected_config, cargo) as (
+            tmp_path,
+            expected_result,
+        ):
             stats = expected_result["instr_stats"]["HELLOTRADE.BTCUSDCP"]
             self.assertEqual(stats["num_submit_rejects"], 0)
             self.assertEqual(stats["num_fills"], 6)
             self.assertAlmostEqual(stats["pass_volume"], 0.00123)
             self.assertEqual(stats["aggr_volume"], 0.0)
-            self.assert_matches_fixture(tmp_path, expected_dir, "actions.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "responses.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "fills.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "states.csv")
+            self.assert_simulation_csvs(tmp_path, expected_dir)
             responses = self.read_responses_and_fills(tmp_path)
             rejects = [row for row in responses if row["response_type"] == "rejected"]
             self.assertEqual(rejects, [])
@@ -1970,45 +1954,16 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertEqual(valuation["type"], "Midpoint")
         self.assertEqual(valuation["instrument"], "BINANCE.BTCUSDT")
 
-        with TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            config = dict(expected_config)
-            config["market_data_root"] = str(self.FIXTURES / "market_data")
-            config["output"] = {
-                "actions_csv": str(tmp_path / "actions.csv"),
-                "responses_csv": str(tmp_path / "responses.csv"),
-                "states_csv": str(tmp_path / "states.csv"),
-                "fills_csv": str(tmp_path / "fills.csv"),
-            }
-            config_path = tmp_path / "simulation.json"
-            config_path.write_text(
-                json.dumps(config, indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-            shutil.copyfile(expected_strategy_path, tmp_path / "strategy.json")
-
-            completed = run_strategy_simulation_binary(
-                config_path, self.REPO_ROOT, cargo=cargo
-            )
-            self.assertEqual(
-                completed.returncode,
-                0,
-                "strategy simulation failed\n"
-                f"stdout:\n{completed.stdout}\n"
-                f"stderr:\n{completed.stderr}",
-            )
-
-            expected_result = self.load_result_fixture(expected_dir, completed.stdout)
-            self.assert_summary_pnl_identity(expected_result)
+        with self.run_simulation_fixture(expected_dir, expected_config, cargo) as (
+            tmp_path,
+            expected_result,
+        ):
             stats = expected_result["instr_stats"]["BINANCE.BTCUSDT"]
             self.assertEqual(stats["num_fills"], 20)
             self.assertAlmostEqual(stats["pass_volume"], 0.003)
             self.assertEqual(stats["aggr_volume"], 0.0)
             self.assertEqual(stats["num_submit_rejects"], 0)
-            self.assert_matches_fixture(tmp_path, expected_dir, "actions.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "responses.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "fills.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "states.csv")
+            self.assert_simulation_csvs(tmp_path, expected_dir)
             responses = self.read_responses_and_fills(tmp_path)
             accepted = {
                 row["internal_order_id"]: row
@@ -2066,45 +2021,16 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertEqual(valuation["type"], "Midpoint")
         self.assertEqual(valuation["instrument"], "BINANCE.BTCUSDTP")
 
-        with TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            config = dict(expected_config)
-            config["market_data_root"] = str(self.FIXTURES / "market_data")
-            config["output"] = {
-                "actions_csv": str(tmp_path / "actions.csv"),
-                "responses_csv": str(tmp_path / "responses.csv"),
-                "states_csv": str(tmp_path / "states.csv"),
-                "fills_csv": str(tmp_path / "fills.csv"),
-            }
-            config_path = tmp_path / "simulation.json"
-            config_path.write_text(
-                json.dumps(config, indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-            shutil.copyfile(expected_strategy_path, tmp_path / "strategy.json")
-
-            completed = run_strategy_simulation_binary(
-                config_path, self.REPO_ROOT, cargo=cargo
-            )
-            self.assertEqual(
-                completed.returncode,
-                0,
-                "strategy simulation failed\n"
-                f"stdout:\n{completed.stdout}\n"
-                f"stderr:\n{completed.stderr}",
-            )
-
-            expected_result = self.load_result_fixture(expected_dir, completed.stdout)
-            self.assert_summary_pnl_identity(expected_result)
+        with self.run_simulation_fixture(expected_dir, expected_config, cargo) as (
+            tmp_path,
+            expected_result,
+        ):
             stats = expected_result["instr_stats"]["BINANCE.BTCUSDTP"]
             self.assertEqual(stats["num_fills"], 23)
             self.assertAlmostEqual(stats["pass_volume"], 0.023)
             self.assertEqual(stats["aggr_volume"], 0.0)
             self.assertEqual(stats["num_submit_rejects"], 3)
-            self.assert_matches_fixture(tmp_path, expected_dir, "actions.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "responses.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "fills.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "states.csv")
+            self.assert_simulation_csvs(tmp_path, expected_dir)
             responses = self.read_responses_and_fills(tmp_path)
             accepted = {
                 row["internal_order_id"]: row
@@ -2155,44 +2081,15 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertEqual(quoter["quantity"], 0.01)
         self.assertEqual(quoter["baseline_edge_bps"], 0.25)
 
-        with TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            config = dict(expected_config)
-            config["market_data_root"] = str(self.FIXTURES / "market_data")
-            config["output"] = {
-                "actions_csv": str(tmp_path / "actions.csv"),
-                "responses_csv": str(tmp_path / "responses.csv"),
-                "states_csv": str(tmp_path / "states.csv"),
-                "fills_csv": str(tmp_path / "fills.csv"),
-            }
-            config_path = tmp_path / "simulation.json"
-            config_path.write_text(
-                json.dumps(config, indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-            shutil.copyfile(expected_strategy_path, tmp_path / "strategy.json")
-
-            completed = run_strategy_simulation_binary(
-                config_path, self.REPO_ROOT, cargo=cargo
-            )
-            self.assertEqual(
-                completed.returncode,
-                0,
-                "strategy simulation failed\n"
-                f"stdout:\n{completed.stdout}\n"
-                f"stderr:\n{completed.stderr}",
-            )
-
-            expected_result = self.load_result_fixture(expected_dir, completed.stdout)
-            self.assert_summary_pnl_identity(expected_result)
+        with self.run_simulation_fixture(expected_dir, expected_config, cargo) as (
+            tmp_path,
+            expected_result,
+        ):
             stats = expected_result["instr_stats"][instrument]
             self.assertEqual(stats["num_fills"], 17)
             self.assertAlmostEqual(stats["pass_volume"], 0.15)
             self.assertEqual(stats["aggr_volume"], 0.0)
-            self.assert_matches_fixture(tmp_path, expected_dir, "actions.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "responses.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "fills.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "states.csv")
+            self.assert_simulation_csvs(tmp_path, expected_dir)
             responses = self.read_responses_and_fills(tmp_path)
 
         accepted = {
@@ -2249,40 +2146,11 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertEqual(valuation["type"], "Midpoint")
         self.assertEqual(valuation["instrument"], instrument)
 
-        with TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            config = dict(expected_config)
-            config["market_data_root"] = str(self.FIXTURES / "market_data")
-            config["output"] = {
-                "actions_csv": str(tmp_path / "actions.csv"),
-                "responses_csv": str(tmp_path / "responses.csv"),
-                "states_csv": str(tmp_path / "states.csv"),
-                "fills_csv": str(tmp_path / "fills.csv"),
-            }
-            config_path = tmp_path / "simulation.json"
-            config_path.write_text(
-                json.dumps(config, indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-            shutil.copyfile(expected_strategy_path, tmp_path / "strategy.json")
-
-            completed = run_strategy_simulation_binary(
-                config_path, self.REPO_ROOT, cargo=cargo
-            )
-            self.assertEqual(
-                completed.returncode,
-                0,
-                "strategy simulation failed\n"
-                f"stdout:\n{completed.stdout}\n"
-                f"stderr:\n{completed.stderr}",
-            )
-
-            expected_result = self.load_result_fixture(expected_dir, completed.stdout)
-            self.assert_summary_pnl_identity(expected_result)
-            self.assert_matches_fixture(tmp_path, expected_dir, "actions.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "responses.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "fills.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "states.csv")
+        with self.run_simulation_fixture(expected_dir, expected_config, cargo) as (
+            tmp_path,
+            expected_result,
+        ):
+            self.assert_simulation_csvs(tmp_path, expected_dir)
             responses = self.read_responses_and_fills(tmp_path)
 
         stats = expected_result["instr_stats"][instrument]
@@ -3058,40 +2926,11 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertEqual(aggressor["instrument"], instrument)
         quantity = float(quoter["quantity"])
 
-        with TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            config = dict(expected_config)
-            config["market_data_root"] = str(self.FIXTURES / "market_data")
-            config["output"] = {
-                "actions_csv": str(tmp_path / "actions.csv"),
-                "responses_csv": str(tmp_path / "responses.csv"),
-                "states_csv": str(tmp_path / "states.csv"),
-                "fills_csv": str(tmp_path / "fills.csv"),
-            }
-            config_path = tmp_path / "simulation.json"
-            config_path.write_text(
-                json.dumps(config, indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-            shutil.copyfile(expected_strategy_path, tmp_path / "strategy.json")
-
-            completed = run_strategy_simulation_binary(
-                config_path, self.REPO_ROOT, cargo=cargo
-            )
-            self.assertEqual(
-                completed.returncode,
-                0,
-                "strategy simulation failed\n"
-                f"stdout:\n{completed.stdout}\n"
-                f"stderr:\n{completed.stderr}",
-            )
-
-            expected_result = self.load_result_fixture(expected_dir, completed.stdout)
-            self.assert_summary_pnl_identity(expected_result)
-            self.assert_matches_fixture(tmp_path, expected_dir, "actions.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "responses.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "fills.csv")
-            self.assert_matches_fixture(tmp_path, expected_dir, "states.csv")
+        with self.run_simulation_fixture(expected_dir, expected_config, cargo) as (
+            tmp_path,
+            expected_result,
+        ):
+            self.assert_simulation_csvs(tmp_path, expected_dir)
             responses = self.read_responses_and_fills(tmp_path)
 
         stats = expected_result["instr_stats"][instrument]

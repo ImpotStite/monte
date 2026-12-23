@@ -517,6 +517,14 @@ mod tests {
     /// 0-value self-transfer at the same nonce before resting orders are swept.
     #[test]
     fn sweep_replaces_unconfirmed_nonce_with_noop_self_transfer() {
+        // The transport caps are 100 and 10. Both ordinary and inflated
+        // pending fees must yield the same bumped replacement fees (120, 12).
+        assert_noop_replacement(100, 10);
+        assert_noop_replacement(1_000_000, 1_000_000);
+    }
+
+    #[track_caller]
+    fn assert_noop_replacement(max_fee: u128, priority_fee: u128) {
         let receipt = json!({
             "transactionHash": "0xrepl",
             "blockNumber": "0xc",
@@ -534,7 +542,7 @@ mod tests {
         let mut client = transport(url);
         client
             .pending
-            .insert("0xorig".into(), unconfirmed(5, 100, 10));
+            .insert("0xorig".into(), unconfirmed(5, max_fee, priority_fee));
 
         let swept = AtomicUsize::new(0);
         let cancels = client
@@ -778,50 +786,6 @@ mod tests {
         assert_eq!(cancels, 0);
         assert!(client.pending.is_empty());
         assert_eq!(server.join().unwrap().len(), 5);
-    }
-
-    /// Replacement fees never exceed `bump_fee(max_fee_ceiling)` or
-    /// `bump_fee(priority_fee_ceiling)` even if the pending transaction carried
-    /// an inflated fee.
-    #[test]
-    fn sweep_clamps_replacement_fee_to_bumped_ceiling() {
-        let receipt = json!({
-            "transactionHash": "0xrepl",
-            "blockNumber": "0xc",
-            "blockHash": "0x000000000000000000000000000000000000000000000000000000000000b00c",
-            "transactionIndex": "0x0",
-            "status": "0x1",
-            "logs": [],
-            "effectiveGasPrice": "0x78"
-        });
-        let (url, server) = mock_rpc(vec![
-            ("eth_getTransactionReceipt", json!({"result": null})),
-            ("eth_getTransactionCount", json!({"result": "0x5"})),
-            ("eth_sendRawTransactionSync", json!({"result": receipt})),
-        ]);
-        // Transport has fixed (max_fee = 100, prio = 10) -> bumped ceilings (120, 12).
-        let mut client = transport(url);
-        client
-            .pending
-            .insert("0xorig".into(), unconfirmed(5, 1_000_000, 1_000_000));
-
-        let cancels = client.sweep_after_fatal(|_| Ok(0)).unwrap();
-        assert_eq!(cancels, 0);
-        let calls = server.join().unwrap();
-        let expected_signer = EvmLocalSigner::from_private_key_hex(&format!("{:064x}", 1)).unwrap();
-        let expected_raw = expected_signer
-            .sign_eip1559(&Eip1559Transaction {
-                chain_id: MONAD_CHAIN_ID,
-                nonce: 5,
-                max_priority_fee_per_gas: 12,
-                max_fee_per_gas: 120,
-                gas_limit: REPLACEMENT_NOOP_GAS,
-                to: parse_contract_address(&expected_signer.address_hex()).unwrap(),
-                value: 0,
-                data: Vec::new(),
-            })
-            .unwrap();
-        assert_eq!(calls[2][0].as_str().unwrap(), hex_data(&expected_raw));
     }
 
     /// With unset `FeeCaps::default()`, replacement fees are bounded by

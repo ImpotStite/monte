@@ -729,25 +729,21 @@ fn the_parent_of_a_pending_replace_cannot_be_canceled() {
 }
 
 #[test]
-fn successful_cancel_of_live_order_with_no_events_is_fatal() {
-    let mut v = venue();
-    accept(&mut v, Side::Buy);
-    v.cancel(cancel("test-order")).unwrap();
-    v.transport_mut().receipts.push_back(receipt(2, vec![]));
-    assert!(v.poll().is_empty());
-    let err = v.check_health().unwrap_err();
-    assert!(err.to_string().contains("no matching order change"), "{err}");
-}
-
-#[test]
-fn successful_replace_of_live_order_with_no_events_is_fatal() {
-    let mut v = venue();
-    accept(&mut v, Side::Buy);
-    v.replace(replace(0.021, 300.0)).unwrap();
-    v.transport_mut().receipts.push_back(receipt(2, vec![]));
-    assert!(v.poll().is_empty());
-    let err = v.check_health().unwrap_err();
-    assert!(err.to_string().contains("no matching order change"), "{err}");
+fn successful_cancel_or_replace_of_live_order_with_no_events_is_fatal() {
+    let check = |action: &str, send: fn(&mut CrystalExecutionVenue<Mock>)| {
+        let mut v = venue();
+        accept(&mut v, Side::Buy);
+        send(&mut v);
+        v.transport_mut().receipts.push_back(receipt(2, vec![]));
+        assert!(v.poll().is_empty(), "{action}");
+        let err = v.check_health().unwrap_err();
+        assert!(
+            err.to_string().contains("no matching order change"),
+            "{action}: {err}"
+        );
+    };
+    check("cancel", |v| v.cancel(cancel("test-order")).unwrap());
+    check("replace", |v| v.replace(replace(0.021, 300.0)).unwrap());
 }
 
 #[test]

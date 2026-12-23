@@ -231,57 +231,18 @@ mod tests {
         use monte_core::Side;
         use monte_feed::{Feed, FeedTradeUpdate, TradeUpdate};
 
-        let mut runtime = SignalGraph::from_configs(
-            &[
-                signal_config(
-                    "Midpoint:a",
-                    "Midpoint",
-                    vec![("instrument", Value::String("EX.B".to_owned()))],
-                ),
-                signal_config(
-                    "TradeAttrImpulse:qty",
-                    "TradeAttrImpulse",
-                    vec![
-                        ("instrument", Value::String("EX.A".to_owned())),
-                        ("attr", Value::String("quantity".to_owned())),
-                    ],
-                ),
-                signal_config(
-                    "Constant:one",
-                    "Constant",
-                    vec![("value", Value::from(1.0))],
-                ),
-                signal_config("Invalid:off", "Invalid", vec![]),
-                signal_config(
-                    "Cond:clock",
-                    "Cond",
-                    vec![
-                        (
-                            "condition",
-                            Value::String("TradeAttrImpulse:qty".to_owned()),
-                        ),
-                        ("signal_if_true", Value::String("Constant:one".to_owned())),
-                        ("signal_if_false", Value::String("Invalid:off".to_owned())),
-                    ],
-                ),
-                signal_config(
-                    "Constant:length",
-                    "Constant",
-                    vec![("value", Value::from(3.0))],
-                ),
-                signal_config(
-                    "EMA:a",
-                    "EMA",
-                    vec![
-                        ("input", Value::String("Midpoint:a".to_owned())),
-                        ("clock", Value::String("Cond:clock".to_owned())),
-                        ("length", Value::String("Constant:length".to_owned())),
-                    ],
-                ),
+        let mut configs = crate::test_support::validity_clock_inputs();
+        configs.push(signal_config(
+            "EMA:a",
+            "EMA",
+            vec![
+                ("input", Value::String("Midpoint:a".to_owned())),
+                ("clock", Value::String("Cond:clock".to_owned())),
+                ("length", Value::String("Constant:length".to_owned())),
             ],
-            &SignalRegistry::with_builtins(),
-        )
-        .unwrap();
+        ));
+        let mut runtime =
+            SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins()).unwrap();
 
         let apply_trade = |rt: &mut SignalGraph, ts: u64| {
             let mut feed = Feed::new("EX.A");

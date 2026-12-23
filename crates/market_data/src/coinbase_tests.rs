@@ -175,19 +175,16 @@ fn reloading_config_does_not_reclaim_the_archive() {
         &["MON-USD", "BTC-USD"],
         &[],
         |_| {
-            let config = runtime
-                .block_on(Config::from_env())
-                .expect("startup config");
+            let (config, _) = crate::test_env::startup_and_reload(
+                || runtime.block_on(Config::from_env()),
+                |config| &config.data_dir,
+            );
             let symbols: Vec<&str> = config
                 .markets
                 .iter()
                 .map(|market| market.symbol.as_str())
                 .collect();
             assert_eq!(symbols, ["MONUSD", "BTCUSD"]);
-            crate::archive_lock::claim(&config.data_dir).expect("startup claims the archive");
-            runtime
-                .block_on(Config::from_env())
-                .expect("a config reload while this process holds the archive");
         },
     );
 }
@@ -279,11 +276,11 @@ fn sample_events() -> Vec<CoinbaseEvent> {
 
 #[test]
 fn recorded_events_match_the_schema() {
-    let schema = Schema::parse_str(include_str!("../schemas/coinbase_market_event.avsc")).unwrap();
-    for (sequence_number, event) in sample_events().into_iter().enumerate() {
-        let value = event.to_avro(sequence_number as i64);
-        assert!(value.validate(&schema), "{value:?}");
-    }
+    crate::test_env::assert_event_schema(
+        include_str!("../schemas/coinbase_market_event.avsc"),
+        sample_events(),
+        CoinbaseEvent::to_avro,
+    );
 }
 
 /// Book snapshots and updates older than `min_event_timestamp_ns` must not be

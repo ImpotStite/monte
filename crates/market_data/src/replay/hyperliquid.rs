@@ -895,30 +895,18 @@ mod tests {
         assert_eq!(sizes(&book.asks), vec![7.0, 3.0]);
     }
 
-    /// Re-sending the resting top level changes nothing and reports no change.
     #[test]
-    fn bbo_repeating_the_top_level_reports_no_change() {
-        let mut book = HyperliquidBookState::default();
-        book.bids = vec![level(101.0, 1.0), level(100.0, 2.0)];
+    fn bbo_at_the_best_bid_reports_only_size_changes() {
+        for (size, changed) in [(1.0, false), (4.0, true)] {
+            let mut book = HyperliquidBookState::default();
+            book.bids = vec![level(101.0, 1.0), level(100.0, 2.0)];
 
-        let changed = book.apply_bbo_level(Side::Buy, Some(level(101.0, 1.0)));
+            let result = book.apply_bbo_level(Side::Buy, Some(level(101.0, size)));
 
-        assert!(!changed);
-        assert_eq!(prices(&book.bids), vec![101.0, 100.0]);
-        assert_eq!(sizes(&book.bids), vec![1.0, 2.0]);
-    }
-
-    /// Resizing the resting top level reports a change and keeps its place.
-    #[test]
-    fn bbo_resizing_the_top_level_reports_a_change() {
-        let mut book = HyperliquidBookState::default();
-        book.bids = vec![level(101.0, 1.0), level(100.0, 2.0)];
-
-        let changed = book.apply_bbo_level(Side::Buy, Some(level(101.0, 4.0)));
-
-        assert!(changed);
-        assert_eq!(prices(&book.bids), vec![101.0, 100.0]);
-        assert_eq!(sizes(&book.bids), vec![4.0, 2.0]);
+            assert_eq!(result, changed, "size={size}");
+            assert_eq!(prices(&book.bids), vec![101.0, 100.0]);
+            assert_eq!(sizes(&book.bids), vec![size, 2.0]);
+        }
     }
 
     #[test]

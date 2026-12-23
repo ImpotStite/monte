@@ -450,7 +450,6 @@ fn a_failed_request_ends_the_recorder() {
 
 #[test]
 fn recorded_events_match_the_schema() {
-    let schema = Schema::parse_str(include_str!("../../schemas/kraken_market_event.avsc")).unwrap();
     let level = |price, size| Level { price, size };
     let payloads = [
         KrakenPayload::Snapshot {
@@ -481,18 +480,19 @@ fn recorded_events_match_the_schema() {
             extra: KrakenTradeExtra { ord_type: None },
         },
     ];
-    for (sequence_number, payload) in payloads.into_iter().enumerate() {
-        let value = KrakenEvent {
-            timestamp_ns: 1,
-            received_timestamp_ns: 2,
-            source_sequence: Some(3),
-            pair: PAIR.to_string(),
-            symbol: "USDCUSD".to_string(),
-            payload,
-        }
-        .to_avro(sequence_number as i64);
-        assert!(value.validate(&schema), "{value:?}");
-    }
+    let events = payloads.map(|payload| KrakenEvent {
+        timestamp_ns: 1,
+        received_timestamp_ns: 2,
+        source_sequence: Some(3),
+        pair: PAIR.to_string(),
+        symbol: "USDCUSD".to_string(),
+        payload,
+    });
+    crate::test_env::assert_event_schema(
+        include_str!("../../schemas/kraken_market_event.avsc"),
+        events,
+        KrakenEvent::to_avro,
+    );
 }
 
 /// An `AssetPairs` serving trimmed live answers for USDC/USD and DOGE/USD,
@@ -670,19 +670,16 @@ fn reloading_config_does_not_reclaim_the_archive() {
         &["USDC/USD", "DOGE/USD"],
         &[],
         |_| {
-            let config = runtime
-                .block_on(Config::from_env())
-                .expect("startup config");
+            let (config, _) = crate::test_env::startup_and_reload(
+                || runtime.block_on(Config::from_env()),
+                |config| &config.data_dir,
+            );
             let symbols: Vec<&str> = config
                 .markets
                 .iter()
                 .map(|market| market.symbol.as_str())
                 .collect();
             assert_eq!(symbols, ["USDCUSD", "DOGEUSD"]);
-            crate::archive_lock::claim(&config.data_dir).expect("startup claims the archive");
-            runtime
-                .block_on(Config::from_env())
-                .expect("a config reload while this process holds the archive");
         },
     );
 }

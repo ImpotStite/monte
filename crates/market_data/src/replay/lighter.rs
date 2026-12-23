@@ -65,27 +65,13 @@ mod tests {
 
     #[test]
     fn a_sidecar_names_a_market_recorded_before_headers() {
-        let root = std::env::temp_dir().join(format!("lighter_sidecar_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        crate::replay::recorded_markets::write_legacy_market(
-            &root.join("lighter/perp/events/MON"),
+        crate::replay::recorded_markets::assert_legacy_market_dir(
             "lighter",
+            "lighter/perp/events/MON",
             "LIGHTER.MONUSDCP",
             serde_json::json!({"market_type": "perp", "symbol": "MON", "market_index": 91}),
-            serde_json::json!({}),
+            &["LIGHTER.MON"],
+            |root, id| LighterHistoricalSource.market_dir(root, id),
         );
-        let source = LighterHistoricalSource;
-        assert_eq!(
-            source
-                .market_dir(&root, &InstrumentId::from("LIGHTER.MONUSDCP"))
-                .unwrap(),
-            root.join("lighter/perp/events/MON")
-        );
-        assert!(
-            source
-                .market_dir(&root, &InstrumentId::from("LIGHTER.MON"))
-                .is_err()
-        );
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

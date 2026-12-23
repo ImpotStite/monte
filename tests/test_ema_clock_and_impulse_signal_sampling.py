@@ -103,10 +103,9 @@ class EmaClockAndImpulseSignalSamplingTests(unittest.TestCase):
             expected = FIXTURES / f"{STEM}.csv"
             assert_matches_fixture(self, output.read_text(), expected)
 
-    def test_fixture_has_minimum_rows(self):
-        with (FIXTURES / f"{STEM}.csv").open() as handle:
-            rows = list(csv.DictReader(handle))
-        self.assertGreaterEqual(len(rows), 200)
+            with expected.open() as handle:
+                rows = list(csv.DictReader(handle))
+            self.assertGreaterEqual(len(rows), 200)
 
 
 if __name__ == "__main__":

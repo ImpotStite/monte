@@ -299,25 +299,39 @@ mod tests {
 
     #[test]
     fn refuses_to_start_when_orders_keep_resting() {
-        let mut venue = FakeVenue::resting(&[3]);
-        venue.reappear = vec![7];
-        let error = cancel_and_confirm(&mut venue, "Test", "startup", Duration::ZERO).unwrap_err();
-        assert_eq!(
-            error.message(),
-            "Test: still resting after 3 rounds of startup cancels; 1 orders may still rest: [7]"
-        );
-        assert_eq!(venue.cancels.len(), CANCEL_ROUNDS);
+        for other_market in [None, Some("order in another market")] {
+            let mut venue = FakeVenue::resting(&[3]);
+            venue.reappear = vec![7];
+            venue.other_market = other_market;
+            let error =
+                cancel_and_confirm(&mut venue, "Test", "startup", Duration::ZERO).unwrap_err();
+            assert_eq!(
+                error.message(),
+                "Test: still resting after 3 rounds of startup cancels; 1 orders may still rest: [7]",
+                "other_market={other_market:?}"
+            );
+            assert_eq!(
+                venue.cancels.len(),
+                CANCEL_ROUNDS,
+                "other_market={other_market:?}"
+            );
+        }
     }
 
     #[test]
     fn a_cancel_error_stops_startup() {
-        let mut venue = FakeVenue::resting(&[3]);
-        venue.cancel_error = Some("send refused");
-        let error = cancel_and_confirm(&mut venue, "Test", "startup", Duration::ZERO).unwrap_err();
-        assert_eq!(
-            error.message(),
-            "Test: send refused; 1 orders may still rest: [3]"
-        );
+        for other_market in [None, Some("order in another market")] {
+            let mut venue = FakeVenue::resting(&[3]);
+            venue.cancel_error = Some("send refused");
+            venue.other_market = other_market;
+            let error =
+                cancel_and_confirm(&mut venue, "Test", "startup", Duration::ZERO).unwrap_err();
+            assert_eq!(
+                error.message(),
+                "Test: send refused; 1 orders may still rest: [3]",
+                "other_market={other_market:?}"
+            );
+        }
     }
 
     #[test]
@@ -367,30 +381,5 @@ mod tests {
         assert_eq!(error.message(), "foreign on final confirm");
         assert_eq!(venue.cancels, [vec![3, 10], vec![10], vec![10]]);
         assert!(venue.resting.is_empty());
-    }
-
-    #[test]
-    fn left_resting_error_takes_precedence_over_other_market_when_own_orders_persist() {
-        let mut venue = FakeVenue::resting(&[3]);
-        venue.reappear = vec![7];
-        venue.other_market = Some("order in another market");
-        let error = cancel_and_confirm(&mut venue, "Test", "startup", Duration::ZERO).unwrap_err();
-        assert_eq!(
-            error.message(),
-            "Test: still resting after 3 rounds of startup cancels; 1 orders may still rest: [7]"
-        );
-        assert_eq!(venue.cancels.len(), CANCEL_ROUNDS);
-    }
-
-    #[test]
-    fn cancel_error_takes_precedence_over_other_market() {
-        let mut venue = FakeVenue::resting(&[3]);
-        venue.cancel_error = Some("send refused");
-        venue.other_market = Some("order in another market");
-        let error = cancel_and_confirm(&mut venue, "Test", "startup", Duration::ZERO).unwrap_err();
-        assert_eq!(
-            error.message(),
-            "Test: send refused; 1 orders may still rest: [3]"
-        );
     }
 }
