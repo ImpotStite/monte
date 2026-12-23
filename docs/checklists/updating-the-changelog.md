@@ -34,13 +34,27 @@ Use one `## YYYY-MM-DD` heading per day, newest first. Separate days with
 | Market Data & Signals | Data-only sources, recorders, feeds, Signals, and signal sampling |
 | Replay & Simulation | Historical replay, strategy simulation, fill models, and simulated latency |
 | Runtime & Tools | Strategy configuration, live operations, dashboards, CLI tools, and deployment |
+| Narrow fixes | Fixes limited to specific configurations, uncommon conditions, or minor display and diagnostic issues |
 
 Place each change where users would look for it. For example, put a new
 trading venue with both market data and order entry under **Venues & Order
-Entry**. Put a later recorder fix under **Market Data & Signals**. Group
+Entry**. Put a recorder fix that affects all feeds under **Market Data & Signals**. Group
 related changes on the same day and split unrelated changes into separate
 bullets. Put each performance improvement in the section for the feature it
-affects. List all `(perf)` bullets last within each section.
+affects.
+
+Within each section, order bullets by descending importance to users.
+Weigh the consequences of missing a change and how many users it affects.
+Lead with required migrations, changes to trading behavior, critical fixes,
+or major new capabilities. Keep required migrations and fixes with serious
+trading or data integrity consequences in their feature sections.
+
+Collect the day’s remaining narrow fixes under **Narrow fixes** at the end
+of the day. Name the affected feature or venue in each bullet. If a change
+also adds a major capability, describe it separately in its feature section.
+
+Keep `(perf)` bullets last and rank them separately by the size and reach
+of the improvement.
 
 ## Write and verify
 
@@ -59,5 +73,6 @@ affects. List all `(perf)` bullets last within each section.
   - **[`PassiveOFIImpulse`](signals/passive-ofi-impulse.md)** now matches trades to book reductions at the execution price ([#901](https://github.com/monad-xyz/monte/pull/901)).
   ```
 
-- Check dates, heading order, links, and the diff for unintended changes to
-  earlier entries. Run `npm --prefix apps/docs run build` from the repo root.
+- Check dates, heading order, bullet priority, and links. Review the diff for
+  unintended changes to earlier entries. Run `npm --prefix apps/docs run build`
+  from the repo root.
