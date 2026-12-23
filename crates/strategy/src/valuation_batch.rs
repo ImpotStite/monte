@@ -75,7 +75,10 @@ impl ValuationBatch {
                 .signal_snapshot_by_index(index)
                 .expect("valuation index");
             let update = SignalUpdate {
-                value_dirty: n.update.value_dirty && value.before.value != after.value,
+                // Invalid snapshots retain a number from the last valid update.
+                value_dirty: n.update.value_dirty
+                    && (value.before.is_valid || after.is_valid)
+                    && value.before.value != after.value,
                 validity_changed: n.update.validity_changed
                     && value.before.is_valid != after.is_valid,
             };

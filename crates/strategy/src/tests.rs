@@ -2104,6 +2104,28 @@ fn valuation_round_trips_skip_actor_callbacks_but_keep_signal_notifications() {
     assert_eq!(callbacks, [Side::Buy]);
     assert!(!run(5, &[Some(100.0)]).order_intents.is_empty());
     assert!(!run(6, &[Some(101.0)]).order_intents.is_empty());
+
+    // An empty reference book can pause the Strategy independently of
+    // valuation changes. Check the Actor notifications before that gate.
+    let data = &mut engine.market_data;
+    let id = SignalId::from("Midpoint:fair");
+    let mut batch = ValuationBatch::new(data, [&id].into_iter());
+    let mut notifications = |time, mids: &[Option<f64>]| {
+        batch.capture(data);
+        let raw = data.on_packet_signal_notifications(MarketDataPacket::new(
+            mids.iter()
+                .map(|&m| snapshot(time, "REF.MONUSDC", m))
+                .collect(),
+        ));
+        let filtered = batch.actor_notifications(data, raw.as_slice()).into_owned();
+        (raw, filtered)
+    };
+    assert!(notifications(7, &[None]).1[0].update.validity_changed);
+    // The stored number moves from 101 to 99 while both endpoints are invalid.
+    let (raw, filtered) = notifications(8, &[Some(99.0), None]);
+    assert!(raw.iter().any(|n| n.update.value_dirty));
+    assert!(filtered.iter().all(|n| !n.update.has_changes()));
+    assert!(notifications(9, &[Some(99.0)]).1[0].update.validity_changed);
 }
 
 #[test]

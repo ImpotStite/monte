@@ -239,6 +239,10 @@ end-of-packet Signal updates. A move that reverses within either phase
 does not by itself wake the Actor. A move in the main updates that reverses
 during the end-of-packet updates can trigger both callbacks.
 
+If a valuation is invalid at both ends of a phase, the Actor ignores
+changes to its stored number. A change from valid to invalid or back
+still wakes the Actor, even when the number stays the same.
+
 Downstream Signals still receive every impulse. An impulse that leaves the
 valuation's value and validity unchanged does not wake the Actor on its own.
 Packet cleanup resets impulses without waking Actors, so the same nonzero
