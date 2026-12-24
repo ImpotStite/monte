@@ -82,6 +82,10 @@ impl RecoveryBook {
         }
     }
 
+    pub(super) fn observed(&self, oid: u64) -> bool {
+        matches!(self.ids.get(&oid), Some(Evidence::Observed))
+    }
+
     pub(super) fn untracked(&self, oid: u64) -> bool {
         self.ids.get(&oid) == Some(&Evidence::Untracked)
     }
@@ -252,6 +256,8 @@ impl HyperliquidOrders {
     }
 
     pub(crate) fn finish_recovery(&mut self) {
+        self.pending_invalidations.clear();
+        self.confirmed_invalidations.clear();
         self.recovery_book.finish();
     }
 }

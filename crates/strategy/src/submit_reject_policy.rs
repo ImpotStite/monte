@@ -586,6 +586,20 @@ mod tests {
     }
 
     #[test]
+    fn invalidated_batch_keeps_cooldowns_without_hitting_the_live_burst_limit() {
+        let mut policy = policy();
+        let reason = RejectReason::Reconnecting("recovery consumed the placement nonce".into());
+        let count = SubmitRejectPolicyConfig::minimal_live().actor_reject_threshold;
+        for level in 0..count {
+            let order = live_order(Side::Buy, 100.0 - level as f64, 1.0);
+            let action = policy.record_rejected_order(&order, &reason, 0);
+            assert!(action.stop_reason.is_none());
+        }
+        assert!(!policy.allows_intent(&submit(Side::Buy, 101.0, 1.0), 1));
+        assert!(policy.allows_intent(&submit(Side::Sell, 101.0, 1.0), 1));
+    }
+
+    #[test]
     fn recovery_refusals_neither_advance_nor_reset_stop_counters() {
         let mut policy = policy();
         let order = live_order(Side::Buy, 100.0, 1.0);

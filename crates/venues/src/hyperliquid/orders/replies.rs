@@ -152,7 +152,8 @@ impl HyperliquidOrders {
                 "Hyperliquid post reply not understood ({error}): {data}"
             ))
         })?;
-        let Some((_, batch)) = post.id.and_then(|id| self.in_flight.remove(&id)) else {
+        let Some(super::InFlight { batch, .. }) = post.id.and_then(|id| self.in_flight.remove(&id))
+        else {
             // A reply to a post this state no longer tracks, such as one
             // sent before a lost connection.
             return Ok(());
@@ -237,7 +238,7 @@ impl HyperliquidOrders {
         now: Timestamp,
         events: &mut Vec<VenueEvent>,
     ) -> Result<(), ExecutionError> {
-        let Some((_, batch)) = data["id"]
+        let Some(super::InFlight { batch, .. }) = data["id"]
             .as_u64()
             .and_then(|id| self.in_flight.remove(&id))
         else {

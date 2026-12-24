@@ -60,15 +60,18 @@ impl GroupPlan {
         missing.is_empty()
     }
 
+    pub(super) fn covers_parked_fills(&self, orders: &HyperliquidOrders) -> bool {
+        orders.parked_fills.iter().all(|fill| {
+            fill["tid"].as_u64().and_then(|tid| self.tids.get(&tid))
+                .is_some_and(|oid| fill["oid"] == *oid)
+        })
+    }
+
     pub(crate) fn projected_position(&self, orders: &HyperliquidOrders) -> Option<i128> {
         let covered: usize = self.groups.iter().map(|(_, keys, _)| keys.len()).sum();
         if covered != orders.orders.len()
             || orders.unexpected_oids().next().is_some()
-            || orders.parked_fills.iter().any(|f| {
-                !f["tid"]
-                    .as_u64()
-                    .is_some_and(|tid| self.tids.contains_key(&tid))
-            })
+            || !self.covers_parked_fills(orders)
         {
             return None;
         }
@@ -91,8 +94,9 @@ impl HyperliquidOrders {
     /// orders as cancelled. Orders whose placement was sent stay open until
     /// the venue says what became of them.
     pub(crate) fn lose_connection(&mut self, now: Timestamp) -> Vec<OrderEvent> {
-        self.recovery_book.begin(self.oldest_open_ms().unwrap_or(now / 1_000_000));
-        self.in_flight.clear();
+        self.recovery_book
+            .begin(self.oldest_open_ms().unwrap_or(now / 1_000_000));
+        self.capture_lost_placements();
         for order in self.orders.values_mut() {
             // Recovery cancels the whole group. Never restore a survivor.
             order.replacing = false;
@@ -173,6 +177,15 @@ impl HyperliquidOrders {
             }
         }
         queries.extend(self.unexpected_oids().map(Value::from));
+        // A REST-only order may be blocking a noop. Waiting for a complete
+        // position projection before querying it would also wait for that noop.
+        if !self.pending_invalidations.is_empty() || !self.confirmed_invalidations.is_empty() {
+            queries.extend(
+                self.sweep_oids()
+                    .filter(|&oid| self.recovery_book.observed(oid))
+                    .map(Value::from),
+            );
+        }
         (queries, history)
     }
 
@@ -586,6 +599,15 @@ impl HyperliquidOrders {
     ) -> Result<Vec<VenueEvent>, ExecutionError> {
         let mut events = Vec::new();
         match reply["status"].as_str() {
+            // A numeric lookup can repeat the sweep's open observation
+            // without a client ID. Preserve the modify group's chance to
+            // claim it through history instead of marking it untracked.
+            Some("order")
+                if reply["order"]["status"] == "open"
+                    && reply["order"]["order"]["cloid"].is_null()
+                    && reply["order"]["order"]["oid"]
+                        .as_u64()
+                        .is_some_and(|oid| self.recovery_book.observed(oid)) => {}
             Some("order") => self.on_order_update(&reply["order"], now, &mut events)?,
             Some("unknownOid") => {}
             _ => {

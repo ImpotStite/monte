@@ -63,8 +63,9 @@ pub enum RejectReason {
     /// The request was not sent, or not known to have run: a lost
     /// connection, a reconnect, an intent that expired unsent.
     NotSent(String),
-    /// Refused locally while recovering the connection. The worker knows
-    /// this request never went out. Keep retry cooldowns without stopping.
+    /// Recovery refused the request locally or confirmed that it cannot
+    /// execute, for example by consuming its nonce. Keep retry cooldowns
+    /// without advancing the strategy's stop counters.
     Reconnecting(String),
 }
 

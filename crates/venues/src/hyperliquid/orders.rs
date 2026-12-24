@@ -42,6 +42,7 @@
 //! every price and quantity. Post replies associate those keys with venue
 //! oids, and terminal updates identify which order survived a race.
 
+mod invalidation;
 mod modify;
 mod recovery_book;
 mod replies;
@@ -192,6 +193,12 @@ enum Batch {
     Modify(Vec<(Cloid, Cloid)>),
 }
 
+struct InFlight {
+    sent: Timestamp,
+    nonce: u64,
+    batch: Batch,
+}
+
 impl Batch {
     fn len(&self) -> usize {
         match self {
@@ -248,7 +255,10 @@ pub(crate) struct HyperliquidOrders {
     queued_modifies: Vec<(Cloid, Cloid)>,
     /// Post IDs increase in send order. A missing reply must trigger
     /// recovery even while pongs and unrelated replies keep arriving.
-    in_flight: BTreeMap<u64, (Timestamp, Batch)>,
+    in_flight: BTreeMap<u64, InFlight>,
+    pending_invalidations: Vec<(u64, Vec<Cloid>)>,
+    /// Successful noops awaiting a complete fill read, including across retries.
+    confirmed_invalidations: Vec<Vec<Cloid>>,
     next_post_id: u64,
     /// Trade IDs already counted, so a fill that two streams report (or a
     /// recovery reads again) counts once.
@@ -288,6 +298,8 @@ impl HyperliquidOrders {
             queued_cancels: Vec::new(),
             queued_modifies: Vec::new(),
             in_flight: BTreeMap::new(),
+            pending_invalidations: Vec::new(),
+            confirmed_invalidations: Vec::new(),
             next_post_id: 1,
             seen_fills: HashSet::new(),
             parked_fills: Vec::new(),
@@ -573,7 +585,7 @@ impl HyperliquidOrders {
                 .expect("prepared order is open")
                 .placement_sent = true;
         };
-        match &self.in_flight[&id].1 {
+        match &self.in_flight[&id].batch {
             Batch::Place(keys) => keys.iter().for_each(mark),
             Batch::Modify(pairs) => pairs.iter().for_each(|(_, child)| mark(child)),
             Batch::Cancel(_) => {}
@@ -636,7 +648,11 @@ impl HyperliquidOrders {
     /// Sign `action` as a websocket post, remembering what it carried if its
     /// reply is to be read here.
     fn post(&mut self, action: Wire, batch: Option<Batch>, now: Timestamp) -> Result<Post, String> {
-        let signed = self.signer.sign(action, now / 1_000_000)?;
+        let now_ms = now / 1_000_000;
+        // Bound delayed placement. Expiration alone never settles it.
+        let expires = matches!(batch, Some(Batch::Place(_)))
+            .then(|| now_ms.saturating_add(10_000));
+        let signed = self.signer.sign_fresh(action, now_ms, expires)?;
         let id = self.next_post_id;
         self.next_post_id += 1;
         let requests = batch.as_ref().map_or_else(Vec::new, |batch| {
@@ -657,7 +673,14 @@ impl HyperliquidOrders {
                 .collect()
         });
         if let Some(batch) = batch {
-            self.in_flight.insert(id, (now, batch));
+            self.in_flight.insert(
+                id,
+                InFlight {
+                    sent: now,
+                    nonce: signed.nonce,
+                    batch,
+                },
+            );
         }
         Ok(Post {
             id,
@@ -667,7 +690,7 @@ impl HyperliquidOrders {
     }
 
     pub(super) fn oldest_post_sent(&self) -> Option<Timestamp> {
-        self.in_flight.first_key_value().map(|(_, (sent, _))| *sent)
+        self.in_flight.first_key_value().map(|(_, post)| post.sent)
     }
 
     /// The body of a POST to `/exchange` carrying `action`, signed now.

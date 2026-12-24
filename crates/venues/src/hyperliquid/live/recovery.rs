@@ -195,6 +195,47 @@ impl Session {
             .await
     }
 
+    async fn invalidate_unknown(
+        &mut self,
+        schedule: &mut SweepSchedule,
+        unknown: &std::collections::HashSet<String>,
+        plan: Option<&GroupPlan>,
+    ) -> Result<(), Interrupt> {
+        for (nonce, keys) in self.orders.take_invalidations(unknown, plan) {
+            let body = self
+                .orders
+                .noop_body(nonce)
+                .map_err(|error| Interrupt::Failed(ExecutionError::new(error)))?;
+            let rest = self.rest.clone();
+            let reply = schedule
+                .during(rest.send_exchange_body(body), async || {
+                    self.sweep_during_read().await;
+                    Ok::<_, Interrupt>(())
+                })
+                .await?;
+            match reply {
+                Ok(response) if response == json!({"type":"default"}) => {
+                    eprintln!(
+                        "Hyperliquid recovery noop accepted nonce={nonce} batch_size={}",
+                        keys.len()
+                    );
+                    self.orders.record_invalidation(keys);
+                }
+                Ok(_) => eprintln!("Hyperliquid recovery noop unexpected response nonce={nonce}"),
+                Err(error) => {
+                    eprintln!("Hyperliquid recovery noop unconfirmed nonce={nonce}: {error}")
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn sweep_during_read(&mut self) {
+        if let Err(error) = self.recovery_sweep().await {
+            eprintln!("Hyperliquid recovery sweep failed: {error}");
+        }
+    }
+
     async fn protected_info(
         &mut self,
         schedule: &mut SweepSchedule,
@@ -203,9 +244,7 @@ impl Session {
         let rest = self.rest.clone();
         schedule
             .during(rest.info(request), async || {
-                if let Err(error) = self.recovery_sweep().await {
-                    eprintln!("Hyperliquid recovery sweep failed: {error}");
-                }
+                self.sweep_during_read().await;
                 Ok::<_, String>(())
             })
             .await?
@@ -233,11 +272,17 @@ impl Session {
         } else {
             None
         };
+        let mut unknown = std::collections::HashSet::new();
         for oid in queries {
             let request = json!({
                 "type": "orderStatus", "user": self.rest.account, "oid": oid,
             });
             match self.protected_info(&mut schedule, request).await {
+                Ok(reply) if reply["status"] == "unknownOid" && oid.is_string() => {
+                    if let Value::String(cloid) = oid {
+                        unknown.insert(cloid);
+                    }
+                }
                 Ok(reply) => match self.orders.settle(&reply, now_timestamp_ns()) {
                     Ok(events) => {
                         self.emit_venue_times();
@@ -248,6 +293,11 @@ impl Session {
                 Err(error) => eprintln!("Hyperliquid order status read failed: {error}"),
             }
         }
+        if !unknown.is_empty() {
+            eprintln!("Hyperliquid recovery unknown placement IDs: {unknown:?}");
+        }
+        self.invalidate_unknown(&mut schedule, &unknown, None)
+            .await?;
         match self.fills_since(since, &mut schedule).await {
             Ok(fills) => {
                 let events = self
@@ -257,16 +307,29 @@ impl Session {
                 self.emit_venue_times();
                 self.output.emit_all(events);
                 self.orders.finish_history_read();
-                // Compare socket and REST trades in the same poll, even
-                // when the last missing fill arrives at the deadline.
-                if let Some(history) = history {
+                // Stage before releasing invalidations. Group trades can only be
+                // committed once the independent lost placements are resolved.
+                let staged = if let Some(history) = history {
                     let plan = self.stage_history(&history)?;
-                    if self.orders.has_open_orders()
-                        && plan.projected_position(&self.orders).is_some()
-                        && plan.confirmed_by(&self.orders.units().coin, &fills)
-                    {
-                        return Ok(Some(Staged { plan, history }));
+                    plan.confirmed_by(&self.orders.units().coin, &fills)
+                        .then_some(Staged { plan, history })
+                } else {
+                    None
+                };
+                if !self.orders.history_required() {
+                    let plan = staged.as_ref().map(|group| &group.plan);
+                    let rejected = self.orders.release_invalidations(now_timestamp_ns(), plan);
+                    self.output.emit_all(rejected);
+                    // Evidence covered by this plan may have blocked the first
+                    // attempt. A late noop needs a new fill read on the next pass.
+                    if plan.is_some() {
+                        self.invalidate_unknown(&mut schedule, &unknown, plan)
+                            .await?;
                     }
+                }
+                if self.orders.has_open_orders() {
+                    return Ok(staged
+                        .filter(|group| group.plan.projected_position(&self.orders).is_some()));
                 }
             }
             Err(error) => {

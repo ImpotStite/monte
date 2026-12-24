@@ -164,6 +164,44 @@ the venue confirms cancellation, the position matches and the account has
 no resting orders. If recovery stopped with unresolved orders, use
 the IDs in the shutdown log to check order history and fills before restarting.
 
+### Recovering lost placement replies
+
+A connection can drop after Monte writes a batch of orders but before it
+receives a reply. For example, if neither quote in a two-sided batch appears
+in the exchange history, Monte still has to rule out delayed execution.
+On both mainnet and testnet, Monte automatically attempts
+[nonce invalidation](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#invalidate-pending-nonce-noop)
+for eligible batches. If the outcome remains unknown at the settlement
+deadline, the worker stops.
+
+Each fresh placement batch gets a 10-second
+`expiresAfter` deadline. Expiration limits how late the action can execute.
+It cannot tell us whether it already executed. A stale action costs five
+times the usual address rate limit.
+
+A nonce is a number the exchange accepts once per signer. When every client
+order ID in an unanswered batch returns `unknownOid` in one pass and there
+is no conflicting evidence, recovery tries one `noop` using that batch's
+nonce. This action consumes the nonce without placing an order. Monte
+requires an explicit success and a subsequent successful fill read.
+Monte keeps pending batches and successful `noop` replies while it reconciles
+other orders. If a resting order appears only in a REST snapshot, Monte
+queries its venue order ID even while the batch is unresolved. When several
+identical modifies share a client ID, their history can account for a fill
+as a group. The group must match the fill history before that fill stops
+blocking invalidation. Monte still waits for account confirmation before
+booking the group’s trades. It never sends a second `noop` for the same batch.
+
+Confirmed invalidations produce `Reconnecting` rejections. They apply retry
+cooldowns without counting toward a strategy stop. A missing or ambiguous
+reply, including a duplicate nonce error, leaves the normal settlement rules
+in force. Modifies and cancels stay on their usual paths. Trading still requires
+a matching position and a fresh check for resting orders.
+
+The ignored test `hyperliquid_testnet_placement_invalidation_race` sends
+immediate-or-cancel buys to testnet in both arrival orders. Use an isolated,
+funded testnet signer in `HYPERLIQUID_TESTNET_KEY`. These orders can fill.
+
 ## Timestamps
 
 | Field | Source |
@@ -242,8 +280,8 @@ HIP-4 outcome market (`encoding = 10 * outcome + side` with `side ∈ {0, 1}`; e
 | Testnet / live checks | Perps: `hyperliquid_testnet_takes_our_signed_orders_and_cancels`, `hyperliquid_testnet_takes_our_modifies`, `hyperliquid_testnet_recovers_our_signer_from_our_signature` (`#[ignore]`; real perp orders have also traded live). HIP-4 outcomes: `hyperliquid_live_hip4_outcome_orders_modifies_and_cancels` (`#[ignore]`; verified live on mainnet with GTC post-only submit, `batchModify`, `cancelByCloid`, 1 USDC minimum notional, IOC Buy/Sell fills, and `spotClearinghouseState` balance reconciliation) plus in-process fake-venue lifecycle/recovery tests in `order_entry_tests.rs`. |
 
 ::: details Nonces
-Two nonces must never repeat, and neither does:
+The signer uses two kinds of nonce.
 
-- **Action nonce (ms):** Hyperliquid's replay guard comes from one strictly increasing counter per signer. The wallet lock keeps a second process off the same key.
+- **Action nonce (ms):** Hyperliquid's replay guard comes from one strictly increasing counter per signer. The recovery `noop` competes for an existing placement nonce without changing the counter. The wallet lock keeps a second process off the same key.
 - **ECDSA nonce `k`:** derived deterministically via RFC 6979 (never random), matching `eth_account` byte for byte. Every signature is checked against recent ones; any signature reusing an earlier `r` over a different digest is never sent and stops the venue.
 :::

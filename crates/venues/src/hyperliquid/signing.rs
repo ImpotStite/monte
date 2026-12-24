@@ -9,14 +9,14 @@
 //! that hash, `source` `a` on mainnet and `b` on testnet, in the `Exchange`
 //! domain on chain 1337.
 //!
-//! Two different nonces must never repeat:
+//! Two different nonces serve different purposes:
 //!
 //! - **The action nonce** (milliseconds) is Hyperliquid's replay guard. The
 //!   exchange keeps each signer's 100 highest and refuses one it has seen or
 //!   one at or below the smallest of them. [`NonceClock`] issues them strictly
-//!   increasing from one counter per signer, which this signer owns, so every
-//!   action this process signs takes a fresh one. One live strategy per key
-//!   (the wallet lock) keeps two processes off one counter.
+//!   increasing from one counter per signer. A recovery noop deliberately
+//!   competes for a placement's action nonce without advancing that counter.
+//!   The wallet lock keeps two processes off one counter.
 //! - **The ECDSA nonce `k`** is per signature. Two signatures over different
 //!   digests with one `k` give away the private key. `k256` derives `k` from
 //!   the key and the digest (RFC 6979), never from a random source, so a
@@ -76,6 +76,7 @@ impl Signature {
 pub(crate) struct SignedAction {
     pub action: Wire,
     pub nonce: u64,
+    pub expires_after: Option<u64>,
     pub signature: Signature,
     /// The sub-account or vault the action is for, lowercase, when the
     /// signer trades one: Hyperliquid's `vaultAddress`.
@@ -94,7 +95,10 @@ impl SignedAction {
                 "vaultAddress",
                 self.vault_address.as_deref().map_or(Wire::Nil, Wire::str),
             ),
-            ("expiresAfter", Wire::Nil),
+            (
+                "expiresAfter",
+                self.expires_after.map_or(Wire::Nil, Wire::UInt),
+            ),
         ])
     }
 
@@ -111,9 +115,15 @@ impl SignedAction {
             Some(vault) => {
                 out.push_str(r#","vaultAddress":""#);
                 out.push_str(vault);
-                out.push_str(r#"","expiresAfter":null}"#);
+                out.push('"');
             }
-            None => out.push_str(r#","vaultAddress":null,"expiresAfter":null}"#),
+            None => out.push_str(r#","vaultAddress":null"#),
+        }
+        match self.expires_after {
+            Some(ms) => {
+                let _ = write!(out, ",\"expiresAfter\":{ms}}}");
+            }
+            None => out.push_str(r#","expiresAfter":null}"#),
         }
     }
 }
@@ -175,11 +185,35 @@ impl HyperliquidSigner {
 
     /// Sign `action` with the next action nonce after `now_ms`.
     pub(crate) fn sign(&mut self, action: Wire, now_ms: u64) -> Result<SignedAction, String> {
+        self.sign_fresh(action, now_ms, None)
+    }
+
+    pub(super) fn sign_fresh(
+        &mut self,
+        action: Wire,
+        now_ms: u64,
+        expires_after: Option<u64>,
+    ) -> Result<SignedAction, String> {
         let nonce = self.nonces.next(now_ms);
-        let signature = self.sign_with_nonce(&action, nonce, None)?;
+        self.signed(action, nonce, expires_after)
+    }
+
+    /// Compete for an already issued action nonce without rewinding the clock.
+    pub(super) fn invalidate(&mut self, nonce: u64) -> Result<SignedAction, String> {
+        self.signed(Wire::Map(vec![("type", Wire::str("noop"))]), nonce, None)
+    }
+
+    fn signed(
+        &mut self,
+        action: Wire,
+        nonce: u64,
+        expires_after: Option<u64>,
+    ) -> Result<SignedAction, String> {
+        let signature = self.sign_with_nonce(&action, nonce, expires_after)?;
         Ok(SignedAction {
             action,
             nonce,
+            expires_after,
             signature,
             vault_address: self.vault_hex.clone(),
         })
@@ -636,6 +670,23 @@ mod tests {
         signed.write_payload_json(&mut direct);
         assert_eq!(direct, serde_json::to_string(&signed.payload()).unwrap());
         assert!(signer.trade_vault("0x1234").is_err());
+    }
+
+    #[test]
+    fn placement_expiry_is_signed_and_noop_preserves_the_action_clock() {
+        let mut wallet = signer(false);
+        let expiry = Some(NONCE + 10_000);
+        let order = wallet.sign_fresh(order_action(), NONCE, expiry).unwrap();
+        let expected = signer(false).sign_with_nonce(&order.action, NONCE, expiry).unwrap();
+        assert_eq!(order.signature, expected);
+        let mut direct = String::new();
+        order.write_payload_json(&mut direct);
+        assert_eq!(direct, serde_json::to_string(&order.payload()).unwrap());
+        let noop = wallet.invalidate(order.nonce).unwrap();
+        assert_eq!(noop.nonce, NONCE);
+        assert_eq!(noop.expires_after, None);
+        assert_ne!(order.signature.r, noop.signature.r);
+        assert_eq!(wallet.sign(cancel_action(), NONCE).unwrap().nonce, NONCE + 1);
     }
 
     #[test]
