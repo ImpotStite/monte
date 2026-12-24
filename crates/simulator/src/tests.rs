@@ -6699,6 +6699,189 @@ fn kraken_futures_release_cancels_own_maker_and_spent_depth_does_not_hold() {
     assert!(s.live_order(&"next".into()).is_some());
 }
 
+/// PENDLELOB tokens with 6 decimals, whose sizes and prices Pendle rounds.
+mod pendle_lob_six_decimals {
+    use super::*;
+
+    const PT: &str = "PENDLELOB.143.PT_EARNAUSD_28JAN2027_DC66FC";
+    const EXPIRY: Timestamp = 1_801_094_400_000_000_000;
+    const SEC: Timestamp = 1_000_000_000;
+    /// A Pendle price refresh.
+    const T: Timestamp = 1_797_030_000_000_000_000;
+    const RATE: f64 = 0.077_18;
+
+    fn price(rate: f64, timestamp: Timestamp) -> f64 {
+        libm::pow(
+            1.0 + rate,
+            -((EXPIRY - timestamp) as f64) / (365.0 * 86400e9),
+        )
+    }
+
+    fn simulator() -> OrderBookExchangeSimulator {
+        OrderBookExchangeSimulator::new(
+            PT,
+            OrderBookExchangeSimulatorConfig::new(0, 0)
+                .with_fees(monte_execution::FeeBps::new(0.0, 5.0).unwrap()),
+        )
+    }
+
+    /// `level` at our rate, and two worse makers.
+    fn image(sim: &mut OrderBookExchangeSimulator, timestamp: Timestamp, level: (f64, f64)) {
+        let bids = [
+            level,
+            (price(0.08, T), 50_000.0),
+            (price(0.09, T), 70_000.0),
+        ];
+        sim.on_book_snapshot(&BookSnapshot {
+            instrument: InstrumentId::from(PT),
+            timestamp,
+            bids: bids
+                .map(|(price, size)| monte_core::BookLevel::new(price, size).into())
+                .to_vec(),
+            asks: vec![monte_core::BookLevel::new(price(0.05, T), 1_000.0).into()],
+            curves: None,
+        });
+    }
+
+    fn join(sim: &mut OrderBookExchangeSimulator, timestamp: Timestamp, price: f64) {
+        sim.submit(SubmitOrderRequest {
+            timestamp,
+            internal_order_id: InternalOrderId::from("ours"),
+            actor_id: ActorId::from("Quoter:q1"),
+            instrument: InstrumentId::from(PT),
+            side: Side::Buy,
+            order_type: OrderType::Limit,
+            time_in_force: TimeInForce::Gtc,
+            price,
+            quantity: 50.0,
+            post_only: true,
+            reference_price: None,
+        })
+        .unwrap();
+        sim.advance_to(timestamp);
+        sim.poll_order_events();
+    }
+
+    fn filled(sim: &mut OrderBookExchangeSimulator) -> f64 {
+        sim.poll_order_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                OrderEvent::Filled { quantity, .. } => Some(quantity),
+                _ => None,
+            })
+            .sum()
+    }
+
+    fn sell(sim: &mut OrderBookExchangeSimulator, block: Timestamp, price: f64, size: f64) {
+        let mut update = monte_feed::MarketDataUpdate::trade_update(
+            InstrumentId::from(PT),
+            TradeUpdate::new(block + SEC, Side::Sell, price, size),
+        );
+        update.header.venue_timestamp_ns = Some(block);
+        sim.on_market_data_update(&update);
+    }
+
+    #[test]
+    fn a_routed_yt_fill_prints_at_its_level() {
+        // Monad block 129,993,182: a maker selling YT at 7.718 % is filled, and
+        // rounding puts the print 7.7e-8 below the price of that rate.
+        const BLOCK: Timestamp = 1_797_030_019_000_000_000;
+        let mut sim = simulator();
+        let level = price(RATE, T);
+        image(&mut sim, T + 3 * SEC, (level, 1_000.0));
+        join(&mut sim, T + 4 * SEC, level);
+        sell(&mut sim, BLOCK, 0.990_463_853_379_768_6, 663.518_036);
+        assert_eq!(filled(&mut sim), 0.0, "1,000 PT were ahead");
+        sell(&mut sim, BLOCK, 0.990_463_853_379_768_6, 663.518_036);
+        assert_eq!(filled(&mut sim), 50.0);
+    }
+
+    fn check_partial_fill(moved: f64) {
+        let mut sim = simulator();
+        let level = price(RATE, T);
+        image(&mut sim, T + 3 * SEC, (level, 5_153.872_772));
+        join(&mut sim, T + 4 * SEC, level);
+        image(&mut sim, T + 60 * SEC, (level, 5_153.872_772));
+        let print = |block| price(RATE, block);
+        sell(&mut sim, T + 88 * SEC, print(T + 88 * SEC), 159.961_202);
+        // Still the prices of `T`: only the size of our level changed.
+        image(&mut sim, T + 92 * SEC, (level + moved, 4_993.911_570));
+        sell(&mut sim, T + 95 * SEC, print(T + 95 * SEC), 2_268.731_566);
+        assert_eq!(filled(&mut sim), 0.0, "4,993 PT were ahead");
+    }
+
+    #[test]
+    fn control_queue_survives_a_partial_fill() {
+        check_partial_fill(0.0);
+    }
+
+    /// The level is a ratio of two whole amounts, so a new size moves its last
+    /// digits. HyperEVM did this 17 times in 2.4 hours on one market.
+    #[test]
+    fn queue_survives_a_partial_fill_that_moves_the_last_digit() {
+        check_partial_fill(f64::EPSILON / 2.0);
+    }
+
+    #[test]
+    fn queue_survives_a_partial_fill_that_moves_a_rounded_price() {
+        check_partial_fill(1e-8);
+    }
+
+    /// Near maturity, a refresh moves a level by as much as the gap to the next
+    /// one: that is a new price, not the old one of its neighbor.
+    #[test]
+    fn a_refresh_onto_the_price_of_a_close_level_keeps_the_queue() {
+        let start = EXPIRY - 196_992 * SEC;
+        let refresh = start + 180 * SEC;
+        let mut sim = simulator();
+        for timestamp in [start, refresh] {
+            let bids = [
+                (0.094_48, 385.0),
+                (0.094_51, 426.0),
+                (0.094_54, 142.0),
+                (0.094_57, 463.0),
+                (0.094_60, 461.0),
+            ];
+            sim.on_book_snapshot(&BookSnapshot {
+                instrument: InstrumentId::from(PT),
+                timestamp,
+                bids: bids
+                    .map(|(rate, size)| {
+                        monte_core::BookLevel::new(price(rate, timestamp), size).into()
+                    })
+                    .to_vec(),
+                asks: vec![monte_core::BookLevel::new(price(0.05, timestamp), 1_000.0).into()],
+                curves: None,
+            });
+            if timestamp == start {
+                join(&mut sim, start + SEC, price(0.094_51, start));
+            }
+        }
+        let block = refresh + SEC;
+        sell(&mut sim, block, price(0.094_48, block), 385.0);
+        sell(&mut sim, block, price(0.094_51, block), 105.0);
+        assert_eq!(filled(&mut sim), 0.0, "426 PT were ahead");
+    }
+
+    #[test]
+    fn an_order_at_the_rate_of_a_rounded_level_joins_its_queue() {
+        let mut sim = simulator();
+        let ours = price(RATE, T);
+        image(&mut sim, T + 3 * SEC, (ours - 5e-9, 5_153.872_772));
+        join(&mut sim, T + 4 * SEC, ours);
+        let block = T + 10 * SEC;
+        sell(&mut sim, block, price(RATE, block), 159.961_202);
+        assert_eq!(filled(&mut sim), 0.0, "5,153 PT were ahead");
+        // It still pays its own rate, not the rounded one.
+        sell(&mut sim, block, price(RATE, block), 5_100.0);
+        let events = sim.poll_order_events();
+        let [OrderEvent::Filled { price: paid, .. }] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert!((paid - price(RATE, block)).abs() < 1e-12, "{paid}");
+    }
+}
+
 mod pendle_lob_priority {
     use super::*;
 

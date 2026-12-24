@@ -920,14 +920,16 @@ impl OrderBookExchangeSimulator {
             // MultiLevelBookUpdate updates `level_book` in the same packet.
             return;
         }
-        if let QueueModel::PendleLob(model) = self.queue_model {
+        if let QueueModel::PendleLob(model) = &mut self.queue_model {
+            model.observe_quantities(std::iter::once(update.size));
+            let model = *model;
             if self.invalidate_if_pendle_expired(update.timestamp) {
                 return;
             }
             // Block time determines price, while receive time schedules the print.
             // Legacy recordings only have receive time.
             let pricing_ts = venue_timestamp.unwrap_or(update.timestamp);
-            let mut error = pendle_lob::settlement_error(update.size);
+            let mut error = model.settlement_error(update.price, update.size);
             if venue_timestamp.is_none() {
                 error += model.drift(update.price, pricing_ts, pendle_lob::PRINT_DELAY_NS);
             }
@@ -1687,7 +1689,7 @@ impl OrderBookExchangeSimulator {
             return;
         }
         let exchange_order_id = self.next_exchange_order_id();
-        let (pendle_rest, queue_price) = self.queue_price_for(
+        let (pendle_rest, pendle_rate, queue_price) = self.queue_price_for(
             pending.order.side,
             pending.order.price,
             pending.visible_timestamp,
@@ -1702,7 +1704,7 @@ impl OrderBookExchangeSimulator {
             price: pending.order.price,
             queue_price,
             pendle_rest,
-            pendle_rate: pendle_rest,
+            pendle_rate,
             size: pending.order.size,
             remaining_size: pending.order.size,
             unreported_fills: Vec::new(),
@@ -1895,22 +1897,28 @@ impl OrderBookExchangeSimulator {
         None
     }
 
-    /// The queue price of an order at `price`, and where it rests on Pendle.
+    /// The queue price of an order at `price`, and on Pendle the level it
+    /// follows and its own rate.
     fn queue_price_for(
         &self,
         side: Side,
         price: f64,
         timestamp: Timestamp,
-    ) -> (Option<pendle_lob::PendleRest>, f64) {
+    ) -> (
+        Option<pendle_lob::PendleRest>,
+        Option<pendle_lob::PendleRest>,
+        f64,
+    ) {
         match self.queue_model {
             QueueModel::PendleLob(model) => {
-                let rest = self.pendle_lob.join(model, side, price, timestamp);
-                (Some(rest), rest.key)
+                let rate = self.pendle_lob.join(model, side, price, timestamp);
+                let rest = self.pendle_lob.level_of(model, side, rate);
+                (Some(rest), Some(rate), rest.key)
             }
             QueueModel::OrderByOrder
             | QueueModel::Levels(_)
             | QueueModel::Clmm
-            | QueueModel::PendleAmm(_) => (None, price),
+            | QueueModel::PendleAmm(_) => (None, None, price),
         }
     }
 
@@ -2192,7 +2200,7 @@ impl OrderBookExchangeSimulator {
             .remove(&replace.parent.local_order_id)
             .unwrap();
         self.remove_pending_cancels_for(&replace.parent.local_order_id);
-        let (pendle_rest, queue_price) =
+        let (pendle_rest, pendle_rate, queue_price) =
             self.queue_price_for(replace.order.side, replace.order.price, timestamp);
         let (attached_behind_order_id, level_queue) =
             self.queue_back(LevelKey::new(replace.order.side, queue_price), pendle_rest);
@@ -2204,7 +2212,7 @@ impl OrderBookExchangeSimulator {
             price: replace.order.price,
             queue_price,
             pendle_rest,
-            pendle_rate: pendle_rest,
+            pendle_rate,
             size: replace.order.size,
             remaining_size: if exhausted { 0.0 } else { remaining_size },
             unreported_fills: parent.unreported_fills,

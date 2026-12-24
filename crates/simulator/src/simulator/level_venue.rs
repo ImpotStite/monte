@@ -59,7 +59,10 @@ impl OrderBookExchangeSimulator {
             return;
         }
         self.level_book.next_order_sequence = self.next_order_sequence;
-        if let QueueModel::PendleLob(model) = self.queue_model {
+        if let QueueModel::PendleLob(model) = &mut self.queue_model {
+            let levels = snapshot.bids.iter().chain(&snapshot.asks);
+            model.observe_quantities(levels.map(monte_feed::FeedBookLevel::quantity));
+            let model = *model;
             if self.invalidate_if_pendle_expired(snapshot.timestamp) {
                 return;
             }
