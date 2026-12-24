@@ -181,12 +181,16 @@ fn mon_runtime(overrides: &str) -> LiveRuntime<ShadowExecutionVenue> {
 }
 
 fn mon_config(overrides: &str) -> RuntimeConfig {
+    fair_config(overrides, "COINBASE.MONUSD")
+}
+
+fn fair_config(overrides: &str, instrument: &str) -> RuntimeConfig {
     config(
         r#"{"type": "Kuru2", "instrument": "KURU2.MONUSDC", "tick_size": 0.000001,
             "market_address": "0xc9de998e272d59a19cea3783c8dd44f87a86405d",
             "order_entry": "direct",
             "max_order_quantity": 100000, "max_order_quote_notional": 100000}"#,
-        r#"{
+        &r#"{
           "actors": [{"id": "Quoter:q", "type": "Quoter", "valuation": "Midpoint:fair",
                       "instrument": "KURU2.MONUSDC", "quantity": 1000, "post_only": true,
                       "iterations_widen": 100, "iterations_max": 100, "baseline_edge_bps": 5,
@@ -197,7 +201,8 @@ fn mon_config(overrides: &str) -> RuntimeConfig {
           "pnl_mark_signal": "Midpoint:fair",
           "pnl_monitor_params": {"drawdown_reduce": 1000000, "drawdown_shutdown": 2000000,
                                  "pnl_mark_resume_delay_seconds": 0}
-        }"#,
+        }"#
+        .replace("COINBASE.MONUSD", instrument),
         overrides,
     )
 }
@@ -948,4 +953,73 @@ fn assert_bot_drops_older_bbo_across_restart(runtime: &mut impl LiveLoop) {
     assert!(!runtime.market_data().feed_is_stale(&coinbase));
 }
 
-
+#[test]
+fn deferred_images_match_full_live_recovery() {
+    use monte_feed::{BookSnapshot, FeedBookLevel, MarketDataUpdate};
+    use monte_market_data::live_consume::recorder_image_preview;
+    use monte_market_data::live_publish::{
+        LiveEnvelopeMeta, LiveMarketDataUpdate, encode_envelope_payload,
+    };
+    let id = InstrumentId::from("BINANCE.MONUSDTP");
+    let config = fair_config("", id.as_str());
+    let mut reference = live_runtime(&config);
+    let mut candidate = live_runtime(&config);
+    let traded = MarketDataPacket::single(MarketDataUpdate::kuru2_order_book_snapshot(
+        BookSnapshot::new(
+            MON_START_NS - 1,
+            "KURU2.MONUSDC",
+            [FeedBookLevel::aggregate(0.019, 5000.0)],
+            [FeedBookLevel::aggregate(0.025, 5000.0)],
+        ),
+    ));
+    let seed = arrival(MON_START_NS, traded).envelope;
+    for runtime in [&mut reference, &mut candidate] {
+        runtime.on_envelope(seed.clone(), MON_START_NS).unwrap();
+    }
+    let mut actions = 0;
+    for (i, (session, seq)) in [("a", 1), ("a", 2), ("b", 0), ("b", 1), ("b", 3), ("c", 1)]
+        .into_iter()
+        .enumerate()
+    {
+        let ts = MON_START_NS + i as u64 * 1_000_000;
+        let mid = 0.02 + i as f64 * 0.001;
+        let levels = |sign: f64| {
+            (1..=500)
+                .map(move |n| FeedBookLevel::aggregate(mid + sign * n as f64 * 0.000001, 100.0))
+        };
+        let image = BookSnapshot::new(ts, id.clone(), levels(-1.0), levels(1.0));
+        let bytes = encode_envelope_payload(
+            &LiveEnvelopeMeta::new("binance", "MONUSDTP", seq, session, ts as i64, ts as i64),
+            &[LiveMarketDataUpdate::Update(Box::new(
+                MarketDataUpdate::recorder_book_snapshot(image),
+            ))],
+            ts,
+        )
+        .unwrap();
+        let full = parse_market_data_envelope(&bytes).unwrap().unwrap();
+        let preview = recorder_image_preview(&bytes).unwrap();
+        let expected = reference.on_envelope(full, ts + 1000).unwrap();
+        let actual = candidate
+            .process_envelope(preview, ts + 1000, Some(&bytes))
+            .unwrap();
+        assert_eq!(actual.len(), expected.len());
+        for (a, b) in actual.iter().zip(&expected) {
+            assert_eq!(a.order_intents, b.order_intents);
+            assert_eq!(a.order_requests, b.order_requests);
+            assert_eq!(a.action_records.len(), b.action_records.len());
+            actions += a.action_records.len();
+        }
+        assert_eq!(candidate.settle(), reference.settle());
+        let a = &candidate.runner.engine.market_data.feeds[&id];
+        let b = &reference.runner.engine.market_data.feeds[&id];
+        // The default depth limit trims the outer levels of this book.
+        assert!(b.buy_book().levels().len() > 1);
+        assert_eq!(a.buy_book().levels(), b.buy_book().levels());
+        assert_eq!(a.sell_book().levels(), b.sell_book().levels());
+        assert_eq!(
+            candidate.runner.engine.market_data.feed_is_valid(&id),
+            reference.runner.engine.market_data.feed_is_valid(&id)
+        );
+    }
+    assert!(actions > 0, "the comparison must include orders");
+}

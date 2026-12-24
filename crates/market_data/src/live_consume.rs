@@ -802,7 +802,30 @@ pub fn market_data_subject_for_instrument(instrument: &InstrumentId, channel: &s
 }
 
 pub fn parse_market_data_envelope(payload: &[u8]) -> Result<Option<ParsedEnvelope>> {
-    let Some(mut envelope) = parse_venue_envelope(payload)? else {
+    scale_envelope(parse_venue_envelope(payload)?)
+}
+
+/// A validated single Binance recorder image for feed health checks only.
+/// Contains one level per side. If the filter keeps this packet, decode the
+/// original payload with parse_market_data_envelope before applying it.
+pub fn recorder_image_preview(payload: &[u8]) -> Option<ParsedEnvelope> {
+    if payload.len() < 32 * 1024 {
+        return None;
+    }
+    let wire = canonical::preview(payload)?;
+    if wire.exchange.as_deref() != Some("BINANCE") || wire.received_ts_ns.is_none() {
+        return None;
+    }
+    let envelope = scale_envelope(venue_envelope(wire).ok()?).ok()??;
+    let packet = envelope.packet.as_ref()?;
+    (packet.instrument() == &envelope.meta.instrument
+        && packet.updates().len() == 1
+        && packet.updates()[0].is_recorder_book_snapshot())
+    .then_some(envelope)
+}
+
+fn scale_envelope(parsed: Option<ParsedEnvelope>) -> Result<Option<ParsedEnvelope>> {
+    let Some(mut envelope) = parsed else {
         return Ok(None);
     };
     if let Some(packet) = envelope.packet.take() {

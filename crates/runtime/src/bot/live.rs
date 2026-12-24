@@ -309,7 +309,12 @@ fn live_loop<V: LiveVenue>(
         );
         stats.messages += 1;
 
-        match parse_market_data_envelope(&message.payload) {
+        let preview = monte_market_data::live_consume::recorder_image_preview(&message.payload);
+        let deferred = preview.as_ref().map(|_| message.payload.as_slice());
+        match preview.map_or_else(
+            || parse_market_data_envelope(&message.payload),
+            |e| Ok(Some(e)),
+        ) {
             Ok(Some(envelope)) => {
                 let instrument = envelope.meta.instrument.clone();
                 let recovery = match runtime.backlog_delivery_gate(&envelope, packet_receive_ts) {
@@ -341,12 +346,18 @@ fn live_loop<V: LiveVenue>(
                     // packet: one that normalizes to nothing still accounts for
                     // its publisher sequence, and the cancels a gap forces have
                     // to reach the venue like any others.
-                    let cycles = match runtime.on_envelope(envelope, packet_receive_ts) {
-                        Ok(cycles) => cycles,
-                        Err(error) => {
-                            return Err(stop_after_error(runtime, stats, "market_data_error", error));
-                        }
-                    };
+                    let cycles =
+                        match runtime.process_envelope(envelope, packet_receive_ts, deferred) {
+                            Ok(cycles) => cycles,
+                            Err(error) => {
+                                return Err(stop_after_error(
+                                    runtime,
+                                    stats,
+                                    "market_data_error",
+                                    error,
+                                ));
+                            }
+                        };
                     if let Some(summary) = after_strategy_cycles(runtime, comms, stats, &cycles)? {
                         return Ok(summary);
                     }
@@ -925,10 +936,20 @@ impl<V: LiveVenue> LiveRuntime<V> {
     /// than to the packet, and an envelope whose updates normalize to nothing
     /// carries no packet while still having consumed one, so the loop hands
     /// every envelope here and nothing else reads the sequence.
+    #[cfg(test)]
     pub(super) fn on_envelope(
         &mut self,
         envelope: ParsedEnvelope,
         packet_receive_ts: u64,
+    ) -> Result<Vec<StrategyEngineCycle>, CliError> {
+        self.process_envelope(envelope, packet_receive_ts, None)
+    }
+
+    fn process_envelope(
+        &mut self,
+        envelope: ParsedEnvelope,
+        packet_receive_ts: u64,
+        deferred: Option<&[u8]>,
     ) -> Result<Vec<StrategyEngineCycle>, CliError> {
         let mut cycles = Vec::new();
         // Everything this envelope sets off runs on the one time this process
@@ -966,21 +987,40 @@ impl<V: LiveVenue> LiveRuntime<V> {
         let Some(packet) = envelope.packet else {
             return Ok(cycles);
         };
-        cycles.extend(self.on_market_data_packet(
+        cycles.extend(self.process_market_data_packet(
             packet,
             now,
             action_lifecycle_from_envelope(&envelope.meta, packet_receive_ts),
             Some(&envelope.meta),
+            deferred,
         )?);
         Ok(cycles)
     }
 
+    #[cfg(test)]
     pub(super) fn on_market_data_packet(
         &mut self,
         packet: MarketDataPacket,
         received_ns: u64,
         action_lifecycle_timestamps: ActionLifecycleTimestamps,
         envelope: Option<&EnvelopeMeta>,
+    ) -> Result<Vec<StrategyEngineCycle>, CliError> {
+        self.process_market_data_packet(
+            packet,
+            received_ns,
+            action_lifecycle_timestamps,
+            envelope,
+            None,
+        )
+    }
+
+    fn process_market_data_packet(
+        &mut self,
+        packet: MarketDataPacket,
+        received_ns: u64,
+        action_lifecycle_timestamps: ActionLifecycleTimestamps,
+        envelope: Option<&EnvelopeMeta>,
+        deferred: Option<&[u8]>,
     ) -> Result<Vec<StrategyEngineCycle>, CliError> {
         let mut cycles = Vec::new();
         // The packet's `now_ns`, cycles, feed checks and logs all read this
@@ -1042,6 +1082,16 @@ impl<V: LiveVenue> LiveRuntime<V> {
             );
         }
         if let Some(packet) = packet {
+            // Health checks may retain a recorder image after a gap, a
+            // restart or an age change. Never apply the preview to the book.
+            let packet = if let Some(payload) = deferred {
+                parse_market_data_envelope(payload)
+                    .map_err(|error| CliError::Live(error.to_string()))?
+                    .and_then(|full| full.packet)
+                    .ok_or_else(|| CliError::Live("missing deferred recorder image".into()))?
+            } else {
+                packet
+            };
             let mut handler = LiveRuntimeLoopHandler {
                 runner: &mut self.runner,
                 fill_markouts: &mut self.fill_markouts,

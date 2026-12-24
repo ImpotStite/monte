@@ -52,7 +52,15 @@ pub(super) fn parse_envelope(payload: &[u8]) -> Option<WireEnvelope<Vec<WireUpda
         bytes: payload,
         at: 0,
     };
-    reader.envelope()
+    reader.envelope::<false>()
+}
+
+pub(super) fn preview(payload: &[u8]) -> Option<WireEnvelope<Vec<WireUpdate>>> {
+    Reader {
+        bytes: payload,
+        at: 0,
+    }
+    .envelope::<true>()
 }
 
 /// A standalone canonical `updates` JSON array, or `None` to fall back to serde.
@@ -141,7 +149,7 @@ fn rejected_at(payload: &[u8]) -> usize {
         bytes: payload,
         at: 0,
     };
-    let _ = reader.envelope();
+    let _ = reader.envelope::<false>();
     reader.at
 }
 
@@ -197,7 +205,7 @@ impl<'a> Reader<'a> {
     /// copying header bytes or invoking `serde_json`. Any duplicate known key,
     /// escaped string, non-u64 timestamp, or whitespace returns `None` so the
     /// caller falls back to `serde_json`.
-    fn envelope(&mut self) -> Option<WireEnvelope<Vec<WireUpdate>>> {
+    fn envelope<const PREVIEW: bool>(&mut self) -> Option<WireEnvelope<Vec<WireUpdate>>> {
         self.eat(b"{")?;
         if self.eat(b"}").is_some() {
             return None;
@@ -225,7 +233,11 @@ impl<'a> Reader<'a> {
                     mark_seen(&mut seen, 1 << 0)?;
                     // The recorder writes exchange before updates.
                     let exact_levels = exchange.as_deref() == Some("PENDLELOB");
-                    updates = Some(self.updates(exact_levels)?);
+                    updates = Some(if PREVIEW {
+                        self.recorder_preview()?
+                    } else {
+                        self.updates(exact_levels)?
+                    });
                 }
                 b"packet_type" => {
                     mark_seen(&mut seen, 1 << 1)?;
@@ -504,6 +516,50 @@ impl<'a> Reader<'a> {
             }
         }
         Some(())
+    }
+
+    // Only the single tagged image written by minute_image_live. Validate
+    // every level, preserving non-emptiness for the recovery state machine.
+    fn recorder_preview(&mut self) -> Option<Vec<WireUpdate>> {
+        use monte_feed::{BookSnapshot, MarketDataUpdate, MarketUpdateHeader};
+        self.eat(br#"[{"type":"MarketDataUpdate","update":{"header":"#)?;
+        let start = self.at;
+        self.skip_value(0)?;
+        let header: MarketUpdateHeader =
+            serde_json::from_slice(&self.bytes[start..self.at]).ok()?;
+        self.eat(br#","payload":{"Snapshot":{"BookSnapshot":{"timestamp":"#)?;
+        let timestamp = self.u64()?;
+        self.eat(br#","instrument":"#)?;
+        if self.string()? != header.instrument.as_str().as_bytes()
+            || timestamp != header.timestamp_ns
+        {
+            return None;
+        }
+        self.eat(br#","bids":"#)?;
+        let bid = self.preview_side()?;
+        self.eat(br#","asks":"#)?;
+        let ask = self.preview_side()?;
+        self.eat(b"}}}}}]")?;
+        let image = BookSnapshot::new(timestamp, header.instrument.clone(), [bid], [ask]);
+        let update = MarketDataUpdate::recorder_book_snapshot(image);
+        (header == update.header).then(|| vec![WireUpdate::Update(Box::new(update))])
+    }
+
+    fn preview_side(&mut self) -> Option<monte_feed::FeedBookLevel> {
+        self.eat(b"[")?;
+        let mut first = None;
+        loop {
+            self.eat(br#"{"price":"#)?;
+            let price = self.number()?;
+            self.eat(br#","orders":[{"quantity":"#)?;
+            let quantity = self.number()?;
+            self.eat(b"}]}")?;
+            first.get_or_insert_with(|| monte_feed::FeedBookLevel::aggregate(price, quantity));
+            if self.eat(b",").is_none() {
+                self.eat(b"]")?;
+                return first;
+            }
+        }
     }
 
     fn updates(&mut self, exact_levels: bool) -> Option<Vec<WireUpdate>> {
