@@ -1093,4 +1093,64 @@ mod tests {
         assert!(pt.trade(1_000, 1_000, false, TS_NS).is_none());
         assert!(pt.trade(-1_000, -1_000, false, TS_NS).is_none());
     }
+
+    #[test]
+    fn mixed_sy_pt_decimals_maintain_exact_duality_trades_and_expiry() {
+        // Case A: X Layer SY-sUSDat (sy=18, pt=6, pyIndex ~ 1.0534e6 = 10^(6-18)*1e18*1.0534)
+        // Case B: Inverse (sy=6, pt=18, pyIndex ~ 1.0534e30 = 10^(18-6)*1e18*1.0534)
+        for (pt_dec, total_pt, total_sy, py_index, swap_pt, swap_sy) in [
+            (
+                6_u8,
+                500_000_i128 * 10_i128.pow(6),
+                450_000_i128 * 10_i128.pow(18),
+                1_053_400_u128,
+                -10_000_i128 * 10_i128.pow(6),
+                9_000_i128 * 10_i128.pow(18),
+            ),
+            (
+                18_u8,
+                500_000_i128 * 10_i128.pow(18),
+                450_000_i128 * 10_i128.pow(6),
+                1_053_400_000_000_000_000_000_000_000_000_u128,
+                -10_000_i128 * 10_i128.pow(18),
+                9_000_i128 * 10_i128.pow(6),
+            ),
+        ] {
+            let mut state = monad_susde_state();
+            state.total_pt = total_pt;
+            state.total_sy = total_sy;
+            state.py_index = py_index;
+
+            let mut pt_mkt = pt_market();
+            pt_mkt.pt_decimals = pt_dec;
+            let mut yt_mkt = yt_market();
+            yt_mkt.pt_decimals = pt_dec;
+
+            let mut pt = PendlePoolBook::new(pt_mkt, state.clone(), TS_NS);
+            let mut yt = PendlePoolBook::new(yt_mkt, state.clone(), TS_NS);
+
+            let pt_bid = pt.bids().values().next_back().unwrap();
+            let pt_ask = pt.asks().values().next().unwrap();
+            let yt_bid = yt.bids().values().next_back().unwrap();
+            let yt_ask = yt.asks().values().next().unwrap();
+            assert!(pt_bid.price > 0.5 && pt_bid.price < pt_ask.price && pt_ask.price < 1.0);
+            assert!((pt_bid.price + yt_ask.price - 1.0).abs() < 1e-12);
+            assert!((pt_ask.price + yt_bid.price - 1.0).abs() < 1e-12);
+            assert!((pt_bid.quantity - yt_ask.quantity).abs() < 1e-9);
+
+            // PT sell & YT flash-swap buy both price cleanly at 9000 * 1.0534 / 10000 = 0.94806.
+            let pt_trade = pt.trade(swap_pt, swap_sy, false, TS_NS).unwrap();
+            let yt_trade = yt.trade(swap_pt, swap_sy, true, TS_NS).unwrap();
+            assert!((pt_trade.size - 10_000.0).abs() < 1e-9);
+            assert!((pt_trade.price - 0.94806).abs() < 1e-9, "pt_px={}", pt_trade.price);
+            assert!((yt_trade.price - (1.0 - 0.94806)).abs() < 1e-9);
+
+            // Clearing at expiry works for both decimal scales.
+            let exp_ns = state.expiry * 1_000_000_000;
+            pt.refresh(state.clone(), exp_ns, 1);
+            yt.refresh(state, exp_ns, 1);
+            assert!(pt.bids().is_empty() && pt.asks().is_empty());
+            assert!(yt.bids().is_empty() && yt.asks().is_empty());
+        }
+    }
 }

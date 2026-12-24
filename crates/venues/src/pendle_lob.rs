@@ -7,10 +7,7 @@
 //! from Pendle's public REST API (`GET /v1/{chainId}/markets/{address}`) so
 //! recording works across every Pendle EVM chain without an archive RPC.
 
-use crate::evm::chains::{
-    ARBITRUM_CHAIN_ID, BASE_CHAIN_ID, ETHEREUM_CHAIN_ID, HYPEREVM_CHAIN_ID, MONAD_CHAIN_ID,
-    require_chain,
-};
+use crate::evm::chains::require_chain;
 use crate::evm::hex::{address_hex, parse_address, parse_contract_address};
 use crate::market_rest::{DistinctNames, get_json, instrument_symbol};
 use crate::pendle::definition::{
@@ -22,8 +19,8 @@ use std::collections::BTreeMap;
 
 /// The instrument ID prefix for Pendle Limit Order Book markets.
 pub const VENUE: &str = "PENDLELOB";
-/// Deterministic CREATE2 `PendleLimitRouter` contract address across Ethereum,
-/// Monad, HyperEVM, Base, and Arbitrum One.
+/// Deterministic CREATE2 `PendleLimitRouter` contract address across all
+/// supported Pendle EVM chains.
 pub const LIMIT_ROUTER: &str = "0x000000000000c9b3e2c3ec88b1b4c0cd853f4321";
 /// Default Pendle V2 Core REST base URL.
 pub const DEFAULT_REST_URL: &str = "https://api-v2.pendle.finance/core";
@@ -40,14 +37,9 @@ pub const MAX_PRECISION_DECIMAL: i8 = 3;
 /// Bumped when [`MarketDefinition`] changes shape.
 pub const DEFINITION_SCHEMA_VERSION: u32 = 1;
 
-/// EVM mainnet chains supported by Pendle's Limit Order Book API.
-pub const SUPPORTED_CHAINS: &[u64] = &[
-    ETHEREUM_CHAIN_ID,
-    MONAD_CHAIN_ID,
-    HYPEREVM_CHAIN_ID,
-    BASE_CHAIN_ID,
-    ARBITRUM_CHAIN_ID,
-];
+/// EVM mainnet chains supported by Pendle's Limit Order Book API
+/// (matching `PENDLE` AMM's supported chain set).
+pub const SUPPORTED_CHAINS: &[u64] = crate::pendle::SUPPORTED_CHAINS;
 
 /// One requested Pendle LOB instrument to resolve at recorder startup.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,7 +59,7 @@ pub struct MarketDefinition {
     pub schema_version: u32,
     /// `PENDLELOB.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>`.
     pub instrument: String,
-    /// EIP-155 chain ID (`1`, `143`, `999`, `8453`, `42161`).
+    /// EIP-155 chain ID (`1`, `56`, `143`, `196`, `999`, `4663`, `8453`, `9745`, `42161`).
     pub chain_id: u64,
     /// Whether this instrument tracks the market's `PT` or `YT` book.
     pub token_kind: PendleTokenKind,
@@ -422,6 +414,10 @@ pub async fn resolve_markets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::evm::chains::{
+        ARBITRUM_CHAIN_ID, BSC_CHAIN_ID, ETHEREUM_CHAIN_ID, MONAD_CHAIN_ID, PLASMA_CHAIN_ID,
+        ROBINHOOD_CHAIN_ID, XLAYER_CHAIN_ID,
+    };
 
     const SUSDE_MARKET: &str = "0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b";
 
@@ -515,6 +511,76 @@ mod tests {
         assert_eq!(def.instrument, "PENDLELOB.1.PT_USDT_28JAN2027_9BF15C");
         assert_eq!(def.accounting_asset_symbol, "ETH");
         assert_eq!(def.precision_decimal, 2);
+    }
+
+    #[test]
+    fn resolves_all_nine_supported_chains_with_native_fallback_and_mixed_decimals() {
+        use crate::evm::chains::{BASE_CHAIN_ID, HYPEREVM_CHAIN_ID};
+        use std::collections::BTreeSet;
+
+        let mut instruments = BTreeSet::new();
+        let mut dirs = BTreeSet::new();
+        let mut rooms = BTreeSet::new();
+        for (cid, expected_native) in [
+            (ETHEREUM_CHAIN_ID, "ETH"),
+            (BSC_CHAIN_ID, "BNB"),
+            (MONAD_CHAIN_ID, "MON"),
+            (XLAYER_CHAIN_ID, "OKB"),
+            (HYPEREVM_CHAIN_ID, "HYPE"),
+            (ROBINHOOD_CHAIN_ID, "ETH"),
+            (BASE_CHAIN_ID, "ETH"),
+            (PLASMA_CHAIN_ID, "XPL"),
+            (ARBITRUM_CHAIN_ID, "ETH"),
+        ] {
+            let mut api = sample_api();
+            api.chain_id = cid;
+            api.accounting_asset.address =
+                "0x0000000000000000000000000000000000000000".to_owned();
+            api.accounting_asset.symbol = String::new();
+            let def = resolve(
+                cid,
+                SUSDE_MARKET,
+                PendleTokenKind::Pt,
+                DEFAULT_PRECISION_DECIMAL,
+                &api,
+            )
+            .unwrap();
+            assert_eq!(
+                def.instrument,
+                format!("PENDLELOB.{cid}.PT_SUSDE_28JAN2027_9BF15C")
+            );
+            assert_eq!(def.accounting_asset_symbol, expected_native, "chain {cid}");
+            assert!(instruments.insert(def.instrument.clone()));
+            assert!(dirs.insert(def.market_dir()));
+            assert!(rooms.insert(def.socket_room()));
+        }
+
+        // X Layer mixed sy=18 / pt=6 / accountingAsset=6 (sUSDat).
+        let mut xlayer_mixed = sample_api();
+        xlayer_mixed.chain_id = XLAYER_CHAIN_ID;
+        xlayer_mixed.address = "0x56d13f02c0b6610c84f0306a074eb00a79de567a".to_owned();
+        xlayer_mixed.sy.symbol = "SY-sUSDat".to_owned();
+        xlayer_mixed.sy.decimals = 18;
+        xlayer_mixed.pt.symbol = "PT-sUSDat-24JUN2027".to_owned();
+        xlayer_mixed.pt.decimals = 6;
+        xlayer_mixed.yt.decimals = 6;
+        xlayer_mixed.accounting_asset.symbol = "USDat".to_owned();
+        xlayer_mixed.accounting_asset.decimals = 6;
+        xlayer_mixed.expiry = "2027-06-24T00:00:00.000Z".to_owned();
+        let xlayer_def = resolve(
+            XLAYER_CHAIN_ID,
+            "0x56d13f02c0b6610c84f0306a074eb00a79de567a",
+            PendleTokenKind::Yt,
+            3,
+            &xlayer_mixed,
+        )
+        .unwrap();
+        assert_eq!(
+            xlayer_def.instrument,
+            "PENDLELOB.196.YT_SUSDAT_24JUN2027_56D13F"
+        );
+        assert_eq!(xlayer_def.sy_decimals, 18);
+        assert_eq!(xlayer_def.pt_decimals, 6);
     }
 
     #[test]

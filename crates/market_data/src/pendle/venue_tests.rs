@@ -1213,3 +1213,119 @@ fn replay_starting_before_first_snapshot_does_not_double_apply_same_block_event(
         "only the post-snapshot block-101 Swap should be applied"
     );
 }
+
+#[tokio::test]
+async fn resolve_entries_accepts_multiple_official_factories_on_ethereum_and_enforces_override() {
+    use monte_venues::evm::chains::ETHEREUM_CHAIN_ID;
+    use monte_venues::pendle::{ETHEREUM_MARKET_FACTORIES, ETHEREUM_MARKET_FACTORY, ROUTER_V4};
+
+    let initial = sample_state();
+    let v1_factory = ETHEREUM_MARKET_FACTORIES[ETHEREUM_MARKET_FACTORIES.len() - 1];
+    let market_v6 = MARKET;
+    let market_v1 = "0x34280882267ffa6383b363e278b027be083bbe3b";
+
+    let mut chain = FakeChain::new(100, BLOCK_TS_S, 110);
+    populate_fake_chain(&mut chain, &initial);
+
+    let router_b = parse_address(ROUTER_V4).unwrap();
+    let sy_b = parse_address(SY).unwrap();
+    let pt_b = parse_address(PT).unwrap();
+    let yt_b = parse_address(YT).unwrap();
+    let usde_b = parse_address(USDE).unwrap();
+
+    // Register market_v6 under Ethereum's V6 factory and market_v1 under Ethereum's V1 factory.
+    for (mkt, factory) in [(market_v6, ETHEREUM_MARKET_FACTORY), (market_v1, v1_factory)] {
+        let mkt_b = parse_address(mkt).unwrap();
+        chain.view(
+            factory,
+            "isValidMarket(address)",
+            &[address_word(&mkt_b)],
+            words(&[1]),
+        );
+        chain.view(mkt, "factory()", &[], hex_addr(factory));
+        chain.view(
+            mkt,
+            "readTokens()",
+            &[],
+            hex_words(&[
+                address_word(&sy_b),
+                address_word(&pt_b),
+                address_word(&yt_b),
+            ]),
+        );
+        chain.view(mkt, "expiry()", &[], words(&[u128::from(initial.expiry)]));
+        chain.view(
+            mkt,
+            "readState(address)",
+            &[address_word(&router_b)],
+            read_state_hex(&initial),
+        );
+        chain.view(mkt, "VERSION()", &[], words(&[7]));
+    }
+    chain.view(
+        SY,
+        "assetInfo()",
+        &[],
+        hex_words(&[uint_word(0), address_word(&usde_b), uint_word(18)]),
+    );
+
+    let rpc = EvmRpcClient::new(chain.serve(), None, 5).unwrap();
+    let defs = resolve_entries(
+        &rpc,
+        ResolveAt::Latest,
+        ETHEREUM_CHAIN_ID,
+        vec![
+            RecordedMarket {
+                chain_id: ETHEREUM_CHAIN_ID,
+                market_address: market_v6.to_owned(),
+                kind: RecordedKind::Pt,
+                factory_address: None,
+                router_address: None,
+                expected_instrument: Some("PENDLE.1.PT_SUSDE_28JAN2027_9BF15C".to_owned()),
+                expected_pt_instrument: None,
+                expected_yt_instrument: None,
+            },
+            RecordedMarket {
+                chain_id: ETHEREUM_CHAIN_ID,
+                market_address: market_v1.to_owned(),
+                kind: RecordedKind::Pt,
+                factory_address: None,
+                router_address: None,
+                expected_instrument: Some("PENDLE.1.PT_SUSDE_28JAN2027_342808".to_owned()),
+                expected_pt_instrument: None,
+                expected_yt_instrument: None,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(defs.len(), 2);
+    assert_eq!(defs[0].factory_address, ETHEREUM_MARKET_FACTORY);
+    assert_eq!(defs[1].factory_address, v1_factory);
+    assert_eq!(defs[0].router_address, ROUTER_V4);
+    assert_eq!(defs[1].router_address, ROUTER_V4);
+
+    // An explicit `factory_address` override pins to that single factory only.
+    let err = resolve_entries(
+        &rpc,
+        ResolveAt::Latest,
+        ETHEREUM_CHAIN_ID,
+        vec![RecordedMarket {
+            chain_id: ETHEREUM_CHAIN_ID,
+            market_address: market_v1.to_owned(),
+            kind: RecordedKind::Pt,
+            factory_address: Some(ETHEREUM_MARKET_FACTORY.to_owned()),
+            router_address: None,
+            expected_instrument: None,
+            expected_pt_instrument: None,
+            expected_yt_instrument: None,
+        }],
+    )
+    .await
+    .expect_err("explicit factory_address override must reject a market from another factory");
+    assert!(
+        format!("{err:#}").contains("not an allowed factory"),
+        "{err:#}"
+    );
+}

@@ -121,7 +121,7 @@ pub(crate) async fn resolve_entries(
     chain_id: u64,
     entries: Vec<RecordedMarket>,
 ) -> Result<Vec<MarketDefinition>> {
-    let default_factory = monte_venues::pendle::factory(chain_id).ok();
+    let default_factories = monte_venues::pendle::factories(chain_id).ok();
     let default_router = monte_venues::pendle::router(chain_id).ok();
 
     // Refuse duplicate `(market_address, token_kind)` pairs across entries.
@@ -149,14 +149,20 @@ pub(crate) async fn resolve_entries(
                 anyhow!("{VENUE} market_address {:?}: {err}", entry.market_address)
             })?,
         );
-        let factory_hex = match entry.factory_address.as_deref() {
-            Some(override_addr) => address_hex(
-                &parse_contract_address(override_addr)
-                    .map_err(|err| anyhow!("{VENUE} market {market_hex} factory_address: {err}"))?,
-            ),
-            None => default_factory
-                .ok_or_else(|| anyhow!(monte_venues::pendle::factory(chain_id).unwrap_err()))?
-                .to_owned(),
+        let override_factory = entry
+            .factory_address
+            .as_deref()
+            .map(|override_addr| {
+                parse_contract_address(override_addr)
+                    .map(|addr| address_hex(&addr))
+                    .map_err(|err| anyhow!("{VENUE} market {market_hex} factory_address: {err}"))
+            })
+            .transpose()?;
+        let allowed_factories: Vec<&str> = match override_factory.as_deref() {
+            Some(factory_hex) => vec![factory_hex],
+            None => default_factories
+                .ok_or_else(|| anyhow!(monte_venues::pendle::factories(chain_id).unwrap_err()))?
+                .to_vec(),
         };
         let router_hex = match entry.router_address.as_deref() {
             Some(override_addr) => address_hex(
@@ -170,19 +176,19 @@ pub(crate) async fn resolve_entries(
 
         // Fetch on-chain views once per market even when `kind == Both`.
         let what = format!("{VENUE} market {market_hex}");
-        let f_ref = factory_hex.as_str();
+        let f_refs = allowed_factories.as_slice();
         let r_ref = router_hex.as_str();
         let m_ref = market_hex.as_str();
         let chain_market = at
             .resolve(rpc, &what, move |views| async move {
-                definition::fetch_chain_market(&views, f_ref, r_ref, m_ref).await
+                definition::fetch_chain_market_with_factories(&views, f_refs, r_ref, m_ref).await
             })
             .await?;
 
         for &token_kind in entry.kind.kinds() {
             let def = definition::resolve(
                 chain_id,
-                &factory_hex,
+                &chain_market.factory_address,
                 &router_hex,
                 &market_hex,
                 token_kind,
