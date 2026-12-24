@@ -155,8 +155,8 @@ pub fn default_fee_bps(instrument: &str) -> Option<FeeBps> {
         // additional flat bps fee is charged on top.
         crate::pendle::definition::VENUE => bps(0.0, 0.0),
         // Pendle Limit Order Book maker fees are 0, while taker fees scale with
-        // time to expiry and implied rate on `PendleLimitRouter`, so there is
-        // no static flat bps default.
+        // time to expiry and a rate `PendleLimitRouter` sets per market, so
+        // there is no default. A simulation gives `taker_per_year`.
         crate::pendle_lob::VENUE => None,
         _ => None,
     }

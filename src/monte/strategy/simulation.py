@@ -283,7 +283,8 @@ class StrategySimulationBatch:
     #: Fees to simulate in place of an instrument's default (its venue's
     #: lowest-volume tier), in bps of notional: ``{"KURU2.MONUSDC": {"maker":
     #: 0, "taker": 1}}``. A side left out keeps the default; an instrument with
-    #: no default must give both.
+    #: no default must give both. ``PENDLELOB`` markets take their annual taker
+    #: fee instead: ``{"taker_per_year": 20.16}``.
     fees_bps: Mapping[str, Mapping[str, int | float]] = field(default_factory=dict)
     #: Gas to charge each listed KURU2 instrument's calls, as with ``direct``
     #: order entry: ``{"KURU2.MONUSDC": {"priority_fee_gwei": 2}}``. Unlisted
@@ -438,7 +439,8 @@ class StrategySimulation:
     #: Fees to simulate in place of an instrument's default (its venue's
     #: lowest-volume tier), in bps of notional: ``{"KURU2.MONUSDC": {"maker":
     #: 0, "taker": 1}}``. A side left out keeps the default; an instrument with
-    #: no default must give both.
+    #: no default must give both. ``PENDLELOB`` markets take their annual taker
+    #: fee instead: ``{"taker_per_year": 20.16}``.
     fees_bps: Mapping[str, Mapping[str, int | float]] = field(default_factory=dict)
     #: Gas to charge each listed KURU2 instrument's calls, as with ``direct``
     #: order entry: ``{"KURU2.MONUSDC": {"priority_fee_gwei": 2}}``. Unlisted

@@ -5667,6 +5667,50 @@ fn pendle_lob_ioc_preserves_exact_price_depth_within_apy_bucket() {
 }
 
 #[test]
+fn pendle_lob_taker_pays_the_annual_fee_for_the_time_left() {
+    let inst = "PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8";
+    let mut config = OrderBookExchangeSimulatorConfig::new(0, 0);
+    config.taker_fee_per_year_bps = Some(20.0);
+    let mut sim = OrderBookExchangeSimulator::new(inst, config);
+    let expiry = 1_799_884_800_000_000_000;
+    let t = expiry - 73 * 86_400 * 1_000_000_000;
+    let ask = 0.014;
+    sim.on_book_snapshot(&BookSnapshot {
+        instrument: InstrumentId::from(inst),
+        timestamp: t,
+        bids: vec![monte_core::BookLevel::new(0.013, 5_000.0).into()],
+        asks: vec![monte_core::BookLevel::new(ask, 5_000.0).into()],
+        curves: None,
+    });
+    sim.submit(SubmitOrderRequest {
+        timestamp: t,
+        internal_order_id: InternalOrderId::from("buy"),
+        actor_id: ActorId::from("Aggressor:a"),
+        instrument: InstrumentId::from(inst),
+        side: Side::Buy,
+        order_type: OrderType::Ioc,
+        time_in_force: TimeInForce::Ioc,
+        price: ask,
+        quantity: 1_000.0,
+        post_only: false,
+        reference_price: None,
+    })
+    .unwrap();
+    sim.advance_to(t);
+    let events = sim.poll_order_events();
+    let fee = events
+        .iter()
+        .find_map(|event| match event {
+            OrderEvent::Filled { fee_quote, .. } => Some(*fee_quote),
+            _ => None,
+        })
+        .unwrap();
+    // A fifth of a year at 0.2 % a year, on the 986 USDat that the PT is worth.
+    let expected = 986.0 * (1.0 - libm::pow(1.002, -0.2));
+    assert!((fee - expected).abs() < 1e-9, "{fee} {expected}");
+}
+
+#[test]
 fn pendle_lob_cached_snapshot_does_not_replenish_consumed_liquidity() {
     let inst = "PENDLELOB.143.PT_USDAT_14JAN2027_88C5D8";
     let mut sim = OrderBookExchangeSimulator::new(
@@ -9107,4 +9151,18 @@ fn kraken_untimed_trade_respects_intervening_timed_deletion() {
         filled_quantities(&s.poll_events()),
         vec![("bid".into(), 20.)]
     );
+}
+
+#[test]
+fn pendle_annual_taker_fee_is_bounded_by_pendles_own_maximum() {
+    let mut config = OrderBookExchangeSimulatorConfig::new(0, 0);
+    for bps in [0.0, 244.0, 500.0] {
+        config.taker_fee_per_year_bps = Some(bps);
+        assert!(config.validate().is_ok(), "{bps}");
+    }
+    for bps in [-1.0, 500.1, f64::NAN, f64::INFINITY] {
+        config.taker_fee_per_year_bps = Some(bps);
+        let error = config.validate().unwrap_err();
+        assert!(error.to_string().contains("from 0 to 500 bps"), "{error}");
+    }
 }

@@ -11,8 +11,9 @@ use monte_market_data::replay::{
 };
 use monte_simulator::{
     DEFAULT_CANCEL_AHEAD_EXPONENT, KrakenFuturesRules, LatencyLeg, LatencyModel, LatencySample,
-    LatencyTrace, LevelQueueModel, LighterAccountType, OrderBookExchangeSimulator,
-    OrderBookExchangeSimulatorConfig, RequestLatency, SimulatorClock, supports_venue_time,
+    LatencyTrace, LevelQueueModel, LighterAccountType, MAX_PENDLE_TAKER_FEE_PER_YEAR_BPS,
+    OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig, RequestLatency, SimulatorClock,
+    supports_venue_time,
 };
 use monte_strategy::OrderSizeRules;
 use monte_venues::fees::{
@@ -132,7 +133,7 @@ pub(crate) struct SimulationSpec {
     pub(crate) order_rules: BTreeMap<InstrumentId, OrderSizeRules>,
     /// Each simulated instrument's fees: `fees_bps` where the spec gives
     /// them, else the instrument's default.
-    pub(crate) fees: BTreeMap<InstrumentId, FeeBps>,
+    pub(crate) fees: BTreeMap<InstrumentId, SimulatedFees>,
     /// The gas each listed instrument's sends pay.
     pub(crate) gas: BTreeMap<InstrumentId, Gas>,
 }
@@ -146,6 +147,17 @@ pub(crate) struct FeeBpsSpec {
     maker: Option<f64>,
     #[serde(default)]
     taker: Option<f64>,
+    /// `PENDLELOB` only: the market's annual taker fee rate, which the
+    /// contract scales by the time left (`feeRate` in Pendle's API).
+    #[serde(default)]
+    taker_per_year: Option<f64>,
+}
+
+/// One instrument's fees, resolved from the spec and its default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SimulatedFees {
+    pub(crate) flat: FeeBps,
+    pub(crate) taker_per_year: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -155,7 +167,7 @@ pub(crate) struct SimulationStrategyCaseSpec {
     pub(crate) output: OutputSpec,
     pub(crate) starting_positions: BTreeMap<InstrumentId, f64>,
     pub(crate) simulators: Vec<SimulatorSpec>,
-    pub(crate) fees: BTreeMap<InstrumentId, FeeBps>,
+    pub(crate) fees: BTreeMap<InstrumentId, SimulatedFees>,
 }
 
 impl SimulationSpec {
@@ -595,7 +607,7 @@ fn check_tick_multiple(
 fn resolve_fees(
     simulators: &[SimulatorSpec],
     overrides: &BTreeMap<InstrumentId, FeeBpsSpec>,
-) -> Result<BTreeMap<InstrumentId, FeeBps>> {
+) -> Result<BTreeMap<InstrumentId, SimulatedFees>> {
     resolve_fees_by_instrument(
         simulators
             .iter()
@@ -610,7 +622,7 @@ fn resolve_fees(
 pub(crate) fn resolve_fees_for_instruments<'a>(
     instruments: impl IntoIterator<Item = &'a InstrumentId>,
     overrides: &BTreeMap<InstrumentId, FeeBpsSpec>,
-) -> Result<BTreeMap<InstrumentId, FeeBps>> {
+) -> Result<BTreeMap<InstrumentId, SimulatedFees>> {
     resolve_fees_by_instrument(
         instruments.into_iter().map(|instrument| (instrument, None)),
         overrides,
@@ -620,7 +632,7 @@ pub(crate) fn resolve_fees_for_instruments<'a>(
 fn resolve_fees_by_instrument<'a>(
     instruments: impl IntoIterator<Item = (&'a InstrumentId, Option<AccountTypeSpec>)>,
     overrides: &BTreeMap<InstrumentId, FeeBpsSpec>,
-) -> Result<BTreeMap<InstrumentId, FeeBps>> {
+) -> Result<BTreeMap<InstrumentId, SimulatedFees>> {
     let simulated: BTreeMap<&InstrumentId, Option<AccountTypeSpec>> =
         instruments.into_iter().collect();
     if let Some(instrument) = overrides.keys().find(|key| !simulated.contains_key(key)) {
@@ -630,16 +642,40 @@ fn resolve_fees_by_instrument<'a>(
         .into_iter()
         .map(|(instrument, account_type)| {
             let given = overrides.get(instrument).copied().unwrap_or_default();
+            let is_pendle_lob =
+                SourceExchange::from_instrument(instrument) == SourceExchange::PendleLob;
+            if let Some(bps) = given.taker_per_year {
+                if !is_pendle_lob {
+                    bail!("fees_bps.{instrument}.taker_per_year is only for PENDLELOB");
+                }
+                if given.taker.is_some() {
+                    bail!("fees_bps.{instrument} must set either taker or taker_per_year");
+                }
+                if !(0.0..=MAX_PENDLE_TAKER_FEE_PER_YEAR_BPS).contains(&bps) {
+                    bail!(
+                        "fees_bps.{instrument}.taker_per_year must be in bps, from 0 to \
+                         {MAX_PENDLE_TAKER_FEE_PER_YEAR_BPS} (20 is 0.2% a year), not {bps}"
+                    );
+                }
+            }
             let default = match account_type {
                 Some(AccountTypeSpec::Premium) => Some(LIGHTER_PREMIUM_FEE_BPS),
                 Some(AccountTypeSpec::Standard) => Some(LIGHTER_STANDARD_FEE_BPS),
                 Some(AccountTypeSpec::Plus) => Some(LIGHTER_PLUS_FEE_BPS),
+                // Makers pay nothing, and the simulator computes the taker fee.
+                None if given.taker_per_year.is_some() => Some(FeeBps::ZERO),
                 None => default_fee_bps(instrument.as_str()),
             };
             let side = |given: Option<f64>, default: Option<f64>, name: &str| {
                 let bps = given.or(default).with_context(|| {
+                    let hint = if is_pendle_lob && name == "taker" {
+                        " or taker_per_year"
+                    } else {
+                        ""
+                    };
                     format!(
-                        "{instrument} has no default {name} fee; set fees_bps.{instrument}.{name}"
+                        "{instrument} has no default {name} fee; \
+                         set fees_bps.{instrument}.{name}{hint}"
                     )
                 })?;
                 if !valid_fee_bps(bps) {
@@ -652,8 +688,15 @@ fn resolve_fees_by_instrument<'a>(
             };
             let maker = side(given.maker, default.map(FeeBps::maker_bps), "maker")?;
             let taker = side(given.taker, default.map(FeeBps::taker_bps), "taker")?;
-            let fees = FeeBps::new(maker, taker).map_err(anyhow::Error::msg)?;
-            Ok((instrument.clone(), fees))
+            let flat = FeeBps::new(maker, taker).map_err(anyhow::Error::msg)?;
+            let taker_per_year = given.taker_per_year;
+            Ok((
+                instrument.clone(),
+                SimulatedFees {
+                    flat,
+                    taker_per_year,
+                },
+            ))
         })
         .collect()
 }
@@ -2073,16 +2116,16 @@ mod tests {
         let default = default_fee_bps("HELLOTRADE.BTCUSDCP").unwrap();
         let simulated = simulators(&["HELLOTRADE.BTCUSDCP", "KURU2.MONUSDC"]);
         let fees = resolve_fees(&simulated, &BTreeMap::new()).unwrap();
-        assert_eq!(fees[&InstrumentId::from("HELLOTRADE.BTCUSDCP")], default);
+        assert_eq!(fees[&InstrumentId::from("HELLOTRADE.BTCUSDCP")].flat, default);
         assert_eq!(
-            fees[&InstrumentId::from("KURU2.MONUSDC")],
+            fees[&InstrumentId::from("KURU2.MONUSDC")].flat,
             default_fee_bps("KURU2.MONUSDC").unwrap()
         );
 
         let overrides = fee_overrides(serde_json::json!({"HELLOTRADE.BTCUSDCP": {"taker": 1.25}}));
         let fees = resolve_fees(&simulated, &overrides).unwrap();
         assert_eq!(
-            fees[&InstrumentId::from("HELLOTRADE.BTCUSDCP")],
+            fees[&InstrumentId::from("HELLOTRADE.BTCUSDCP")].flat,
             FeeBps::new(default.maker_bps(), 1.25).unwrap()
         );
     }
@@ -2111,6 +2154,41 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_pendle_lob_market_takes_an_annual_taker_fee() {
+        let yt = "PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8";
+        let resolve = |instrument: &str, fees: serde_json::Value| {
+            let overrides = fee_overrides(serde_json::json!({ instrument: fees }));
+            resolve_fees(&simulators(&[instrument]), &overrides)
+                .map(|fees| fees[&InstrumentId::from(instrument)])
+        };
+        let fees = resolve(yt, serde_json::json!({"taker_per_year": 20.16})).unwrap();
+        assert_eq!(fees.flat, FeeBps::ZERO);
+        assert_eq!(fees.taker_per_year, Some(20.16));
+        // USUALx paid 2.44% a year in 2025. A flat fee this high is refused.
+        let fees = resolve(yt, serde_json::json!({"taker_per_year": 244})).unwrap();
+        assert_eq!(fees.taker_per_year, Some(244.0));
+
+        for (instrument, fees, expected) in [
+            (
+                yt,
+                serde_json::json!({"taker_per_year": 20, "taker": 5}),
+                "either taker or taker_per_year",
+            ),
+            (yt, serde_json::json!({"taker_per_year": -1}), "from 0 to 500"),
+            (yt, serde_json::json!({"taker_per_year": 501}), "from 0 to 500"),
+            (yt, serde_json::json!({"maker": 0}), "taker or taker_per_year"),
+            (
+                "KURU2.MONUSDC",
+                serde_json::json!({"taker_per_year": 20}),
+                "only for PENDLELOB",
+            ),
+        ] {
+            let error = resolve(instrument, fees).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+
     /// Simulating an instrument with no default fees at zero would overstate
     /// its PnL unnoticed, so the spec must say what it pays.
     #[test]
@@ -2127,7 +2205,7 @@ mod tests {
             fee_overrides(serde_json::json!({"NOWHERE.BTCUSD": {"maker": 1.0, "taker": 3.0}}));
         let fees = resolve_fees(&simulated, &overrides).unwrap();
         assert_eq!(
-            fees[&InstrumentId::from("NOWHERE.BTCUSD")],
+            fees[&InstrumentId::from("NOWHERE.BTCUSD")].flat,
             FeeBps::new(1.0, 3.0).unwrap()
         );
     }
@@ -2150,7 +2228,7 @@ mod tests {
             let simulated: Vec<SimulatorSpec> =
                 vec![serde_json::from_value(spec_json).unwrap()];
             let fees = resolve_fees(&simulated, &BTreeMap::new()).unwrap();
-            assert_eq!(fees[&InstrumentId::from("LIGHTER.BTCUSDCP")], expected);
+            assert_eq!(fees[&InstrumentId::from("LIGHTER.BTCUSDCP")].flat, expected);
         }
 
         let standard: Vec<SimulatorSpec> = vec![
@@ -2164,7 +2242,7 @@ mod tests {
         let overrides = fee_overrides(serde_json::json!({"LIGHTER.BTCUSDCP": {"taker": 1.0}}));
         let fees = resolve_fees(&standard, &overrides).unwrap();
         assert_eq!(
-            fees[&InstrumentId::from("LIGHTER.BTCUSDCP")],
+            fees[&InstrumentId::from("LIGHTER.BTCUSDCP")].flat,
             FeeBps::new(0.0, 1.0).unwrap()
         );
     }
@@ -2200,14 +2278,14 @@ mod tests {
             .unwrap();
         assert_eq!(spec.simulators[1].account_type, Some(AccountTypeSpec::Standard));
         assert_eq!(
-            spec.fees[&InstrumentId::from("LIGHTER.BTCUSDCP")],
+            spec.fees[&InstrumentId::from("LIGHTER.BTCUSDCP")].flat,
             LIGHTER_STANDARD_FEE_BPS
         );
 
         let plus = simulation_spec_with("LIGHTER.BTCUSDCP", r#""account_type": "plus""#).unwrap();
         assert_eq!(plus.simulators[1].account_type, Some(AccountTypeSpec::Plus));
         assert_eq!(
-            plus.fees[&InstrumentId::from("LIGHTER.BTCUSDCP")],
+            plus.fees[&InstrumentId::from("LIGHTER.BTCUSDCP")].flat,
             LIGHTER_PLUS_FEE_BPS
         );
 
@@ -2509,8 +2587,8 @@ mod tests {
         ))
         .unwrap();
         let lighter = InstrumentId::from("LIGHTER.BTCUSDCP");
-        assert_eq!(spec.strategy_cases[0].fees[&lighter], LIGHTER_STANDARD_FEE_BPS);
-        assert_eq!(spec.strategy_cases[1].fees[&lighter], LIGHTER_PREMIUM_FEE_BPS);
+        assert_eq!(spec.strategy_cases[0].fees[&lighter].flat, LIGHTER_STANDARD_FEE_BPS);
+        assert_eq!(spec.strategy_cases[1].fees[&lighter].flat, LIGHTER_PREMIUM_FEE_BPS);
         assert_ne!(
             spec.strategy_cases[0].fees[&lighter],
             spec.strategy_cases[1].fees[&lighter]

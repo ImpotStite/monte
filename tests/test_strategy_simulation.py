@@ -3526,7 +3526,8 @@ class StrategySimulationTests(unittest.TestCase):
         """PENDLELOB PT (6 decimals, USDat) and YT (18 decimals, sUSDe) over
         live 2026-12-16 Monad Socket.IO snapshots: requires explicit fees_bps,
         refuses venue time, and simulates APY-keyed queues across Pendle's
-        3-minute clock refresh with real accountingAsset fill prices and fees.
+        3-minute clock refresh with real accountingAsset fill prices and fees,
+        at a flat taker rate on PT and at the market's annual rate on YT.
         """
         cargo = shutil.which("cargo")
         if cargo is None and not os.environ.get("MONTE_STRATEGY_SIMULATION_BINARY"):
@@ -3655,7 +3656,7 @@ class StrategySimulationTests(unittest.TestCase):
             sim_yt = make_sim(
                 yt_dir,
                 susde_yt,
-                fees_bps={susde_yt: {"maker": 0.0, "taker": 50.0}},
+                fees_bps={susde_yt: {"taker_per_year": 14.414}},
                 skew_exit=1500.0,
             )
             yt_run = sim_yt.run(self.REPO_ROOT, cargo=cargo or "cargo")
@@ -3673,7 +3674,12 @@ class StrategySimulationTests(unittest.TestCase):
                 fee = float(fill["fee_quote"])
                 self.assertTrue(0.0 < price < 0.05, fill)
                 if fill["actor_type"] == "Aggressor":
-                    self.assertAlmostEqual(fee, price * qty * 5e-3, places=9)
+                    years = (1_801_094_400 - int(fill["timestamp"]) / 1e9) / 31_536_000
+                    factor = (1 + 14.414e-4) ** years
+                    rate = 1 - 1 / factor if fill["side"] == "buy" else factor - 1
+                    self.assertAlmostEqual(fee, (1 - price) * qty * rate, places=9)
+                    # Far above any flat rate, because YT costs so little.
+                    self.assertGreater(fee / (price * qty), 0.02)
                 else:
                     self.assertAlmostEqual(fee, 0.0, places=12)
 

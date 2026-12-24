@@ -856,8 +856,10 @@ fn simulator_configs<'a>(
     case: &'a SimulationStrategyCaseSpec,
 ) -> impl Iterator<Item = (InstrumentId, OrderBookExchangeSimulatorConfig)> + 'a {
     case.simulators.iter().map(|simulator| {
+        let fees = case.fees[&simulator.instrument];
         let config = OrderBookExchangeSimulatorConfig {
-            fees: case.fees[&simulator.instrument],
+            fees: fees.flat,
+            taker_fee_per_year_bps: fees.taker_per_year,
             split_maker_taker: simulator.order_entry_mode
                 == super::spec::OrderEntryMode::SplitMakerTaker,
             lighter_account_type: simulator.account_type.map(Into::into),
