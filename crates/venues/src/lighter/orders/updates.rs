@@ -234,6 +234,9 @@ impl LighterOrders {
             return;
         };
         let hash = hash.trim_start_matches("0x");
+        if let Some(status) = tx.status {
+            self.finish_sweep(hash, status);
+        }
         match tx.status {
             // Failed before it was applied: no nonce consumed, and every
             // later transaction already sent fails too.
@@ -252,19 +255,24 @@ impl LighterOrders {
                 let Some((_, entry)) = self.take_tracked_tx(hash) else {
                     return;
                 };
-                let error = tx
-                    .event_info
-                    .and_then(|info| serde_json::from_str::<WsEventInfo<'_>>(info).ok())
-                    .and_then(|info| info.ae)
-                    .unwrap_or(Cow::Borrowed(""));
-                if error.is_empty() {
+                let error = application_error(tx.event_info);
+                let Some(error) = error.as_deref().filter(|e| !e.is_empty()) else {
+                    if let Carried::Place(index) = entry
+                        && let Some(p) = self.orders.get_mut(&index).and_then(|o| o.placement.as_mut())
+                    {
+                        p.outcome = Some(if error.is_some() {
+                            super::recovery::Outcome::Success
+                        } else {
+                            super::recovery::Outcome::AppliedUnknown
+                        });
+                    }
                     return;
-                }
+                };
                 match entry {
                     // The order is gone already: a fill or another cancel
                     // ended it, and its own update says how.
-                    Carried::Cancel(_) if is_order_gone(&error) => {}
-                    _ => self.refuse(entry, applied_error_reason(&error), now, events),
+                    Carried::Cancel(_) if is_order_gone(error) => {}
+                    _ => self.refuse(entry, applied_error_reason(error), now, events),
                 }
             }
             // Pending: wait for the outcome.
@@ -400,20 +408,30 @@ impl LighterOrders {
         at: Stamp,
         events: &mut Vec<VenueEvent>,
     ) -> Result<(), ExecutionError> {
-        let order = self.remove(index);
         let reason = if status == "canceled-post-only" {
             RejectReason::PostOnlyWouldCross("post-only order would have crossed".to_owned())
         } else {
             // Margin, balance, or a position rule.
             RejectReason::VenueError(format!("Lighter: {status}"))
         };
+        self.reject_at(index, reason, at, events);
+        Ok(())
+    }
+
+    pub(super) fn reject_at(
+        &mut self,
+        index: ClientIndex,
+        reason: RejectReason,
+        at: Stamp,
+        events: &mut Vec<VenueEvent>,
+    ) {
+        let order = self.remove(index);
         events.push(at.event(OrderEvent::Rejected {
             timestamp: at.timestamp(),
             internal_order_id: order.internal_order_id,
             reason,
             transaction_hash: None,
         }));
-        Ok(())
     }
 
     /// End an order the venue has ended, once its trades add up to what the
@@ -795,8 +813,14 @@ impl<'a> TradeView<'a> {
     }
 }
 
+/// An explicit empty error confirms success. Missing details only prove
+/// nonce consumption and can be refined by a later transaction report.
+pub(super) fn application_error(info: Option<&str>) -> Option<Cow<'_, str>> {
+    serde_json::from_str::<WsEventInfo<'_>>(info?).ok()?.ae
+}
+
 /// Why the sequencer applied a transaction as a no-op, by its error text.
-fn applied_error_reason(error: &str) -> RejectReason {
+pub(super) fn applied_error_reason(error: &str) -> RejectReason {
     let text = format!("Lighter: {error}");
     let lower = error.to_ascii_lowercase();
     if lower.contains("invalid price") {

@@ -956,9 +956,9 @@ async fn sweep_key(
         }
     };
     let refused = matches!(reply, SendReply::Refused { .. });
+    let mut orders = orders.lock().await;
+    orders.sweep_reply(&batch, &reply);
     orders
-        .lock()
-        .await
         .on_send_reply_for(&batch.id, reply.clone(), now_timestamp_ns())
         .map_err(|error| error.to_string())?;
     if refused {

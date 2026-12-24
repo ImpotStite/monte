@@ -114,6 +114,8 @@ struct Order {
     /// In size units.
     quantity: u64,
     submitted_ms: u64,
+    /// Survives the loss of the transport's in-flight batch ledger.
+    placement: Option<recovery::Placement>,
     /// The venue's order index, once an update or trade names it.
     order_index: Option<i64>,
     accepted: bool,
@@ -324,6 +326,9 @@ pub(crate) struct LighterOrders {
     /// Transactions the API server took, by hash, until `account_tx` says
     /// what they did.
     executing: HashMap<String, (usize, Carried)>,
+    /// A recovery cancel can drop even after trading resumes. Keep its signing
+    /// key until the outcome arrives or the next recovery refreshes nonces.
+    sweeps: HashMap<String, recovery::SweepEvidence>,
     /// Startup seeds only IDs. For trades counted by this session, keep
     /// the execution after its order and recovery episode have ended.
     seen_trades: HashMap<i64, Option<updates::Execution>>,
@@ -351,6 +356,7 @@ impl LighterOrders {
             queued_cancel_all: false,
             in_flight: VecDeque::new(),
             executing: HashMap::new(),
+            sweeps: HashMap::new(),
             seen_trades: HashMap::new(),
             position: 0,
         }
@@ -439,8 +445,11 @@ impl LighterOrders {
     pub(crate) fn reset_nonce(&mut self, key: usize, nonce: i64) {
         self.keys[key].next_nonce = Some(nonce);
     }
-    pub(crate) fn refresh_needed(&self, key: usize) -> bool {
+    pub(crate) fn nonce_unknown(&self, key: usize) -> bool {
         self.keys[key].next_nonce.is_none()
+    }
+    pub(crate) fn refresh_needed(&self, key: usize) -> bool {
+        self.nonce_unknown(key)
             && self.has_queued_for(key)
             && self.flight_count(key) == 0
     }
@@ -513,6 +522,7 @@ impl LighterOrders {
                 time_in_force,
                 price,
                 quantity,
+                placement: None,
                 submitted_ms: now / 1_000_000,
                 order_index: None,
                 accepted: false,
@@ -748,7 +758,9 @@ impl LighterOrders {
             key.queued_cancels.clear();
         }
         self.queued_cancel_all = false;
-        self.sign_batch(key, vec![Carried::CancelAll(Vec::new())], now)
+        let batch = self.sign_batch(key, vec![Carried::CancelAll(Vec::new())], now)?;
+        self.remember_sweep(key, &batch.txs);
+        Ok(batch)
     }
 
     /// A batch cancelling `order_indexes` by the venue's order index, for the
@@ -786,6 +798,7 @@ impl LighterOrders {
                 now_ms + TX_LIFETIME_MS,
             )?);
         }
+        self.remember_sweep(key, &txs);
         self.keys[key].next_nonce = Some(first_nonce + txs.len() as i64);
         let id = self.allocate_request_id();
         Ok(OutgoingBatch {
@@ -840,7 +853,9 @@ impl LighterOrders {
                     }
                 }
                 Carried::Place(index) => {
-                    requests.push(self.orders[&index].internal_order_id.clone());
+                    let order = self.orders.get_mut(&index).unwrap();
+                    order.placement = Some(recovery::Placement::new(key, &signed));
+                    requests.push(order.internal_order_id.clone());
                 }
             }
             entries.push((signed.hash.clone(), Some(entry)));

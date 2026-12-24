@@ -101,11 +101,52 @@ Shutdown:
 | **Applied tx error** (duplicate cloid, invalid price) | Reject | Consumes nonce and rejects order |
 | **Rate limits / Volume Quota** (WS `23000`, HTTP `429`) | Backoff | `rate_limited` → strategy backoff |
 | **6-hour connection renewal** | Seamless on success | Only the primary renews. After subscribing on the new socket, the worker pings the old socket and applies updates until it closes. The probe, drain and close share a five-second deadline. The worker reconnects and reconciles orders and fills if the old socket closes before the matching Pong, the transport fails, a WebSocket envelope cannot be decoded, or the deadline expires. Explicit venue errors and invalid account updates remain fatal |
-| **Lost/silent WS or unknown send outcome** | Recoverable | Rejects queued unsent placements and new submits during recovery as `Reconnecting` (cooldowns only), reconnects, re-reads `nextNonce`, cancels by client ID on split keys or uses `CancelAllOrders` on a single key, settles open orders from active/inactive orders + trade history, and verifies position against trades |
+| **Lost/silent WS or unknown send outcome** | Recoverable | Rejects queued unsent placements and new submits during recovery as `Reconnecting` (cooldowns only), reconnects, re-reads `nextNonce`, cancels by client ID on split keys or uses `CancelAllOrders` on a single key, checks transaction outcomes for unacknowledged placements, settles orders from order and trade history, and verifies position against trades |
 | **Unknown fill or unexplained update/trade** | Fatal | Re-reads `nextNonce`, sends `CancelAllOrders` for the market, and stops |
 | **Account liquidation or deleverage** | Fatal | Sends `CancelAllOrders` and stops (fills against another account's liquidation are normal) |
 | **WS error or refused signature** | Fatal | Sends `CancelAllOrders` and stops |
-| **Unsettled acknowledged order or position mismatch** | Fatal | Sends `CancelAllOrders` and stops |
+| **Unsettled order or position mismatch** | Fatal | Sends `CancelAllOrders` and stops |
+
+### Recovering a submission without a reply
+
+If the connection drops while Monte is placing an order, an empty order book
+alone cannot tell Monte whether the placement failed or could still execute.
+Monte checks the signed transaction hashes against the `account_tx` stream
+and, on retries, [transaction history](https://docs.lighter.xyz/api/transactions/tx).
+A dropped placement or a placement applied with an error proves rejection.
+If a report confirms execution but omits the application result, Monte
+waits for more evidence. Conflicting success and error reports stop recovery.
+
+Between order reads, Monte looks up at most eight hashes concurrently and
+starts at most 50 lookups per recovery episode. Each round prioritizes one
+hash per unresolved order. Monte prefers a cancel that used the placement’s
+nonce on the same key, checking accepted cancels before those with lost
+replies. Retries can exhaust the budget before every order gets a lookup.
+A server error (HTTP 5xx) or an unreadable success response leaves the
+cancel eligible for lookup because Lighter may already have applied it.
+Monte skips explicitly refused requests, including HTTP 429 responses to
+submissions, and hashes with known final results.
+A rate-limit response to a lookup stops further optional lookups for that
+episode. Required order, trade and position checks continue.
+The cap applies separately to each strategy. Simultaneous recoveries can
+still exhaust the [shared REST allowance](https://docs.lighter.xyz/developers/reference/rate-limits).
+
+A recovery cancel can also prove rejection. For example, suppose the
+placement used transaction sequence number (nonce) 40. If Lighter confirms
+it applied a cancel with nonce 40 on the **same API key**, the placement
+cannot have executed. Even a cancel applied with an “order not found” error
+[consumes the nonce](https://docs.lighter.xyz/developers/getting-started/core-concepts#nonce).
+A send receipt or a change in the next nonce alone cannot identify which
+transaction executed. If the same reconciliation pass reports both a
+dropped placement and an applied cancel, Monte uses the placement report
+for the rejection reason and timestamp. If a recovery cancel drops, Monte
+reads the affected key’s next nonce again before signing another batch.
+
+Before resuming, Monte verifies open orders, trades and the account
+position. It checks late transaction reports even after an order leaves
+the book. Monte stops if two distinct transactions appear to have consumed
+a tracked placement’s nonce on its key, or if any order remains unresolved
+at the deadline.
 
 ## Configuration
 

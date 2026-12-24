@@ -1,6 +1,6 @@
 //! Lighter's REST API for one account: reads, and sending signed batches.
 
-use super::super::orders::{OutgoingBatch, RATE_LIMITED, SendReply};
+use super::super::orders::{OutgoingBatch, RATE_LIMITED, SendReply, TOO_MANY_REQUESTS};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -12,6 +12,9 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const INACTIVE_ORDERS_PAGE: u32 = 100;
 /// The most trades `trades` returns at once.
 const TRADES_PAGE: u32 = 100;
+
+#[derive(Debug)]
+pub(in crate::lighter) struct RateLimited;
 
 #[derive(Clone)]
 pub(crate) struct Rest {
@@ -86,36 +89,28 @@ impl Rest {
             .await
             .map_err(|error| format!("Lighter {path}: {}", error.without_url()))?;
         let status = response.status();
-        let text = response
-            .text()
-            .await
-            .map_err(|error| format!("Lighter {path}: {}", error.without_url()))?;
-        let body: Option<Value> = serde_json::from_str(&text).ok();
-        let code = body
-            .as_ref()
-            .and_then(|body| body.get("code"))
-            .and_then(Value::as_i64);
-        Ok(match (status.is_success(), code, body) {
-            (true, Some(200), Some(body)) => SendReply::Accepted(body),
-            // Whatever its body says.
-            (_, _, body) if status == reqwest::StatusCode::TOO_MANY_REQUESTS => {
-                SendReply::Refused {
-                    code: Some(RATE_LIMITED),
-                    message: body
-                        .as_ref()
-                        .and_then(|body| body["message"].as_str())
-                        .map_or_else(|| format!("{status}: {text}"), str::to_owned),
-                }
-            }
-            // A refusal names its code in its body; a rate limit or a
-            // refusal at the edge may carry none.
-            (_, code, body) => SendReply::Refused {
-                code,
-                message: body
-                    .as_ref()
-                    .and_then(|body| body["message"].as_str())
-                    .map_or_else(|| format!("{status}: {text}"), str::to_owned),
-            },
+        // A gateway can fail after forwarding the transaction. Keep its
+        // hash eligible for recovery even if the error body looks definitive.
+        let unknown = || format!("Lighter {path} ({status}): unknown submission outcome");
+        if !status.is_success() && !status.is_client_error() {
+            return Err(unknown());
+        }
+        let text = response.text().await.unwrap_or_default();
+        let body = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+        let code = match body["code"].as_i64() {
+            // A 429 is definitive even if the response body is unreadable.
+            _ if status == reqwest::StatusCode::TOO_MANY_REQUESTS => RATE_LIMITED,
+            Some(200) if status.is_success() => return Ok(SendReply::Accepted(body)),
+            // Lighter application errors use five-digit codes. An HTTP
+            // status echoed by an intermediary is not a venue refusal.
+            Some(code @ 10000..=99999) => code,
+            _ => return Err(unknown()),
+        };
+        Ok(SendReply::Refused {
+            code: Some(code),
+            message: body["message"]
+                .as_str()
+                .map_or_else(|| format!("{status}: {text}"), str::to_owned),
         })
     }
 
@@ -202,6 +197,38 @@ impl Rest {
         }
         let reply = self.get("accountActiveOrders", &query, Some(auth)).await?;
         orders_of(&reply, "accountActiveOrders")
+    }
+
+    /// Optional evidence for an unresolved submission. A missing transaction,
+    /// a failed lookup or a reply for another hash proves nothing.
+    pub(in crate::lighter) async fn transaction(
+        &self,
+        hash: &str,
+    ) -> Result<Option<Value>, RateLimited> {
+        let url = format!("{}/api/v1/tx", self.rest_url);
+        let request = self
+            .client
+            .get(url)
+            .query(&[("by", "hash"), ("value", hash)])
+            .timeout(Duration::from_millis(250));
+        let Ok(response) = request.send().await else {
+            return Ok(None);
+        };
+        let status = response.status();
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(RateLimited);
+        }
+        let Ok(tx) = response.json::<Value>().await else {
+            return Ok(None);
+        };
+        if matches!(tx["code"].as_i64(), Some(RATE_LIMITED | TOO_MANY_REQUESTS)) {
+            return Err(RateLimited);
+        }
+        let returned = tx["hash"].as_str().unwrap_or_default();
+        Ok((status.is_success()
+            && tx["code"] == 200
+            && returned.strip_prefix("0x").unwrap_or(returned) == hash)
+            .then_some(tx))
     }
 
     /// The account's most recently ended orders on `market_index`.
