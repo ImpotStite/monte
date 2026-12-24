@@ -481,6 +481,12 @@ def render_csv(
     bps_decimals: int | None,
     price_decimals: int | None,
 ) -> str:
+    def price_text(value: float | None) -> str:
+        if price_decimals is None or price_decimals < 0:
+            # The shared formatter limits unrounded values to 12 significant digits.
+            return "" if value is None else str(value)
+        return optional_number_to_text(value, decimals=price_decimals)
+
     lines = [
         "instrument,date,hour,trade_count,base_volume,notional,buy_notional,sell_notional,avg_bbo_spread_bps,spread_bps_100,spread_bps_1000,spread_bps_10000,spread_bps_25000,spread_bps_50000,spread_bps_100000,start_price,min_trade_price,max_trade_price,packet_count,update_count"
     ]
@@ -524,18 +530,9 @@ def render_csv(
                         row.spread_bps_100000,
                         decimals=bps_decimals,
                     ),
-                    optional_number_to_text(
-                        row.start_price,
-                        decimals=price_decimals,
-                    ),
-                    optional_number_to_text(
-                        row.min_trade_price,
-                        decimals=price_decimals,
-                    ),
-                    optional_number_to_text(
-                        row.max_trade_price,
-                        decimals=price_decimals,
-                    ),
+                    price_text(row.start_price),
+                    price_text(row.min_trade_price),
+                    price_text(row.max_trade_price),
                     str(row.packet_count),
                     str(row.update_count),
                 ]
@@ -674,7 +671,12 @@ def arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--volume-decimals", type=int, default=8)
     parser.add_argument("--spread-decimals", type=int, default=8)
     parser.add_argument("--bps-decimals", type=int, default=2)
-    parser.add_argument("--price-decimals", type=int, default=8)
+    parser.add_argument(
+        "--price-decimals",
+        type=int,
+        default=-1,
+        help="round prices to this many decimals; negative keeps them as traded",
+    )
     add_remote_args(parser, job_label="stats")
     return parser
 
