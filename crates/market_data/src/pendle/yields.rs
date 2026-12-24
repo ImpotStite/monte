@@ -177,7 +177,7 @@ fn ensure_no_gap(from: i64, to: i64) -> Result<()> {
 mod tests {
     use super::*;
 
-    const HOUR: i64 = MAX_INDEX_GAP_NS;
+    const HOUR: i64 = 3_600_000_000_000;
     const ONE: u128 = 1_000_000_000_000_000_000;
 
     #[test]
@@ -245,11 +245,6 @@ mod tests {
         let market = PendleMarket::from_definition(&definition).unwrap();
         let start = 1_793_307_600_000_000_000_i64;
         let second = 1_000_000_000;
-        let pool = PendlePoolState {
-            py_index: ONE * 12 / 10,
-            ..PendlePoolState::empty()
-        };
-        let snapshot = to_stored_snapshot(&pool, start - 60 * second, 100, "0xabc").unwrap();
         let context = EventContext {
             timestamp_ns: (start + 60 * second) as u64,
             block_number: 200,
@@ -263,22 +258,11 @@ mod tests {
         let mut event = to_stored_event(&index, &context).unwrap();
         assert_eq!(event.event_type, StoredEventType::NewInterestIndex);
         event.received_timestamp_ns = Some(start + 61 * second);
-        for (dir, schema, row) in [
-            (
-                snapshot_root(&root, &market),
-                &*SNAPSHOT,
-                apache_avro::to_value(&snapshot).unwrap(),
-            ),
-            (
-                incremental_root(&root, &market),
-                &*INCREMENTAL,
-                apache_avro::to_value(&event).unwrap(),
-            ),
-        ] {
+        let write = |dir, schema, start_ns, row: apache_avro::types::Value| {
             let file = WindowFile {
                 market_dir: dir,
-                start_ns: start - 60 * second,
-                end_ns: start + 120 * second,
+                start_ns,
+                end_ns: start_ns + 180 * second,
                 schema,
                 rows: &[row.resolve(schema).unwrap()],
                 metadata: &[(
@@ -287,6 +271,25 @@ mod tests {
                 )],
             };
             publish(&file, apache_avro::Codec::Null, None).unwrap();
+        };
+        let event = apache_avro::to_value(&event).unwrap();
+        let events = incremental_root(&root, &market);
+        write(events, &*INCREMENTAL, start - 60 * second, event);
+        let maturity = 1_801_094_400_000_000_000_i64;
+        for (at, py_index) in [
+            (start - 60 * second, ONE * 12 / 10),
+            (maturity - 600 * second, ONE * 12 / 10),
+            // The first index from maturity on is the last one YT earns.
+            (maturity + 60 * second, ONE * 1206 / 1000),
+            (maturity + 300 * second, ONE * 13 / 10),
+        ] {
+            let pool = PendlePoolState {
+                py_index,
+                ..PendlePoolState::empty()
+            };
+            let snapshot = to_stored_snapshot(&pool, at, 100, "0xabc").unwrap();
+            let snapshot = apache_avro::to_value(&snapshot).unwrap();
+            write(snapshot_root(&root, &market), &*SNAPSHOT, at, snapshot);
         }
 
         let (from, to) = (start as u64, (start + 120 * second) as u64);
@@ -296,6 +299,9 @@ mod tests {
             assert_eq!(interest.len(), 1);
             assert_eq!(interest[0].0, (start + 61 * second) as u64);
             assert!((interest[0].1 - 0.005).abs() < 1e-15);
+            let (from, to) = (maturity - 300 * second, maturity + 600 * second);
+            let last = yt_interest(&root, &id, from as u64, to as u64).unwrap();
+            assert_eq!(last, [(maturity as u64, interest[0].1)]);
         }
         let other = "PENDLELOB.143.YT_OTHER_28JAN2027_ABCDEF".into();
         let error = yt_interest(&root, &other, from, to).unwrap_err();
