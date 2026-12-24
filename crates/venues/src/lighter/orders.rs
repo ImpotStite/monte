@@ -38,6 +38,7 @@
 //! (`canceled-post-only`): a rejection. An IOC that matched nothing, or only
 //! in part, expires.
 
+pub(super) mod recovery;
 mod settle;
 mod updates;
 
@@ -50,7 +51,7 @@ use monte_execution::{
     CancelOrderRequest, ExecutionError, OrderEvent, RejectReason, SubmitOrderRequest,
 };
 use serde_json::Value;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 
 /// The most transactions one `sendTxBatch` may carry.
@@ -323,9 +324,9 @@ pub(crate) struct LighterOrders {
     /// Transactions the API server took, by hash, until `account_tx` says
     /// what they did.
     executing: HashMap<String, (usize, Carried)>,
-    /// Trade IDs already counted, so a trade that two reads report counts
-    /// once.
-    seen_trades: HashSet<i64>,
+    /// Startup seeds only IDs. For trades counted by this session, keep
+    /// the execution after its order and recovery episode have ended.
+    seen_trades: HashMap<i64, Option<updates::Execution>>,
     /// The account's signed position in size units: as read at startup, then
     /// moved by every fill counted.
     position: i128,
@@ -350,7 +351,7 @@ impl LighterOrders {
             queued_cancel_all: false,
             in_flight: VecDeque::new(),
             executing: HashMap::new(),
-            seen_trades: HashSet::new(),
+            seen_trades: HashMap::new(),
             position: 0,
         }
     }
@@ -761,18 +762,6 @@ impl LighterOrders {
         self.cancel_indexes(0, order_indexes, now)
     }
 
-    // Use the originating nonce sequence and only pre-disconnect client IDs.
-    // IOC orders never rest, so they only need fill reconciliation.
-    pub(crate) fn recovery_indexes(&self, key: usize) -> Vec<ClientIndex> {
-        self.open_orders()
-            .into_iter()
-            .filter(|index| {
-                let order = &self.orders[index];
-                order.key == key && order.time_in_force != TimeInForce::ImmediateOrCancel
-            })
-            .collect()
-    }
-
     pub(crate) fn cancel_indexes(
         &mut self,
         key: usize,
@@ -925,6 +914,15 @@ impl LighterOrders {
         };
         let batch = self.in_flight.remove(pos).expect("position valid");
         self.apply_send_reply_view(batch, reply, now)
+    }
+
+    /// A failed REST send has no socket reply to wait for. Its nonce may
+    /// have been consumed, so the next sweep must read it from the venue.
+    pub(super) fn abandon_sweep(&mut self, request_id: &str) {
+        if let Some(pos) = self.in_flight.iter().position(|batch| batch.id == request_id) {
+            let batch = self.in_flight.remove(pos).expect("matched sweep");
+            self.keys[batch.key].next_nonce = None;
+        }
     }
 
     /// The reply to the in-flight batch identified by `request_id`. An error is fatal.

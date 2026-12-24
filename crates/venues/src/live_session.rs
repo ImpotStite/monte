@@ -9,7 +9,7 @@
 
 use crate::worker::{CommandQueue, WorkerCommand, WorkerOutput, WorkerVenue, now_timestamp_ns};
 use monte_execution::{ExecutionError, RejectReason};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde_json::Value;
 use std::future::Future;
 use std::sync::mpsc as std_mpsc;
@@ -27,6 +27,56 @@ pub(crate) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const FIRST_RETRY: Duration = Duration::from_millis(250);
 const LAST_RETRY: Duration = Duration::from_secs(5);
+
+/// Dropping the strategy's queue wakes recovery even if the queue is full
+/// or the worker is blocked on I/O. Normal trading still drains the queue
+/// through recv(), including any graceful shutdown cancels.
+pub(crate) struct RecoveryShutdown(tokio::sync::oneshot::Receiver<()>);
+
+pub(crate) fn recovery_channel(
+    capacity: usize,
+) -> (
+    impl CommandQueue,
+    mpsc::Receiver<WorkerCommand>,
+    RecoveryShutdown,
+) {
+    struct Queue {
+        _shutdown: tokio::sync::oneshot::Sender<()>,
+        commands: mpsc::Sender<WorkerCommand>,
+    }
+
+    impl CommandQueue for Queue {
+        fn try_push(&self, command: WorkerCommand) -> Result<(), crate::worker::QueueError> {
+            self.commands.try_push(command)
+        }
+    }
+
+    let (commands, rx) = mpsc::channel(capacity);
+    let (tx, shutdown) = tokio::sync::oneshot::channel();
+    (
+        Queue {
+            _shutdown: tx,
+            commands,
+        },
+        rx,
+        RecoveryShutdown(shutdown),
+    )
+}
+
+impl RecoveryShutdown {
+    /// Only race recovery. Cleanup owns its own network requests and must
+    /// still run when a recovery write has an unknown outcome.
+    pub(crate) async fn during(
+        &mut self,
+        recovery: impl Future<Output = Result<(), SessionEnd>>,
+    ) -> Result<(), SessionEnd> {
+        tokio::select! {
+            biased;
+            _ = &mut self.0 => Err(SessionEnd::Shutdown),
+            result = recovery => result,
+        }
+    }
+}
 
 /// Start the venue's worker thread on a current-thread runtime of its own.
 /// `start` runs there first and returns startup metadata `T` alongside the
@@ -418,6 +468,30 @@ pub(crate) async fn read_frame(
     }
 }
 
+/// Drain already available recovery evidence before accepting a REST result
+/// or resuming. A ping must not hide an account update queued behind it.
+pub(crate) async fn next_ready_text(
+    socket: &mut Socket,
+    venue: &str,
+    deadline: Instant,
+) -> Result<Option<Utf8Bytes>, Interrupt> {
+    while let Some(frame) = socket.next().now_or_never() {
+        if Instant::now() >= deadline {
+            return Err(Interrupt::Failed(ExecutionError::new(format!(
+                "{venue} recovery deadline exceeded"
+            ))));
+        }
+        if let Some(text) = tokio::time::timeout_at(deadline, read_frame(socket, frame, venue))
+            .await
+            .map_err(|_| Interrupt::Lost(format!("{venue} recovery socket stalled")))?
+            .map_err(Interrupt::Lost)?
+        {
+            return Ok(Some(text));
+        }
+    }
+    Ok(None)
+}
+
 /// The next text frame, as JSON.
 pub(crate) async fn next_json(socket: &mut Socket, venue: &str) -> Result<Value, String> {
     loop {
@@ -495,6 +569,21 @@ pub(crate) async fn drain_commands_after_fatal(
     }
 }
 
+/// Keep the mock response blocked until the worker joins. A timeout also
+/// releases the caller's hold during unwinding, avoiding a stuck test.
+#[cfg(test)]
+pub(crate) fn drop_during_recovery(venue: WorkerVenue) {
+    let (done, stopped) = std_mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        drop(venue);
+        let _ = done.send(());
+    });
+    stopped
+        .recv_timeout(Duration::from_secs(2))
+        .expect("shutdown waited for recovery I/O");
+    worker.join().unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,6 +604,22 @@ mod tests {
             !balance_confirmed("V", "BTC", Ok(1.0), f64::INFINITY, f64::INFINITY, false).unwrap()
         );
         assert!(balance_confirmed("V", "BTC", Ok(f64::NAN), 1.0, 0.001, true).is_err());
+    }
+
+    #[tokio::test]
+    async fn shutdown_preempts_ready_recovery_with_a_full_queue() {
+        let (queue, mut commands, mut shutdown) = recovery_channel(1);
+        assert!(queue.try_push(WorkerCommand::CancelAll(vec![])).is_ok());
+        assert!(matches!(
+            queue.try_push(WorkerCommand::CancelAll(vec![])),
+            Err(crate::worker::QueueError::Full)
+        ));
+        drop(queue);
+        let result = shutdown
+            .during(async { panic!("resumed after shutdown") })
+            .await;
+        assert!(matches!(result, Err(SessionEnd::Shutdown)));
+        assert!(commands.try_recv().is_ok());
     }
 
     #[test]

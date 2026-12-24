@@ -1931,3 +1931,69 @@ fn rejection_before_reconnect_rules_out_later_fill_reports() {
         assert!(err.to_string().contains("inconsistent terminal quantity"), "{err}");
     }
 }
+
+#[test]
+fn generated_recovery_history() {
+    use super::account::{RecoveryUpdates, Snapshot};
+    use super::orders::{OrderTracker, recovery::Recovery};
+    use crate::recovery::{Reply, Step};
+    for schedule in crate::recovery::generated::schedules() {
+        let mut tracker = OrderTracker::new("BTC-USD".into(), 0.1);
+        let external = tracker.register_submit(&submit_req("a", Side::Buy, 1., 1., true));
+        let (output, rx) = crate::worker::WorkerOutput::capture_events();
+        let mut rec = Recovery::start(
+            &tracker,
+            0.,
+            tokio::time::Instant::now() + Duration::from_secs(30),
+        )
+        .unwrap();
+        rec.reply(Reply::Connected, &mut tracker, &output).unwrap();
+        schedule.replay("a", 0.1, false, |page| {
+            page.interrupt(&mut rec.episode);
+            let trades = page
+                .trades()
+                .map(|id| {
+                    serde_json::from_value(json!({
+                        "id": id, "market": "BTC-USD", "orderId": 77,
+                        "externalOrderId": external, "side": "BUY", "price": "1",
+                        "qty": "0.1", "fee": "0", "tradeType": "TRADE",
+                        "createdTime": 100 + id, "isTaker": false
+                    }))
+                    .unwrap()
+                })
+                .collect();
+            let orders = page
+                .cancellations()
+                .map(|_| {
+                    serde_json::from_value(json!({
+                        "id": 77, "market": "BTC-USD", "externalId": external,
+                        "status": "CANCELLED", "filledQty": "0.2"
+                    }))
+                    .unwrap()
+                })
+                .collect();
+            rec.reconcile(
+                &mut tracker,
+                Snapshot {
+                    open: vec![],
+                    trades,
+                },
+                &mut RecoveryUpdates {
+                    orders,
+                    trades: vec![],
+                },
+                &output,
+            )
+            .unwrap();
+            (
+                rx.try_iter().map(|e| e.event).collect(),
+                rec.episode.step == Some(Step::Position),
+            )
+        });
+        rec.position(0.2, &mut tracker, &output).unwrap();
+        rec.reply(Reply::Armed, &mut tracker, &output).unwrap();
+        rec.reply(Reply::Drained, &mut tracker, &output).unwrap();
+        assert!(rx.try_recv().is_err());
+        assert_eq!(rec.episode.step, None);
+    }
+}

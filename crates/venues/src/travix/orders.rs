@@ -4,7 +4,7 @@
 
 use super::rest::{OpenOrderRecord, OrderAck, PlaceOrderBody, UserTradeRecord, value_to_i64, value_to_string};
 use super::units::MarketUnits;
-use crate::recovery::{FillProgress, keep::size};
+use crate::recovery::{FillProgress, driver::size};
 use crate::worker::{Stamp, VenueEvent};
 use monte_core::{InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, Timestamp, VenueOrderId};
 use monte_execution::{

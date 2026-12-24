@@ -19,22 +19,21 @@
 //!
 //! A placement still queued when the connection dropped never went out, so it
 //! is rejected at once. One sent but never shown may or may not have arrived;
-//! if the venue never shows it, it is rejected, and the position check covers
-//! the case where it filled after all.
+//! absence never proves rejection. Stop on unresolved exposure at the deadline.
 //!
 //! While recovering, the strategy's submits are refused rather than queued,
 //! so no quote goes out at a stale price, and its cancels are recorded as
 //! requested: the cancel-all already covers them.
 
-use super::super::orders::CancelAction;
+use super::super::orders::{CancelAction, ClientIndex, MAX_BATCH, recovery::Recovery};
 use super::{Session, VENUE, open_session};
-use crate::live_session::{
-    Interrupt, SessionEnd, Socket, fatal, position_confirmed, next_recovery_command, retry_until,
-};
+use crate::live_session::{SessionEnd, fatal, next_json, position_confirmed, retry_until};
+use crate::recovery::{Action, Reply, Step, driver::SweepSchedule};
 use crate::worker::{WorkerCommand, now_timestamp_ns};
+use futures_util::FutureExt;
 use monte_execution::{ExecutionError, OrderEvent, RejectReason};
-use std::time::Duration;
-use tokio::time::{Instant, sleep};
+use std::future::{pending, ready};
+use tokio::time::{Instant, sleep_until, timeout_at};
 
 /// Trades read back before the oldest open order's submission, for clock
 /// skew between this host and the venue.
@@ -50,26 +49,154 @@ impl Session {
         let lost = self.orders.lose_connection(now_timestamp_ns());
         self.output.emit_all(lost);
         let started = Instant::now();
-        loop {
-            self.reconnect(started + self.limits.reconnect).await?;
-            let deadline = Instant::now() + self.limits.settle;
-            let interrupt = match self.settle(deadline).await {
-                Ok(()) => break,
-                Err(interrupt) => interrupt,
-            };
-            match interrupt {
-                Interrupt::Shutdown => return Err(SessionEnd::Shutdown),
-                Interrupt::Failed(error) => return Err(fatal(error)),
-                Interrupt::Lost(reason) => {
-                    eprintln!("Lighter connection lost again ({reason}); reconnecting");
-                    self.orders.lose_connection(now_timestamp_ns());
-                }
+        let since = self
+            .orders
+            .oldest_open_ms()
+            .map(|ms| ms.saturating_sub(TRADE_LOOKBACK_MS));
+        let mut recovery = Recovery::start(&mut self.orders, self.limits).map_err(fatal)?;
+        let mut mismatch = None;
+        while let Some(step) = recovery.episode.step {
+            let deadline = recovery.episode.deadline();
+            let expired = || fatal(ExecutionError::new("Lighter recovery deadline exceeded"));
+            if Instant::now() >= deadline {
+                return Err(mismatch.map(fatal).unwrap_or_else(expired));
             }
-        }
-        // Refuse what queued while reconnecting, as settling refused the rest.
-        while let Ok(command) = self.commands.try_recv() {
-            self.output.answered_locally(&command);
-            self.on_recovery_command(command);
+            let actions = match step {
+                Step::Connect => {
+                    timeout_at(
+                        deadline,
+                        retry_until(deadline, "Lighter reconnect", async || {
+                            self.reconnect(&mut recovery).await
+                        }),
+                    )
+                    .await
+                    .map_err(|_| expired())?
+                    .map_err(|e| fatal(ExecutionError::new(e)))?;
+                    recovery.episode.reply(Reply::Connected).map_err(fatal)?
+                }
+                Step::Read => {
+                    let market = self.orders.units().market_index;
+                    let token = self
+                        .auth
+                        .get(&mut self.orders)
+                        .map_err(|e| fatal(ExecutionError::new(e)))?;
+                    let rest = self.rest.clone();
+                    let read = async {
+                        let inactive = rest.inactive_orders(market, &token).await;
+                        let trades = match since {
+                            Some(since) => rest.trades_since(market, since, &token).await,
+                            None => Ok(Vec::new()),
+                        };
+                        let active = rest.active_orders(Some(market), &token).await;
+                        (inactive, trades, active)
+                    };
+                    let (inactive, trades, active) =
+                        timeout_at(deadline, self.protected(&recovery, read))
+                            .await
+                            .map_err(|_| mismatch.take().map(fatal).unwrap_or_else(expired))??;
+                    let read = |result: Result<Vec<serde_json::Value>, String>| {
+                        result
+                            .inspect_err(|e| eprintln!("Lighter recovery read failed: {e}"))
+                            .ok()
+                    };
+                    // Validate frames already queued during the REST pass in
+                    // the same batch, even if the socket subsequently closed.
+                    let connection = self.collect_ready(&mut recovery);
+                    let (events, actions) = recovery
+                        .reconcile(
+                            &mut self.orders,
+                            read(active),
+                            read(inactive),
+                            read(trades),
+                            now_timestamp_ns(),
+                        )
+                        .map_err(|error| {
+                            // The deadline can also expire inside the manager
+                            // after the retry read has already returned.
+                            match &mismatch {
+                                Some(previous) => fatal(ExecutionError::new(format!(
+                                    "{error} (last position check was unsuccessful. {previous})"
+                                ))),
+                                None => fatal(error),
+                            }
+                        })?;
+                    self.output.emit_all(events);
+                    if let Err(reason) = connection {
+                        self.lost_again(&mut recovery, reason)?;
+                        continue;
+                    }
+                    actions
+                }
+                Step::Position => {
+                    let rest = self.rest.clone();
+                    let Some(read) = self
+                        .monitor(&mut recovery, deadline, rest.account())
+                        .await?
+                    else {
+                        continue;
+                    };
+                    let read = read.and_then(|account| self.orders.account_position(&account));
+                    mismatch = position_confirmed(
+                        VENUE,
+                        read.clone(),
+                        self.orders.position(),
+                        true,
+                        |p| self.orders.position_text(p),
+                    )
+                    .err();
+                    recovery
+                        .episode
+                        .reply(read.map_or(Reply::Failed, Reply::Position))
+                        .map_err(|e| fatal(mismatch.take().unwrap_or(e)))?
+                }
+                Step::Drain => {
+                    while let Ok(command) = self.commands.try_recv() {
+                        self.output.answered_locally(&command);
+                        self.on_recovery_command(command);
+                        if Instant::now() >= deadline {
+                            return Err(expired());
+                        }
+                    }
+                    // Check frames already queued behind the position reply.
+                    if self
+                        .monitor(&mut recovery, deadline, ready(()))
+                        .await?
+                        .is_none()
+                    {
+                        continue;
+                    }
+                    recovery.episode.reply(Reply::Drained).map_err(fatal)?
+                }
+                Step::Arm => return Err(fatal(ExecutionError::new("unexpected Lighter re-arm"))),
+            };
+            for action in actions {
+                self.sweep(&recovery, &action, step == Step::Connect)
+                    .await?;
+            }
+            // The secondary transport is only needed for live submissions.
+            // Start protection first and keep sweeping through its handshake.
+            if step == Step::Connect && self.taker.is_some() {
+                let url = self.websocket_url.clone();
+                let until = recovery.episode.deadline();
+                let connect = retry_until(until, "Lighter taker reconnect", async || {
+                    super::connect(&url).await
+                });
+                let socket = timeout_at(until, self.protected(&recovery, connect))
+                    .await
+                    .map_err(|_| expired())??
+                    .map_err(|e| fatal(ExecutionError::new(e)))?;
+                let taker = self.taker.as_mut().expect("split-key session");
+                taker.socket = socket;
+                taker.last_frame = Instant::now();
+            }
+            if matches!(
+                (step, recovery.episode.step),
+                (Step::Read, Some(Step::Read))
+                    | (Step::Position, Some(Step::Position | Step::Read))
+            ) {
+                let poll = (Instant::now() + self.limits.poll).min(recovery.episode.deadline());
+                self.monitor(&mut recovery, poll, pending::<()>()).await?;
+            }
         }
         self.last_frame = Instant::now();
         self.opened = Instant::now();
@@ -81,125 +208,136 @@ impl Session {
         Ok(())
     }
 
-    /// Open a subscribed session and cancel every order on the market,
-    /// retrying with backoff until `deadline`.
-    async fn reconnect(&mut self, deadline: Instant) -> Result<(), SessionEnd> {
-        self.socket = retry_until(deadline, "Lighter reconnect", async || {
-            self.open_and_cancel_all().await
-        })
-        .await
-        .map_err(|error| {
-            fatal(ExecutionError::new(format!(
-                "Lighter could not reconnect: {error}"
-            )))
-        })?;
-        Ok(())
-    }
-
-    async fn open_and_cancel_all(&mut self) -> Result<Socket, String> {
+    async fn reconnect(&mut self, recovery: &mut Recovery) -> Result<(), String> {
         let token = self.auth.fresh(&mut self.orders)?;
         let market = self.orders.units().market_index;
-        let socket = open_session(&self.websocket_url, &self.rest, market, &token).await?;
-        if let Some(taker) = &mut self.taker {
-            for (key, rest) in [&self.rest, &taker.rest].into_iter().enumerate() {
-                self.orders.reset_nonce(key, rest.next_nonce().await?);
-                let indexes = self.orders.recovery_indexes(key);
-                for chunk in indexes.chunks(super::super::orders::MAX_BATCH) {
-                    let batch = self.orders.cancel_indexes(key, chunk, now_timestamp_ns())?;
-                    if let super::SendReply::Refused { code, message } = rest.send(&batch).await? {
-                        return Err(format!(
-                            "Lighter refused recovery cancels ({code:?}): {message}"
-                        ));
-                    }
-                }
-            }
-            taker.socket = super::connect(&self.websocket_url).await?;
-            taker.last_frame = Instant::now();
-        } else if self.orders.has_open_orders() {
-            self.sweep_key(0).await?;
-        } else {
-            self.orders.set_next_nonce(self.rest.next_nonce().await?);
-        }
-        Ok(socket)
+        self.socket = open_session(&self.websocket_url, &self.rest, market, &token, |message| {
+            recovery.observe(message, market)
+        })
+        .await?;
+        Ok(())
     }
 
-    /// Settle the open orders, then confirm the position, reading again each
-    /// poll until `deadline`.
-    async fn settle(&mut self, deadline: Instant) -> Result<(), Interrupt> {
-        let since = self
-            .orders
-            .oldest_open_ms()
-            .map(|ms| ms.saturating_sub(TRADE_LOOKBACK_MS));
-        let market = self.orders.units().market_index;
-        while self.orders.has_open_orders() {
-            let token = match self.auth.get(&mut self.orders) {
-                Ok(token) => token,
-                Err(error) => return Err(Interrupt::Failed(ExecutionError::new(error))),
-            };
-            for read in [
-                self.rest.active_orders(Some(market), &token).await,
-                self.rest.inactive_orders(market, &token).await,
-            ] {
-                match read {
-                    Ok(orders) => match self.orders.apply_orders(&orders, now_timestamp_ns()) {
-                        Ok(events) => self.output.emit_all(events),
-                        Err(error) => return Err(Interrupt::Failed(error)),
-                    },
-                    Err(error) => eprintln!("Lighter order read failed: {error}"),
+    async fn protected<T>(
+        &mut self,
+        recovery: &Recovery,
+        operation: impl Future<Output = T>,
+    ) -> Result<T, SessionEnd> {
+        let pending = recovery.episode.manager.pending_sweep();
+        SweepSchedule::new(self.limits.poll)
+            .during(Box::pin(operation), async || {
+                if let Some(action) = &pending {
+                    Box::pin(self.sweep(recovery, action, false)).await?;
                 }
-            }
-            if let Some(since) = since {
-                match self.rest.trades_since(market, since, &token).await {
-                    Ok(trades) => match self.orders.apply_trades(&trades, now_timestamp_ns()) {
-                        Ok(events) => self.output.emit_all(events),
-                        Err(error) => return Err(Interrupt::Failed(error)),
-                    },
-                    Err(error) => eprintln!("Lighter trade history read failed: {error}"),
-                }
-            }
-            if !self.orders.has_open_orders() {
-                break;
-            }
-            if Instant::now() >= deadline {
-                for index in self.orders.open_orders() {
-                    match self.orders.lose(index, now_timestamp_ns()) {
-                        Ok(rejected) => self.output.emit(rejected),
-                        Err(error) => return Err(Interrupt::Failed(error)),
-                    }
-                }
-                break;
-            }
-            self.idle(self.limits.poll).await?;
-        }
-        let expected = self.orders.position();
-        loop {
-            let read = match self.rest.account().await {
-                Ok(account) => self.orders.account_position(&account),
-                Err(error) => Err(error),
-            };
-            let past_deadline = Instant::now() >= deadline;
-            let text = |position| self.orders.position_text(position);
-            if position_confirmed(VENUE, read, expected, past_deadline, text)
-                .map_err(Interrupt::Failed)?
-            {
-                return Ok(());
-            }
-            self.idle(self.limits.poll).await?;
-        }
+                Ok(())
+            })
+            .await
     }
 
-    /// Wait `duration`, answering the socket and the strategy's requests.
-    async fn idle(&mut self, duration: Duration) -> Result<(), Interrupt> {
-        let until = sleep(duration);
-        tokio::pin!(until);
-        while let Some(command) =
-            next_recovery_command(&mut self.socket, &mut self.commands, VENUE, until.as_mut())
-                .await?
+    async fn sweep(
+        &mut self,
+        recovery: &Recovery,
+        action: &Action,
+        connected: bool,
+    ) -> Result<(), SessionEnd> {
+        let deadline = recovery.episode.deadline();
+        timeout_at(deadline, async {
+            match action {
+                Action::CancelMarket if self.taker.is_none() => {
+                    let orders = tokio::sync::Mutex::new(&mut self.orders);
+                    retry_until(deadline, "Lighter sweep", async || {
+                        super::sweep_key(&orders, 0, &self.rest).await
+                    })
+                    .await
+                }
+                Action::CancelByKey(targets) => {
+                    // Serialize access to signing state only. Each key can send
+                    // and retry independently, preserving nonce order within it.
+                    let orders = tokio::sync::Mutex::new(&mut self.orders);
+                    let sends = targets.iter().map(|(&key, ids)| {
+                        let orders = &orders;
+                        let indexes = recovery.targets(ids);
+                        let rest = match key {
+                            0 => Some(&self.rest),
+                            1 => self.taker.as_ref().map(|taker| &taker.rest),
+                            _ => None,
+                        };
+                        sweep_indexes(orders, rest, key, indexes, connected, deadline)
+                    });
+                    futures_util::future::join_all(sends)
+                        .await
+                        .into_iter()
+                        .collect()
+                }
+                _ => Err("invalid Lighter recovery sweep".to_owned()),
+            }
+        })
+        .await
+        .map_err(|_| fatal(ExecutionError::new("Lighter recovery deadline exceeded")))?
+        .map_err(|e| fatal(ExecutionError::new(e)))
+    }
+
+    async fn next_update(socket: &mut super::Socket) -> Result<serde_json::Value, String> {
+        let message = next_json(socket, VENUE).await?;
+        if let Some(error) = super::error_frame(&message) {
+            return Err(format!("Lighter recovery socket error: {error}"));
+        }
+        Ok(message)
+    }
+
+    fn collect_ready(&mut self, recovery: &mut Recovery) -> Result<(), String> {
+        let deadline = recovery.episode.deadline();
+        while Instant::now() < deadline
+            && let Some(frame) = Self::next_update(&mut self.socket).now_or_never()
         {
-            self.output.answered_locally(&command);
-            self.on_recovery_command(command);
+            recovery.observe(frame?, self.orders.units().market_index);
         }
         Ok(())
+    }
+
+    fn lost_again(&mut self, recovery: &mut Recovery, reason: String) -> Result<(), SessionEnd> {
+        eprintln!("Lighter connection lost again ({reason})");
+        self.orders.lose_connection(now_timestamp_ns());
+        recovery.episode.lost().map_err(fatal)
+    }
+
+    /// A new observation supersedes a position check or final drain. During
+    /// a poll wait for another read, retain it for the already scheduled batch.
+    async fn monitor<T>(
+        &mut self,
+        recovery: &mut Recovery,
+        until: Instant,
+        operation: impl Future<Output = T>,
+    ) -> Result<Option<T>, SessionEnd> {
+        let timer = sleep_until(until);
+        tokio::pin!(operation, timer);
+        loop {
+            tokio::select! {
+                biased;
+                // Return to the deadline check even on a continuously busy socket.
+                _ = &mut timer => return Ok(None),
+                frame = Self::next_update(&mut self.socket) => {
+                    let message = match frame {
+                        Ok(message) => message,
+                        Err(reason) => {
+                            self.lost_again(recovery, reason)?;
+                            return Ok(None);
+                        }
+                    };
+                    recovery.observe(message, self.orders.units().market_index);
+                    if recovery.has_updates() && recovery.episode.step != Some(Step::Read) {
+                        recovery.episode.invalidate().map_err(fatal)?;
+                        return Ok(None);
+                    }
+                }
+                result = &mut operation => return Ok(Some(result)),
+                command = self.commands.recv() => {
+                    let command = command.ok_or(SessionEnd::Shutdown)?;
+                    self.output.answered_locally(&command);
+                    self.on_recovery_command(command);
+                }
+            }
+        }
     }
 
     fn on_recovery_command(&mut self, command: WorkerCommand) {
@@ -234,4 +372,35 @@ impl Session {
             }
         }
     }
+}
+
+async fn sweep_indexes(
+    orders: &tokio::sync::Mutex<&mut super::LighterOrders>,
+    rest: Option<&super::Rest>,
+    key: usize,
+    indexes: Vec<ClientIndex>,
+    mut refresh: bool,
+    deadline: Instant,
+) -> Result<(), String> {
+    let rest = rest.ok_or("missing Lighter recovery key")?;
+    retry_until(deadline, "Lighter key sweep", async || {
+        // A disconnect or failed send can consume any prefix of a batch.
+        if std::mem::replace(&mut refresh, true) {
+            let nonce = rest.next_nonce().await?;
+            orders.lock().await.reset_nonce(key, nonce);
+        }
+        for chunk in indexes.chunks(MAX_BATCH) {
+            let batch = orders
+                .lock()
+                .await
+                .cancel_indexes(key, chunk, now_timestamp_ns())?;
+            if let super::SendReply::Refused { code, message } = rest.send(&batch).await? {
+                return Err(format!(
+                    "Lighter refused recovery cancels ({code:?}): {message}"
+                ));
+            }
+        }
+        Ok(())
+    })
+    .await
 }

@@ -1,10 +1,10 @@
-//! Synchronous request driver for venues that keep resting orders on reconnect.
+//! Synchronous request driver for live recovery episodes.
 //! The worker owns I/O, a hard deadline for hung requests, and fatal cleanup.
 use super::*;
 use monte_execution::ExecutionError;
 use tokio::time::Instant;
 
-pub(crate) struct KeepRecovery {
+pub(crate) struct RecoveryDriver {
     pub(crate) manager: RecoveryManager,
     venue: &'static str,
     start: Instant,
@@ -31,8 +31,8 @@ pub(crate) fn size(value: f64, step: f64) -> Result<u64, ExecutionError> {
         .map_err(|_| ExecutionError::new("negative recovery size"))
 }
 
-impl KeepRecovery {
-    pub(crate) fn start(
+impl RecoveryDriver {
+    pub(crate) fn keep(
         venue: &'static str,
         position: i128,
         orders: Vec<Order>,
@@ -47,8 +47,44 @@ impl KeepRecovery {
             reconnect_ns: limit,
             settle_ns: limit,
         };
+        Self::individual(venue, config, position, orders, start)
+    }
+
+    pub(crate) fn individual(
+        venue: &'static str,
+        config: Config,
+        position: i128,
+        orders: Vec<Order>,
+        start: Instant,
+    ) -> Result<Self, ExecutionError> {
         // Prior IDs stay in the session tracker, including startup history.
         let (manager, actions) = RecoveryManager::start(config, 0, position, orders, Vec::new());
+        Self::start(venue, start, manager, actions)
+    }
+
+    pub(crate) fn grouped(
+        venue: &'static str,
+        limits: crate::live_session::RecoveryLimits,
+        rearm: bool,
+    ) -> Result<Self, ExecutionError> {
+        let (manager, actions) = RecoveryManager::grouped(
+            limits.reconnect.as_nanos() as u64,
+            limits.settle.as_nanos() as u64,
+            rearm,
+        );
+        Self::start(venue, Instant::now(), manager, actions)
+    }
+
+    pub(crate) fn deadline(&self) -> Instant {
+        self.start + std::time::Duration::from_nanos(self.manager.deadline())
+    }
+
+    fn start(
+        venue: &'static str,
+        start: Instant,
+        manager: RecoveryManager,
+        actions: Vec<Action>,
+    ) -> Result<Self, ExecutionError> {
         let mut recovery = Self {
             manager,
             venue,
@@ -60,8 +96,7 @@ impl KeepRecovery {
         Ok(recovery)
     }
 
-    // Keep never sweeps on a successful reconnect. Errors propagate to the
-    // worker's single fatal path, which sweeps the market even on timeout.
+    // The worker sweeps on the fatal path, including timeouts.
     fn control(&mut self, mut actions: Vec<Action>) -> Result<Vec<Action>, ExecutionError> {
         match actions.pop() {
             Some(Action::Request(token, step)) => {
@@ -104,5 +139,66 @@ impl KeepRecovery {
 
     pub(crate) fn reply(&mut self, reply: Reply) -> Result<Vec<Action>, ExecutionError> {
         self.apply(Input::Reply(self.token, reply))
+    }
+}
+
+/// A sweep clock spans the whole read pass, including pagination. Keep the
+/// read pinned so a slow response can still make progress across retries.
+/// The worker bounds the pass and owns signing, retry policy and cleanup.
+pub(crate) struct SweepSchedule {
+    next: Instant,
+    period: std::time::Duration,
+}
+
+impl SweepSchedule {
+    pub(crate) fn new(period: std::time::Duration) -> Self {
+        Self {
+            next: Instant::now() + period,
+            period,
+        }
+    }
+
+    pub(crate) async fn during<T, E>(
+        &mut self,
+        read: impl Future<Output = T>,
+        mut sweep: impl AsyncFnMut() -> Result<(), E>,
+    ) -> Result<T, E> {
+        tokio::pin!(read);
+        loop {
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(self.next) => {
+                    sweep().await?;
+                    // Never replay a backlog of missed ticks.
+                    self.next = Instant::now() + self.period;
+                }
+                value = &mut read => return Ok(value),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::time::sleep;
+
+    #[tokio::test(start_paused = true)]
+    async fn sweep_clock_spans_pages_without_restarting_a_slow_read() {
+        let mut clock = SweepSchedule::new(Duration::from_secs(10));
+        let start = Instant::now();
+        let mut sweeps = vec![];
+        for seconds in [6, 6, 23] {
+            clock
+                .during(sleep(Duration::from_secs(seconds)), async || {
+                    sweeps.push(start.elapsed().as_secs());
+                    Ok::<_, ()>(())
+                })
+                .await
+                .unwrap();
+        }
+        assert_eq!(sweeps, [10, 20, 30]);
+        assert_eq!(start.elapsed().as_secs(), 35);
     }
 }

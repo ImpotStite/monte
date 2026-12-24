@@ -43,8 +43,8 @@ use super::units::MarketUnits;
 use super::{MarketDefinition, MarketKind};
 pub(crate) use crate::live_session::RecoveryLimits;
 use crate::live_session::{
-    SessionEnd, Socket, connect, disconnected, next_json, read_frame, send_json, send_text,
-    spawn_session, within,
+    RecoveryShutdown, SessionEnd, Socket, connect, disconnected, next_json, read_frame,
+    recovery_channel, send_json, send_text, spawn_session, within,
 };
 use crate::resting_at_startup::{RestingAtStartup, RestingOrders, cancel_resting_at_startup};
 use crate::worker::{
@@ -137,14 +137,15 @@ pub(crate) fn spawn_live_venue_with(
     signer: LighterSigner,
     limits: RecoveryLimits,
 ) -> Result<WorkerVenue, ExecutionError> {
-    let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
+    let (commands, command_rx, shutdown) = recovery_channel(COMMAND_CAPACITY);
     spawn_session(
         VENUE,
         "lighter-oe",
         commands,
         STARTUP_TIMEOUT,
         move |runtime, output| {
-            start(runtime, config, signer, limits, command_rx, output).map(Session::run)
+            start(runtime, config, signer, limits, command_rx, output)
+                .map(|session| session.run(shutdown))
         },
     )
 }
@@ -286,6 +287,7 @@ fn start(
             &rest,
             orders.units().market_index,
             &token,
+            |_| {},
         )
         .await
     })?;
@@ -455,11 +457,16 @@ struct Session {
 }
 
 impl Session {
-    async fn run(mut self) {
+    async fn run(mut self, mut shutdown: RecoveryShutdown) {
+        let mut interrupted = false;
         let mut end = self.trade().await;
         while let SessionEnd::Disconnected(reason) = end {
-            end = match self.recover(reason).await {
+            end = match shutdown.during(Box::pin(self.recover(reason))).await {
                 Ok(()) => self.trade().await,
+                Err(SessionEnd::Shutdown) => {
+                    interrupted = true;
+                    SessionEnd::Shutdown
+                }
                 Err(end) => end,
             };
         }
@@ -468,15 +475,17 @@ impl Session {
             SessionEnd::Shutdown => {
                 // Graceful shutdown cancels each order; this catches any left.
                 if self.orders.has_open_orders() {
-                    self.cancel_everything().await;
+                    self.cancel_everything(interrupted).await;
                 }
-                let _ = self.socket.close(None).await;
+                if !interrupted {
+                    let _ = self.socket.close(None).await;
+                }
             }
             SessionEnd::Fatal { error, .. } => {
                 eprintln!("Lighter venue stopping: {error}");
                 self.output.stop(error);
                 self.untimed.drain(&self.output);
-                self.cancel_everything().await;
+                self.cancel_everything(false).await;
                 // Requests already queued are dropped; the venue refuses more.
                 crate::live_session::drain_commands_after_fatal(&mut self.commands, &self.output)
                     .await;
@@ -821,7 +830,7 @@ impl Session {
         let market = self.orders.units().market_index;
         // Only the primary has expiring subscriptions. The unauthenticated
         // taker socket stays connected across primary token renewals.
-        match open_session(&self.websocket_url, &self.rest, market, &token).await {
+        match open_session(&self.websocket_url, &self.rest, market, &token, |_| {}).await {
             Ok(socket) => {
                 let old = std::mem::replace(&mut self.socket, socket);
                 self.opened = Instant::now();
@@ -902,34 +911,60 @@ impl Session {
 
     /// A maker sweep can overtake a non-post-only GTC. When such an order
     /// is outstanding, also sequence a sweep behind it on the taker key.
-    async fn sweep_key(&mut self, key: usize) -> Result<(), String> {
-        let rest = if key == 0 {
-            &self.rest
-        } else {
-            &self.taker.as_ref().expect("taker order").rest
-        };
-        self.orders.reset_nonce(key, rest.next_nonce().await?);
-        let batch = self.orders.cancel_all_batch(key, now_timestamp_ns())?;
-        let reply = rest.send(&batch).await?;
-        let refused = matches!(reply, SendReply::Refused { .. });
-        self.orders
-            .on_send_reply_for(&batch.id, reply.clone(), now_timestamp_ns())
-            .map_err(|error| error.to_string())?;
-        if refused {
-            return Err(format!("Lighter refused the cancel-all: {reply:?}"));
-        }
-        Ok(())
-    }
-
-    async fn cancel_everything(&mut self) {
-        for key in 0..=usize::from(self.orders.has_taker_gtc()) {
-            if let Err(error) = self.sweep_key(key).await {
-                eprintln!(
-                    "Lighter could not cancel resting orders ({error}); check the account by hand"
-                );
+    /// A stalled nonce read or send on either key must leave the other free.
+    async fn cancel_everything(&mut self, interrupted: bool) {
+        let taker = self.taker.as_ref().filter(|_| self.orders.has_taker_gtc());
+        let orders = tokio::sync::Mutex::new(&mut self.orders);
+        let keys = std::iter::once(&self.rest).chain(taker.map(|t| &t.rest));
+        let sweeps = keys.enumerate().map(|(key, rest)| {
+            let sweep = sweep_key(&orders, key, rest);
+            async move {
+                let result = if interrupted {
+                    within(SHUTDOWN_SEND_GRACE, "Lighter shutdown sweep", sweep).await
+                } else {
+                    sweep.await
+                };
+                if let Err(error) = result {
+                    eprintln!(
+                        "Lighter could not cancel resting orders on key {key} ({error}); check the account by hand"
+                    );
+                }
             }
-        }
+        });
+        futures_util::future::join_all(sweeps).await;
     }
+}
+
+/// Re-read the nonce even when shutdown interrupted a previous send.
+/// The signing state is shared, but no lock spans a network wait.
+async fn sweep_key(
+    orders: &tokio::sync::Mutex<&mut LighterOrders>,
+    key: usize,
+    rest: &Rest,
+) -> Result<(), String> {
+    let nonce = rest.next_nonce().await?;
+    let batch = {
+        let mut orders = orders.lock().await;
+        orders.reset_nonce(key, nonce);
+        orders.cancel_all_batch(key, now_timestamp_ns())?
+    };
+    let reply = match rest.send(&batch).await {
+        Ok(reply) => reply,
+        Err(error) => {
+            orders.lock().await.abandon_sweep(&batch.id);
+            return Err(error);
+        }
+    };
+    let refused = matches!(reply, SendReply::Refused { .. });
+    orders
+        .lock()
+        .await
+        .on_send_reply_for(&batch.id, reply.clone(), now_timestamp_ns())
+        .map_err(|error| error.to_string())?;
+    if refused {
+        return Err(format!("Lighter refused the cancel-all: {reply:?}"));
+    }
+    Ok(())
 }
 
 /// An error frame's error: `{"error": {...}}` or `{"type": "error", ...}`.
@@ -1028,6 +1063,7 @@ async fn open_session(
     rest: &Rest,
     market_index: i64,
     auth: &str,
+    mut observe: impl FnMut(Value),
 ) -> Result<Socket, String> {
     let mut socket = connect(url).await?;
     let account = rest.account_index;
@@ -1054,6 +1090,7 @@ async fn open_session(
                 .or_else(|| kind.strip_prefix("update/"))
             {
                 pending.retain(|pending| *pending != channel);
+                observe(message);
             }
         }
         Ok(())
@@ -1144,7 +1181,7 @@ pub(super) fn spawn_for_renewal(
     config: LighterLiveConfig,
     begin: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<WorkerVenue, ExecutionError> {
-    let (commands, rx) = mpsc::channel(COMMAND_CAPACITY);
+    let (commands, rx, shutdown) = recovery_channel(COMMAND_CAPACITY);
     spawn_session(
         VENUE,
         "lighter-renew",
@@ -1163,7 +1200,7 @@ pub(super) fn spawn_for_renewal(
             session.opened -= CONNECTION_LIFETIME;
             Ok(async move {
                 let _ = begin.await;
-                session.run().await;
+                session.run(shutdown).await;
             })
         },
     )

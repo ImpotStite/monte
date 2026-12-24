@@ -19,6 +19,7 @@ mod live;
 mod order_entry_tests;
 mod orders;
 mod reconcile;
+mod recovery;
 pub(crate) mod rest;
 pub mod signing;
 mod wire;

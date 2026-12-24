@@ -247,6 +247,19 @@ pub(crate) struct WorkerOutput {
 }
 
 impl WorkerOutput {
+    #[cfg(test)]
+    pub(crate) fn capture_events() -> (Self, Receiver<TimedOrderEvent>) {
+        let (events, rx) = mpsc::channel();
+        let output = Self {
+            events,
+            timings: mpsc::channel().0,
+            venue_times: mpsc::channel().0,
+            fatal: mpsc::channel().0,
+            stopped: false,
+        };
+        (output, rx)
+    }
+
     /// Report `event`, stamped with now as the moment the venue's answer was
     /// seen: a sync send's return, a log poll's find, an API reply. A plain
     /// `OrderEvent` carries no venue time; see [`VenueEvent`].

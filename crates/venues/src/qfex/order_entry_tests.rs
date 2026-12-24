@@ -1,6 +1,7 @@
 //! End-to-end tests for QFEX order entry against an in-process fake QFEX
 //! Trade WebSocket + REST server (`/refdata`, `/user/positions`).
 
+use super::recovery::Recovery;
 use crate::live_session::RecoveryLimits;
 use crate::qfex::live::{QfexLiveConfig, connect_qfex_live_venue_with_limits};
 use crate::qfex::orders::{
@@ -10,6 +11,7 @@ use crate::qfex::orders::{
 use crate::qfex::wire::classify_err_response;
 use crate::qfex::signing::{QfexCredentials, sign_hmac_hex};
 use crate::qfex::{DEFINITION_SCHEMA_VERSION, MarketDefinition};
+use crate::recovery::{Reply, Step};
 use futures_util::{SinkExt, StreamExt};
 use monte_core::{ActorId, InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, VenueOrderId};
 use monte_execution::{
@@ -1198,6 +1200,115 @@ fn err_response_handles_string_incoming_message_and_soft_liq_modify_race() {
     )));
 }
 
+fn cancel_req(id: &str) -> CancelOrderRequest {
+    CancelOrderRequest {
+        timestamp: 1_000,
+        internal_order_id: InternalOrderId::from(id),
+        venue_order_id: None,
+        actor_id: ActorId::from("quoter"),
+        instrument: InstrumentId::from("QFEX.AAPLUSDP"),
+        side: Side::Buy,
+    }
+}
+
+/// A tracker with `o1` resting as `vid-1` and its modify into `o2` unanswered,
+/// and the client order ID the two share.
+fn tracker_with_unanswered_modify() -> (QfexOrderTracker, String) {
+    let rules = QfexMarketRules::from_definition(&aapl_def()).unwrap();
+    let mut tracker = QfexOrderTracker::new(rules, false, "sess".to_string(), 0);
+    let submit = tracker
+        .prepare_submit(&submit_req("o1", Side::Buy, 200.0, 1.0, true), 100)
+        .unwrap();
+    let cloid = submit["params"]["client_order_id"].as_str().unwrap().to_string();
+    tracker.on_order_response(&buy_resp("vid-1", &cloid, "ACK"), 110);
+    tracker
+        .prepare_replace(
+            &ReplaceOrderRequest {
+                cancel: cancel_req("o1"),
+                submit: submit_req("o2", Side::Buy, 200.1, 1.0, true),
+            },
+            120,
+        )
+        .unwrap();
+    (tracker, cloid)
+}
+
+fn buy_resp(oid: &str, cloid: &str, status: &str) -> QfexOrderResponse {
+    order_resp(oid, cloid, status, "BUY", 200.0, 1.0, false, None, 1_797_057_500.0)
+}
+
+fn only_event(events: Vec<crate::worker::VenueEvent>) -> OrderEvent {
+    assert_eq!(events.len(), 1, "{events:?}");
+    events.into_iter().next().unwrap().event
+}
+
+#[test]
+fn the_new_order_of_an_unanswered_modify_can_be_cancelled() {
+    let (mut tracker, cloid) = tracker_with_unanswered_modify();
+    let wire = tracker.prepare_cancel(&cancel_req("o2"), 130).unwrap();
+    assert_eq!(wire["params"]["cancel_order_id_type"], "client_order_id");
+    assert_eq!(wire["params"]["order_id"], cloid);
+
+    // The modify lands first, so the cancel ends the new order.
+    tracker.on_order_response(&buy_resp("vid-2", &cloid, "MODIFIED"), 140);
+    let event = only_event(tracker.on_order_response(&buy_resp("vid-2", &cloid, "CANCELLED"), 150));
+    assert!(
+        matches!(&event, OrderEvent::CancelAccepted { internal_order_id, .. } if internal_order_id.as_str() == "o2"),
+        "{event:?}"
+    );
+    assert!(!tracker.has_open_orders());
+}
+
+/// QFEX holds a LIMIT modify for 500 ms and a cancel not at all.
+#[test]
+fn a_cancel_that_overtakes_its_modify_ends_both_orders() {
+    let (mut tracker, cloid) = tracker_with_unanswered_modify();
+    tracker.prepare_cancel(&cancel_req("o2"), 130).unwrap();
+
+    let event = only_event(tracker.on_order_response(&buy_resp("vid-1", &cloid, "CANCELLED"), 140));
+    assert!(
+        matches!(&event, OrderEvent::CancelAccepted { internal_order_id, .. } if internal_order_id.as_str() == "o1"),
+        "{event:?}"
+    );
+    let event = only_event(tracker.on_order_response(
+        &buy_resp("vid-1", &cloid, "CANNOT_MODIFY_NO_SUCH_ORDER"),
+        640,
+    ));
+    assert!(
+        matches!(&event, OrderEvent::Rejected { internal_order_id, reason: RejectReason::ReplacedOrderGone, .. } if internal_order_id.as_str() == "o2"),
+        "{event:?}"
+    );
+    assert!(!tracker.has_open_orders());
+}
+
+/// The old order's own cancel was not refused: it is still being replaced.
+#[test]
+fn a_refused_cancel_of_a_pending_new_order_names_that_order() {
+    let refused = |event: OrderEvent| match event {
+        OrderEvent::CancelRejected { internal_order_id, .. } => internal_order_id.to_string(),
+        other => panic!("expected CancelRejected, got {other:?}"),
+    };
+
+    let (mut tracker, cloid) = tracker_with_unanswered_modify();
+    let wire = tracker.prepare_cancel(&cancel_req("o2"), 130).unwrap();
+    let err = QfexErrResponse {
+        error_code: "RateLimited".to_string(),
+        message: None,
+        incoming_message: Some(wire),
+    };
+    assert_eq!(refused(only_event(tracker.on_err_response(&err, 140))), "o2");
+
+    tracker.prepare_cancel(&cancel_req("o2"), 150).unwrap();
+    let events = tracker.on_order_response(&buy_resp("", &cloid, "NO_SUCH_ORDER"), 160);
+    assert_eq!(refused(only_event(events)), "o2");
+
+    // Neither refusal decided the modify, and the cancel is no longer waiting.
+    let events = tracker.on_order_response(&buy_resp("vid-2", &cloid, "MODIFIED"), 170);
+    assert_eq!(events.len(), 2, "{events:?}");
+    let event = only_event(tracker.on_order_response(&buy_resp("vid-2", &cloid, "CANCELLED"), 180));
+    assert!(matches!(event, OrderEvent::Expired { .. }), "{event:?}");
+}
+
 #[test]
 fn partial_fill_blocks_modify_and_fill_dedup_unknown_wrong_symbol() {
     let rules = QfexMarketRules::from_definition(&aapl_def()).unwrap();
@@ -1328,7 +1439,7 @@ fn reconnect_modify_landed_and_partial_fill_without_cloid() {
 
     // Disconnect happens; on reconnect, get_user_orders shows the replacement
     // resting under new order_id "vid-2" with the same client_order_id.
-    let active = vec![order_resp(
+    let mut active = vec![order_resp(
         "vid-2",
         &c1,
         "PARTIAL_FILL",
@@ -1339,13 +1450,8 @@ fn reconnect_modify_landed_and_partial_fill_without_cloid() {
         None,
         1_797_057_501.0,
     )];
-    let sync_evs = tracker.sync_active_orders_before_trades(&active, 200);
-    assert!(sync_evs.iter().any(|e| matches!(
-        &e.event,
-        OrderEvent::Accepted { internal_order_id, venue_order_id, .. }
-            if internal_order_id.as_str() == "o1_mod" && venue_order_id.as_str() == "vid-2"
-    )));
-
+    let mut recovery = Recovery::start(&tracker, RecoveryLimits::default()).unwrap();
+    recovery.episode.reply(Reply::Connected).unwrap();
     // get_user_trades returns a partial fill on "vid-2" with NO client_order_id.
     let trade = crate::qfex::orders::QfexUserTrade {
         trade_id: "tr-rec-1".to_string(),
@@ -1361,17 +1467,47 @@ fn reconnect_modify_landed_and_partial_fill_without_cloid() {
         execution_type: Some("NEW".to_string()),
         timestamp: Some(1_797_057_501.5),
     };
-    let fill_evs = tracker.on_user_trade(&trade, 210).unwrap();
-    assert_eq!(fill_evs.len(), 1);
-    assert!(matches!(
-        &fill_evs[0].event,
+    // The old order can still be visible while a delayed modify is in flight.
+    let old = order_resp(
+        "vid-1",
+        &c1,
+        "ACK",
+        "BUY",
+        200.,
+        2.,
+        false,
+        None,
+        1_797_057_500.,
+    );
+    assert!(
+        recovery
+            .reconcile(&mut tracker, Some(vec![old]), Some(vec![]), vec![], 200)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(recovery.episode.step, Some(Step::Read));
+    assert_eq!(tracker.open_orders()[0].1, None);
+    active[0].quantity_remaining = Some(1.5);
+    let events = recovery
+        .reconcile(
+            &mut tracker,
+            Some(active.clone()),
+            Some(vec![trade]),
+            vec![],
+            210,
+        )
+        .unwrap();
+    assert!(events.iter().any(|e| matches!(
+        &e.event, OrderEvent::Accepted { internal_order_id, venue_order_id, .. }
+            if internal_order_id.as_str() == "o1_mod" && venue_order_id.as_str() == "vid-2"
+    )));
+    assert!(matches!(&events.last().unwrap().event,
         OrderEvent::Filled { internal_order_id, .. } if internal_order_id.as_str() == "o1_mod"
     ));
     assert_eq!(tracker.position_lots(), 500);
-
-    // settle_after_reconnect keeps o1_mod resting cleanly.
-    let settle_evs = tracker.settle_after_reconnect(&active, 220);
-    assert!(settle_evs.is_empty());
+    assert_eq!(recovery.episode.step, Some(Step::Position));
+    recovery.episode.reply(Reply::Position(500)).unwrap();
+    assert!(recovery.drain(&mut tracker, 220).unwrap().is_empty());
 
     tracker.prepare_cancel(&CancelOrderRequest {
         timestamp: 230,
@@ -1381,12 +1517,20 @@ fn reconnect_modify_landed_and_partial_fill_without_cloid() {
         instrument: InstrumentId::from("QFEX.AAPLUSDP"),
         side: Side::Buy,
     }, 230).unwrap();
-    assert!(tracker.settle_after_reconnect(&active, 240).is_empty());
-    let events = tracker.release_pending_cancels(240);
+    let mut recovery = Recovery::start(&tracker, RecoveryLimits::default()).unwrap();
+    recovery.episode.reply(Reply::Connected).unwrap();
+    assert!(
+        recovery
+            .reconcile(&mut tracker, Some(active), Some(vec![]), vec![], 240)
+            .unwrap()
+            .is_empty()
+    );
+    recovery.episode.reply(Reply::Position(500)).unwrap();
+    let events = recovery.drain(&mut tracker, 240).unwrap();
     assert_eq!(events.len(), 1);
     assert!(matches!(&events[0].event, OrderEvent::CancelRejected { internal_order_id, .. }
         if internal_order_id.as_str() == "o1_mod"));
-    assert!(tracker.release_pending_cancels(250).is_empty());
+    assert_eq!(recovery.episode.step, None);
 }
 
 #[test]
@@ -1413,7 +1557,12 @@ fn ioc_terminal_before_fill_partial_fill_status_sub_epsilon_pos_and_seeded_trade
         execution_type: Some("NEW".to_string()),
         timestamp: Some(1_797_057_490.0),
     };
-    assert!(tracker.on_user_trade(&pre_trade, 50).unwrap().is_empty());
+    assert!(
+        tracker
+            .on_fill(&(&pre_trade).into(), 50)
+            .unwrap()
+            .is_empty()
+    );
 
     // IOC order receives IOC_PARTIALLY_FILLED (terminal) BEFORE fill_response;
     // the subsequent fill must NOT emit Accepted on the already-terminal order.
@@ -1486,5 +1635,485 @@ fn ioc_terminal_before_fill_partial_fill_status_sub_epsilon_pos_and_seeded_trade
             220,
         );
         assert!(evs.is_empty(), "{status} must not reject a resting order");
+    }
+}
+
+#[test]
+fn absent_unanswered_submit_cannot_be_rejected_from_flat_position() {
+    let server = FakeServer::start(FakeState {
+        drop_after_next_add: true,
+        ..Default::default()
+    });
+    let limits = RecoveryLimits {
+        reconnect: Duration::from_secs(3),
+        settle: Duration::from_millis(350),
+        poll: Duration::from_millis(15),
+    };
+    let (mut venue, _) = connect_qfex_live_venue_with_limits(server.config(), limits).unwrap();
+    venue
+        .submit(submit_req("unknown", Side::Buy, 200.0, 1.25, true))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(venue.poll().is_empty(), "absence produced an order event");
+        if let Err(error) = venue.check_health() {
+            assert!(error.message().contains("deadline exceeded"), "{error}");
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    while !server
+        .state
+        .lock()
+        .unwrap()
+        .received_commands
+        .iter()
+        .any(|cmd| {
+            cmd["type"] == "cancel_order"
+                && cmd["params"]["cancel_order_id_type"] == "client_order_id"
+        })
+    {
+        assert!(Instant::now() < deadline, "missing cleanup cancel");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn recovery_order() -> (QfexOrderTracker, String) {
+    let rules = QfexMarketRules::from_definition(&aapl_def()).unwrap();
+    let mut tracker = QfexOrderTracker::new(rules, false, "test".into(), 0);
+    let wire = tracker
+        .prepare_submit(&submit_req("pending", Side::Buy, 200.0, 2.0, true), 1)
+        .unwrap();
+    let cid = wire["params"]["client_order_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (tracker, cid)
+}
+
+fn history_fill(side: &str) -> crate::qfex::orders::QfexUserTrade {
+    serde_json::from_value(json!({"trade_id":"T","order_id":"V","quantity":0.5,"side":side,"price":200.0,"symbol":"AAPL-USD","fee":0.02})).unwrap()
+}
+
+#[test]
+fn late_binding_validates_trade_side_before_publishing() {
+    for side in ["BUY", "SELL"] {
+        let (mut tracker, cid) = recovery_order();
+        let mut recovery = Recovery::start(&tracker, RecoveryLimits::default()).unwrap();
+        recovery.episode.reply(Reply::Connected).unwrap();
+        let events = recovery
+            .reconcile(
+                &mut tracker,
+                Some(vec![]),
+                Some(vec![history_fill(side)]),
+                vec![],
+                2,
+            )
+            .unwrap();
+        assert!(events.is_empty());
+        assert_eq!(recovery.episode.step, Some(Step::Read));
+        recovery.episode.lost().unwrap();
+        recovery.episode.reply(Reply::Connected).unwrap();
+        let mut active = order_resp(
+            "V",
+            &cid,
+            "PARTIAL_FILL",
+            "BUY",
+            200.,
+            2.,
+            false,
+            None,
+            1_797_057_500.,
+        );
+        active.quantity_remaining = Some(1.5);
+        let result = recovery.reconcile(&mut tracker, Some(vec![active]), Some(vec![]), vec![], 3);
+        if side == "SELL" {
+            let error = result.unwrap_err();
+            assert!(error.message().contains("trade side conflicts"), "{error}");
+            assert_eq!(tracker.position_lots(), 0);
+            assert!(tracker.by_venue_id.is_empty());
+            continue;
+        }
+        let events = result.unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(matches!(events[0].event, OrderEvent::Accepted { .. }));
+        assert!(matches!(
+            events[1].event,
+            OrderEvent::Filled {
+                fee_quote: 0.02,
+                ..
+            }
+        ));
+        assert_eq!(tracker.position_lots(), 500);
+        assert_eq!(recovery.episode.step, Some(Step::Position));
+    }
+}
+
+#[test]
+fn terminal_and_fill_replay_after_interrupted_query_is_exactly_once() {
+    let (mut tracker, cid) = recovery_order();
+    let mut recovery = Recovery::start(&tracker, RecoveryLimits::default()).unwrap();
+    recovery.episode.reply(Reply::Connected).unwrap();
+    let report = json!({"order_response":{"order_id":"V","client_order_id":cid,"side":"BUY","status":"CANCELLED","quantity":2.0,"quantity_remaining":1.5}});
+    let first = recovery
+        .reconcile(&mut tracker, None, None, vec![report.to_string()], 2)
+        .unwrap();
+    assert_eq!(first.len(), 1);
+    assert!(matches!(first[0].event, OrderEvent::Accepted { .. }));
+    recovery.episode.lost().unwrap();
+    recovery.episode.reply(Reply::Connected).unwrap();
+    let events = recovery
+        .reconcile(
+            &mut tracker,
+            Some(vec![]),
+            Some(vec![history_fill("BUY"), history_fill("BUY")]),
+            vec![],
+            3,
+        )
+        .unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(matches!(events[0].event, OrderEvent::Filled { .. }));
+    assert!(matches!(events[1].event, OrderEvent::Expired { .. }));
+    assert_eq!(recovery.episode.step, Some(Step::Position));
+    recovery.episode.reply(Reply::Position(0)).unwrap();
+    assert_eq!(recovery.episode.step, Some(Step::Read));
+    let repeated = recovery
+        .reconcile(
+            &mut tracker,
+            Some(vec![]),
+            Some(vec![history_fill("BUY")]),
+            vec![report.to_string()],
+            4,
+        )
+        .unwrap();
+    assert!(repeated.is_empty());
+    recovery.episode.reply(Reply::Position(500)).unwrap();
+    assert!(recovery.drain(&mut tracker, 5).unwrap().is_empty());
+    assert!(recovery.episode.step.is_none());
+}
+
+#[test]
+fn closure_before_disconnect_still_requires_the_reported_trade() {
+    let (mut tracker, cid) = recovery_order();
+    tracker.on_order_response(
+        &order_resp(
+            "V",
+            &cid,
+            "ACK",
+            "BUY",
+            200.,
+            2.,
+            false,
+            None,
+            1_797_057_500.,
+        ),
+        2,
+    );
+    let mut cancelled = order_resp(
+        "V",
+        &cid,
+        "CANCELLED",
+        "BUY",
+        200.,
+        2.,
+        false,
+        None,
+        1_797_057_501.,
+    );
+    cancelled.quantity_remaining = Some(1.5);
+    tracker.on_order_response(&cancelled, 3);
+    let mut recovery = Recovery::start(&tracker, RecoveryLimits::default()).unwrap();
+    recovery.episode.reply(Reply::Connected).unwrap();
+    assert!(
+        recovery
+            .reconcile(&mut tracker, Some(vec![]), Some(vec![]), vec![], 4)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(recovery.episode.step, Some(Step::Read));
+    let events = recovery
+        .reconcile(
+            &mut tracker,
+            Some(vec![]),
+            Some(vec![history_fill("BUY")]),
+            vec![],
+            5,
+        )
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert!(matches!(events[0].event, OrderEvent::Filled { .. }));
+    assert_eq!(recovery.episode.step, Some(Step::Position));
+}
+
+#[test]
+fn missing_final_size_before_disconnect_needs_terminal_evidence_only_once() {
+    let (mut tracker, cid) = recovery_order();
+    let mut row = order_resp(
+        "V",
+        &cid,
+        "ACK",
+        "BUY",
+        200.,
+        2.,
+        false,
+        None,
+        1_797_057_500.,
+    );
+    tracker.on_order_response(&row, 2);
+    row.status = "CANCELLED".into();
+    row.quantity_remaining = None;
+    tracker.on_order_response(&row, 3);
+    let mut recovery = Recovery::start(&tracker, RecoveryLimits::default()).unwrap();
+    recovery.episode.reply(Reply::Connected).unwrap();
+    assert!(
+        recovery
+            .reconcile(&mut tracker, Some(vec![]), Some(vec![]), vec![], 4)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(recovery.episode.step, Some(Step::Read));
+    let frame = json!({"order_response":{"order_id":"V","client_order_id":cid,
+        "status":"CANCELLED","quantity_remaining":2.0}});
+    assert!(
+        recovery
+            .reconcile(
+                &mut tracker,
+                Some(vec![]),
+                Some(vec![]),
+                vec![frame.to_string()],
+                5
+            )
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(recovery.episode.step, Some(Step::Position));
+    recovery.episode.reply(Reply::Position(0)).unwrap();
+    assert!(recovery.drain(&mut tracker, 6).unwrap().is_empty());
+    let next = Recovery::start(&tracker, RecoveryLimits::default()).unwrap();
+    assert!(!next.episode.manager.tracks_order(&"pending".into()));
+}
+
+#[test]
+fn generated_recovery_history() {
+    for schedule in crate::recovery::generated::schedules() {
+        let (mut tracker, cid) = recovery_order();
+        let mut recovery = Recovery::start(&tracker, RecoveryLimits::default()).unwrap();
+        recovery.episode.reply(Reply::Connected).unwrap();
+        schedule.replay("pending", 0.5, false, |page| {
+            page.interrupt(&mut recovery.episode);
+            let trades = page
+                .trades()
+                .map(|id| {
+                    let mut trade = history_fill("BUY");
+                    trade.trade_id = id.to_string();
+                    trade
+                })
+                .collect();
+            let frames = page
+                .cancellations()
+                .map(|_| {
+                    json!({"order_response":{
+                        "client_order_id":cid, "order_id":"V", "status":"CANCELLED",
+                        "quantity":2.0, "quantity_remaining":1.0
+                    }})
+                    .to_string()
+                })
+                .collect();
+            let events = recovery
+                .reconcile(&mut tracker, Some(vec![]), Some(trades), frames, 2)
+                .unwrap();
+            (
+                events.into_iter().map(|e| e.event).collect(),
+                recovery.episode.step == Some(Step::Position),
+            )
+        });
+        assert_eq!(tracker.position_lots(), 1000);
+        recovery.episode.reply(Reply::Position(1000)).unwrap();
+        assert!(recovery.drain(&mut tracker, 3).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn recovery_applies_reduce_only_before_translating_modify_rejection() {
+    for implicit in [false, true] {
+        let (mut tracker, cid) = recovery_order();
+        let parent = order_resp(
+            "V",
+            &cid,
+            "ACK",
+            "BUY",
+            200.,
+            2.,
+            false,
+            None,
+            1_797_057_500.,
+        );
+        tracker.on_order_response(&parent, 2);
+        tracker
+            .prepare_replace(
+                &ReplaceOrderRequest {
+                    cancel: CancelOrderRequest {
+                        timestamp: 3,
+                        internal_order_id: "pending".into(),
+                        venue_order_id: Some("V".into()),
+                        actor_id: "quoter".into(),
+                        instrument: "QFEX.AAPLUSDP".into(),
+                        side: Side::Buy,
+                    },
+                    submit: submit_req("child", Side::Buy, 200.1, 2., true),
+                },
+                3,
+            )
+            .unwrap();
+        let mut recovery = Recovery::start(&tracker, RecoveryLimits::default()).unwrap();
+        recovery.episode.reply(Reply::Connected).unwrap();
+        let mut conversion = json!({"order_response":{"order_id":"V","client_order_id":cid,
+            "status":"MODIFIED","order_origin":"SET_REDUCE_ONLY_ALL"}});
+        if !implicit {
+            conversion["order_response"]["reduce_only"] = json!(true);
+        }
+        let rejection = json!({"order_response":{"order_id":"V","client_order_id":cid,
+            "status":"CANNOT_MODIFY_NO_SUCH_ORDER"}});
+        let events = recovery
+            .reconcile(
+                &mut tracker,
+                Some(vec![parent]),
+                Some(vec![]),
+                vec![conversion.to_string(), rejection.to_string()],
+                4,
+            )
+            .unwrap();
+        assert!(events.iter().any(|e| matches!(&e.event,
+            OrderEvent::CancelRejected { internal_order_id, .. } if internal_order_id.as_str() == "pending")));
+        assert!(events.iter().any(|e| matches!(&e.event,
+            OrderEvent::Rejected { internal_order_id, .. } if internal_order_id.as_str() == "child")));
+        assert_eq!(recovery.episode.step, Some(Step::Position));
+        assert_eq!(tracker.open_orders().len(), 1);
+    }
+}
+
+#[test]
+fn recovery_preserves_definitive_placement_rejections() {
+    for status in ["REJECTED_LESS_THAN_MIN_NOTIONAL", "CANCELLED"] {
+        for with_id in [true, false] {
+            let (mut tracker, cid) = recovery_order();
+            let mut row = json!({"order_response":{"client_order_id":cid,
+                "status":status,"quantity_remaining":2.0}});
+            if with_id {
+                row["order_response"]["order_id"] = json!("V");
+            }
+            let mut recovery = Recovery::start(&tracker, RecoveryLimits::default()).unwrap();
+            recovery.episode.reply(Reply::Connected).unwrap();
+            let events = recovery
+                .reconcile(
+                    &mut tracker,
+                    Some(vec![]),
+                    Some(vec![]),
+                    vec![row.to_string()],
+                    2,
+                )
+                .unwrap();
+            assert_eq!(events.len(), 1);
+            let OrderEvent::Rejected { reason, .. } = &events[0].event else {
+                panic!("{events:?}")
+            };
+            assert!(matches!(
+                (status, reason),
+                ("CANCELLED", RejectReason::PostOnlyWouldCross(_))
+                    | (
+                        "REJECTED_LESS_THAN_MIN_NOTIONAL",
+                        RejectReason::BelowMinimumValue(_)
+                    )
+            ));
+            assert_eq!(recovery.episode.step, Some(Step::Position));
+            assert!(tracker.open_orders().is_empty());
+        }
+    }
+}
+
+#[test]
+fn reconnect_releases_a_lost_cancel_only_after_confirming_the_modify_child() {
+    let (mut tracker, cid) = tracker_with_unanswered_modify();
+    tracker.prepare_cancel(&cancel_req("o2"), 130).unwrap();
+    let mut recovery = Recovery::start(&tracker, RecoveryLimits::default()).unwrap();
+    recovery.episode.reply(Reply::Connected).unwrap();
+
+    // Neither a visible parent nor a disconnect resolves the child's cancel.
+    let parent = buy_resp("vid-1", &cid, "ACK");
+    let events = recovery
+        .reconcile(&mut tracker, Some(vec![parent]), Some(vec![]), vec![], 140)
+        .unwrap();
+    assert!(events.is_empty());
+    assert_eq!(recovery.episode.step, Some(Step::Read));
+    recovery.episode.lost().unwrap();
+    recovery.episode.reply(Reply::Connected).unwrap();
+
+    let child = buy_resp("vid-2", &cid, "ACK");
+    let events = recovery
+        .reconcile(&mut tracker, Some(vec![child]), Some(vec![]), vec![], 150)
+        .unwrap();
+    assert!(matches!(&events[..], [_, accepted] if matches!(
+        &accepted.event, OrderEvent::Accepted { internal_order_id, .. }
+            if internal_order_id.as_str() == "o2"
+    )));
+    recovery.episode.reply(Reply::Position(0)).unwrap();
+    let event = only_event(recovery.drain(&mut tracker, 160).unwrap());
+    assert!(matches!(event, OrderEvent::CancelRejected {
+        internal_order_id, reason: RejectReason::NotSent(_), ..
+    } if internal_order_id.as_str() == "o2"));
+
+    let wire = tracker.prepare_cancel(&cancel_req("o2"), 170).unwrap();
+    assert_eq!(wire["params"]["order_id"], "vid-2");
+    assert_eq!(wire["params"]["cancel_order_id_type"], "order_id");
+}
+
+#[test]
+fn reconnect_settles_a_pending_child_cancel_in_either_exchange_order() {
+    for modify_first in [true, false] {
+        let (mut tracker, cid) = tracker_with_unanswered_modify();
+        tracker.prepare_cancel(&cancel_req("o2"), 130).unwrap();
+        let mut recovery = Recovery::start(&tracker, RecoveryLimits::default()).unwrap();
+        recovery.episode.reply(Reply::Connected).unwrap();
+        let report = |vid: &str, status: &str| {
+            json!({"order_response":{"order_id":vid,"client_order_id":cid,
+                "status":status,"quantity_remaining":1.0}})
+            .to_string()
+        };
+        let frames = if modify_first {
+            vec![report("vid-2", "MODIFIED"), report("vid-2", "CANCELLED")]
+        } else {
+            vec![
+                report("vid-1", "CANCELLED"),
+                report("vid-1", "CANNOT_MODIFY_NO_SUCH_ORDER"),
+            ]
+        };
+        let events = recovery
+            .reconcile(&mut tracker, Some(vec![]), Some(vec![]), frames, 140)
+            .unwrap();
+        assert!(
+            matches!(&events[0].event, OrderEvent::CancelAccepted { internal_order_id, .. }
+            if internal_order_id.as_str() == "o1")
+        );
+        if modify_first {
+            assert_eq!(events.len(), 3);
+            assert!(
+                matches!(&events[1].event, OrderEvent::Accepted { internal_order_id, .. }
+                if internal_order_id.as_str() == "o2")
+            );
+            assert!(
+                matches!(&events[2].event, OrderEvent::CancelAccepted { internal_order_id, .. }
+                if internal_order_id.as_str() == "o2")
+            );
+        } else {
+            assert_eq!(events.len(), 2);
+            assert!(
+                matches!(&events[1].event, OrderEvent::Rejected { internal_order_id,
+                reason: RejectReason::ReplacedOrderGone, .. } if internal_order_id.as_str() == "o2")
+            );
+        }
+        recovery.episode.reply(Reply::Position(0)).unwrap();
+        assert!(recovery.drain(&mut tracker, 150).unwrap().is_empty());
+        assert!(!tracker.has_open_orders());
     }
 }

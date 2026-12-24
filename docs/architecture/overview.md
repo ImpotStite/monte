@@ -159,7 +159,7 @@ In flow order:
   strategy mode filter them; `OrderManager` turns accepted intents into
   `OrderRequest`s; `StrategyRunner` sends them through an `ExecutionVenue`
   (a live venue adapter or the exchange simulator).
-- **After a disconnect**, Extended and Travix use
+- **After a disconnect**, Extended, Travix, Hyperliquid, Lighter and QFEX use
   [RecoveryManager](https://github.com/monad-xyz/monte/blob/main/crates/venues/src/recovery/README.md)
   to reconcile outstanding orders, fills and the position before trading resumes.
 - **Fills update positions before actors reevaluate,** so every actor sees

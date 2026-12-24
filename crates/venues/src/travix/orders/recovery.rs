@@ -3,12 +3,12 @@
 use super::*;
 use crate::recovery::{
     Action, CancelOutcome, Fill, Order, OrderEnd, OrderState, Reply, Snapshot, Status, VenueFact,
-    keep::{KeepRecovery, size, units},
+    driver::{RecoveryDriver, size, units},
 };
 use tokio::time::Instant;
 
 pub(in crate::travix) struct Recovery {
-    pub(in crate::travix) episode: KeepRecovery,
+    pub(in crate::travix) episode: RecoveryDriver,
     step: f64,
     reports: Vec<(InternalOrderId, Status)>,
     history: Vec<WsOrderUpdate>,
@@ -16,6 +16,25 @@ pub(in crate::travix) struct Recovery {
     pending_trades: HashMap<String, UserTradeRecord>,
     terminal_times: HashMap<String, u64>,
     timestamps: HashMap<InternalOrderId, u64>,
+}
+
+// Keep validation independent of whether the client ID arrived first.
+fn report_quantity(
+    update: &WsOrderUpdate,
+    status: Option<OrderStatusCode>,
+    step: f64,
+) -> Result<Option<u64>, &'static str> {
+    let cumulative = update
+        .filled_qty()
+        .map_err(|_| "invalid Travix quantity")?
+        .map(|qty| size(qty, step).map_err(|_| "off-grid Travix cumulative size"))
+        .transpose()?;
+    if status == Some(OrderStatusCode::Partial)
+        && cumulative.is_none_or(|qty| qty == 0)
+    {
+        return Err("Travix partial report missing cumulative size");
+    }
+    Ok(cumulative)
 }
 
 impl Recovery {
@@ -59,7 +78,7 @@ impl Recovery {
                 ioc: order.ioc,
             });
         }
-        let mut episode = KeepRecovery::start(
+        let mut episode = RecoveryDriver::keep(
             "Travix",
             units(orders.expected_position, step)?,
             seeds,
@@ -192,18 +211,10 @@ impl Recovery {
                 && update.client_order_id.as_deref().is_none_or(str::is_empty)
                 && orders.active.values().any(|o| o.venue_order_id.is_none())
             {
-                let cumulative = update
-                    .filled_qty()?
-                    .map(|qty| size(qty, self.step))
-                    .transpose()?;
+                let cumulative = report_quantity(update, status, self.step);
                 let end = match status {
                     Some(OrderStatusCode::Filled) => Some(OrderEnd::Filled),
                     Some(OrderStatusCode::Canceled) => Some(OrderEnd::Canceled),
-                    Some(OrderStatusCode::Partial) if cumulative.is_none_or(|qty| qty == 0) => {
-                        return Err(ExecutionError::new(
-                            "Travix partial report missing cumulative size",
-                        ));
-                    }
                     _ => None,
                 };
                 if end.is_some()
@@ -211,7 +222,7 @@ impl Recovery {
                 {
                     self.terminal_times.insert(venue.clone(), ts);
                 }
-                if end.is_some() || cumulative.is_some() {
+                if end.is_some() || cumulative != Ok(None) {
                     self.unbound.push((
                         venue.into(),
                         VenueFact::Report {
@@ -236,6 +247,7 @@ impl Recovery {
         let id = order.internal_order_id.clone();
         // Fill evidence also constrains previously settled session orders
         // and reports whose status cannot be translated into a ledger action.
+        report_quantity(update, status, self.step).map_err(ExecutionError::new)?;
         order.observe_fills(update, self.step)?;
         if !self.episode.manager.tracks_order(&id) {
             return Ok(());
@@ -243,16 +255,8 @@ impl Recovery {
         self.reports
             .push((id.clone(), Status::Reported(order.fills.reported())));
         let Some(status) = status else { return Ok(()) };
-        let qty = update.filled_qty()?;
         let status = match status {
-            OrderStatusCode::Pending | OrderStatusCode::Partial => {
-                if status == OrderStatusCode::Partial && qty.is_none_or(|v| v == 0.0) {
-                    return Err(ExecutionError::new(
-                        "Travix partial report missing cumulative size",
-                    ));
-                }
-                Status::Accepted(venue.into())
-            }
+            OrderStatusCode::Pending | OrderStatusCode::Partial => Status::Accepted(venue.into()),
             OrderStatusCode::Filled | OrderStatusCode::Canceled => {
                 Status::Closed(venue.into(), order.fills.total())
             }
@@ -297,6 +301,14 @@ impl Recovery {
         for update in updates.drain(..) {
             self.report(orders, &update, false)?;
         }
+        // Even a report with an unknown status can identify an execution.
+        // Forward links learned before this batch, including interrupted reads.
+        snapshot
+            .bindings
+            .extend(orders.active.values().filter_map(|order| {
+                let venue = order.venue_order_id.as_ref()?;
+                (!order.accepted).then(|| (order.internal_order_id.clone(), venue.clone().into()))
+            }));
         snapshot.unattributed.append(&mut self.unbound);
         snapshot.orders.append(&mut self.reports);
         let mut wire = HashMap::new();
@@ -311,11 +323,15 @@ impl Recovery {
             if key.is_empty() || venue.is_empty() || qty == 0 {
                 return Err(ExecutionError::new("invalid Travix trade identity or size"));
             }
+            snapshot
+                .trade_order
+                .insert(key.clone(), trade.created_at_ms().unwrap_or(0));
             let Some(order) = orders.bind(&venue, trade.client_order_id.as_deref())? else {
                 if awaiting_id && trade.client_order_id.as_deref().is_none_or(str::is_empty) {
                     snapshot.unattributed.push((
                         venue.into(),
                         VenueFact::Trade {
+                            side: None,
                             trade: key.clone(),
                             quantity: qty,
                         },

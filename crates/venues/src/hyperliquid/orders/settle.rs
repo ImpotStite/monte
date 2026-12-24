@@ -2,6 +2,7 @@
 //! and fills may never arrive: the order state's side of recovery.
 
 use super::{CancelState, Cloid, HyperliquidOrders, fatal};
+use crate::recovery::FillProgress;
 use crate::worker::VenueEvent;
 use monte_core::{Side, Timestamp};
 use monte_execution::{ExecutionError, FillLiquidity, GroupFill, OrderEvent, RejectReason};
@@ -16,10 +17,16 @@ struct RecoveredTrade {
     fill: GroupFill,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TerminalSize {
+    pub(super) quantity: u64,
+    pub(super) executed: u64,
+}
+
 #[derive(PartialEq)]
 struct TerminalGroup {
-    filled: Vec<u64>,
-    oids: Vec<u64>,
+    // Exact terminal quantities, even when no individual owner is known.
+    orders: std::collections::BTreeMap<u64, TerminalSize>,
     trades: Vec<RecoveredTrade>,
 }
 
@@ -33,6 +40,12 @@ pub(crate) struct GroupPlan {
 }
 
 impl GroupPlan {
+    pub(super) fn terminal(&self, oid: u64) -> Option<TerminalSize> {
+        self.groups
+            .iter()
+            .find_map(|(_, _, group)| group.orders.get(&oid).copied())
+    }
+
     pub(crate) fn confirmed_by(&self, coin: &str, fills: &[Value]) -> bool {
         let mut missing = self.tids.clone();
         for fill in fills {
@@ -50,7 +63,7 @@ impl GroupPlan {
     pub(crate) fn projected_position(&self, orders: &HyperliquidOrders) -> Option<i128> {
         let covered: usize = self.groups.iter().map(|(_, keys, _)| keys.len()).sum();
         if covered != orders.orders.len()
-            || !orders.unexpected_oids.is_empty()
+            || orders.unexpected_oids().next().is_some()
             || orders.parked_fills.iter().any(|f| {
                 !f["tid"]
                     .as_u64()
@@ -78,6 +91,7 @@ impl HyperliquidOrders {
     /// orders as cancelled. Orders whose placement was sent stay open until
     /// the venue says what became of them.
     pub(crate) fn lose_connection(&mut self, now: Timestamp) -> Vec<OrderEvent> {
+        self.recovery_book.begin(self.oldest_open_ms().unwrap_or(now / 1_000_000));
         self.in_flight.clear();
         for order in self.orders.values_mut() {
             // Recovery cancels the whole group. Never restore a survivor.
@@ -158,7 +172,7 @@ impl HyperliquidOrders {
                 history = true;
             }
         }
-        queries.extend(self.unexpected_oids.iter().copied().map(Value::from));
+        queries.extend(self.unexpected_oids().map(Value::from));
         (queries, history)
     }
 
@@ -294,6 +308,7 @@ impl HyperliquidOrders {
         }
         for (wire, oid, key, update) in matches {
             self.oids.insert(oid, key);
+            self.recovery_book.tracked(oid);
             self.orders.get_mut(&key).unwrap().oid = Some(oid);
             self.changed_groups.insert(wire);
             // A terminal row settles the order, but only the open row
@@ -321,7 +336,7 @@ impl HyperliquidOrders {
                 continue;
             }
             let known: std::collections::HashSet<_> = resolved
-                .flat_map(|(_, _, g)| g.oids.iter().copied())
+                .flat_map(|(_, _, g)| g.orders.keys().copied())
                 .collect();
             for update in &group.waiting {
                 if update["status"] == "open"
@@ -329,13 +344,13 @@ impl HyperliquidOrders {
                     && !known.contains(&oid)
                     && !group.retired.contains(&oid)
                 {
-                    self.unexpected_oids.insert(oid);
+                    self.recovery_book.observe_untracked(oid);
                 }
             }
             group.waiting.retain(|u| {
                 !u["order"]["oid"]
                     .as_u64()
-                    .is_some_and(|oid| self.unexpected_oids.contains(&oid))
+                    .is_some_and(|oid| self.recovery_book.untracked(oid))
             });
         }
         trades.sort_by_key(|trade| (trade.timestamp, trade.tid));
@@ -370,14 +385,14 @@ impl HyperliquidOrders {
             let group = self.groups.get_mut(&wire).unwrap();
             eprintln!(
                 "Hyperliquid recovered terminal orders {:?} for cloid {} without individual attribution",
-                terminal.oids,
+                terminal.orders.keys(),
                 super::cloid_text(wire)
             );
-            for oid in terminal.oids {
+            let mut fully_filled = false;
+            for (oid, size) in terminal.orders {
                 group.retire_oid(oid);
-            }
-            for &oid in &terminal.filled {
-                self.remember_completed_fill(oid);
+                self.recovery_book.close(oid, size);
+                fully_filled |= size.executed == size.quantity;
             }
             // Trades were accounted for on the group. Each individual
             // request releases its reservation without claiming any fill.
@@ -385,7 +400,7 @@ impl HyperliquidOrders {
                 let order = self.remove(key);
                 let internal_order_id = order.internal_order_id;
                 events.push(VenueEvent::local(
-                    if terminal.filled.is_empty() && order.cancel != CancelState::None {
+                    if !fully_filled && order.cancel != CancelState::None {
                         OrderEvent::CancelAccepted {
                             timestamp: now,
                             internal_order_id,
@@ -434,8 +449,7 @@ impl HyperliquidOrders {
                 .ok_or_else(conflict)
         };
         let mut group = TerminalGroup {
-            filled: Vec::new(),
-            oids: Vec::new(),
+            orders: Default::default(),
             trades: Vec::new(),
         };
         for &(oid, update) in updates {
@@ -469,7 +483,10 @@ impl HyperliquidOrders {
                     return Err(conflict());
                 }
             }
-            let mut missing = first.quantity - remaining;
+            let mut progress = FillProgress::default();
+            progress
+                .observe(first.quantity, first.quantity - remaining, true)
+                .map_err(|_| conflict())?;
             let mut distinct = std::collections::BTreeMap::new();
             for fill in self.parked_fills.iter().filter(|f| f["oid"] == oid) {
                 let tid = fill["tid"].as_u64().ok_or_else(conflict)?;
@@ -523,17 +540,22 @@ impl HyperliquidOrders {
                     continue;
                 }
                 distinct.insert(tid, recovered);
-                missing = missing.checked_sub(size).ok_or_else(conflict)?;
+                progress
+                    .execute(first.quantity, size)
+                    .map_err(|_| conflict())?;
             }
             group.trades.extend(distinct.into_values());
-            if missing == 0 {
-                group.oids.push(oid);
-                if remaining == 0 {
-                    group.filled.push(oid);
-                }
+            if !progress.missing() {
+                group.orders.insert(
+                    oid,
+                    TerminalSize {
+                        quantity: first.quantity,
+                        executed: progress.executed(),
+                    },
+                );
             }
         }
-        Ok((group.oids.len() == keys.len()).then_some(group))
+        Ok((group.orders.len() == keys.len()).then_some(group))
     }
 
     /// When the oldest open order was submitted: no fill for an open order
@@ -606,8 +628,7 @@ impl HyperliquidOrders {
                 )
             })
             .chain(
-                self.unexpected_oids
-                    .iter()
+                self.unexpected_oids()
                     .map(|oid| format!("untracked oid {oid}")),
             )
             .collect::<Vec<_>>()
@@ -616,7 +637,11 @@ impl HyperliquidOrders {
 
     /// Fills that waited for an `oid` the venue never named are fills this
     /// strategy did not place.
-    pub(crate) fn check_settled_fills(&self) -> Result<(), ExecutionError> {
+    pub(crate) fn check_settled_fills(
+        &self,
+        plan: Option<&GroupPlan>,
+    ) -> Result<(), ExecutionError> {
+        self.recovery_book.check_fills(plan)?;
         self.check_parked_fills()
     }
 

@@ -5,13 +5,13 @@ use super::*;
 use crate::extended::account::{RecoveryUpdates, Snapshot as Read};
 use crate::recovery::{
     Action, CancelOutcome, Fill, Order, OrderState, RecoveryManager, Reply, Snapshot, Status,
-    keep::{KeepRecovery, size, units},
+    driver::{RecoveryDriver, size, units},
 };
 use crate::worker::{WorkerOutput, now_timestamp_ns};
 use tokio::time::Instant;
 
 pub(in crate::extended) struct Recovery {
-    pub(in crate::extended) episode: KeepRecovery,
+    pub(in crate::extended) episode: RecoveryDriver,
     wire: Wire,
 }
 
@@ -63,7 +63,7 @@ impl Recovery {
             });
         }
         Ok(Self {
-            episode: KeepRecovery::start(
+            episode: RecoveryDriver::keep(
                 "Extended",
                 units(position, tracker.size_step)?,
                 orders,

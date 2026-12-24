@@ -39,6 +39,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 | **Speed bumps** | **Premium:** 0 ms cancels/post-only, 140 ms taking (IOC, market, non-post-only GTC). **Standard / Plus:** 0 ms post-only, 300 ms cancels and taking. |
 | **Post-only** | Crossing post-only is cancelled (`canceled-post-only`) and counted toward [submit-reject policy](../../architecture/prod-strategy-architecture.md#submit-rejects) |
 | **IOC** | Unfilled remainder maps to `Expired` |
+| **Margin cancellation** | If `canceled-margin-not-allowed` reports a partial fill, the worker waits for the trades and publishes the fills before expiring the remainder, including after a reconnect. |
 | **Modify** | Refused (`price_change_mode: modify`): `ModifyOrder` reuses the order index (incompatible with order manager's parent/child) and waits as long as a cancel on Standard/Plus |
 | **Price grid** | `tick_size` must be a multiple of `10^-price_decimals` (0.00001 on MON, ~10 bps); off-tick rejected locally, never rounded |
 | **Size & notional limits** | Whole steps of `10^-size_decimals` (0.1 MON), ≥ `min_base_amount` (250 MON), and ≥ `min_quote_amount` (10 USDC). Off-grid or under-min fails fast (local check; 3 in a row stop strategy; simulation reads same limits from market definition) |

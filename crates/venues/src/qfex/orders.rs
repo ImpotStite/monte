@@ -24,6 +24,10 @@ pub(super) struct TrackedOrder {
     pub(super) order_type: &'static str,
     pub(super) qty_lots: u64,
     pub(super) filled_lots: u64,
+    pub(super) ioc: bool,
+    // A report may precede the corresponding trades and the disconnect.
+    pub(super) reported_lots: u64,
+    pub(super) missing_final_size: bool,
     pub(super) reduce_only: bool,
     pub(super) cancel_requested: bool,
     pub(super) acked: bool,
@@ -40,6 +44,40 @@ pub(super) struct PendingModify {
     pub(super) order_type: &'static str,
     pub(super) new_qty_lots: u64,
     pub(super) reduce_only: bool,
+    /// A cancel was sent for the child before QFEX answered the modify.
+    pub(super) cancel_requested: bool,
+}
+
+impl TrackedOrder {
+    pub(super) fn awaiting_alo_entry(&self) -> bool {
+        !self.acked && !self.terminal && !self.cancel_requested && self.order_type == "ALO"
+    }
+}
+
+impl QfexOrderResponse {
+    pub(super) fn reduce_only_conversion(&self) -> Option<bool> {
+        (self.status == "MODIFIED" && self.order_origin.as_deref() == Some("SET_REDUCE_ONLY_ALL"))
+            .then_some(self.reduce_only.unwrap_or(true))
+    }
+
+    pub(super) fn executed_lots(
+        &self,
+        rules: &QfexMarketRules,
+        quantity: u64,
+    ) -> Result<Option<u64>, String> {
+        if self.status == "FILLED" {
+            return Ok(Some(quantity));
+        }
+        self.quantity_remaining
+            .map(|left| {
+                let left = rules.signed_position_to_lots(left)?;
+                u64::try_from(left)
+                    .ok()
+                    .and_then(|n| quantity.checked_sub(n))
+                    .ok_or_else(|| "invalid QFEX remaining quantity".to_string())
+            })
+            .transpose()
+    }
 }
 
 /// Pure order-tracking state machine for one QFEX instrument.
@@ -93,24 +131,28 @@ impl QfexOrderTracker {
     pub fn open_orders(&self) -> Vec<(InternalOrderId, Option<String>, String)> {
         self.orders
             .values()
-            .filter(|o| !o.terminal)
-            .map(|o| {
+            .filter_map(|o| {
                 let has_pending_modify = o
                     .venue_order_id
                     .as_deref()
                     .is_some_and(|vid| self.pending_modifies.contains_key(vid));
+                // The parent can leave the book before we learn whether
+                // its replacement landed. Keep the shared cancel target.
+                if o.terminal && !has_pending_modify {
+                    return None;
+                }
                 let venue_id = if has_pending_modify {
                     None
                 } else {
                     o.venue_order_id.clone()
                 };
-                (o.internal_id.clone(), venue_id, o.client_order_id.clone())
+                Some((o.internal_id.clone(), venue_id, o.client_order_id.clone()))
             })
             .collect()
     }
 
     pub fn has_open_orders(&self) -> bool {
-        self.orders.values().any(|o| !o.terminal)
+        !self.pending_modifies.is_empty() || self.orders.values().any(|o| !o.terminal)
     }
 
     fn next_client_order_id(&mut self) -> String {
@@ -206,6 +248,9 @@ impl QfexOrderTracker {
             order_type: order_type_wire,
             qty_lots,
             filled_lots: 0,
+            reported_lots: 0,
+            missing_final_size: false,
+            ioc: req.time_in_force == TimeInForce::Ioc,
             reduce_only: false,
             cancel_requested: false,
             acked: false,
@@ -332,6 +377,7 @@ impl QfexOrderTracker {
                 order_type,
                 new_qty_lots,
                 reduce_only,
+                cancel_requested: false,
             },
         );
 
@@ -351,11 +397,25 @@ impl QfexOrderTracker {
 
     /// Validate and prepare a `cancel_order` wire message. Uses `order_id`
     /// once ACKed, or `client_order_id` if cancelling before ACK.
+    ///
+    /// The new order of an unanswered modify is cancelled by the
+    /// `client_order_id` it shares with its parent. That ends whichever of the
+    /// two rests: a cancel skips the 500 ms speed bump a `LIMIT` modify waits
+    /// in, so it can arrive first, and QFEX then refuses the modify.
     pub fn prepare_cancel(
         &mut self,
         req: &CancelOrderRequest,
         local_ts: Timestamp,
     ) -> Result<Value, Vec<VenueEvent>> {
+        if let Some(pending) = self
+            .pending_modifies
+            .values_mut()
+            .find(|pending| pending.child_internal_id == req.internal_order_id)
+        {
+            pending.cancel_requested = true;
+            let cloid = pending.parent_client_order_id.clone();
+            return Ok(self.build_cancel_wire(&cloid, "client_order_id"));
+        }
         let Some(order) = self.orders.get_mut(&req.internal_order_id) else {
             return Err(vec![VenueEvent::local(OrderEvent::CancelRejected {
                 timestamp: local_ts,
@@ -402,13 +462,13 @@ impl QfexOrderTracker {
 
         // 1. Exchange-initiated soft-liquidation reduce-only conversion:
         //    preserves order_id and price/time priority; update local reduce_only.
-        if status == "MODIFIED" && resp.order_origin.as_deref() == Some("SET_REDUCE_ONLY_ALL") {
+        if let Some(reduce_only) = resp.reduce_only_conversion() {
             if let Some(internal_id) = self.resolve_order_id(
                 resp.order_id.as_deref(),
                 resp.client_order_id.as_deref(),
             ) && let Some(order) = self.orders.get_mut(&internal_id)
             {
-                order.reduce_only = resp.reduce_only.unwrap_or(true);
+                order.reduce_only = reduce_only;
             }
             return Vec::new();
         }
@@ -441,8 +501,11 @@ impl QfexOrderTracker {
                     order_type: pending.order_type,
                     qty_lots: pending.new_qty_lots,
                     filled_lots: 0,
+                    reported_lots: 0,
+                    missing_final_size: false,
+                    ioc: false,
                     reduce_only: resp.reduce_only.unwrap_or(pending.reduce_only),
-                    cancel_requested: false,
+                    cancel_requested: pending.cancel_requested,
                     acked: true,
                     terminal: false,
                 };
@@ -513,6 +576,29 @@ impl QfexOrderTracker {
             }
         }
 
+        if let Some(order) = self.orders.get_mut(&internal_id) {
+            let reported = resp
+                .executed_lots(&self.rules, order.qty_lots)
+                .ok()
+                .flatten();
+            if let Some(executed) = reported {
+                order.reported_lots = order.reported_lots.max(executed);
+            }
+            if matches!(
+                status,
+                "CANCELLED"
+                    | "CANCELLED_STP"
+                    | "IOC_CANCELLED"
+                    | "IOC_PARTIALLY_FILLED"
+                    | "EXPIRED"
+                    | "FILLED"
+            ) && (!order.terminal || reported.is_some())
+            {
+                // A later incomplete duplicate cannot erase a known total.
+                order.missing_final_size = reported.is_none();
+            }
+        }
+
         match status {
             "ACK" => {
                 let Some(order) = self.orders.get_mut(&internal_id) else {
@@ -539,20 +625,26 @@ impl QfexOrderTracker {
             }
             "CANCELLED" | "CANCELLED_STP" | "IOC_CANCELLED" | "IOC_PARTIALLY_FILLED"
             | "EXPIRED" => {
+                let new_order_cancelled = self
+                    .pending_modifies
+                    .values()
+                    .any(|p| p.cancel_requested && p.parent_internal_id == internal_id);
                 let Some(order) = self.orders.get_mut(&internal_id) else {
                     return Vec::new();
                 };
                 if order.terminal {
                     return Vec::new();
                 }
+                let awaiting_entry = order.awaiting_alo_entry();
                 order.terminal = true;
-                let event = if order.cancel_requested && status == "CANCELLED" {
+                let cancel_requested = order.cancel_requested || new_order_cancelled;
+                let event = if cancel_requested && status == "CANCELLED" {
                     OrderEvent::CancelAccepted {
                         timestamp: local_ts,
                         internal_order_id: internal_id,
                         transaction_hash: None,
                     }
-                } else if !order.acked && order.order_type == "ALO" && status == "CANCELLED" {
+                } else if awaiting_entry && status == "CANCELLED" {
                     // QFEX cancels an incoming ALO that would cross without resting.
                     OrderEvent::Rejected {
                         timestamp: local_ts,
@@ -600,23 +692,19 @@ impl QfexOrderTracker {
                 Vec::new()
             }
             "NO_SUCH_ORDER" | "NOT_FOUND" => {
-                let Some(order) = self.orders.get_mut(&internal_id) else {
+                let Some(refused) = self.take_refused_cancel(&internal_id) else {
                     return Vec::new();
                 };
-                if order.cancel_requested && !order.terminal {
-                    order.cancel_requested = false;
-                    return vec![stamped_event(
-                        venue_ts,
-                        local_ts,
-                        OrderEvent::CancelRejected {
-                            timestamp: local_ts,
-                            internal_order_id: internal_id,
-                            reason: RejectReason::OrderNotLive(status.to_string()),
-                            transaction_hash: None,
-                        },
-                    )];
-                }
-                Vec::new()
+                vec![stamped_event(
+                    venue_ts,
+                    local_ts,
+                    OrderEvent::CancelRejected {
+                        timestamp: local_ts,
+                        internal_order_id: refused,
+                        reason: RejectReason::OrderNotLive(status.to_string()),
+                        transaction_hash: None,
+                    },
+                )]
             }
             _ => {
                 // Any other status is a rejection. Only treat it as a pending
@@ -686,6 +774,28 @@ impl QfexOrderTracker {
             return Some(id.clone());
         }
         None
+    }
+
+    /// Clear the cancel QFEX refused for the live order `internal_id` and
+    /// return the order it was for: that order, or the new order of its
+    /// unanswered modify.
+    pub(super) fn take_refused_cancel(
+        &mut self,
+        internal_id: &InternalOrderId,
+    ) -> Option<InternalOrderId> {
+        let order = self.orders.get_mut(internal_id)?;
+        if order.terminal {
+            return None;
+        }
+        if std::mem::take(&mut order.cancel_requested) {
+            return Some(internal_id.clone());
+        }
+        let pending = self
+            .pending_modifies
+            .values_mut()
+            .find(|p| p.cancel_requested && &p.parent_internal_id == internal_id)?;
+        pending.cancel_requested = false;
+        Some(pending.child_internal_id.clone())
     }
 
     fn take_pending_modify_for_parent(

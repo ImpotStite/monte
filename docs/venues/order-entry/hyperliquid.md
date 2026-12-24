@@ -112,6 +112,13 @@ flat position cannot establish the outcome of a sent placement or modify.
 During recovery the worker retries cancels by venue order ID for resting
 orders on the coin. Trading resumes only after terminal outcomes and fills
 agree, the position matches and a fresh read shows no orders resting on the coin.
+Even when the worker has no local orders, it checks `openOrders` after
+reading the position. It requests cancellation of any resting orders on
+the coin and retains their venue IDs. A newly discovered ID invalidates
+the position check. Recovery must account for it through local order
+history or verify its terminal status and check fill history before
+repeating both account checks. An untracked fill stops trading even if
+another fill offsets it.
 
 If several unanswered requests under one `cloid` share a price and size,
 recovery waits for one distinct canceled or filled venue order per request. Each
@@ -133,7 +140,8 @@ the exchange IDs. JSONL records include `group_members` (candidate request
 IDs) and `group_venue_order_id`. The accounting ID ends in `|group-<oid>`.
 
 Order settlement and position confirmation each have a 30-second retry
-budget. Each phase reads immediately and then waits 1, 2, 4 and up to 8
+budget. Losing the replacement socket keeps the remaining budget for the
+current phase. Each phase reads immediately and then waits 1, 2, 4 and up to 8
 seconds between passes, shortening the final wait at the deadline. Fill
 history starts five seconds before the oldest unresolved order. A failed
 read or an untracked venue order ID restores the original recovery window.

@@ -6,10 +6,12 @@
 //! authenticated REST (`GET /user/positions`) for startup position and
 //! reconnect position reconciliation.
 
+mod recovery;
+
 use crate::live_session::{
     Interrupt, RecoveryLimits, SessionEnd, Socket, connect, disconnected,
-    drain_commands_during_recovery, next_json, position_confirmed, read_frame,
-    retry_until_or_shutdown, send_text, spawn_session_with, wait_poll_commands, within,
+    drain_commands_during_recovery, next_json, read_frame, retry_until_or_shutdown, send_text,
+    spawn_session_with, wait_poll_commands, within,
 };
 use crate::qfex::orders::{
     QfexErrResponse, QfexFillResponse, QfexMarketRules, QfexOrderResponse, QfexOrderTracker,
@@ -24,7 +26,7 @@ use crate::resting_at_startup::{RestingAtStartup, RestingOrders, cancel_resting_
 use crate::worker::{
     COMMAND_CAPACITY, WorkerCommand, WorkerOutput, WorkerVenue, now_timestamp_ns,
 };
-use futures_util::{FutureExt, SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt};
 use monte_core::{ActionLifecycleTimestamps, InstrumentId};
 use monte_execution::{ExecutionError, RejectReason};
 use serde_json::{Value, json};
@@ -127,7 +129,7 @@ fn startup_session(
     }
 
     // 2. Connect, authenticate, enable cancel_on_disconnect, subscribe channels.
-    let mut socket = runtime.block_on(open_authenticated_socket(&config))?;
+    let mut socket = runtime.block_on(open_authenticated_socket(&config, None))?;
 
     // 3. Cancel resting orders via shared `resting_at_startup` policy.
     let cancelled_at_startup = {
@@ -226,7 +228,10 @@ impl RestingAtStartup for QfexStartupOrders<'_> {
     }
 }
 
-async fn open_authenticated_socket(config: &QfexLiveConfig) -> Result<Socket, String> {
+async fn open_authenticated_socket(
+    config: &QfexLiveConfig,
+    mut buffered: Option<&mut Vec<String>>,
+) -> Result<Socket, String> {
     let url = trade_ws_url_with_key(&config.ws_url, &config.credentials.api_key);
     let mut socket = connect(&url).await?;
 
@@ -305,6 +310,7 @@ async fn open_authenticated_socket(config: &QfexLiveConfig) -> Result<Socket, St
             if let Some(err) = msg.get("err") {
                 return Err(format!("QFEX subscribe rejected: {err}"));
             }
+            maybe_buffer_live_frame(&msg, &mut buffered);
             if let Some(ch) = msg.get("subscribed").and_then(Value::as_str) {
                 match ch {
                     "order_responses" => sub_orders = true,
@@ -361,7 +367,10 @@ async fn query_user_orders(
                     return Err(format!("QFEX get_user_orders failed: {err}"));
                 }
                 if let Some(all) = msg.get("all_orders_response") {
-                    let orders_val = all.get("orders").cloned().unwrap_or_else(|| json!([]));
+                    let orders_val = all
+                        .get("orders")
+                        .cloned()
+                        .ok_or("QFEX response missing orders")?;
                     let orders: Vec<QfexOrderResponse> = serde_json::from_value(orders_val)
                         .map_err(|err| format!("bad QFEX all_orders_response.orders: {err}"))?;
                     return Ok(orders);
@@ -504,19 +513,17 @@ impl QfexSession {
                     self.drain_after_fatal().await;
                     return;
                 }
-                SessionEnd::Disconnected(mut reason) => {
-                    let deadline = Instant::now() + self.recovery_limits.reconnect;
-                    let recovered = loop {
-                        eprintln!("QFEX order-entry disconnected: {reason}; attempting recovery");
-                        self.socket = None;
-                        match self.recover(deadline).await {
-                            Err(Interrupt::Lost(err)) if Instant::now() < deadline => reason = err,
-                            recovered => break recovered,
-                        }
-                    };
-                    match recovered {
+                SessionEnd::Disconnected(reason) => {
+                    eprintln!("QFEX order-entry disconnected: {reason}; attempting recovery");
+                    self.socket = None;
+                    match self.recover().await {
                         Ok(()) => {
-                            eprintln!("QFEX order-entry recovered");
+                            eprintln!(
+                                "QFEX order-entry recovered at position {}",
+                                self.tracker
+                                    .rules()
+                                    .format_signed_lots(self.tracker.position_lots())
+                            );
                         }
                         Err(Interrupt::Shutdown) => {
                             self.cancel_open_orders_best_effort().await;
@@ -741,169 +748,6 @@ impl QfexSession {
         }
 
         // Ignore position_response, balance_response, ack, subscribed, etc.
-        Ok(())
-    }
-
-    async fn recover(&mut self, reconnect_deadline: Instant) -> Result<(), Interrupt> {
-        let socket_res = retry_until_or_shutdown(
-            reconnect_deadline,
-            "QFEX Trade WS reconnect",
-            &mut self.commands,
-            &self.output,
-            VENUE_NAME,
-            || open_authenticated_socket(&self.config),
-        )
-        .await;
-        let socket = match socket_res {
-            None => return Err(Interrupt::Shutdown),
-            Some(Ok(s)) => s,
-            Some(Err(err)) => return Err(Interrupt::Lost(err)),
-        };
-        // Store the freshly authenticated socket immediately so that if
-        // recovery fails fatally or shuts down before completion,
-        // `cancel_open_orders_best_effort()` can still send cancels on it.
-        self.socket = Some(socket);
-
-        let mut buffered_live = Vec::new();
-
-        // 1. Query active orders FIRST so any order whose initial ACK or modify
-        //    landed across the disconnect gets its `venue_order_id` mapped
-        //    before we replay `get_user_trades` (which omits `client_order_id`).
-        let active_orders = match query_user_orders(
-            self.socket.as_mut().expect("socket just set"),
-            Some(&self.config.venue_symbol),
-            Some(&mut buffered_live),
-        )
-        .await
-        {
-            Ok(orders) => orders,
-            Err(err) => {
-                self.socket = None;
-                return Err(Interrupt::Lost(err));
-            }
-        };
-        let sync_events = self
-            .tracker
-            .sync_active_orders_before_trades(&active_orders, now_timestamp_ns());
-        if !sync_events.is_empty() {
-            self.output.emit_all(sync_events);
-        }
-
-        // 2. Reconcile fills since the trade high-water mark via `get_user_trades`.
-        let trades = match query_user_trades(
-            self.socket.as_mut().expect("socket just set"),
-            self.session_start_unix_ts,
-            Some(&mut buffered_live),
-        )
-        .await
-        {
-            Ok(trades) => trades,
-            Err(err) => {
-                self.socket = None;
-                return Err(Interrupt::Lost(err));
-            }
-        };
-        let local_ts = now_timestamp_ns();
-        let mut max_trade_ts = self.session_start_unix_ts;
-        for trade in &trades {
-            if let Some(ts) = trade.timestamp
-                && ts.is_finite()
-                && ts > 0.0
-            {
-                max_trade_ts = max_trade_ts.max(ts as u64);
-            }
-            if trade.symbol.as_deref() != Some(self.config.venue_symbol.as_str()) {
-                continue;
-            }
-            let events = self
-                .tracker
-                .on_user_trade(trade, local_ts)
-                .map_err(Interrupt::Failed)?;
-            if !events.is_empty() {
-                self.output.emit_all(events);
-            }
-        }
-
-        // 3. Settle pending modifies and mark absent orders terminal.
-        let settle_events = self
-            .tracker
-            .settle_after_reconnect(&active_orders, now_timestamp_ns());
-        if !settle_events.is_empty() {
-            self.output.emit_all(settle_events);
-        }
-
-        // 4. Replay any live `order_response` / `fill_response` / `err` frames
-        //    that arrived on the subscribed socket while the queries were in flight.
-        for frame in buffered_live {
-            self.handle_text(&frame).map_err(Interrupt::Failed)?;
-        }
-
-        // 5. Confirm account position matches our tracked fills via REST `/user/positions`.
-        let settle_deadline = Instant::now() + self.recovery_limits.settle;
-        loop {
-            if drain_commands_during_recovery(&mut self.commands, &self.output, VENUE_NAME) {
-                return Err(Interrupt::Shutdown);
-            }
-            let read = self.rest.fetch_user_positions().await.and_then(|resp| {
-                let pos = resp.position_for(&self.config.venue_symbol);
-                self.tracker.rules().signed_position_to_lots(pos)
-            });
-            // A cancel or fill may follow the trade response in the same
-            // socket read, or arrive while REST is reporting the position.
-            loop {
-                let socket = self.socket.as_mut().expect("recovery socket");
-                let Some(frame) = socket.next().now_or_never() else {
-                    break;
-                };
-                if Instant::now() >= settle_deadline {
-                    return Err(Interrupt::Failed(ExecutionError::new(
-                        "QFEX timed out replaying recovery frames",
-                    )));
-                }
-                if let Some(text) = read_frame(socket, frame, VENUE_NAME)
-                    .await
-                    .map_err(Interrupt::Lost)?
-                {
-                    self.handle_text(&text).map_err(Interrupt::Failed)?;
-                }
-            }
-            let past_deadline = Instant::now() >= settle_deadline;
-            let expected = self.tracker.position_lots();
-            let confirmed = position_confirmed(
-                VENUE_NAME,
-                read,
-                expected,
-                past_deadline,
-                |lots| self.tracker.rules().format_signed_lots(lots),
-            )
-            .map_err(Interrupt::Failed)?;
-            if confirmed {
-                break;
-            }
-            wait_poll_commands(
-                self.recovery_limits.poll,
-                &mut self.commands,
-                &self.output,
-                VENUE_NAME,
-            )
-            .await?;
-        }
-
-        let cancel_events = self.tracker.release_pending_cancels(now_timestamp_ns());
-        if !cancel_events.is_empty() {
-            self.output.emit_all(cancel_events);
-        }
-
-        // Advance the trade query cursor monotonically with a 60s overlap
-        // window once position is confirmed so future reconnects stay bounded.
-        self.session_start_unix_ts = self
-            .session_start_unix_ts
-            .max(max_trade_ts.saturating_sub(60));
-        // Refuse anything queued during the final position read so stale
-        // pre-recovery orders never enter `run_connected()`.
-        if drain_commands_during_recovery(&mut self.commands, &self.output, VENUE_NAME) {
-            return Err(Interrupt::Shutdown);
-        }
         Ok(())
     }
 
