@@ -61,7 +61,7 @@ Each instrument ID follows the form `PENDLE.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYY
 
 1. **Near touch:** 100 steps × `0.5 bp` (`0.00005`) implied APY per side (±0.50% APY).
 2. **Deep book:** 100 steps × `5.0 bp` (`0.0005`) implied APY per side (out to ±5.50% APY), capped by Pendle's hard contract limits (`MAX_MARKET_PROPORTION = 0.96` when selling PT, and `postFeeExchangeRate >= 1.0` when buying PT).
-3. **Marginal telescoping prices:** each slice `[Q_{k-1}, Q_k]` carries `ΔC_k / ΔQ_k` (asks) or `ΔR_k / ΔQ_k` (bids) so walking to a grid point reproduces the continuous single-swap cost. Partial slices interpolate between grid points. Token rounding and the V7 minimum LP fee can make small swaps unavailable on chain, particularly near maturity. Above 1000% spot implied APY (near maturity or on distressed pools), `PendlePoolBook` switches from fixed APY steps to a dimensionless 2-tier logit grid so depth does not collapse under floating-point precision or `expm1` overflow. Exact PT/YT duality (`P_YT_bid = 1 - P_PT_ask`, `P_YT_ask = 1 - P_PT_bid`) holds at every level when the books use the same pool state and effective fee; near maturity, any sub-`1e-9` prefix slices on `YT` asks (and zero-fee top-of-book collisions on `YT` bids) merge into the first valid level to keep both telescoping and strict `best_bid < best_ask`. Separate PT and YT entries may use different routers. If their fees differ, opposite-side prices need not sum to one.
+3. **Marginal telescoping prices:** each slice `[Q_{k-1}, Q_k]` carries `ΔC_k / ΔQ_k` (asks) or `ΔR_k / ΔQ_k` (bids) so walking to a grid point reproduces the continuous single-swap cost. A partial fill inside a slice executes at that slice's average marginal price; levels carry no curve metadata, so neither signals nor the simulator interpolate within a slice. Token rounding and the V7 minimum LP fee can make small swaps unavailable on chain, particularly near maturity. Above 1000% spot implied APY (near maturity or on distressed pools), `PendlePoolBook` switches from fixed APY steps to a dimensionless 2-tier logit grid so depth does not collapse under floating-point precision or `expm1` overflow. Exact PT/YT duality (`P_YT_bid = 1 - P_PT_ask`, `P_YT_ask = 1 - P_PT_bid`) holds at every level when the books use the same pool state and effective fee; near maturity, any sub-`1e-9` prefix slices on `YT` asks (and zero-fee top-of-book collisions on `YT` bids) merge into the first valid level to keep both telescoping and strict `best_bid < best_ask`. Separate PT and YT entries may use different routers. If their fees differ, opposite-side prices need not sum to one.
 4. **Time decay and `pyIndex`:** `YT.NewInterestIndex` updates `pyIndex` on the exact block it occurs; minute snapshots and `PendleReplay::refresh_on_continue` redraw the book across 1-minute continuation windows as `timeToExpiry` shrinks and whenever `verify()` picks up updated `pyIndex` or router fee overrides.
 5. **Live stream subjects:** publishes on `md.pendle.<symbol>.default` (with `.` replaced by `_`, e.g. `md.pendle.143_pt_susde_28jan2027_9bf15c.default`) and on `.proposed`.
 
@@ -140,7 +140,9 @@ each reserve within one raw token unit of the proportional amount.
 
 For snapshots and older updates without a redraw cause, the simulator
 estimates which levels correspond by projecting prices at constant implied
-rate. When replay or live delivery restamps a Pendle update, the header
+rate. Consumption on levels absent from the snapshot (for example, a side
+hidden by fees) is not projected and returns fresh when visibility returns.
+When replay or live delivery restamps a Pendle update, the header
 retains the original block time for pricing. Receive time still controls
 order scheduling and expiry.
 
@@ -162,7 +164,7 @@ Shared on-chain recorder setup: [On-chain Venue Recording](../../operations/reco
 
 ### Configuration
 
-- **Binary & code:** `pendle_recorder` (`monte-market-data-recorder`), run as a per-chain unit such as `monte-recorder-pendle-monad.service`. Market definitions live in `crates/venues/src/pendle/`; curve math, book projection, event correlation, Avro schemas, recorder, and replay live in `crates/market_data/src/pendle/`.
+- **Binary & code:** `pendle_recorder` (`monte-market-data-recorder`), run as a per-chain unit such as `monte-recorder-pendle-monad.service`. Market definitions live in `crates/venues/src/pendle/`; curve math, book projection, event correlation, recorder, and replay live in `crates/market_data/src/pendle/`; Avro schemas live in `crates/market_data/schemas/`.
 - **`production-services.json` recorder entry:**
 
   ```json
@@ -185,13 +187,15 @@ Shared on-chain recorder setup: [On-chain Venue Recording](../../operations/reco
   }
   ```
 
-  `"kind"` defaults to `"both"` (`"pt"`, `"yt"`, or `"both"`); `"comment"` is optional and ignored by the recorder; `"factory_address"` and `"router_address"` optionally override the chain's defaults; `"expected_instrument"` (for single-side entries) and `"expected_pt_instrument"` / `"expected_yt_instrument"` assert resolved instrument IDs at startup. For manual runs or backfills, pass the same `{"instruments": [...]}` JSON via `MARKET_DATA_RECORDED_INSTRUMENTS`. Restart `monte-recorder-<name>` after editing `instruments`.
+  `"kind"` defaults to `"both"` (`"pt"`, `"yt"`, or `"both"`); `"comment"` is optional and ignored by the recorder; `"factory_address"` and `"router_address"` optionally override the chain's defaults; `"expected_instrument"` (for single-side entries) and `"expected_pt_instrument"` / `"expected_yt_instrument"` assert resolved instrument IDs at startup. For manual runs or backfills, set `MARKET_DATA_RECORDED_INSTRUMENTS` to the path of a JSON file containing that `{"instruments": [...]}` object. Restart `monte-recorder-<name>` after editing `instruments`.
 
 - **Chain deployments & environment variables:**
 
   | Chain | ID | Market Factory | Router (`ROUTER_V4`) | HTTP RPC Env Var (default) | Websocket Env Var (default) |
   | --- | --- | --- | --- | --- | --- |
-  | Monad | `143` | `0xa3cb62a49b66eb2536cf6f3c7ac82293784888a3` | `0x888888888889758f76e7103c6cbf23abbf58f946` | `RPC_URL` (`https://rpc.monad.xyz`) | `RPC_WEBSOCKET_URL` (none) |
+  | Monad | `143` | `0xa3cb62a49b66eb2536cf6f3c7ac82293784888a3` | `0x888888888889758f76e7103c6cbf23abbf58f946` | `RPC_URL` (`https://rpc.monad.xyz`) | `RPC_WEBSOCKET_URL` (`wss://rpc.monad.xyz`) |
+
+  In follow mode `pendle_recorder` also accepts the shared event-stream variables `ONCHAIN_EVENT_STREAM_URL` and `ONCHAIN_EVENT_STREAM_READ_TIMEOUT_SECS`; see [Chain Event Stream Integration](../../operations/recorder-setup/chain-event-stream.md).
 
 ::: details Avro schemas
 - **`crates/market_data/schemas/pendle_pool_event.avsc` (`PendlePoolEvent`):** correlated `Swap`, `Mint`, `Burn`, standalone `UpdateImpliedRate`, and deduplicated `NewInterestIndex` rows carrying `timestampNs`, `blockNumber`, `transactionIndex`, `logIndex`, `transactionHash`, `eventType`, addresses (`caller`, `receiver`), raw integer amounts as decimal strings (`netPtAmount`, `netSyAmount`, `netLpAmount`, `netSyFee`, `netSyToReserve`), `lastLnImpliedRate`, `pyIndex`, `isYtTrade`, and `receivedTimestampNs`.

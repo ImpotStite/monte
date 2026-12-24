@@ -33,10 +33,10 @@ value that stays invariant across price levels.
   - `ask`: walks aggregate ask depth and emits the average fill price to buy
     `target_qty`.
   - `mean`: emits the average of the `bid` and `ask` VWAP prices.
-- **AMM pool levels:** levels drawn from an AMM pool (UNIV3, UNIV4, SLIPSTREAM) carry the
-  curve range they cover, and `PriceForSize` prices them along the curve
-  (exactly what the pool charges for that portion) rather than at the level's
-  far-edge price.
+- **AMM pool levels:** levels whose feed carries a curve range (UNIV3, UNIV4, SLIPSTREAM) are
+  priced along the curve (exactly what the pool charges for that portion) rather than at the
+  level's far-edge price. Flat AMM levels without curve metadata, such as PENDLE AMM's
+  telescoping slices, are priced at their level price.
 - **Depth limits (`max_depth_bps`, in basis points where `1 bps = 0.01%`):**
   - Measured from the best price on the side being consumed. Levels farther
     than `max_depth_bps` from that best price are ignored.

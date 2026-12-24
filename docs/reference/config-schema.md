@@ -476,10 +476,12 @@ delay, after applying any venue speed bumps. There is no separate modify setting
 | `account_type` | `"premium"` (Lighter only) | Sets the default fee tier and automatic speed bumps. Explicit ALO and non-ALO timings already include speed bumps. |
 | `order_entry_mode` | `"single_key"` | Lighter Premium accepts `"split_maker_taker"` for independent maker and taker queues. |
 
-`instrument` must be on an order-by-order venue (Kuru, KURU2,
-Crystal, Aftermath Perps) or a level venue (Binance, Bitget, Bybit, Coinbase, EdgeX, Extended, Gate,
-HelloTrade, Hyperliquid, Kraken, Lighter, OKX, Polymarket, QFEX; see
-[Level Venues](../concepts/simulator-fill-model/level-venues.md)); strategy
+`instrument` must have a simulator fill model: an order-by-order venue (Kuru, KURU2,
+Crystal, Aftermath Perps), a level venue (Binance, Bitget, Bybit, Coinbase, EdgeX, Extended, Gate,
+HelloTrade, Hyperliquid, Kraken, Lighter, OKX, PENDLELOB, Polymarket, QFEX; see
+[Level Venues](../concepts/simulator-fill-model/level-venues.md)), or an AMM curve venue
+(UNIV3, UNIV4, PENDLE; see
+[Simulator Fill Model](../concepts/simulator-fill-model/README.md)); strategy
 simulation rejects any other.
 
 See [Execution And Simulator Semantics](../concepts/execution-and-simulator-semantics.md)

@@ -87,6 +87,9 @@ the resulting contributions within the packet.
 - Invalid until the first valid book snapshot is observed (seeding the baseline
   book without emitting a spurious delta), and invalid across feed resets or
   empty/crossed books.
+- **Full snapshots are resyncs:** a full snapshot update (`is_snapshot`, such as
+  every `PENDLELOB` image) reseeds the baseline and contributes no passive flow,
+  so changes to resting depth shown only through snapshots score zero.
 - Otherwise emits the packet's passive OFI delta and resets to `0.0` during
   after-packet cleanup.
 

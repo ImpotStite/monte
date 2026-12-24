@@ -3,8 +3,8 @@
 Connect any EVM or Monad block-and-log listener — an execution-events daemon,
 Reth ExEx, Geth hook, custom node plugin, or local test harness — to Monte's
 follow-mode on-chain recorders (`kuru2_recorder`, `crystal_recorder`,
-`slipstream_recorder`, `univ3_recorder`, `univ4_recorder`) through
-`ONCHAIN_EVENT_STREAM_URL`.
+`pendle_recorder`, `slipstream_recorder`, `univ3_recorder`, `univ4_recorder`)
+through `ONCHAIN_EVENT_STREAM_URL`.
 
 - **One listener, many recorders:** your listener serves newline-delimited JSON
   (`schema_version: 1`) over a Unix domain socket or TCP port; every venue
@@ -48,7 +48,7 @@ flowchart LR
 
     Listener -->|"NDJSON schema_version 1"| Kuru2["kuru2_recorder (local log filter)"]
     Listener -->|"NDJSON schema_version 1"| Crystal["crystal_recorder (local log filter)"]
-    Listener -->|"NDJSON schema_version 1"| Others["slipstream / univ3 / univ4 recorders"]
+    Listener -->|"NDJSON schema_version 1"| Others["pendle / slipstream / univ3 / univ4 recorders"]
 
     RPC["Fallback JSON-RPC (venue or chain RPC)"] -.->|"seeding, catch-up, gaps, logs_complete=false, verify"| Kuru2
     RPC -.->|"seeding, catch-up, gaps, logs_complete=false, verify"| Crystal
@@ -177,12 +177,13 @@ cargo run -q -p monte-market-data-recorder --bin crystal_recorder
 ```
 
 The same `ONCHAIN_EVENT_STREAM_URL` and `ONCHAIN_EVENT_STREAM_READ_TIMEOUT_SECS`
-variables work identically across all five on-chain recorders:
+variables work identically across all six on-chain recorders:
 
 | Recorder binary | Fallback HTTP RPC env var | Recorded instruments reference |
 | --- | --- | --- |
 | `kuru2_recorder` | `KURU2_RPC_HTTP_URL` *(falls back to `RPC_URL`)* | [KURU2](../../venues/market-data/kuru2.md#recording-and-development) |
 | `crystal_recorder` | `CRYSTAL_RPC_HTTP_URL` *(falls back to `RPC_URL`)* | [Crystal](../../venues/market-data/crystal.md#recording-and-development) |
+| `pendle_recorder` | Per-chain (`RPC_URL` on Monad) | [PENDLE](../../venues/market-data/pendle.md#recording-and-development) |
 | `slipstream_recorder` | `BASE_RPC_URL` or `ELYSIUM_RPC_URL` | [SLIPSTREAM](../../venues/market-data/slipstream.md#recording-and-development) |
 | `univ3_recorder` | Per-chain (`RPC_URL` on Monad; `ETHEREUM_RPC_URL`, `BASE_RPC_URL`, `ARBITRUM_RPC_URL`, `HYPEREVM_RPC_URL`, `ELYSIUM_RPC_URL`) | [UNIV3](../../venues/market-data/univ3.md#recording-and-development) |
 | `univ4_recorder` | Per-chain (`RPC_URL` on Monad; `ETHEREUM_RPC_URL`, `BASE_RPC_URL`, `ARBITRUM_RPC_URL`, `HYPEREVM_RPC_URL`, `ELYSIUM_RPC_URL`) | [UNIV4](../../venues/market-data/univ4.md#recording-and-development) |
@@ -215,10 +216,10 @@ variables work identically across all five on-chain recorders:
    window-boundary `OnchainVenue::verify` reads every `SEGMENT_SECONDS` window
    (default 15 minutes).
 3. **Fan out to multiple venues:** start `kuru2_recorder`, `crystal_recorder`,
-   `slipstream_recorder`, `univ3_recorder`, and `univ4_recorder` (for the same chain)
-   all pointing at the same `ONCHAIN_EVENT_STREAM_URL`. One listener process
-   serves every venue on that chain; each recorder filters incoming block logs
-   locally for its own contracts and topics.
+   `pendle_recorder`, `slipstream_recorder`, `univ3_recorder`, and `univ4_recorder`
+   (for the same chain) all pointing at the same `ONCHAIN_EVENT_STREAM_URL`. One
+   listener process serves every venue on that chain; each recorder filters
+   incoming block logs locally for its own contracts and topics.
 
 ## Wire Protocol Reference (`schema_version: 1`)
 

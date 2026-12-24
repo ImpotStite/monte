@@ -93,9 +93,9 @@ Rules to remember when handling instrument IDs in code:
   `SPY` alone can refer to a different market.
 - **Perpetual suffix `P`:** perpetual symbols normally end in `P` (`BINANCE.BTCUSDT`
   is spot; `BINANCE.BTCUSDTP` is perpetual). The `P` is part of the symbol.
-  Hyperliquid HIP-4 outcomes under the `OUTCOME.` namespace are never
-  perpetuals even when a side label ends in `P` (for example,
-  `HYPERLIQUID.OUTCOME.70373_NOP`).
+  `PENDLE.`, `PENDLELOB.`, and `POLYMARKET.` instruments, and Hyperliquid HIP-4
+  outcomes under the `OUTCOME.` namespace, are never perpetuals even when a
+  symbol or side label ends in `P` (for example, `HYPERLIQUID.OUTCOME.70373_NOP`).
 - **Never use venue display names or legacy aliases:** always write canonical
   IDs in Signals, Strategies, and CLI flags — not `BTC/USD`, `BTC-USDT-SWAP`,
   or the retired `KURU` alias.

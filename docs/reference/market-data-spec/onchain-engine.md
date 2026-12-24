@@ -171,7 +171,8 @@ patterns, and error troubleshooting, see the
   may go without delivering a complete frame (including `Heartbeat`) before
   failing fast.
 - **Scope:** shared across all on-chain recorders (`kuru2_recorder`,
-  `crystal_recorder`, `slipstream_recorder`, `univ3_recorder`, `univ4_recorder`) in
+  `crystal_recorder`, `pendle_recorder`, `slipstream_recorder`, `univ3_recorder`,
+  `univ4_recorder`) in
   follow mode (`END_BLOCK` omitted). When `ONCHAIN_EVENT_STREAM_URL` is unset,
   behavior is identical to the default `monadNewHeads` + JSON-RPC path. Bounded
   backfills ignore `ONCHAIN_EVENT_STREAM_URL` and log a notice when it is set.
