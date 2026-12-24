@@ -12,6 +12,8 @@ pub(crate) mod engine;
 pub(crate) mod event_stream;
 pub(crate) mod files;
 pub(crate) mod live;
+#[cfg(any(test, feature = "mip16-backfill"))]
+pub(crate) mod mip16;
 pub(crate) mod proposed_logs;
 pub(crate) mod resolve;
 pub(crate) mod run;

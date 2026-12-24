@@ -510,7 +510,7 @@ impl<V: OnchainVenue> Engine<V> {
             }
             let (from, to) = (
                 self.next_block,
-                end.min(self.next_block + settings.batch - 1),
+                end.min(self.next_block + source.batch_blocks(settings.batch) - 1),
             );
             // Warm the headers this batch will ask for (e.g., boundary
             // search) so they cost one request rather than one each.

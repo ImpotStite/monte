@@ -264,6 +264,9 @@ These apply to every on-chain recorder run with `END_BLOCK`:
   any 5xx, transport faults), backing off from 250 ms to 32 s over nine
   attempts. A 4xx or JSON-RPC error, such as `block range too large`, is not
   retried. `BATCH_BLOCKS` (default 100) sets the `eth_getLogs` span.
+  A recorder built with `--features mip16-backfill` reads a bounded backfill's
+  logs and headers through MIP-16 (`eth_queryLogs`, `eth_queryBlocks`) instead,
+  where the server sizes the pages and `BATCH_BLOCKS` does not apply.
 - A failed publish can leave a hidden `.partial` file. Inspect it before
   removing it and retrying.
 

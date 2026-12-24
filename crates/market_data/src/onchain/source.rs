@@ -17,6 +17,13 @@ pub(crate) trait LogSource {
     async fn logs(&self, filters: &[JsonValue], from: u64, to: u64) -> Result<Vec<RpcLog>>;
     async fn block(&self, number: u64) -> Result<BlockRef>;
 
+    /// Blocks the engine should read at once, given the configured
+    /// `BATCH_BLOCKS`. A source that `eth_getLogs` range caps do not bind may
+    /// choose its own.
+    fn batch_blocks(&self, configured: u64) -> u64 {
+        configured
+    }
+
     /// Warm the header cache for `[from, to]`, which the engine is about to
     /// walk.
     ///
@@ -93,11 +100,11 @@ pub(crate) fn log_position(log: &RpcLog) -> (u64, u64, u64) {
     )
 }
 
-const BLOCK_CACHE_LIMIT: usize = 4_096;
+pub(super) const BLOCK_CACHE_LIMIT: usize = 4_096;
 /// `eth_getLogs` requests one call to [`RpcLogSource::logs`] keeps in flight.
 /// Every production venue has at most a handful of filters; the cap only keeps
 /// a venue with many markets from bursting past an RPC rate limit.
-const MAX_CONCURRENT_LOG_REQUESTS: usize = 8;
+pub(super) const MAX_CONCURRENT_LOG_REQUESTS: usize = 8;
 /// Headers per batched request. Providers cap how many calls one JSON-RPC
 /// batch may carry, and `BATCH_BLOCKS` is 100 in production, so a batch is
 /// normally a single request.

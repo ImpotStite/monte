@@ -185,6 +185,15 @@ pub(crate) async fn run<V: OnchainVenue>(
     config: &RunConfig,
     publisher: &str,
 ) -> Result<()> {
+    #[cfg(feature = "mip16-backfill")]
+    if config.end.is_some() {
+        eprintln!(
+            "{}: reading backfill logs and headers via MIP-16",
+            venue.exchange()
+        );
+        let source = super::mip16::Mip16LogSource::new(rpc.clone());
+        return run_with_source(venue, &source, rpc, config, publisher).await;
+    }
     let source = RpcLogSource::new(rpc.clone());
     run_with_source(venue, &source, rpc, config, publisher).await
 }
