@@ -5964,6 +5964,229 @@ fn request_totals_validate_lookahead() {
 }
 
 #[test]
+fn lighter_unreported_rejection_routes_cancel_and_replace_on_original_key() {
+    const MS: Timestamp = 1_000_000;
+    const INSTRUMENT: &str = "LIGHTER.BTCUSDCP";
+    for (split_maker_taker, advance_before_poll) in [(false, false), (true, false), (true, true)] {
+        let mut simulator = OrderBookExchangeSimulator::new(
+            INSTRUMENT,
+            OrderBookExchangeSimulatorConfig {
+                split_maker_taker,
+                ..OrderBookExchangeSimulatorConfig::new(5, 6)
+            },
+        );
+        simulator.on_book_snapshot(&BookSnapshot {
+            instrument: INSTRUMENT.into(),
+            timestamp: 0,
+            bids: vec![],
+            asks: vec![monte_core::BookLevel::new(100.0, 10.0).into()],
+            curves: None,
+        });
+        simulator
+            .submit(SubmitOrderRequest {
+                timestamp: 0,
+                post_only: true,
+                ..submit_request("parent", INSTRUMENT, Side::Buy)
+            })
+            .unwrap();
+        simulator.advance_to(5 * MS);
+        assert!(simulator.poll_events_until(3 * MS).is_empty());
+
+        // The venue rejected the crossing bid at 5 ms. The strategy has only
+        // reached 3 ms and sent a taker request due at 147 ms.
+        simulator
+            .submit(SubmitOrderRequest {
+                timestamp: 2 * MS,
+                ..submit_request("taker", INSTRUMENT, Side::Buy)
+            })
+            .unwrap();
+        let parent = GenericCancel::new("parent", None);
+        let replace = GenericReplace::new(
+            parent.clone(),
+            GenericOrder::new("child", Side::Buy, 99.0, 1.0),
+        );
+        let expected = if split_maker_taker { 9 } else { 147 } * MS;
+        let cancel = simulator.cancel_generic(3 * MS, parent.clone()).unwrap();
+        assert_eq!(cancel.visible_timestamp, expected);
+        if split_maker_taker {
+            assert!(
+                simulator
+                    .replace_generic(3 * MS, replace.clone(), false)
+                    .is_err()
+            );
+        }
+        let modify = simulator.replace_generic(3 * MS, replace, true).unwrap();
+        assert_eq!(modify.visible_timestamp, expected);
+        // The venue may already have rejected the cancel when the strategy
+        // receives the original rejection. Both polling orders must agree.
+        if advance_before_poll {
+            simulator.advance_to(expected);
+        }
+        assert!(matches!(
+            simulator.poll_events_until(5 * MS).as_slice(),
+            [OrderEvent::Rejected { .. }]
+        ));
+        // Once delivered, the same parent is rejected locally.
+        simulator.cancel_generic(6 * MS, parent).unwrap();
+        assert!(matches!(
+            simulator.poll_events_until(6 * MS).as_slice(),
+            [OrderEvent::CancelRejected { timestamp, .. }] if *timestamp == 6 * MS
+        ));
+        if !advance_before_poll {
+            simulator.advance_to(expected - 1);
+            assert!(simulator.poll_events().is_empty());
+            simulator.advance_to(expected);
+        }
+        let events = simulator.poll_events();
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    ..,
+                    OrderEvent::CancelRejected { timestamp, .. },
+                    OrderEvent::Rejected { internal_order_id, timestamp: modified, .. },
+                ] if *timestamp == expected && *modified == expected
+                    && internal_order_id.as_str() == "child"
+            ),
+            "{events:?}"
+        );
+    }
+}
+
+#[test]
+fn lighter_duplicate_taker_submit_preserves_live_maker_route() {
+    check_lighter_duplicate_route(false);
+}
+
+#[test]
+fn lighter_maker_arriving_before_an_earlier_duplicate_taker_uses_maker_key() {
+    check_lighter_duplicate_route(true);
+}
+
+fn check_lighter_duplicate_route(taker_sent_first: bool) {
+    const MS: Timestamp = 1_000_000;
+    let instrument = "LIGHTER.BTCUSDCP";
+    let mut simulator = OrderBookExchangeSimulator::new(
+        instrument,
+        OrderBookExchangeSimulatorConfig {
+            split_maker_taker: true,
+            ..OrderBookExchangeSimulatorConfig::new(5, 6)
+        },
+    );
+    simulator.on_book_snapshot(&BookSnapshot::new(
+        0,
+        instrument,
+        vec![FeedBookLevel::aggregate(99.0, 1.0)],
+        vec![FeedBookLevel::aggregate(101.0, 1.0)],
+    ));
+    let taker = GenericOrder::new("maker", Side::Buy, 100.0, 1.0);
+    if taker_sent_first {
+        simulator.submit_generic(0, taker.clone()).unwrap();
+    }
+    simulator
+        .submit(SubmitOrderRequest {
+            timestamp: MS,
+            post_only: true,
+            ..submit_request("maker", instrument, Side::Buy)
+        })
+        .unwrap();
+    simulator.advance_to(6 * MS);
+    if !taker_sent_first {
+        simulator.submit_generic(6 * MS, taker).unwrap();
+    }
+    simulator.advance_to(151 * MS);
+    assert!(matches!(
+        simulator.poll_events().as_slice(),
+        [OrderEvent::Accepted { .. }, OrderEvent::Rejected { reason, .. }]
+            if *reason == RejectReason::DuplicateSimulatedOrder.execution_reason()
+    ));
+
+    // The taker key is busy until 297 ms. The maker can still cancel at 159 ms.
+    simulator
+        .submit_generic(152 * MS, GenericOrder::new("next", Side::Buy, 100.0, 1.0))
+        .unwrap();
+    let cancel = simulator
+        .cancel_generic(153 * MS, GenericCancel::new("maker", None))
+        .unwrap();
+    assert_eq!(cancel.visible_timestamp, 159 * MS);
+    simulator.advance_to(159 * MS);
+    assert!(matches!(
+        simulator.poll_events().as_slice(),
+        [OrderEvent::CancelAccepted { .. }]
+    ));
+}
+
+#[test]
+fn lighter_polling_unknown_cancel_does_not_erase_a_later_submit() {
+    const MS: Timestamp = 1_000_000;
+    let mut simulator = OrderBookExchangeSimulator::new(
+        "LIGHTER.BTCUSDCP",
+        OrderBookExchangeSimulatorConfig::new(5, 6),
+    );
+    let cancel = GenericCancel::new("later", None);
+    simulator.cancel_generic(0, cancel.clone()).unwrap();
+    let submit = simulator
+        .submit_generic(MS, GenericOrder::new("later", Side::Buy, 100.0, 1.0))
+        .unwrap();
+    assert!(matches!(
+        simulator.poll_events_until(MS).as_slice(),
+        [OrderEvent::CancelRejected { .. }]
+    ));
+    let queued = simulator.cancel_generic(2 * MS, cancel).unwrap();
+    assert_eq!(queued.visible_timestamp, submit.visible_timestamp);
+    simulator.advance_to(submit.visible_timestamp);
+    assert!(matches!(
+        simulator.poll_events().as_slice(),
+        [OrderEvent::Accepted { .. }, OrderEvent::CancelAccepted { .. }]
+    ));
+}
+
+#[test]
+fn lighter_split_keys_keep_taker_route_until_delayed_fill_is_delivered() {
+    const MS: Timestamp = 1_000_000;
+    let instrument = "LIGHTER.BTCUSDCP";
+    let mut simulator = OrderBookExchangeSimulator::new(
+        instrument,
+        OrderBookExchangeSimulatorConfig {
+            split_maker_taker: true,
+            ..OrderBookExchangeSimulatorConfig::new(5, 6).with_fill_delta_vs_md_ms(10)
+        },
+    );
+    simulator.on_book_snapshot(&BookSnapshot::new(
+        0,
+        instrument,
+        vec![FeedBookLevel::aggregate(99.0, 1.0)],
+        vec![FeedBookLevel::aggregate(100.0, 1.0)],
+    ));
+    simulator
+        .submit_generic(0, GenericOrder::new("filled", Side::Buy, 100.0, 1.0))
+        .unwrap();
+    simulator.advance_to(145 * MS);
+    assert!(matches!(
+        simulator.poll_events().as_slice(),
+        [OrderEvent::Accepted { .. }]
+    ));
+
+    let earlier = simulator
+        .submit_generic(146 * MS, GenericOrder::new("next", Side::Buy, 99.0, 1.0))
+        .unwrap();
+    let cancel = GenericCancel::new("filled", None);
+    let queued = simulator.cancel_generic(147 * MS, cancel.clone()).unwrap();
+    assert_eq!(queued.visible_timestamp, earlier.visible_timestamp);
+    simulator.advance_to(155 * MS);
+    assert!(matches!(
+        simulator.poll_events().as_slice(),
+        [OrderEvent::Filled { .. }]
+    ));
+
+    // Neither a delivered fill nor an unpolled local rejection establishes a route.
+    for at in [156, 157] {
+        simulator.cancel_generic(at * MS, cancel.clone()).unwrap();
+    }
+    assert_eq!(simulator.poll_events().len(), 2);
+}
+
+#[test]
 fn lighter_premium_defaults_apply_140ms_taker_speed_bump_and_fifo_blocking() {
     check_lighter_cancel_timing(false);
 }

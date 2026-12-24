@@ -63,10 +63,18 @@ struct PendingReplace {
 }
 
 #[derive(Clone, Debug)]
+struct QueuedOrderEvent {
+    event: OrderEvent,
+    /// Once the order leaves the venue, its terminal event carries the key
+    /// needed to route requests until the strategy receives that event.
+    terminal_post_only: Option<bool>,
+}
+
+#[derive(Clone, Debug)]
 struct PendingOrderEvent {
     visible_timestamp: Timestamp,
     sequence: u64,
-    event: OrderEvent,
+    queued: QueuedOrderEvent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,7 +202,7 @@ pub struct OrderBookExchangeSimulator {
     real_orders: BTreeMap<OrderId, RealOrderState>,
     real_order_aggressed_sizes: BTreeMap<OrderId, f64>,
     simulated_only_real_orders: BTreeSet<OrderId>,
-    events: VecDeque<OrderEvent>,
+    events: VecDeque<QueuedOrderEvent>,
     retain_logs: bool,
     submitted_order_count: usize,
     fill_count: usize,
@@ -395,7 +403,11 @@ impl OrderBookExchangeSimulator {
     ) -> Result<SimulatedCancelRequest, ExecutionError> {
         let latency_ns = self.config.cancel_latency_ns(self.lighter_account_type);
         let route = self.order_post_only(&cancel.local_order_id);
-        let reaches_venue = route.is_some() || self.has_unreported_event(&cancel.local_order_id);
+        let reaches_venue = route.is_some()
+            || (self.lighter_account_type.is_none()
+                && self
+                    .unreported_order_event(&cancel.local_order_id)
+                    .is_some());
         let visible_timestamp = if let Some(post_only) = route {
             self.schedule_visible_timestamp(timestamp, latency_ns, post_only)
         } else {
@@ -433,12 +445,15 @@ impl OrderBookExchangeSimulator {
                         reject_reason,
                     ));
             }
-            self.events.push_back(OrderEvent::CancelRejected {
-                timestamp,
-                internal_order_id: cancel.local_order_id,
-                reason: reject_reason.execution_reason(),
-                transaction_hash: None,
-            });
+            self.emit(
+                OrderEvent::CancelRejected {
+                    timestamp,
+                    internal_order_id: cancel.local_order_id,
+                    reason: reject_reason.execution_reason(),
+                    transaction_hash: None,
+                },
+                None,
+            );
         }
         Ok(request)
     }
@@ -479,7 +494,10 @@ impl OrderBookExchangeSimulator {
         let can_replace = parent_visible.is_some()
             || self
                 .live_orders
-                .contains_key(&replace.parent.local_order_id);
+                .contains_key(&replace.parent.local_order_id)
+            || self
+                .unreported_order_event(&replace.parent.local_order_id)
+                .is_some();
         let visible_timestamp = if can_replace {
             self.schedule_visible_timestamp(timestamp, latency_ns, post_only)
                 .max(parent_visible.unwrap_or_default())
@@ -504,7 +522,7 @@ impl OrderBookExchangeSimulator {
                     &replace,
                 ));
         }
-        if can_replace || self.has_unreported_event(&replace.parent.local_order_id) {
+        if can_replace {
             let sequence = self.next_sequence();
             let kalshi_remaining = self
                 .live_orders
@@ -527,7 +545,7 @@ impl OrderBookExchangeSimulator {
                 post_only,
             });
         } else {
-            self.reject_replace_with_gone_parent(timestamp, &replace);
+            self.reject_replace_with_gone_parent(timestamp, &replace, None);
         }
         Ok(request)
     }
@@ -540,7 +558,7 @@ impl OrderBookExchangeSimulator {
         }
         self.events
             .iter()
-            .fold(observed, |position, event| match event {
+            .fold(observed, |position, queued| match &queued.event {
                 OrderEvent::Filled {
                     side: Side::Buy,
                     quantity,
@@ -555,13 +573,58 @@ impl OrderBookExchangeSimulator {
             })
     }
 
+    fn emit(&mut self, event: OrderEvent, terminal_post_only: Option<bool>) {
+        self.events.push_back(QueuedOrderEvent {
+            event,
+            terminal_post_only,
+        });
+    }
+
+    fn emit_cancel_accepted(
+        &mut self,
+        timestamp: Timestamp,
+        internal_order_id: InternalOrderId,
+        post_only: bool,
+    ) {
+        self.emit(
+            OrderEvent::CancelAccepted {
+                timestamp,
+                internal_order_id,
+                transaction_hash: None,
+            },
+            Some(post_only),
+        );
+    }
+
+    fn emit_fill_or_expiry(
+        &mut self,
+        timestamp: Timestamp,
+        event: OrderEvent,
+        terminal_post_only: Option<bool>,
+    ) {
+        let visible_timestamp = event.timestamp();
+        if visible_timestamp <= timestamp {
+            self.emit(event, terminal_post_only);
+        } else {
+            let sequence = self.next_sequence();
+            self.pending_order_events.push(PendingOrderEvent {
+                visible_timestamp,
+                sequence,
+                queued: QueuedOrderEvent {
+                    event,
+                    terminal_post_only,
+                },
+            });
+        }
+    }
+
     /// Every event emitted so far, each stamped when the strategy receives
     /// it.
     pub fn poll_events(&mut self) -> Vec<OrderEvent> {
         let delay = self.config.response_latency_ns();
         self.events
             .drain(..)
-            .map(|event| received_after(event, delay))
+            .map(|queued| received_after(queued.event, delay))
             .collect()
     }
 
@@ -579,7 +642,7 @@ impl OrderBookExchangeSimulator {
         let delay = self.config.response_latency_ns();
         self.events
             .iter()
-            .any(|event| event.timestamp().saturating_add(delay) <= timestamp)
+            .any(|queued| queued.event.timestamp().saturating_add(delay) <= timestamp)
     }
 
     /// First activation or response delivery. Responses can be queued out of order.
@@ -588,7 +651,7 @@ impl OrderBookExchangeSimulator {
         let activation = self.next_due_action(Timestamp::MAX).map(|(_, (ts, _))| ts);
         self.events
             .iter()
-            .map(|event| event.timestamp().saturating_add(delay))
+            .map(|queued| queued.event.timestamp().saturating_add(delay))
             .chain(activation)
             .min()
     }
@@ -608,11 +671,11 @@ impl OrderBookExchangeSimulator {
         let delay = self.config.response_latency_ns();
         let mut due = Vec::new();
         let mut pending = VecDeque::new();
-        while let Some(event) = self.events.pop_front() {
-            if event.timestamp().saturating_add(delay) <= timestamp {
-                due.push(received_after(event, delay));
+        while let Some(queued) = self.events.pop_front() {
+            if queued.event.timestamp().saturating_add(delay) <= timestamp {
+                due.push(received_after(queued.event, delay));
             } else {
-                pending.push_back(event);
+                pending.push_back(queued);
             }
         }
         self.events = pending;
@@ -637,7 +700,7 @@ impl OrderBookExchangeSimulator {
                 }
                 DueAction::OrderEvent(event_index) => {
                     let pending = self.pending_order_events.remove(event_index);
-                    self.events.push_back(pending.event);
+                    self.events.push_back(pending.queued);
                 }
             }
         }
@@ -1413,21 +1476,15 @@ impl OrderBookExchangeSimulator {
             transaction_hash: None,
             left_book: false,
         };
-        if visible_timestamp <= timestamp {
-            self.events.push_back(fill_event);
-        } else {
-            let sequence = self.next_sequence();
-            self.pending_order_events.push(PendingOrderEvent {
-                visible_timestamp,
-                sequence,
-                event: fill_event,
-            });
-        }
-        if fully_filled {
-            self.live_orders.remove(local_order_id);
+        let terminal_post_only = if fully_filled {
+            let order = self.live_orders.remove(local_order_id).unwrap();
             self.filled_orders.insert(local_order_id.clone());
             self.remove_pending_cancels_for(local_order_id);
-        }
+            Some(order.post_only)
+        } else {
+            None
+        };
+        self.emit_fill_or_expiry(timestamp, fill_event, terminal_post_only);
         fill_quantity
     }
 
@@ -1565,12 +1622,16 @@ impl OrderBookExchangeSimulator {
                     reject_reason,
                 ));
             }
-            self.events.push_back(OrderEvent::Rejected {
-                timestamp: pending.visible_timestamp,
-                internal_order_id: order.local_order_id.clone(),
-                reason: reject_reason.execution_reason(),
-                transaction_hash: None,
-            });
+            self.emit(
+                OrderEvent::Rejected {
+                    timestamp: pending.visible_timestamp,
+                    internal_order_id: order.local_order_id.clone(),
+                    reason: reject_reason.execution_reason(),
+                    transaction_hash: None,
+                },
+                (reject_reason != RejectReason::DuplicateSimulatedOrder)
+                    .then_some(pending.post_only),
+            );
             if reject_reason != RejectReason::DuplicateSimulatedOrder {
                 self.remove_pending_cancels_for(&order.local_order_id);
             }
@@ -1629,12 +1690,15 @@ impl OrderBookExchangeSimulator {
         let local_order_id = pending.order.local_order_id.clone();
         self.live_orders
             .insert(pending.order.local_order_id.clone(), order);
-        self.events.push_back(OrderEvent::Accepted {
-            timestamp: pending.visible_timestamp,
-            internal_order_id: pending.order.local_order_id.clone(),
-            venue_order_id: exchange_order_id,
-            transaction_hash: None,
-        });
+        self.emit(
+            OrderEvent::Accepted {
+                timestamp: pending.visible_timestamp,
+                internal_order_id: pending.order.local_order_id.clone(),
+                venue_order_id: exchange_order_id,
+                transaction_hash: None,
+            },
+            None,
+        );
         self.match_crossing_order(pending.visible_timestamp, &local_order_id, pending.held);
         if pending.immediate_or_cancel {
             self.expire_ioc_remainder(pending.visible_timestamp, &local_order_id);
@@ -1678,11 +1742,7 @@ impl OrderBookExchangeSimulator {
                                 Some(&maker),
                             ));
                     }
-                    self.events.push_back(OrderEvent::CancelAccepted {
-                        timestamp,
-                        internal_order_id: id,
-                        transaction_hash: None,
-                    });
+                    self.emit_cancel_accepted(timestamp, id, maker.post_only);
                 }
             }
             let fill = match self.queue_model {
@@ -1754,16 +1814,7 @@ impl OrderBookExchangeSimulator {
             internal_order_id: local_order_id.clone(),
             transaction_hash: None,
         };
-        if visible_timestamp <= timestamp {
-            self.events.push_back(event);
-        } else {
-            let sequence = self.next_sequence();
-            self.pending_order_events.push(PendingOrderEvent {
-                visible_timestamp,
-                sequence,
-                event,
-            });
-        }
+        self.emit_fill_or_expiry(timestamp, event, Some(order.post_only));
     }
 
     fn next_crossed_real_order(
@@ -1947,11 +1998,11 @@ impl OrderBookExchangeSimulator {
                         &pending_submission.order,
                     ));
             }
-            self.events.push_back(OrderEvent::CancelAccepted {
-                timestamp: pending.visible_timestamp,
-                internal_order_id: pending.cancel.local_order_id,
-                transaction_hash: None,
-            });
+            self.emit_cancel_accepted(
+                pending.visible_timestamp,
+                pending.cancel.local_order_id,
+                pending_submission.post_only,
+            );
             return;
         }
 
@@ -1964,11 +2015,11 @@ impl OrderBookExchangeSimulator {
                         Some(&order),
                     ));
             }
-            self.events.push_back(OrderEvent::CancelAccepted {
-                timestamp: pending.visible_timestamp,
-                internal_order_id: pending.cancel.local_order_id,
-                transaction_hash: None,
-            });
+            self.emit_cancel_accepted(
+                pending.visible_timestamp,
+                pending.cancel.local_order_id,
+                order.post_only,
+            );
         } else {
             let reject_reason =
                 self.gone_order_cancel_reject_reason(&pending.cancel.local_order_id);
@@ -1981,12 +2032,15 @@ impl OrderBookExchangeSimulator {
                         reject_reason,
                     ));
             }
-            self.events.push_back(OrderEvent::CancelRejected {
-                timestamp: pending.visible_timestamp,
-                internal_order_id: pending.cancel.local_order_id,
-                reason: reject_reason.execution_reason(),
-                transaction_hash: None,
-            });
+            self.emit(
+                OrderEvent::CancelRejected {
+                    timestamp: pending.visible_timestamp,
+                    internal_order_id: pending.cancel.local_order_id,
+                    reason: reject_reason.execution_reason(),
+                    transaction_hash: None,
+                },
+                None,
+            );
         }
     }
 
@@ -1996,7 +2050,7 @@ impl OrderBookExchangeSimulator {
         let replace = pending.replace;
         let replacement = replace.replacement();
         let Some(parent) = self.live_orders.get(&replace.parent.local_order_id) else {
-            self.reject_replace_with_gone_parent(timestamp, &replace);
+            self.reject_replace_with_gone_parent(timestamp, &replace, Some(pending.post_only));
             return;
         };
         let remaining_size = pending.kalshi_remaining.unwrap_or(replace.order.size);
@@ -2024,11 +2078,10 @@ impl OrderBookExchangeSimulator {
             }
             if self.capabilities.rejected_modify_keeps_parent {
                 self.remove_pending_cancels_for(&replacement.child);
-                self.events.extend(replacement.rejected(
-                    timestamp,
-                    reject_reason.execution_reason(),
-                    None,
-                ));
+                let [parent_event, child_event] =
+                    replacement.rejected(timestamp, reject_reason.execution_reason(), None);
+                self.emit(parent_event, None);
+                self.emit(child_event, Some(pending.post_only));
             } else {
                 let parent = self.live_orders.remove(&replace.parent.local_order_id);
                 self.remove_pending_cancels_for(&replace.parent.local_order_id);
@@ -2041,11 +2094,13 @@ impl OrderBookExchangeSimulator {
                             parent.as_ref(),
                         ));
                 }
-                self.events.extend(replacement.canceled_without_child(
+                let [parent_event, child_event] = replacement.canceled_without_child(
                     timestamp,
                     reject_reason.execution_reason(),
                     None,
-                ));
+                );
+                self.emit(parent_event, parent.map(|order| order.post_only));
+                self.emit(child_event, Some(pending.post_only));
             }
             return;
         }
@@ -2082,8 +2137,9 @@ impl OrderBookExchangeSimulator {
             self.order_log
                 .push(SimulatedOrderLogRecord::replace_accepted(timestamp, &order));
         }
-        self.events
-            .extend(replacement.accepted(timestamp, exchange_order_id, None));
+        let [canceled, accepted] = replacement.accepted(timestamp, exchange_order_id, None);
+        self.emit(canceled, Some(parent.post_only));
+        self.emit(accepted, None);
         if exhausted {
             self.remove_pending_cancels_for(&replacement.child);
             if self.retain_logs {
@@ -2093,18 +2149,26 @@ impl OrderBookExchangeSimulator {
                     "amend_count_reached",
                 ));
             }
-            self.events.push_back(OrderEvent::Expired {
-                timestamp,
-                internal_order_id: replacement.child,
-                transaction_hash: None,
-            });
+            self.emit(
+                OrderEvent::Expired {
+                    timestamp,
+                    internal_order_id: replacement.child,
+                    transaction_hash: None,
+                },
+                Some(pending.post_only),
+            );
             return;
         }
         self.live_orders.insert(replacement.child.clone(), order);
         self.match_crossing_order(timestamp, &replacement.child, false);
     }
 
-    fn reject_replace_with_gone_parent(&mut self, timestamp: Timestamp, replace: &GenericReplace) {
+    fn reject_replace_with_gone_parent(
+        &mut self,
+        timestamp: Timestamp,
+        replace: &GenericReplace,
+        terminal_post_only: Option<bool>,
+    ) {
         self.remove_pending_cancels_for(&replace.order.local_order_id);
         if self.retain_logs {
             self.order_log
@@ -2114,8 +2178,10 @@ impl OrderBookExchangeSimulator {
                     RejectReason::ReplacedOrderGone,
                 ));
         }
-        self.events
-            .push_back(replace.replacement().parent_gone(timestamp, None));
+        self.emit(
+            replace.replacement().parent_gone(timestamp, None),
+            terminal_post_only,
+        );
     }
 
     /// A cancel of the new order that arrives before its replace: the replace
@@ -2138,11 +2204,7 @@ impl OrderBookExchangeSimulator {
                         Some(&parent),
                     ));
             }
-            self.events.push_back(OrderEvent::CancelAccepted {
-                timestamp,
-                internal_order_id: replacement.parent.clone(),
-                transaction_hash: None,
-            });
+            self.emit_cancel_accepted(timestamp, replacement.parent.clone(), parent.post_only);
         }
         if self.retain_logs {
             self.order_log
@@ -2151,11 +2213,7 @@ impl OrderBookExchangeSimulator {
                     &pending.replace.order,
                 ));
         }
-        self.events.push_back(OrderEvent::CancelAccepted {
-            timestamp,
-            internal_order_id: replacement.child,
-            transaction_hash: None,
-        });
+        self.emit_cancel_accepted(timestamp, replacement.child, pending.post_only);
     }
 
     fn next_due_action(&self, timestamp: Timestamp) -> Option<(DueAction, (Timestamp, u64))> {
@@ -2198,15 +2256,26 @@ impl OrderBookExchangeSimulator {
                     .find(|p| &p.replace.order.local_order_id == id)
                     .map(|p| p.post_only)
             })
+            .or_else(|| {
+                self.lighter_account_type?;
+                self.unreported_order_event(id)?.terminal_post_only
+            })
     }
 
-    /// Whether the strategy has yet to hear of an event for `id`. If that event
-    /// ended the order, the strategy can still cancel or modify it.
-    fn has_unreported_event(&self, id: &InternalOrderId) -> bool {
+    /// A Lighter request needs the key of an actual order. Only its terminal
+    /// event carries that key. Other venues accept any undelivered response.
+    fn unreported_order_event(&self, id: &InternalOrderId) -> Option<&QueuedOrderEvent> {
         self.events
             .iter()
-            .chain(self.pending_order_events.iter().map(|pending| &pending.event))
-            .any(|event| event.internal_order_id() == id)
+            .chain(
+                self.pending_order_events
+                    .iter()
+                    .map(|pending| &pending.queued),
+            )
+            .find(|queued| {
+                queued.event.internal_order_id() == id
+                    && (self.lighter_account_type.is_none() || queued.terminal_post_only.is_some())
+            })
     }
 
     fn remove_pending_submission(
