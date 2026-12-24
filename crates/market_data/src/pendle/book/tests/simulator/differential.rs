@@ -37,6 +37,32 @@ impl Reference {
         total.min(depth)
     }
 
+    /// Another swap took `taken` from the front of the curve, or put it back
+    /// there when negative.
+    fn advance(&mut self, taken: f64) {
+        // Earlier fills took the first free units of each slice.
+        for (capacity, used) in &mut self.slices {
+            let fill = self.fills.min(*capacity - *used);
+            *used += fill;
+            self.fills -= fill;
+        }
+        if self.slices.is_empty() {
+            self.slices.push((f64::INFINITY, self.fills));
+        }
+        self.fills = 0.0;
+        if taken < 0.0 {
+            self.slices.insert(0, (-taken, 0.0));
+        }
+        let mut taken = taken.max(0.0);
+        for (capacity, used) in &mut self.slices {
+            let gone = taken.min(*capacity);
+            *capacity -= gone;
+            *used = (*used - gone).max(0.0);
+            taken -= gone;
+        }
+        self.grid.clear();
+    }
+
     fn resize(&mut self, scale: f64) {
         let mut slices = Vec::new();
         let mut start = 0.0;
@@ -128,11 +154,11 @@ fn randomized_curve_sequences_match_prefix_accounting() {
                     next.total_lp = next.total_lp * num / den;
                 }
                 10 if !levels.is_empty() => {
-                    // A swap inferred from opposite reserve moves replaces the curve.
+                    // A swap inferred from opposite reserve moves shifts the curve.
                     next.total_pt -= WAD;
                     next.total_sy += WAD;
                     next.last_ln_implied_rate -= 1_000_000_000_000;
-                    oracle = Reference::default();
+                    oracle.advance(1.0);
                 }
                 11 => next.ln_fee_rate_root = 1_530_000_000_000_000,
                 _ => {} // time decay alone

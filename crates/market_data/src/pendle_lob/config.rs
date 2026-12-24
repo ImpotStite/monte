@@ -60,6 +60,8 @@ pub(super) struct InstrumentConfig {
     pub(super) room: String,
     pub(super) instrument_symbol: String,
     pub(super) market_dir: String,
+    /// Maturity in Unix nanoseconds. Pendle sends no book after it.
+    pub(super) expiry_ns: i64,
     pub(super) definition_json: String,
 }
 
@@ -155,6 +157,9 @@ impl InstrumentConfig {
             room: def.socket_room(),
             instrument_symbol: def.symbol().to_owned(),
             market_dir: def.market_dir(),
+            expiry_ns: i64::try_from(def.expiry)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(1_000_000_000),
             definition_json,
         })
     }
