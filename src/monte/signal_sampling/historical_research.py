@@ -766,17 +766,17 @@ class RemoteHistoricalResearchClient:
         if start is None or end is None:
             raise ValueError("remote simulation spec requires start_ns and end_ns")
 
-        job_id = _remote_simulation_job_id(payload)
+        strategy_payload = simulation_strategy_payload(simulation, payload)
+        payload["market_data_root"] = str(self.config.market_data_root)
+        job_id = _remote_simulation_job_id(payload, strategy_payload, self.config)
         remote_dir = _posix_join(str(self.config.remote_output_root), job_id)
         remote_spec_path = _posix_join(remote_dir, "simulation.json")
         remote_strategy_path = _posix_join(remote_dir, "strategy.json")
         remote_summary_path = _posix_join(remote_dir, "summary.json")
         remote_archive_path = _posix_join(remote_dir, "results.tar.gz")
-        strategy_payload = simulation_strategy_payload(simulation, payload)
         if strategy_payload is not None:
             payload["strategy_path"] = remote_strategy_path
             payload.pop("strategy", None)
-        payload["market_data_root"] = str(self.config.market_data_root)
         payload["output"] = _remote_output_dict(remote_dir, local_output.csvs)
 
         with tempfile.TemporaryDirectory(prefix="monte-remote-simulation-") as tmpdir:
@@ -880,15 +880,15 @@ class RemoteHistoricalResearchClient:
         if start is None or end is None:
             raise ValueError("remote simulation spec requires start_ns and end_ns")
 
-        job_id = _remote_simulation_job_id(payload)
+        strategy_payloads = simulation_case_strategy_payloads(simulation, payload)
+        payload["market_data_root"] = str(self.config.market_data_root)
+        job_id = _remote_simulation_job_id(payload, strategy_payloads, self.config)
         remote_dir = _posix_join(str(self.config.remote_output_root), job_id)
         remote_spec_path = _posix_join(remote_dir, "simulation.json")
         remote_summary_path = _posix_join(remote_dir, "summary.json")
         remote_archive_path = _posix_join(remote_dir, "results.tar.gz")
         remote_case_dirs = _remote_simulation_case_dirs(payload)
-        strategy_payloads = simulation_case_strategy_payloads(simulation, payload)
 
-        payload["market_data_root"] = str(self.config.market_data_root)
         for case in payload["strategy_cases"]:
             name = _simulation_case_name(case)
             remote_case_dir = _posix_join(remote_dir, remote_case_dirs[name])
@@ -1536,7 +1536,26 @@ def _remote_sampling_job_id(spec: JsonObject) -> str:
     return digest
 
 
-def _remote_simulation_job_id(spec: JsonObject) -> str:
+def _remote_simulation_job_id(
+    spec: JsonObject, strategies: Any, config: RemoteHistoricalResearchConfig
+) -> str:
+    """Name the run's folder on the host.
+
+    Runs of one instrument and window can overlap, so the name covers the whole
+    spec, the strategies it may only name by path, and the market data
+    settings passed separately to the replay command.
+    """
+    fallback_root = config.fallback_market_data_root
+    digest = canonical_json_digest(
+        {
+            "spec": spec,
+            "strategies": strategies,
+            "colo": config.colo,
+            "fallback_colos": config.fallback_colos,
+            "fallback_market_data_root": str(fallback_root) if fallback_root is not None else None,
+        },
+        15,
+    )
     simulator = spec.get("simulator")
     instrument = None
     if isinstance(simulator, dict):
@@ -1545,9 +1564,8 @@ def _remote_simulation_job_id(spec: JsonObject) -> str:
         safe_instrument = _safe_remote_name(instrument)
         return (
             f"simulation_{safe_instrument}_"
-            f"{spec.get('start_ns')}_{spec.get('end_ns')}"
+            f"{spec.get('start_ns')}_{spec.get('end_ns')}_{digest}"
         )
-    digest = canonical_json_digest(spec, 15)
     return f"simulation_{digest}"
 
 
