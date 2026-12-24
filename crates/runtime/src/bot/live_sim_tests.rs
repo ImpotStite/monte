@@ -1596,3 +1596,69 @@ fn kalshi_live_sim_parent_fill_before_amend_ack_leaves_no_phantom_order() {
     assert_eq!(order.filled_quantity, 2.);
     assert!(!order.is_open());
 }
+
+#[test]
+fn live_sim_config_accepts_level_queue_models_and_rejects_contradictions() {
+    // Valid risk_averse without exponent.
+    let _runtime = build_sim_runtime(
+        lighter_runtime_config_json(),
+        Some(
+            r#"{
+                "simulators": [{
+                    "instrument": "LIGHTER.ETHUSDCP",
+                    "submit_latency_ms": 10,
+                    "cancel_latency_ms": 10,
+                    "level_queue_model": "risk_averse"
+                }]
+            }"#,
+        ),
+    );
+    // Valid explicit power with custom exponent.
+    let _runtime = build_sim_runtime(
+        lighter_runtime_config_json(),
+        Some(
+            r#"{
+                "simulators": [{
+                    "instrument": "LIGHTER.ETHUSDCP",
+                    "submit_latency_ms": 10,
+                    "cancel_latency_ms": 10,
+                    "level_queue_model": "power",
+                    "level_cancel_ahead_exponent": 3.0
+                }]
+            }"#,
+        ),
+    );
+    // Reject risk_averse combined with explicit level_cancel_ahead_exponent.
+    let mut config = RuntimeConfig::from_json(lighter_runtime_config_json()).unwrap();
+    config
+        .strategy
+        .pnl_monitor_params
+        .pnl_mark_resume_delay_seconds = Some(0.0);
+    let config = isolate_live_sim_config(&config).unwrap();
+    let sim_path = write_temp_sim_config(
+        "bad-queue-model",
+        r#"{
+            "simulators": [{
+                "instrument": "LIGHTER.ETHUSDCP",
+                "submit_latency_ms": 10,
+                "cancel_latency_ms": 10,
+                "level_queue_model": "risk_averse",
+                "level_cancel_ahead_exponent": 2.0
+            }]
+        }"#,
+    );
+    let sink = open_post_trade_sink(&config, &test_output()).unwrap();
+    let err = match live_sim_runtime(
+        &config,
+        sink,
+        Some(sim_path.as_path()),
+        &SignalRegistry::with_builtins(),
+    ) {
+        Ok(_) => panic!("expected error for risk_averse with explicit exponent"),
+        Err(err) => err.to_string(),
+    };
+    if let Some(dir) = sim_path.parent() {
+        let _ = fs::remove_dir_all(dir);
+    }
+    assert!(err.contains("risk_averse"), "{err}");
+}

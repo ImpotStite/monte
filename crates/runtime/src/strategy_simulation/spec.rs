@@ -588,6 +588,9 @@ struct RawSimulatorSpec {
     cancel_latency_ms: u64,
     #[serde(default)]
     fill_delta_vs_md_ms: i64,
+    /// See `OrderBookExchangeSimulatorConfig::level_queue_model`.
+    #[serde(default)]
+    level_queue_model: LevelQueueModelSpec,
     /// See `OrderBookExchangeSimulatorConfig::level_cancel_ahead_exponent`.
     #[serde(default)]
     level_cancel_ahead_exponent: Option<f64>,
@@ -616,6 +619,14 @@ impl TryFrom<RawSimulatorSpec> for SimulatorSpec {
             raw.non_alo_submit_latency_ms,
         )
         .map_err(|error| format!("{}: {error}", raw.instrument))?;
+        if raw.level_queue_model == LevelQueueModelSpec::RiskAverse
+            && raw.level_cancel_ahead_exponent.is_some()
+        {
+            return Err(format!(
+                "{}: level_cancel_ahead_exponent cannot be set when level_queue_model is \"risk_averse\"",
+                raw.instrument
+            ));
+        }
         let timing = OrderBookExchangeSimulatorConfig::with_latencies(submit, raw.cancel_latency_ms);
         Ok(Self {
             instrument: raw.instrument,
@@ -623,6 +634,7 @@ impl TryFrom<RawSimulatorSpec> for SimulatorSpec {
                 clock: raw.clock.into(),
                 response_latency_ms: raw.response_latency_ms,
                 fill_delta_vs_md_ms: raw.fill_delta_vs_md_ms,
+                level_queue_model: raw.level_queue_model.into(),
                 level_cancel_ahead_exponent: raw
                     .level_cancel_ahead_exponent
                     .unwrap_or(timing.level_cancel_ahead_exponent),
@@ -656,6 +668,23 @@ impl From<AccountTypeSpec> for LighterAccountType {
             AccountTypeSpec::Premium => Self::Premium,
             AccountTypeSpec::Standard => Self::Standard,
             AccountTypeSpec::Plus => Self::Plus,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LevelQueueModelSpec {
+    #[default]
+    Power,
+    RiskAverse,
+}
+
+impl From<LevelQueueModelSpec> for monte_simulator::LevelQueueModel {
+    fn from(model: LevelQueueModelSpec) -> Self {
+        match model {
+            LevelQueueModelSpec::Power => Self::Power,
+            LevelQueueModelSpec::RiskAverse => Self::RiskAverse,
         }
     }
 }
@@ -753,6 +782,70 @@ pub(crate) fn build_order_rules(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn level_queue_model_deserializes_and_validates_exponent_compatibility() {
+        let default_spec: SimulatorSpec = serde_json::from_value(serde_json::json!({
+            "instrument": "BYBIT.BTCUSDTP",
+            "submit_latency_ms": 0,
+            "cancel_latency_ms": 0
+        }))
+        .unwrap();
+        assert_eq!(
+            default_spec.timing.level_queue_model,
+            monte_simulator::LevelQueueModel::Power
+        );
+        assert_eq!(default_spec.timing.level_cancel_ahead_exponent, 2.0);
+
+        let risk_averse: SimulatorSpec = serde_json::from_value(serde_json::json!({
+            "instrument": "BYBIT.BTCUSDTP",
+            "submit_latency_ms": 0,
+            "cancel_latency_ms": 0,
+            "level_queue_model": "risk_averse"
+        }))
+        .unwrap();
+        assert_eq!(
+            risk_averse.timing.level_queue_model,
+            monte_simulator::LevelQueueModel::RiskAverse
+        );
+
+        let power_explicit: SimulatorSpec = serde_json::from_value(serde_json::json!({
+            "instrument": "BYBIT.BTCUSDTP",
+            "submit_latency_ms": 0,
+            "cancel_latency_ms": 0,
+            "level_queue_model": "power",
+            "level_cancel_ahead_exponent": 3.0
+        }))
+        .unwrap();
+        assert_eq!(
+            power_explicit.timing.level_queue_model,
+            monte_simulator::LevelQueueModel::Power
+        );
+        assert_eq!(power_explicit.timing.level_cancel_ahead_exponent, 3.0);
+
+        // Reject explicit exponent alongside risk_averse.
+        let err = serde_json::from_value::<SimulatorSpec>(serde_json::json!({
+            "instrument": "BYBIT.BTCUSDTP",
+            "submit_latency_ms": 0,
+            "cancel_latency_ms": 0,
+            "level_queue_model": "risk_averse",
+            "level_cancel_ahead_exponent": 2.0
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("risk_averse"), "{err}");
+
+        // Reject unknown model name.
+        assert!(
+            serde_json::from_value::<SimulatorSpec>(serde_json::json!({
+                "instrument": "BYBIT.BTCUSDTP",
+                "submit_latency_ms": 0,
+                "cancel_latency_ms": 0,
+                "level_queue_model": "unknown_model"
+            }))
+            .is_err()
+        );
+    }
 
     #[test]
     fn shared_submit_latency_accepts_either_spelling_once() {

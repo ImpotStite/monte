@@ -165,6 +165,7 @@ impl OrderBookExchangeSimulator {
         } else {
             // The same price can appear repeatedly. Advance its queue in
             // wire order, then evaluate crosses on the complete message.
+            let model = self.config.level_queue_model;
             let exponent = self.config.level_cancel_ahead_exponent;
             if changes.len() > 1
                 && self.live_orders.len() > 1
@@ -190,6 +191,7 @@ impl OrderBookExchangeSimulator {
                             }
                             position.on_level(
                                 size,
+                                model,
                                 exponent,
                                 book.pending_drop(key, batch, timestamp),
                             );
@@ -204,6 +206,7 @@ impl OrderBookExchangeSimulator {
                             {
                                 position.on_level(
                                     size,
+                                    model,
                                     exponent,
                                     book.pending_drop(key, batch, timestamp),
                                 );
@@ -219,6 +222,7 @@ impl OrderBookExchangeSimulator {
     /// Each order of ours reads its level as the book now shows it. A level
     /// the message did not move reads as it did, and moves nothing.
     pub(super) fn update_level_queues(&mut self, timestamp: Timestamp, batch: Option<Timestamp>) {
+        let model = self.config.level_queue_model;
         let exponent = self.config.level_cancel_ahead_exponent;
         for order in self.live_orders.values_mut() {
             let Some(position) = order.level_queue.as_mut() else {
@@ -242,6 +246,7 @@ impl OrderBookExchangeSimulator {
             if let Some(quantity) = depth {
                 position.on_level(
                     quantity,
+                    model,
                     exponent,
                     self.level_book.pending_drop(key, batch, timestamp),
                 );

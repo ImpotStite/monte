@@ -2052,6 +2052,90 @@ fn level_cancel_ahead_exponent_must_be_positive_and_finite() {
             .validate()
             .is_ok()
     );
+    // RiskAverse allows default exponent, rejects customized exponent.
+    assert!(
+        OrderBookExchangeSimulatorConfig::new(0, 0)
+            .with_level_queue_model(crate::LevelQueueModel::RiskAverse)
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        OrderBookExchangeSimulatorConfig::new(0, 0)
+            .with_level_queue_model(crate::LevelQueueModel::RiskAverse)
+            .with_level_cancel_ahead_exponent(3.0)
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("RiskAverse")
+    );
+}
+
+#[test]
+fn level_queue_models_differ_on_unexplained_cancellations_and_preserve_fifo() {
+    let run_scenario = |model: crate::LevelQueueModel, exponent: f64| -> (f64, f64) {
+        let mut config = OrderBookExchangeSimulatorConfig::new(0, 0).with_level_queue_model(model);
+        if model != crate::LevelQueueModel::RiskAverse {
+            config = config.with_level_cancel_ahead_exponent(exponent);
+        }
+        let mut sim = OrderBookExchangeSimulator::new(BYBIT, config);
+        // Seed book: 40 bid at 100, ask at 101.
+        level_changes(
+            &mut sim,
+            1,
+            &[(Side::Buy, 100.0, 40.0), (Side::Sell, 101.0, 10.0)],
+        );
+        // Submit earlier bid o1 for 5 at 100 -> joins behind 40.
+        sim.submit(SubmitOrderRequest {
+            price: 100.0,
+            quantity: 5.0,
+            ..submit_request("o1", BYBIT, Side::Buy)
+        })
+        .unwrap();
+        sim.advance_to(2);
+        let _ = sim.poll_events();
+        // Book grows to 60 (+20), then later bid o2 for 5 joins behind 60.
+        level_changes(&mut sim, 3, &[(Side::Buy, 100.0, 60.0)]);
+        sim.submit(SubmitOrderRequest {
+            price: 100.0,
+            quantity: 5.0,
+            ..submit_request("o2", BYBIT, Side::Buy)
+        })
+        .unwrap();
+        sim.advance_to(4);
+        let _ = sim.poll_events();
+        // Book grows to 100 (+40), then unexplained cancel of 70 (100 -> 30).
+        level_changes(&mut sim, 5, &[(Side::Buy, 100.0, 100.0)]);
+        level_changes(&mut sim, 6, &[(Side::Buy, 100.0, 30.0)]);
+        // Sell trade of 30 prints at 100.
+        level_trade(&mut sim, 7, Side::Sell, 100.0, 30.0);
+        sim.advance_to(8);
+        let mut o1 = 0.0;
+        let mut o2 = 0.0;
+        for event in sim.poll_events() {
+            if let OrderEvent::Filled {
+                internal_order_id,
+                quantity,
+                ..
+            } = event
+            {
+                if internal_order_id.as_str() == "o1" {
+                    o1 += quantity;
+                } else if internal_order_id.as_str() == "o2" {
+                    o2 += quantity;
+                }
+            }
+        }
+        (o1, o2)
+    };
+
+    // Under RiskAverse, both orders clamp to 30 ahead -> trade of 30 fills 0 on both.
+    let (ra_o1, ra_o2) = run_scenario(crate::LevelQueueModel::RiskAverse, 2.0);
+    assert_eq!((ra_o1, ra_o2), (0.0, 0.0));
+
+    // Under Power(2), o1 advances to 40 - 70*(0.4)^2 = 28.8 -> fills 1.2; o2 is at 30 -> fills 0.
+    let (pw_o1, pw_o2) = run_scenario(crate::LevelQueueModel::Power, 2.0);
+    assert!((pw_o1 - 1.2).abs() < 1e-9, "pw_o1={pw_o1}");
+    assert_eq!(pw_o2, 0.0, "later order must not fill ahead of earlier order");
 }
 
 const BYBIT: &str = "BYBIT.BTCUSDTP";

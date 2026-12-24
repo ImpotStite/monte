@@ -6,6 +6,7 @@
 //! know how much of that trade reached its own place in the queue.
 
 use super::{LevelFeed, LevelKey, Matching, QTY_EPSILON, Timestamp};
+use crate::LevelQueueModel;
 use std::collections::{BTreeMap, VecDeque};
 
 /// Trades received before their book changes, at one price.
@@ -330,6 +331,7 @@ enum Through {
 struct Reduction {
     cutoff: u64,
     through: Through,
+    model: LevelQueueModel,
     id: u64,
     batch: Option<Timestamp>,
     quantity: f64,
@@ -389,7 +391,12 @@ impl Reduction {
         // An earlier trade may already have consumed some of the depth
         // provisionally attributed to this cancellation.
         let removed = self.removed.min(self.depth);
-        let restored = removed * (quantity / self.quantity);
+        let restored = match self.model {
+            LevelQueueModel::Power => removed * (quantity / self.quantity),
+            // The unreported remainder still cancels from behind first.
+            // Replace forced cancellations ahead before advancing further.
+            LevelQueueModel::RiskAverse => removed.min(quantity),
+        };
         let consumed = quantity.min(self.depth);
         self.depth -= consumed;
         self.spent += consumed;
@@ -407,7 +414,8 @@ pub(crate) struct QueueDrops {
 }
 
 impl QueueDrops {
-    // Keep each pending reduction and any later trade that it could displace.
+    // An earlier report can displace a later trade or replace a forced
+    // cancellation ahead, even after that later drop stops accepting prints.
     fn replay(&mut self, mut visit: impl FnMut(&mut Reduction)) {
         let mut earlier_pending = false;
         self.entries.retain_mut(|entry| {
@@ -416,11 +424,20 @@ impl QueueDrops {
                 earlier_pending = true;
                 return true;
             }
-            earlier_pending && entry.spent > 0.
+            earlier_pending
+                && (entry.spent > 0.
+                    || (entry.model == LevelQueueModel::RiskAverse && entry.removed > 0.))
         });
     }
 
-    pub(super) fn record(&mut self, pending: Pending<'_>, quantity: f64, ahead: f64, next: f64) {
+    pub(super) fn record(
+        &mut self,
+        pending: Pending<'_>,
+        quantity: f64,
+        ahead: f64,
+        next: f64,
+        model: LevelQueueModel,
+    ) {
         // Reserve room for both a reduction and the following trade-first
         // print. Only a book update can check expiry, so a print must
         // never grow the buffer past this check.
@@ -437,14 +454,18 @@ impl QueueDrops {
             .iter()
             .rposition(|e| e.id == pending.id && e.quantity > QTY_EPSILON);
         let bound = previous.map_or(ahead, |i| self.entries[i].depth_left.min(ahead));
+        // Even if matching the entire group would exhaust the queue,
+        // a partial print can still be absorbed by a later depth limit.
+        let keep_depth = bound > 0. || (model == LevelQueueModel::RiskAverse && ahead > next);
         let entry = Reduction {
+            model,
             cutoff: pending.cutoff,
             id: pending.id,
             depth_left: (bound - quantity).max(0.),
             batch: pending.batch,
             quantity,
-            removed: if bound == 0. { 0. } else { ahead - next },
-            depth: if bound == 0. { 0. } else { ahead },
+            removed: if keep_depth { ahead - next } else { 0. },
+            depth: if keep_depth { ahead } else { 0. },
             ..Reduction::default()
         };
         // Once this group alone reaches us, its tail needs no depth
@@ -494,6 +515,14 @@ impl QueueDrops {
                 entry.spent -= displaced;
                 reached += displaced;
                 advance -= displaced;
+                if entry.model == LevelQueueModel::RiskAverse {
+                    // Replay min(ahead, displayed) at this observation. An
+                    // earlier trade can move a cancellation behind us, so
+                    // only the excess changes the next observation.
+                    let absorbed = advance.min(entry.removed);
+                    entry.removed -= absorbed;
+                    advance -= absorbed;
+                }
             }
             if entry.id == matched.id && quantity > QTY_EPSILON && entry.quantity > QTY_EPSILON {
                 let traded = quantity.min(entry.quantity);
@@ -529,7 +558,13 @@ mod tests {
             let at = i * (feed.book_lead_ns + 1);
             book.expire(at, feed.book_lead_ns);
             book.record(feed, at, 1, key, Some(at), 1.);
-            queue.record(book.pending(key, Some(at), at).unwrap(), 1., ahead, ahead);
+            queue.record(
+                book.pending(key, Some(at), at).unwrap(),
+                1.,
+                ahead,
+                ahead,
+                LevelQueueModel::Power,
+            );
             // Offset the first trade so that each subsequent allocation
             // boundary falls between a reduction and a trade-first print.
             if i > 1 {
@@ -556,7 +591,13 @@ mod tests {
         let mut queue = QueueDrops::default();
         for i in 1..=2 {
             book.record(feed, i, 1, key, Some(i), 5.);
-            queue.record(book.pending(key, Some(i), i).unwrap(), 5., 10000., 10000.);
+            queue.record(
+                book.pending(key, Some(i), i).unwrap(),
+                5.,
+                10000.,
+                10000.,
+                LevelQueueModel::Power,
+            );
         }
         for i in 0..10000 {
             queue.consume_front(10000. - i as f64, 1.);
@@ -582,7 +623,13 @@ mod tests {
         for i in 0..10_000 {
             let batch = (i % 2 == 0).then_some(1);
             book.record(feed, i, 1, key, batch, 1.);
-            queue.record(book.pending(key, batch, i).unwrap(), 1., ahead, ahead);
+            queue.record(
+                book.pending(key, batch, i).unwrap(),
+                1.,
+                ahead,
+                ahead,
+                LevelQueueModel::Power,
+            );
         }
         // Ten alternating drops per group are enough to clear the depth.
         // Beyond that, only one tail per group is needed.

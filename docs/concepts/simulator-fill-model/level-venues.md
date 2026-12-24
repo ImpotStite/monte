@@ -6,10 +6,11 @@
   quantity.
 - **A trade at its price takes the quantity ahead first;** only the part past
   it fills the order.
-- **A drop no trade explains is a cancel,** and the share taken from ahead of
-  ours is `(ahead / level) ^ level_cancel_ahead_exponent` (default 2), so
-  cancels come mostly from the back of the level. A drop the size of an
-  order that joined behind ours is that order leaving again, from behind.
+- **A drop no trade explains is a cancel,** split between ahead of and behind
+  our order according to `level_queue_model` (default `"power"` with share
+  ahead `(ahead / level) ^ level_cancel_ahead_exponent`, default exponent 2;
+  or `"risk_averse"`). A drop the size of an order that joined behind ours is
+  that order leaving again, from behind.
 - **A book message showing the other side through a resting order of ours
   fills it,** at its own price, from only what those levels hold. A crossed
   book message fills nothing, and on Lighter neither does one crossing an
@@ -100,17 +101,22 @@ How they move:
 
 ## Cancels
 
-The share of a cancel that was ahead of ours is `(ahead / level) ^ k`, with
-`k` the simulator's `level_cancel_ahead_exponent` (default 2).
+The share of an unexplained cancel allocated ahead of our order is selected by
+`level_queue_model` (default `"power"`):
 
-- **Above 1, cancels come more from the back**, because front-of-queue orders
-  hold valuable fill priority and are canceled less often than newer orders
-  near the back. With the default, a tenth of the level ahead takes a
-  hundredth of a cancel, and half of it a quarter.
-- **`k = 1`** spreads cancels evenly.
-- **Bounded by the queue:** no more than was ahead, and at least whatever
-  exceeded the quantity behind. A cancel with nothing behind ours was all
-  ahead of it.
+- **`"power"` (default):** `(ahead / level) ^ k`, with `k` the simulator's
+  `level_cancel_ahead_exponent` (default 2). Above 1, cancels come more from
+  the back, because front-of-queue orders hold valuable fill priority and are
+  canceled less often than newer orders near the back. With the default, a
+  tenth of the level ahead takes a hundredth of a cancel, and half of it a
+  quarter. `k = 1` spreads cancels evenly.
+- **`"risk_averse"`:** conservative allocation (`share = 0`). Cancels come
+  strictly from behind first; `ahead` shrinks only when the remaining displayed
+  quantity drops below `ahead`. Does not accept `level_cancel_ahead_exponent`.
+- **Bounded by the queue:** for every model, the quantity canceled ahead is
+  clamped to `[max(0, canceled - behind), min(canceled, ahead)]`: no more than
+  was ahead, and at least whatever exceeded the quantity behind. A cancel with
+  nothing behind ours was all ahead of it.
 - **An order leaving again is from behind.** The simulator remembers the
   sizes of the latest eight rises of the level since ours joined: orders
   that joined behind it. A drop within 1% of one of them is taken as that
@@ -237,6 +243,14 @@ it, then the displayed size falls from 150 to 100 and finally to 25. A
 delayed sell of 50 explains the first drop. All 50 traded against the 100
 units that were ahead then, so our bid gets no fill. Using the final 25
 units ahead would incorrectly give us a fill of 25.
+
+If a trade explains only part of a drop, `power` restores the same fraction
+of the quantity provisionally canceled ahead. With `risk_averse`, the
+simulator takes the trade from the front and assigns the remaining
+cancellation behind our order first. Suppose 50 of 100 units are ahead of
+our bid. The book falls to 20, then a delayed sell of 40 arrives. The
+other 40 units could all have canceled behind us, so 10 units remain ahead.
+If a later update already limited the quantity ahead to 8, it stays at 8.
 
 The book matches each trade once for all orders at that price. Each order
 tracks how much was ahead at each reduction. A correction advances later

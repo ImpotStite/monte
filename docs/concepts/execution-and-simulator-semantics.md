@@ -104,7 +104,8 @@ delay, after applying any venue speed bumps. There is no separate modify setting
 | `non_alo_submit_latency_ms` | explicit form only | Total delay for IOC and non-ALO GTC submits, including any speed bump. |
 | `cancel_latency_ms` | required | Delay for a cancel. With shared timing only, Lighter adds its tier’s cancel speed bump. |
 | `fill_delta_vs_md_ms` | `0` | Shift of the fill response timestamp relative to the market-data event that caused the fill. May be negative. |
-| `level_cancel_ahead_exponent` | `2` | On a level venue, the share of a level's cancel taken from ahead of a simulated order is `(ahead / level) ^ exponent`. See [fills](#submit-cancel-modify-and-fill-behavior). |
+| `level_queue_model` | `"power"` | On a level venue, how unexplained cancellations are split between ahead and behind a simulated order: `"power"` (default) or `"risk_averse"`. See [Cancels](simulator-fill-model/level-venues.md#cancels). |
+| `level_cancel_ahead_exponent` | `2` | On a level venue, the exponent `k` used by `"power"` (`(ahead / level) ^ k`). Cannot be set with `"risk_averse"`. See [fills](#submit-cancel-modify-and-fill-behavior). |
 | `clock` | `"receive"` | The clock the simulator matches on: `"receive"`, the recorder's receive time, or `"venue"`, the venue's own time. See [Venue Time](#venue-time). |
 | `response_latency_ms` | `0` | Venue time only: delay from the venue stamping a response (an ack, reject, cancel response, or fill) to the Strategy receiving it. |
 | `account_type` | `"premium"` (Lighter only) | Sets the default fee tier and automatic speed bumps. Explicit ALO and non-ALO timings already include speed bumps. |
@@ -399,7 +400,8 @@ Fills are driven by market data:
   quantity ahead of it:
   - Trades at its price take from that first.
   - A level drop that trades do not explain is a cancel, split by
-    `level_cancel_ahead_exponent`; a rise joins behind.
+    `level_queue_model` (default `"power"` with `level_cancel_ahead_exponent`);
+    a rise joins behind.
   - On Coinbase, Gate, and Hyperliquid, whose book can show a trade before the
     trade arrives, a trade that follows the drop it explains takes the front of
     the queue instead.
