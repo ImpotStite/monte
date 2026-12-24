@@ -134,7 +134,7 @@ no receive times anywhere replays exactly as it did before the field existed.
 
 ## Where Block Time Still Applies
 
-Beyond backfilled rows, two things stay on block time for on-chain venues:
+Beyond backfilled rows, these stay on block time:
 
 - **Segment naming and row filtering**, as above. A segment's name describes
   the interval of the clock the file is searched by, which for on-chain venues
@@ -145,6 +145,9 @@ Beyond backfilled rows, two things stay on block time for on-chain venues:
   blocks, which it receives and stamps late, so by recorder receive time they
   would look fresh. Block time catches a recorder that has fallen behind the
   chain. See [Feed Validity](../architecture/feed-validity.md#stale).
+- **PENDLELOB fills:** each fill stores its block time in `timestampNs`, and
+  live and replay updates expose it as `venue_timestamp_ns` when it differs
+  from receive time. `PENDLELOB` book snapshots stay on receive time.
 
 ## Where This Lives In Code
 

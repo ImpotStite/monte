@@ -289,6 +289,7 @@ trade callback:
 | **On** | Binance, Bitget, Bybit, CDC, HelloTrade, Kraken, Lighter, OKX, QFEX | Measured over recorded data: trades reliably lead the matching book reduction. |
 | **Sequence-gated** | ATLAS | `trades_lead_the_book_by_sequence`: applies a trade only when its `core:<seq>:<idx>` sequence exceeds the book's `updateId` and its venue timestamp exceeds the book's latest venue timestamp, cleaning leading trades without double-subtracting book-first or `bbo`-first fills. |
 | **Off** | Based, Coinbase, Extended, Gate, Hyperliquid, KuCoin, Polymarket, Travix, Upbit | Book leads trades (e.g. Hyperliquid, Gate, Polymarket), leading-trade timing is inconsistent, or not yet measured. |
+| **Off** | PENDLELOB | On-chain fills arrive over RPC while book images arrive over Socket.IO; full snapshots are never reduced locally by trades. |
 | **Off** | Pyth Pro | Resolves to `SourceExchange::Other`, and publishes no trades. |
 | **Off** | Databento | Non-MBO (`Other`) and MBO (`DatabentoMbo`) do not apply trades to the book. |
 | **Not needed** | `AFPERPS`, Crystal, KURU2, Kuru (retired) | Order-by-order updates already carry the book change with each fill. |

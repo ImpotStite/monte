@@ -46,8 +46,9 @@ without hardcoding a fixed clip size.
   - If the opposite-side walk reaches a price beyond `max_depth_bps`, or runs
     out of displayed levels, any remaining quantity is filled at the capped
     price.
-- **AMM pool levels:** levels drawn from an AMM pool (UNIV3, UNIV4, SLIPSTREAM) are priced
-  along their curve range rather than at their far-edge price.
+- **AMM pool levels:** levels whose feed carries a curve range (UNIV3, UNIV4, SLIPSTREAM) are
+  priced along their curve range rather than at their far-edge price. Flat AMM levels without
+  curve metadata, such as PENDLE AMM's telescoping slices, are priced at their level price.
 - **Invalid when:** the resting side required by `metric` has fewer than
   `levels` levels.
 

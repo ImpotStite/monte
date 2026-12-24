@@ -248,7 +248,9 @@ You can set `clock: "venue"` for any instrument with a simulator fill model
 whose replay can supply `venue_timestamp_ns` on at least one stream
 (`monte_simulator::supports_venue_time`). This check applies to the feed,
 so even a recording with no timed updates can pass it. On-chain replay and
-HelloTrade supply no separate venue timestamps.
+HelloTrade supply no separate venue timestamps, and PENDLELOB is excluded:
+its fills are stamped with block time, but its book snapshots have no venue
+timestamp.
 
 Check your recording for timestamp coverage, clock drift, and differences
 between book and trade timestamps before interpreting fills. Venue time can
@@ -395,9 +397,9 @@ Fills are driven by market data:
 - Order-by-order venues (Kuru, KURU2, Crystal): the simulated
   order queues behind the venue's named orders.
 - Level venues (Binance, Bitget, Bybit, Coinbase, Gate, HelloTrade, Hyperliquid,
-  Kraken, Lighter, OKX) send levels, as images of every level or as changes to
-  the levels that moved. A simulated order keeps an estimate of the real
-  quantity ahead of it:
+  Kraken, Lighter, OKX, PENDLELOB) send levels, as images of every level or as
+  changes to the levels that moved. A simulated order keeps an estimate of the
+  real quantity ahead of it:
   - Trades at its price take from that first.
   - A level drop that trades do not explain is a cancel, split by
     `level_cancel_ahead_exponent`; a rise joins behind.
@@ -407,6 +409,8 @@ Fills are driven by market data:
   - A level an image stops reaching is out of view, not empty: it holds what it
     last showed, and an order on it keeps its queue place. A trade priced
     through it fills it only up to the trade's quantity.
+  - On PENDLELOB, only a trade fills a resting order. A limit order that
+    crosses the book rests, and only an IOC takes the levels.
   - Full rules and each venue's measurements:
     [Simulator Fill Model](simulator-fill-model/level-venues.md).
 - Strategy simulation rejects a simulator on any other venue, including
