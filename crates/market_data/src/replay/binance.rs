@@ -403,7 +403,9 @@ fn to_event(record: &ArchivedRecord) -> BinanceReplayEvent {
             side: (*side).into(),
             price: *price,
             size: *size,
-            book_trade: trade_type.is_none_or(|kind| kind.matches(BOOK_TRADE_TYPE)),
+            book_trade: trade_type
+                .as_ref()
+                .is_none_or(|kind| kind.matches(BOOK_TRADE_TYPE)),
             buyer_is_maker: *buyer_is_maker,
         },
         ArchivedPayload::Bbo {

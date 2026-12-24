@@ -314,6 +314,11 @@ fn records_and_replays_spot_and_perp_with_microsecond_venue_timestamps() {
                 (chrono::Utc::now().timestamp_nanos_opt().unwrap() + 60_000_000_000) as u64;
             let files = segment_files(&market_data.join("gate/spot/events/BTC_USDT"));
             assert_eq!(files.len(), 1, "expected 1 spot segment");
+            let raw = crate::test_env::archived_rows(&files[0]);
+            assert!(raw[0]["firstUpdateId"].is_null());
+            assert_eq!(raw[1]["firstUpdateId"], 101);
+            assert_eq!(raw[1]["sourceSequence"], 102);
+            assert!(raw[2]["firstUpdateId"].is_null());
             let def: gate::MarketDefinition = segment_definition(&files[0]);
             assert_eq!(def.instrument, "GATE.BTCUSDT");
             assert_eq!(def.contract_value, None);

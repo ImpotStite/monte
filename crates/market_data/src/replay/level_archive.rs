@@ -249,8 +249,9 @@ pub(crate) struct LevelEvent {
     pub(crate) kind: LevelEventKind,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct LevelTradeExtra {
+    trade_type: Option<ArchivedTradeType>,
     pub(crate) taker_order_id: Option<u128>,
     pub(crate) maker_order_id: Option<u128>,
     pub(crate) block_trade: Option<bool>,
@@ -418,6 +419,8 @@ impl LevelEvent {
                         count: extra.count,
                     }),
                     SourceExchange::Lighter => PublicTradeUpdate::Lighter(LighterTradeUpdate {
+                        trade_id: self.source_sequence,
+                        trade_type: extra.trade_type.map(ArchivedTradeType::into_string),
                         trade_update,
                         tx_hash: extra.tx_hash,
                         is_maker_ask: extra.is_maker_ask,
@@ -532,35 +535,46 @@ impl<'de> Deserialize<'de> for ArchivedAtlasCoreSeq {
     }
 }
 
-/// How much of an archived `tradeType` is held inline. Every value a venue
-/// sends is far shorter; a longer one cannot equal a venue's own value, and
-/// [`ArchivedTradeType::matches`] says so from the length alone.
 const TRADE_TYPE_BYTES: usize = 24;
 
-/// An archived `tradeType`, held inline so that reading one allocates
-/// nothing.
-#[derive(Clone, Copy)]
-pub(super) struct ArchivedTradeType {
-    len: usize,
-    bytes: [u8; TRADE_TYPE_BYTES],
+/// Keep common trade types inline through replay. Lighter exposes the original
+/// value, so even an unfamiliar, longer type must survive decoding intact.
+#[derive(Clone, Debug)]
+pub(super) enum ArchivedTradeType {
+    Inline {
+        len: u8,
+        bytes: [u8; TRADE_TYPE_BYTES],
+    },
+    Heap(String),
 }
 
 impl ArchivedTradeType {
     #[inline]
     pub(super) fn from_str_inline(value: &str) -> Self {
+        if value.len() > TRADE_TYPE_BYTES {
+            return Self::Heap(value.to_owned());
+        }
         let mut bytes = [0; TRADE_TYPE_BYTES];
-        let kept = value.len().min(TRADE_TYPE_BYTES);
-        bytes[..kept].copy_from_slice(&value.as_bytes()[..kept]);
-        Self {
-            len: value.len(),
+        bytes[..value.len()].copy_from_slice(value.as_bytes());
+        Self::Inline {
+            len: value.len() as u8,
             bytes,
         }
     }
 
     pub(super) fn matches(&self, expected: &str) -> bool {
-        self.len == expected.len()
-            && self.len <= TRADE_TYPE_BYTES
-            && self.bytes[..self.len] == *expected.as_bytes()
+        match self {
+            Self::Inline { len, bytes } => &bytes[..usize::from(*len)] == expected.as_bytes(),
+            Self::Heap(value) => value == expected,
+        }
+    }
+
+    fn into_string(self) -> String {
+        match self {
+            Self::Inline { len, bytes } => String::from_utf8(bytes[..usize::from(len)].to_vec())
+                .expect("inline trade type was copied from a complete UTF-8 string"),
+            Self::Heap(value) => value,
+        }
     }
 }
 
@@ -724,10 +738,13 @@ fn event_kind(archive: &LevelArchive, payload: &ArchivedPayload) -> LevelEventKi
             price: *price,
             size: *size,
             book_trade: match archive.book_trade_type {
-                Some(expected) => trade_type.is_none_or(|kind| kind.matches(expected)),
+                Some(expected) => trade_type
+                    .as_ref()
+                    .is_none_or(|kind| kind.matches(expected)),
                 None => true,
             },
             extra: LevelTradeExtra {
+                trade_type: trade_type.clone(),
                 taker_order_id: taker_order_id.and_then(|v| v.0),
                 maker_order_id: maker_order_id.and_then(|v| v.0),
                 block_trade: *block_trade,

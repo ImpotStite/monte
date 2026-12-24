@@ -734,6 +734,8 @@ mod tests {
             let u = MarketDataUpdate::public_trade_update(
                 lt_inst,
                 PublicTradeUpdate::Lighter(LighterTradeUpdate {
+                    trade_type: None,
+                    trade_id: None,
                     trade_update: TradeUpdate::new(3_000, Side::Sell, 0.01, sz),
                     tx_hash: Some(tx40),
                     is_maker_ask: Some(false),
@@ -942,6 +944,8 @@ mod tests {
         let b1 = MarketDataUpdate::public_trade_update(
             inst,
             PublicTradeUpdate::Lighter(LighterTradeUpdate {
+                trade_type: None,
+                trade_id: None,
                 trade_update: TradeUpdate::new(100, Side::Buy, 0.04, 15.0),
                 tx_hash: Some([0x11u8; 40]),
                 is_maker_ask: Some(true),
@@ -954,6 +958,8 @@ mod tests {
         let b2 = MarketDataUpdate::public_trade_update(
             inst,
             PublicTradeUpdate::Lighter(LighterTradeUpdate {
+                trade_type: None,
+                trade_id: None,
                 trade_update: TradeUpdate::new(101, Side::Buy, 0.041, 25.0),
                 tx_hash: Some([0x22u8; 40]),
                 is_maker_ask: Some(true),
@@ -974,6 +980,8 @@ mod tests {
         let s1 = MarketDataUpdate::public_trade_update(
             inst,
             PublicTradeUpdate::Lighter(LighterTradeUpdate {
+                trade_type: None,
+                trade_id: None,
                 trade_update: TradeUpdate::new(200, Side::Sell, 0.039, 10.0),
                 tx_hash: Some([0x33u8; 40]),
                 is_maker_ask: Some(false),
@@ -986,6 +994,8 @@ mod tests {
         let s2 = MarketDataUpdate::public_trade_update(
             inst,
             PublicTradeUpdate::Lighter(LighterTradeUpdate {
+                trade_type: None,
+                trade_id: None,
                 trade_update: TradeUpdate::new(201, Side::Sell, 0.038, 5.0),
                 tx_hash: Some([0x44u8; 40]),
                 is_maker_ask: Some(false),

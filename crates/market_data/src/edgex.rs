@@ -222,6 +222,7 @@ impl SequencedObuVenue for EdgeX {
                     depth: 200,
                     incremental: true,
                     full,
+                    first_update_id: None,
                     first_seq: start.saturating_add(1),
                     last_seq: end,
                     timestamp_ns: 0,

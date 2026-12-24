@@ -146,6 +146,7 @@ impl SequencedObuVenue for Ondo {
                     depth: 100,
                     incremental: false,
                     full: true,
+                    first_update_id: None,
                     first_seq: seq,
                     last_seq: seq,
                     timestamp_ns: ns(book.time)?,

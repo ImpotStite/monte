@@ -25,6 +25,12 @@
       "doc": "KuCoin UTA sequence end (d.C) on OBU rows or event sequence (d.E) on trade rows when present."
     },
     {
+      "name": "firstUpdateId",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "KuCoin d.O as supplied, before sequence validation fallbacks."
+    },
+    {
       "name": "eventTimestampNs",
       "type": ["null", "long"],
       "default": null,

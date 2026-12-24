@@ -256,6 +256,7 @@ fn parse_obu(cursor: &mut Cursor<'_>, block_length: usize) -> Result<ParsedMessa
         depth,
         incremental: true,
         full,
+        first_update_id: Some(first_id),
         first_seq,
         last_seq: last_id,
         timestamp_ns,
@@ -835,6 +836,7 @@ mod tests {
             panic!("expected OBU");
         };
         assert!(!obu.full);
+        assert_eq!(obu.first_update_id, Some(0));
         assert_eq!(obu.first_seq, 42_792_684_989);
         assert_eq!(obu.last_seq, 42_792_684_989);
     }

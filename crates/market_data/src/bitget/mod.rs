@@ -25,7 +25,7 @@ use crate::background_avro_writer::{BackgroundAvroWriter, WriterQueue};
 use crate::config_refresh::{ConfigRefresh, recv_refresh, spawn_config_watcher};
 use crate::level_events::ArchivedTradeSide;
 use crate::live_publish::{
-    BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
+    BestEffortNatsPublisher, BookSource, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
 };
 use crate::local_book::PrevSequenceCheck;
 use crate::merged_book::{DepthSpec, MergedBook, MergedUpdate};
@@ -274,7 +274,7 @@ impl CategoryApp {
         for market in self.markets.values_mut() {
             market.consecutive_gaps.clear();
             let cleared = market.book.invalidate_all();
-            market.emit_merged_update(cleared, false, now_ns, None, now_ns, None)?;
+            market.emit_merged_update(cleared, false, now_ns, None, now_ns, None, None)?;
         }
         self.flush_live()?;
         Ok(self.markets.values().map(|market| market.writer.rotation_queue()).collect())
@@ -440,6 +440,11 @@ impl CategoryApp {
         let Some(market) = self.markets.get_mut(&update.venue_symbol) else {
             return Ok(());
         };
+        let source = Some(BookSource {
+            source_channel: Some(update.channel.as_str()),
+            previous_final_update_id: update.pseq,
+            ..Default::default()
+        });
         let depth = update.channel.depth();
         if !update.channel.is_incremental() {
             let applied =
@@ -453,6 +458,7 @@ impl CategoryApp {
                 update.event_timestamp_ns,
                 received_timestamp_ns,
                 Some(update.seq),
+                source,
             );
         }
         if update.snapshot {
@@ -471,6 +477,7 @@ impl CategoryApp {
                 update.event_timestamp_ns,
                 received_timestamp_ns,
                 Some(update.seq),
+                source,
             );
         }
         if !market.book.is_depth_synced(depth) {
@@ -523,6 +530,7 @@ impl CategoryApp {
                     update.event_timestamp_ns,
                     received_timestamp_ns,
                     None,
+                    None,
                 );
             }
             Some(PrevSequenceCheck::Apply) => {
@@ -541,6 +549,7 @@ impl CategoryApp {
             event_timestamp_ns,
             received_timestamp_ns,
             Some(seq),
+            source,
         )
     }
 
@@ -560,6 +569,7 @@ impl CategoryApp {
                 trade.timestamp_ns,
                 trade.event_timestamp_ns,
                 received_timestamp_ns,
+                None,
                 None,
                 BitgetPayload::Trade {
                     side: trade.side,
@@ -690,6 +700,7 @@ impl MarketRuntime {
         event_timestamp_ns: Option<i64>,
         received_timestamp_ns: i64,
         source_sequence: Option<i64>,
+        source: Option<BookSource>,
     ) -> Result<()> {
         let started = self.book.is_started();
         let payload = match update {
@@ -725,6 +736,7 @@ impl MarketRuntime {
             event_timestamp_ns,
             received_timestamp_ns,
             source_sequence,
+            source,
             payload,
         )
     }
@@ -735,6 +747,7 @@ impl MarketRuntime {
         event_timestamp_ns: Option<i64>,
         received_timestamp_ns: i64,
         source_sequence: Option<i64>,
+        source: Option<BookSource>,
         payload: BitgetPayload,
     ) -> Result<()> {
         self.append_event_with_live_time(
@@ -744,6 +757,7 @@ impl MarketRuntime {
             timestamp_ns,
             received_timestamp_ns,
             source_sequence,
+            source,
             payload,
         )
     }
@@ -762,6 +776,7 @@ impl MarketRuntime {
             live_received_ns,
             live_received_ns,
             source_sequence,
+            None,
             payload,
         )
     }
@@ -775,14 +790,16 @@ impl MarketRuntime {
         live_timestamp_ns: i64,
         live_received_timestamp_ns: i64,
         source_sequence: Option<i64>,
+        source: Option<BookSource>,
         payload: BitgetPayload,
     ) -> Result<()> {
         let updates = payload.live_updates(ArchivedTradeSide::Aggressor);
-        let sequence_number = self.live.add(
+        let sequence_number = self.live.add_with_book_source(
             live_timestamp_ns,
             live_received_timestamp_ns,
             source_sequence,
             updates,
+            source,
         );
         let category = self.config.category.as_str().to_string();
         let venue_symbol = self.config.venue_symbol.clone();
@@ -796,6 +813,16 @@ impl MarketRuntime {
                 (
                     "sourceSequence".to_string(),
                     optional_long_value(source_sequence),
+                ),
+                (
+                    "previousFinalUpdateId".to_string(),
+                    optional_long_value(source.and_then(|s| s.previous_final_update_id)),
+                ),
+                (
+                    "sourceChannel".to_string(),
+                    crate::recorder_common::optional_string_value(
+                        source.and_then(|s| s.source_channel).map(str::to_owned),
+                    ),
                 ),
                 (
                     "eventTimestampNs".to_string(),

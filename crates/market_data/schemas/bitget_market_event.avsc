@@ -25,6 +25,18 @@
       "doc": "Bitget order book sequence number (seq) when present."
     },
     {
+      "name": "previousFinalUpdateId",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "Bitget pseq on the source book message, when present."
+    },
+    {
+      "name": "sourceChannel",
+      "type": ["null", "string"],
+      "default": null,
+      "doc": "Exchange channel that triggered this book row."
+    },
+    {
       "name": "eventTimestampNs",
       "type": ["null", "long"],
       "default": null,

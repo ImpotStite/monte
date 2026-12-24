@@ -2,7 +2,7 @@ use crate::background_avro_writer::BackgroundAvroWriter;
 use crate::config_refresh::{recv_refresh, spawn_config_watcher};
 use crate::level_events::{ArchivedTradeSide, Level, LevelChange, LevelPayload, TradeExtra};
 use crate::live_publish::{
-    BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
+    BestEffortNatsPublisher, BookSource, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
 };
 use crate::okx_book_merger::{IncrementalBookSeq, MergeOutcome, OkxBookMerger, SeqCheck};
 use crate::recorded_instruments::{RECORDED_INSTRUMENTS_ENV, load_recorded};
@@ -644,9 +644,15 @@ impl CategoryApp {
             let ts_ms = parse_i64_str(&book.timestamp_ms)?;
             let timestamp_ns = timestamp_ms_to_ns(VENUE, ts_ms)?;
             let source_sequence = json_i64(book.sequence_id.as_ref());
+            let prev_sequence = json_i64(book.prev_sequence_id.as_ref());
             // Unlike trades, book snapshots and updates are not dropped as
             // older than the lookback: a consumer applies each update to the
             // book the records before it built.
+            let mut source = Some(BookSource {
+                source_channel: book_channel_name(channel),
+                previous_final_update_id: prev_sequence,
+                ..Default::default()
+            });
             let (payload, event_source_sequence) = match market.book_state {
                 BookState::Merged(ref mut merger) => {
                     let outcome = if channel == BBO_CHANNEL {
@@ -656,7 +662,6 @@ impl CategoryApp {
                     } else {
                         let bids = levels_from_ws(book.bids, "book bid")?;
                         let asks = levels_from_ws(book.asks, "book ask")?;
-                        let prev_sequence = json_i64(book.prev_sequence_id.as_ref());
                         match message.action.as_deref().unwrap_or("snapshot") {
                             "snapshot" => {
                                 self.resubscribe_books.retain(|id| id != &inst_id);
@@ -687,6 +692,7 @@ impl CategoryApp {
                             (OkxPayload::L2Update { changes }, source_sequence)
                         }
                         MergeOutcome::SequenceGap { expected, got } => {
+                            source = None;
                             market.consecutive_gaps += 1;
                             if market.consecutive_gaps >= MAX_CONSECUTIVE_GAPS {
                                 bail!(
@@ -713,7 +719,6 @@ impl CategoryApp {
                     }
                 }
                 BookState::Incremental(ref mut seq) => {
-                    let prev_sequence = json_i64(book.prev_sequence_id.as_ref());
                     match message.action.as_deref().unwrap_or("snapshot") {
                         "snapshot" => {
                             self.resubscribe_books.retain(|id| id != &inst_id);
@@ -730,6 +735,7 @@ impl CategoryApp {
                             }
                             SeqCheck::DropUnseeded => continue,
                             SeqCheck::Gap { expected, got } => {
+                                source = None;
                                 market.consecutive_gaps += 1;
                                 if market.consecutive_gaps >= MAX_CONSECUTIVE_GAPS {
                                     bail!(
@@ -769,6 +775,7 @@ impl CategoryApp {
                 inst_id,
                 symbol: market.config.symbol.clone(),
                 source_sequence: event_source_sequence,
+                source,
                 payload,
             })?;
         }
@@ -794,6 +801,7 @@ impl CategoryApp {
                 inst_id,
                 symbol: market.config.symbol.clone(),
                 source_sequence: None,
+                source: None,
                 payload: OkxPayload::Trade {
                     side: side_from_okx_code(&trade.side)?,
                     price: parse_decimal_f64(VENUE, &trade.price, "trade price")?,
@@ -969,11 +977,12 @@ impl MarketRuntime {
             event.received_timestamp_ns,
             venue_ts,
         );
-        self.live.add(
+        self.live.add_with_book_source(
             event.timestamp_ns,
             event.received_timestamp_ns,
             event.source_sequence,
             updates,
+            event.source,
         )
     }
 }
@@ -1163,11 +1172,14 @@ fn parse_book_channel(value: &str) -> Result<String> {
     }
 }
 
+fn book_channel_name(channel: &str) -> Option<&'static str> {
+    ["books", "books5", "bbo-tbt", "books50-l2-tbt", "books-l2-tbt"]
+        .into_iter()
+        .find(|name| *name == channel)
+}
+
 fn is_book_channel(channel: &str) -> bool {
-    matches!(
-        channel,
-        "books" | "books5" | "bbo-tbt" | "books50-l2-tbt" | "books-l2-tbt"
-    )
+    book_channel_name(channel).is_some()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1208,6 +1220,7 @@ struct OkxEvent {
     inst_id: String,
     symbol: String,
     source_sequence: Option<i64>,
+    source: Option<BookSource>,
     payload: OkxPayload,
 }
 
@@ -1221,6 +1234,16 @@ impl OkxEvent {
             (
                 "sourceSequence".to_string(),
                 optional_long_value(self.source_sequence),
+            ),
+            (
+                "previousFinalUpdateId".to_string(),
+                optional_long_value(self.source.and_then(|s| s.previous_final_update_id)),
+            ),
+            (
+                "sourceChannel".to_string(),
+                crate::recorder_common::optional_string_value(
+                    self.source.and_then(|s| s.source_channel).map(str::to_owned),
+                ),
             ),
             ("timestampNs".to_string(), Value::Long(self.timestamp_ns)),
             (
@@ -1572,6 +1595,7 @@ mod tests {
             inst_id: "MON-USDT-SWAP".to_string(),
             symbol: "MONUSDT".to_string(),
             source_sequence: Some(12345),
+            source: None,
             payload: OkxPayload::L2Update {
                 changes: vec![LevelChange {
                     side: Side::Sell,
@@ -1622,6 +1646,7 @@ mod tests {
                 inst_id: "MON-USDT-SWAP".to_string(),
                 symbol: "MONUSDT".to_string(),
                 source_sequence: Some(42),
+                source: None,
                 payload: OkxPayload::Snapshot {
                     bids: crate::test_env::sample_levels(),
                     asks: crate::test_env::sample_levels(),
@@ -1634,6 +1659,7 @@ mod tests {
                 inst_id: "MON-USDT-SWAP".to_string(),
                 symbol: "MONUSDT".to_string(),
                 source_sequence: Some(42),
+                source: None,
                 payload: OkxPayload::L2Update {
                     changes: crate::test_env::sample_level_changes(),
                 },
@@ -1645,6 +1671,7 @@ mod tests {
                 inst_id: "MON-USDT-SWAP".to_string(),
                 symbol: "MONUSDT".to_string(),
                 source_sequence: Some(42),
+                source: None,
                 payload: OkxPayload::Trade {
                     side: Side::Sell,
                     price: 100.5,

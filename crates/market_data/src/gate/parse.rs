@@ -238,6 +238,7 @@ pub(crate) fn parse_message(text: &str) -> Result<ParsedMessage> {
                 depth,
                 incremental: true,
                 full: obu.full,
+                first_update_id: obu.first_u,
                 first_seq: obu.first_u.unwrap_or(obu.u),
                 last_seq: obu.u,
                 timestamp_ns,

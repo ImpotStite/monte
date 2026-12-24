@@ -50,6 +50,7 @@ impl SequencedObuVenue for GateVenue {
     const PUBLISHER_NAME: &'static str = "gate-market-data-writer";
     const AVRO_SCHEMA: &'static str = include_str!("../../schemas/gate_market_event.avsc");
     const DEFAULT_HEARTBEAT_PERIOD: Duration = Duration::from_secs(20);
+    const RECORD_FIRST_UPDATE_ID: bool = true;
     const FIRST_SEQ_LABEL: &'static str = "U";
     const LAST_SEQ_LABEL: &'static str = "u";
     type TradeExtra = ();

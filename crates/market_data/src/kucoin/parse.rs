@@ -178,6 +178,7 @@ pub(crate) fn parse_message(raw: &str) -> Result<ParsedMessage<KucoinTradeExtra>
             depth,
             incremental,
             full,
+            first_update_id: Some(obu.seq_start),
             first_seq: obu.seq_start,
             last_seq: obu.seq_end,
             timestamp_ns: normalize_ns(obu.match_ns),

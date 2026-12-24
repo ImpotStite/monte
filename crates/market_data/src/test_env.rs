@@ -599,6 +599,13 @@ pub(crate) fn segment_event_types(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Read fields directly from the recorder, before any replay normalization.
+pub(crate) fn archived_rows(path: &Path) -> Vec<JsonValue> {
+    segment_reader(path)
+        .map(|row| apache_avro::from_value(&row.unwrap()).unwrap())
+        .collect()
+}
+
 /// The number of rows in the segment at `path`.
 pub(crate) fn segment_rows(path: &Path) -> usize {
     segment_reader(path).count()

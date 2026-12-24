@@ -350,8 +350,14 @@ pub struct HyperliquidTradeUpdate {
     pub seller: Option<[u8; 20]>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LighterTradeUpdate {
+    /// Original Lighter type, including liquidation and future venue values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trade_type: Option<String>,
+    /// Exchange trade ID. Older live publishers omitted it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trade_id: Option<u64>,
     pub trade_update: TradeUpdate,
     #[serde(
         default,
@@ -1533,6 +1539,8 @@ mod tests {
         let lighter = MarketDataUpdate::public_trade_update(
             "LIGHTER.MONUSDCP",
             PublicTradeUpdate::Lighter(LighterTradeUpdate {
+                trade_type: Some("liquidation".into()),
+                trade_id: Some(16_164_557_907),
                 trade_update: base_trade,
                 tx_hash: Some(lighter_hash),
                 is_maker_ask: Some(true),

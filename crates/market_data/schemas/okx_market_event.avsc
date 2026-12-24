@@ -25,6 +25,18 @@
       "doc": "OKX book sequence id when present."
     },
     {
+      "name": "previousFinalUpdateId",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "OKX prevSeqId on the source book message, when present."
+    },
+    {
+      "name": "sourceChannel",
+      "type": ["null", "string"],
+      "default": null,
+      "doc": "Exchange channel that triggered this book row."
+    },
+    {
       "name": "timestampNs",
       "type": "long",
       "doc": "OKX event timestamp converted from milliseconds to Unix epoch nanoseconds."

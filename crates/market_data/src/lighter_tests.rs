@@ -256,6 +256,7 @@ fn sample_events() -> Vec<LighterEvent> {
                 size: 1.5,
                 trade_id: "t1".to_string(),
                 extra: LighterTradeExtra {
+                    trade_id: Some(42),
                     trade_type: "trade".to_string(),
                     tx_hash: "0xabc".to_string(),
                     is_maker_ask: true,
@@ -281,6 +282,7 @@ fn sample_events() -> Vec<LighterEvent> {
                 size: 0.5,
                 trade_id: "t2".to_string(),
                 extra: LighterTradeExtra {
+                    trade_id: Some(43),
                     trade_type: "liquidation".to_string(),
                     tx_hash: "0xdef".to_string(),
                     is_maker_ask: false,
@@ -858,11 +860,15 @@ fn trades_record_account_and_order_ids_and_replay() {
         }]
     });
     let socket = runtime.block_on(scripted_socket(3, vec![trade_msg]));
+    let (nats_url, captured) = crate::test_env::capturing_nats();
     with_recorder_env(
         &runtime,
         "lighter_trade_ids",
         &[4510],
-        &[("LIGHTER_WS_URL", Some(socket.url.as_str()))],
+        &[
+            ("LIGHTER_WS_URL", Some(socket.url.as_str())),
+            ("MARKET_DATA_NATS_URL", Some(nats_url.as_str())),
+        ],
         |root| {
             assert_recorder_stops(&runtime, run_from_env, "closed by the venue");
 
@@ -896,17 +902,32 @@ fn trades_record_account_and_order_ids_and_replay() {
 
             // Replay must decode the new TradePayload fields without error.
             let packets = replay_recent(&root.join("market_data"), "LIGHTER.WEETHUSDC").unwrap();
-            let trade_prices: Vec<f64> = packets
+            let live = crate::test_env::captured_envelopes(&captured, "LIGHTER.WEETHUSDC", 1);
+            assert_eq!(
+                live[0].packet.as_ref().unwrap().updates(),
+                packets[0].updates()
+            );
+            let trades: Vec<_> = packets
                 .iter()
                 .flat_map(|packet| packet.updates())
                 .filter_map(|update| match &update.payload {
                     monte_engine::MarketDataUpdatePayload::PublicTrade(
                         monte_engine::PublicTradeUpdate::Lighter(trade),
-                    ) => Some(trade.trade_update.price),
+                    ) => Some((
+                        trade.trade_id,
+                        trade.trade_type.as_deref(),
+                        trade.trade_update.price,
+                    )),
                     _ => None,
                 })
                 .collect();
-            assert_eq!(trade_prices, vec![4012.75, 4012.50]);
+            assert_eq!(
+                trades,
+                [
+                    (Some(16_164_557_907), Some("trade"), 4012.75),
+                    (Some(16_164_557_908), Some("liquidation"), 4012.50),
+                ]
+            );
         },
     );
 }

@@ -73,6 +73,7 @@ pub(super) fn write_envelope(
     header: &Header,
     fields: &Fields,
     updates: &[LiveMarketDataUpdate],
+    books: &[super::batch::BookRow],
     out: &mut Vec<u8>,
 ) -> serde_json::Result<()> {
     use std::io::Write as _;
@@ -85,7 +86,7 @@ pub(super) fn write_envelope(
         r#"{},"received_ts_ns":{},"normalized_ts_ns":{},"source":"#,
         fields.event_ts_ns, fields.received_ts_ns, fields.normalized_ts_ns
     );
-    serde_json::to_writer(&mut *out, &Source(fields.source_sequence))?;
+    serde_json::to_writer(&mut *out, &Source(fields.source_sequence, books))?;
     out.extend_from_slice(br#","updates":"#);
     write_updates(out, updates)?;
     out.push(b'}');
@@ -134,12 +135,17 @@ impl Display for FeedId<'_> {
     }
 }
 
-/// `{"source_sequence": n}`, or `{}` without one.
-struct Source(Option<i64>);
+/// Preserve per-row metadata even when multiple frames share an envelope.
+struct Source<'a>(Option<i64>, &'a [super::batch::BookRow]);
 
-impl Serialize for Source {
+impl Serialize for Source<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut source = serializer.serialize_map(Some(usize::from(self.0.is_some())))?;
+        let mut source = serializer.serialize_map(Some(
+            usize::from(self.0.is_some()) + usize::from(!self.1.is_empty()),
+        ))?;
+        if !self.1.is_empty() {
+            source.serialize_entry("book_rows", self.1)?;
+        }
         if let Some(sequence) = &self.0 {
             source.serialize_entry("source_sequence", sequence)?;
         }
@@ -445,7 +451,14 @@ mod tests {
 
     fn encode(meta: &LiveEnvelopeMeta, updates: &[LiveMarketDataUpdate]) -> Vec<u8> {
         let mut out = Vec::new();
-        write_envelope(&Header::new(meta), &Fields::from(meta), updates, &mut out).unwrap();
+        write_envelope(
+            &Header::new(meta),
+            &Fields::from(meta),
+            updates,
+            &[],
+            &mut out,
+        )
+        .unwrap();
         out
     }
 

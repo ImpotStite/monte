@@ -255,6 +255,10 @@ async fn records_spot_and_perp_binary_frames_and_replays_with_scaling() {
     // Verify Avro header carries market_definition and eventTimestampNs is preserved
     let spot_files = find_avro_files(&data_dir.join("spot"));
     assert_eq!(spot_files.len(), 1);
+    let raw = crate::test_env::archived_rows(&spot_files[0]);
+    assert_eq!(raw[0]["firstUpdateId"], 100);
+    assert_eq!(raw[1]["firstUpdateId"], 101);
+    assert!(raw[2]["firstUpdateId"].is_null());
     let reader = Reader::new(File::open(&spot_files[0]).unwrap()).unwrap();
     let header_def = std::str::from_utf8(
         reader

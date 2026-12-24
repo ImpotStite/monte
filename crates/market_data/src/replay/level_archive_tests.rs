@@ -92,7 +92,10 @@ fn empty_or_off_book_trades_emit_no_updates() {
     }
 }
 
-fn empty_archived_trade(side: ArchivedSide, trade_type: Option<ArchivedTradeType>) -> ArchivedPayload {
+fn empty_archived_trade(
+    side: ArchivedSide,
+    trade_type: Option<ArchivedTradeType>,
+) -> ArchivedPayload {
     ArchivedPayload::Trade {
         side,
         price: 101.0,
@@ -134,10 +137,7 @@ fn an_archived_trade_type_decides_whether_a_trade_printed() {
 fn a_venue_with_no_book_trade_type_keeps_every_trade() {
     // Lighter archives `tradeType` values such as `liquidation`; reading one
     // as Binance's would drop the trade.
-    let payload = empty_archived_trade(
-        ArchivedSide::Buy,
-        Some(archived_trade_type("liquidation")),
-    );
+    let payload = empty_archived_trade(ArchivedSide::Buy, Some(archived_trade_type("liquidation")));
     match event_kind(&archive_without_a_book_trade_type(), &payload) {
         LevelEventKind::Trade { book_trade, .. } => assert!(book_trade),
         other => panic!("expected a trade, got {other:?}"),
@@ -145,7 +145,24 @@ fn a_venue_with_no_book_trade_type_keeps_every_trade() {
 }
 
 #[test]
-fn a_trade_type_too_long_to_hold_inline_matches_nothing() {
+fn trade_type_preserves_utf8_at_and_beyond_the_inline_limit() {
+    for value in [
+        String::new(),
+        "é".repeat(12),
+        format!("{}é", "x".repeat(23)),
+    ] {
+        let kind = archived_trade_type(&value);
+        assert_eq!(
+            matches!(kind, ArchivedTradeType::Inline { .. }),
+            value.len() <= TRADE_TYPE_BYTES
+        );
+        assert!(kind.matches(&value));
+        assert_eq!(kind.into_string(), value);
+    }
+}
+
+#[test]
+fn a_long_trade_type_does_not_match_a_shorter_book_type() {
     assert!(!archived_trade_type(&"M".repeat(64)).matches("MARKET"));
     assert!(!archived_trade_type(&"MARKET".repeat(8)).matches("MARKET"));
 }
@@ -310,7 +327,7 @@ fn archived_coinbase_and_lighter_trade_metadata_decode_into_venue_variants() {
         price: 0.04,
         size: 50.0,
         trade_id_core_seq: None,
-        trade_type: None,
+        trade_type: Some(archived_trade_type("long-unrecognized-liquidation-type")),
         taker_order_id: None,
         maker_order_id: None,
         block_trade: None,
@@ -341,6 +358,10 @@ fn archived_coinbase_and_lighter_trade_metadata_decode_into_venue_variants() {
             expected[0] = 0xde;
             expected[39] = 0xad;
             assert_eq!(lt.tx_hash, Some(expected));
+            assert_eq!(
+                lt.trade_type.as_deref(),
+                Some("long-unrecognized-liquidation-type")
+            );
             assert_eq!(lt.is_maker_ask, Some(false));
             assert_eq!(lt.ask_account_id, Some(11));
             assert_eq!(lt.bid_account_id, Some(22));

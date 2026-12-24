@@ -198,7 +198,8 @@ fn decode_books50(
             other => bail!("unsupported Bitget SBE books50 depthAction {other}"),
         };
         let pseq = if snapshot {
-            None
+            // A snapshot can use u64::MAX for an absent predecessor.
+            i64::try_from(pseq_raw).ok()
         } else {
             Some(u64_to_seq(pseq_raw, "books50.pseq")?)
         };

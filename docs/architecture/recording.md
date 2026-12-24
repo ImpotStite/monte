@@ -227,6 +227,17 @@ consumers are in [Live Deployment Design](live-deployment-design.md).
   the envelope is published, so waking the writer thread never delays it.
   In the recorder latency benchmarks this added about 3 us to receive to
   publish at the median and lowered the p99.
+- To identify the exchange message behind a book change, inspect the
+  optional `source.book_rows` list in a NATS envelope. Each entry gives a
+  zero-based `update_index` and an `update_count` in the wire `updates`
+  array, counting boundary markers when locating the start. It carries the
+  row's `source_sequence` even when a later event sets the envelope's sequence.
+  OKX and Bitget also report `source_channel` and, when supplied,
+  `previous_final_update_id`. Gate and KuCoin provide `first_update_id` when
+  supplied. The corresponding Avro fields are `sourceChannel`,
+  `previousFinalUpdateId` and `firstUpdateId`. A channel identifies the
+  message that triggered a merged book change. It cannot recover messages
+  the merger suppressed. Older recordings can lack these fields.
 - Each archive row records the `publisher_sequence` of the envelope that
   carried it, so the rows of one envelope share it.
 - Each envelope carries a `publisher_sequence` per instrument. A consumer

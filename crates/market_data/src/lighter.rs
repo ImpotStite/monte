@@ -662,6 +662,7 @@ impl App {
                         .trade_id_str
                         .unwrap_or_else(|| trade.trade_id.to_string()),
                     extra: LighterTradeExtra {
+                        trade_id: u64::try_from(trade.trade_id).ok(),
                         trade_type: trade.trade_type,
                         tx_hash: trade.tx_hash,
                         is_maker_ask: trade.is_maker_ask,
@@ -913,6 +914,7 @@ type LighterPayload = LevelPayload<LighterTradeExtra>;
 
 #[derive(Clone)]
 struct LighterTradeExtra {
+    trade_id: Option<u64>,
     trade_type: String,
     tx_hash: String,
     is_maker_ask: bool,
@@ -953,6 +955,8 @@ impl TradeExtra for LighterTradeExtra {
     ) -> Option<monte_feed::PublicTradeUpdate> {
         Some(monte_feed::PublicTradeUpdate::Lighter(
             monte_feed::LighterTradeUpdate {
+                trade_id: self.trade_id,
+                trade_type: Some(self.trade_type.clone()),
                 trade_update: trade,
                 tx_hash: crate::replay::parse_hex_bytes::<40>(&self.tx_hash),
                 is_maker_ask: Some(self.is_maker_ask),

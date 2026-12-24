@@ -15,7 +15,7 @@ use crate::config_refresh::{ConfigRefresh, recv_refresh, spawn_config_watcher};
 use crate::instrument_metadata::InstrumentMetadataCatalog;
 use crate::level_events::{ArchivedTradeSide, Level, LevelChange, LevelPayload, TradeExtra};
 use crate::live_publish::{
-    BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
+    BestEffortNatsPublisher, BookSource, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
 };
 use crate::local_book::SequenceCheck;
 use crate::merged_book::{DepthSpec, MergedBook, MergedUpdate};
@@ -213,6 +213,8 @@ pub(crate) struct ObuUpdate {
     /// fast channels (e.g. KuCoin `dp="1"`).
     pub(crate) incremental: bool,
     pub(crate) full: bool,
+    /// The original field, before any fallback used for continuity checks.
+    pub(crate) first_update_id: Option<i64>,
     pub(crate) first_seq: i64,
     pub(crate) last_seq: i64,
     pub(crate) timestamp_ns: i64,
@@ -259,6 +261,7 @@ pub(crate) struct ParsedTrade<E = ()> {
 pub(crate) trait SequencedObuVenue: Send + Sync + 'static {
     /// Full images on every update need neither a merged book nor synthetic images.
     const IMAGES_ONLY: bool = false;
+    const RECORD_FIRST_UPDATE_ID: bool = false;
     /// One sequence number per message, per market, on the trade channel.
     const SEQUENCED_TRADE_BATCHES: bool = false;
     const LABEL: &'static str;
@@ -555,7 +558,7 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
             } else {
                 market.book.invalidate_all()
             };
-            market.emit_merged_update(cleared, false, now_ns, None, now_ns, None)?;
+            market.emit_merged_update(cleared, false, now_ns, None, now_ns, None, None)?;
         }
         self.flush_live()?;
         Ok(self.markets.values().map(|market| market.writer.rotation_queue()).collect())
@@ -705,12 +708,17 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
                 obu.event_timestamp_ns,
                 received_timestamp_ns,
                 Some(obu.last_seq),
+                None,
                 ObuPayload::Snapshot {
                     bids: obu.bids,
                     asks: obu.asks,
                 },
             );
         }
+        let source = obu.first_update_id.map(|first_update_id| BookSource {
+            first_update_id: Some(first_update_id),
+            ..Default::default()
+        });
         if !obu.incremental {
             let applied =
                 market
@@ -723,6 +731,7 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
                 obu.event_timestamp_ns,
                 received_timestamp_ns,
                 Some(obu.last_seq),
+                source,
             );
         }
         if obu.full {
@@ -741,6 +750,7 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
                 obu.event_timestamp_ns,
                 received_timestamp_ns,
                 Some(obu.last_seq),
+                source,
             );
         }
         if !market.book.is_depth_synced(obu.depth) {
@@ -796,6 +806,7 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
                     obu.event_timestamp_ns,
                     received_timestamp_ns,
                     None,
+                    None,
                 );
             }
             Some(SequenceCheck::Apply) => {
@@ -825,6 +836,7 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
             event_timestamp_ns,
             received_timestamp_ns,
             Some(last_seq),
+            source,
         )
     }
 
@@ -870,6 +882,7 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
                 trade.event_timestamp_ns,
                 received_timestamp_ns,
                 trade.source_sequence,
+                None,
                 LevelPayload::Trade {
                     side: trade.side,
                     price: trade.price,
@@ -967,6 +980,7 @@ fn minute_image_waits_for_depth_after_a_leading_print() {
 }
 
 struct MarketRuntime {
+    record_first_update_id: bool,
     images_only: bool,
     config: MarketConfig,
     book: MergedBook,
@@ -1026,6 +1040,7 @@ impl MarketRuntime {
             },
         )?;
         Ok(Self {
+            record_first_update_id: V::RECORD_FIRST_UPDATE_ID,
             images_only: V::IMAGES_ONLY,
             config,
             book: MergedBook::new(depth_specs),
@@ -1046,6 +1061,7 @@ impl MarketRuntime {
         event_timestamp_ns: Option<i64>,
         received_timestamp_ns: i64,
         source_sequence: Option<i64>,
+        source: Option<BookSource>,
     ) -> Result<()> {
         let started = self.book.is_started();
         let payload = match update {
@@ -1081,6 +1097,7 @@ impl MarketRuntime {
             event_timestamp_ns,
             received_timestamp_ns,
             source_sequence,
+            source,
             payload,
         )
     }
@@ -1091,6 +1108,7 @@ impl MarketRuntime {
         event_timestamp_ns: Option<i64>,
         received_timestamp_ns: i64,
         source_sequence: Option<i64>,
+        source: Option<BookSource>,
         payload: LevelPayload<E>,
     ) -> Result<()> {
         self.append_event_with_live_time(
@@ -1100,6 +1118,7 @@ impl MarketRuntime {
             timestamp_ns,
             received_timestamp_ns,
             source_sequence,
+            source,
             payload,
         )
     }
@@ -1118,6 +1137,7 @@ impl MarketRuntime {
             live_received_ns,
             live_received_ns,
             source_sequence,
+            None,
             payload,
         )
     }
@@ -1131,6 +1151,7 @@ impl MarketRuntime {
         live_timestamp_ns: i64,
         live_received_timestamp_ns: i64,
         source_sequence: Option<i64>,
+        source: Option<BookSource>,
         payload: LevelPayload<E>,
     ) -> Result<()> {
         let updates = if self.images_only {
@@ -1151,25 +1172,35 @@ impl MarketRuntime {
                 crate::replay::venue_time(live_timestamp_ns, live_received_timestamp_ns),
             )
         };
-        let sequence_number = self.live.add(
+        let sequence_number = self.live.add_with_book_source(
             live_timestamp_ns,
             live_received_timestamp_ns,
             source_sequence,
             updates,
+            source,
         );
+        let record_first_update_id = self.record_first_update_id;
         let category = self.config.category.to_string();
         let pair = self.config.pair.clone();
         let symbol = self.config.instrument_symbol.clone();
         self.writer.hold_with(received_timestamp_ns, move || {
             let event_type = payload.event_type();
             let payload_value = payload.to_avro();
-            Value::Record(vec![
+            let mut fields = vec![
                 ("eventType".to_string(), event_type),
                 ("sequenceNumber".to_string(), Value::Long(sequence_number)),
                 (
                     "sourceSequence".to_string(),
                     optional_long_value(source_sequence),
                 ),
+            ];
+            if record_first_update_id {
+                fields.push((
+                    "firstUpdateId".to_string(),
+                    optional_long_value(source.and_then(|s| s.first_update_id)),
+                ));
+            }
+            fields.extend([
                 (
                     "eventTimestampNs".to_string(),
                     optional_long_value(event_timestamp_ns),
@@ -1183,7 +1214,8 @@ impl MarketRuntime {
                 ("pair".to_string(), Value::String(pair)),
                 ("symbol".to_string(), Value::String(symbol)),
                 ("payload".to_string(), payload_value),
-            ])
+            ]);
+            Value::Record(fields)
         });
         Ok(())
     }

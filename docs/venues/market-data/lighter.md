@@ -51,6 +51,7 @@ Live-only full-book delta and trade feed for Lighter perpetual and spot markets.
 
 ### Clock and latency
 
+- **Trade metadata.** New live trades carry `trade_id` and `trade_type`, so consumers can distinguish a regular trade from a liquidation. Replay reads the existing numeric trade ID from `sourceSequence` and the type from `tradeType`. Older live messages can omit both fields. The type does not change how the trade is applied.
 - **Replay clock:** runs on the recorder's receive time. Each row also preserves the venue's timestamp (for the book, `last_updated_at` in microseconds or the message's `timestamp` in milliseconds; for a trade, its `transaction_time`) and a source sequence (the book `nonce`, or the trade ID). See [Timestamps](../../concepts/timestamps.md).
 - **Venue time (`supports_venue_time: true`):** set `clock: "venue"` to match on venue time while the strategy stays on receive time. The simulator clamps late trades to the last venue time for the instrument. See [Venue Time](../../concepts/execution-and-simulator-semantics.md#venue-time).
 

@@ -682,6 +682,13 @@ fn public_books_subscribes_to_bbo_tbt_and_arbitrates_touch_over_books() {
 
             let files = segment_files(&root.join("market_data/okx/spot/events/BTC-USDT"));
             assert_eq!(files.len(), 1, "{files:?}");
+            let raw = crate::test_env::archived_rows(&files[0]);
+            assert_eq!(raw[0]["sourceChannel"], "books");
+            assert_eq!(raw[0]["previousFinalUpdateId"], -1);
+            assert_eq!(raw[1]["sourceChannel"], "bbo-tbt");
+            assert!(raw[1]["previousFinalUpdateId"].is_null());
+            assert_eq!(raw[2]["sourceChannel"], "books");
+            assert_eq!(raw[2]["previousFinalUpdateId"], 100);
             let rows = read_archived_book_rows(&files[0]);
             assert_eq!(
                 rows,

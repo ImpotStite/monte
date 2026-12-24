@@ -25,6 +25,12 @@
       "doc": "Gate OBU update id (u) when present."
     },
     {
+      "name": "firstUpdateId",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "Gate U or SBE firstID as supplied, before sequence validation fallbacks."
+    },
+    {
       "name": "eventTimestampNs",
       "type": ["null", "long"],
       "default": null,

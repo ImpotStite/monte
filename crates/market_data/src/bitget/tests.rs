@@ -296,6 +296,12 @@ fn records_spot_snapshot_updates_trades_and_replays_from_segment_definition() {
             let market_data = root.join("market_data");
             let segments = segment_files(&market_data.join("bitget/spot/events/BTCUSDT"));
             assert_eq!(segments.len(), 1);
+            let raw = crate::test_env::archived_rows(&segments[0]);
+            assert_eq!(raw[0]["sourceChannel"], "books50");
+            assert_eq!(raw[0]["previousFinalUpdateId"], 0);
+            assert_eq!(raw[1]["previousFinalUpdateId"], 1000);
+            assert!(raw[2]["sourceChannel"].is_null());
+            assert!(raw[2]["previousFinalUpdateId"].is_null());
             let def: bitget::MarketDefinition = segment_definition(&segments[0]);
             assert_eq!(def.instrument, "BITGET.BTCUSDT");
             assert_eq!(def.tick_size, "0.01");

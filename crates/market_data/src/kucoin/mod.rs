@@ -51,6 +51,7 @@ impl SequencedObuVenue for KucoinVenue {
     const AVRO_SCHEMA: &'static str = include_str!("../../schemas/kucoin_market_event.avsc");
     /// Matches KuCoin UTA's `pingInterval: 18000` (overridden by welcome frame).
     const DEFAULT_HEARTBEAT_PERIOD: Duration = Duration::from_secs(18);
+    const RECORD_FIRST_UPDATE_ID: bool = true;
     const FIRST_SEQ_LABEL: &'static str = "O";
     const LAST_SEQ_LABEL: &'static str = "C";
     type TradeExtra = parse::KucoinTradeExtra;
