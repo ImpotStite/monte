@@ -193,6 +193,9 @@ pub struct StrategyEngine {
     pub order_manager: OrderManager,
     pub prod_strategy_id: u64,
     pub pnl_mark_signals: BTreeMap<InstrumentId, SignalId>,
+    /// What a matured instrument redeems for, in quote. It replaces the PnL
+    /// mark signal, whose book is gone. Only simulations fill it in.
+    pub redemption_prices: BTreeMap<InstrumentId, f64>,
     pub(crate) resting_order_sync: RestingOrderSync,
     /// Set while an unseeded feed holds the strategy back, so the cycle that
     /// releases it evaluates every Actor.
@@ -392,6 +395,7 @@ impl StrategyEngine {
             order_manager: order_manager_from_options(options),
             prod_strategy_id: options.prod_strategy_id,
             pnl_mark_signals,
+            redemption_prices: BTreeMap::new(),
             resting_order_sync: RestingOrderSync::Full,
             held_for_unseeded_feeds: false,
             feed_indices,
@@ -1819,6 +1823,10 @@ impl StrategyEngine {
     ) -> Option<BTreeMap<InstrumentId, f64>> {
         let mut valuations = BTreeMap::new();
         for (instrument, signal_id) in &self.pnl_mark_signals {
+            if let Some(price) = self.redemption_prices.get(instrument) {
+                valuations.insert(instrument.clone(), *price);
+                continue;
+            }
             let snapshot = fair_values.get(signal_id)?;
             if !snapshot.is_valid {
                 return None;

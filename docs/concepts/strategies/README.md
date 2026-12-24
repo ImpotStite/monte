@@ -114,6 +114,9 @@ base inventory.
   (`StrategyState::apply_funding`). [Strategy simulation](../../operations/data-backfill/README.md#perpetual-funding)
   can replay settlements with `include_funding=True`. Live trading does not yet
   report funding to the strategy.
+- **Yield** (`YieldQuote`) is interest settled on Pendle Yield Tokens, in quote.
+  Only strategy simulation counts it, with
+  [`include_yield=True`](../../venues/market-data/pendle.md#yield-and-maturity).
 - **Positions are marked** to each instrument's PnL mark: `pnl_mark_signal` if
   set, else the first Actor valuation for that instrument.
 - **Starting positions** are valued at the first valid marks (launch marks),
@@ -122,8 +125,8 @@ base inventory.
 ```text
 InitialPositionValue = sum over instruments of StartingPosition * LaunchMark
 PositionValue        = sum over instruments of Position * Mark
-PnL                  = RealizedQuotePnL + FundingQuote + PositionValue
-                       - InitialPositionValue
+PnL                  = RealizedQuotePnL + FundingQuote + YieldQuote
+                       + PositionValue - InitialPositionValue
 
 HighWaterMark = max(HighWaterMark, CurrentPnL)
 Drawdown      = HighWaterMark - CurrentPnL

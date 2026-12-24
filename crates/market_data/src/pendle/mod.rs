@@ -16,6 +16,7 @@ pub(crate) mod replay;
 pub(crate) mod run;
 pub(crate) mod store;
 pub(crate) mod venue;
+pub mod yields;
 
 #[cfg(test)]
 mod venue_tests;

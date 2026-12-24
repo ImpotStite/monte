@@ -245,6 +245,12 @@ print(states)
 The full rules: [Execution And Simulator Semantics](../concepts/execution-and-simulator-semantics.md)
 and the [Simulator Fill Model](../concepts/simulator-fill-model/README.md).
 
+### Yield in Pendle simulations
+
+Interest on Pendle Yield Tokens (`YT`) and redemption at maturity are off by
+default. Set `include_yield=True` to count them; see
+[Yield and maturity](../venues/market-data/pendle.md#yield-and-maturity).
+
 ### Funding in perpetual simulations
 
 Funding is off by default. Set `include_funding=True` on a

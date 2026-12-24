@@ -3543,6 +3543,35 @@ class StrategySimulationTests(unittest.TestCase):
                 bad_sim.run(self.REPO_ROOT, cargo=cargo)
             self.assertIn("PENDLE is an AMM pool", str(ctx.exception))
 
+    def test_include_yield_reaches_the_simulator(self) -> None:
+        """Both spec types pass the option on, and a YT whose pyIndex history
+        is missing fails the run instead of earning nothing."""
+        cargo = shutil.which("cargo")
+        if cargo is None and not os.environ.get("MONTE_STRATEGY_SIMULATION_BINARY"):
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        yt = "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C"
+        with TemporaryDirectory() as tmp:
+            single = replace(
+                self._simulation(SimulationOutput(Path(tmp), SIMULATION_CSVS)),
+                starting_positions={yt: 1000},
+            )
+            self.assertNotIn("include_yield", single.to_dict())
+            single = replace(single, include_yield=True, yield_fee_rate=0.03)
+            batch = StrategySimulationBatch(
+                cases=[SimulationCase("one", single.strategy, single.output)],
+                market_data_root=single.market_data_root,
+                start_ns=self.START_NS,
+                end_ns=self.END_NS,
+                simulator=single.simulator,
+                include_yield=True,
+                yield_fee_rate=0.03,
+            )
+            for spec in (single, batch):
+                self.assertIs(spec.to_dict()["include_yield"], True)
+                self.assertEqual(spec.to_dict()["yield_fee_rate"], 0.03)
+            with self.assertRaisesRegex(Exception, f"no complete pyIndex history for {yt}"):
+                single.run(self.REPO_ROOT, cargo=cargo or "cargo")
+
 
 if __name__ == "__main__":
     unittest.main()

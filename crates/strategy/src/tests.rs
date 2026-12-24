@@ -5721,6 +5721,7 @@ fn seeded_packet_probe() -> (StrategyEngine, SignalId) {
             InstrumentId::from("KURU1.MONUSDC"),
             fair_signal.clone(),
         )]),
+        redemption_prices: BTreeMap::new(),
         resting_order_sync: crate::RestingOrderSync::Full,
         own_resting_order_instruments: Vec::new(),
         own_resting_orders_dirty: true,

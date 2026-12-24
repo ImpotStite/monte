@@ -132,7 +132,7 @@ fn run_single_simulation(
         EventLoopClockConfig::from_signal_configs(&case.strategy.signals)?,
     )?;
     let mut handler = SimulationReplayHandler::new(runner, spec.start_ns, profile_enabled);
-    handler.funding = spec.funding.clone().unwrap_or_default();
+    handler.settlements = spec.settlements.clone();
     let run_summary = if timelines.only_receive_time_without_lookahead() {
         #[cfg(feature = "profiling")]
         let replay_load_start = profile_start(profile.enabled());
@@ -259,10 +259,9 @@ fn run_single_simulation(
         eprint!("{summary_text}");
     }
 
-    summary.funding_quote = spec
-        .funding
-        .as_ref()
-        .map(|_| handler.runner.engine.strategy.state.funding_quote);
+    let state = &handler.runner.engine.strategy.state;
+    summary.funding_quote = spec.include_funding.then_some(state.funding_quote);
+    summary.yield_quote = spec.include_yield.then_some(state.yield_quote);
     Ok(summary)
 }
 
@@ -343,7 +342,7 @@ fn run_multi_simulation(
         profile_enabled,
         timelines.only_venue_time() || timelines.only_receive_time_without_lookahead(),
     );
-    handler.funding = spec.funding.clone().unwrap_or_default();
+    handler.settlements = spec.settlements.clone();
     let run_summary = if timelines.only_receive_time_without_lookahead() {
         #[cfg(feature = "profiling")]
         let replay_load_start = profile_start(profile.enabled());
@@ -480,10 +479,9 @@ fn run_multi_simulation(
         #[cfg(not(feature = "profiling"))]
         let summary = summarize_multi_case(case, case_spec, &final_fair_values, &spec.gas)?;
         let mut summary = summary;
-        summary.funding_quote = spec
-            .funding
-            .as_ref()
-            .map(|_| case.runner.engine.strategy.state.funding_quote);
+        let state = &case.runner.engine.strategy.state;
+        summary.funding_quote = spec.include_funding.then_some(state.funding_quote);
+        summary.yield_quote = spec.include_yield.then_some(state.yield_quote);
         summaries.insert(case.name.clone(), summary);
     }
 
