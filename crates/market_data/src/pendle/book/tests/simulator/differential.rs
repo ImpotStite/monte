@@ -5,17 +5,17 @@ use super::*;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 #[derive(Default)]
-struct Reference {
+pub(super) struct Reference {
     // Latest end of each quoted level, in order from the best price.
     // A fee increase can leave just one interior quote or no quotes at all.
     grid: Vec<f64>,
     // (slice capacity, quantity taken) immediately after the previous resize.
     slices: Vec<(f64, f64)>,
-    fills: f64,
+    pub(super) fills: f64,
 }
 
 impl Reference {
-    fn observe(&mut self, levels: &[FeedBookLevel]) {
+    pub(super) fn observe(&mut self, levels: &[FeedBookLevel]) {
         let mut depth = 0.0;
         for (i, level) in levels.iter().enumerate() {
             depth += level.quantity();
@@ -27,7 +27,7 @@ impl Reference {
         }
     }
 
-    fn consumed(&self, depth: f64) -> f64 {
+    pub(super) fn consumed(&self, depth: f64) -> f64 {
         let mut remaining = depth;
         let mut total = self.fills;
         for &(capacity, taken) in &self.slices {
@@ -39,7 +39,7 @@ impl Reference {
 
     /// Another swap took `taken` from the front of the curve, or put it back
     /// there when negative.
-    fn advance(&mut self, taken: f64) {
+    pub(super) fn advance(&mut self, taken: f64) {
         // Earlier fills took the first free units of each slice.
         for (capacity, used) in &mut self.slices {
             let fill = self.fills.min(*capacity - *used);
@@ -63,7 +63,7 @@ impl Reference {
         self.grid.clear();
     }
 
-    fn resize(&mut self, scale: f64) {
+    pub(super) fn resize(&mut self, scale: f64) {
         let mut slices = Vec::new();
         let mut start = 0.0;
         for &end in &self.grid {

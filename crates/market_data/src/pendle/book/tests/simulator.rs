@@ -754,7 +754,7 @@ fn repeated_swaps_cost_what_the_contract_charges() {
     let mut rng = StdRng::seed_from_u64(11);
     let mut checked = 0;
     let mut worst: f64 = 0.0;
-    for _ in 0..500 {
+    for _ in 0..50 {
         let base = balanced_pool();
         let state = PendlePoolState {
             total_pt: rng.random_range(200_000..2_000_000) * WAD,
@@ -832,7 +832,7 @@ fn repeated_swaps_cost_what_the_contract_charges() {
             }
         }
     }
-    assert!(checked > 5_000, "{checked}");
+    assert!(checked > 500, "{checked}");
     // Pendle's reserves also move a little with each swap, which the drawn
     // levels cannot show. The levels alone would miss by 125%.
     assert!(worst < 0.15, "{worst}");

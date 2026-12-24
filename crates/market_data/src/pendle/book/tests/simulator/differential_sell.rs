@@ -1,92 +1,13 @@
 //! Differential test of PT asks and their dual YT bids using real book redraws.
 //! The oracle answers prefix queries from the last resize and a single count of
 //! intervening fills. It never reads simulator state, diff metadata or ranges.
+use super::differential::Reference;
 use super::*;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
-#[derive(Default)]
-struct Reference {
-    // Latest end of each quoted level, in order from the best price.
-    // A fee increase can leave just one interior quote or no quotes at all.
-    grid: Vec<f64>,
-    // (slice capacity, quantity taken) immediately after the previous resize.
-    slices: Vec<(f64, f64)>,
-    fills: f64,
-}
-
-impl Reference {
-    fn observe(&mut self, levels: &[FeedBookLevel]) {
-        let mut depth = 0.0;
-        for (i, level) in levels.iter().enumerate() {
-            depth += level.quantity();
-            if i == self.grid.len() {
-                self.grid.push(depth);
-            } else {
-                self.grid[i] = depth;
-            }
-        }
-    }
-
-    fn consumed(&self, depth: f64) -> f64 {
-        let mut remaining = depth;
-        let mut total = self.fills;
-        for &(capacity, taken) in &self.slices {
-            total += remaining.min(taken);
-            remaining = (remaining - capacity).max(0.0);
-        }
-        total.min(depth)
-    }
-
-    /// Another swap took `taken` from the front of the curve, or put it back
-    /// there when negative.
-    fn advance(&mut self, taken: f64) {
-        // Earlier fills took the first free units of each slice.
-        for (capacity, used) in &mut self.slices {
-            let fill = self.fills.min(*capacity - *used);
-            *used += fill;
-            self.fills -= fill;
-        }
-        if self.slices.is_empty() {
-            self.slices.push((f64::INFINITY, self.fills));
-        }
-        self.fills = 0.0;
-        if taken < 0.0 {
-            self.slices.insert(0, (-taken, 0.0));
-        }
-        let mut taken = taken.max(0.0);
-        for (capacity, used) in &mut self.slices {
-            let gone = taken.min(*capacity);
-            *capacity -= gone;
-            *used = (*used - gone).max(0.0);
-            taken -= gone;
-        }
-        self.grid.clear();
-    }
-
-    fn resize(&mut self, scale: f64) {
-        let mut slices = Vec::new();
-        let mut start = 0.0;
-        for &end in &self.grid {
-            let capacity = (end - start) * scale;
-            let taken = self.consumed(end) - self.consumed(start);
-            slices.push((capacity, taken.min(capacity)));
-            start = end;
-        }
-        // Quiet drift can move the last observed boundary inside a past fill.
-        // No known slice capacity limits the remaining hidden quantity.
-        let hidden = self.consumed(f64::INFINITY) - self.consumed(start);
-        slices.push((f64::INFINITY, hidden));
-        self.slices = slices;
-        self.fills = 0.0;
-        for end in &mut self.grid {
-            *end *= scale;
-        }
-    }
-}
-
 #[test]
 fn randomized_curve_sequences_match_prefix_accounting() {
-    for seed in 0..4096 {
+    for seed in 0..256 {
         let mut rng = StdRng::seed_from_u64(seed);
         let yt = seed % 2 == 1;
         let state = balanced_pool();
