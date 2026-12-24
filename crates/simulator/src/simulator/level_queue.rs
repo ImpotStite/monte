@@ -9,7 +9,7 @@ mod reconciliation;
 
 use super::{CrossedRealLiquidity, LevelKey};
 use crate::{
-    LevelQueueModel,
+    LevelQueueModel, PendleSameRateQueue,
     util::{QTY_EPSILON, side_rank},
 };
 use monte_core::{Side, Timestamp};
@@ -383,6 +383,15 @@ impl LevelQueuePosition {
         match quantity {
             Some(quantity) => Self::in_view(quantity, quantity),
             None => Self::OutOfView,
+        }
+    }
+
+    /// An order joining a PENDLELOB level that shows `quantity`, on the side of
+    /// it that `queue` says, or one out of view.
+    pub(super) fn joining_pendle(quantity: Option<f64>, queue: PendleSameRateQueue) -> Self {
+        match (quantity, queue) {
+            (Some(quantity), PendleSameRateQueue::Front) => Self::in_view(0.0, quantity),
+            _ => Self::joining(quantity),
         }
     }
 

@@ -124,6 +124,18 @@ impl LatencyModel {
     }
 }
 
+/// Where an order of ours joins a PENDLELOB level that others already quote at
+/// the same rate. Pendle publishes no rule for that choice, so the two places
+/// bound the result. See `docs/concepts/simulator-fill-model/level-venues.md`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PendleSameRateQueue {
+    /// Behind everything the level shows: the fewest fills.
+    #[default]
+    Behind,
+    /// Ahead of everything the level shows: the most fills.
+    Front,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OrderBookExchangeSimulatorConfig {
     pub kraken_futures: Option<KrakenFuturesRules>,
@@ -131,6 +143,9 @@ pub struct OrderBookExchangeSimulatorConfig {
     /// How a level venue splits unexplained cancellations between ahead and
     /// behind a simulated resting order.
     pub level_queue_model: LevelQueueModel,
+    /// PENDLELOB only: where an order joins a level at its own rate. Setting
+    /// `Front` on any other venue is rejected.
+    pub pendle_same_rate_queue: PendleSameRateQueue,
     /// The fees each fill pays.
     pub fees: FeeBps,
     /// Lighter tier. Defaults to Premium.
@@ -207,6 +222,7 @@ impl OrderBookExchangeSimulatorConfig {
         Self {
             latency_model,
             level_queue_model: LevelQueueModel::default(),
+            pendle_same_rate_queue: PendleSameRateQueue::Behind,
             fees: FeeBps::ZERO,
             split_maker_taker: false,
             lighter_account_type: None,
@@ -231,6 +247,11 @@ impl OrderBookExchangeSimulatorConfig {
 
     pub fn with_level_queue_model(mut self, model: LevelQueueModel) -> Self {
         self.level_queue_model = model;
+        self
+    }
+
+    pub fn with_pendle_same_rate_queue(mut self, queue: PendleSameRateQueue) -> Self {
+        self.pendle_same_rate_queue = queue;
         self
     }
 

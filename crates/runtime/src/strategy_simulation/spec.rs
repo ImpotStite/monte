@@ -12,7 +12,8 @@ use monte_market_data::replay::{
 use monte_simulator::{
     DEFAULT_CANCEL_AHEAD_EXPONENT, KrakenFuturesRules, LatencyLeg, LatencyModel, LatencySample,
     LatencyTrace, LevelQueueModel, LighterAccountType, OrderBookExchangeSimulator,
-    OrderBookExchangeSimulatorConfig, RequestLatency, SimulatorClock, supports_venue_time,
+    OrderBookExchangeSimulatorConfig, PendleSameRateQueue, RequestLatency, SimulatorClock,
+    supports_venue_time,
 };
 use monte_strategy::OrderSizeRules;
 use monte_venues::fees::{
@@ -572,6 +573,16 @@ impl SimulationSpec {
                 simulator.instrument
             );
         }
+        if let Some(simulator) = self.simulators.iter().find(|simulator| {
+            simulator.timing.pendle_same_rate_queue != PendleSameRateQueue::Behind
+                && SourceExchange::from_instrument(&simulator.instrument)
+                    != SourceExchange::PendleLob
+        }) {
+            bail!(
+                "cannot set pendle_same_rate_queue on {}: it is only supported on PENDLELOB",
+                simulator.instrument
+            );
+        }
         Ok(())
     }
 }
@@ -925,6 +936,10 @@ struct RawSimulatorSpec {
     /// See `OrderBookExchangeSimulatorConfig::level_queue_model`.
     #[serde(default)]
     level_queue_model: LevelQueueModelSpec,
+    /// PENDLELOB only: `"behind"` (the default) or `"front"`; see
+    /// `monte_simulator::PendleSameRateQueue`.
+    #[serde(default)]
+    pendle_same_rate_queue: PendleSameRateQueueSpec,
     /// Lighter only: `"premium"` (default), `"standard"`, or `"plus"`.
     #[serde(default)]
     account_type: Option<AccountTypeSpec>,
@@ -943,7 +958,8 @@ impl TryFrom<RawSimulatorSpec> for SimulatorSpec {
         Ok(Self {
             instrument: raw.instrument,
             timing: OrderBookExchangeSimulatorConfig::with_latency_model(latency_model)
-                .with_level_queue_model(raw.level_queue_model.0),
+                .with_level_queue_model(raw.level_queue_model.0)
+                .with_pendle_same_rate_queue(raw.pendle_same_rate_queue.into()),
             account_type: raw.account_type,
             order_entry_mode: raw.order_entry_mode,
             latency_trace: latency_trace.map(Arc::new),
@@ -973,6 +989,23 @@ impl From<AccountTypeSpec> for LighterAccountType {
             AccountTypeSpec::Premium => Self::Premium,
             AccountTypeSpec::Standard => Self::Standard,
             AccountTypeSpec::Plus => Self::Plus,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PendleSameRateQueueSpec {
+    #[default]
+    Behind,
+    Front,
+}
+
+impl From<PendleSameRateQueueSpec> for PendleSameRateQueue {
+    fn from(queue: PendleSameRateQueueSpec) -> Self {
+        match queue {
+            PendleSameRateQueueSpec::Behind => Self::Behind,
+            PendleSameRateQueueSpec::Front => Self::Front,
         }
     }
 }
@@ -2129,6 +2162,57 @@ mod tests {
         assert_eq!(
             fees[&InstrumentId::from("NOWHERE.BTCUSD")],
             FeeBps::new(1.0, 3.0).unwrap()
+        );
+    }
+
+    #[test]
+    fn pendle_same_rate_queue_is_behind_by_default_and_only_for_pendle_lob() {
+        let spec = |queue: Option<&str>| {
+            let mut input = serde_json::json!({
+                "instrument": "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C",
+                "latency_model": {
+                    "type": "constant_receive",
+                    "alo_submit_ms": 0,
+                    "non_alo_submit_ms": 0,
+                    "cancel_ms": 0
+                }
+            });
+            if let Some(queue) = queue {
+                input["pendle_same_rate_queue"] = queue.into();
+            }
+            serde_json::from_value::<SimulatorSpec>(input)
+                .map(|spec| spec.timing.pendle_same_rate_queue)
+        };
+        assert_eq!(spec(None).unwrap(), PendleSameRateQueue::Behind);
+        assert_eq!(spec(Some("behind")).unwrap(), PendleSameRateQueue::Behind);
+        assert_eq!(spec(Some("front")).unwrap(), PendleSameRateQueue::Front);
+        assert!(spec(Some("middle")).is_err());
+
+        let dir = test_dir("pendle-same-rate-queue");
+        std::fs::write(dir.join("strategy.json"), minimal_strategy_json()).unwrap();
+        let path = dir.join("simulation.json");
+        std::fs::write(
+            &path,
+            r#"{
+              "strategy_path": "strategy.json",
+              "market_data_root": "/data/market_data",
+              "instruments": ["KURU1.MONUSDC"],
+              "start_ns": 1,
+              "end_ns": 2,
+              "default_tick_size": 0.000001,
+              "simulators": [{
+                "instrument": "KURU1.MONUSDC",
+                "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0},
+                "pendle_same_rate_queue": "front"
+              }],
+              "output": {}
+            }"#,
+        )
+        .unwrap();
+        let error = format!("{:#}", SimulationSpec::from_path(&path).unwrap_err());
+        assert!(
+            error.contains("cannot set pendle_same_rate_queue on KURU1.MONUSDC"),
+            "{error}"
         );
     }
 

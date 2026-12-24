@@ -6,7 +6,7 @@ pub(crate) use pendle_lob::PendleRest;
 mod traits;
 
 use crate::{
-    config::OrderBookExchangeSimulatorConfig,
+    config::{OrderBookExchangeSimulatorConfig, PendleSameRateQueue},
     latency_trace::{LatencyLeg, LatencyTrace},
     orders::{
         SimulatedCancelRequest, SimulatedExchangeOrder, SimulatedOrder, SimulatedReplaceRequest,
@@ -239,6 +239,11 @@ impl OrderBookExchangeSimulator {
         assert!(
             is_lighter || (config.lighter_account_type.is_none() && !config.split_maker_taker),
             "lighter_account_type is only supported on Lighter instruments; got {instrument}"
+        );
+        assert!(
+            exchange == SourceExchange::PendleLob
+                || config.pendle_same_rate_queue == PendleSameRateQueue::Behind,
+            "pendle_same_rate_queue is only supported on PENDLELOB instruments; got {instrument}"
         );
         let queue_model =
             QueueModel::for_instrument(&instrument).unwrap_or(QueueModel::OrderByOrder);
@@ -2112,7 +2117,8 @@ impl OrderBookExchangeSimulator {
     }
 
     /// Where a new order at `key` joins: behind the last real order there on
-    /// an order-by-order venue, behind the level's quantity on a level venue,
+    /// an order-by-order venue, behind the level's quantity on a level venue
+    /// (or ahead of it on PENDLELOB when `pendle_same_rate_queue` says so),
     /// or with no FIFO queue ahead on a CLMM (liquidity fills pro-rata / on
     /// crossing rather than waiting behind earlier orders).
     fn queue_back(
@@ -2129,10 +2135,13 @@ impl OrderBookExchangeSimulator {
             ),
             QueueModel::PendleLob(model) => (
                 None,
-                Some(LevelQueuePosition::joining(pendle_rest.and_then(|rest| {
-                    self.pendle_lob
-                        .queue_depth(&self.level_book, model, key.side(), rest)
-                }))),
+                Some(LevelQueuePosition::joining_pendle(
+                    pendle_rest.and_then(|rest| {
+                        self.pendle_lob
+                            .queue_depth(&self.level_book, model, key.side(), rest)
+                    }),
+                    self.config.pendle_same_rate_queue,
+                )),
             ),
             QueueModel::Levels(_) => (
                 None,
