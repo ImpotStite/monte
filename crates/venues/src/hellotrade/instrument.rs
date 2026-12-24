@@ -93,7 +93,7 @@ pub(crate) struct OrderUnits {
     /// The symbol requests name, e.g. `BTC`.
     pub native_id: String,
     price_decimals: u32,
-    quantity_decimals: u32,
+    pub(super) quantity_decimals: u32,
     min_quantity: u64,
     quantity_increment: u64,
 }

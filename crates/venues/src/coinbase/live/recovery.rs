@@ -7,12 +7,13 @@ use super::super::orders::{CoinbaseOrders, RestOrder};
 use super::rest::Rest;
 use super::{VENUE, open_user_socket, parse_rfc3339_ns};
 use crate::live_session::{
-    Interrupt, RecoveryLimits, Socket, balance_confirmed, drain_commands_during_recovery,
-    read_frame, reject_command_during_recovery, retry_until_or_shutdown,
+    Interrupt, RecoveryLimits, Socket, drain_commands_during_recovery, read_frame,
+    reject_command_during_recovery, retry_until_or_shutdown,
 };
+use crate::recovery::native::{Book, Recovery};
 use crate::worker::{Stamp, WorkerCommand, WorkerOutput, now_timestamp_ns};
-use monte_execution::ExecutionError;
 use futures_util::StreamExt;
+use monte_execution::ExecutionError;
 use serde_json::Value;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
@@ -31,7 +32,7 @@ pub(super) async fn recover(
     signer: &super::super::signing::CoinbaseSigner,
     orders: &mut CoinbaseOrders,
     commands: &mut mpsc::Receiver<WorkerCommand>,
-    output: &WorkerOutput,
+    output: &mut WorkerOutput,
     limits: RecoveryLimits,
     cause: &str,
 ) -> Result<Option<(Socket, Option<u64>)>, ExecutionError> {
@@ -74,12 +75,13 @@ pub(super) async fn recover(
         )
         .await
         {
-            Ok(()) => {
+            Ok(recovery) => {
                 // Drain any commands that arrived during the final balance read
                 // so stale-price orders do not execute after recovery.
                 if drain_commands_during_recovery(commands, output, VENUE) {
                     return Ok(None);
                 }
+                recovery.drained()?;
                 return Ok(Some((socket, expected_seq)));
             }
             Err(Interrupt::Shutdown) => return Ok(None),
@@ -106,14 +108,15 @@ async fn settle_and_confirm(
     rest: &Rest,
     orders: &mut CoinbaseOrders,
     commands: &mut mpsc::Receiver<WorkerCommand>,
-    output: &WorkerOutput,
+    output: &mut WorkerOutput,
     limits: RecoveryLimits,
-) -> Result<(), Interrupt> {
+) -> Result<Recovery, Interrupt> {
     let deadline = Instant::now() + limits.settle;
+    let mut recovery = Recovery::new(VENUE, deadline, false).map_err(Interrupt::Failed)?;
+
     let product_id = orders.product_id().to_owned();
     let base_currency = orders.units().base_currency.clone();
     let balance_tol = (orders.units().base_increment * 0.5).max(1e-9);
-    let mut had_successful_history_read = false;
 
     loop {
         if drain_commands_during_recovery(commands, output, VENUE) {
@@ -121,21 +124,13 @@ async fn settle_and_confirm(
         }
 
         // 1. Cancel any open/pending/queued orders on our product.
-        match rest.list_open_orders_for(Some(&product_id)).await {
-            Ok(open) => {
-                let ids: Vec<String> = open
-                    .into_iter()
-                    .filter(|o| !o.order_id.is_empty())
-                    .map(|o| o.order_id)
-                    .collect();
-                for chunk in ids.chunks(50) {
-                    if let Err(error) = rest.batch_cancel(chunk).await {
-                        eprintln!("{VENUE}: recovery batch_cancel failed: {error:?}");
-                    }
+        let listing = rest.list_open_orders_for(Some(&product_id)).await;
+        if let Ok(open) = &listing {
+            let ids: Vec<_> = open.iter().map(|order| order.order_id.clone()).collect();
+            for chunk in ids.chunks(50) {
+                if let Err(error) = rest.batch_cancel(chunk).await {
+                    eprintln!("{VENUE}: recovery batch_cancel failed: {error:?}");
                 }
-            }
-            Err(error) => {
-                eprintln!("{VENUE}: recovery list_open_orders failed: {error}");
             }
         }
 
@@ -188,7 +183,6 @@ async fn settle_and_confirm(
                     .await
                 {
                     Ok(recent) => {
-                        had_successful_history_read = true;
                         let by_client: HashMap<String, RestOrder> = recent
                             .iter()
                             .filter(|o| !o.client_order_id.is_empty())
@@ -218,40 +212,37 @@ async fn settle_and_confirm(
 
         let past_deadline = Instant::now() >= deadline;
 
-        // Only reject unfound unacknowledged orders once the settle deadline
-        // has elapsed AND we completed at least one successful history read, so
-        // an in-flight submit or transient REST outage never falsely marks a
-        // live order NotSent.
-        if orders.has_open_orders() && past_deadline && had_successful_history_read {
-            let unfound = orders.reject_unfound_unacknowledged(now_timestamp_ns());
-            output.emit_all(unfound);
-        }
-
-        if orders.has_open_orders() {
-            if past_deadline {
-                return Err(Interrupt::Failed(ExecutionError::new(format!(
-                    "{VENUE}: could not settle {} open orders during recovery",
-                    orders.open_orders().len()
-                ))));
-            }
+        if !recovery
+            .live_orders_ready(&orders.ledger)
+            .map_err(Interrupt::Failed)?
+        {
             idle(socket, expected_seq, commands, output, limits.poll).await?;
             continue;
         }
 
+        // Check immediately after a cancel. An idle poll can service pings
+        // while commands are still being refused.
+        let empty = listing.is_ok_and(|open| open.is_empty())
+            || rest
+                .list_open_orders_for(Some(&product_id))
+                .await
+                .is_ok_and(|open| open.is_empty());
+        let book = Book::swept(!empty);
         // 3. Confirm base balance matches initial_base_balance + net_filled_base.
         let read = rest.currency_balance(&base_currency).await;
         let expected = orders.expected_base_balance();
-        if balance_confirmed(
-            VENUE,
-            &base_currency,
-            read,
-            expected,
-            balance_tol,
-            past_deadline,
-        )
-        .map_err(Interrupt::Failed)?
+        if recovery
+            .balance(
+                book,
+                &base_currency,
+                read,
+                expected,
+                balance_tol,
+                past_deadline,
+            )
+            .map_err(Interrupt::Failed)?
         {
-            return Ok(());
+            return Ok(recovery);
         }
         idle(socket, expected_seq, commands, output, limits.poll).await?;
     }

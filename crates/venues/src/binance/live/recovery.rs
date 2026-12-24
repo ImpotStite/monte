@@ -9,11 +9,17 @@
 //!    expected value from startup + fills. Any unexplained discrepancy is fatal.
 
 use super::{Session, open_sockets};
-use crate::live_session::{
-    Interrupt, balance_confirmed, drain_commands_during_recovery, position_confirmed,
-    retry_until_or_shutdown, wait_poll_commands,
+use crate::binance::Category;
+use crate::binance_compat::{
+    RestOrderStatus,
+    sweep::{self, SweepSession},
 };
+use crate::live_session::{
+    Interrupt, drain_commands_during_recovery, retry_until_or_shutdown, wait_poll_commands,
+};
+use crate::recovery::{Reply, driver::RecoveryDriver};
 use crate::worker::now_timestamp_ns;
+use monte_core::InternalOrderId;
 use monte_execution::ExecutionError;
 use tokio::time::Instant;
 
@@ -22,9 +28,15 @@ impl Session {
         eprintln!("Binance: connection lost ({reason}); recovering");
         self.orders.clear_inflight();
         self.untimed.drain(&self.output);
-        self.reject_queued_commands()?;
+        self.drain()?;
 
-        let reconnect_deadline = Instant::now() + self.limits.reconnect;
+        let mut episode =
+            RecoveryDriver::symbol(Self::VENUE, self.limits, false).map_err(Interrupt::Failed)?;
+        episode.watch(
+            &mut self.output,
+            self.orders.exposure().map_err(Interrupt::Failed)?,
+        );
+        let reconnect_deadline = episode.deadline();
         let _ = self.rest.sync_server_time().await;
         let category = self.category;
         let ws_api_url = self.ws_api_url.clone();
@@ -51,7 +63,9 @@ impl Session {
         .await
         .ok_or(Interrupt::Shutdown)?
         .map_err(|e| {
-            Interrupt::Failed(ExecutionError::new(format!("Binance reconnect failed: {e}")))
+            Interrupt::Failed(ExecutionError::new(format!(
+                "Binance reconnect failed: {e}"
+            )))
         })?;
 
         self.ws_api = ws_api;
@@ -60,152 +74,117 @@ impl Session {
         self.last_ws_api_frame = now;
         self.last_user_stream_frame = now;
 
-        let settle_deadline = Instant::now() + self.limits.settle;
-
-        // Cancel all open orders on the symbol so nothing rests unmanaged.
-        let rest = &self.rest;
-        retry_until_or_shutdown(
-            settle_deadline,
-            "Binance recovery cancel-all",
-            &mut self.commands,
-            &self.output,
-            "Binance",
-            || async { rest.cancel_all_open_orders().await },
-        )
-        .await
-        .ok_or(Interrupt::Shutdown)?
-        .map_err(|e| {
-            Interrupt::Failed(ExecutionError::new(format!(
-                "Binance recovery cancel-all failed: {e}"
-            )))
-        })?;
-
-        // Poll order statuses and trade history until every tracked order is
-        // terminal and the account position/balance matches.
-        loop {
-            self.reject_queued_commands()?;
-            let now_ns = now_timestamp_ns();
-
-            let open = self.orders.open_order_client_ids();
-            let mut queried = Vec::with_capacity(open.len());
-            let mut all_queries_ok = true;
-            for (internal_id, cloid, _) in &open {
-                match self.rest.query_order(cloid).await {
-                    Ok(status) => {
-                        let settle_as = match &status {
-                            Some(s) => {
-                                let (settle_as, events) =
-                                    self.orders.resolve_rest_status(internal_id, s, now_ns);
-                                if !events.is_empty() {
-                                    self.output.emit_all(events);
-                                }
-                                settle_as
-                            }
-                            None => internal_id.clone(),
-                        };
-                        queried.push((settle_as, status));
-                    }
-                    Err(error) => {
-                        all_queries_ok = false;
-                        if Instant::now() >= settle_deadline {
-                            return Err(Interrupt::Failed(ExecutionError::new(format!(
-                                "Binance recovery order query failed: {error}"
-                            ))));
-                        }
-                    }
-                }
-            }
-
-            // Settle trades only when every open order's `orderId` was
-            // resolved, so a transient `query_order` failure never causes
-            // `settle_trades` to treat one of our own fills as foreign.
-            if all_queries_ok {
-                let from_id = self
-                    .orders
-                    .last_trade_id()
-                    .and_then(|id| id.checked_add(1));
-                match self.rest.user_trades(self.session_start_ms, from_id).await {
-                    Ok(trades) => {
-                        let events = self
-                            .orders
-                            .settle_trades(&trades, now_ns)
-                            .map_err(Interrupt::Failed)?;
-                        if !events.is_empty() {
-                            self.output.emit_all(events);
-                        }
-                    }
-                    Err(error) => {
-                        if Instant::now() >= settle_deadline {
-                            return Err(Interrupt::Failed(ExecutionError::new(format!(
-                                "Binance recovery trade history failed: {error}"
-                            ))));
-                        }
-                    }
-                }
-            }
-
-            for (internal_id, status) in &queried {
-                let events = self
-                    .orders
-                    .settle_order(internal_id, status.as_ref(), now_ns);
-                if !events.is_empty() {
-                    self.output.emit_all(events);
-                }
-            }
-
-            let past_deadline = Instant::now() >= settle_deadline;
-            if !self.orders.has_open_orders() {
-                let confirmed = match self.category {
-                    crate::binance::Category::Perp => {
-                        let read = self.rest.read_perp_position(&self.orders.units).await;
-                        let expected = self.orders.expected_perp_position_steps();
-                        let units = &self.orders.units;
-                        position_confirmed("Binance", read, expected, past_deadline, |steps| {
-                            units.signed_qty_to_string(steps)
-                        })
-                        .map_err(Interrupt::Failed)?
-                    }
-                    crate::binance::Category::Spot => {
-                        let expected = self.orders.expected_spot_base_balance();
-                        let tolerance = self.orders.units.step_size() * 0.25;
-                        let read = self.rest.read_spot_base_balance(&self.orders.base).await;
-                        balance_confirmed(
-                            "Binance spot",
-                            &self.orders.base,
-                            read,
-                            expected,
-                            tolerance,
-                            past_deadline,
-                        )
-                        .map_err(Interrupt::Failed)?
-                    }
-                };
-                if confirmed {
-                    // Refuse anything queued during the final position/balance read
-                    // so stale pre-recovery orders never enter `trade()`.
-                    self.reject_queued_commands()?;
-                    eprintln!("Binance: connection recovered");
-                    return Ok(());
-                }
-            } else if past_deadline {
-                return Err(Interrupt::Failed(ExecutionError::new(
-                    "Binance recovery timed out with orders still open",
-                )));
-            }
-
-            wait_poll_commands(self.limits.poll, &mut self.commands, &self.output, "Binance")
-                .await?;
-        }
+        sweep::settle(self, episode).await?;
+        eprintln!("Binance: connection recovered");
+        Ok(())
     }
+}
 
-    /// Reject and time any commands queued while disconnected so no action
-    /// record is ever left untimed, and return `Interrupt::Shutdown` if the
-    /// strategy has dropped the venue.
-    fn reject_queued_commands(&mut self) -> Result<(), Interrupt> {
-        if drain_commands_during_recovery(&mut self.commands, &self.output, "Binance") {
+impl SweepSession for Session {
+    const VENUE: &'static str = "Binance";
+
+    fn drain(&mut self) -> Result<(), Interrupt> {
+        if drain_commands_during_recovery(&mut self.commands, &self.output, Self::VENUE) {
             Err(Interrupt::Shutdown)
         } else {
             Ok(())
         }
+    }
+
+    async fn wait(&mut self) -> Result<(), Interrupt> {
+        wait_poll_commands(
+            self.limits.poll,
+            &mut self.commands,
+            &self.output,
+            Self::VENUE,
+        )
+        .await
+    }
+
+    async fn cancel_symbol(&self) -> Result<(), String> {
+        self.rest.cancel_all_open_orders().await
+    }
+
+    fn open_orders(&mut self) -> Vec<(InternalOrderId, String, Option<u64>)> {
+        self.orders.open_order_client_ids()
+    }
+
+    async fn query(&self, client: &str) -> Result<Option<RestOrderStatus>, String> {
+        self.rest
+            .query_order(client, self.orders.units.step_size())
+            .await
+    }
+
+    fn resolve(
+        &mut self,
+        id: &InternalOrderId,
+        status: &RestOrderStatus,
+    ) -> Result<InternalOrderId, Interrupt> {
+        let (owner, events) = self
+            .orders
+            .resolve_rest_status(id, status, now_timestamp_ns())
+            .map_err(Interrupt::Failed)?;
+        self.output.emit_all(events);
+        Ok(owner)
+    }
+
+    fn trade_cursor(&self) -> Option<u64> {
+        self.orders.last_trade_id().and_then(|id| id.checked_add(1))
+    }
+
+    async fn replay_trades(&mut self, from: Option<u64>) -> Result<bool, Interrupt> {
+        let trades = match self.rest.user_trades(self.session_start_ms, from).await {
+            Ok(trades) => trades,
+            Err(error) => {
+                eprintln!("Binance recovery trade history failed: {error}");
+                return Ok(false);
+            }
+        };
+        let events = self
+            .orders
+            .settle_trades(&trades, now_timestamp_ns())
+            .map_err(Interrupt::Failed)?;
+        self.output.emit_all(events);
+        Ok(true)
+    }
+
+    fn settle_order(&mut self, id: &InternalOrderId, status: &RestOrderStatus) {
+        self.output
+            .emit_all(self.orders.settle_order(id, status, now_timestamp_ns()));
+    }
+
+    fn projection(&self) -> Option<Reply> {
+        if self.orders.has_open_orders() {
+            return None;
+        }
+        Some(match self.category {
+            Category::Perp => Reply::Projection(self.orders.expected_perp_position_steps()),
+            Category::Spot => Reply::SpotProjection {
+                balance: self.orders.expected_spot_base_balance(),
+                tolerance: self.orders.units.step_size() * 0.25,
+            },
+        })
+    }
+
+    async fn account(&self) -> Result<Reply, String> {
+        let book_empty = self
+            .rest
+            .open_orders(&[("symbol", self.rest.symbol().to_owned())])
+            .await?
+            .is_empty();
+        Ok(match self.category {
+            Category::Perp => Reply::Account {
+                position: Some(self.rest.read_perp_position(&self.orders.units).await?),
+                book_empty,
+            },
+            Category::Spot => Reply::SpotAccount {
+                balance: self.rest.read_spot_base_balance(&self.orders.base).await?,
+                book_empty,
+            },
+        })
+    }
+
+    async fn rearm(&self) -> Result<(), String> {
+        unreachable!("Binance does not arm a dead-man switch")
     }
 }

@@ -16,7 +16,7 @@ Live trading on Binance Spot and USD-M perpetuals over Binance's WebSocket API a
 | **Startup** | Cancels own symbol; resting orders in another symbol stop startup |
 | **Shutdown** | Cancel-all per symbol (`shutdown_grace_secs`: `10` s) |
 | **Dead-man switch** | None |
-| **Reconnect & recovery** | Planned 23 h rotation; disconnects cancel-all over REST, settle orders/trades, and verify balance/position |
+| **Reconnect & recovery** | Planned rotation after 23 hours. On disconnect, RecoveryManager cancels orders on the symbol and checks fills, an empty book and the position or spot balance. Unresolved orders at the deadline stop the worker. |
 | **Market data** | [Binance Market Data](../market-data/binance.md) |
 
 ::: warning Watch out

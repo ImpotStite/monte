@@ -73,7 +73,7 @@ A graceful shutdown cancels over the WS, waits up to 2 s for the answers, and sw
 | **Unknown outcome** (`40010`, `40725`, `45001`, `25000`, `25001`, `40910`, `40015`) | Recoverable | The request may or may not have run: the order is read back |
 | **Lost WS, or no `"pong"` 10 s after a `"ping"`** | Recoverable | Rejects unsent requests as `NotSent`, reconnects, sweeps, settles every order from `order-info` + `fills`, verifies the position, and re-arms the dead-man switch |
 | **Unanswered request or missing push** (5 s for an answer, 2 s for a push) | Recoverable | The watchdog reads the order, backing off 250 ms to 2 s; still unresolved after 15 s, recovery |
-| **`25204` for an order just sent** | Recoverable | Not believed for 5 s after the placement was sent; then recovery, which calls an order never accepted not sent and an accepted one fatal |
+| **`25204` for an order just sent** | Recoverable | Retry for 5 s after sending, then enter recovery. Stop if the placement remains unresolved through the settlement deadline or an acknowledged order disappears. |
 | **Failed dead-man switch refresh** | Recoverable | Triggers recovery; fatal if the switch cannot be armed again |
 | **Liquidation or ADL, a foreign market, or an unknown `clientOid`** | Fatal | Sweep and stop |
 | **Overfill, position mismatch, or recovery timeout** | Fatal | Sweep and stop |

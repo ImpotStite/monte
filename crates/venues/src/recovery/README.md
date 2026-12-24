@@ -11,10 +11,15 @@ signed position across repeated reads. Workers share these checks so that
 the same evidence leads to the same order events even when venues use
 different protocols.
 
-Extended, Travix, Lighter and QFEX use the shared ledger for individual
-orders. Hyperliquid uses its native tracker for group accounting and
-reports the projected position to the manager. See the
-[venue policies](#venue-policies) and [six-venue comparison](venue-findings.md)
+Atlas, Extended, Hyperliquid, Kalshi, Lighter, Polymarket, Travix and QFEX
+use shared records for individual orders during live trading and recovery.
+Binance, Based, Bitget, Bybit, Coinbase, HelloTrade, Kraken spot and OKX
+use the ledger continuously for live updates and history. Binance and Based
+also register outstanding orders at disconnect, along with Atlas, Kalshi,
+Hyperliquid and Polymarket. Hyperliquid reports the projected position or
+balance to the manager. Atlas, Kalshi and Polymarket pass their reconciled
+book and account read through the [native tracker interface](native.rs).
+See the [venue policies](#venue-policies) and [six-venue comparison](venue-findings.md)
 for coverage and known limits.
 
 ## Who does what
@@ -33,7 +38,7 @@ flowchart LR
   command refusals and cleanup. It passes buffered account updates to
   the adapter before confirming recovery.
 - The **adapter** maps order IDs, converts quantities to integer size steps
-  and retains the wire data needed to publish events. The five workers
+  and retains the wire data needed to publish events. The workers
   use [RecoveryDriver](driver.rs) to track the request token and deadline.
 - The **manager** takes one input at a time and returns actions in order.
   It can publish a proven fill while still waiting for another order.
@@ -92,11 +97,217 @@ position in each snapshot.
 | Extended | Live | `Keep` with re-arm | Preserve an uncertain placement through empty reads, process other fills and re-arm protection before trading. |
 | Travix | Live | `Keep` | Recover the venue order ID by client order ID and release an unsuccessful cancel when the order is confirmed resting. |
 | Hyperliquid | Live | `SweepMarket` | Cover cancels during recovery, sweep late opens, verify complete fill history and give the final position check a fresh budget. Re-arm when enabled. |
+| Binance | Live | `SweepSymbol` | Cancel orders on the symbol, reconcile cumulative fills and verify an empty book and the account within one settlement deadline. |
+| Based | Live | `SweepSymbol` | Same checks as Binance. Re-arm the dead-man switch for perpetuals before resuming. |
 | Lighter, one key | Live | `SweepSingleKey` | Sweep the market and verify the position within the original settlement budget. |
 | Lighter, split keys | Live | `SweepByKey` | Cancel only pre-disconnect orders eligible to rest, using the originating key. Still settle IOC fills. |
 | QFEX | Live | `Keep` | Restore the configured cancel-on-disconnect setting and resolve pending modifies before resuming. |
+| Atlas | Live | Native | Replay account reports and resolve unanswered writes within the nonce window. Wait for trades reported by placement replies even if the remainder rests. |
+| Kalshi | Live | Native | Resolve ambiguous creates and amendments against the listing and fill history. Charge delayed fills to each replacement and update the position once. |
+| Bitget | Live | Streaming ledger | Verify the contract is clear, compare the position and refresh protection when enabled. |
+| Bybit | Live | Streaming ledger | Check execution history, order status and the listing for the symbol before confirming the account. |
+| Coinbase | Live | Streaming ledger | Cancel orders on the product, settle from history and verify a fresh listing and base balance. |
+| HelloTrade | Live | Streaming ledger | Resolve sent orders from terminal history and price any missed quantity from cumulative notional. |
+| Kraken spot | Live | Streaming ledger | Reconcile executions and order totals, then verify the pair is clear and the base balance matches. |
+| OKX | Live | Streaming ledger | Resolve amendments before fills, verify the instrument is clear and re-arm automatic cancellation. |
+| Polymarket | Live | Native | Wait for failed trades to settle individually, verify the token book and balance, then restore the user socket and heartbeat. |
 | Aster | Tests only | `Keep` | Attribute trades by exchange order ID and verify the side when a client ID becomes available. |
 | KURU2 Relay | Tests only | `Kuru2` | Compare finalized account slots with the local slot book and require a verified signing-gate sweep on shutdown. |
+
+## Binance and Based
+
+Suppose a buy order for 0.010 BTC is canceled after trading 0.002 BTC.
+The order query can report the cancellation before trade history contains
+the fill. Publishing the cancellation immediately would leave the strategy
+with the wrong inventory.
+
+Both workers use [the same order record](../binance_compat/order.rs)
+during trading and recovery. A trade marked `FILLED` can arrive first.
+For example, if it reports a final total of 0.010 BTC but identifies only
+0.004 BTC, the ledger publishes that trade and waits for the other 0.006 BTC.
+It checks the quantity before the worker records the trade ID or changes
+the position. On an in-place modify, the adapter identifies the new owner
+and the ledger carries the cumulative fills to the replacement. A Binance
+spot cancel-and-replace gets a new client ID and starts at zero.
+
+Both workers use the [same recovery loop](../binance_compat/sweep.rs).
+After reconnecting, the worker cancels all orders on its symbol and queries
+each tracked order by client order ID. A missing row after an ambiguous
+placement remains unresolved. An in-place modify can keep the same exchange
+order ID, so the native tracker resolves ownership before applying trades.
+
+The worker replays trades from the same starting cursor on every attempt
+and deduplicates by trade ID. If a cumulative report shows a missing
+trade, replay starts at the beginning of the session. Otherwise the latest
+trade ID could skip an earlier trade that arrived out of order.
+Before closing an order the worker checks that the
+fills match the exchange's cumulative quantity and cover any earlier
+terminal stream report. In the example, the worker publishes the 0.002 BTC
+fill before expiring the remainder.
+
+The manager requires a fresh empty open-orders list for the symbol and an
+independent account read. For perpetuals, the signed position must match in
+whole quantity steps. For spot, the worker accounts for fees charged in the
+base asset and allows a quarter of a quantity step in the balance comparison.
+Based also refreshes its automatic cancellation timer for perpetuals.
+
+A failed read, late open order, mismatch or failed final refresh starts
+another sweep within the same deadline. The worker rejects commands queued
+during recovery before resuming. If evidence stays incomplete through the
+deadline, the worker stops and attempts a final cancel. Shutdown and socket
+management remain in each worker.
+
+## Workers using the streaming ledger
+
+Suppose a cancellation reports two filled size steps and only one execution
+of one step has arrived. The [streaming ledger](ledger/live.rs) holds the
+cancellation until the second step arrives. A new execution for two steps
+would exceed the final total. The worker stops before publishing that
+execution or changing its position.
+
+The worker registers the order ID when it builds the outbound request.
+Each order carries its ledger record alongside the data needed for venue
+requests. The ledger checks cumulative reports and individual executions,
+emits acceptance before a fill and decides whether the remainder expires
+or confirms a pending cancel. Only a completed record can release the ID.
+Dropping the venue data leaves the ID outstanding.
+
+Bybit, Coinbase, HelloTrade, Kraken spot and OKX can close on full
+execution. Bitget also requires a terminal report.
+A Bitget execution missing its fee raises the minimum known filled quantity
+while the worker requests fee details. Workers handle fee conversion, position projection and transport retries.
+
+Kraken spot uses execution IDs to deduplicate trades. If the trade marked
+as final arrives first, the ledger waits for the remaining executions.
+Kraken Futures shares this order record and stops on disconnect.
+
+Coinbase reports a running total. The worker prices the increase using the
+change in traded value and fees. HelloTrade uses match IDs during live
+trading. During recovery it subtracts the value of published fills from
+the total value in terminal history to price the missed quantity. Either
+worker can publish several missed trades as one fill.
+
+An OKX amendment changes a resting order in place. Monte assigns a new
+internal order ID to the replacement, while OKX keeps the same exchange
+order ID. The [ledger](ledger/live/amend.rs) tracks both IDs until it
+knows the outcome. A gateway acknowledgment alone leaves both outstanding.
+On success, the replacement inherits the original executions. On refusal,
+the original order still needs its own resolution.
+
+For example, suppose one lot has traded and a replacement asks for three
+more. OKX receives a total of four lots. If recovery confirms the amendment
+and a cancellation with two lots traded, the worker still needs one more
+execution. Replaying the first trade does not count twice.
+
+A trade can also arrive before the amendment outcome. Even if that trade
+fills the old size, the order might still be resting at a larger size.
+The ledger retains the cumulative quantity and blocks closure. OKX reads
+the order status before replaying trades against the confirmed owner.
+A matching amendment result resolves ownership. A recovery snapshot
+without a request ID can also prove a distinct new size, or confirm that
+an ended order kept its old size. If the worker still cannot tell which
+order traded by the deadline, it stops.
+
+### Reports after closure
+
+While a worker retains a closed order ID, it keeps the [final quantity
+and exchange time](ledger/live/closed.rs). A repeated terminal total
+changes nothing. A different total or a report exceeding that quantity
+stops the worker, even if the report is old.
+
+An active report with a compatible quantity is stale only when its
+exchange time strictly precedes closure. If either timestamp is missing
+or the update is as recent as closure, Bitget requests an order lookup.
+Bybit, Coinbase, HelloTrade, Kraken spot and OKX stop when they cannot
+establish that the active report is stale. A live report for a rejected placement also
+stops the worker.
+
+Bybit, HelloTrade and Kraken spot use the shared history of the last
+2,048 keys per index. Kraken spot indexes by client and exchange order ID.
+Even when a trade closes an order, the worker checks the final quantity
+returned by the order lookup in the same recovery poll.
+
+For example, HelloTrade history may report ten filled steps after the
+worker saw only four steps in individual matches. Recovery publishes
+the missing six steps once. Late matches can identify those six steps
+without changing the position again. A new match beyond that total or
+a match ID repeated with a different quantity stops the worker. Once
+the record expires, an unrecognized execution also stops the worker.
+
+## Workers with native order trackers
+
+An order can appear in several places at once. For example, Kalshi may list
+an amended order with zero fills while the worker already knows that four
+contracts traded. An open order's cumulative quantity is a lower bound.
+The ledger keeps the four executions. If a listing instead reports six,
+the worker must account for two more before resuming. A later empty listing
+cannot erase those missing executions.
+
+Binance, Based, Hyperliquid, Atlas, Kalshi and Polymarket register every outstanding order
+with the [ledger](exposure.rs), including pending cancellations and both
+requests in a replacement. During recovery the ledger observes events sent
+through [WorkerOutput](../worker.rs). If a tracker forgets an order,
+an empty local order list and a matching balance still cannot clear it.
+The final drain requires evidence of closure or a confirmed resting order
+for every registered ID.
+
+Hyperliquid can sometimes identify trades for a group of replacements
+without attributing each trade to an individual request. Once the worker
+reconciles the group by exchange order ID and verifies the account, it
+passes the member IDs to the ledger before committing the group.
+
+Bitget, Bybit, HelloTrade and OKX use the shared [polling loop](native.rs).
+The manager requests account verification after all orders settle.
+The loop checks for socket updates between history reads. Bybit uses one
+deadline from the cancellation sweep through account verification.
+Other workers retain their protocol-specific polling sequences.
+
+Atlas and Kalshi use the [shared order record](ledger/keep.rs) for fill
+progress and closure. Each worker still identifies which order a message
+belongs to and which reports establish a final quantity.
+
+- Atlas can receive trades before the signed placement reply. It buffers
+  them until acceptance. If the reply reports two filled steps and three
+  resting, a successful cancel still leaves two steps to publish.
+- Kalshi can keep the same exchange order ID across amendments. Suppose an
+  order for ten contracts is reduced to six. Four trades of one contract
+  each arrive on the new client ID, then a delayed trade for two contracts
+  arrives on the original client ID. The worker publishes that trade once
+  and expires the replacement because it has no capacity left. It checks
+  the entire chain before recording the trade ID or changing the position.
+
+Polymarket counts shares in millionths. An order with 2.000001 matched
+shares and trades for 2 shares still owes one unit. Cancellation waits for
+that unit and any outstanding trade IDs. A single trade can fill several
+orders. The worker checks every local leg before recording any fills,
+changing the position or marking the trade confirmed. The venue can report
+a failed settlement after a match, so the worker tracks confirmations
+separately from executed size.
+
+Atlas, Kalshi and Polymarket use the native tracker interface to publish
+order events themselves. They share the following recovery checks with
+workers using the streaming ledger.
+
+- The ledger checks the identity and fill progress of surviving orders. An
+  immediate-or-cancel order cannot survive. Atlas and Kalshi can keep
+  confirmed resting orders. Other workers require their own orders to settle.
+- Bitget, Bybit, Coinbase, Kraken spot and OKX check the exchange listing
+  again after cancellation. A missing listing or an order that arrived late
+  requires another read. Polymarket also verifies the token listing.
+- The manager checks the account against the tracker's projection. A retry
+  requires a new observation. Workers may finish the last read already in flight.
+- Only after any required protection refresh and refusal of stale commands
+  can the manager authorize trading.
+
+Bybit, Bitget, Coinbase, HelloTrade, Kraken spot and OKX stop when a sent
+placement remains unresolved through the deadline. A placement still in
+the worker's unsent queue can be rejected immediately.
+
+The manager does not reconstruct every historical execution in this mode.
+For a cleared book the native tracker still proves individual closures and
+deduplicates trades. The worker owns shutdown and fatal cleanup. Kraken
+Futures stops after losing the private stream and reconnects for cleanup
+only. Transaction receipt and finalized slot recovery remain separate.
 
 ## Generated histories
 
@@ -105,7 +316,8 @@ Run `cargo test -p monte-venues --lib generated_` for the deterministic
 They use exchange facts as the expected outcome. Changing the delivery
 schedule must preserve the outcome even if intermediate events differ.
 
-- Each venue replays the same order history under 96 delivery schedules.
+- The harness generates 96 delivery schedules for each of the 16 live
+  workers and the offline Aster adapter.
   One buy order receives two equal-sized fills, then the venue cancels the
   remainder. The generator varies the order of the three reports (6 ways),
   page boundaries (4 ways), duplication (2 ways) and connection loss
@@ -115,8 +327,24 @@ schedule must preserve the outcome even if intermediate events differ.
   socket timing and shutdown during network requests.
 - Extended, Travix, Lighter and QFEX exercise their recovery adapters,
   including a failed read after reconnect. Hyperliquid exercises native
-  order settlement. Aster exercises its offline V3 translation and checks
+  order settlement. Binance and Based exercise perpetual order
+  handlers, the streaming ledger and the manager, including delayed trade history.
+  Aster exercises its offline V3 translation and checks
   ledger actions. No authenticated sessions or wall-clock sleeps are needed.
+- Bitget, Bybit, Coinbase, HelloTrade, Kraken spot and OKX feed schedules
+  through their order handlers, verify the account and drain commands.
+  For Coinbase and HelloTrade, the harness checks total published quantity
+  because one cumulative report can cover both trades.
+  Atlas, Kalshi and Polymarket
+  start from a submitted order in the venue tracker and replay normalized
+  reports and events through the ledger. These three tests cover missing
+  rows and delayed executions. Their fixtures deduplicate trades before
+  publication, so they do not test protocol parsing or native deduplication.
+- Polymarket also runs each schedule twice through the user stream and
+  REST trade handlers. A failed settlement arrives before the match in
+  one run and after it in the other. The test replays both confirmations,
+  delivers stale failures and checks published fills, order removal, the
+  token balance and the final command drain.
 - The model independently injects loss, shutdown, timeout and protection
   loss at each request, plus new account evidence after connection.
   Superseded replies must have no effect. Two offsetting executions leave
@@ -132,6 +360,21 @@ The [venue comparison](venue-findings.md) describes three additional
 regressions covered by the same command. These exercise late binding on
 Travix and partial executions before and after Hyperliquid group settlement.
 
+## Resting orders across reconnects
+
+Suppose an order for three steps trades one step during recovery and the
+other two remain on the book. After trading resumes, a cancellation says
+that two steps traded. The worker still owes one fill. It publishes that
+fill before confirming cancellation, even if the socket disconnects again.
+
+Extended and Travix use the [same order transitions](ledger/keep.rs) for
+live executions and recovery batches. The manager stages a copy of each
+outstanding order while it validates a batch. The worker then installs the
+validated records, including changes that emitted no event. It uses the
+original trade data for pricing, fees and timestamps. A recovered execution
+updates the worker's position once. Replaying it on the live stream adds
+nothing.
+
 ## Extended
 
 The adapter in `extended/orders/recovery.rs` seeds outstanding orders and
@@ -141,6 +384,9 @@ failed REST reads and keeps the wire metadata needed to publish decisions.
 The manager applies attributed fills and terminal reports atomically.
 When a trade first proves acceptance, the acceptance uses the trade's
 venue time. A deferred closure retains its report across reads.
+If a live cancellation omits the final quantity, Extended immediately
+reports that the order left the book. Recovery still needs the final
+quantity and any missing fills before trading can resume.
 
 - A fresh open-orders read can confirm a resting order. Absence alone
   cannot settle an uncertain submit or a lost cancel. A cancellation needs
@@ -228,6 +474,14 @@ guarantee that the exchange received or honored the closing cancels.
 
 ## Hyperliquid
 
+When an execution belongs to one order, the shared record checks its size
+against both the submitted size and any final quantity. For example, if
+a cancellation reports two filled lots out of three, a trade for three
+lots conflicts with that report. The worker validates the price, fee and
+size before recording the trade ID or changing the position. An acceptance
+can release trades buffered before the exchange order ID was known, so
+the worker records any accompanying fill total first.
+
 Hyperliquid can have several unresolved modify attempts with the same
 client ID, price and size. The tracker can prove the total fills for that
 group even when no individual assignment is possible. The worker starts
@@ -283,9 +537,16 @@ the full fill. The tracker currently treats that update as unexpected.
 
 ## Lighter
 
-After rejecting unsent placements, the worker seeds the ledger with every
-sent order, prior executions, pending cancellations and any terminal totals
-already received. The client index identifies an order across both keys.
+An open order can report a fill before the trade arrives. Suppose an order
+for 2,500 units reports 500 filled just before a disconnect. A later stale
+open report of zero cannot erase those 500 units. A cancellation claiming
+zero executions conflicts with the earlier report and stops recovery.
+
+The live worker records cumulative sizes and trades in the shared order
+record. After rejecting unsent placements, it copies each sent order into
+the recovery ledger, including the reported and executed quantities,
+pending cancellation and any final total. Recovery takes over publication
+of pending closures. The client index identifies an order across both keys.
 The adapter separately checks the exchange order index when present.
 The session tracker remembers pre-session trade IDs and the executions it
 counted during this session. A replay must agree on client index, side,
@@ -373,16 +634,20 @@ cause a stop even with a matching position. Cleanup uses per-order cancels
 on the available socket. Pending modifies use the common client ID. The
 worker never issues an account-wide cancel.
 
-**Known limitations**
+Live updates and recovery use the same [order record](ledger/keep.rs).
+For example, a cancellation says 0.5 of a 2-unit order traded. The worker
+waits for the 0.5 execution before publishing the cancellation, even across
+a disconnect. When a live report omits the final quantity, the worker
+announces removal once. Recovery still requires the missing quantity.
+Zero remaining on an immediate-or-cancel fill alone does not prove that
+the entire order traded.
 
-- A queued cancellation carrying only an exchange ID can stop recovery if
-  the active-orders response first links that ID to a client in the same
-  batch. The adapter looks up the cancellation before the ledger receives
-  the new binding.
-- When executions from different reads become attributable together,
-  QFEX can publish them in discovery order. The total position is correct,
-  but the earlier execution can carry `left_book` because QFEX does not
-  supply the ledger with execution timestamps for sorting.
+A queued cancellation that names only an exchange ID can use a client ID
+from an active order, trade or acknowledgment in the same read. The ledger
+sorts trades that become attributable together by execution time when
+available, with trade ID as a tie breaker. Only the last execution of a
+fully filled order carries `left_book`. A trade already published in an
+earlier read keeps its place.
 
 ## Aster offline experiment
 
@@ -556,6 +821,6 @@ Native modify groups, Hyperliquid group fill attribution, transaction nonces,
 venue-specific history pagination and the conversion of decisions into timed
 order events are adapter responsibilities.
 
-Run `cargo test -p monte-venues --lib -- extended:: travix:: hyperliquid:: lighter:: qfex::` for all five workers.
+Run `cargo test -p monte-venues --lib` for all live workers and the shared model.
 Run `cargo test -p monte-venues --lib recovery::tests` for the pure model or
 `cargo test -p monte-venues --lib recovery` for the wider regression suite.

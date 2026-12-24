@@ -190,11 +190,15 @@ impl Rest {
 
     /// All open orders on the account across ALL symbols: `(symbol, orderId)`.
     pub(super) async fn all_open_orders(&self) -> Result<Vec<(String, u64)>, String> {
+        self.open_orders(&[]).await
+    }
+
+    pub(super) async fn open_orders(&self, params: &[(&str, String)]) -> Result<Vec<(String, u64)>, String> {
         let path = match self.category {
             Category::Spot => "/api/v3/openOrders",
             Category::Perp => "/fapi/v1/openOrders",
         };
-        let json = self.signed_request(reqwest::Method::GET, path, &[]).await?;
+        let json = self.signed_request(reqwest::Method::GET, path, params).await?;
         let list = json
             .as_array()
             .ok_or_else(|| format!("Based openOrders is not an array: {json}"))?;
@@ -242,7 +246,11 @@ impl Rest {
     }
 
     /// Query one order by `origClientOrderId`. Returns `Ok(None)` on `-2013`.
-    pub(super) async fn query_order(&self, cloid: &str) -> Result<Option<RestOrderStatus>, String> {
+    pub(super) async fn query_order(
+        &self,
+        cloid: &str,
+        step: f64,
+    ) -> Result<Option<RestOrderStatus>, String> {
         let path = match self.category {
             Category::Spot => "/api/v3/order",
             Category::Perp => "/fapi/v1/order",
@@ -253,23 +261,7 @@ impl Rest {
         ];
         match self.signed_call_raw(reqwest::Method::GET, path, &params, REQUEST_TIMEOUT).await {
             RestCallResult::Ok(json) => {
-                let order_id = json["orderId"]
-                    .as_u64()
-                    .ok_or_else(|| format!("Based order query missing orderId: {json}"))?;
-                let status = json["status"]
-                    .as_str()
-                    .ok_or_else(|| format!("Based order query missing status: {json}"))?
-                    .to_owned();
-                let update_time_ms = json["updateTime"]
-                    .as_u64()
-                    .or_else(|| json["time"].as_u64());
-                Ok(Some(RestOrderStatus {
-                    order_id,
-                    status,
-                    update_time_ms,
-                    orig_qty: json["origQty"].as_str().map(str::to_owned),
-                    price: json["price"].as_str().map(str::to_owned),
-                }))
+                RestOrderStatus::parse(&json, cloid, step).map(Some)
             }
             RestCallResult::ApiError { code: -2013, .. } => Ok(None),
             RestCallResult::ApiError { code, msg, .. } => {

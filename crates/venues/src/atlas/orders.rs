@@ -38,6 +38,7 @@ use super::signing::{
     nonce_millis,
 };
 use super::units::MarketUnits;
+use crate::recovery::{Action, Order as LedgerOrder};
 use crate::worker::VenueEvent;
 pub(crate) use client_ids::{ClientOrderIds, client_order_id_hex, parse_client_order_id};
 use ledger::Ledger;
@@ -74,6 +75,8 @@ enum Ending {
     Expired,
     /// Our cancel removed the rest; `CancelAccepted` already went out.
     Cancelled,
+    /// The cancel reply proves removal but supplies no cumulative quantity.
+    CancelApplied,
 }
 
 #[derive(Clone, Debug)]
@@ -85,25 +88,16 @@ enum CancelState {
 
 #[derive(Clone, Debug)]
 struct Order {
-    internal_order_id: InternalOrderId,
+    core: LedgerOrder,
     client_order_id: ClientOrderId,
-    side: Side,
     command: PlaceOrder,
     placement: Placement,
     cancel: CancelState,
-    /// What the venue says filled, once it says the order ended.
-    ending: Option<(Ending, i64)>,
-    /// The ending is the venue's word (an answer, a report, or the last
-    /// fill), not only our cancel's: no fill can come after it.
-    ending_confirmed: bool,
-    /// Whether `OrderEvent::Expired` has already been emitted for this order.
-    expired_emitted: bool,
-    /// Fills applied, by trade ID, and their total.
+    ending: Option<Ending>,
     fill_ids: HashSet<String>,
-    filled: i64,
     /// Fills seen before the placement's answer, emitted after it.
     early_fills: Vec<VenueEvent>,
-    venue_order_id: Option<String>,
+    deferred_cancel: Option<VenueEvent>,
 }
 
 /// What the session should do for a cancel.
@@ -381,19 +375,20 @@ impl AtlasOrders {
         self.orders.insert(
             id.clone(),
             Order {
-                internal_order_id: id.clone(),
+                core: LedgerOrder::submitted_lots(
+                    id.clone(),
+                    request.side,
+                    quantity as u64,
+                    time_in_force == AtlasTif::Ioc,
+                ),
                 client_order_id,
-                side: request.side,
                 command,
                 placement: Placement::Queued,
                 cancel: CancelState::None,
                 ending: None,
-                ending_confirmed: false,
-                expired_emitted: false,
                 fill_ids: HashSet::new(),
-                filled: 0,
                 early_fills: Vec::new(),
-                venue_order_id: None,
+                deferred_cancel: None,
             },
         );
         self.queue.push((id, false));
@@ -407,7 +402,7 @@ impl AtlasOrders {
                 request.internal_order_id
             )));
         };
-        if let Some((ending, _)) = order.ending {
+        if let Some(ending) = order.ending {
             return CancelAction::Refused(match ending {
                 Ending::Filled => RejectReason::OrderAlreadyFilled,
                 _ => RejectReason::OrderNotLive("the order already left the book".to_owned()),
@@ -472,6 +467,27 @@ impl AtlasOrders {
         self.in_flight.contains_key(&id)
     }
 
+    pub(super) fn exposure(
+        &self,
+    ) -> Result<crate::recovery::Exposure, monte_execution::ExecutionError> {
+        let mut e = crate::recovery::Exposure::default();
+        for o in self.orders.values().filter(|o| {
+            let cancel_published =
+                matches!(o.ending, Some(Ending::CancelApplied | Ending::Cancelled))
+                    && matches!(o.cancel, CancelState::None)
+                    && o.deferred_cancel.is_none();
+            !matches!(o.placement, Placement::Queued) && !o.core.accounted() && !cancel_published
+        }) {
+            let mut claim = o.core.tracked(self.units.quantity_value(1));
+            claim.cancel_pending = !matches!(o.cancel, CancelState::None);
+            // A placement reply can still increase a stream report's total.
+            claim.terminal =
+                claim.accepted && o.ending.is_some_and(|end| end != Ending::CancelApplied);
+            e.track(&o.core.id, claim)?;
+        }
+        Ok(e)
+    }
+
     /// Orders the venue may still hold: anything sent that has not ended.
     pub(crate) fn has_open_orders(&self) -> bool {
         self.orders
@@ -479,12 +495,17 @@ impl AtlasOrders {
             .any(|order| !matches!(order.placement, Placement::Queued) && order.ending.is_none())
     }
 
-    /// Orders whose ending is known but whose fills have not all come.
+    /// A placement can report executions even when the remainder rests.
     pub(crate) fn awaiting_fills(&self) -> bool {
-        self.orders.values().any(|order| {
-            order.ending_confirmed
-                && matches!(order.ending, Some((_, filled)) if order.filled < filled)
-        })
+        self.orders.values().any(|order| order.core.fills.missing())
+    }
+
+    pub(super) fn awaiting_evidence(&self) -> bool {
+        self.awaiting_fills()
+            || self
+                .orders
+                .values()
+                .any(|o| o.ending == Some(Ending::CancelApplied))
     }
 
     /// Sign everything queued, in order, as JSON-RPC requests.
@@ -634,13 +655,7 @@ impl AtlasOrders {
                     reason: reject_reason(code, &message),
                     transaction_hash: tx_id,
                 };
-                let early = std::mem::take(&mut order.early_fills);
-                if !early.is_empty() {
-                    return Err(ExecutionError::new(format!(
-                        "ATLAS refused {internal_order_id} ({code} {message}) after it filled"
-                    )));
-                }
-                self.forget(internal_order_id);
+                self.forget_rejected(internal_order_id)?;
                 Ok(vec![VenueEvent::local(event)])
             }
             Reply::Result(result) => {
@@ -670,8 +685,16 @@ impl AtlasOrders {
         if matches!(order.placement, Placement::Placed) {
             return Ok(Vec::new());
         }
+        order
+            .core
+            .fills
+            .observe(order.core.quantity, accepted.filled as u64, false)
+            .map_err(ExecutionError::new)?;
+        order
+            .core
+            .accept(&accepted.order_id.as_str().into(), &mut Vec::new())
+            .map_err(ExecutionError::new)?;
         order.placement = Placement::Placed;
-        order.venue_order_id = Some(accepted.order_id.clone());
         let mut events = vec![VenueEvent::local(OrderEvent::Accepted {
             timestamp: now,
             internal_order_id: internal_order_id.clone(),
@@ -702,6 +725,7 @@ impl AtlasOrders {
             order.ending
         };
         let mut rejected = |reason| {
+            self.cancel_unconfirmed(internal_order_id);
             let mut events = vec![VenueEvent::local(OrderEvent::CancelRejected {
                 timestamp: now,
                 internal_order_id: internal_order_id.clone(),
@@ -713,18 +737,22 @@ impl AtlasOrders {
         };
         match reply {
             Reply::Result(result) if result["type"] == "cancelApplied" => {
-                // The fills so far are what filled: the venue's order report
-                // may say more, which the order still waits for.
-                if let Some(order) = self.orders.get_mut(internal_order_id)
-                    && order.ending.is_none()
-                {
-                    order.ending = Some((Ending::Cancelled, order.filled));
-                }
-                let mut events = vec![VenueEvent::local(OrderEvent::CancelAccepted {
+                let order = self
+                    .orders
+                    .get_mut(internal_order_id)
+                    .expect("checked above");
+                order.ending.get_or_insert(Ending::CancelApplied);
+                let event = VenueEvent::local(OrderEvent::CancelAccepted {
                     timestamp: now,
                     internal_order_id: internal_order_id.clone(),
                     transaction_hash: result["txId"].as_str().map(str::to_owned),
-                })];
+                });
+                let mut events = Vec::new();
+                if order.core.fills.missing() || !matches!(order.placement, Placement::Placed) {
+                    order.deferred_cancel = Some(event);
+                } else {
+                    events.push(event);
+                }
                 events.extend(self.finish(internal_order_id, now));
                 Ok(events)
             }
@@ -737,7 +765,7 @@ impl AtlasOrders {
             // The order is no longer resting: it filled, expired, or the
             // placement never applied. Its own reports say which.
             Reply::Error { code: 44, message } => match ending {
-                Some((Ending::Filled, _)) => rejected(RejectReason::OrderAlreadyFilled),
+                Some(Ending::Filled) => rejected(RejectReason::OrderAlreadyFilled),
                 _ => rejected(RejectReason::OrderNotLive(format!("ATLAS 44: {message}"))),
             },
             Reply::Error { code, message } => rejected(reject_reason(code, &message)),
@@ -750,21 +778,29 @@ impl AtlasOrders {
         let Some(order) = self.orders.get_mut(internal_order_id) else {
             return Vec::new();
         };
-        let Some((ending, filled)) = order.ending else {
+        let Some(ending) = order.ending else {
             return Vec::new();
         };
-        if order.filled < filled
-            || !order.ending_confirmed
-            || !matches!(order.placement, Placement::Placed)
+        if ending == Ending::CancelApplied
+            || order.core.fills.missing()
+            || (ending == Ending::Cancelled && !matches!(order.cancel, CancelState::None))
         {
             return Vec::new();
         }
+        let Some(venue) = order.core.venue().cloned() else {
+            return Vec::new();
+        };
+        // The stream and placement reply can disagree. Commit the final
+        // total only after placement and every reported execution arrived.
+        let mut actions = Vec::new();
+        let executed = order.core.fills.executed();
+        order
+            .core
+            .close(&venue, Some(executed), &mut actions)
+            .expect("bound order with all reported executions");
         let mut events = Vec::new();
-        if ending == Ending::Expired
-            && order.filled < order.command.quantity
-            && !order.expired_emitted
-        {
-            order.expired_emitted = true;
+        events.extend(order.deferred_cancel.take());
+        if ending == Ending::Expired && actions.iter().any(|a| matches!(a, Action::Expired(_))) {
             events.push(VenueEvent::local(OrderEvent::Expired {
                 timestamp: now,
                 internal_order_id: internal_order_id.clone(),
@@ -778,10 +814,21 @@ impl AtlasOrders {
         events
     }
 
+    fn forget_rejected(&mut self, id: &InternalOrderId) -> Result<(), ExecutionError> {
+        if let Some(order) = self.orders.get_mut(id) {
+            order.core.fills.reject().map_err(|_| {
+                ExecutionError::new(format!("ATLAS rejected {id} after it reported fills"))
+            })?;
+        }
+        self.forget(id);
+        Ok(())
+    }
+
     fn forget(&mut self, internal_order_id: &InternalOrderId) {
         if let Some(order) = self.orders.remove(internal_order_id) {
             self.by_client_order_id.remove(&order.client_order_id);
-            self.ended.insert(order.client_order_id, order.filled);
+            self.ended
+                .insert(order.client_order_id, order.core.fills.executed() as i64);
             for trade_id in order.fill_ids {
                 self.counted_fills.insert(trade_id, ());
             }
@@ -793,13 +840,35 @@ impl AtlasOrders {
         self.by_client_order_id.get(id).cloned()
     }
 
+    pub(super) fn recovery_book(&self) -> Result<crate::recovery::native::Book, ExecutionError> {
+        let mut book = crate::recovery::native::Book::default();
+        if self.awaiting_evidence() || self.has_in_flight() {
+            book.pending();
+        }
+        for order in self.orders.values().filter(|o| o.ending.is_none()) {
+            match order.placement {
+                Placement::Queued => continue,
+                Placement::Sent { .. } => book.pending(),
+                Placement::Placed => book.resting(
+                    &order.core.id,
+                    order.core.venue().map(|v| v.as_str()),
+                    order.core.side,
+                    order.core.quantity,
+                    order.core.fills.executed(),
+                    order.core.ioc,
+                )?,
+            }
+        }
+        Ok(book)
+    }
+
     /// The client order IDs of every order sent and not ended, with the
     /// order's ID.
     pub(crate) fn open_client_order_ids(&self) -> Vec<(InternalOrderId, ClientOrderId)> {
         self.orders
             .values()
             .filter(|order| !matches!(order.placement, Placement::Queued) && order.ending.is_none())
-            .map(|order| (order.internal_order_id.clone(), order.client_order_id))
+            .map(|order| (order.core.id.clone(), order.client_order_id))
             .collect()
     }
 
@@ -815,17 +884,8 @@ impl AtlasOrders {
             .retain(|_, (id, is_cancel)| id != internal_order_id || *is_cancel);
         match record {
             Some(order) if order["status"].as_str() == Some("rejected") => {
-                if self
-                    .orders
-                    .get(internal_order_id)
-                    .is_some_and(|state| !state.early_fills.is_empty())
-                {
-                    return Err(ExecutionError::new(format!(
-                        "ATLAS reports {internal_order_id} rejected after it filled: {order}"
-                    )));
-                }
                 let tx_id = order["txId"].as_str().map(str::to_owned);
-                self.forget(internal_order_id);
+                self.forget_rejected(internal_order_id)?;
                 Ok(vec![VenueEvent::local(OrderEvent::Rejected {
                     timestamp: now,
                     internal_order_id: internal_order_id.clone(),
@@ -843,16 +903,7 @@ impl AtlasOrders {
                 Ok(events)
             }
             None => {
-                if self
-                    .orders
-                    .get(internal_order_id)
-                    .is_some_and(|order| !order.early_fills.is_empty())
-                {
-                    return Err(ExecutionError::new(format!(
-                        "ATLAS has no record of {internal_order_id}, which filled"
-                    )));
-                }
-                self.forget(internal_order_id);
+                self.forget_rejected(internal_order_id)?;
                 Ok(vec![VenueEvent::local(OrderEvent::Rejected {
                     timestamp: now,
                     internal_order_id: internal_order_id.clone(),
@@ -879,6 +930,7 @@ impl AtlasOrders {
             return Vec::new();
         };
         order.cancel = CancelState::None;
+        self.cancel_unconfirmed(internal_order_id);
         let mut events = vec![VenueEvent::local(OrderEvent::CancelRejected {
             timestamp: now,
             internal_order_id: internal_order_id.clone(),
@@ -887,6 +939,16 @@ impl AtlasOrders {
         })];
         events.extend(self.finish(internal_order_id, now));
         events
+    }
+
+    // A cancellation report proves removal, even when the venue cancelled
+    // independently and our own request failed. Publish that removal as expiry.
+    fn cancel_unconfirmed(&mut self, id: &InternalOrderId) {
+        if let Some(order) = self.orders.get_mut(id)
+            && order.ending == Some(Ending::Cancelled)
+        {
+            order.ending = Some(Ending::Expired);
+        }
     }
 
     /// A report of `stream.orders` or a read, for an `Order` object: how it
@@ -915,13 +977,21 @@ impl AtlasOrders {
             }
             return Ok(Vec::new());
         };
-        if !terminal {
+        if !terminal && order.get("filledSize").is_none() {
             return Ok(Vec::new());
         }
         let filled = Accepted::size(order, "filledSize", &self.units)?;
         let Some(state) = self.orders.get_mut(&internal_order_id) else {
             return Ok(Vec::new());
         };
+        if !terminal {
+            state
+                .core
+                .fills
+                .observe(state.core.quantity, filled as u64, false)
+                .map_err(ExecutionError::new)?;
+            return Ok(Vec::new());
+        }
         let ending = match status {
             "filled" => Ending::Filled,
             "expired" => Ending::Expired,
@@ -929,7 +999,7 @@ impl AtlasOrders {
             // dead-man switch): either way the rest is gone.
             "cancelled" if !matches!(state.cancel, CancelState::None) => Ending::Cancelled,
             "cancelled" => match state.ending {
-                Some((Ending::Cancelled, _)) => Ending::Cancelled,
+                Some(Ending::Cancelled | Ending::CancelApplied) => Ending::Cancelled,
                 _ => Ending::Expired,
             },
             _ => return Ok(Vec::new()),
@@ -1025,25 +1095,29 @@ impl AtlasOrders {
         let Some(order) = self.orders.get_mut(&internal_order_id) else {
             return Ok(Vec::new());
         };
-        if side != order.side {
+        if side != order.core.side {
             return Err(ExecutionError::new(format!(
                 "ATLAS fill side {side:?} is not order {internal_order_id}'s"
             )));
         }
-        if !order.fill_ids.insert(trade_id.clone()) {
+        if order.fill_ids.contains(&trade_id) {
             return Ok(Vec::new());
         }
-        order.filled += size;
-        if order.filled > order.command.quantity {
-            return Err(ExecutionError::new(format!(
-                "ATLAS fills of {internal_order_id} exceed its size"
-            )));
-        }
+        order
+            .core
+            .fills
+            .execute(order.core.quantity, size as u64)
+            .map_err(|_| {
+                ExecutionError::new(format!(
+                    "ATLAS fills of {internal_order_id} exceed its size or final total"
+                ))
+            })?;
+        order.fill_ids.insert(trade_id.clone());
         self.position += match side {
             Side::Buy => size,
             Side::Sell => -size,
         };
-        let left_book = order.filled == order.command.quantity;
+        let left_book = order.core.fills.executed() == order.core.quantity;
         let event = stamp.event(OrderEvent::Filled {
             timestamp: stamp.timestamp(),
             internal_order_id: internal_order_id.clone(),
@@ -1057,8 +1131,7 @@ impl AtlasOrders {
             left_book,
         });
         if left_book {
-            order.ending = Some((Ending::Filled, order.filled));
-            order.ending_confirmed = true;
+            order.ending = Some(Ending::Filled);
         }
         if !matches!(order.placement, Placement::Placed) {
             order.early_fills.push(event);
@@ -1079,29 +1152,24 @@ fn confirm_ending(
     ending: Ending,
     filled: i64,
 ) -> Result<(), ExecutionError> {
-    if filled > order.command.quantity {
-        return Err(ExecutionError::new(format!(
-            "ATLAS says more of {internal_order_id} filled than its size"
-        )));
-    }
-    let before = order.ending.filter(|_| order.ending_confirmed);
-    if let Some((_, said)) = before
-        && said != filled
-    {
-        eprintln!(
-            "ATLAS: sources disagree on how much of {internal_order_id} filled ({said} and \
-             {filled} mantissas); waiting for the larger"
-        );
-    }
-    let filled = filled.max(order.ending.map_or(0, |(_, said)| said));
-    let ending = match (order.ending, ending) {
-        _ if filled >= order.command.quantity => Ending::Filled,
-        // Our cancel already said; the rest is gone either way.
-        (Some((Ending::Cancelled, _)), Ending::Expired) => Ending::Cancelled,
+    order
+        .core
+        .fills
+        .observe(order.core.quantity, filled as u64, false)
+        .map_err(|_| {
+            ExecutionError::new(format!(
+                "ATLAS says more of {internal_order_id} filled than its size or final total"
+            ))
+        })?;
+    order.ending = Some(match (order.ending, ending) {
+        _ if order.core.fills.reported().max(order.core.fills.executed())
+            == order.core.quantity =>
+        {
+            Ending::Filled
+        }
+        (Some(Ending::Cancelled | Ending::CancelApplied), Ending::Expired) => Ending::Cancelled,
         (_, ending) => ending,
-    };
-    order.ending = Some((ending, filled));
-    order.ending_confirmed = true;
+    });
     Ok(())
 }
 

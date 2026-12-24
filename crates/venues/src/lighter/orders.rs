@@ -88,44 +88,22 @@ enum CancelState {
     Sent,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EndKind {
-    Filled,
-    /// By our cancel, or by the venue on its own.
-    Cancelled,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Ending {
-    kind: EndKind,
-    /// How much the venue says the order filled before it ended, in size
-    /// units.
-    venue_filled: u64,
-    at: Stamp,
-}
-
 #[derive(Debug)]
 struct Order {
-    key: usize,
-    internal_order_id: InternalOrderId,
-    side: Side,
+    core: crate::recovery::Order,
     time_in_force: TimeInForce,
     price: u32,
-    /// In size units.
-    quantity: u64,
     submitted_ms: u64,
     /// Survives the loss of the transport's in-flight batch ledger.
     placement: Option<recovery::Placement>,
     /// The venue's order index, once an update or trade names it.
     order_index: Option<i64>,
-    accepted: bool,
     cancel: CancelState,
     /// Whether its cancel is the strategy's cancel-all for the market rather
     /// than one of its own.
     in_cancel_all: bool,
-    /// Filled so far, in size units.
-    filled: u64,
-    ending: Option<Ending>,
+    /// Live closure timestamp. Recovery takes over publication at disconnect.
+    ending: Option<Stamp>,
 }
 
 /// What one transaction of a batch does.
@@ -513,22 +491,24 @@ impl LighterOrders {
         self.indexes
             .insert(request.internal_order_id.clone(), index);
         let key = usize::from(self.keys.len() == 2 && time_in_force != TimeInForce::PostOnly);
+        let mut core = crate::recovery::Order::submitted_lots(
+            request.internal_order_id.clone(),
+            request.side,
+            quantity,
+            time_in_force == TimeInForce::ImmediateOrCancel,
+        );
+        core.key = key;
         self.orders.insert(
             index,
             Order {
-                key,
-                internal_order_id: request.internal_order_id.clone(),
-                side: request.side,
+                core,
                 time_in_force,
                 price,
-                quantity,
                 placement: None,
                 submitted_ms: now / 1_000_000,
                 order_index: None,
-                accepted: false,
                 cancel: CancelState::None,
                 in_cancel_all: false,
-                filled: 0,
                 ending: None,
             },
         );
@@ -543,7 +523,7 @@ impl LighterOrders {
                 request.internal_order_id
             )));
         };
-        let key = self.orders[&index].key;
+        let key = self.orders[&index].core.key;
         if let Some(pos) = self.keys[key]
             .queued_places
             .iter()
@@ -590,7 +570,7 @@ impl LighterOrders {
                 });
                 continue;
             };
-            let key = self.orders[&index].key;
+            let key = self.orders[&index].core.key;
             if let Some(pos) = self.keys[key]
                 .queued_places
                 .iter()
@@ -600,7 +580,7 @@ impl LighterOrders {
                 let order = self.remove(index);
                 events.push(OrderEvent::CancelAccepted {
                     timestamp: now,
-                    internal_order_id: order.internal_order_id,
+                    internal_order_id: order.core.id,
                     transaction_hash: None,
                 });
                 continue;
@@ -672,7 +652,7 @@ impl LighterOrders {
     /// placement, or a cancel of it.
     pub(crate) fn is_queued(&self, internal_order_id: &InternalOrderId) -> bool {
         self.indexes.get(internal_order_id).is_some_and(|index| {
-            self.keys[self.orders[index].key]
+            self.keys[self.orders[index].core.key]
                 .queued_places
                 .contains(index)
                 || self.orders[index].cancel == CancelState::Queued
@@ -741,7 +721,7 @@ impl LighterOrders {
     pub(crate) fn has_taker_gtc(&self) -> bool {
         self.orders
             .values()
-            .any(|o| o.key == 1 && o.time_in_force == TimeInForce::GoodTillTime)
+            .any(|o| o.core.key == 1 && o.time_in_force == TimeInForce::GoodTillTime)
     }
 
     pub(crate) fn cancel_all_batch(
@@ -840,7 +820,7 @@ impl LighterOrders {
                 Carried::Cancel(index) => {
                     if let Some(order) = self.orders.get_mut(&index) {
                         order.cancel = CancelState::Sent;
-                        requests.push(order.internal_order_id.clone());
+                        requests.push(order.core.id.clone());
                     }
                 }
                 Carried::CancelAll(ref mut covered) => {
@@ -848,14 +828,14 @@ impl LighterOrders {
                         if order.in_cancel_all && order.cancel == CancelState::Queued {
                             covered.push(index);
                             order.cancel = CancelState::Sent;
-                            requests.push(order.internal_order_id.clone());
+                            requests.push(order.core.id.clone());
                         }
                     }
                 }
                 Carried::Place(index) => {
                     let order = self.orders.get_mut(&index).unwrap();
                     order.placement = Some(recovery::Placement::new(key, &signed));
-                    requests.push(order.internal_order_id.clone());
+                    requests.push(order.core.id.clone());
                 }
             }
             entries.push((signed.hash.clone(), Some(entry)));
@@ -880,9 +860,9 @@ impl LighterOrders {
                 Tx::CreateOrder {
                     market_index,
                     client_order_index: index,
-                    base_amount: order.quantity as i64,
+                    base_amount: order.core.quantity as i64,
                     price: order.price,
-                    is_ask: order.side == Side::Sell,
+                    is_ask: order.core.side == Side::Sell,
                     time_in_force: order.time_in_force,
                     order_expiry: match order.time_in_force {
                         TimeInForce::ImmediateOrCancel => 0,
@@ -1068,11 +1048,15 @@ impl LighterOrders {
     ) {
         match entry {
             Carried::Place(index) => {
-                if self.orders.get(&index).is_some_and(|order| !order.accepted) {
+                if self
+                    .orders
+                    .get(&index)
+                    .is_some_and(|order| order.core.venue().is_none())
+                {
                     let order = self.remove(index);
                     events.push(VenueEvent::local(OrderEvent::Rejected {
                         timestamp,
-                        internal_order_id: order.internal_order_id,
+                        internal_order_id: order.core.id,
                         reason,
                         transaction_hash: None,
                     }));
@@ -1085,7 +1069,7 @@ impl LighterOrders {
                     order.cancel = CancelState::None;
                     events.push(VenueEvent::local(OrderEvent::CancelRejected {
                         timestamp,
-                        internal_order_id: order.internal_order_id.clone(),
+                        internal_order_id: order.core.id.clone(),
                         reason,
                         transaction_hash: None,
                     }));
@@ -1103,7 +1087,7 @@ impl LighterOrders {
                         order.in_cancel_all = false;
                         events.push(VenueEvent::local(OrderEvent::CancelRejected {
                             timestamp,
-                            internal_order_id: order.internal_order_id.clone(),
+                            internal_order_id: order.core.id.clone(),
                             reason: reason.clone(),
                             transaction_hash: None,
                         }));
@@ -1115,7 +1099,7 @@ impl LighterOrders {
 
     fn remove(&mut self, index: ClientIndex) -> Order {
         let order = self.orders.remove(&index).expect("removed orders are open");
-        self.indexes.remove(&order.internal_order_id);
+        self.indexes.remove(&order.core.id);
         order
     }
 }

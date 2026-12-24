@@ -19,7 +19,7 @@ pub(crate) struct OrderUnits {
     pub(crate) base: String,
     pub(crate) quote: String,
     price_step: DecimalStep,
-    qty_step: DecimalStep,
+    pub(super) qty_step: DecimalStep,
     min_qty: f64,
     min_notional: f64,
 }
@@ -62,14 +62,14 @@ impl OrderUnits {
         &self,
         price: f64,
         quantity: f64,
-    ) -> Result<(String, String), RejectReason> {
+    ) -> Result<(String, String, u64), RejectReason> {
         let price_str = self
             .price_step
             .format_positive(price, "price")
             .map_err(RejectReason::InvalidPrice)?;
-        let qty_str = self
+        let (steps, qty_str) = self
             .qty_step
-            .format_positive(quantity, "quantity")
+            .quantize_positive(quantity, "quantity")
             .map_err(RejectReason::InvalidSize)?;
         if self.min_qty > 0.0 && quantity + 1e-12 < self.min_qty {
             return Err(RejectReason::InvalidSize(format!(
@@ -84,7 +84,7 @@ impl OrderUnits {
                 self.quote, self.symbol, self.min_notional
             )));
         }
-        Ok((price_str, qty_str))
+        Ok((price_str, qty_str, steps))
     }
 
     /// Check that a linear perpetual's configured leverage fits Bybit's
@@ -187,7 +187,7 @@ mod tests {
         assert!(units.check_tick_size(0.5).is_ok());
         assert!(units.check_tick_size(0.05).is_err());
 
-        let (price, qty) = units.format_order(80_000.1, 0.002).unwrap();
+        let (price, qty, _) = units.format_order(80_000.1, 0.002).unwrap();
         assert_eq!(price, "80000.1");
         assert_eq!(qty, "0.002");
     }

@@ -8,14 +8,16 @@
 use super::KalshiCategory;
 use super::rest::{
     KalshiAmendOrderResponse, KalshiCancelOrderResponse, KalshiCreateOrderResponse, KalshiRestFill,
-    KalshiRestOrder, parse_count_or_zero, parse_fill_side,
+    KalshiRestOrder, parse_fill_side,
 };
 use super::units::{
     KalshiMarketRules, format_price_ticks, format_qty_lots, lots_to_contracts, parse_price_ticks,
     parse_qty_lots, ticks_to_dollars,
 };
+use crate::recovery::{Action, Fill, Order, OrderState};
 use crate::worker::{Stamp, VenueEvent};
 use monte_core::{InternalOrderId, OrderType, Side, TimeInForce, Timestamp, VenueOrderId};
+use monte_execution::ExecutionError;
 use monte_execution::{
     CancelOrderRequest, FillLiquidity, OrderEvent, RejectReason, ReplaceOrderRequest, Replacement,
     SubmitOrderRequest,
@@ -136,17 +138,51 @@ pub struct PreparedAmend {
 
 #[derive(Clone, Debug)]
 struct TrackedOrder {
-    internal_id: InternalOrderId,
+    core: Order,
     client_order_id: String,
-    venue_order_id: Option<String>,
-    side: Side,
-    qty_lots: u64,
-    filled_lots: u64,
-    is_ioc: bool,
-    final_filled_lots: Option<u64>,
-    cancel_requested: bool,
-    acked: bool,
+    // Receipt time controls retention. The exchange stamp belongs on the
+    // eventual closure, even when executions arrive on a later channel.
     terminal_at: Option<Timestamp>,
+    closure_stamp: Option<Stamp>,
+}
+
+impl TrackedOrder {
+    fn report(
+        &mut self,
+        venue: &str,
+        count: Option<u64>,
+        terminal: bool,
+        stamp: Stamp,
+        now: Timestamp,
+    ) -> Result<Vec<VenueEvent>, ExecutionError> {
+        if venue.is_empty() {
+            return Err(ExecutionError::new("missing Kalshi order ID"));
+        }
+        let mut next = self.core.clone();
+        let mut actions = Vec::new();
+        let venue = VenueOrderId::from(venue);
+        if terminal {
+            next.close_live(&venue, count, &mut actions)
+                .map_err(ExecutionError::new)?;
+            self.closure_stamp.get_or_insert(stamp);
+        } else {
+            if let Some(count) = count {
+                next.fills
+                    .observe(next.quantity, count, false)
+                    .map_err(ExecutionError::new)?;
+            }
+            next.accept(&venue, &mut actions)
+                .map_err(ExecutionError::new)?;
+        }
+        if next.live_closed() {
+            self.terminal_at.get_or_insert(now);
+        }
+        self.core = next;
+        actions
+            .into_iter()
+            .map(|a| a.order_event(stamp, || unreachable!()))
+            .collect()
+    }
 }
 
 /// Pure order-entry state machine for one Kalshi instrument.
@@ -204,6 +240,44 @@ impl KalshiOrderTracker {
         }
     }
 
+    pub(super) fn exposure(
+        &self,
+    ) -> Result<crate::recovery::Exposure, monte_execution::ExecutionError> {
+        let mut e = crate::recovery::Exposure::default();
+        for (parent, child) in &self.successors {
+            e.amend(parent, child);
+        }
+        if let Some(pending) = &self.pending_amend {
+            e.amend(&pending.replacement.parent, &pending.replacement.child);
+        }
+        // The observer sees strategy fills in base units, even when the
+        // account and order history use contracts.
+        let step = self.rules.wire_qty_to_base(lots_to_contracts(1));
+        for o in self.orders.values().filter(|o| o.terminal_at.is_none()) {
+            e.track(&o.core.id, o.core.tracked(step))?;
+            if let Some(a) = self
+                .pending_amend
+                .as_ref()
+                .filter(|a| a.old_client_order_id == o.client_order_id)
+            {
+                e.track(
+                    &a.replacement.child,
+                    crate::recovery::Tracked {
+                        side: o.core.side,
+                        step,
+                        quantity: a.total_lots,
+                        executed: o.core.fills.executed(),
+                        reported: 0,
+                        terminal: false,
+                        accepted: false,
+                        cancel_pending: false,
+                    },
+                )?;
+            }
+        }
+        Ok(e)
+    }
+
     pub fn has_open_orders(&self) -> bool {
         self.pending_amend.is_some() || self.orders.values().any(|o| o.terminal_at.is_none())
     }
@@ -215,9 +289,9 @@ impl KalshiOrderTracker {
             .values()
             .filter(|o| o.terminal_at.is_none())
             .filter_map(|o| {
-                o.venue_order_id
-                    .as_ref()
-                    .map(|vid| (o.internal_id.clone(), vid.clone()))
+                o.core
+                    .venue()
+                    .map(|vid| (o.core.id.clone(), vid.as_str().to_owned()))
             })
             .collect()
     }
@@ -267,17 +341,15 @@ impl KalshiOrderTracker {
         let client_order_id = self.next_client_order_id();
 
         let tracked = TrackedOrder {
-            internal_id: request.internal_order_id.clone(),
+            core: Order::submitted_lots(
+                request.internal_order_id.clone(),
+                request.side,
+                qty_lots,
+                request.time_in_force == TimeInForce::Ioc,
+            ),
             client_order_id: client_order_id.clone(),
-            venue_order_id: None,
-            side: request.side,
-            qty_lots,
-            filled_lots: 0,
-            is_ioc: request.time_in_force == TimeInForce::Ioc,
-            final_filled_lots: None,
-            cancel_requested: false,
-            acked: false,
             terminal_at: None,
+            closure_stamp: None,
         };
         self.by_cloid
             .insert(client_order_id.clone(), request.internal_order_id.clone());
@@ -305,40 +377,36 @@ impl KalshiOrderTracker {
         resp: &KalshiCreateOrderResponse,
         is_ioc: bool,
         now: Timestamp,
-    ) -> Vec<VenueEvent> {
-        let mut events = Vec::new();
-        let stamp = Stamp::from_ms(resp.ts_ms, now);
+    ) -> Result<Vec<VenueEvent>, ExecutionError> {
         let Some(order) = self.orders.get_mut(internal_id) else {
-            return events;
+            return Ok(Vec::new());
         };
-        order.venue_order_id = Some(resp.order_id.clone());
+        let count = resp
+            .fill_count
+            .as_deref()
+            .map(parse_qty_lots)
+            .transpose()
+            .map_err(ExecutionError::new)?;
+        let remaining = resp
+            .remaining_count
+            .as_deref()
+            .map(parse_qty_lots)
+            .transpose()
+            .map_err(ExecutionError::new)?;
+        let terminal = (is_ioc || order.core.ioc) && remaining == Some(0);
+        if terminal && count.is_none() {
+            return Err(ExecutionError::new("missing Kalshi IOC fill count"));
+        }
+        let events = order.report(
+            &resp.order_id,
+            count,
+            terminal,
+            Stamp::from_ms(resp.ts_ms, now),
+            now,
+        )?;
         self.by_venue_id
             .insert(resp.order_id.clone(), internal_id.clone());
-        if !order.acked {
-            order.acked = true;
-            events.push(stamp.event(OrderEvent::Accepted {
-                internal_order_id: internal_id.clone(),
-                venue_order_id: VenueOrderId::from(resp.order_id.as_str()),
-                timestamp: stamp.timestamp(),
-                transaction_hash: None,
-            }));
-        }
-        let remaining = parse_count_or_zero(resp.remaining_count.as_deref());
-        let filled = parse_count_or_zero(resp.fill_count.as_deref());
-        if (is_ioc || order.is_ioc) && remaining == 0 && order.terminal_at.is_none() {
-            order.final_filled_lots = Some(filled);
-            if order.filled_lots >= filled {
-                order.terminal_at = Some(now);
-                if order.filled_lots < order.qty_lots {
-                    events.push(stamp.event(OrderEvent::Expired {
-                        internal_order_id: internal_id.clone(),
-                        timestamp: stamp.timestamp(),
-                        transaction_hash: None,
-                    }));
-                }
-            }
-        }
-        events
+        Ok(events)
     }
 
     /// Apply a definitive submit rejection from REST.
@@ -349,6 +417,7 @@ impl KalshiOrderTracker {
         now: Timestamp,
     ) -> VenueEvent {
         if let Some(order) = self.orders.get_mut(internal_id) {
+            order.core.state = OrderState::Rejected;
             order.terminal_at = Some(now);
         }
         Stamp::Local(now).event(OrderEvent::Rejected {
@@ -370,19 +439,19 @@ impl KalshiOrderTracker {
                 request.internal_order_id
             )));
         };
-        if order.terminal_at.is_some() {
+        if !order.core.active() {
             return Err(RejectReason::OrderNotLive(format!(
                 "order {} is already terminal",
                 request.internal_order_id
             )));
         }
-        let Some(vid) = order.venue_order_id.clone() else {
+        let Some(vid) = order.core.venue().map(|id| id.as_str().to_owned()) else {
             return Err(RejectReason::OrderNotLive(format!(
                 "order {} has no venue_order_id yet (Kalshi cancels require ACK)",
                 request.internal_order_id
             )));
         };
-        order.cancel_requested = true;
+        order.core.cancel_pending = true;
         Ok(PreparedCancel {
             internal_id: request.internal_order_id.clone(),
             venue_order_id: vid,
@@ -395,20 +464,32 @@ impl KalshiOrderTracker {
         internal_id: &InternalOrderId,
         resp: &KalshiCancelOrderResponse,
         now: Timestamp,
-    ) -> Vec<VenueEvent> {
-        let mut events = Vec::new();
-        let stamp = Stamp::from_ms(resp.ts_ms, now);
-        if let Some(order) = self.orders.get_mut(internal_id) {
-            if order.terminal_at.is_none() {
-                order.terminal_at = Some(now);
-                events.push(stamp.event(OrderEvent::CancelAccepted {
-                    internal_order_id: internal_id.clone(),
-                    timestamp: stamp.timestamp(),
-                    transaction_hash: None,
-                }));
-            }
+    ) -> Result<Vec<VenueEvent>, ExecutionError> {
+        let Some(order) = self.orders.get_mut(internal_id) else {
+            return Ok(Vec::new());
+        };
+        if !order.core.active() {
+            return Ok(Vec::new());
         }
-        events
+        // reduced_by is the removed remainder, not a cumulative execution count.
+        let total =
+            resp.reduced_by
+                .as_deref()
+                .map(|raw| {
+                    let removed = parse_qty_lots(raw).map_err(ExecutionError::new)?;
+                    order.core.quantity.checked_sub(removed).ok_or_else(|| {
+                        ExecutionError::new("Kalshi cancellation exceeds order size")
+                    })
+                })
+                .transpose()?;
+        order.core.cancel_pending = true;
+        order.report(
+            &resp.order_id,
+            total,
+            true,
+            Stamp::from_ms(resp.ts_ms, now),
+            now,
+        )
     }
 
     /// Apply a cancel rejection from REST.
@@ -419,7 +500,7 @@ impl KalshiOrderTracker {
         now: Timestamp,
     ) -> VenueEvent {
         if let Some(order) = self.orders.get_mut(internal_id) {
-            order.cancel_requested = false;
+            order.core.cancel_pending = false;
         }
         Stamp::Local(now).event(OrderEvent::CancelRejected {
             internal_order_id: internal_id.clone(),
@@ -451,16 +532,16 @@ impl KalshiOrderTracker {
             let Some(parent) = self.orders.get(&replacement.parent) else {
                 return Err(RejectReason::ReplacedOrderGone);
             };
-            if parent.terminal_at.is_some() {
+            if !parent.core.active() {
                 return Err(RejectReason::ReplacedOrderGone);
             }
-            let Some(vid) = parent.venue_order_id.clone() else {
+            let Some(vid) = parent.core.venue().map(|id| id.as_str().to_owned()) else {
                 return Err(RejectReason::OrderNotLive(format!(
                     "parent order {} has no venue_order_id yet",
                     replacement.parent
                 )));
             };
-            if parent.side != request.submit.side {
+            if parent.core.side != request.submit.side {
                 return Err(RejectReason::InvalidOrder(
                     "Kalshi amend cannot change order side".to_owned(),
                 ));
@@ -468,14 +549,21 @@ impl KalshiOrderTracker {
             (
                 vid,
                 parent.client_order_id.clone(),
-                parent.side,
-                parent.filled_lots,
+                parent.core.side,
+                parent.core.fills.executed(),
             )
         };
 
         // Kalshi Amend Order V2 / Margin `count` is total fillable count =
         // already filled + desired resting remaining count.
-        let total_lots = filled_lots.saturating_add(new_resting_qty_lots);
+        let total_lots = filled_lots
+            .checked_add(new_resting_qty_lots)
+            .ok_or_else(|| RejectReason::InvalidSize("Kalshi amend size overflow".into()))?;
+        if self.orders[&replacement.parent].core.fills.reported() >= total_lots {
+            return Err(RejectReason::InvalidSize(
+                "Kalshi amend leaves no unfilled quantity".into(),
+            ));
+        }
         let new_cloid = self.next_client_order_id();
         let prepared = PreparedAmend {
             replacement,
@@ -496,30 +584,34 @@ impl KalshiOrderTracker {
         &mut self,
         prepared: &PreparedAmend,
         new_venue_order_id: &str,
+        count: Option<u64>,
         stamp: Stamp,
         now: Timestamp,
-    ) -> Vec<VenueEvent> {
+    ) -> Result<Vec<VenueEvent>, ExecutionError> {
+        let parent = self
+            .orders
+            .get_mut(&prepared.replacement.parent)
+            .ok_or_else(|| ExecutionError::new("missing Kalshi amend parent"))?;
+        let core = parent
+            .core
+            .successor(
+                prepared.replacement.child.clone(),
+                VenueOrderId::from(new_venue_order_id),
+                prepared.total_lots,
+                count,
+            )
+            .map_err(ExecutionError::new)?;
+        parent.terminal_at = Some(now);
+        self.pending_amend = None;
         self.successors.insert(
             prepared.replacement.parent.clone(),
             prepared.replacement.child.clone(),
         );
-        let mut filled_lots = 0_u64;
-        if let Some(parent) = self.orders.get_mut(&prepared.replacement.parent) {
-            parent.terminal_at = Some(now);
-            filled_lots = parent.filled_lots;
-        }
         let tracked = TrackedOrder {
-            internal_id: prepared.replacement.child.clone(),
+            core,
             client_order_id: prepared.new_client_order_id.clone(),
-            venue_order_id: Some(new_venue_order_id.to_owned()),
-            side: prepared.side,
-            qty_lots: prepared.total_lots,
-            filled_lots,
-            is_ioc: false,
-            final_filled_lots: None,
-            cancel_requested: false,
-            acked: true,
             terminal_at: None,
+            closure_stamp: None,
         };
         self.by_cloid.insert(
             prepared.new_client_order_id.clone(),
@@ -532,7 +624,7 @@ impl KalshiOrderTracker {
         self.orders
             .insert(prepared.replacement.child.clone(), tracked);
 
-        prepared
+        Ok(prepared
             .replacement
             .accepted(
                 stamp.timestamp(),
@@ -541,7 +633,7 @@ impl KalshiOrderTracker {
             )
             .into_iter()
             .map(|ev| stamp.event(ev))
-            .collect()
+            .collect())
     }
 
     /// Apply a successful `AmendOrderResponse` (`200`).
@@ -552,14 +644,18 @@ impl KalshiOrderTracker {
         prepared: &PreparedAmend,
         resp: &KalshiAmendOrderResponse,
         now: Timestamp,
-    ) -> Vec<VenueEvent> {
-        self.pending_amend = None;
-        if self.orders.contains_key(&prepared.replacement.child) {
-            // Already promoted via an early WS fill or reconnect reconciliation.
-            return Vec::new();
-        }
+    ) -> Result<Vec<VenueEvent>, ExecutionError> {
+        let count = resp
+            .fill_count
+            .as_deref()
+            .map(parse_qty_lots)
+            .transpose()
+            .map_err(ExecutionError::new)?;
         let stamp = Stamp::from_ms(resp.ts_ms, now);
-        self.promote_amend(prepared, &resp.order_id, stamp, now)
+        if let Some(child) = self.orders.get_mut(&prepared.replacement.child) {
+            return child.report(&resp.order_id, count, false, stamp, now);
+        }
+        self.promote_amend(prepared, &resp.order_id, count, stamp, now)
     }
 
     /// Apply an amend rejection from REST (parent stays resting intact).
@@ -589,7 +685,7 @@ impl KalshiOrderTracker {
                 return Ok(Vec::new());
             }
         }
-        if !self.remember_trade(msg.trade_id, msg.ts_ms, now) {
+        if self.seen_trade_ids.contains_key(msg.trade_id) {
             return Ok(Vec::new());
         }
         let price_str = msg.yes_price_dollars.or(msg.price).unwrap_or("0.0000");
@@ -645,8 +741,8 @@ impl KalshiOrderTracker {
         }
         self.orders
             .values()
-            .find(|o| o.terminal_at.is_none() && !o.acked)
-            .map(|o| (o.internal_id.clone(), o.client_order_id.clone()))
+            .find(|o| o.terminal_at.is_none() && o.core.venue().is_none())
+            .map(|o| (o.core.id.clone(), o.client_order_id.clone()))
     }
 
     pub(super) fn write_confirmed(
@@ -669,7 +765,7 @@ impl KalshiOrderTracker {
         if !fill.ticker.eq_ignore_ascii_case(&self.rules.ticker) {
             return Ok(Vec::new());
         }
-        if !self.remember_trade(&fill.trade_id, fill.ts_ms, now) {
+        if self.seen_trade_ids.contains_key(&fill.trade_id) {
             return Ok(Vec::new());
         }
         let price_ticks = parse_price_ticks(&fill.price)
@@ -709,80 +805,120 @@ impl KalshiOrderTracker {
         ts_ms: Option<u64>,
         now: Timestamp,
     ) -> Result<Vec<VenueEvent>, String> {
+        if trade_id.is_empty()
+            || venue_order_id.is_empty()
+            || !fee_quote.is_finite()
+            || fill_lots == 0
+        {
+            return Err("invalid Kalshi execution".into());
+        }
         let stamp = Stamp::from_ms(ts_ms, now);
         let mut events = Vec::new();
-        self.confirm_amend(client_order_id, venue_order_id, stamp, now, &mut events);
+        if let Some(amend) = self
+            .pending_amend
+            .as_ref()
+            .filter(|a| Some(a.new_client_order_id.as_str()) == client_order_id)
+        {
+            let parent = &self.orders[&amend.replacement.parent].core;
+            if amend.side != side
+                || parent.fills.executed().saturating_add(fill_lots) > amend.total_lots
+            {
+                return Err("Kalshi execution conflicts with pending amend".into());
+            }
+        }
+        self.confirm_amend(client_order_id, venue_order_id, stamp, now, &mut events)
+            .map_err(|e| e.to_string())?;
         let Some(internal_id) = self.resolve_order_id(venue_order_id, client_order_id) else {
             return Err(format!(
                 "unexpected Kalshi fill on {} for untracked order_id={venue_order_id} client_order_id={client_order_id:?}",
                 self.rules.ticker
             ));
         };
-        let Some(order) = self.orders.get_mut(&internal_id) else {
-            return Ok(events);
-        };
-        if side != order.side {
+        let order = &self.orders[&internal_id];
+        if side != order.core.side
+            || client_order_id.is_some_and(|c| !c.is_empty() && c != order.client_order_id)
+        {
             return Err(format!(
-                "Kalshi fill side mismatch for {internal_id} on {}: fill={side:?}, order={:?}",
-                self.rules.ticker, order.side
+                "Kalshi fill side or client ID mismatch for {internal_id}"
             ));
         }
-        if order.venue_order_id.is_none() {
-            order.venue_order_id = Some(venue_order_id.to_owned());
+        let mut next = order.core.clone();
+        let mut actions = Vec::new();
+        next.execute_live(
+            &Fill {
+                order: internal_id.clone(),
+                venue: VenueOrderId::from(venue_order_id),
+                trade: trade_id.to_owned(),
+                quantity: fill_lots,
+            },
+            &mut actions,
+        )?;
+        // Validate the entire chain before committing a trade ID, position,
+        // or any predecessor. A late parent trade consumes capacity once
+        // on each successor and changes the account position only once.
+        let mut staged = Vec::new();
+        let mut cursor = &internal_id;
+        while let Some(child) = self.successors.get(cursor) {
+            let mut successor = self.orders[child].core.clone();
+            let outcome = successor.inherit_execution(fill_lots)?;
+            staged.push((successor, outcome));
+            cursor = child;
+        }
+        let order = self.orders.get_mut(&internal_id).expect("resolved order");
+        let left_book = next.fills.executed() == next.quantity;
+        order.core = next;
+        if order.core.live_closed() {
+            order.terminal_at.get_or_insert(now);
+        }
+        if !self.successors.contains_key(&internal_id) {
             self.by_venue_id
                 .insert(venue_order_id.to_owned(), internal_id.clone());
         }
-        if !order.acked {
-            order.acked = true;
-            events.push(stamp.event(OrderEvent::Accepted {
-                internal_order_id: internal_id.clone(),
-                venue_order_id: VenueOrderId::from(venue_order_id),
-                timestamp: stamp.timestamp(),
-                transaction_hash: None,
-            }));
-        }
-        order.filled_lots = order.filled_lots.saturating_add(fill_lots);
-        let signed = match side {
-            Side::Buy => i128::from(fill_lots),
-            Side::Sell => -i128::from(fill_lots),
-        };
-        self.position_lots += signed;
-        let left_book = order.filled_lots >= order.qty_lots
-            || order
-                .final_filled_lots
-                .is_some_and(|exp| order.filled_lots >= exp);
-        if left_book {
-            order.terminal_at.get_or_insert(now);
-        }
-        events.push(stamp.event(OrderEvent::Filled {
-            internal_order_id: internal_id.clone(),
-            fill_id: trade_id.to_owned(),
-            liquidity,
-            side,
-            price: self.rules.wire_price_to_base(ticks_to_dollars(price_ticks)),
-            quantity: self.rules.wire_qty_to_base(lots_to_contracts(fill_lots)),
-            fee_quote,
-            transaction_hash: None,
-            left_book,
-            timestamp: stamp.timestamp(),
-        }));
-        // Each amend specifies a cumulative count. A delayed parent fill consumes
-        // capacity on every successor, but only changes the position once.
-        let mut cursor = &internal_id;
-        while let Some(child) = self.successors.get(cursor) {
-            let successor = self.orders.get_mut(child).expect("tracked amend child");
-            successor.filled_lots = successor.filled_lots.saturating_add(fill_lots);
-            if successor.terminal_at.is_none() && successor.filled_lots >= successor.qty_lots {
-                // Child fills may have arrived first during REST reconciliation.
-                successor.terminal_at = Some(now);
-                events.push(stamp.event(OrderEvent::Expired {
-                    internal_order_id: child.clone(),
+        for action in actions {
+            events.push(match action {
+                Action::Filled(_) => stamp.event(OrderEvent::Filled {
+                    internal_order_id: internal_id.clone(),
+                    fill_id: trade_id.to_owned(),
+                    liquidity,
+                    side,
+                    price: self.rules.wire_price_to_base(ticks_to_dollars(price_ticks)),
+                    quantity: self.rules.wire_qty_to_base(lots_to_contracts(fill_lots)),
+                    fee_quote,
                     transaction_hash: None,
+                    left_book,
                     timestamp: stamp.timestamp(),
-                }));
-            }
-            cursor = child;
+                }),
+                Action::Accepted(..) => action
+                    .order_event(stamp, || unreachable!())
+                    .map_err(|e| e.to_string())?,
+                _ => action
+                    .order_event(order.closure_stamp.unwrap_or(stamp), || unreachable!())
+                    .map_err(|e| e.to_string())?,
+            });
         }
+        for (successor, outcome) in staged {
+            let child = self
+                .orders
+                .get_mut(&successor.id)
+                .expect("tracked successor");
+            if successor.live_closed() {
+                child.terminal_at.get_or_insert(now);
+            }
+            child.core = successor;
+            if let Some(action) = outcome {
+                events.push(
+                    action
+                        .order_event(child.closure_stamp.unwrap_or(stamp), || unreachable!())
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+        }
+        self.remember_trade(trade_id, ts_ms, now);
+        self.position_lots += if side == Side::Buy {
+            i128::from(fill_lots)
+        } else {
+            -i128::from(fill_lots)
+        };
         Ok(events)
     }
 
@@ -793,15 +929,16 @@ impl KalshiOrderTracker {
         stamp: Stamp,
         now: Timestamp,
         events: &mut Vec<VenueEvent>,
-    ) {
-        if self
+    ) -> Result<(), ExecutionError> {
+        if let Some(pending) = self
             .pending_amend
             .as_ref()
-            .is_some_and(|a| Some(a.new_client_order_id.as_str()) == client_id)
-            && let Some(pending) = self.pending_amend.take()
+            .filter(|a| Some(a.new_client_order_id.as_str()) == client_id)
+            .cloned()
         {
-            events.extend(self.promote_amend(&pending, venue_id, stamp, now));
+            events.extend(self.promote_amend(&pending, venue_id, None, stamp, now)?);
         }
+        Ok(())
     }
 
     /// Apply a real-time `user_order` WS update.
@@ -809,35 +946,27 @@ impl KalshiOrderTracker {
         &mut self,
         msg: &WsUserOrderMsg<'_>,
         now: Timestamp,
-    ) -> Vec<VenueEvent> {
-        if let Some(t) = msg.ticker.or(msg.market_ticker) {
-            if !t.eq_ignore_ascii_case(&self.rules.ticker) {
-                return Vec::new();
-            }
+    ) -> Result<Vec<VenueEvent>, ExecutionError> {
+        if msg
+            .ticker
+            .or(msg.market_ticker)
+            .is_some_and(|t| !t.eq_ignore_ascii_case(&self.rules.ticker))
+        {
+            return Ok(Vec::new());
         }
         let stamp = Stamp::from_ms(msg.last_updated_ts_ms.or(msg.created_ts_ms), now);
         let mut events = Vec::new();
-        self.confirm_amend(msg.client_order_id, msg.order_id, stamp, now, &mut events);
+        let reported = msg
+            .fill_count_fp
+            .or(msg.fill_count)
+            .map(parse_qty_lots)
+            .transpose()
+            .map_err(ExecutionError::new)?;
+        self.confirm_amend(msg.client_order_id, msg.order_id, stamp, now, &mut events)?;
         let Some(internal_id) = self.resolve_order_id(msg.order_id, msg.client_order_id) else {
-            return events;
+            return Ok(events);
         };
-        let Some(order) = self.orders.get_mut(&internal_id) else {
-            return events;
-        };
-        if order.venue_order_id.is_none() {
-            order.venue_order_id = Some(msg.order_id.to_owned());
-            self.by_venue_id
-                .insert(msg.order_id.to_owned(), internal_id.clone());
-        }
-        if !order.acked {
-            order.acked = true;
-            events.push(stamp.event(OrderEvent::Accepted {
-                internal_order_id: internal_id.clone(),
-                venue_order_id: VenueOrderId::from(msg.order_id),
-                timestamp: stamp.timestamp(),
-                transaction_hash: None,
-            }));
-        }
+        let order = self.orders.get_mut(&internal_id).expect("resolved order");
         // Margin omits status. ReduceOnlyCancel may only cap the size,
         // so a cancellation reason alone does not prove the order is gone.
         let canceled = msg
@@ -848,55 +977,92 @@ impl KalshiOrderTracker {
                     .last_update_reason
                     .is_some_and(|r| r.ends_with("Cancel"))
                 && msg.remaining_count.and_then(|s| parse_qty_lots(s).ok()) == Some(0));
-        let executed = order.is_ioc
-            && msg
-                .status
-                .is_some_and(|s| s.eq_ignore_ascii_case("executed"));
-        if (canceled || executed) && order.terminal_at.is_none() {
-            let reported = msg
-                .fill_count_fp
-                .or(msg.fill_count)
-                .and_then(|s| parse_qty_lots(s).ok())
-                .unwrap_or(0);
-            let expected = order.final_filled_lots.unwrap_or(0).max(reported);
-            if expected > order.filled_lots {
-                // The final fill can follow the user_order frame on the other channel.
-                order.final_filled_lots = Some(expected);
-                return events;
+        let executed = msg
+            .status
+            .is_some_and(|s| s.eq_ignore_ascii_case("executed"));
+        let total = if executed && !order.core.ioc {
+            Some(order.core.quantity)
+        } else {
+            reported
+        };
+        if executed && total.is_none() {
+            return Err(ExecutionError::new("missing Kalshi execution total"));
+        }
+        events.extend(order.report(msg.order_id, total, canceled || executed, stamp, now)?);
+        if !self.successors.contains_key(&internal_id) {
+            self.by_venue_id
+                .insert(msg.order_id.to_owned(), internal_id);
+        }
+        Ok(events)
+    }
+
+    /// Check the listing before publishing any closures. An amend may
+    /// retain its parent's venue ID and cumulative executions.
+    pub(super) fn recovery_book(
+        &self,
+        resting: &[KalshiRestOrder],
+    ) -> Result<crate::recovery::native::Book, monte_execution::ExecutionError> {
+        let mut book = crate::recovery::native::Book::default();
+        for row in resting {
+            let Some(order) = self
+                .cleanup_order_id(row)
+                .and_then(|id| self.orders.get(&id))
+            else {
+                return Err(ExecutionError::new(
+                    "Kalshi untracked resting order during recovery",
+                ));
+            };
+            let amend = self
+                .pending_amend
+                .as_ref()
+                .filter(|a| row.client_order_id.as_deref() == Some(&a.new_client_order_id));
+            let (id, quantity) = amend.map_or((&order.core.id, order.core.quantity), |a| {
+                (&a.replacement.child, a.total_lots)
+            });
+            if order.terminal_at.is_some()
+                || order
+                    .core
+                    .venue()
+                    .is_some_and(|v| v.as_str() != row.order_id && amend.is_none())
+            {
+                book.pending();
+                continue;
             }
-            if executed && order.filled_lots == 0 {
-                return events;
-            }
-            order.terminal_at = Some(now);
-            if order.cancel_requested {
-                events.push(stamp.event(OrderEvent::CancelAccepted {
-                    internal_order_id: internal_id,
-                    timestamp: stamp.timestamp(),
-                    transaction_hash: None,
-                }));
-            } else {
-                events.push(stamp.event(OrderEvent::Expired {
-                    internal_order_id: internal_id,
-                    timestamp: stamp.timestamp(),
-                    transaction_hash: None,
-                }));
+            // A resting row can lag a fill or an in-place amend. It gives
+            // a lower bound, unlike a terminal execution report.
+            book.reported(
+                id,
+                parse_qty_lots(&row.fill_count).map_err(ExecutionError::new)?,
+            );
+            book.resting(
+                id,
+                Some(&row.order_id),
+                order.core.side,
+                quantity,
+                order.core.fills.executed(),
+                order.core.ioc,
+            )?;
+        }
+        for order in self.orders.values() {
+            book.executed(&order.core.id, order.core.fills.executed());
+            if order.terminal_at.is_none() && order.core.fills.missing() {
+                book.pending();
             }
         }
-        events
+        Ok(book)
     }
 
     /// Reconcile tracked open orders against the venue's live resting orders
     /// list after a reconnect: settles any in-flight amend, binds venue IDs and
-    /// emits `Accepted` for newly-confirmed resting orders, and settles absent
-    /// orders as `CancelAccepted`, `Rejected` (if never acked or filled), or
-    /// `Expired`.
+    /// emits `Accepted` for newly confirmed resting orders. Absence cannot
+    /// prove that an unanswered placement was rejected.
     pub fn reconcile_open_orders(
         &mut self,
         resting: &[KalshiRestOrder],
         now: Timestamp,
-    ) -> Vec<VenueEvent> {
+    ) -> Result<Vec<VenueEvent>, ExecutionError> {
         let mut events = Vec::new();
-        if let Some(pending) = self.pending_amend.take() {
+        if let Some(pending) = self.pending_amend.clone() {
             if let Some(rest_ord) = resting.iter().find(|o| {
                 o.client_order_id
                     .as_deref()
@@ -905,9 +1071,10 @@ impl KalshiOrderTracker {
                 events.extend(self.promote_amend(
                     &pending,
                     &rest_ord.order_id,
+                    None,
                     Stamp::Local(now),
                     now,
-                ));
+                )?);
             } else {
                 events.extend(self.on_amend_rejected(
                     &pending.replacement,
@@ -917,73 +1084,39 @@ impl KalshiOrderTracker {
             }
         }
 
-        let mut new_venue_bindings = Vec::new();
-        for order in self.orders.values_mut() {
-            if order.terminal_at.is_some() {
-                continue;
-            }
-            let matched = resting.iter().find(|o| {
+        for order in self.orders.values_mut().filter(|o| o.terminal_at.is_none()) {
+            let stamp = Stamp::Local(now);
+            let matched = resting.iter().find(|row| {
                 order
-                    .venue_order_id
-                    .as_deref()
-                    .is_some_and(|id| id == o.order_id)
-                    || o.client_order_id
-                        .as_deref()
-                        .is_some_and(|c| c == order.client_order_id)
+                    .core
+                    .venue()
+                    .is_some_and(|v| v.as_str() == row.order_id)
+                    || row.client_order_id.as_deref() == Some(&order.client_order_id)
             });
-            if let Some(rest_ord) = matched {
-                if order.cancel_requested {
-                    order.cancel_requested = false;
-                    events.push(Stamp::Local(now).event(OrderEvent::CancelRejected {
-                        internal_order_id: order.internal_id.clone(),
+            if let Some(row) = matched {
+                let count = parse_qty_lots(&row.fill_count).map_err(ExecutionError::new)?;
+                events.extend(order.report(&row.order_id, Some(count), false, stamp, now)?);
+                self.by_venue_id
+                    .insert(row.order_id.clone(), order.core.id.clone());
+                if std::mem::take(&mut order.core.cancel_pending) {
+                    events.push(stamp.event(OrderEvent::CancelRejected {
+                        internal_order_id: order.core.id.clone(),
                         transaction_hash: None,
                         reason: RejectReason::NotSent("order still resting after reconnect".into()),
                         timestamp: now,
                     }));
                 }
-                if order.venue_order_id.is_none() {
-                    order.venue_order_id = Some(rest_ord.order_id.clone());
-                    new_venue_bindings.push((rest_ord.order_id.clone(), order.internal_id.clone()));
-                }
-                if !order.acked {
-                    order.acked = true;
-                    events.push(Stamp::Local(now).event(OrderEvent::Accepted {
-                        internal_order_id: order.internal_id.clone(),
-                        venue_order_id: VenueOrderId::from(rest_ord.order_id.as_str()),
-                        timestamp: now,
-                        transaction_hash: None,
-                    }));
-                }
             } else {
-                order.terminal_at = Some(now);
-                if order.cancel_requested {
-                    events.push(Stamp::Local(now).event(OrderEvent::CancelAccepted {
-                        internal_order_id: order.internal_id.clone(),
-                        timestamp: now,
-                        transaction_hash: None,
-                    }));
-                } else if !order.acked && order.filled_lots == 0 {
-                    events.push(Stamp::Local(now).event(OrderEvent::Rejected {
-                        internal_order_id: order.internal_id.clone(),
-                        reason: RejectReason::NotSent(
-                            "order not present after reconnect".to_owned(),
-                        ),
-                        timestamp: now,
-                        transaction_hash: None,
-                    }));
-                } else {
-                    events.push(Stamp::Local(now).event(OrderEvent::Expired {
-                        internal_order_id: order.internal_id.clone(),
-                        timestamp: now,
-                        transaction_hash: None,
-                    }));
-                }
+                let venue = order
+                    .core
+                    .venue()
+                    .ok_or_else(|| ExecutionError::new("unconfirmed Kalshi placement"))?
+                    .as_str()
+                    .to_owned();
+                events.extend(order.report(&venue, None, true, stamp, now)?);
             }
         }
-        for (vid, internal_id) in new_venue_bindings {
-            self.by_venue_id.insert(vid, internal_id);
-        }
-        events
+        Ok(events)
     }
 
     fn resolve_order_id(

@@ -6,7 +6,7 @@ use tokio::time::Instant;
 
 pub(crate) struct RecoveryDriver {
     pub(crate) manager: RecoveryManager,
-    venue: &'static str,
+    pub(super) venue: &'static str,
     start: Instant,
     token: u64,
     pub(crate) step: Option<Step>,
@@ -62,6 +62,21 @@ impl RecoveryDriver {
         Self::start(venue, start, manager, actions)
     }
 
+    pub(crate) fn symbol(
+        venue: &'static str,
+        limits: crate::live_session::RecoveryLimits,
+        rearm: bool,
+    ) -> Result<Self, ExecutionError> {
+        let config = Config {
+            policy: Policy::SweepSymbol,
+            reconnect_ns: limits.reconnect.as_nanos() as u64,
+            settle_ns: limits.settle.as_nanos() as u64,
+            rearm,
+        };
+        let (manager, actions) = RecoveryManager::projected(config);
+        Self::start(venue, Instant::now(), manager, actions)
+    }
+
     pub(crate) fn grouped(
         venue: &'static str,
         limits: crate::live_session::RecoveryLimits,
@@ -75,11 +90,32 @@ impl RecoveryDriver {
         Self::start(venue, Instant::now(), manager, actions)
     }
 
+    pub(crate) fn watch(&mut self, output: &mut crate::worker::WorkerOutput, exposure: Exposure) {
+        output.recovery = exposure.observe();
+        self.manager.ledger.exposure = Some(Box::new(exposure));
+    }
+
+    /// A confirmed group releases each request without inventing the owner
+    /// of its executions. The adapter commits the staged trades after drain.
+    pub(crate) fn confirmed_group<'a>(
+        &mut self,
+        ids: impl Iterator<Item = &'a Id>,
+    ) -> Result<(), ExecutionError> {
+        let outstanding = self
+            .manager
+            .ledger
+            .exposure
+            .as_mut()
+            .ok_or_else(|| ExecutionError::new("untracked recovery group"))?;
+        outstanding.reconcile().map_err(ExecutionError::new)?;
+        outstanding.confirmed_group(ids)
+    }
+
     pub(crate) fn deadline(&self) -> Instant {
         self.start + std::time::Duration::from_nanos(self.manager.deadline())
     }
 
-    fn start(
+    pub(super) fn start(
         venue: &'static str,
         start: Instant,
         manager: RecoveryManager,

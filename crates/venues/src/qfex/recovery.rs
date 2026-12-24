@@ -3,14 +3,14 @@
 use super::orders::{PendingModify, QfexOrderTracker};
 use super::wire::{
     QfexFillResponse, QfexOrderResponse, QfexUserTrade, classify_order_status_reject,
-    is_modify_reject_status, parse_wire_side, stamped_event, unix_secs_to_ns,
+    is_modify_reject_status, parse_wire_side, unix_secs_to_ns,
 };
 use crate::live_session::RecoveryLimits;
 use crate::recovery::{
-    Action, CancelOutcome, Config, FillProgress, Order, OrderState, Policy, Reply, Snapshot,
-    Status, VenueFact, driver::RecoveryDriver,
+    Action, CancelOutcome, Config, Policy, Reply, Snapshot, Status, VenueFact,
+    driver::RecoveryDriver,
 };
-use crate::worker::VenueEvent;
+use crate::worker::{Stamp, VenueEvent};
 use monte_core::{InternalOrderId as Id, Timestamp};
 use monte_execution::{ExecutionError, OrderEvent, RejectReason};
 use std::collections::{HashMap, HashSet};
@@ -20,6 +20,8 @@ pub(super) struct Recovery {
     pub(super) episode: RecoveryDriver,
     // A venue ID may arrive in history before a report links it to a client.
     trades: HashMap<String, QfexFillResponse>,
+    // Resolve reports that omit the client ID before committing this read.
+    clients: HashMap<String, String>,
     modifications: HashMap<String, PendingModify>,
     replacements: HashMap<Id, QfexOrderResponse>,
     replaced: HashSet<Id>,
@@ -33,56 +35,15 @@ impl Recovery {
         tracker: &QfexOrderTracker,
         limits: RecoveryLimits,
     ) -> Result<Self, ExecutionError> {
-        let mut orders = Vec::new();
-        for o in tracker.orders.values().filter(|o| {
-            !o.terminal
-                || o.reported_lots > o.filled_lots
-                || (o.missing_final_size && o.filled_lots < o.qty_lots)
-        }) {
-            let mut fills = FillProgress::default();
-            if o.filled_lots > 0 {
-                fills
-                    .execute(o.qty_lots, o.filled_lots)
-                    .map_err(ExecutionError::new)?;
-            }
-            fills
-                .observe(
-                    o.qty_lots,
-                    o.reported_lots,
-                    o.terminal && !o.missing_final_size,
-                )
-                .map_err(ExecutionError::new)?;
-            let state = match &o.venue_order_id {
-                Some(v) if o.terminal => OrderState::Closed {
-                    venue: v.clone().into(),
-                    published: true,
-                },
-                Some(v) if o.acked => OrderState::Accepted(v.clone().into()),
-                _ => OrderState::Uncertain,
-            };
-            orders.push(Order {
-                id: o.internal_id.clone(),
-                side: o.side,
-                quantity: o.qty_lots,
-                fills,
-                state,
-                cancel_pending: o.cancel_requested,
-                key: 0,
-                ioc: o.ioc,
-            });
-        }
+        let mut orders: Vec<_> = tracker
+            .orders
+            .values()
+            .filter(|o| !o.core.accounted())
+            .map(|o| o.core.clone())
+            .collect();
         let mut modifications = HashMap::new();
         for p in tracker.pending_modifies.values() {
-            orders.push(Order {
-                id: p.child_internal_id.clone(),
-                side: p.side,
-                quantity: p.new_qty_lots,
-                fills: FillProgress::default(),
-                state: OrderState::Uncertain,
-                cancel_pending: p.cancel_requested,
-                key: 0,
-                ioc: false,
-            });
+            orders.push(p.child());
             modifications.insert(p.parent_client_order_id.clone(), p.clone());
         }
         let config = Config {
@@ -102,12 +63,24 @@ impl Recovery {
             episode,
             modifications,
             trades: HashMap::new(),
+            clients: HashMap::new(),
             replacements: HashMap::new(),
             replaced: HashSet::new(),
             terminal: HashMap::new(),
             times: HashMap::new(),
             reduce_only: HashMap::new(),
         })
+    }
+
+    fn remember_client(&mut self, venue: &str, client: &str) -> Result<(), ExecutionError> {
+        let known = self
+            .clients
+            .entry(venue.to_owned())
+            .or_insert_with(|| client.to_owned());
+        if known != client {
+            return Err(ExecutionError::new("conflicting QFEX client IDs"));
+        }
+        Ok(())
     }
 
     fn report(
@@ -130,6 +103,9 @@ impl Recovery {
         }
         let cid = row.client_order_id.as_deref().filter(|s| !s.is_empty());
         let vid = row.order_id.as_deref().filter(|s| !s.is_empty());
+        if let (Some(v), Some(c)) = (vid, cid) {
+            self.remember_client(v, c)?;
+        }
         let pending = cid
             .and_then(|c| self.modifications.get(c))
             .or_else(|| vid.and_then(|v| tracker.pending_modifies.get(v)));
@@ -174,21 +150,9 @@ impl Recovery {
                 {
                     return Err(ExecutionError::new("unexpected QFEX order identity"));
                 }
-                (id, o.side, o.qty_lots)
+                (id, o.core.side, o.core.quantity)
             };
-        if row
-            .side
-            .as_deref()
-            .is_some_and(|s| parse_wire_side(s) != Some(side))
-            || row
-                .quantity
-                .map(|q| tracker.rules.fill_quantity_to_lots(q))
-                .transpose()
-                .map_err(ExecutionError::new)?
-                .is_some_and(|q| q != quantity)
-        {
-            return Err(ExecutionError::new("QFEX report conflicts with order"));
-        }
+        row.validate_order(&tracker.rules, side, quantity)?;
         if let Some(ts) = unix_secs_to_ns(row.update_time) {
             self.times.entry(id.clone()).or_insert(ts);
         }
@@ -200,15 +164,6 @@ impl Recovery {
             .map_err(ExecutionError::new)?;
         if let Some(n) = executed {
             batch.orders.push((id.clone(), Status::Reported(n)));
-        }
-        if matches!(
-            status,
-            "PARTIAL_FILL" | "PARTIALLY_FILLED" | "IOC_PARTIALLY_FILLED"
-        ) && executed.is_none_or(|n| n == 0 || n >= quantity)
-        {
-            return Err(ExecutionError::new(
-                "inconsistent QFEX partial fill quantity",
-            ));
         }
         // A zero-fill ALO cancellation on entry means the order crossed.
         // A prior acknowledgment or a requested cancel rules that out.
@@ -273,15 +228,15 @@ impl Recovery {
         &mut self,
         tracker: &QfexOrderTracker,
         batch: &mut Snapshot,
-        mut fill: QfexFillResponse,
+        fill: QfexFillResponse,
     ) -> Result<(), ExecutionError> {
         if tracker.seen_trade_ids.contains(&fill.trade_id)
             && !self.episode.manager.tracks_trade(&fill.trade_id)
         {
             return Ok(());
         }
+        fill.validate_execution()?;
         if fill.execution_type.as_deref() == Some("LIQUIDATION")
-            || fill.trade_id.is_empty()
             || fill
                 .symbol
                 .as_ref()
@@ -301,6 +256,7 @@ impl Recovery {
             .fill_quantity_to_lots(fill.quantity)
             .map_err(ExecutionError::new)?;
         if let Some(cid) = fill.client_order_id.as_deref().filter(|s| !s.is_empty()) {
+            self.remember_client(vid, cid)?;
             let id = if let Some(p) = self.modifications.get(cid) {
                 if p.old_venue_order_id == vid {
                     Some(&p.parent_internal_id)
@@ -324,6 +280,9 @@ impl Recovery {
                 return Err(ExecutionError::new("unknown QFEX trade client ID"));
             }
         }
+        if let Some(time) = unix_secs_to_ns(fill.timestamp) {
+            batch.trade_order.insert(fill.trade_id.clone(), time);
+        }
         batch.unattributed.push((
             vid.to_owned().into(),
             VenueFact::Trade {
@@ -332,9 +291,6 @@ impl Recovery {
                 side: Some(side),
             },
         ));
-        // A partial IOC can leave the book with zero remaining. Wait for
-        // the ledger to authorize expiry from the terminal report.
-        fill.remaining_quantity = None;
         self.trades.entry(fill.trade_id.clone()).or_insert(fill);
         Ok(())
     }
@@ -365,17 +321,21 @@ impl Recovery {
             }
             self.trade(tracker, &mut batch, (&row).into())?;
         }
+        let mut unbound = Vec::new();
         for text in frames {
             let mut msg: serde_json::Value =
                 serde_json::from_str(&text).map_err(|e| ExecutionError::new(e.to_string()))?;
             let bad = |e: serde_json::Error| ExecutionError::new(e.to_string());
             if let Some(row) = msg.get_mut("order_response") {
-                self.report(
-                    tracker,
-                    &mut batch,
-                    serde_json::from_value(row.take()).map_err(bad)?,
-                    false,
-                )?;
+                let row: QfexOrderResponse = serde_json::from_value(row.take()).map_err(bad)?;
+                if row.client_order_id.as_deref().is_none_or(str::is_empty)
+                    && let Some(vid) = row.order_id.as_deref()
+                    && !tracker.by_venue_id.contains_key(vid)
+                {
+                    unbound.push(row);
+                } else {
+                    self.report(tracker, &mut batch, row, false)?;
+                }
             } else if let Some(row) = msg.get_mut("fill_response") {
                 self.trade(
                     tracker,
@@ -388,6 +348,16 @@ impl Recovery {
                 return Err(ExecutionError::new("QFEX error during reconciliation"));
             }
         }
+        // An active listing, trade or later acknowledgment in this batch
+        // can identify a queued cancellation. Never guess from order count.
+        for mut row in unbound {
+            row.client_order_id = row
+                .order_id
+                .as_ref()
+                .and_then(|v| self.clients.get(v))
+                .cloned();
+            self.report(tracker, &mut batch, row, false)?;
+        }
         let actions = self.episode.reply(Reply::Orders(batch))?;
         // A reduce-only conversion can explain a rejected modify even
         // though its parent is still resting. Translate against that state.
@@ -398,74 +368,93 @@ impl Recovery {
                 row.reduce_only = Some(ro);
             }
         }
-        let mut events = Vec::new();
-        for action in actions {
+        // Translate native modify pairs and rejection reasons against the
+        // pre-commit records. Keep their events in the ledger's action order.
+        let mut native = HashMap::new();
+        for action in &actions {
             match action {
-                Action::Accepted(id, venue) => {
-                    if let Some(mut row) = self.replacements.get(&id).cloned() {
-                        row.status = "MODIFIED".into();
-                        row.order_origin = None;
-                        events.extend(tracker.on_order_response(&row, now));
-                    } else {
-                        let o = tracker
-                            .orders
-                            .get_mut(&id)
-                            .ok_or_else(|| ExecutionError::new("missing QFEX recovery order"))?;
-                        tracker
-                            .by_venue_id
-                            .insert(venue.as_str().to_owned(), id.clone());
-                        o.venue_order_id = Some(venue.as_str().to_owned());
-                        if !o.acked && !o.terminal {
-                            o.acked = true;
-                            events.push(stamped_event(
-                                self.times.get(&id).copied(),
-                                now,
-                                OrderEvent::Accepted {
-                                    timestamp: now,
-                                    internal_order_id: id,
-                                    venue_order_id: venue,
-                                    transaction_hash: None,
-                                },
-                            ));
-                        }
-                    }
+                Action::Accepted(id, _) if self.replacements.contains_key(id) => {
+                    let mut row = self.replacements[id].clone();
+                    row.status = "MODIFIED".into();
+                    row.order_origin = None;
+                    native.insert(id.clone(), tracker.on_order_response(&row, now)?);
                 }
+                Action::Rejected(id) => {
+                    let row = self
+                        .terminal
+                        .get(id)
+                        .ok_or_else(|| ExecutionError::new("missing QFEX rejection"))?;
+                    native.insert(id.clone(), tracker.on_order_response(row, now)?);
+                }
+                _ => {}
+            }
+        }
+        let last = self.episode.manager.commit_orders(&actions, |core| {
+            if let Some(order) = tracker.orders.get_mut(&core.id) {
+                if let Some(venue) = core.venue() {
+                    tracker
+                        .by_venue_id
+                        .insert(venue.as_str().to_owned(), core.id.clone());
+                }
+                order.core.clone_from(core);
+            }
+        });
+        let mut events = Vec::new();
+        for mut action in actions {
+            let id = match &action {
                 Action::Filled(fill) => {
-                    let wire = &self.trades[&fill.trade];
                     if tracker.by_venue_id.get(fill.venue.as_str()) != Some(&fill.order) {
                         return Err(ExecutionError::new("inconsistent QFEX fill attribution"));
                     }
-                    events.extend(tracker.on_fill(wire, now)?);
+                    events.push(tracker.publish_trade(
+                        fill,
+                        &self.trades[&fill.trade],
+                        last.contains(&fill.trade),
+                        now,
+                    ));
+                    continue;
                 }
-                Action::Expired(id)
-                | Action::Cancel(id, CancelOutcome::Accepted)
-                | Action::Rejected(id) => {
-                    if !self.replaced.contains(&id) {
-                        let row = self
-                            .terminal
-                            .get(&id)
-                            .ok_or_else(|| ExecutionError::new("missing QFEX terminal evidence"))?;
-                        events.extend(tracker.on_order_response(row, now));
+                Action::Accepted(id, _) | Action::Rejected(id) => {
+                    if let Some(pair) = native.remove(id) {
+                        events.extend(pair);
+                        continue;
+                    }
+                    id
+                }
+                Action::Expired(id) | Action::Cancel(id, _) => {
+                    if self.replaced.contains(id) {
+                        continue;
+                    }
+                    id
+                }
+                _ => return Err(ExecutionError::new("unexpected QFEX ledger action")),
+            };
+            let mut at = self
+                .times
+                .get(id)
+                .copied()
+                .map_or(Stamp::Local(now), Stamp::Venue);
+            if matches!(action, Action::Expired(_) | Action::Cancel(..)) {
+                if let Some(stamp) = tracker.orders.get(id).and_then(|o| o.terminal_at) {
+                    at = stamp;
+                } else if let Some(row) = self.terminal.get(id) {
+                    at = unix_secs_to_ns(row.update_time).map_or(Stamp::Local(now), Stamp::Venue);
+                    // Only CANCELLED confirms a user cancel. A child's
+                    // cancel can reach its parent under the shared client ID.
+                    let child_cancel = self
+                        .modifications
+                        .values()
+                        .any(|p| &p.parent_internal_id == id && p.cancel_requested);
+                    if row.status == "CANCELLED" && child_cancel {
+                        action = Action::Cancel(id.clone(), CancelOutcome::Accepted);
+                    } else if row.status != "CANCELLED"
+                        && matches!(action, Action::Cancel(_, CancelOutcome::Accepted))
+                    {
+                        action = Action::Expired(id.clone());
                     }
                 }
-                Action::Cancel(_, CancelOutcome::PendingFill) => {}
-                _ => return Err(ExecutionError::new("unexpected QFEX ledger action")),
             }
-        }
-        // A closure already published before the disconnect has no
-        // second action. Retain its resolved total in the live tracker.
-        for id in self.terminal.keys() {
-            if let Some(order) = tracker.orders.get_mut(id)
-                && order.missing_final_size
-                && let Some(total) = self
-                    .episode
-                    .manager
-                    .fill_progress(id)
-                    .and_then(|fills| fills.total())
-            {
-                order.reported_lots = total;
-                order.missing_final_size = false;
-            }
+            events.push(action.order_event(at, || unreachable!())?);
         }
         Ok(events)
     }
@@ -484,7 +473,7 @@ impl Recovery {
                 .orders
                 .get_mut(&id)
                 .ok_or_else(|| ExecutionError::new("missing QFEX cancel target"))?;
-            order.cancel_requested = false;
+            order.core.cancel_pending = false;
             events.push(VenueEvent::local(OrderEvent::CancelRejected {
                 timestamp: now,
                 internal_order_id: id,

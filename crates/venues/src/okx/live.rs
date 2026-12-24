@@ -798,10 +798,15 @@ impl OkxRestClient {
         let rows = self
             .get_paginated(&path, "ordId", "OKX pending orders")
             .await?;
-        Ok(rows
-            .iter()
-            .filter_map(|row| row["ordId"].as_str().map(str::to_owned))
-            .collect())
+        rows.iter()
+            .map(|row| {
+                row["ordId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .ok_or_else(|| "OKX pending order missing ordId".to_owned())
+            })
+            .collect()
     }
 
     /// Cancel orders by `ordId` in chunks of 20. Tolerates OKX `code: "1"`

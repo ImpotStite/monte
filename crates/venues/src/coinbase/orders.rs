@@ -2,19 +2,18 @@
 //! classification, and `user` WebSocket / REST settlement.
 
 use super::units::MarketUnits;
-use crate::worker::{Stamp, VenueEvent};
-use monte_core::{
-    InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, Timestamp, VenueOrderId,
+use crate::recovery::{
+    driver::size,
+    live::{Completion, Execution, LiveLedger, LiveOrder},
 };
+use crate::worker::{Stamp, VenueEvent};
+use monte_core::{InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, Timestamp};
 use monte_execution::{
-    CancelOrderRequest, ExecutionError, FillLiquidity, OrderEvent, RejectReason,
-    SubmitOrderRequest,
+    CancelOrderRequest, ExecutionError, FillLiquidity, OrderEvent, RejectReason, SubmitOrderRequest,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-
-const QTY_EPS: f64 = 1e-12;
 
 /// A validated submit ready to POST to `/api/v3/brokerage/orders`.
 #[derive(Clone, Debug)]
@@ -130,23 +129,12 @@ impl RestOrder {
     }
 }
 
-#[derive(Clone, Debug)]
 struct TrackedOrder {
-    internal_order_id: InternalOrderId,
+    live: LiveOrder,
     client_order_id: String,
-    venue_order_id: Option<String>,
-    side: Side,
-    quantity: f64,
     price: f64,
     post_only: bool,
-    is_ioc: bool,
-    accepted: bool,
-    cancel_requested: bool,
-    terminal: bool,
-    rejected: bool,
-    filled_terminal: bool,
     created_at_secs: i64,
-    reported_filled_qty: f64,
     reported_filled_value: f64,
     reported_total_fees: f64,
     fill_seq: u64,
@@ -158,6 +146,7 @@ pub(crate) struct CoinbaseOrders {
     units: MarketUnits,
     run_tag: u64,
     next_client_seq: u64,
+    pub(super) ledger: LiveLedger,
     orders: HashMap<InternalOrderId, TrackedOrder>,
     by_client_id: HashMap<String, InternalOrderId>,
     by_venue_id: HashMap<String, InternalOrderId>,
@@ -177,6 +166,7 @@ impl CoinbaseOrders {
             units,
             run_tag: start_ts_ns / 1_000_000,
             next_client_seq: 0,
+            ledger: LiveLedger::default(),
             orders: HashMap::new(),
             by_client_id: HashMap::new(),
             by_venue_id: HashMap::new(),
@@ -198,7 +188,7 @@ impl CoinbaseOrders {
     }
 
     pub(crate) fn has_open_orders(&self) -> bool {
-        self.orders.values().any(|order| !order.terminal)
+        self.orders.values().any(|order| !order.live.complete())
     }
 
     /// Unix timestamp (seconds) of the oldest locally open unacknowledged
@@ -207,7 +197,7 @@ impl CoinbaseOrders {
     pub(crate) fn oldest_unacknowledged_created_at_secs(&self) -> Option<i64> {
         self.orders
             .values()
-            .filter(|order| !order.terminal && order.venue_order_id.is_none())
+            .filter(|order| !order.live.complete() && order.live.venue().is_none())
             .map(|order| order.created_at_secs)
             .min()
     }
@@ -217,12 +207,12 @@ impl CoinbaseOrders {
     pub(crate) fn open_orders(&self) -> Vec<(InternalOrderId, String, Option<String>)> {
         self.orders
             .values()
-            .filter(|order| !order.terminal)
+            .filter(|order| !order.live.complete())
             .map(|order| {
                 (
-                    order.internal_order_id.clone(),
+                    order.live.id().clone(),
                     order.client_order_id.clone(),
-                    order.venue_order_id.clone(),
+                    order.live.venue().map(str::to_owned),
                 )
             })
             .collect()
@@ -232,8 +222,8 @@ impl CoinbaseOrders {
     pub(crate) fn open_venue_order_ids(&self) -> Vec<String> {
         self.orders
             .values()
-            .filter(|order| !order.terminal)
-            .filter_map(|order| order.venue_order_id.clone())
+            .filter(|order| !order.live.complete())
+            .filter_map(|order| order.live.venue().map(str::to_owned))
             .collect()
     }
 
@@ -308,22 +298,27 @@ impl CoinbaseOrders {
             "order_configuration": order_configuration,
         });
 
+        let quantity = size(request.quantity, self.units.base_increment)
+            .map_err(|e| reject(RejectReason::InvalidSize(e.to_string())))?;
+        if self.orders.contains_key(&request.internal_order_id) {
+            return Err(reject(RejectReason::InvalidOrder(
+                "duplicate Coinbase internal order ID".into(),
+            )));
+        }
+        let mut live = LiveOrder::new(
+            request.internal_order_id.clone(),
+            request.side,
+            quantity,
+            is_ioc,
+            Completion::FullExecution,
+        );
+        self.ledger.sent(&mut live);
         let tracked = TrackedOrder {
-            internal_order_id: request.internal_order_id.clone(),
+            live,
             client_order_id: client_order_id.clone(),
-            venue_order_id: None,
-            side: request.side,
-            quantity: request.quantity,
             price: request.price,
             post_only: request.post_only,
-            is_ioc,
-            accepted: false,
-            cancel_requested: false,
-            terminal: false,
-            rejected: false,
-            filled_terminal: false,
             created_at_secs: (now / 1_000_000_000) as i64,
-            reported_filled_qty: 0.0,
             reported_filled_value: 0.0,
             reported_total_fees: 0.0,
             fill_seq: 0,
@@ -339,48 +334,50 @@ impl CoinbaseOrders {
         })
     }
 
+    fn bind(&mut self, id: &InternalOrderId, venue: &str) -> Result<(), ExecutionError> {
+        if venue.is_empty() {
+            return Ok(());
+        }
+        if self.by_venue_id.get(venue).is_some_and(|owner| owner != id) {
+            return Err(ExecutionError::new("conflicting Coinbase order owner"));
+        }
+        if let Some(order) = self.orders.get_mut(id)
+            && order.live.venue().is_none_or(|old| old != venue)
+        {
+            order.live.bind(venue)?;
+            self.by_venue_id.insert(venue.to_owned(), id.clone());
+        }
+        Ok(())
+    }
+
     /// Apply the synchronous REST response to `POST /api/v3/brokerage/orders`.
     pub(crate) fn apply_create_reply(
         &mut self,
         internal_order_id: &InternalOrderId,
         reply: CreateOrderReply,
         now: Timestamp,
-    ) -> Vec<VenueEvent> {
-        let Some(order) = self.orders.get_mut(internal_order_id) else {
-            return Vec::new();
-        };
-        match reply {
-            CreateOrderReply::Accepted { order_id } => {
-                if order.venue_order_id.is_none() {
-                    order.venue_order_id = Some(order_id.clone());
-                    self.by_venue_id
-                        .insert(order_id.clone(), internal_order_id.clone());
+    ) -> Result<Vec<VenueEvent>, ExecutionError> {
+        if let CreateOrderReply::Accepted { order_id } = &reply {
+            self.bind(internal_order_id, order_id)?;
+        }
+        let mut events = vec![];
+        if let Some(order) = self.orders.get_mut(internal_order_id)
+            && !order.live.complete()
+        {
+            match reply {
+                CreateOrderReply::Accepted { .. } => {
+                    order
+                        .live
+                        .accept(&order.client_order_id, Stamp::Local(now), &mut events)
                 }
-                if order.accepted || order.terminal {
-                    return Vec::new();
+                CreateOrderReply::Rejected { reason } if !order.live.accepted() => {
+                    order.live.reject(reason, Stamp::Local(now), &mut events)?;
+                    self.ledger.retire(&order.live);
                 }
-                order.accepted = true;
-                vec![VenueEvent::local(OrderEvent::Accepted {
-                    timestamp: now,
-                    internal_order_id: internal_order_id.clone(),
-                    venue_order_id: VenueOrderId::from(order_id),
-                    transaction_hash: None,
-                })]
-            }
-            CreateOrderReply::Rejected { reason } => {
-                if order.terminal || order.accepted {
-                    return Vec::new();
-                }
-                order.terminal = true;
-                order.rejected = true;
-                vec![VenueEvent::local(OrderEvent::Rejected {
-                    timestamp: now,
-                    internal_order_id: internal_order_id.clone(),
-                    reason,
-                    transaction_hash: None,
-                })]
+                _ => {}
             }
         }
+        Ok(events)
     }
 
     /// Reject a cancel locally (e.g. HTTP 4xx or omitted from `batch_cancel`'s
@@ -395,8 +392,8 @@ impl CoinbaseOrders {
         let Some(order) = self.orders.get_mut(internal_order_id) else {
             return Vec::new();
         };
-        order.cancel_requested = false;
-        if order.terminal {
+        order.live.cancel_refused();
+        if order.live.complete() {
             return Vec::new();
         }
         vec![VenueEvent::local(OrderEvent::CancelRejected {
@@ -426,8 +423,8 @@ impl CoinbaseOrders {
                 "order is unknown to Coinbase adapter".to_owned(),
             )));
         };
-        if order.terminal {
-            let reason = if order.filled_terminal {
+        if order.live.complete() {
+            let reason = if order.live.executed() == order.live.quantity() {
                 RejectReason::OrderAlreadyFilled
             } else {
                 RejectReason::OrderNotLive("order is already terminal".to_owned())
@@ -435,15 +432,16 @@ impl CoinbaseOrders {
             return Err(reject(reason));
         }
         let venue_order_id = order
-            .venue_order_id
-            .clone()
+            .live
+            .venue()
+            .map(str::to_owned)
             .or_else(|| request.venue_order_id.map(|id| id.as_str().to_owned()));
         let Some(venue_order_id) = venue_order_id else {
             return Err(reject(RejectReason::InvalidOrder(
                 "order has no Coinbase order_id yet".to_owned(),
             )));
         };
-        order.cancel_requested = true;
+        order.live.cancel();
         Ok(PreparedCancel {
             internal_order_id: request.internal_order_id,
             venue_order_id,
@@ -461,8 +459,8 @@ impl CoinbaseOrders {
         }
         let internal_id = self.by_venue_id.get(&result.order_id)?.clone();
         let order = self.orders.get_mut(&internal_id)?;
-        order.cancel_requested = false;
-        if order.terminal {
+        order.live.cancel_refused();
+        if order.live.complete() {
             return None;
         }
         let reason = classify_cancel_failure(&result.failure_reason);
@@ -485,8 +483,8 @@ impl CoinbaseOrders {
         let mut events = Vec::new();
         for cancel in cancels {
             if let Some(order) = self.orders.get_mut(&cancel.internal_order_id) {
-                order.cancel_requested = false;
-                if !order.terminal {
+                order.live.cancel_refused();
+                if !order.live.complete() {
                     events.push(VenueEvent::local(OrderEvent::CancelRejected {
                         timestamp: now,
                         internal_order_id: cancel.internal_order_id.clone(),
@@ -527,7 +525,13 @@ impl CoinbaseOrders {
             .cloned();
 
         let status = update.status.trim().to_ascii_uppercase();
-        let cum_qty = parse_non_neg(&update.cumulative_quantity);
+        let cum_qty = match update.cumulative_quantity.trim() {
+            "" => 0.,
+            value => value
+                .parse::<f64>()
+                .map_err(|_| ExecutionError::new("invalid Coinbase cumulative quantity"))?,
+        };
+        let steps = size(cum_qty, self.units.base_increment)?;
         let is_live = matches!(
             status.as_str(),
             "OPEN" | "PENDING" | "QUEUED" | "CANCEL_QUEUED"
@@ -536,7 +540,7 @@ impl CoinbaseOrders {
         let Some(internal_id) = internal_id else {
             // An order/fill on our product that this strategy did not place is
             // fatal if it is active or filled any quantity.
-            if is_live || cum_qty > QTY_EPS {
+            if is_live || steps > 0 {
                 return Err(ExecutionError::new(format!(
                     "Coinbase reported an order/fill this strategy did not place \
                      (order_id={}, client_order_id={}, status={}, filled={})",
@@ -546,58 +550,68 @@ impl CoinbaseOrders {
             return Ok(Vec::new());
         };
 
-        let Some(order) = self.orders.get_mut(&internal_id) else {
-            return Ok(Vec::new());
-        };
-
-        if order.rejected {
-            if is_live || cum_qty > QTY_EPS {
-                return Err(ExecutionError::new(format!(
-                    "Coinbase reported live/filled state for rejected order {} \
-                     (order_id={}, status={}, filled={})",
-                    internal_id, update.order_id, status, cum_qty
-                )));
-            }
-            return Ok(Vec::new());
+        if !update.client_order_id.is_empty()
+            && self.by_client_id.get(&update.client_order_id) != Some(&internal_id)
+        {
+            return Err(ExecutionError::new("conflicting Coinbase client order ID"));
         }
-
-        if !update.order_id.is_empty() && order.venue_order_id.is_none() {
-            order.venue_order_id = Some(update.order_id.clone());
-            self.by_venue_id
-                .insert(update.order_id.clone(), internal_id.clone());
+        self.bind(&internal_id, &update.order_id)?;
+        let order = self
+            .orders
+            .get_mut(&internal_id)
+            .expect("mapped Coinbase order");
+        let terminal = matches!(
+            status.as_str(),
+            "FILLED" | "CANCELLED" | "EXPIRED" | "FAILED"
+        );
+        if order.live.complete() {
+            order.live.closure().check(!terminal, steps, stamp)?;
+            return Ok(vec![]);
         }
-
-        let mut events = Vec::new();
-        let ts = stamp.timestamp();
+        let mut events = vec![];
 
         // Check whether this is an immediate post-only reject or failure
         // before any fill or resting ack. Only classify CANCELLED as
         // PostOnlyWouldCross when the venue's reason actually says so, so a
         // recovery-cancelled unacknowledged post-only order is not misclassified.
-        let immediate_post_only_reject = !order.accepted
+        let immediate_post_only_reject = !order.live.accepted()
             && status == "CANCELLED"
-            && cum_qty <= QTY_EPS
+            && steps == 0
             && (is_post_only_reason(&update.cancel_reason)
                 || is_post_only_reason(&update.reject_reason));
 
-        let immediate_failure = !order.accepted && status == "FAILED" && cum_qty <= QTY_EPS;
+        let immediate_failure = !order.live.accepted() && status == "FAILED" && steps == 0;
 
-        // 1. Emit Accepted if not yet accepted and not an immediate reject.
-        if !order.accepted && !order.terminal && !immediate_post_only_reject && !immediate_failure {
-            if let Some(venue_id) = order.venue_order_id.clone() {
-                order.accepted = true;
-                events.push(stamp.event(OrderEvent::Accepted {
-                    timestamp: ts,
-                    internal_order_id: internal_id.clone(),
-                    venue_order_id: VenueOrderId::from(venue_id),
-                    transaction_hash: None,
-                }));
-            }
+        if immediate_post_only_reject || immediate_failure {
+            let reason = if immediate_post_only_reject {
+                RejectReason::PostOnlyWouldCross(
+                    non_empty_reason(&update.cancel_reason, &update.reject_reason)
+                        .unwrap_or_else(|| "post-only order would cross".into()),
+                )
+            } else {
+                let detail = non_empty_reason(&update.reject_reason, &update.cancel_reason)
+                    .unwrap_or_else(|| "order failed".into());
+                classify_create_failure(&detail, "")
+            };
+            order.live.reject(reason, stamp, &mut events)?;
+            self.ledger.retire(&order.live);
+            return Ok(events);
         }
-
-        // 2. Emit incremental fill if cumulative_quantity increased.
-        if cum_qty > order.reported_filled_qty + QTY_EPS {
-            let delta_qty = cum_qty - order.reported_filled_qty;
+        if status == "EXPIRED" {
+            order.live.cancel_refused();
+        }
+        let client = &order.client_order_id;
+        let accepted = order.live.venue().map(|_| stamp);
+        order.live.report(
+            client,
+            steps,
+            terminal.then_some(stamp),
+            accepted,
+            &mut events,
+        )?;
+        let delta = steps.saturating_sub(order.live.executed());
+        if delta > 0 {
+            let delta_qty = delta as f64 * self.units.base_increment;
             let avg_price = parse_non_neg(&update.avg_price);
             let raw_filled_value = parse_non_neg(&update.filled_value);
             let synthesized_value = raw_filled_value <= 0.0;
@@ -607,7 +621,7 @@ impl CoinbaseOrders {
                 raw_filled_value
             };
             let delta_value = filled_value - order.reported_filled_value;
-            let mut fill_price = if delta_value > 0.0 && delta_qty > QTY_EPS {
+            let mut fill_price = if delta_value > 0.0 && delta_qty > 0. {
                 delta_value / delta_qty
             } else if avg_price > 0.0 {
                 avg_price
@@ -617,7 +631,7 @@ impl CoinbaseOrders {
             // Guard against rounding drift when filled_value was synthesized
             // from rounded avg_price across multiple partial fills.
             if synthesized_value && avg_price > 0.0 {
-                let out_of_bounds = match order.side {
+                let out_of_bounds = match order.live.side() {
                     Side::Buy => fill_price > order.price + 1e-9,
                     Side::Sell => fill_price < order.price - 1e-9,
                 };
@@ -628,157 +642,42 @@ impl CoinbaseOrders {
             let total_fees = parse_non_neg(&update.total_fees);
             let delta_fee = (total_fees - order.reported_total_fees).max(0.0);
 
-            order.reported_filled_qty = cum_qty;
-            order.reported_filled_value = filled_value.max(order.reported_filled_value);
-            order.reported_total_fees = total_fees.max(order.reported_total_fees);
-            order.fill_seq += 1;
-
-            let signed = match order.side {
-                Side::Buy => delta_qty,
-                Side::Sell => -delta_qty,
-            };
-            self.net_filled_base += signed;
-
             let liquidity = if order.post_only {
                 FillLiquidity::Passive
-            } else if order.is_ioc {
+            } else if order.live.ioc() {
                 FillLiquidity::Aggressive
             } else {
                 FillLiquidity::Unknown
             };
-            let venue_order_id = order
-                .venue_order_id
-                .clone()
-                .unwrap_or_else(|| order.client_order_id.clone());
-            let fill_id = format!("{venue_order_id}:{}", order.fill_seq);
-            let left_book = status == "FILLED" || cum_qty + QTY_EPS >= order.quantity;
-
-            events.push(fill_stamp.event(OrderEvent::Filled {
-                timestamp: fill_stamp.timestamp(),
-                internal_order_id: internal_id.clone(),
-                fill_id,
-                liquidity,
-                side: order.side,
-                price: fill_price,
-                quantity: delta_qty,
-                fee_quote: delta_fee,
-                transaction_hash: None,
-                left_book,
-            }));
-
-            if left_book {
-                order.terminal = true;
-                order.filled_terminal = true;
-            }
+            let venue = order.live.venue().unwrap_or(client);
+            let side = order.live.side();
+            let id = format!("{venue}:{}", order.fill_seq + 1);
+            order.live.execute(
+                client,
+                Execution {
+                    id,
+                    steps: delta,
+                    side,
+                    price: fill_price,
+                    quantity: delta_qty,
+                    fee_quote: delta_fee,
+                    liquidity,
+                    at: fill_stamp,
+                },
+                &mut events,
+            )?;
+            order.reported_filled_value = filled_value.max(order.reported_filled_value);
+            order.reported_total_fees = total_fees.max(order.reported_total_fees);
+            order.fill_seq += 1;
+            self.net_filled_base += match side {
+                Side::Buy => delta_qty,
+                Side::Sell => -delta_qty,
+            };
         }
-
-        // 3. Emit terminal status event if the order ended without full fill.
-        if !order.terminal {
-            match status.as_str() {
-                "FILLED" => {
-                    // Status flipped to FILLED without a new fill delta (e.g.
-                    // dust remainder after an earlier partial fill). Emit
-                    // Expired so OrderManager closes the order cleanly.
-                    order.terminal = true;
-                    order.filled_terminal = true;
-                    events.push(stamp.event(OrderEvent::Expired {
-                        timestamp: ts,
-                        internal_order_id: internal_id,
-                        transaction_hash: None,
-                    }));
-                }
-                "CANCELLED" => {
-                    order.terminal = true;
-                    if immediate_post_only_reject {
-                        order.rejected = true;
-                        let detail = non_empty_reason(&update.cancel_reason, &update.reject_reason)
-                            .unwrap_or_else(|| "post-only order would cross".to_owned());
-                        events.push(stamp.event(OrderEvent::Rejected {
-                            timestamp: ts,
-                            internal_order_id: internal_id,
-                            reason: RejectReason::PostOnlyWouldCross(detail),
-                            transaction_hash: None,
-                        }));
-                    } else if order.cancel_requested {
-                        events.push(stamp.event(OrderEvent::CancelAccepted {
-                            timestamp: ts,
-                            internal_order_id: internal_id,
-                            transaction_hash: None,
-                        }));
-                    } else {
-                        events.push(stamp.event(OrderEvent::Expired {
-                            timestamp: ts,
-                            internal_order_id: internal_id,
-                            transaction_hash: None,
-                        }));
-                    }
-                }
-                "EXPIRED" => {
-                    order.terminal = true;
-                    events.push(stamp.event(OrderEvent::Expired {
-                        timestamp: ts,
-                        internal_order_id: internal_id,
-                        transaction_hash: None,
-                    }));
-                }
-                "FAILED" => {
-                    order.terminal = true;
-                    if order.accepted || order.reported_filled_qty > QTY_EPS {
-                        // Already resting or partially filled; OrderManager
-                        // forbids Rejected after Accepted.
-                        if order.cancel_requested {
-                            events.push(stamp.event(OrderEvent::CancelAccepted {
-                                timestamp: ts,
-                                internal_order_id: internal_id,
-                                transaction_hash: None,
-                            }));
-                        } else {
-                            events.push(stamp.event(OrderEvent::Expired {
-                                timestamp: ts,
-                                internal_order_id: internal_id,
-                                transaction_hash: None,
-                            }));
-                        }
-                    } else {
-                        order.rejected = true;
-                        let detail = non_empty_reason(&update.reject_reason, &update.cancel_reason)
-                            .unwrap_or_else(|| "order failed".to_owned());
-                        let reason = classify_create_failure(&detail, "");
-                        events.push(stamp.event(OrderEvent::Rejected {
-                            timestamp: ts,
-                            internal_order_id: internal_id,
-                            reason,
-                            transaction_hash: None,
-                        }));
-                    }
-                }
-                _ => {}
-            }
-        }
-
+        self.ledger.retire(&order.live);
         Ok(events)
     }
 
-    /// End any still-open unacknowledged order that recovery did not find on
-    /// Coinbase as `NotSent`.
-    pub(crate) fn reject_unfound_unacknowledged(&mut self, now: Timestamp) -> Vec<VenueEvent> {
-        let mut events = Vec::new();
-        for order in self.orders.values_mut() {
-            if !order.terminal && !order.accepted && order.venue_order_id.is_none() {
-                order.terminal = true;
-                order.rejected = true;
-                events.push(VenueEvent::local(OrderEvent::Rejected {
-                    timestamp: now,
-                    internal_order_id: order.internal_order_id.clone(),
-                    reason: RejectReason::NotSent(
-                        "order was not found on Coinbase after reconnect".to_owned(),
-                    ),
-                    transaction_hash: None,
-                }));
-            }
-        }
-        events
-    }
 }
 
 /// Classify a Coinbase `CreateOrder` error response (`error` /

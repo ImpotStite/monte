@@ -6995,3 +6995,45 @@ fn hyperliquid_testnet_placement_invalidation_race() {
         );
     }
 }
+
+#[test]
+fn invalid_fill_cannot_consume_terminal_capacity_or_trade_identity() {
+    let mut orders = orders();
+    resting(&mut orders, "o1", 0.003, 77);
+    events(
+        &mut orders,
+        update(cloid(1), 77, "canceled", "0.003", "0.001"),
+    );
+    let mut bad = fill_json(77, 9, "B", "0.002", false);
+    bad["fee"] = json!("NaN");
+    for fill in [bad, fill_json(77, 9, "B", "0.003", false)] {
+        assert!(orders.on_message(&fills(vec![fill]), NOW).is_err());
+        assert_eq!(orders.position(), 0);
+        assert!(orders.has_open_orders());
+    }
+    let settled = events(
+        &mut orders,
+        fills(vec![fill_json(77, 9, "B", "0.002", false)]),
+    );
+    assert!(matches!(
+        &settled[..],
+        [OrderEvent::Filled { .. }, OrderEvent::Expired { .. }]
+    ));
+    assert!(!orders.has_open_orders());
+}
+
+#[test]
+fn repeated_terminal_reports_cannot_lower_the_execution_total() {
+    let mut orders = orders();
+    resting(&mut orders, "o1", 0.003, 77);
+    events(
+        &mut orders,
+        update(cloid(1), 77, "canceled", "0.003", "0.001"),
+    );
+    assert!(
+        orders
+            .on_message(&update(cloid(1), 77, "canceled", "0.003", "0.003"), NOW)
+            .is_err()
+    );
+    assert!(orders.has_open_orders());
+}

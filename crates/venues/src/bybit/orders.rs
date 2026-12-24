@@ -3,14 +3,15 @@
 //! settling orders across reconnects.
 
 mod updates;
+use crate::recovery::live::{ClosedOrder, Completion, LiveLedger, LiveOrder, Recent};
 
-pub(crate) use updates::{
-    coin_wallet_balance_str, linear_position_rows, non_empty_str, parse_coin_wallet_balance,
-    parse_linear_position,
-};
 use updates::{
     bybit_side, classify_cancel_code, classify_submit_code, is_order_not_found_code,
     parse_u64_field,
+};
+pub(crate) use updates::{
+    coin_wallet_balance_str, linear_position_rows, non_empty_str, parse_coin_wallet_balance,
+    parse_linear_position,
 };
 
 use super::Category;
@@ -28,16 +29,8 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Maximum Trade WS frames waiting for a reply at once.
 const MAX_IN_FLIGHT_REQUESTS: usize = 64;
-/// Recently closed order IDs kept so late duplicate order updates are ignored
-/// without unbounded memory growth.
-const MAX_RECENTLY_CLOSED: usize = 2_048;
 /// Seen execution IDs kept for fill deduplication.
 const MAX_SEEN_EXEC_IDS: usize = 10_000;
-
-/// Relative tolerance when comparing cumulative executed quantity against fills.
-pub(super) fn qty_eps(qty: f64) -> f64 {
-    (qty.abs() * 1e-9).max(1e-11)
-}
 
 /// One Trade WS frame ready to send, plus the `internal_order_id`s it covers
 /// so the session can time each request on write.
@@ -92,41 +85,19 @@ enum InFlightKind {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TerminalKind {
-    Filled,
-    Canceled,
-    Expired,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct PendingTerminal {
-    pub(super) kind: TerminalKind,
-    pub(super) cum_exec_qty: f64,
-    pub(super) stamp: Stamp,
-}
-
 #[derive(Clone, Debug)]
 pub(super) struct TrackedOrder {
-    pub(super) internal_order_id: InternalOrderId,
+    pub(super) live: LiveOrder,
     pub(super) order_link_id: String,
-    pub(super) order_id: Option<String>,
-    pub(super) side: Side,
-    pub(super) qty: f64,
-    pub(super) ioc: bool,
     pub(super) created_ms: u64,
-    pub(super) sent: bool,
-    pub(super) accepted: bool,
-    pub(super) cancel_requested: bool,
     /// Retry a cancel once the matching engine acknowledges placement.
     pub(super) retry_cancel_on_ack: bool,
     /// A successful REST cancel-all may have beaten an individual cancel.
     covered_by_cancel_all: bool,
-    pub(super) filled_qty: f64,
-    pub(super) pending_terminal: Option<PendingTerminal>,
 }
 
 pub(crate) struct BybitOrders {
+    pub(super) ledger: LiveLedger,
     instrument: InstrumentId,
     pub(super) units: OrderUnits,
     /// Prefix for `orderLinkId` (`b<run_hex>-<seq>`), always <= 36 chars.
@@ -138,13 +109,7 @@ pub(crate) struct BybitOrders {
     pub(super) by_order_id: HashMap<String, InternalOrderId>,
     /// Bounded history of closed `orderLinkId` / `orderId` strings so late
     /// duplicate Private WS order updates are ignored rather than fatal.
-    recently_closed_set: HashSet<String>,
-    recently_closed_ring: VecDeque<String>,
-    /// Subset of closed IDs that were closed by a local / Trade WS reject;
-    /// a later live Private WS update (`New` / `PartiallyFilled`) for one of
-    /// these means the order landed despite the reject and is fatal.
-    recently_rejected_set: HashSet<String>,
-    recently_rejected_ring: VecDeque<String>,
+    recently_closed: Recent<String, ClosedOrder>,
     queued_submits: VecDeque<QueuedSubmit>,
     pub(super) queued_cancels: VecDeque<QueuedCancel>,
     in_flight: HashMap<String, InFlightKind>,
@@ -167,15 +132,13 @@ impl BybitOrders {
             instrument,
             units,
             run_prefix,
+            ledger: LiveLedger::default(),
             next_link_seq: 0,
             next_req_seq: 0,
             orders: HashMap::new(),
             by_link_id: HashMap::new(),
             by_order_id: HashMap::new(),
-            recently_closed_set: HashSet::new(),
-            recently_closed_ring: VecDeque::new(),
-            recently_rejected_set: HashSet::new(),
-            recently_rejected_ring: VecDeque::new(),
+            recently_closed: Recent::default(),
             queued_submits: VecDeque::new(),
             queued_cancels: VecDeque::new(),
             in_flight: HashMap::new(),
@@ -211,9 +174,9 @@ impl BybitOrders {
             .values()
             .map(|order| {
                 (
-                    order.internal_order_id.clone(),
+                    order.live.id().clone(),
                     order.order_link_id.clone(),
-                    order.order_id.clone(),
+                    order.live.venue().map(str::to_owned),
                 )
             })
             .collect()
@@ -232,78 +195,35 @@ impl BybitOrders {
         true
     }
 
-    pub(super) fn is_recently_closed(
-        &self,
-        order_link_id: Option<&str>,
-        order_id: Option<&str>,
-    ) -> bool {
-        order_link_id.is_some_and(|id| self.recently_closed_set.contains(id))
-            || order_id.is_some_and(|id| self.recently_closed_set.contains(id))
-    }
-
-    pub(super) fn is_recently_rejected(
-        &self,
-        order_link_id: Option<&str>,
-        order_id: Option<&str>,
-    ) -> bool {
-        order_link_id.is_some_and(|id| self.recently_rejected_set.contains(id))
-            || order_id.is_some_and(|id| self.recently_rejected_set.contains(id))
-    }
-
     pub(super) fn close_order(&mut self, internal_order_id: &InternalOrderId) {
-        self.close_order_with_kind(internal_order_id, false);
-    }
-
-    fn close_order_rejected(&mut self, internal_order_id: &InternalOrderId) {
-        self.close_order_with_kind(internal_order_id, true);
-    }
-
-    fn close_order_with_kind(&mut self, internal_order_id: &InternalOrderId, rejected: bool) {
         let Some(order) = self.orders.remove(internal_order_id) else {
             return;
         };
+        let closed = order.live.closure();
+        self.ledger.retire(&order.live);
         // A full execution can acknowledge a submit and queue a cancel
         // retry in the same update, without a terminal order report.
         self.queued_cancels
             .retain(|cancel| &cancel.internal_order_id != internal_order_id);
         self.by_link_id.remove(&order.order_link_id);
-        remember_bounded(
-            &mut self.recently_closed_set,
-            &mut self.recently_closed_ring,
-            order.order_link_id.clone(),
-            MAX_RECENTLY_CLOSED,
-        );
-        if rejected {
-            remember_bounded(
-                &mut self.recently_rejected_set,
-                &mut self.recently_rejected_ring,
-                order.order_link_id,
-                MAX_RECENTLY_CLOSED,
-            );
+        if let Some(oid) = order.live.venue() {
+            self.by_order_id.remove(oid);
         }
-        if let Some(oid) = order.order_id {
-            self.by_order_id.remove(&oid);
-            remember_bounded(
-                &mut self.recently_closed_set,
-                &mut self.recently_closed_ring,
-                oid.clone(),
-                MAX_RECENTLY_CLOSED,
-            );
-            if rejected {
-                remember_bounded(
-                    &mut self.recently_rejected_set,
-                    &mut self.recently_rejected_ring,
-                    oid,
-                    MAX_RECENTLY_CLOSED,
-                );
-            }
+        for key in [
+            Some(order.order_link_id),
+            order.live.venue().map(str::to_owned),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            self.recently_closed.remember(key, closed);
         }
     }
 
     pub(crate) fn clear_cancel_requested(&mut self, ids: &[InternalOrderId]) {
         for id in ids {
             if let Some(order) = self.orders.get_mut(id) {
-                order.cancel_requested = false;
+                order.live.cancel_refused();
                 order.retry_cancel_on_ack = false;
                 order.covered_by_cancel_all = false;
             }
@@ -360,17 +280,18 @@ impl BybitOrders {
                 })];
             }
         };
-        let (price_str, qty_str) = match self.units.format_order(request.price, request.quantity) {
-            Ok(formatted) => formatted,
-            Err(reason) => {
-                return vec![VenueEvent::local(OrderEvent::Rejected {
-                    timestamp: now,
-                    internal_order_id: request.internal_order_id,
-                    reason,
-                    transaction_hash: None,
-                })];
-            }
-        };
+        let (price_str, qty_str, steps) =
+            match self.units.format_order(request.price, request.quantity) {
+                Ok(formatted) => formatted,
+                Err(reason) => {
+                    return vec![VenueEvent::local(OrderEvent::Rejected {
+                        timestamp: now,
+                        internal_order_id: request.internal_order_id,
+                        reason,
+                        transaction_hash: None,
+                    })];
+                }
+            };
 
         self.next_link_seq += 1;
         let order_link_id = format!("{}-{}", self.run_prefix, self.next_link_seq);
@@ -379,20 +300,17 @@ impl BybitOrders {
         self.orders.insert(
             request.internal_order_id.clone(),
             TrackedOrder {
-                internal_order_id: request.internal_order_id.clone(),
+                live: LiveOrder::new(
+                    request.internal_order_id.clone(),
+                    request.side,
+                    steps,
+                    time_in_force == "IOC",
+                    Completion::FullExecution,
+                ),
                 order_link_id: order_link_id.clone(),
-                order_id: None,
-                side: request.side,
-                qty: request.quantity,
-                ioc: time_in_force == "IOC",
                 created_ms: super::signing::now_unix_ms(),
-                sent: false,
-                accepted: false,
-                cancel_requested: false,
                 retry_cancel_on_ack: false,
                 covered_by_cancel_all: false,
-                filled_qty: 0.0,
-                pending_terminal: None,
             },
         );
         self.queued_submits.push_back(QueuedSubmit {
@@ -420,9 +338,9 @@ impl BybitOrders {
                 transaction_hash: None,
             })];
         };
-        order.cancel_requested = true;
+        order.live.cancel();
         order.covered_by_cancel_all = false;
-        if !order.sent {
+        if order.live.queued() {
             // Placement has not left the process yet: drop it locally.
             self.queued_submits
                 .retain(|item| item.internal_order_id != request.internal_order_id);
@@ -436,8 +354,8 @@ impl BybitOrders {
         self.queued_cancels.push_back(QueuedCancel {
             internal_order_id: request.internal_order_id,
             order_link_id: order.order_link_id.clone(),
-            order_id: order.order_id.clone(),
-            sent_before_ack: !order.accepted,
+            order_id: order.live.venue().map(str::to_owned),
+            sent_before_ack: !order.live.accepted(),
         });
         Vec::new()
     }
@@ -459,35 +377,35 @@ impl BybitOrders {
             .map(|req| &req.internal_order_id)
             .collect();
         for order in self.orders.values_mut() {
-            if !requested_ids.contains(&order.internal_order_id) {
+            if !requested_ids.contains(order.live.id()) {
                 // A queued IOC has no shutdown cancel. Drop it before flush,
                 // and leave sent IOCs to their own execution reports.
-                if !order.sent {
-                    local_closed.push(order.internal_order_id.clone());
+                if order.live.queued() {
+                    local_closed.push(order.live.id().clone());
                     events.push(VenueEvent::local(OrderEvent::Rejected {
                         timestamp: now,
-                        internal_order_id: order.internal_order_id.clone(),
+                        internal_order_id: order.live.id().clone(),
                         reason: RejectReason::NotSent("Bybit shutdown before submit".to_owned()),
                         transaction_hash: None,
                     }));
                 }
                 continue;
             }
-            order.cancel_requested = true;
-            if !order.sent {
-                local_closed.push(order.internal_order_id.clone());
+            order.live.cancel();
+            if order.live.queued() {
+                local_closed.push(order.live.id().clone());
                 events.push(VenueEvent::local(OrderEvent::CancelAccepted {
                     timestamp: now,
-                    internal_order_id: order.internal_order_id.clone(),
+                    internal_order_id: order.live.id().clone(),
                     transaction_hash: None,
                 }));
             } else {
-                if !order.accepted {
+                if !order.live.accepted() {
                     // If REST cancel-all beats an in-flight Trade WS order.create,
                     // retry cancelling the order once New arrives.
                     order.retry_cancel_on_ack = true;
                 }
-                remote_ids.push(order.internal_order_id.clone());
+                remote_ids.push(order.live.id().clone());
             }
         }
         for id in local_closed {
@@ -513,7 +431,7 @@ impl BybitOrders {
     /// cancels queued or in flight before the shutdown batch.
     pub(crate) fn confirm_cancel_all(&mut self) {
         for order in self.orders.values_mut() {
-            if order.sent && order.cancel_requested {
+            if !order.live.queued() && order.live.cancel_pending() {
                 order.covered_by_cancel_all = true;
             }
         }
@@ -543,7 +461,7 @@ impl BybitOrders {
                     break;
                 };
                 if let Some(order) = self.orders.get_mut(&item.internal_order_id) {
-                    order.sent = true;
+                    self.ledger.sent(&mut order.live);
                 }
                 batch.push(item);
             }
@@ -735,7 +653,7 @@ impl BybitOrders {
         }
         while let Some(item) = self.queued_cancels.pop_front() {
             if let Some(order) = self.orders.get_mut(&item.internal_order_id) {
-                order.cancel_requested = false;
+                order.live.cancel_refused();
                 order.retry_cancel_on_ack = false;
                 order.covered_by_cancel_all = false;
             }
@@ -784,7 +702,7 @@ impl BybitOrders {
             InFlightKind::Submit { internal_order_id } => {
                 if ret_code == 0 {
                     if let Some(order_id) = non_empty_str(&message["data"]["orderId"]) {
-                        self.bind_order_id(&internal_order_id, order_id);
+                        self.bind_order_id(&internal_order_id, order_id)?;
                     }
                     // Do not emit Accepted yet: Bybit's WS Trade ack is
                     // asynchronous, and a PostOnly order that crosses gets
@@ -795,7 +713,7 @@ impl BybitOrders {
                         classify_submit_code(ret_code, ret_msg),
                         stamp,
                         &mut events,
-                    );
+                    )?;
                 }
             }
             InFlightKind::Cancel {
@@ -817,7 +735,7 @@ impl BybitOrders {
                 if ret_code != 0 {
                     let reason = classify_submit_code(ret_code, ret_msg);
                     for id in internal_order_ids {
-                        self.reject_submit(&id, reason.clone(), stamp, &mut events);
+                        self.reject_submit(&id, reason.clone(), stamp, &mut events)?;
                     }
                 } else {
                     let data_list = message["data"]["list"].as_array();
@@ -851,7 +769,7 @@ impl BybitOrders {
                                 .and_then(|list| list.get(idx))
                                 .and_then(|entry| non_empty_str(&entry["orderId"]))
                             {
-                                self.bind_order_id(id, order_id);
+                                self.bind_order_id(id, order_id)?;
                             }
                         } else {
                             self.reject_submit(
@@ -859,7 +777,7 @@ impl BybitOrders {
                                 classify_submit_code(code, msg),
                                 stamp,
                                 &mut events,
-                            );
+                            )?;
                         }
                     }
                 }
@@ -917,36 +835,37 @@ impl BybitOrders {
         Ok(TradeReplyOutcome::Events(events))
     }
 
-    pub(super) fn bind_order_id(&mut self, internal_order_id: &InternalOrderId, order_id: &str) {
-        if let Some(order) = self.orders.get_mut(internal_order_id)
-            && order.order_id.is_none()
-        {
-            order.order_id = Some(order_id.to_owned());
+    pub(super) fn bind_order_id(
+        &mut self,
+        id: &InternalOrderId,
+        venue: &str,
+    ) -> Result<(), ExecutionError> {
+        if let Some(order) = self.orders.get_mut(id) {
+            if self.by_order_id.get(venue).is_some_and(|other| other != id) {
+                return Err(ExecutionError::new("ambiguous Bybit order ID"));
+            }
+            order.live.bind(venue)?;
             self.by_order_id
-                .insert(order_id.to_owned(), internal_order_id.clone());
+                .entry(venue.to_owned())
+                .or_insert_with(|| id.clone());
         }
+        Ok(())
     }
 
     fn reject_submit(
         &mut self,
-        internal_order_id: &InternalOrderId,
+        id: &InternalOrderId,
         reason: RejectReason,
         stamp: Stamp,
         events: &mut Vec<VenueEvent>,
-    ) {
-        let Some(order) = self.orders.get(internal_order_id) else {
-            return;
-        };
-        if order.accepted {
-            return;
+    ) -> Result<(), ExecutionError> {
+        if let Some(order) = self.orders.get_mut(id)
+            && !order.live.accepted()
+        {
+            order.live.reject(reason, stamp, events)?;
+            self.close_order(id);
         }
-        self.close_order_rejected(internal_order_id);
-        events.push(stamp.event(OrderEvent::Rejected {
-            timestamp: stamp.timestamp(),
-            internal_order_id: internal_order_id.clone(),
-            reason,
-            transaction_hash: None,
-        }));
+        Ok(())
     }
 
     fn handle_cancel_error(
@@ -963,7 +882,7 @@ impl BybitOrders {
         };
         // The private report already settled the order. Missing executions
         // delay its terminal event, but a late cancel error cannot undo it.
-        if order.pending_terminal.is_some() {
+        if order.live.ending() {
             return;
         }
         if !sent_before_ack && order.covered_by_cancel_all && is_order_not_found_code(code) {
@@ -972,7 +891,7 @@ impl BybitOrders {
         }
         if sent_before_ack && is_order_not_found_code(code) {
             // The cancel raced ahead of the placement on the matching engine.
-            if !order.accepted {
+            if !order.live.accepted() {
                 order.retry_cancel_on_ack = true;
             } else {
                 // Private WS already delivered New before this Trade WS reply:
@@ -980,13 +899,13 @@ impl BybitOrders {
                 self.queued_cancels.push_back(QueuedCancel {
                     internal_order_id: internal_order_id.clone(),
                     order_link_id: order.order_link_id.clone(),
-                    order_id: order.order_id.clone(),
+                    order_id: order.live.venue().map(str::to_owned),
                     sent_before_ack: false,
                 });
             }
             return;
         }
-        order.cancel_requested = false;
+        order.live.cancel_refused();
         order.retry_cancel_on_ack = false;
         order.covered_by_cancel_all = false;
         events.push(stamp.event(OrderEvent::CancelRejected {
@@ -1003,20 +922,4 @@ impl BybitOrders {
 /// (internal server error / service restarting), or `10019` (service restarting).
 fn is_ambiguous_trade_code(code: i64) -> bool {
     code < 0 || matches!(code, 10000 | 10016 | 10019)
-}
-
-fn remember_bounded(
-    set: &mut HashSet<String>,
-    ring: &mut VecDeque<String>,
-    id: String,
-    cap: usize,
-) {
-    if set.insert(id.clone()) {
-        ring.push_back(id);
-        while ring.len() > cap {
-            if let Some(old) = ring.pop_front() {
-                set.remove(&old);
-            }
-        }
-    }
 }

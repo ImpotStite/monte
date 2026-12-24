@@ -164,6 +164,7 @@ impl OrderUnits {
         self.qty_step.format_units(steps)
     }
 
+    #[cfg(test)]
     pub(crate) fn signed_qty_to_string(&self, steps: i128) -> String {
         self.qty_step.format_signed_units(steps)
     }

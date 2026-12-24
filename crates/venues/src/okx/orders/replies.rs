@@ -2,9 +2,9 @@
 //! `batch-cancel-orders`, `batch-amend-orders`, and pushes on the `orders`
 //! channel.
 
-use super::{Batch, CancelState, EndKind, Ending, OkxOrders, fatal, parse_ms, parse_side};
+use super::{Batch, CancelState, OkxOrders, fatal, parse_ms, parse_side};
 use crate::worker::{Stamp, VenueEvent};
-use monte_core::{Timestamp, VenueOrderId};
+use monte_core::Timestamp;
 use monte_execution::{ExecutionError, OrderEvent, RejectReason};
 use serde_json::Value;
 
@@ -139,7 +139,7 @@ impl OkxOrders {
             let at = reply_stamp(reply, None, now);
             let reason = classify_okx_error(top_code, top_msg);
             for cl_ord_id in cl_ord_ids {
-                self.reject_placed_order(cl_ord_id, reason.clone(), at, events);
+                self.reject_placed_order(cl_ord_id, reason.clone(), at, events)?;
             }
             return Ok(());
         };
@@ -153,7 +153,7 @@ impl OkxOrders {
                 }
                 let at = reply_stamp(reply, None, now);
                 let reason = classify_okx_error(top_code, top_msg);
-                self.reject_placed_order(cl_ord_id, reason, at, events);
+                self.reject_placed_order(cl_ord_id, reason, at, events)?;
                 continue;
             };
             let s_code = item["sCode"].as_str().unwrap_or(top_code);
@@ -167,24 +167,14 @@ impl OkxOrders {
                 if let Some(order) = self.orders.get_mut(cl_ord_id) {
                     order.placing = false;
                     if let Some(id) = ord_id {
-                        order.ord_id = Some(id);
+                        order.live.bind(&id)?;
                     }
                     // For `post_only` and `ioc`, OKX returns `sCode: "0"` at
                     // gateway receipt before matching; a crossing `post_only`
                     // then pushes `state: "canceled"` without `state: "live"`.
                     // Wait for the `orders` channel push to accept or reject.
-                    if !order.accepted && order.ord_type == "limit" {
-                        order.accepted = true;
-                        let venue_order_id = order
-                            .ord_id
-                            .clone()
-                            .unwrap_or_else(|| cl_ord_id.clone());
-                        events.push(at.event(OrderEvent::Accepted {
-                            timestamp: at.timestamp(),
-                            internal_order_id: order.internal_order_id.clone(),
-                            venue_order_id: VenueOrderId::from(venue_order_id),
-                            transaction_hash: None,
-                        }));
+                    if order.ord_type == "limit" {
+                        order.live.accept(cl_ord_id, at, events);
                     }
                 }
                 self.retry_deferred_cancel(cl_ord_id);
@@ -194,7 +184,7 @@ impl OkxOrders {
                 ));
             } else {
                 let reason = classify_okx_error(s_code, s_msg);
-                self.reject_placed_order(cl_ord_id, reason, at, events);
+                self.reject_placed_order(cl_ord_id, reason, at, events)?;
             }
         }
         Ok(())
@@ -206,21 +196,14 @@ impl OkxOrders {
         reason: RejectReason,
         at: Stamp,
         events: &mut Vec<VenueEvent>,
-    ) {
-        let Some(order) = self.orders.get(cl_ord_id) else {
-            return;
-        };
-        if order.accepted || order.filled > 0 {
-            return;
+    ) -> Result<(), ExecutionError> {
+        if let Some(order) = self.orders.get_mut(cl_ord_id)
+            && !order.live.accepted()
+        {
+            order.live.reject(reason, at, events)?;
+            self.finish(cl_ord_id, at, events);
         }
-        let id = order.internal_order_id.clone();
-        self.remove(cl_ord_id);
-        events.push(at.event(OrderEvent::Rejected {
-            timestamp: at.timestamp(),
-            internal_order_id: id,
-            reason,
-            transaction_hash: None,
-        }));
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -274,7 +257,7 @@ impl OkxOrders {
         let Some(order) = self.orders.get_mut(cl_ord_id) else {
             return;
         };
-        if order.ending.is_some() {
+        if order.live.ending() {
             return;
         }
         // If this cancel was sent before placement ack and OKX says order not
@@ -287,14 +270,15 @@ impl OkxOrders {
             }
             return;
         }
+        order.live.cancel_refused();
         order.cancel = CancelState::None;
         order.cancel_early = false;
-        let id = order.internal_order_id.clone();
+        let id = order.live.id().clone();
         // On spot and swap, OKX returns `51400` when cancelling an order that
         // already filled or left the book. On an accepted order, report
         // `OrderAlreadyFilled` so `OrderManager` waits in `PendingFill` for the
         // `orders` push (fill or expired) rather than returning it to `Resting`.
-        let effective_reason = if is_order_not_found(code) && order.accepted {
+        let effective_reason = if is_order_not_found(code) && order.live.accepted() {
             RejectReason::OrderAlreadyFilled
         } else {
             reason
@@ -369,57 +353,24 @@ impl OkxOrders {
     pub(super) fn accept_amend(
         &mut self,
         cl_ord_id: &str,
-        req_id: &str,
         at: Stamp,
         events: &mut Vec<VenueEvent>,
-    ) {
-        let Some(order) = self.orders.get_mut(cl_ord_id) else {
-            return;
-        };
-        let matches = order
-            .pending_amend
-            .as_ref()
-            .is_some_and(|a| a.req_id == req_id);
-        if !matches {
-            return;
-        }
+    ) -> Result<(), ExecutionError> {
+        let order = self.orders.get_mut(cl_ord_id).unwrap();
+        let amend = order.pending_amend.as_ref().unwrap();
+        let parent_id = order.live.id().clone();
+        self.ledger
+            .accept_amend(&mut order.live, &amend.change, cl_ord_id, at, events)?;
         let amend = order.pending_amend.take().unwrap();
-        let parent_id = order.internal_order_id.clone();
-        let child_id = amend.child_id.clone();
-        order.internal_order_id = child_id.clone();
-        order.placing = false;
-        order.accepted = true;
         order.price = amend.new_price;
-        if let Some(total) = amend.sent_total_lots {
-            order.quantity = total;
-        }
-        let queue_held_cancel =
-            amend.cancel_requested && order.cancel == CancelState::None && order.ending.is_none();
-        if queue_held_cancel {
-            order.cancel = CancelState::Queued;
-        }
-        let venue_order_id = order
-            .ord_id
-            .clone()
-            .unwrap_or_else(|| cl_ord_id.to_owned());
         self.cl_ord_ids.remove(&parent_id);
         self.cl_ord_ids
-            .insert(child_id.clone(), cl_ord_id.to_owned());
-        if queue_held_cancel {
+            .insert(order.live.id().clone(), cl_ord_id.to_owned());
+        if order.live.cancel_pending() && order.cancel == CancelState::None {
+            order.cancel = CancelState::Queued;
             self.queued_cancels.push(cl_ord_id.to_owned());
         }
-
-        events.push(at.event(OrderEvent::CancelAccepted {
-            timestamp: at.timestamp(),
-            internal_order_id: parent_id,
-            transaction_hash: None,
-        }));
-        events.push(at.event(OrderEvent::Accepted {
-            timestamp: at.timestamp(),
-            internal_order_id: child_id,
-            venue_order_id: VenueOrderId::from(venue_order_id),
-            transaction_hash: None,
-        }));
+        Ok(())
     }
 
     pub(super) fn reject_amend(
@@ -441,32 +392,8 @@ impl OkxOrders {
             return;
         }
         let amend = order.pending_amend.take().unwrap();
-        let parent_id = order.internal_order_id.clone();
-        if matches!(reason, RejectReason::OrderNotLive(_)) {
-            // Parent already left the book; its own fill/cancel push closes it.
-            // Emitting `CancelRejected(parent)` would move it back to `Resting`.
-            events.push(at.event(OrderEvent::Rejected {
-                timestamp: at.timestamp(),
-                internal_order_id: amend.child_id,
-                reason: RejectReason::ReplacedOrderGone,
-                transaction_hash: None,
-            }));
-            return;
-        }
-        // `cxlOnFail: false` kept the parent resting; roll back its cancel
-        // with `BatchRolledBack` per `Replacement::rejected`.
-        events.push(at.event(OrderEvent::CancelRejected {
-            timestamp: at.timestamp(),
-            internal_order_id: parent_id,
-            reason: RejectReason::BatchRolledBack,
-            transaction_hash: None,
-        }));
-        events.push(at.event(OrderEvent::Rejected {
-            timestamp: at.timestamp(),
-            internal_order_id: amend.child_id,
-            reason,
-            transaction_hash: None,
-        }));
+        self.ledger
+            .reject_amend(&mut order.live, amend.change, reason, at, events);
     }
 
     fn on_order_push(
@@ -495,118 +422,9 @@ impl OkxOrders {
         }
 
         let cl_ord_id = item["clOrdId"].as_str().unwrap_or("");
-        if !self.orders.contains_key(cl_ord_id) {
-            if self.finished_cl_ord_ids.contains(cl_ord_id) {
-                // Late push for an order this session already closed: a live
-                // state means an order we treated as NotSent/closed is resting
-                // untracked (e.g. after an ambiguous timeout + 51603).
-                let state = item["state"].as_str().unwrap_or("");
-                if matches!(state, "live" | "partially_filled") {
-                    return Err(fatal(format!(
-                        "OKX reported active state {state:?} on already-closed order {cl_ord_id}: {item}"
-                    )));
-                }
-                let trade_id = item["tradeId"].as_str().unwrap_or("");
-                let fill_sz = item["fillSz"].as_str().unwrap_or("");
-                if !trade_id.is_empty()
-                    && !self.seen_fills.contains(trade_id)
-                    && self.units.parse_wire_lots(fill_sz).unwrap_or(0) > 0
-                {
-                    return Err(fatal(format!(
-                        "OKX reported fill {trade_id} on already-closed order {cl_ord_id}: {item}"
-                    )));
-                }
-                return Ok(());
-            }
-            return Err(fatal(format!(
-                "OKX reported an order this strategy did not place (clOrdId={cl_ord_id:?}): {item}"
-            )));
-        }
-
-        let state = item["state"].as_str().unwrap_or("");
-        let ord_id = item["ordId"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let u_time = Stamp::from_ms(
-            parse_ms(&item["uTime"]).or_else(|| parse_ms(&item["cTime"])),
-            now,
-        );
-
-        // Resolve any in-flight amend from the `orders` channel push carrying
-        // its `reqId`: `amendResult: "0"` accepts it, `"-1"` rejects it.
-        if let Some(req_id) = item["reqId"].as_str().filter(|s| !s.is_empty()) {
-            match item["amendResult"].as_str() {
-                Some("0") => {
-                    self.accept_amend(cl_ord_id, req_id, u_time, events);
-                }
-                Some("-1") => {
-                    let reason = classify_async_amend_failure(item);
-                    self.reject_amend(cl_ord_id, req_id, reason, u_time, events);
-                }
-                _ => {}
-            }
-        }
-
-        // Check for immediate post-only rejection or IOC miss before emitting
-        // `Accepted` (OKX omits `state: "live"` for post-only orders that cross
-        // and pushes `state: "canceled"` directly).
-        let acc_fill_str = item["accFillSz"].as_str().unwrap_or("0");
-        let acc_fill_lots = self
-            .units
-            .parse_wire_lots(acc_fill_str)
-            .map_err(|e| fatal(format!("OKX order invalid accFillSz {acc_fill_str:?}: {e}")))?;
-
-        if matches!(state, "canceled" | "mmp_canceled") && acc_fill_lots == 0 {
-            let order = self.orders.get(cl_ord_id).unwrap();
-            if !order.accepted && order.cancel == CancelState::None {
-                let id = order.internal_order_id.clone();
-                let ord_type = order.ord_type;
-                self.remove(cl_ord_id);
-                if ord_type == "post_only" {
-                    if let Some(reason) = post_only_cancel_reason(item) {
-                        events.push(u_time.event(OrderEvent::Rejected {
-                            timestamp: u_time.timestamp(),
-                            internal_order_id: id,
-                            reason,
-                            transaction_hash: None,
-                        }));
-                        return Ok(());
-                    }
-                }
-                events.push(u_time.event(OrderEvent::Expired {
-                    timestamp: u_time.timestamp(),
-                    internal_order_id: id,
-                    transaction_hash: None,
-                }));
-                return Ok(());
-            }
-        }
-
-        // Record `ordId` and emit `Accepted` if not yet accepted.
-        {
-            let order = self.orders.get_mut(cl_ord_id).unwrap();
-            order.placing = false;
-            if let Some(id) = ord_id {
-                order.ord_id = Some(id);
-            }
-            if !order.accepted {
-                order.accepted = true;
-                let venue_order_id = order
-                    .ord_id
-                    .clone()
-                    .unwrap_or_else(|| cl_ord_id.to_owned());
-                let c_time = Stamp::from_ms(
-                    parse_ms(&item["cTime"]).or_else(|| parse_ms(&item["uTime"])),
-                    now,
-                );
-                events.push(c_time.event(OrderEvent::Accepted {
-                    timestamp: c_time.timestamp(),
-                    internal_order_id: order.internal_order_id.clone(),
-                    venue_order_id: VenueOrderId::from(venue_order_id),
-                    transaction_hash: None,
-                }));
-            }
+        self.apply_status(cl_ord_id, item, super::Source::Push, now, events)?;
+        if self.awaiting_amend(cl_ord_id) {
+            return Ok(());
         }
         self.retry_deferred_cancel(cl_ord_id);
 
@@ -632,27 +450,7 @@ impl OkxOrders {
             )?;
         }
 
-        // Terminal states (`filled`, `canceled`, `mmp_canceled`).
-        if let Some(order) = self.orders.get_mut(cl_ord_id) {
-            match state {
-                "filled" => {
-                    order.ending = Some(Ending {
-                        kind: EndKind::Filled,
-                        venue_filled: acc_fill_lots,
-                        at: u_time,
-                    });
-                }
-                "canceled" | "mmp_canceled" => {
-                    order.ending = Some(Ending {
-                        kind: EndKind::Cancelled,
-                        venue_filled: acc_fill_lots,
-                        at: u_time,
-                    });
-                }
-                _ => {}
-            }
-        }
-        self.try_finish(cl_ord_id, events)
+        Ok(())
     }
 }
 

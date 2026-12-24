@@ -5,10 +5,24 @@ use super::wire::{
     QfexErrResponse, QfexFillResponse, QfexUserTrade, classify_err_response, parse_wire_side,
     stamped_event, unix_secs_to_ns,
 };
-use crate::worker::VenueEvent;
+use crate::recovery::{Action, Fill, OrderState};
+use crate::worker::{Stamp, VenueEvent};
 use monte_core::{Side, Timestamp, VenueOrderId};
 use monte_execution::{ExecutionError, FillLiquidity, OrderEvent, Replacement};
 use serde_json::Value;
+
+impl QfexFillResponse {
+    pub(super) fn validate_execution(&self) -> Result<(), ExecutionError> {
+        if self.trade_id.is_empty()
+            || !self.price.is_finite()
+            || self.price <= 0.
+            || !self.fee.is_finite()
+        {
+            return Err(ExecutionError::new("invalid QFEX trade"));
+        }
+        Ok(())
+    }
+}
 
 impl QfexOrderTracker {
     /// Handle an incoming `fill_response` (or a trade from `get_user_trades`
@@ -21,7 +35,7 @@ impl QfexOrderTracker {
         fill: &QfexFillResponse,
         local_ts: Timestamp,
     ) -> Result<Vec<VenueEvent>, ExecutionError> {
-        if !self.seen_trade_ids.insert(fill.trade_id.clone()) {
+        if self.seen_trade_ids.contains(&fill.trade_id) {
             return Ok(Vec::new());
         }
         if fill.execution_type.as_deref() == Some("LIQUIDATION") {
@@ -58,44 +72,77 @@ impl QfexOrderTracker {
             .fill_quantity_to_lots(fill.quantity)
             .map_err(ExecutionError::new)?;
 
-        let venue_ts = unix_secs_to_ns(fill.timestamp);
-        let mut events = Vec::new();
-
         let order = self.orders.get_mut(&internal_id).expect("resolved order");
-        if let Some(vid) = fill.order_id.as_deref().filter(|s| !s.is_empty())
-            && order.venue_order_id.is_none()
+        if side != order.core.side
+            || fill
+                .client_order_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty() && id != order.client_order_id)
         {
-            order.venue_order_id = Some(vid.to_string());
-            self.by_venue_id
-                .insert(vid.to_string(), internal_id.clone());
+            return Err(ExecutionError::new("QFEX fill conflicts with order"));
         }
-        if !order.acked && !order.terminal {
-            order.acked = true;
-            let vid = order
-                .venue_order_id
-                .clone()
-                .unwrap_or_else(|| order.client_order_id.clone());
-            events.push(stamped_event(
-                venue_ts,
-                local_ts,
-                OrderEvent::Accepted {
-                    timestamp: local_ts,
-                    internal_order_id: internal_id.clone(),
-                    venue_order_id: VenueOrderId::from(vid),
-                    transaction_hash: None,
-                },
-            ));
+        fill.validate_execution()?;
+        let venue = fill
+            .order_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| order.core.venue().map(|v| v.as_str()))
+            .ok_or_else(|| ExecutionError::new("missing QFEX trade order ID"))?;
+        let execution = Fill {
+            order: internal_id.clone(),
+            venue: VenueOrderId::from(venue),
+            trade: fill.trade_id.clone(),
+            quantity: fill_lots,
+        };
+        let mut actions = Vec::new();
+        let mut core = order.core.clone();
+        // A partial IOC can have zero remaining without executing its full size.
+        if let Some(left) = fill.remaining_quantity
+            && !(left == 0. && core.ioc)
+        {
+            let remaining = self
+                .rules
+                .signed_position_to_lots(left)
+                .map_err(ExecutionError::new)?;
+            let total = u64::try_from(remaining)
+                .ok()
+                .and_then(|n| core.quantity.checked_sub(n))
+                .ok_or_else(|| ExecutionError::new("invalid QFEX remaining quantity"))?;
+            core.fills
+                .observe(core.quantity, total, false)
+                .map_err(ExecutionError::new)?;
         }
+        core.execute_live(&execution, &mut actions)
+            .map_err(ExecutionError::new)?;
+        let full = core.fills.executed() == core.quantity;
+        order.core = core;
+        let terminal_at = order.terminal_at;
+        self.by_venue_id
+            .insert(execution.venue.as_str().to_owned(), internal_id.clone());
+        let at = unix_secs_to_ns(fill.timestamp).map_or(Stamp::Local(local_ts), Stamp::Venue);
+        let mut events = Vec::new();
+        for action in actions {
+            events.push(match action {
+                Action::Filled(execution) => self.publish_trade(&execution, fill, full, local_ts),
+                Action::Accepted(..) => action.order_event(at, || unreachable!())?,
+                _ => action.order_event(terminal_at.unwrap_or(at), || unreachable!())?,
+            });
+        }
+        Ok(events)
+    }
 
-        order.filled_lots = order.filled_lots.saturating_add(fill_lots);
-        let left_book = fill
-            .remaining_quantity
-            .map(|rem| rem <= 0.0)
-            .unwrap_or_else(|| order.filled_lots >= order.qty_lots);
-        if left_book {
-            order.terminal = true;
-        }
-
+    pub(super) fn publish_trade(
+        &mut self,
+        execution: &Fill,
+        fill: &QfexFillResponse,
+        left_book: bool,
+        local_ts: Timestamp,
+    ) -> VenueEvent {
+        let order = &self.orders[&execution.order];
+        let side = order.core.side;
+        let fill_lots = execution.quantity;
+        let venue_ts = unix_secs_to_ns(fill.timestamp);
+        self.seen_trade_ids.insert(fill.trade_id.clone());
         let delta = i128::from(fill_lots)
             * match side {
                 Side::Buy => 1,
@@ -112,12 +159,12 @@ impl QfexOrderTracker {
             None => FillLiquidity::Unknown,
         };
 
-        events.push(stamped_event(
+        stamped_event(
             venue_ts,
             local_ts,
             OrderEvent::Filled {
                 timestamp: local_ts,
-                internal_order_id: internal_id,
+                internal_order_id: execution.order.clone(),
                 fill_id: fill.trade_id.clone(),
                 liquidity,
                 side,
@@ -127,8 +174,7 @@ impl QfexOrderTracker {
                 transaction_hash: None,
                 left_book,
             },
-        ));
-        Ok(events)
+        )
     }
 
     /// Handle an incoming `err` frame by correlating `incoming_message` back
@@ -163,10 +209,10 @@ impl QfexOrderTracker {
                     return Vec::new();
                 };
                 if let Some(order) = self.orders.get_mut(&internal_id) {
-                    if order.terminal {
+                    if !matches!(order.core.state, OrderState::Uncertain) {
                         return Vec::new();
                     }
-                    order.terminal = true;
+                    order.core.state = OrderState::Rejected;
                 }
                 vec![VenueEvent::local(OrderEvent::Rejected {
                     timestamp: local_ts,
@@ -204,10 +250,16 @@ impl QfexOrderTracker {
                 }) else {
                     return Vec::new();
                 };
-                if self.orders.get(&internal_id).is_some_and(|o| o.terminal) {
+                if self
+                    .orders
+                    .get(&internal_id)
+                    .is_some_and(|o| !o.core.active())
+                {
                     return Vec::new();
                 }
-                let refused = self.take_refused_cancel(&internal_id).unwrap_or(internal_id);
+                let refused = self
+                    .take_refused_cancel(&internal_id)
+                    .unwrap_or(internal_id);
                 vec![VenueEvent::local(OrderEvent::CancelRejected {
                     timestamp: local_ts,
                     internal_order_id: refused,

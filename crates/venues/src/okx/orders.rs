@@ -19,6 +19,8 @@
 
 mod replies;
 mod settle;
+use crate::recovery::live::{Amend, ClosedOrder, Completion, Execution, LiveLedger, LiveOrder};
+pub(crate) use settle::Source;
 
 use super::MarketKind;
 use super::units::OrderUnits;
@@ -48,56 +50,26 @@ enum CancelState {
     Sent,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EndKind {
-    Filled,
-    Cancelled,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Ending {
-    kind: EndKind,
-    /// Total filled quantity OKX reported when the order ended, in lots.
-    venue_filled: u64,
-    at: Stamp,
-}
-
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct PendingAmend {
-    child_id: InternalOrderId,
+    change: Amend,
     req_id: String,
     new_price: String,
     /// Requested new remaining size in lots (wire `newSz` = `filled + new_remaining`).
     new_remaining: u64,
-    /// Wire `newSz` in lots actually sent on the wire (set once flushed).
-    sent_total_lots: Option<u64>,
-    /// Strategy requested a cancel of `child_id` while this amend was in flight;
-    /// held until the amend resolves so we never cancel the parent if the amend
-    /// rolls back, and never misattribute a cancel error to the parent.
-    cancel_requested: bool,
 }
 
 #[derive(Debug)]
 struct Order {
-    internal_order_id: InternalOrderId,
-    ord_id: Option<String>,
-    side: Side,
+    live: LiveOrder,
     ord_type: &'static str,
     price: String,
-    /// Total order size in lots.
-    quantity: u64,
-    /// Placement has had no reply or `orders` channel push yet.
     placing: bool,
-    placement_sent: bool,
-    accepted: bool,
     cancel: CancelState,
     /// Cancel in flight was sent before placement was acknowledged, and has
     /// not yet been retried.
     cancel_early: bool,
     pending_amend: Option<PendingAmend>,
-    /// Filled so far, in lots.
-    filled: u64,
-    ending: Option<Ending>,
 }
 
 /// What a sent WebSocket frame carried, keyed by its `id` field.
@@ -127,6 +99,7 @@ pub(crate) enum CancelAction {
 }
 
 pub(crate) struct OkxOrders {
+    pub(super) ledger: LiveLedger,
     instrument: InstrumentId,
     units: OrderUnits,
     /// Session tag embedded in every `clOrdId` and `reqId`.
@@ -138,7 +111,7 @@ pub(crate) struct OkxOrders {
     cl_ord_ids: HashMap<InternalOrderId, String>,
     /// `clOrdId`s already finished during this session, so a late duplicate
     /// push with no new fills is ignored rather than treated as an unknown order.
-    finished_cl_ord_ids: HashSet<String>,
+    finished_cl_ord_ids: HashMap<String, ClosedOrder>,
     queued_places: Vec<String>,
     queued_cancels: Vec<String>,
     queued_amends: Vec<String>,
@@ -161,11 +134,12 @@ impl OkxOrders {
         Self {
             instrument,
             units,
+            ledger: LiveLedger::default(),
             session: now,
             next_sequence: 1,
             orders: HashMap::new(),
             cl_ord_ids: HashMap::new(),
-            finished_cl_ord_ids: HashSet::new(),
+            finished_cl_ord_ids: HashMap::new(),
             queued_places: Vec::new(),
             queued_cancels: Vec::new(),
             queued_amends: Vec::new(),
@@ -225,8 +199,8 @@ impl OkxOrders {
         // held until its in-flight amend resolves.
         self.orders.values().any(|order| {
             order.pending_amend.as_ref().is_some_and(|amend| {
-                &amend.child_id == internal_order_id
-                    && (amend.sent_total_lots.is_none() || amend.cancel_requested)
+                &amend.change.child_id == internal_order_id
+                    && (order.live.amend_total().is_none() || amend.change.cancel_requested)
             })
         })
     }
@@ -295,20 +269,19 @@ impl OkxOrders {
         self.orders.insert(
             cl_ord_id.clone(),
             Order {
-                internal_order_id: request.internal_order_id,
-                ord_id: None,
-                side: request.side,
+                live: LiveOrder::new(
+                    request.internal_order_id,
+                    request.side,
+                    lots,
+                    ord_type == "ioc",
+                    Completion::FullExecution,
+                ),
                 ord_type,
                 price,
-                quantity: lots,
                 placing: true,
-                placement_sent: false,
-                accepted: false,
                 cancel: CancelState::None,
                 cancel_early: false,
                 pending_amend: None,
-                filled: 0,
-                ending: None,
             },
         );
         self.queued_places.push(cl_ord_id);
@@ -368,9 +341,9 @@ impl OkxOrders {
                 "order not found for replace".to_owned(),
             )));
         };
-        if order.ending.is_some() || order.cancel != CancelState::None {
+        if order.live.queued() || order.live.ending() || order.cancel != CancelState::None {
             return Err(reject(RejectReason::OrderNotLive(
-                "order is already ending or cancelling".to_owned(),
+                "order is unsent, ending or cancelling".to_owned(),
             )));
         }
         if order.pending_amend.is_some() {
@@ -378,7 +351,7 @@ impl OkxOrders {
                 "order already has an amend in flight".to_owned(),
             )));
         }
-        if order.side != request.submit.side {
+        if order.live.side() != request.submit.side {
             return Err(reject(RejectReason::InvalidOrder(
                 "cannot change order side on amend".to_owned(),
             )));
@@ -386,12 +359,10 @@ impl OkxOrders {
         let req_id = self.next_req_id();
         let order = self.orders.get_mut(&cl_ord_id).unwrap();
         order.pending_amend = Some(PendingAmend {
-            child_id: request.submit.internal_order_id,
+            change: Amend::new(request.submit.internal_order_id),
             req_id,
             new_price,
             new_remaining,
-            sent_total_lots: None,
-            cancel_requested: false,
         });
         self.queued_amends.push(cl_ord_id);
         Ok(())
@@ -413,7 +384,7 @@ impl OkxOrders {
                 order
                     .pending_amend
                     .as_ref()
-                    .is_some_and(|a| a.child_id == request.internal_order_id)
+                    .is_some_and(|a| a.change.child_id == request.internal_order_id)
                     .then(|| cl_ord_id.clone())
             })
         };
@@ -432,7 +403,7 @@ impl OkxOrders {
                 "order not found for cancel".to_owned(),
             ));
         };
-        if order.ending.is_some() {
+        if order.live.ending() {
             return CancelAction::Refused(RejectReason::OrderNotLive(
                 "order already ending".to_owned(),
             ));
@@ -441,7 +412,7 @@ impl OkxOrders {
             return CancelAction::Deferred;
         }
         // If the placement was never sent, cancel locally with nothing on the wire.
-        if !order.placement_sent {
+        if order.live.queued() {
             self.queued_places.retain(|id| id != &cl_ord_id);
             let mut cancelled = vec![request.internal_order_id.clone()];
             if let Some(amend) = self
@@ -452,11 +423,11 @@ impl OkxOrders {
                 self.queued_amends.retain(|id| id != &cl_ord_id);
                 events.push(VenueEvent::local(OrderEvent::Rejected {
                     timestamp: now,
-                    internal_order_id: amend.child_id.clone(),
+                    internal_order_id: amend.change.child_id.clone(),
                     reason: RejectReason::NotSent("order cancelled before send".to_owned()),
                     transaction_hash: None,
                 }));
-                cancelled.push(amend.child_id);
+                cancelled.push(amend.change.child_id);
             }
             self.remove(&cl_ord_id);
             return CancelAction::CancelledLocally(cancelled);
@@ -467,39 +438,31 @@ impl OkxOrders {
             // flight, because an amend refusal keeps the parent resting.
             let order = self.orders.get_mut(&cl_ord_id).unwrap();
             if let Some(amend) = order.pending_amend.as_mut() {
-                if amend.sent_total_lots.is_none() {
+                if order.live.amend_total().is_none() {
                     let amend = order.pending_amend.take().unwrap();
-                    let parent_id = order.internal_order_id.clone();
                     self.queued_amends.retain(|id| id != &cl_ord_id);
-                    events.push(VenueEvent::local(OrderEvent::CancelRejected {
-                        timestamp: now,
-                        internal_order_id: parent_id,
-                        reason: RejectReason::BatchRolledBack,
-                        transaction_hash: None,
-                    }));
-                    events.push(VenueEvent::local(OrderEvent::Rejected {
-                        timestamp: now,
-                        internal_order_id: amend.child_id,
-                        reason: RejectReason::NotSent(
-                            "amend cancelled before send".to_owned(),
-                        ),
-                        transaction_hash: None,
-                    }));
+                    self.ledger.reject_amend(
+                        &mut order.live,
+                        amend.change,
+                        RejectReason::NotSent("amend cancelled before send".to_owned()),
+                        Stamp::Local(now),
+                        events,
+                    );
                     return CancelAction::Deferred;
                 }
-                amend.cancel_requested = true;
+                amend.change.cancel_requested = true;
                 return CancelAction::Queued;
             }
         }
         // Drop any unsent queued amend on this order before cancelling it.
         if let Some(order) = self.orders.get_mut(&cl_ord_id) {
-            if let Some(amend) = order.pending_amend.as_ref() {
-                if amend.sent_total_lots.is_none() {
+            if order.pending_amend.is_some() {
+                if order.live.amend_total().is_none() {
                     let amend = order.pending_amend.take().unwrap();
                     self.queued_amends.retain(|id| id != &cl_ord_id);
                     events.push(VenueEvent::local(OrderEvent::Rejected {
                         timestamp: now,
-                        internal_order_id: amend.child_id,
+                        internal_order_id: amend.change.child_id,
                         reason: RejectReason::NotSent(
                             "order cancelled before amend sent".to_owned(),
                         ),
@@ -507,6 +470,7 @@ impl OkxOrders {
                     }));
                 }
             }
+            order.live.cancel();
             order.cancel = CancelState::Queued;
         }
         self.queued_cancels.push(cl_ord_id);
@@ -544,12 +508,12 @@ impl OkxOrders {
                 continue;
             }
             order.cancel = CancelState::Sent;
-            order.cancel_early = order.placing && !order.accepted;
+            order.cancel_early = order.placing && !order.live.accepted();
             args.push(json!({
                 "instId": self.units.inst_id(),
                 "clOrdId": cl_ord_id,
             }));
-            requests.push(order.internal_order_id.clone());
+            requests.push(order.live.id().clone());
             cl_ord_ids.push(cl_ord_id);
         }
         if args.is_empty() {
@@ -578,11 +542,12 @@ impl OkxOrders {
             let Some(amend) = order.pending_amend.as_mut() else {
                 continue;
             };
-            if amend.sent_total_lots.is_some() {
+            if order.live.amend_total().is_some() {
                 continue;
             }
-            let total_lots = order.filled.saturating_add(amend.new_remaining);
-            amend.sent_total_lots = Some(total_lots);
+            let total_lots = order.live.executed().saturating_add(amend.new_remaining);
+            self.ledger
+                .sent_amend(&mut order.live, &amend.change, total_lots);
             let new_sz = self.units.format_lots(total_lots);
             args.push(json!({
                 "instId": self.units.inst_id(),
@@ -592,7 +557,7 @@ impl OkxOrders {
                 "newPx": amend.new_price,
                 "newSz": new_sz,
             }));
-            requests.push(amend.child_id.clone());
+            requests.push(amend.change.child_id.clone());
             pairs.push((cl_ord_id, amend.req_id.clone()));
         }
         if args.is_empty() {
@@ -619,12 +584,12 @@ impl OkxOrders {
             let Some(order) = self.orders.get_mut(&cl_ord_id) else {
                 continue;
             };
-            if order.placement_sent {
+            if !order.live.queued() {
                 continue;
             }
-            order.placement_sent = true;
-            let sz = self.units.format_lots(order.quantity);
-            let side = match order.side {
+            self.ledger.sent(&mut order.live);
+            let sz = self.units.format_lots(order.live.quantity());
+            let side = match order.live.side() {
                 Side::Buy => "buy",
                 Side::Sell => "sell",
             };
@@ -638,7 +603,7 @@ impl OkxOrders {
                 "sz": sz,
             });
             args.push(item);
-            requests.push(order.internal_order_id.clone());
+            requests.push(order.live.id().clone());
             cl_ord_ids.push(cl_ord_id);
         }
         if args.is_empty() {
@@ -689,8 +654,8 @@ impl OkxOrders {
         let places = std::mem::take(&mut self.queued_places);
         for cl_ord_id in places {
             if let Some(order) = self.orders.get(&cl_ord_id) {
-                if !order.placement_sent {
-                    let id = order.internal_order_id.clone();
+                if order.live.queued() {
+                    let id = order.live.id().clone();
                     self.remove(&cl_ord_id);
                     events.push(VenueEvent::local(OrderEvent::Rejected {
                         timestamp: now,
@@ -705,25 +670,15 @@ impl OkxOrders {
         let amends = std::mem::take(&mut self.queued_amends);
         for cl_ord_id in amends {
             if let Some(order) = self.orders.get_mut(&cl_ord_id) {
-                if order
-                    .pending_amend
-                    .as_ref()
-                    .is_some_and(|a| a.sent_total_lots.is_none())
-                {
+                if order.pending_amend.is_some() && order.live.amend_total().is_none() {
                     let amend = order.pending_amend.take().unwrap();
-                    let parent = order.internal_order_id.clone();
-                    events.push(VenueEvent::local(OrderEvent::CancelRejected {
-                        timestamp: now,
-                        internal_order_id: parent,
-                        reason: RejectReason::BatchRolledBack,
-                        transaction_hash: None,
-                    }));
-                    events.push(VenueEvent::local(OrderEvent::Rejected {
-                        timestamp: now,
-                        internal_order_id: amend.child_id,
-                        reason: reason(),
-                        transaction_hash: None,
-                    }));
+                    self.ledger.reject_amend(
+                        &mut order.live,
+                        amend.change,
+                        reason(),
+                        Stamp::Local(now),
+                        &mut events,
+                    );
                 }
             }
         }
@@ -740,81 +695,40 @@ impl OkxOrders {
         events
     }
 
-    fn remove(&mut self, cl_ord_id: &str) -> Option<PendingAmend> {
-        let order = self.orders.remove(cl_ord_id)?;
-        self.cl_ord_ids.remove(&order.internal_order_id);
-        self.finished_cl_ord_ids.insert(cl_ord_id.to_owned());
-        order.pending_amend
+    fn remove(&mut self, cl_ord_id: &str) {
+        let Some(order) = self.orders.remove(cl_ord_id) else {
+            return;
+        };
+        self.ledger.retire(&order.live);
+        self.cl_ord_ids.remove(order.live.id());
+        self.finished_cl_ord_ids
+            .insert(cl_ord_id.to_owned(), order.live.closure());
     }
 
-    fn remove_and_reject_amend(
-        &mut self,
-        cl_ord_id: &str,
-        at: Timestamp,
-        events: &mut Vec<VenueEvent>,
-    ) {
-        if let Some(amend) = self.remove(cl_ord_id) {
-            events.push(VenueEvent::local(OrderEvent::Rejected {
-                timestamp: at,
-                internal_order_id: amend.child_id,
-                reason: RejectReason::ReplacedOrderGone,
-                transaction_hash: None,
-            }));
+    fn finish(&mut self, cl_ord_id: &str, at: Stamp, events: &mut Vec<VenueEvent>) {
+        let Some(order) = self.orders.get_mut(cl_ord_id).filter(|o| o.live.complete()) else {
+            return;
+        };
+        if let Some(amend) = order.pending_amend.take() {
+            self.ledger.reject_amend(
+                &mut order.live,
+                amend.change,
+                RejectReason::ReplacedOrderGone,
+                at,
+                events,
+            );
         }
+        self.remove(cl_ord_id);
     }
 
     fn retry_deferred_cancel(&mut self, cl_ord_id: &str) {
         if let Some(order) = self.orders.get_mut(cl_ord_id) {
-            if order.cancel == CancelState::Deferred && order.ending.is_none() {
+            if order.cancel == CancelState::Deferred && !order.live.ending() {
                 order.cancel = CancelState::Queued;
                 order.cancel_early = false;
                 self.queued_cancels.push(cl_ord_id.to_owned());
             }
         }
-    }
-
-    fn try_finish(
-        &mut self,
-        cl_ord_id: &str,
-        events: &mut Vec<VenueEvent>,
-    ) -> Result<(), ExecutionError> {
-        let Some(order) = self.orders.get(cl_ord_id) else {
-            return Ok(());
-        };
-        let Some(ending) = order.ending else {
-            return Ok(());
-        };
-        if order.filled < ending.venue_filled {
-            return Ok(());
-        }
-        if order.filled > ending.venue_filled {
-            return Err(fatal(format!(
-                "OKX order {} filled {} lots, more than venue reported {}",
-                order.internal_order_id, order.filled, ending.venue_filled
-            )));
-        }
-        let internal_order_id = order.internal_order_id.clone();
-        let cancel_requested = order.cancel != CancelState::None;
-        let event = match ending.kind {
-            EndKind::Filled => None,
-            EndKind::Cancelled if cancel_requested => Some(ending.at.event(
-                OrderEvent::CancelAccepted {
-                    timestamp: ending.at.timestamp(),
-                    internal_order_id: internal_order_id.clone(),
-                    transaction_hash: None,
-                },
-            )),
-            EndKind::Cancelled => Some(ending.at.event(OrderEvent::Expired {
-                timestamp: ending.at.timestamp(),
-                internal_order_id: internal_order_id.clone(),
-                transaction_hash: None,
-            })),
-        };
-        if let Some(event) = event {
-            events.push(event);
-        }
-        self.remove_and_reject_amend(cl_ord_id, ending.at.timestamp(), events);
-        Ok(())
     }
 
     /// Apply a single fill (from either WS `orders` channel or REST `trade/fills`).
@@ -874,24 +788,27 @@ impl OkxOrders {
                 "OKX filled unknown order {cl_ord_id} (tradeId {trade_id})"
             )));
         };
-        if side != order.side {
-            return Err(fatal(format!(
-                "OKX fill side {side:?} does not match order {} ({:?})",
-                order.internal_order_id, order.side
-            )));
-        }
-        order.filled += lots;
-        if order.filled > order.quantity {
-            return Err(fatal(format!(
-                "OKX filled order {} past its size ({} > {})",
-                order.internal_order_id, order.filled, order.quantity
-            )));
-        }
-        let internal_order_id = order.internal_order_id.clone();
-        let filled_all = order.filled == order.quantity;
-        self.seen_fills.insert(trade_id.to_owned());
-
         let quantity_base = self.units.lots_to_base(lots);
+        let liquidity = match exec_type {
+            "M" => FillLiquidity::Passive,
+            "T" => FillLiquidity::Aggressive,
+            _ => FillLiquidity::Unknown,
+        };
+        order.live.execute(
+            cl_ord_id,
+            Execution {
+                id: trade_id.to_owned(),
+                steps: lots,
+                side,
+                price,
+                quantity: quantity_base,
+                fee_quote,
+                at,
+                liquidity,
+            },
+            events,
+        )?;
+        self.seen_fills.insert(trade_id.to_owned());
         match self.units.kind() {
             MarketKind::Perp => {
                 self.position_lots += match side {
@@ -914,28 +831,8 @@ impl OkxOrders {
             }
         }
 
-        let liquidity = match exec_type {
-            "M" => FillLiquidity::Passive,
-            "T" => FillLiquidity::Aggressive,
-            _ => FillLiquidity::Unknown,
-        };
-        events.push(at.event(OrderEvent::Filled {
-            timestamp: at.timestamp(),
-            internal_order_id,
-            fill_id: trade_id.to_owned(),
-            liquidity,
-            side,
-            price,
-            quantity: quantity_base,
-            fee_quote,
-            transaction_hash: None,
-            left_book: filled_all,
-        }));
-        if filled_all {
-            self.remove_and_reject_amend(cl_ord_id, at.timestamp(), events);
-            return Ok(());
-        }
-        self.try_finish(cl_ord_id, events)
+        self.finish(cl_ord_id, at, events);
+        Ok(())
     }
 }
 

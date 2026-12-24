@@ -4,7 +4,7 @@ use super::*;
 use monte_execution::OrderEvent;
 
 #[derive(Clone, Copy, Debug)]
-enum Fact {
+pub(crate) enum Fact {
     Trade(u64),
     Cancel,
 }
@@ -22,6 +22,11 @@ pub(crate) struct Page<'a> {
 }
 
 impl Page<'_> {
+    /// Streaming adapters receive individual messages in delivery order.
+    pub(crate) fn deliveries(&self) -> impl Iterator<Item = Fact> + '_ {
+        self.facts.iter().copied()
+    }
+
     pub(crate) fn trades(&self) -> impl Iterator<Item = u64> + '_ {
         self.facts.iter().filter_map(|fact| match fact {
             Fact::Trade(id) => Some(*id),
@@ -89,6 +94,50 @@ impl Schedule {
             reconnect: self.reconnect,
             last: i + 1 == self.pages.len(),
         })
+    }
+
+    // A terminal history row already includes every trade. One publication
+    // can cover multiple missing executions, and later rows may be duplicates.
+    pub(crate) fn replay_cumulative(
+        &self,
+        unit: f64,
+        mut deliver: impl FnMut(&Page<'_>) -> (Vec<OrderEvent>, bool),
+    ) {
+        let mut accepted = false;
+        let mut expired = false;
+        let mut filled = 0.;
+        let mut terminal = false;
+        for page in self.pages() {
+            terminal |= page.cancellations().next().is_some();
+            let (events, settled) = deliver(&page);
+            for event in events {
+                assert_eq!(event.internal_order_id().as_str(), "test");
+                assert!(!expired, "event after closure: {self:?}");
+                match event {
+                    OrderEvent::Accepted { .. } => {
+                        assert!(!accepted);
+                        accepted = true;
+                    }
+                    OrderEvent::Filled {
+                        quantity,
+                        side: Side::Buy,
+                        left_book: false,
+                        ..
+                    } => {
+                        assert!(accepted && quantity > 0.);
+                        filled += quantity;
+                    }
+                    OrderEvent::Expired { .. } => {
+                        assert!(terminal && (filled - 2. * unit).abs() < 1e-12, "{self:?}");
+                        expired = true;
+                    }
+                    other => panic!("unexpected {other:?} for {self:?}"),
+                }
+            }
+            assert_eq!(terminal, expired, "{self:?}");
+            assert_eq!(settled, terminal, "{self:?}");
+        }
+        assert!(expired);
     }
 
     pub(crate) fn replay(
@@ -189,9 +238,14 @@ enum Fault {
 
 fn run_interruption(policy: Policy, target: Step, fault: Fault) {
     use super::tests::buy;
-    let grouped = policy == Policy::SweepMarket;
+    let grouped = matches!(policy, Policy::SweepMarket | Policy::SweepSymbol);
     let (mut m, mut actions) = if grouped {
-        RecoveryManager::grouped(100, 100, true)
+        RecoveryManager::projected(Config {
+            policy,
+            rearm: true,
+            reconnect_ns: 100,
+            settle_ns: 100,
+        })
     } else {
         let mut sell = buy("sell");
         sell.side = Side::Sell;
@@ -370,6 +424,7 @@ fn generated_interruptions_at_each_request() {
         Policy::SweepByKey,
         Policy::SweepSingleKey,
         Policy::SweepMarket,
+        Policy::SweepSymbol,
     ] {
         for step in [
             Step::Connect,

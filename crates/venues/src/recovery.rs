@@ -14,7 +14,11 @@ use monte_core::{InternalOrderId as Id, Side, Timestamp, VenueOrderId};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) mod driver;
+mod exposure;
 mod ledger;
+pub(crate) use exposure::{Exposure, Observer, Tracked};
+pub(crate) use ledger::live;
+pub(crate) mod native;
 mod progress;
 use ledger::Ledger;
 pub(crate) use ledger::{Order, OrderState};
@@ -26,6 +30,8 @@ pub(crate) enum Policy {
     Keep,
     // Hyperliquid cancels again if a late order surfaces.
     SweepMarket,
+    // Native order tracker, one deadline for settlement and account checks.
+    SweepSymbol,
     // Lighter with one key sweeps the market without a separate position budget.
     SweepSingleKey,
     // Lighter with split keys must target only pre-disconnect resting orders.
@@ -145,10 +151,24 @@ pub(crate) enum Reply {
     // Some workers obtain position only after settling the order read.
     Orders(Snapshot),
     Position(i128),
+    Tracked(Exposure),
+    LiveOrders {
+        settled: bool,
+    },
+    Native(native::Book, native::Account),
     // A native tracker can prove a terminal group without assigning its
     // trades to individual modify attempts. Supply the signed position only
     // once every order and trade is accounted for.
     Projection(i128),
+    // Spot balances include fees that need not be whole order size steps.
+    SpotProjection {
+        balance: f64,
+        tolerance: f64,
+    },
+    SpotAccount {
+        balance: f64,
+        book_empty: bool,
+    },
     // Both observations must come from this pass, after order settlement.
     Account {
         position: Option<i128>,
@@ -201,9 +221,15 @@ pub(crate) enum CancelOutcome {
     PendingFill,
 }
 
+enum Expected {
+    Position(i128),
+    Spot { balance: f64, tolerance: f64 },
+}
+
 enum Accounting {
     Individual,
-    Grouped { projected: Option<i128> },
+    Native,
+    Grouped { projected: Option<Expected> },
 }
 
 pub(crate) struct RecoveryManager {
@@ -246,6 +272,10 @@ impl RecoveryManager {
             settle_ns,
             rearm,
         };
+        Self::projected(config)
+    }
+
+    fn projected(config: Config) -> (Self, Vec<Action>) {
         let mut manager = Self::new(config, 0, Accounting::Grouped { projected: None });
         let mut actions = vec![];
         manager.request(Step::Connect, &mut actions);
@@ -362,6 +392,20 @@ impl RecoveryManager {
         let Input::Reply(token, reply) = input else {
             return false;
         };
+        // Native workers bound polling and may complete the last in-flight
+        // read. A failed or incomplete pass cannot extend the deadline.
+        if matches!(self.accounting, Accounting::Native) {
+            return *token == self.sequence
+                && matches!(
+                    (self.pending, reply),
+                    (
+                        Some(Step::Read),
+                        Reply::Tracked(_) | Reply::LiveOrders { .. }
+                    ) | (Some(Step::Read | Step::Position), Reply::Native(..))
+                        | (Some(Step::Arm), Reply::Armed)
+                        | (Some(Step::Drain), Reply::Drained)
+                );
+        }
         if self.config.policy != Policy::SweepMarket || *token != self.sequence {
             return false;
         }
@@ -424,7 +468,7 @@ impl RecoveryManager {
             Input::UnexpectedOpen(venue) => {
                 if matches!(
                     self.config.policy,
-                    Policy::SweepMarket | Policy::SweepSingleKey
+                    Policy::SweepMarket | Policy::SweepSymbol | Policy::SweepSingleKey
                 ) {
                     if self.config.policy == Policy::SweepMarket {
                         self.unexpected_open.insert(venue.clone());
@@ -443,7 +487,9 @@ impl RecoveryManager {
                 // the entire transition before emitting any of its actions.
                 let mut batch = Snapshot::default();
                 match input {
-                    Input::Acknowledged(id, venue) => batch.orders.push((id, Status::Accepted(venue))),
+                    Input::Acknowledged(id, venue) => {
+                        batch.orders.push((id, Status::Accepted(venue)))
+                    }
                     Input::Trade(fill) => batch.fills.push(fill),
                     _ => unreachable!(),
                 }
@@ -466,6 +512,13 @@ impl RecoveryManager {
                         }
                         self.request(Step::Read, &mut out);
                     }
+                    (Step::Position, reply @ Reply::Native(..))
+                        if matches!(self.accounting, Accounting::Native) =>
+                    {
+                        if let Err(why) = self.reconcile(now, reply, &mut out) {
+                            self.stop(why, &mut out);
+                        }
+                    }
                     (Step::Position, reply) if !matches!(reply, Reply::Failed) => {
                         self.confirm_position(reply, now, &mut out);
                     }
@@ -476,6 +529,16 @@ impl RecoveryManager {
                     }
                     (Step::Arm, Reply::Armed) => self.request(Step::Drain, &mut out),
                     (Step::Drain, Reply::Drained) => {
+                        if let Some(exposure) = &mut self.ledger.exposure {
+                            if let Err(why) = exposure.reconcile() {
+                                self.stop(why, &mut out);
+                                return out;
+                            }
+                            if !exposure.complete(&self.ledger.orders) {
+                                self.stop("unresolved order at recovery drain", &mut out);
+                                return out;
+                            }
+                        }
                         // Only confirmed resting orders survive settlement. A
                         // newer update during re-arm or drain supersedes this token.
                         for order in self.ledger.orders.values_mut().filter(|o| o.active()) {
@@ -489,13 +552,17 @@ impl RecoveryManager {
                         self.done = true;
                         out.push(Action::Resume);
                     }
-                    (Step::Arm, Reply::Failed) => self.stop("protection re-arm failed", &mut out),
-                    (Step::Read, Reply::Failed) if self.config.policy == Policy::SweepMarket => {
+                    (step, Reply::Failed)
+                        if (step == Step::Read && self.config.policy == Policy::SweepMarket)
+                            || (matches!(step, Step::Read | Step::Position | Step::Arm)
+                                && self.config.policy == Policy::SweepSymbol) =>
+                    {
                         // A late placement can miss the initial sweep even if
                         // history stays unavailable for the entire retry window.
                         self.sweep(&mut out);
                         self.request(Step::Read, &mut out);
                     }
+                    (Step::Arm, Reply::Failed) => self.stop("protection re-arm failed", &mut out),
                     (_, Reply::Failed) => self.request(step, &mut out),
                     _ => self.stop("unexpected recovery reply", &mut out),
                 }
@@ -512,19 +579,34 @@ impl RecoveryManager {
             }
             (
                 Accounting::Grouped {
-                    projected: Some(expected),
+                    projected: Some(Expected::Position(expected)),
                 },
                 Reply::Account {
                     position,
                     book_empty,
                 },
             ) => (book_empty && position == Some(*expected), Step::Position),
+            (
+                Accounting::Grouped {
+                    projected: Some(Expected::Spot { balance, tolerance }),
+                },
+                Reply::SpotAccount {
+                    balance: actual,
+                    book_empty,
+                },
+            ) => (
+                book_empty && native::balance_matches(actual, *balance, *tolerance),
+                Step::Read,
+            ),
             _ => return self.stop("unexpected position evidence", out),
         };
         if verified {
             self.settled(out);
         } else if now >= self.deadline() {
             self.stop("recovery deadline exceeded", out);
+        } else if self.config.policy == Policy::SweepSymbol {
+            self.sweep(out);
+            self.request(Step::Read, out);
         } else {
             self.request(retry, out);
         }
@@ -536,15 +618,59 @@ impl RecoveryManager {
         reply: Reply,
         out: &mut Vec<Action>,
     ) -> Result<(), &'static str> {
+        if matches!(self.accounting, Accounting::Native) {
+            let ready = match reply {
+                Reply::LiveOrders { settled } if self.ledger.exposure.is_none() => settled,
+                Reply::Tracked(current) => {
+                    let pending = !current.is_empty();
+                    let exposure = self
+                        .ledger
+                        .exposure
+                        .as_mut()
+                        .ok_or("missing recovery exposure")?;
+                    exposure.reconcile()?;
+                    exposure.refresh(current)?;
+                    !pending && exposure.complete(&self.ledger.orders)
+                }
+                Reply::Native(book, account) => {
+                    if book.verify(&mut self.ledger)? && account.matches() {
+                        self.settled(out);
+                    } else if now >= self.deadline() {
+                        return Err("recovery deadline exceeded with unresolved orders or account");
+                    } else {
+                        self.request(Step::Read, out);
+                    }
+                    return Ok(());
+                }
+                _ => return Err("missing native order evidence"),
+            };
+
+            if ready {
+                self.request(Step::Position, out);
+            } else if now >= self.deadline() {
+                return Err("recovery deadline exceeded with unresolved orders");
+            } else {
+                self.request(Step::Read, out);
+            }
+            return Ok(());
+        }
         if let Accounting::Grouped { projected } = &mut self.accounting {
-            let Reply::Projection(position) = reply else {
-                return Err("missing group settlement evidence");
+            let expected = match reply {
+                Reply::Projection(position) => Expected::Position(position),
+                Reply::SpotProjection { balance, tolerance }
+                    if self.config.policy == Policy::SweepSymbol =>
+                {
+                    Expected::Spot { balance, tolerance }
+                }
+                _ => return Err("missing group settlement evidence"),
             };
             if !self.unexpected_open.is_empty() {
                 return Err("unresolved venue order");
             }
-            *projected = Some(position);
-            self.begin_position(now);
+            *projected = Some(expected);
+            if self.config.policy == Policy::SweepMarket {
+                self.begin_position(now);
+            }
             self.request(Step::Position, out);
             return Ok(());
         }
@@ -620,9 +746,9 @@ impl RecoveryManager {
 #[cfg(test)]
 mod aster;
 #[cfg(test)]
-pub(crate) mod kuru2;
-#[cfg(test)]
 pub(crate) mod generated;
+#[cfg(test)]
+pub(crate) mod kuru2;
 #[cfg(test)]
 pub(crate) mod replay;
 

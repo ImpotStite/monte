@@ -16,7 +16,7 @@ Live trading on **Based** (**Atlas** on LayerZero's Zero chain) over Based's Bin
 | **Startup** | Cancels own symbol's resting orders; refuses to start if orders rest on another symbol |
 | **Shutdown** | `DELETE /fapi/v1/allOpenOrders` for the symbol, disarm `countdownCancelAll(0)` only after a clean sweep, `DELETE /fapi/v1/listenKey` (`shutdown_grace_secs`: `10` s) |
 | **Dead-man switch** | Perp: `POST /fapi/v1/countdownCancelAll` (30 s horizon, refreshed every 15 s, before/after 23 h rotation, and at end of recovery) |
-| **Reconnect & recovery** | Re-sync time, open fresh `listenKey` WS, cancel-all on symbol, poll `GET /fapi/v1/order` + paginated `userTrades`, confirm position/balance, re-arm dead-man switch |
+| **Reconnect & recovery** | Refresh the listen key. On disconnect, RecoveryManager cancels orders on the symbol and checks fills, an empty book and the position or spot balance. Perpetuals also require a final dead-man switch refresh. Unresolved orders at the deadline stop the worker. |
 | **Market data** | [Based (Atlas) Market Data](../market-data/based.md) |
 
 ::: warning Watch out

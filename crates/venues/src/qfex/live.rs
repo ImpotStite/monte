@@ -713,7 +713,7 @@ impl QfexSession {
                     "QFEX reported USER_IN_LIQUIDATION on order_response",
                 ));
             }
-            let events = self.tracker.on_order_response(&resp, local_ts);
+            let events = self.tracker.on_order_response(&resp, local_ts)?;
             if !events.is_empty() {
                 self.output.emit_all(events);
             }

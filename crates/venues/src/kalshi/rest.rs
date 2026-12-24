@@ -9,7 +9,7 @@
 use super::signing::{
     HEADER_ACCESS_KEY, HEADER_ACCESS_SIGNATURE, HEADER_ACCESS_TIMESTAMP, KalshiSigner,
 };
-use super::units::{KalshiMarketRules, parse_price_ticks, parse_qty_lots};
+use super::units::{KalshiMarketRules, parse_price_ticks};
 use super::{
     KalshiCategory, MarketDefinition, PriceRange, SCHEMA_VERSION, canonical_instrument_id,
     canonical_perp_instrument_and_quote,
@@ -1028,10 +1028,6 @@ fn derive_finest_tick(ranges: &[PriceRange], fallback: Option<&str>) -> String {
         .filter(|s| parse_price_ticks(s).is_ok_and(|t| t > 0))
         .unwrap_or("0.0100")
         .to_owned()
-}
-
-pub fn parse_count_or_zero(raw: Option<&str>) -> u64 {
-    raw.and_then(|s| parse_qty_lots(s).ok()).unwrap_or(0)
 }
 
 pub fn now_unix_ms() -> u64 {

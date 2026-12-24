@@ -80,6 +80,7 @@ impl Session {
         let started = Instant::now();
         let mut episode =
             RecoveryDriver::grouped(VENUE, self.limits, self.dms_enabled).map_err(fatal)?;
+        episode.watch(&mut self.output, self.orders.exposure().map_err(fatal)?);
         // A late order can arrive before REST lists it. Cancel by its known
         // venue ID without first waiting for a fresh WebSocket connection.
         let oids: Vec<_> = self.orders.sweep_oids().collect();
@@ -504,6 +505,11 @@ impl Session {
                 // The socket drain can await a Pong write. Refuse commands
                 // queued during it with no further await before resuming.
                 self.drain_recovery_commands()?;
+                if let Some(group) = &staged {
+                    episode
+                        .confirmed_group(group.plan.members(&self.orders))
+                        .map_err(Interrupt::Failed)?;
+                }
                 episode.reply(Reply::Drained).map_err(Interrupt::Failed)?;
                 if let Some(group) = staged {
                     let events = self.orders.commit_groups(group.plan, now_timestamp_ns());

@@ -1,11 +1,9 @@
 //! Handling Binance WebSocket API replies (`order.place`, `order.cancel`,
 //! `order.cancelReplace`, `order.modify`, `openOrders.cancelAll`).
 
-use super::{
-    BinanceOrders, CancelState, EndKind, Ending, EventResult, InflightRequest, classify_reject,
-};
+use super::{BinanceOrders, CancelState, EventResult, InflightRequest, classify_reject};
 use crate::worker::{Stamp, VenueEvent};
-use monte_core::{InternalOrderId, Timestamp, VenueOrderId};
+use monte_core::{InternalOrderId, Timestamp};
 use monte_execution::{OrderEvent, RejectReason};
 use serde_json::Value;
 
@@ -59,22 +57,11 @@ impl BinanceOrders {
                 self.by_oid.insert(oid, internal_order_id.clone());
             }
             let mut events = Vec::new();
-            if !order.accepted && !order.terminal {
-                order.accepted = true;
-                let venue_order_id = oid
-                    .map(|id| VenueOrderId::from(id.to_string()))
-                    .unwrap_or_else(|| VenueOrderId::from(order.client_order_id.clone()));
-                events.push(stamp.event(OrderEvent::Accepted {
-                    timestamp: stamp.timestamp(),
-                    internal_order_id: internal_order_id.clone(),
-                    venue_order_id,
-                    transaction_hash: None,
-                }));
-            }
+            order.accept(stamp, &mut events);
             return events;
         }
         let (code, err_msg) = parse_error(msg, status);
-        if order.terminal || order.accepted {
+        if order.live.complete() || order.live.accepted() {
             order.placing = false;
             return Vec::new();
         }
@@ -86,14 +73,15 @@ impl BinanceOrders {
             return Vec::new();
         }
         order.placing = false;
-        order.terminal = true;
-        order.rejected = true;
-        vec![VenueEvent::local(OrderEvent::Rejected {
-            timestamp: now_ns,
-            internal_order_id: internal_order_id.clone(),
-            reason: classify_reject(code, &err_msg, false),
-            transaction_hash: None,
-        })]
+        let mut events = Vec::new();
+        if let Err(error) = order.live.reject(
+            classify_reject(code, &err_msg, false),
+            Stamp::Local(now_ns),
+            &mut events,
+        ) {
+            self.needs_recovery = Some(error.to_string());
+        }
+        events
     }
 
     fn on_cancel_reply(
@@ -109,7 +97,7 @@ impl BinanceOrders {
             };
             // Cancel-all or the stream may have confirmed closure before
             // this reply. Keep the pending outcome until the last fill.
-            if order.terminal || order.ending.is_some() {
+            if order.live.complete() || order.live.ending() {
                 return Vec::new();
             }
             order.client_order_id.clone()
@@ -125,22 +113,15 @@ impl BinanceOrders {
                 .as_str()
                 .and_then(|s| self.units.qty_from_str(s).ok())
                 .unwrap_or(cum_filled);
-            let order = self.orders.get_mut(internal_order_id).expect("checked above");
-            if cum_filled >= venue_filled {
-                order.terminal = true;
-                order.ending = None;
-                return vec![stamp.event(OrderEvent::CancelAccepted {
-                    timestamp: stamp.timestamp(),
-                    internal_order_id: internal_order_id.clone(),
-                    transaction_hash: None,
-                })];
+            let order = self
+                .orders
+                .get_mut(internal_order_id)
+                .expect("checked above");
+            let mut events = Vec::new();
+            if let Err(error) = order.end(venue_filled, true, stamp, &mut events) {
+                self.needs_recovery = Some(error.to_string());
             }
-            order.ending = Some(Ending {
-                kind: EndKind::Cancelled,
-                venue_filled,
-                at: stamp,
-            });
-            return Vec::new();
+            return events;
         }
         let (code, err_msg) = parse_error(msg, status);
         if is_ambiguous_reply(status, code) {
@@ -224,7 +205,7 @@ impl BinanceOrders {
                 if self
                     .orders
                     .get(child_id)
-                    .is_some_and(|child| !child.terminal && !child.accepted)
+                    .is_some_and(|child| !child.live.complete() && !child.live.accepted())
                 {
                     self.needs_recovery = Some(format!(
                         "Binance order.cancelReplace ambiguous new-order leg for {child_id} \
@@ -314,16 +295,11 @@ impl BinanceOrders {
                     .and_then(|s| self.units.qty_from_str(s).ok())
                     .unwrap_or(cum_filled);
                 if let Some(child) = self.orders.get_mut(child_id)
-                    && !child.terminal
+                    && child.live.accepted()
+                    && !child.live.complete()
+                    && let Err(error) = child.end(venue_filled, false, stamp, &mut events)
                 {
-                    child.ending = Some(Ending {
-                        kind: EndKind::Expired,
-                        venue_filled,
-                        at: stamp,
-                    });
-                }
-                if let Some(ended) = self.maybe_flush_ending(child_id) {
-                    events.push(ended);
+                    self.needs_recovery = Some(error.to_string());
                 }
             }
             return events;
@@ -340,7 +316,7 @@ impl BinanceOrders {
             // A no-op has no AMENDMENT. If cancel-all already ended the
             // shared order, leave any outstanding fills with the parent.
             if let Some(parent) = self.orders.get_mut(parent_id)
-                && (parent.terminal || parent.ending.is_some())
+                && (parent.live.complete() || parent.live.ending())
                 && parent.pending_replace.as_ref() == Some(child_id)
             {
                 parent.pending_replace = None;
@@ -362,13 +338,15 @@ impl BinanceOrders {
             // GTX post-only modify would cross: Binance cancels the order.
             if let Some(parent) = self.orders.get_mut(parent_id) {
                 parent.pending_replace = None;
-                if !parent.terminal {
-                    parent.terminal = true;
-                    events.push(VenueEvent::local(OrderEvent::CancelAccepted {
-                        timestamp: now_ns,
-                        internal_order_id: parent_id.clone(),
-                        transaction_hash: None,
-                    }));
+                if !parent.live.complete()
+                    && let Err(error) = parent.end(
+                        parent.live.executed(),
+                        true,
+                        Stamp::Local(now_ns),
+                        &mut events,
+                    )
+                {
+                    self.needs_recovery = Some(error.to_string());
                 }
             }
             self.reject_child_order(
@@ -397,8 +375,8 @@ impl BinanceOrders {
         for id in ids {
             if let Some(order) = self.orders.get_mut(id)
                 && order.cancel_early
-                && !order.terminal
-                && order.ending.is_none()
+                && !order.live.complete()
+                && !order.live.ending()
             {
                 order.cancel_early = false;
                 order.cancel = match self.category {
@@ -448,8 +426,8 @@ impl BinanceOrders {
         let reason = classify_reject(code, &err_msg, true);
         for id in internal_order_ids {
             if let Some(order) = self.orders.get_mut(id)
-                && !order.terminal
-                && order.ending.is_none()
+                && !order.live.complete()
+                && !order.live.ending()
             {
                 order.cancel = CancelState::None;
                 order.cancel_early = false;
@@ -490,8 +468,8 @@ impl BinanceOrders {
                 let mut events = Vec::new();
                 for id in internal_order_ids {
                     if let Some(order) = self.orders.get_mut(id)
-                        && !order.terminal
-                        && order.ending.is_none()
+                        && !order.live.complete()
+                        && !order.live.ending()
                     {
                         order.cancel = CancelState::None;
                         order.cancel_early = false;
@@ -521,49 +499,22 @@ impl BinanceOrders {
         stamp: Stamp,
     ) -> Vec<VenueEvent> {
         let mut events = Vec::new();
-        let parent_cloid = self
-            .orders
-            .get(parent_id)
-            .map(|o| o.client_order_id.clone());
-        if let Some(parent) = self.orders.get_mut(parent_id) {
-            parent.pending_replace = None;
-            if !parent.terminal {
-                parent.terminal = true;
-                parent.ending = None;
-                events.push(stamp.event(OrderEvent::CancelAccepted {
-                    timestamp: stamp.timestamp(),
-                    internal_order_id: parent_id.clone(),
-                    transaction_hash: None,
-                }));
-            }
+        let [Some(parent), Some(child)] = self.orders.get_disjoint_mut([parent_id, child_id])
+        else {
+            return events;
+        };
+        // A delayed acknowledgement must never restore a previous owner.
+        if parent.pending_replace.as_ref() != Some(child_id) || child.live.complete() {
+            return events;
         }
-        if let Some(cloid) = parent_cloid {
-            self.by_cloid.insert(cloid, child_id.clone());
+        if let Err(error) = parent.transfer(child, oid, orig_qty, stamp, &mut events) {
+            self.needs_recovery = Some(error.to_string());
+            return events;
         }
-        if let Some(oid) = oid {
-            self.by_oid.insert(oid, child_id.clone());
-        }
-        if let Some(child) = self.orders.get_mut(child_id) {
-            child.placing = false;
-            if let Some(oid) = oid {
-                child.order_id = Some(oid);
-            }
-            if let Some(orig_qty) = orig_qty {
-                child.quantity_steps = orig_qty;
-            }
-            if !child.accepted && !child.terminal {
-                child.accepted = true;
-                let venue_order_id = oid
-                    .or(child.order_id)
-                    .map(|id| VenueOrderId::from(id.to_string()))
-                    .unwrap_or_else(|| VenueOrderId::from(child.client_order_id.clone()));
-                events.push(stamp.event(OrderEvent::Accepted {
-                    timestamp: stamp.timestamp(),
-                    internal_order_id: child_id.clone(),
-                    venue_order_id,
-                    transaction_hash: None,
-                }));
-            }
+        self.by_cloid
+            .insert(child.client_order_id.clone(), child_id.clone());
+        if let Some(id) = child.order_id {
+            self.by_oid.insert(id, child_id.clone());
         }
         events
     }
@@ -574,7 +525,9 @@ impl BinanceOrders {
         let parent = self.orders.get(parent_id)?;
         let child_id = parent.pending_replace.as_ref()?;
         let child = self.orders.get(child_id)?;
-        (!child.accepted && !child.terminal && child.client_order_id == parent.client_order_id)
+        (!child.live.accepted()
+            && !child.live.complete()
+            && child.client_order_id == parent.client_order_id)
             .then(|| child_id.clone())
     }
 
@@ -593,7 +546,7 @@ impl BinanceOrders {
             .as_str()
             .and_then(|s| self.units.qty_from_str(s).ok());
         let reason = match self.orders.get(child_id) {
-            Some(child) if executed.is_some_and(|filled| filled >= child.quantity_steps) => {
+            Some(child) if executed.is_some_and(|filled| filled >= child.live.quantity()) => {
                 RejectReason::InvalidSize(
                     "binance: modify quantity is not above the filled quantity; the order was \
                      cancelled"
@@ -624,7 +577,7 @@ impl BinanceOrders {
                 return;
             };
             parent.pending_replace = None;
-            if parent.terminal {
+            if parent.live.complete() {
                 return;
             }
             parent.client_order_id.clone()
@@ -639,16 +592,14 @@ impl BinanceOrders {
             .and_then(|s| self.units.qty_from_str(s).ok())
             .unwrap_or(cum_filled);
         let parent = self.orders.get_mut(parent_id).expect("checked above");
-        parent.ending = Some(Ending {
-            kind: if parent.cancel == CancelState::None {
-                EndKind::Expired
-            } else {
-                EndKind::Cancelled
-            },
+        if let Err(error) = parent.end(
             venue_filled,
-            at: stamp,
-        });
-        events.extend(self.maybe_flush_ending(parent_id));
+            parent.cancel != CancelState::None,
+            stamp,
+            events,
+        ) {
+            self.needs_recovery = Some(error.to_string());
+        }
     }
 
     fn accept_child_order(
@@ -671,18 +622,7 @@ impl BinanceOrders {
             child.order_id = Some(oid);
             self.by_oid.insert(oid, child_id.clone());
         }
-        if !child.accepted && !child.terminal {
-            child.accepted = true;
-            let venue_order_id = oid
-                .map(|id| VenueOrderId::from(id.to_string()))
-                .unwrap_or_else(|| VenueOrderId::from(child.client_order_id.clone()));
-            events.push(stamp.event(OrderEvent::Accepted {
-                timestamp: stamp.timestamp(),
-                internal_order_id: child_id.clone(),
-                venue_order_id,
-                transaction_hash: None,
-            }));
-        }
+        child.accept(stamp, events);
     }
 
     fn reject_child_order(
@@ -694,15 +634,11 @@ impl BinanceOrders {
     ) {
         if let Some(child) = self.orders.get_mut(child_id) {
             child.placing = false;
-            if !child.terminal && !child.accepted {
-                child.terminal = true;
-                child.rejected = true;
-                events.push(VenueEvent::local(OrderEvent::Rejected {
-                    timestamp: now_ns,
-                    internal_order_id: child_id.clone(),
-                    reason,
-                    transaction_hash: None,
-                }));
+            if !child.live.complete()
+                && !child.live.accepted()
+                && let Err(error) = child.live.reject(reason, Stamp::Local(now_ns), events)
+            {
+                self.needs_recovery = Some(error.to_string());
             }
         }
     }
@@ -723,7 +659,7 @@ impl BinanceOrders {
             parent.pending_replace = None;
             // A cancel-all reply may have already closed the parent. While
             // waiting for its last fills, keep that confirmed cancellation.
-            if !parent.terminal && parent.ending.is_none() {
+            if !parent.live.complete() && !parent.live.ending() {
                 parent.cancel = CancelState::None;
                 events.push(VenueEvent::local(OrderEvent::CancelRejected {
                     timestamp: now_ns,

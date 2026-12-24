@@ -65,7 +65,7 @@ pub(super) fn submit(req_id: u64, order: &Order, units: &OrderUnits, token: &str
             asset_class: "derivatives",
             order_type: "limit",
             symbol: &units.pair,
-            side: if order.side == Side::Buy {
+            side: if order.live.side() == Side::Buy {
                 "buy"
             } else {
                 "sell"
@@ -78,7 +78,7 @@ pub(super) fn submit(req_id: u64, order: &Order, units: &OrderUnits, token: &str
             post_only: order.post_only,
             cl_ord_id: &order.cl_ord_id,
             limit_price: json_number(&order.price_text),
-            order_qty: json_number(&units.format_lots(order.quantity)),
+            order_qty: json_number(&units.format_lots(order.live.quantity())),
             token,
         },
     })
@@ -174,7 +174,7 @@ impl KrakenOrders {
             || self
                 .orders
                 .get(cid)
-                .and_then(|o| o.order_id.as_deref())
+                .and_then(|o| o.live.venue())
                 .is_some_and(|bound| bound != id)
             || self.by_order_id.get(id).is_some_and(|bound| bound != cid)
         {
@@ -234,7 +234,7 @@ impl KrakenOrders {
     pub(crate) fn pending_placement_ids(&self) -> Vec<String> {
         self.orders
             .values()
-            .filter(|order| order.placement_sent && order.placing)
+            .filter(|order| !order.live.queued() && !order.live.accepted())
             .map(|order| order.cl_ord_id.clone())
             .collect()
     }
@@ -281,7 +281,7 @@ impl KrakenOrders {
         if !self.orders.contains_key(&cid) {
             return Err(fail(format!("unknown Kraken Futures order {id}")));
         }
-        self.bind_order_id(&cid, id);
+        self.bind_order_id(&cid, id)?;
         // An execution naming both IDs can resolve trades earlier in the stream.
         self.drain_derivatives(events)?;
         if self.execution_blocked() {
@@ -333,7 +333,7 @@ impl KrakenOrders {
                     .units
                     .quantity_to_lots(qty)
                     .map_err(|e| fail(e.to_string()))?;
-                let side = match order.side {
+                let side = match order.live.side() {
                     Side::Buy => "buy",
                     Side::Sell => "sell",
                 };
@@ -377,43 +377,27 @@ impl KrakenOrders {
                 )
             }
             "expired" | "canceled" => {
-                if !order.accepted
+                if !order.live.accepted()
                     && item
                         .reason
                         .as_deref()
                         .is_some_and(|reason| failure(reason) == Failure::PostOnly)
                 {
-                    let order = self.remove_order(cid).unwrap();
-                    return Ok(vec![stamp.event(OrderEvent::Rejected {
-                        timestamp: stamp.timestamp(),
-                        internal_order_id: order.internal_order_id,
-                        reason: RejectReason::PostOnlyWouldCross(item.reason.unwrap()),
-                        transaction_hash: None,
-                    })]);
+                    return self.reject_order(
+                        cid,
+                        RejectReason::PostOnlyWouldCross(item.reason.unwrap()),
+                        stamp,
+                    );
                 }
                 let venue_filled = match item.cum_qty {
-                    None => order.filled,
+                    None => order.live.executed(),
                     Some(0.) => 0,
                     Some(q) => self
                         .units
                         .quantity_to_lots(q)
                         .map_err(|e| fail(e.to_string()))?,
                 };
-                let kind = if item.exec_type == "expired" {
-                    EndKind::Expired
-                } else {
-                    EndKind::Cancelled {
-                        requested: order.cancel != CancelState::None,
-                    }
-                };
-                self.mark_ending(
-                    cid,
-                    Ending {
-                        kind,
-                        venue_filled,
-                        at: stamp,
-                    },
-                )
+                self.mark_ending(cid, venue_filled, stamp, item.exec_type == "expired")
             }
             other => Err(fail(format!("unexpected Kraken Futures execution {other}"))),
         }
@@ -446,7 +430,7 @@ impl KrakenOrders {
                 pending.candidates.retain(|cid| {
                     self.orders
                         .get(cid)
-                        .is_some_and(|order| order.placing && order.order_id.is_none())
+                        .is_some_and(|order| !order.live.accepted() && order.live.venue().is_none())
                 });
                 if pending.candidates.is_empty() {
                     return Err(ExecutionError::new(format!(

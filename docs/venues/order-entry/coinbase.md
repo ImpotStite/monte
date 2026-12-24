@@ -78,7 +78,7 @@ Shutdown:
 | Condition | Severity | Behavior |
 | --- | --- | --- |
 | **HTTP 429** | Backoff | `RejectReason::RateLimited` → strategy rate-limit backoff |
-| **Dropped/silent `user` WS (60 s) or `sequence_num` gap** | Recoverable | Reconnects WS, cancels open orders on `product_id`, settles acknowledged orders via `orders/historical/{id}` and unacknowledged via `orders/historical/batch` (`NotSent` after deadline), and verifies base balance matches `initial_base + net_filled` |
+| **Dropped/silent `user` WS (60 s) or `sequence_num` gap** | Recoverable | Reconnects WS, cancels open orders on `product_id`, settles acknowledged orders via `orders/historical/{id}` and unacknowledged via `orders/historical/batch` (stop if still unresolved at the deadline), checks the product has no open orders, and verifies base balance matches `initial_base + net_filled` |
 | **REST 5xx, timeout, or network error** | Recoverable | Triggers the same reconnect and order/balance reconciliation flow |
 | **HTTP 401/403 or `user` WS error frame** | Fatal | REST `batch_cancel` sweep on `product_id` and stop |
 | **Unknown order or fill on `product_id`** | Fatal | REST `batch_cancel` sweep on `product_id` and stop |

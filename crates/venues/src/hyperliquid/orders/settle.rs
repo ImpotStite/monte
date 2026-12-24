@@ -40,6 +40,16 @@ pub(crate) struct GroupPlan {
 }
 
 impl GroupPlan {
+    pub(crate) fn members<'a>(
+        &'a self,
+        orders: &'a HyperliquidOrders,
+    ) -> impl Iterator<Item = &'a monte_core::InternalOrderId> {
+        self.groups
+            .iter()
+            .flat_map(|(_, keys, _)| keys)
+            .map(|key| &orders.orders[key].core.id)
+    }
+
     pub(super) fn terminal(&self, oid: u64) -> Option<TerminalSize> {
         self.groups
             .iter()
@@ -124,7 +134,7 @@ impl HyperliquidOrders {
             .into_iter()
             .map(|key| OrderEvent::Rejected {
                 timestamp: now,
-                internal_order_id: self.remove(key).internal_order_id,
+                internal_order_id: self.remove(key).core.id,
                 reason: RejectReason::NotSent(
                     "Hyperliquid session ended before the order was sent".to_owned(),
                 ),
@@ -273,7 +283,7 @@ impl HyperliquidOrders {
             }
             let mut candidates = group.members.iter().copied().filter(|key| {
                 let order = &self.orders[key];
-                order.placing && order.price == price && order.quantity == size
+                order.placing && order.price == price && order.core.quantity == size
             });
             let Some(key) = candidates.next() else {
                 continue;
@@ -411,7 +421,7 @@ impl HyperliquidOrders {
             // request releases its reservation without claiming any fill.
             for key in keys {
                 let order = self.remove(key);
-                let internal_order_id = order.internal_order_id;
+                let internal_order_id = order.core.id;
                 events.push(VenueEvent::local(
                     if !fully_filled && order.cancel != CancelState::None {
                         OrderEvent::CancelAccepted {
@@ -448,10 +458,14 @@ impl HyperliquidOrders {
                 super::cloid_text(wire)
             ))
         };
-        if updates.len() > keys.len() || keys.iter().any(|k| self.orders[k].side != first.side) {
+        if updates.len() > keys.len()
+            || keys
+                .iter()
+                .any(|k| self.orders[k].core.side != first.core.side)
+        {
             return Err(conflict());
         }
-        let side = match first.side {
+        let side = match first.core.side {
             Side::Buy => "B",
             Side::Sell => "A",
         };
@@ -470,7 +484,7 @@ impl HyperliquidOrders {
             let remaining = lots(&row["sz"])?;
             if row["coin"] != self.units.coin
                 || row["side"] != side
-                || remaining > first.quantity
+                || remaining > first.core.quantity
                 || (remaining == 0) != (update["status"] == "filled")
                 || !matches!(
                     update["status"].as_str(),
@@ -490,7 +504,7 @@ impl HyperliquidOrders {
                 if other["status"] != update["status"]
                     || order["coin"] != self.units.coin
                     || order["side"] != side
-                    || lots(&order["origSz"])? != first.quantity
+                    || lots(&order["origSz"])? != first.core.quantity
                     || lots(&order["sz"])? != remaining
                 {
                     return Err(conflict());
@@ -498,7 +512,7 @@ impl HyperliquidOrders {
             }
             let mut progress = FillProgress::default();
             progress
-                .observe(first.quantity, first.quantity - remaining, true)
+                .observe(first.core.quantity, first.core.quantity - remaining, true)
                 .map_err(|_| conflict())?;
             let mut distinct = std::collections::BTreeMap::new();
             for fill in self.parked_fills.iter().filter(|f| f["oid"] == oid) {
@@ -511,8 +525,8 @@ impl HyperliquidOrders {
                     || fill["side"] != side
                     || size == 0
                     || price <= 0.0
-                    || (first.side == Side::Buy && price > limit)
-                    || (first.side == Side::Sell && price < limit)
+                    || (first.core.side == Side::Buy && price > limit)
+                    || (first.core.side == Side::Sell && price < limit)
                 {
                     return Err(conflict());
                 }
@@ -524,7 +538,7 @@ impl HyperliquidOrders {
                 let trade = GroupFill {
                     candidates: keys
                         .iter()
-                        .map(|k| self.orders[k].internal_order_id.clone())
+                        .map(|k| self.orders[k].core.id.clone())
                         .collect(),
                     venue_order_id: oid.to_string().into(),
                     fill_id: tid.to_string(),
@@ -533,7 +547,7 @@ impl HyperliquidOrders {
                         Some(false) => FillLiquidity::Passive,
                         None => FillLiquidity::Unknown,
                     },
-                    side: first.side,
+                    side: first.core.side,
                     price,
                     quantity: decimal("sz")?,
                     fee_quote: decimal("fee")?,
@@ -554,7 +568,7 @@ impl HyperliquidOrders {
                 }
                 distinct.insert(tid, recovered);
                 progress
-                    .execute(first.quantity, size)
+                    .execute(first.core.quantity, size)
                     .map_err(|_| conflict())?;
             }
             group.trades.extend(distinct.into_values());
@@ -562,7 +576,7 @@ impl HyperliquidOrders {
                 group.orders.insert(
                     oid,
                     TerminalSize {
-                        quantity: first.quantity,
+                        quantity: first.core.quantity,
                         executed: progress.executed(),
                     },
                 );
@@ -622,9 +636,9 @@ impl HyperliquidOrders {
     /// A sent placement or modify can still arrive. A terminal update
     /// waiting for its last fill also needs reconciliation before restart.
     pub(crate) fn has_unresolved_transmission(&self) -> bool {
-        self.orders
-            .values()
-            .any(|order| order.placement_sent && (!order.accepted || order.ending.is_some()))
+        self.orders.values().any(|order| {
+            order.placement_sent && (order.core.venue().is_none() || order.ending.is_some())
+        })
     }
 
     /// A shared wire cloid can represent several unanswered modifies.
@@ -637,14 +651,14 @@ impl HyperliquidOrders {
                 let order = &self.orders[&key];
                 format!(
                     "{} (cloid {}, oid {}, {} {:?} {} at {}, submitted {} ms)",
-                    order.internal_order_id,
+                    order.core.id,
                     super::cloid_text(order.wire_cloid),
                     order
                         .oid
                         .map_or_else(|| "unknown".to_owned(), |oid| oid.to_string()),
                     self.units.coin,
-                    order.side,
-                    self.units.quantity_text(order.quantity),
+                    order.core.side,
+                    self.units.quantity_text(order.core.quantity),
                     order.price,
                     order.submitted_ms
                 )

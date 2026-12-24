@@ -1,11 +1,12 @@
 //! Private WebSocket `order` / `execution` stream handling, fee currency
 //! conversion, error code classification, and REST response parsers.
 
-use super::{BybitOrders, PendingTerminal, QueuedCancel, TerminalKind, qty_eps};
+use super::{BybitOrders, QueuedCancel};
 use crate::bybit::Category;
+use crate::recovery::live::Execution;
 use crate::worker::{Stamp, VenueEvent};
-use monte_core::{InternalOrderId, Side, Timestamp, VenueOrderId};
-use monte_execution::{ExecutionError, FillLiquidity, OrderEvent, RejectReason};
+use monte_core::{InternalOrderId, Side, Timestamp};
+use monte_execution::{ExecutionError, FillLiquidity, RejectReason};
 use serde_json::Value;
 
 impl BybitOrders {
@@ -47,30 +48,34 @@ impl BybitOrders {
         let order_id = non_empty_str(&item["orderId"]);
         let order_link_id = non_empty_str(&item["orderLinkId"]);
         let status = item["orderStatus"].as_str().unwrap_or("");
+        let cancel_type = item["cancelType"].as_str().unwrap_or("");
+        let reject_reason = item["rejectReason"].as_str().unwrap_or("");
+        let stamp = Stamp::from_ms(parse_u64_field(&item["updatedTime"]), now);
+        let active = matches!(status, "New" | "PartiallyFilled" | "Untriggered");
+        let qty_step = self.units.qty_step.value();
+        let cumulative = || match non_empty_str(&item["cumExecQty"]) {
+            Some(text) => crate::recovery::driver::size(
+                text.parse()
+                    .map_err(|_| ExecutionError::new("invalid Bybit cumExecQty"))?,
+                qty_step,
+            ),
+            None if active || status == "Rejected" => Ok(0),
+            None => Err(ExecutionError::new("missing Bybit terminal cumExecQty")),
+        };
         let Some(internal_order_id) = self.lookup_order(order_link_id, order_id) else {
-            if self.is_recently_rejected(order_link_id, order_id)
-                && matches!(
-                    status,
-                    "New" | "PartiallyFilled" | "Untriggered" | "Filled" | "PartiallyFilledCanceled"
-                )
+            if let Some(closed) = order_link_id
+                .and_then(|id| self.recently_closed.get(id))
+                .or_else(|| order_id.and_then(|id| self.recently_closed.get(id)))
             {
-                return Err(ExecutionError::new(format!(
-                    "Bybit reported live/filled status {status:?} for locally rejected order (orderId={order_id:?}, orderLinkId={order_link_id:?})"
-                )));
-            }
-            if self.is_recently_closed(order_link_id, order_id) {
-                return Ok(());
+                return closed.check(active, cumulative()?, stamp);
             }
             return Err(ExecutionError::new(format!(
                 "Bybit order update for unknown order (orderId={order_id:?}, orderLinkId={order_link_id:?})"
             )));
         };
         if let Some(order_id) = order_id {
-            self.bind_order_id(&internal_order_id, order_id);
+            self.bind_order_id(&internal_order_id, order_id)?;
         }
-        let cancel_type = item["cancelType"].as_str().unwrap_or("");
-        let reject_reason = item["rejectReason"].as_str().unwrap_or("");
-        let cum_exec_qty = parse_f64_or_zero(&item["cumExecQty"]);
         let stamp = Stamp::from_ms(
             parse_u64_field(&item["updatedTime"]).or_else(|| parse_u64_field(&item["createdTime"])),
             now,
@@ -83,71 +88,56 @@ impl BybitOrders {
             )));
         }
 
+        let Some(order) = self.orders.get_mut(&internal_order_id) else {
+            return Ok(());
+        };
+        let accepted = order.live.accepted();
+        let client = &order.order_link_id;
         match status {
-            "New" | "PartiallyFilled" => {
-                self.accept_if_needed(&internal_order_id, stamp, events);
-            }
-            "Filled" => {
-                self.accept_if_needed(&internal_order_id, stamp, events);
-                self.set_terminal(
-                    &internal_order_id,
-                    TerminalKind::Filled,
-                    cum_exec_qty,
-                    stamp,
-                    events,
-                );
-            }
-            "Cancelled" | "PartiallyFilledCanceled" | "Deactivated" => {
-                let Some(order) = self.orders.get(&internal_order_id) else {
-                    return Ok(());
-                };
-                let eps = qty_eps(order.qty);
-                if !order.accepted
-                    && cum_exec_qty <= eps
+            "New"
+            | "PartiallyFilled"
+            | "Filled"
+            | "Cancelled"
+            | "PartiallyFilledCanceled"
+            | "Deactivated" => {
+                let cumulative = cumulative()?;
+                if !active
+                    && !accepted
+                    && cumulative == 0
                     && reject_reason == "EC_PostOnlyWillTakeLiquidity"
                 {
-                    self.close_order(&internal_order_id);
-                    events.push(stamp.event(OrderEvent::Rejected {
-                        timestamp: stamp.timestamp(),
-                        internal_order_id,
-                        reason: RejectReason::PostOnlyWouldCross(reject_reason.to_owned()),
-                        transaction_hash: None,
-                    }));
-                    return Ok(());
-                }
-                let kind = if order.cancel_requested {
-                    TerminalKind::Canceled
+                    order.live.reject(
+                        RejectReason::PostOnlyWouldCross(reject_reason.to_owned()),
+                        stamp,
+                        events,
+                    )?;
                 } else {
-                    TerminalKind::Expired
-                };
-                if cum_exec_qty > eps {
-                    self.accept_if_needed(&internal_order_id, stamp, events);
+                    let acknowledge = active || cumulative > 0 || status == "Filled";
+                    order.live.report(
+                        client,
+                        cumulative,
+                        (!active).then_some(stamp),
+                        acknowledge.then_some(stamp),
+                        events,
+                    )?;
                 }
-                self.set_terminal(&internal_order_id, kind, cum_exec_qty, stamp, events);
+                if !active {
+                    order.retry_cancel_on_ack = false;
+                    self.queued_cancels
+                        .retain(|c| c.internal_order_id != internal_order_id);
+                }
+            }
+            "Rejected" if order.live.ioc() && is_ioc_no_fill_reason(reject_reason) => {
+                order.live.report(client, 0, Some(stamp), None, events)?;
             }
             "Rejected" => {
-                let Some(order) = self.orders.get(&internal_order_id) else {
-                    return Ok(());
-                };
-                let is_ioc = order.ioc;
-                self.close_order(&internal_order_id);
-                if is_ioc && is_ioc_no_fill_reason(reject_reason) {
-                    events.push(stamp.event(OrderEvent::Expired {
-                        timestamp: stamp.timestamp(),
-                        internal_order_id,
-                        transaction_hash: None,
-                    }));
-                } else {
-                    events.push(stamp.event(OrderEvent::Rejected {
-                        timestamp: stamp.timestamp(),
-                        internal_order_id,
-                        reason: classify_reject_reason(reject_reason),
-                        transaction_hash: None,
-                    }));
-                }
+                order
+                    .live
+                    .reject(classify_reject_reason(reject_reason), stamp, events)?
             }
-            _ => {}
+            _ => return Ok(()),
         }
+        self.after_update(&internal_order_id);
         Ok(())
     }
 
@@ -177,7 +167,7 @@ impl BybitOrders {
                 "Bybit execution missing execId".to_owned(),
             ));
         };
-        if !self.record_exec_id(exec_id) {
+        if self.seen_exec_ids.contains(exec_id) {
             return Ok(());
         }
 
@@ -189,7 +179,7 @@ impl BybitOrders {
             )));
         };
         if let Some(order_id) = order_id {
-            self.bind_order_id(&internal_order_id, order_id);
+            self.bind_order_id(&internal_order_id, order_id)?;
         }
 
         let price = parse_positive_f64_field(&item["execPrice"], "execPrice")?;
@@ -204,50 +194,45 @@ impl BybitOrders {
             None => FillLiquidity::Unknown,
         };
         let fallback_side = match self.orders.get(&internal_order_id) {
-            Some(order) => order.side,
+            Some(order) => order.live.side(),
             None => return Ok(()),
         };
         let side = match item["side"].as_str() {
             Some("Buy") => Side::Buy,
             Some("Sell") => Side::Sell,
-            _ => fallback_side,
+            None => fallback_side,
+            Some(_) => return Err(ExecutionError::new("invalid Bybit execution side")),
         };
 
         let (fee_quote, base_fee_deducted) =
             self.compute_fee_quote(side, price, quantity, raw_fee, fee_currency, fee_rate);
 
         let stamp = Stamp::from_ms(parse_u64_field(&item["execTime"]), now);
-        self.accept_if_needed(&internal_order_id, stamp, events);
-
-        let left_book = {
-            let Some(order) = self.orders.get_mut(&internal_order_id) else {
-                return Ok(());
-            };
-            order.filled_qty += quantity;
-            match side {
-                Side::Buy => self.position_delta += quantity - base_fee_deducted,
-                Side::Sell => self.position_delta -= quantity,
-            }
-            order.filled_qty + qty_eps(order.qty) >= order.qty
-        };
-        if left_book {
-            self.close_order(&internal_order_id);
+        let steps = crate::recovery::driver::size(quantity, self.units.qty_step.value())?;
+        let order = self
+            .orders
+            .get_mut(&internal_order_id)
+            .expect("order looked up above");
+        order.live.execute(
+            &order.order_link_id,
+            Execution {
+                id: exec_id.to_owned(),
+                steps,
+                side,
+                price,
+                quantity,
+                liquidity,
+                fee_quote,
+                at: stamp,
+            },
+            events,
+        )?;
+        self.record_exec_id(exec_id);
+        match side {
+            Side::Buy => self.position_delta += quantity - base_fee_deducted,
+            Side::Sell => self.position_delta -= quantity,
         }
-        events.push(stamp.event(OrderEvent::Filled {
-            timestamp: stamp.timestamp(),
-            internal_order_id: internal_order_id.clone(),
-            fill_id: exec_id.to_owned(),
-            liquidity,
-            side,
-            price,
-            quantity,
-            fee_quote,
-            transaction_hash: None,
-            left_book,
-        }));
-        if !left_book {
-            self.finish_if_ready(&internal_order_id, events);
-        }
+        self.after_update(&internal_order_id);
         Ok(())
     }
 
@@ -288,143 +273,20 @@ impl BybitOrders {
         }
     }
 
-    fn accept_if_needed(
-        &mut self,
-        internal_order_id: &InternalOrderId,
-        stamp: Stamp,
-        events: &mut Vec<VenueEvent>,
-    ) {
-        let Some(order) = self.orders.get_mut(internal_order_id) else {
+    fn after_update(&mut self, id: &InternalOrderId) {
+        let Some(order) = self.orders.get_mut(id) else {
             return;
         };
-        if order.accepted {
-            return;
-        }
-        order.accepted = true;
-        let venue_order_id = VenueOrderId::from(
-            order
-                .order_id
-                .clone()
-                .unwrap_or_else(|| order.order_link_id.clone()),
-        );
-        events.push(stamp.event(OrderEvent::Accepted {
-            timestamp: stamp.timestamp(),
-            internal_order_id: internal_order_id.clone(),
-            venue_order_id,
-            transaction_hash: None,
-        }));
-        if order.retry_cancel_on_ack {
-            order.retry_cancel_on_ack = false;
+        if order.live.complete() {
+            self.close_order(id);
+        } else if order.live.accepted() && std::mem::take(&mut order.retry_cancel_on_ack) {
             self.queued_cancels.push_back(QueuedCancel {
-                internal_order_id: internal_order_id.clone(),
+                internal_order_id: id.clone(),
                 order_link_id: order.order_link_id.clone(),
-                order_id: order.order_id.clone(),
+                order_id: order.live.venue().map(str::to_owned),
                 sent_before_ack: false,
             });
         }
-    }
-
-    fn set_terminal(
-        &mut self,
-        internal_order_id: &InternalOrderId,
-        kind: TerminalKind,
-        cum_exec_qty: f64,
-        stamp: Stamp,
-        events: &mut Vec<VenueEvent>,
-    ) {
-        let Some(order) = self.orders.get_mut(internal_order_id) else {
-            return;
-        };
-        // This report may also be the first acknowledgment, which queues
-        // an early cancel retry. Nothing is left to cancel.
-        order.retry_cancel_on_ack = false;
-        self.queued_cancels
-            .retain(|cancel| &cancel.internal_order_id != internal_order_id);
-        order.pending_terminal = Some(PendingTerminal {
-            kind,
-            cum_exec_qty,
-            stamp,
-        });
-        self.finish_if_ready(internal_order_id, events);
-    }
-
-    fn finish_if_ready(
-        &mut self,
-        internal_order_id: &InternalOrderId,
-        events: &mut Vec<VenueEvent>,
-    ) {
-        let ready = {
-            let Some(order) = self.orders.get(internal_order_id) else {
-                return;
-            };
-            let Some(terminal) = order.pending_terminal.as_ref() else {
-                return;
-            };
-            if order.filled_qty + qty_eps(terminal.cum_exec_qty.max(order.qty))
-                < terminal.cum_exec_qty
-            {
-                // Wait for the missing execution messages to arrive before closing.
-                return;
-            }
-            let dust_remaining = order.filled_qty + qty_eps(order.qty) < order.qty;
-            (terminal.kind, terminal.stamp, dust_remaining)
-        };
-        self.close_order(internal_order_id);
-        let (kind, stamp, dust_remaining) = ready;
-        match kind {
-            TerminalKind::Filled => {
-                // If Bybit marked the order Filled with an untradeable dust
-                // remainder so no fill set `left_book = true`, expire the
-                // remainder so OrderManager closes the order cleanly.
-                if dust_remaining {
-                    events.push(stamp.event(OrderEvent::Expired {
-                        timestamp: stamp.timestamp(),
-                        internal_order_id: internal_order_id.clone(),
-                        transaction_hash: None,
-                    }));
-                }
-            }
-            TerminalKind::Canceled => {
-                events.push(stamp.event(OrderEvent::CancelAccepted {
-                    timestamp: stamp.timestamp(),
-                    internal_order_id: internal_order_id.clone(),
-                    transaction_hash: None,
-                }));
-            }
-            TerminalKind::Expired => {
-                events.push(stamp.event(OrderEvent::Expired {
-                    timestamp: stamp.timestamp(),
-                    internal_order_id: internal_order_id.clone(),
-                    transaction_hash: None,
-                }));
-            }
-        }
-    }
-
-    /// Settle an unacknowledged order that Bybit has no record of during
-    /// reconnect recovery: its placement never landed.
-    pub(crate) fn settle_never_landed(
-        &mut self,
-        internal_order_id: &InternalOrderId,
-        now: Timestamp,
-        events: &mut Vec<VenueEvent>,
-    ) -> Result<(), ExecutionError> {
-        let Some(order) = self.orders.get(internal_order_id) else {
-            return Ok(());
-        };
-        if order.accepted || order.filled_qty > qty_eps(order.qty) {
-            return Err(ExecutionError::new(format!(
-                "Bybit recovery cannot find acknowledged order {internal_order_id}"
-            )));
-        }
-        self.close_order(internal_order_id);
-        events.push(VenueEvent::local(OrderEvent::Rejected {
-            timestamp: now,
-            internal_order_id: internal_order_id.clone(),
-            reason: RejectReason::NotSent("order not found on Bybit after reconnect".to_owned()),
-            transaction_hash: None,
-        }));
-        Ok(())
     }
 
     fn matches_market(&self, item: &Value) -> bool {

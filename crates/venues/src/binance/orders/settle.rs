@@ -1,19 +1,10 @@
 //! Reconnect settlement: applying REST trade history and order status reads to
 //! reconcile any fills or cancellations missed while disconnected.
 
-use super::{BinanceOrders, CancelState, EventResult, RestTrade};
+use super::{BinanceOrders, CancelState, EventResult, RestOrderStatus, RestTrade};
 use crate::worker::{Stamp, VenueEvent};
 use monte_core::{InternalOrderId, Timestamp};
-use monte_execution::{OrderEvent, RejectReason};
-
-#[derive(Clone, Debug)]
-pub(crate) struct RestOrderStatus {
-    pub(crate) order_id: u64,
-    pub(crate) status: String,
-    pub(crate) update_time_ms: Option<u64>,
-    /// The order's total quantity (`origQty`) as Binance has it now.
-    pub(crate) orig_qty: Option<String>,
-}
+use monte_execution::ExecutionError;
 
 impl BinanceOrders {
     /// Apply trades fetched from `/api/v3/myTrades` or `/fapi/v1/userTrades`
@@ -55,7 +46,7 @@ impl BinanceOrders {
         internal_order_id: &InternalOrderId,
         status: &RestOrderStatus,
         now_ns: Timestamp,
-    ) -> (InternalOrderId, Vec<VenueEvent>) {
+    ) -> Result<(InternalOrderId, Vec<VenueEvent>), ExecutionError> {
         self.record_rest_order_id(internal_order_id, status.order_id);
         let orig_qty = status
             .orig_qty
@@ -64,9 +55,9 @@ impl BinanceOrders {
         let applied = orig_qty.is_some_and(|total| {
             self.orders
                 .get(internal_order_id)
-                .is_some_and(|parent| total > parent.quantity_steps)
+                .is_some_and(|parent| total > parent.live.quantity())
         });
-        match self.in_flight_modify_child(internal_order_id) {
+        let (owner, events) = match self.in_flight_modify_child(internal_order_id) {
             Some(child_id) if applied => {
                 let stamp = Stamp::from_ms(status.update_time_ms, now_ns);
                 let events = self.transfer_modified_order(
@@ -76,162 +67,43 @@ impl BinanceOrders {
                     orig_qty,
                     stamp,
                 );
-                (child_id, events)
+                if self.orders[&child_id].live.accepted() {
+                    (child_id, events)
+                } else {
+                    (internal_order_id.clone(), events)
+                }
             }
             _ => (internal_order_id.clone(), Vec::new()),
-        }
+        };
+        self.orders
+            .get_mut(&owner)
+            .ok_or_else(|| ExecutionError::new("unknown REST order"))?
+            .observe_rest(status)?;
+        Ok((owner, events))
     }
 
-    /// Close one open order based on its REST status after cancel-all and trade
-    /// settlement. `None` means Binance reported `-2013 Order does not exist`
-    /// (never reached the matching engine).
+    /// Close one open order based on its REST status after cancel-all and trade settlement.
     pub(crate) fn settle_order(
         &mut self,
         internal_order_id: &InternalOrderId,
-        rest_status: Option<&RestOrderStatus>,
+        info: &RestOrderStatus,
         now_ns: Timestamp,
     ) -> Vec<VenueEvent> {
         let mut events = Vec::new();
-        let (parent_cloid, already_terminal, pending_child) = {
-            let Some(order) = self.orders.get(internal_order_id) else {
-                return events;
-            };
-            (
-                order.client_order_id.clone(),
-                order.terminal,
-                order.pending_replace.clone(),
-            )
-        };
-
-        let mut child_reject_reason = None;
-        if already_terminal {
-            // `settle_trades` may have just filled the parent before we got
-            // here; still reject any unaccepted in-place USD-M child.
-            if pending_child.is_some() {
-                child_reject_reason = Some(RejectReason::ReplacedOrderGone);
-            }
-        } else {
-            let order = self.orders.get_mut(internal_order_id).expect("checked above");
-            match rest_status {
-                None => {
-                    // Never reached Binance.
-                    order.terminal = true;
-                    order.rejected = true;
-                    order.pending_replace = None;
-                    events.push(VenueEvent::local(OrderEvent::Rejected {
-                        timestamp: now_ns,
-                        internal_order_id: internal_order_id.clone(),
-                        reason: RejectReason::NotSent("order not found after reconnect".to_owned()),
-                        transaction_hash: None,
-                    }));
-                    child_reject_reason = Some(RejectReason::ReplacedOrderGone);
-                }
-                Some(info) => {
-                    let stamp = Stamp::from_ms(info.update_time_ms, now_ns);
-                    match info.status.as_str() {
-                        "FILLED" => {
-                            // Trade settlement ran first, so a fill that
-                            // completed the order already ended it. Reaching
-                            // here, no fill said so (a modify the reconnect
-                            // hid shrank the order), and nothing else will:
-                            // end it now.
-                            order.terminal = true;
-                            order.ending = None;
-                            let had_cancel =
-                                order.cancel != CancelState::None || order.pending_replace.is_some();
-                            order.pending_replace = None;
-                            let event = if had_cancel {
-                                OrderEvent::CancelAccepted {
-                                    timestamp: stamp.timestamp(),
-                                    internal_order_id: internal_order_id.clone(),
-                                    transaction_hash: None,
-                                }
-                            } else {
-                                OrderEvent::Expired {
-                                    timestamp: stamp.timestamp(),
-                                    internal_order_id: internal_order_id.clone(),
-                                    transaction_hash: None,
-                                }
-                            };
-                            events.push(stamp.event(event));
-                            child_reject_reason = Some(RejectReason::NotSent(
-                                "modify interrupted by reconnect".to_owned(),
-                            ));
-                        }
-                        "CANCELED" => {
-                            order.terminal = true;
-                            let had_cancel =
-                                order.cancel != CancelState::None || order.pending_replace.is_some();
-                            order.pending_replace = None;
-                            let event = if had_cancel {
-                                OrderEvent::CancelAccepted {
-                                    timestamp: stamp.timestamp(),
-                                    internal_order_id: internal_order_id.clone(),
-                                    transaction_hash: None,
-                                }
-                            } else {
-                                OrderEvent::Expired {
-                                    timestamp: stamp.timestamp(),
-                                    internal_order_id: internal_order_id.clone(),
-                                    transaction_hash: None,
-                                }
-                            };
-                            events.push(stamp.event(event));
-                            child_reject_reason = Some(RejectReason::NotSent(
-                                "modify interrupted by reconnect".to_owned(),
-                            ));
-                        }
-                        "EXPIRED" | "EXPIRED_IN_MATCH" => {
-                            order.terminal = true;
-                            order.pending_replace = None;
-                            events.push(stamp.event(OrderEvent::Expired {
-                                timestamp: stamp.timestamp(),
-                                internal_order_id: internal_order_id.clone(),
-                                transaction_hash: None,
-                            }));
-                            child_reject_reason = Some(RejectReason::NotSent(
-                                "modify interrupted by reconnect".to_owned(),
-                            ));
-                        }
-                        "REJECTED" => {
-                            order.terminal = true;
-                            order.rejected = true;
-                            order.pending_replace = None;
-                            events.push(stamp.event(OrderEvent::Rejected {
-                                timestamp: stamp.timestamp(),
-                                internal_order_id: internal_order_id.clone(),
-                                reason: RejectReason::VenueError(
-                                    "order rejected by Binance".to_owned(),
-                                ),
-                                transaction_hash: None,
-                            }));
-                            child_reject_reason = Some(RejectReason::ReplacedOrderGone);
-                        }
-                        // Still open (NEW / PARTIALLY_FILLED) — caller will keep polling.
-                        _ => {}
-                    }
-                }
-            }
-        }
-
-        if let (Some(child_id), Some(reason)) = (pending_child, child_reject_reason) {
-            if let Some(parent) = self.orders.get_mut(internal_order_id) {
-                parent.pending_replace = None;
-            }
-            if let Some(child) = self.orders.get_mut(&child_id)
-                && !child.terminal
-                && !child.accepted
-                && child.client_order_id == parent_cloid
-            {
-                child.terminal = true;
-                child.rejected = true;
-                events.push(VenueEvent::local(OrderEvent::Rejected {
-                    timestamp: now_ns,
-                    internal_order_id: child_id,
-                    reason,
-                    transaction_hash: None,
-                }));
-            }
+        let pending = self
+            .orders
+            .get(internal_order_id)
+            .is_some_and(|o| o.cancel != CancelState::None);
+        if let Err(error) = super::Order::settle_order(
+            &mut self.orders,
+            internal_order_id,
+            info,
+            pending,
+            Stamp::from_ms(info.update_time_ms, now_ns),
+            Stamp::Local(now_ns),
+            &mut events,
+        ) {
+            self.needs_recovery = Some(error.to_string());
         }
         events
     }

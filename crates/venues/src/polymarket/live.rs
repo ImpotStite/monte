@@ -411,7 +411,7 @@ impl PolymarketWorker {
                 SessionEnd::Disconnected(reason) => {
                     eprintln!("{VENUE_NAME}: User WS disconnected ({reason}); recovering");
                     self.untimed.drain(&output);
-                    match self.recover(&mut commands, &output).await {
+                    match self.recover(&mut commands, &mut output).await {
                         Ok(Some(new_socket)) => {
                             socket = new_socket;
                         }
@@ -697,7 +697,7 @@ impl PolymarketWorker {
             Ok(resp) => {
                 self.untimed
                     .sent(output, [&internal_id], send_start, Some(send_done));
-                let events = self.tracker.on_post_order_response(&request, resp);
+                let events = self.tracker.on_post_order_response(&request, resp)?;
                 output.emit_all(events);
                 Ok(None)
             }
@@ -894,6 +894,7 @@ impl PolymarketWorker {
         &mut self,
         output: &WorkerOutput,
         cancel_sent: &mut bool,
+        recovery: &mut crate::recovery::native::Recovery,
     ) -> Result<Option<String>, ExecutionError> {
         let market = &self.info.definition.condition_id;
         let token = &self.info.definition.token_id;
@@ -939,7 +940,7 @@ impl PolymarketWorker {
             };
             output.emit_all(
                 self.tracker
-                    .reconcile_order_status(&venue_id, record.as_ref()),
+                    .reconcile_order_status(&venue_id, record.as_ref())?,
             );
         }
 
@@ -959,15 +960,14 @@ impl PolymarketWorker {
             )));
         }
 
-        // Verify that an ambiguous submission left no live orders before
-        // reporting it as NotSent.
-        if self.pending_ambiguous_submit.is_some() {
+        // Even a successful cancel can race a placement on the old socket.
+        {
             match self.rest.get_open_orders(Some(market), Some(token)).await {
                 Ok(open) if open.is_empty() => {}
                 Ok(open) => {
                     *cancel_sent = false;
                     return Ok(Some(format!(
-                        "Polymarket reconnect still sees {} live venue order(s) after ambiguous submit",
+                        "Polymarket reconnect still sees {} live venue order(s) after cancellation",
                         open.len()
                     )));
                 }
@@ -988,7 +988,20 @@ impl PolymarketWorker {
             Err(err) => return Ok(Some(format!("Polymarket reconnect balance read: {err}"))),
         };
         let expected_balance = self.starting_balance + self.tracker.session_net_fill_qty();
-        if (actual_balance - expected_balance).abs() <= BALANCE_TOLERANCE {
+        if !recovery.orders_ready(self.tracker.exposure()?)? {
+            return Ok(Some("Polymarket recovery still owes order events".into()));
+        }
+        let book = crate::recovery::native::Book::swept(
+            self.tracker.has_open_orders() || self.tracker.oldest_failed_trade().is_some(),
+        );
+        if recovery.balance(
+            book,
+            "shares",
+            Ok(actual_balance),
+            expected_balance,
+            BALANCE_TOLERANCE,
+            false,
+        )? {
             return Ok(None);
         }
         Ok(Some(format!(
@@ -999,18 +1012,29 @@ impl PolymarketWorker {
     async fn recover(
         &mut self,
         commands: &mut mpsc::Receiver<WorkerCommand>,
-        output: &WorkerOutput,
+        output: &mut WorkerOutput,
     ) -> Result<Option<Socket>, ExecutionError> {
         // Cancel resting orders on this market and poll until all fills, order
         // states, and on-chain CONDITIONAL balances settle.
         let mut settle_deadline = self.settlement_deadline(Instant::now() + self.limits.settle);
         let mut cancel_sent = false;
+        // The worker may extend settlement only for a failed trade. Its
+        // ordinary deadline still bounds every other retry.
+        let mut recovery = crate::recovery::native::Recovery::new(
+            VENUE_NAME,
+            settle_deadline + FAILED_SETTLEMENT_GRACE,
+            true,
+        )?;
+        recovery.watch(output, self.tracker.exposure()?);
 
         loop {
             if drain_commands_during_recovery(commands, output, VENUE_NAME) {
                 return Ok(None);
             }
-            let Some(reason) = self.poll_settlement(output, &mut cancel_sent).await? else {
+            let Some(reason) = self
+                .poll_settlement(output, &mut cancel_sent, &mut recovery)
+                .await?
+            else {
                 break;
             };
             settle_deadline = self.settlement_deadline(settle_deadline);
@@ -1064,11 +1088,15 @@ impl PolymarketWorker {
         };
 
         // A User WS reconnect does not reset the API key's heartbeat.
-        self.refresh_heartbeat().await.map_err(ExecutionError::new)?;
+        self.refresh_heartbeat()
+            .await
+            .map_err(ExecutionError::new)?;
+        recovery.armed()?;
         if drain_commands_during_recovery(commands, output, VENUE_NAME) {
             return Ok(None);
         }
 
+        recovery.drained()?;
         Ok(Some(socket))
     }
 

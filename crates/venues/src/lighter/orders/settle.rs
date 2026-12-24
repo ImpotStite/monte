@@ -36,7 +36,7 @@ impl LighterOrders {
                 let order = self.remove(index);
                 events.push(OrderEvent::Rejected {
                     timestamp: now,
-                    internal_order_id: order.internal_order_id,
+                    internal_order_id: order.core.id,
                     reason: RejectReason::Reconnecting(
                         "Lighter connection lost before the order was sent".to_owned(),
                     ),

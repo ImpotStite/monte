@@ -431,9 +431,14 @@ impl Session {
                 );
                 match resp {
                     Ok(Ok(ack)) => {
-                        let events =
-                            self.orders
-                                .on_submit_ack(&req.internal_order_id, &ack, send_done_ts);
+                        let events = match self.orders.on_submit_ack(
+                            &req.internal_order_id,
+                            &ack,
+                            send_done_ts,
+                        ) {
+                            Ok(events) => events,
+                            Err(error) => return Some(fatal(error)),
+                        };
                         for ev in events {
                             self.output.emit(ev);
                         }

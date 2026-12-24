@@ -36,8 +36,9 @@ impl HyperliquidOrders {
                 order.placement_sent
                     && order.placing
                     && order.oid.is_none()
-                    && !order.accepted
-                    && order.filled == 0
+                    && order.core.venue().is_none()
+                    && order.core.fills.executed() == 0
+                    && !order.core.fills.missing()
                     && order.ending.is_none()
                     && order.wire_cloid == *key
                     && !self.groups.contains_key(key)
@@ -101,7 +102,7 @@ impl HyperliquidOrders {
         keys.iter()
             .map(|key| OrderEvent::Rejected {
                 timestamp: now,
-                internal_order_id: self.remove(*key).internal_order_id,
+                internal_order_id: self.remove(*key).core.id,
                 reason: RejectReason::Reconnecting(
                     "Hyperliquid invalidated placement nonce during recovery".to_owned(),
                 ),

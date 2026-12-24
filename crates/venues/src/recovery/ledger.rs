@@ -2,6 +2,8 @@
 //! evidence goes through the same transitions, including duplicate reports.
 
 use super::*;
+mod keep;
+pub(crate) mod live;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Order {
@@ -30,18 +32,18 @@ pub(crate) enum OrderState {
 }
 
 impl Order {
-    pub(super) fn venue(&self) -> Option<&VenueOrderId> {
+    pub(crate) fn venue(&self) -> Option<&VenueOrderId> {
         match &self.state {
             OrderState::Accepted(venue) | OrderState::Closed { venue, .. } => Some(venue),
             _ => None,
         }
     }
 
-    pub(super) fn active(&self) -> bool {
+    pub(crate) fn active(&self) -> bool {
         matches!(self.state, OrderState::Uncertain | OrderState::Accepted(_))
     }
 
-    fn accounted(&self) -> bool {
+    pub(crate) fn accounted(&self) -> bool {
         match self.state {
             OrderState::Queued | OrderState::Rejected => true,
             OrderState::Closed { .. } => Some(self.fills.executed()) == self.fills.total(),
@@ -49,7 +51,11 @@ impl Order {
         }
     }
 
-    fn accept(&mut self, venue: &VenueOrderId, out: &mut Vec<Action>) -> Result<(), &'static str> {
+    pub(crate) fn accept(
+        &mut self,
+        venue: &VenueOrderId,
+        out: &mut Vec<Action>,
+    ) -> Result<(), &'static str> {
         if matches!(self.state, OrderState::Uncertain) {
             self.state = OrderState::Accepted(venue.clone());
             out.push(Action::Accepted(self.id.clone(), venue.clone()));
@@ -59,7 +65,7 @@ impl Order {
         Ok(())
     }
 
-    fn close(
+    pub(crate) fn close(
         &mut self,
         venue: &VenueOrderId,
         total: Option<u64>,
@@ -84,27 +90,39 @@ impl Order {
     // Live trading may already have published the closure before disconnect.
     // In recovery, defer it until the last execution has been published.
     fn finish(&mut self, out: &mut Vec<Action>) {
+        out.extend(self.closure());
+    }
+
+    fn closure(&mut self) -> Option<Action> {
         let OrderState::Closed { published, .. } = &mut self.state else {
-            return;
+            return None;
         };
-        let Some(total) = self.fills.total() else {
-            return;
-        };
+        let total = self.fills.total()?;
         if *published {
-            return;
+            return None;
         }
         if total == self.quantity {
-            if std::mem::take(&mut self.cancel_pending) && self.fills.executed() < total {
-                out.push(Action::Cancel(self.id.clone(), CancelOutcome::PendingFill));
-            }
-        } else if self.fills.executed() == total {
-            *published = true;
-            out.push(if std::mem::take(&mut self.cancel_pending) {
-                Action::Cancel(self.id.clone(), CancelOutcome::Accepted)
-            } else {
-                Action::Expired(self.id.clone())
-            });
+            return (std::mem::take(&mut self.cancel_pending) && self.fills.executed() < total)
+                .then(|| Action::Cancel(self.id.clone(), CancelOutcome::PendingFill));
         }
+        if self.fills.executed() != total {
+            return None;
+        }
+        self.publish_closure()
+    }
+
+    fn publish_closure(&mut self) -> Option<Action> {
+        let OrderState::Closed { published, .. } = &mut self.state else {
+            return None;
+        };
+        if std::mem::replace(published, true) {
+            return None;
+        }
+        Some(if std::mem::take(&mut self.cancel_pending) {
+            Action::Cancel(self.id.clone(), CancelOutcome::Accepted)
+        } else {
+            Action::Expired(self.id.clone())
+        })
     }
 }
 
@@ -139,6 +157,7 @@ impl Bindings {
 
 #[derive(Clone, Default)]
 pub(super) struct Ledger {
+    pub(super) exposure: Option<Box<Exposure>>,
     pub(super) orders: BTreeMap<Id, Order>,
     pub(super) seen: BTreeMap<String, Fill>,
     pending: BTreeMap<VenueOrderId, Vec<VenueFact>>,
@@ -149,6 +168,48 @@ pub(super) struct Ledger {
 }
 
 impl Ledger {
+    // Native trackers own closures. Validate the complete set of survivors
+    // on each read while retaining identity and fill evidence across retries.
+    pub(super) fn resting(
+        &mut self,
+        orders: Vec<Order>,
+        reported: BTreeMap<Id, u64>,
+        executed: BTreeMap<Id, u64>,
+    ) -> Result<bool, &'static str> {
+        let mut next = Self::start(0, &orders, vec![])?;
+        for (id, previous) in &self.orders {
+            if previous.fills.missing()
+                && !next.orders.contains_key(id)
+                && executed.get(id).copied().unwrap_or_default() < previous.fills.reported()
+            {
+                next.orders.insert(id.clone(), previous.clone());
+            }
+        }
+        for order in next.orders.values_mut() {
+            let venue = order.venue().ok_or("unidentified resting order")?;
+            self.bindings.bind(&order.id, venue)?;
+            let old = self
+                .orders
+                .get(&order.id)
+                .map(|o| o.fills)
+                .unwrap_or_default();
+            if old.executed() > order.fills.executed() {
+                return Err("resting order lost executions");
+            }
+            let total = reported
+                .get(&order.id)
+                .copied()
+                .unwrap_or_default()
+                .max(old.reported());
+            order.fills.observe(order.quantity, total, false)?;
+        }
+        self.orders = next.orders;
+        Ok(self
+            .orders
+            .values()
+            .all(|order| !order.ioc && !order.fills.missing()))
+    }
+
     pub(super) fn start(
         position: i128,
         orders: &[Order],
@@ -208,8 +269,6 @@ impl Ledger {
             .orders
             .get_mut(&fill.order)
             .ok_or("unattributed fill")?;
-        let mut fills = order.fills;
-        fills.execute(order.quantity, fill.quantity)?;
         let delta = i128::from(fill.quantity);
         let position = self
             .position
@@ -218,16 +277,9 @@ impl Ledger {
                 Side::Sell => -delta,
             })
             .ok_or("position overflow")?;
-        order.accept(&fill.venue, out)?;
-        order.fills = fills;
+        order.execute(fill, out)?;
         self.position = position;
         self.seen.insert(fill.trade.clone(), fill.clone());
-        out.push(Action::Filled(fill.clone()));
-        if order.fills.executed() == order.quantity {
-            order.close(&fill.venue, Some(order.quantity), out)?;
-        } else {
-            order.finish(out);
-        }
         Ok(true)
     }
 
@@ -323,7 +375,11 @@ impl Ledger {
                 for fact in &facts {
                     match fact {
                         VenueFact::Report { history: true, .. } if owner.is_none() => continue,
-                        VenueFact::Report { cumulative, history, .. } => {
+                        VenueFact::Report {
+                            cumulative,
+                            history,
+                            ..
+                        } => {
                             (*cumulative)?;
                             complete &= *history;
                         }

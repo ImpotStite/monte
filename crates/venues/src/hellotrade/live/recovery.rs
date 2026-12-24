@@ -16,8 +16,7 @@
 //!
 //! A placement still queued when the connection dropped never went out, so it
 //! is rejected at once. One sent but never acknowledged may or may not have
-//! arrived; if the history never shows it, it is rejected, and the position
-//! check covers the case where it filled after all.
+//! arrived. If history never resolves it, the worker stops.
 //!
 //! The order history has lagged the venue by up to about 6 s, which the
 //! settle window ([`RecoveryLimits::settle`]) allows for.
@@ -32,13 +31,13 @@ use crate::hellotrade::orders::{CancelAction, HelloTradeOrders};
 #[cfg(doc)]
 use crate::live_session::RecoveryLimits;
 use crate::live_session::{
-    Interrupt, SessionEnd, Socket, fatal, position_confirmed, post_json, next_recovery_command,
-    retry_until,
+    Interrupt, SessionEnd, Socket, fatal, next_recovery_command, post_json, retry_until,
 };
+use crate::recovery::native::{Book, Recovery};
 use crate::worker::{WorkerCommand, now_timestamp_ns};
 use monte_execution::{ExecutionError, RejectReason};
 use serde_json::Value;
-use std::collections::HashSet;
+
 use std::time::Duration;
 use tokio::time::{Instant, sleep};
 
@@ -176,14 +175,14 @@ impl Session {
             }
         }
         let started = Instant::now();
-        loop {
+        let recovery = loop {
             self.reconnect(started + self.limits.reconnect).await?;
             // Each attempt settles over a window of its own: the cancel-all
             // it just sent takes as long to reach the order history as the
             // first one did.
             let deadline = Instant::now() + self.limits.settle;
             let interrupt = match self.settle(deadline).await {
-                Ok(()) => break,
+                Ok(recovery) => break recovery,
                 Err(interrupt) => interrupt,
             };
             match interrupt {
@@ -193,12 +192,13 @@ impl Session {
                     eprintln!("HelloTrade connection lost again ({reason}); reconnecting");
                 }
             }
-        }
+        };
         // Refuse what queued while reconnecting, as settling refused the rest.
         while let Ok(command) = self.commands.try_recv() {
             self.output.answered_locally(&command);
             self.on_recovery_command(command);
         }
+        recovery.drained().map_err(fatal)?;
         self.last_frame = Instant::now();
         eprintln!(
             "HelloTrade reconnected after {:.1}s; position {}",
@@ -232,60 +232,49 @@ impl Session {
 
     /// Settle the open orders from the order history, then confirm the
     /// position, reading again each poll until `deadline`.
-    async fn settle(&mut self, deadline: Instant) -> Result<(), Interrupt> {
-        // Orders the history has shown: they reached the venue.
-        let mut shown = HashSet::new();
-        while self.orders.has_open_orders() {
-            for id in self.orders.open_orders() {
-                let record = match self.rest.order(id).await {
-                    Ok(Some(record)) => {
-                        shown.insert(id);
-                        record
-                    }
-                    Ok(None) => continue,
-                    Err(error) => {
-                        eprintln!("HelloTrade order history read failed: {error}");
-                        continue;
-                    }
-                };
-                match self.orders.settle(id, &record, now_timestamp_ns()) {
-                    Ok(Some(events)) => self.output.emit_all(events),
-                    Ok(None) => {}
-                    Err(error) => return Err(Interrupt::Failed(error)),
+    async fn settle(&mut self, deadline: Instant) -> Result<Recovery, Interrupt> {
+        let mut recovery = Recovery::new(VENUE, deadline, false).map_err(Interrupt::Failed)?;
+        recovery
+            .run(
+                self,
+                |s| &s.orders.ledger,
+                Self::read_orders,
+                Self::read_account,
+                async |s| s.idle(s.limits.poll).await,
+                Interrupt::Failed,
+            )
+            .await?;
+        Ok(recovery)
+    }
+    async fn read_orders(&mut self) -> Result<(), Interrupt> {
+        for id in self.orders.open_orders() {
+            let record = match self.rest.order(id).await {
+                Ok(Some(record)) => record,
+                Ok(None) => continue,
+                Err(error) => {
+                    eprintln!("HelloTrade order history read failed: {error}");
+                    continue;
                 }
+            };
+            match self.orders.settle(id, &record, now_timestamp_ns()) {
+                Ok(Some(events)) => self.output.emit_all(events),
+                Ok(None) => {}
+                Err(error) => return Err(Interrupt::Failed(error)),
             }
-            if !self.orders.has_open_orders() {
-                break;
-            }
-            if Instant::now() >= deadline {
-                for id in self.orders.open_orders() {
-                    if shown.contains(&id) {
-                        return Err(Interrupt::Failed(ExecutionError::new(format!(
-                            "HelloTrade order history still shows trader order ID {id} live \
-                             after the cancel-all"
-                        ))));
-                    }
-                    match self.orders.lose(id, now_timestamp_ns()) {
-                        Ok(rejected) => self.output.emit(rejected),
-                        Err(error) => return Err(Interrupt::Failed(error)),
-                    }
-                }
-                break;
-            }
-            self.idle(self.limits.poll).await?;
         }
-        let expected = self.orders.position();
-        loop {
-            let read = self.rest.position(&self.orders).await;
-            let past_deadline = Instant::now() >= deadline;
-            let text = |position| self.orders.position_text(position);
-            if position_confirmed(VENUE, read, expected, past_deadline, text)
-                .map_err(Interrupt::Failed)?
-            {
-                return Ok(());
-            }
-            self.idle(self.limits.poll).await?;
-        }
+        Ok(())
+    }
+    async fn read_account(&mut self, recovery: &mut Recovery) -> Result<bool, Interrupt> {
+        let read = self.rest.position(&self.orders).await;
+        recovery
+            .position(
+                Book::swept(self.orders.has_open_orders()),
+                read,
+                self.orders.position(),
+                Instant::now() >= recovery.deadline(),
+                |position| self.orders.position_text(position),
+            )
+            .map_err(Interrupt::Failed)
     }
 
     /// Wait `duration`, answering pings and the strategy's requests.

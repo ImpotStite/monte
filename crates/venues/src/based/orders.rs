@@ -23,18 +23,18 @@ mod events;
 mod replies;
 mod settle;
 
+pub(crate) use crate::binance_compat::{FillInput, RestOrderStatus, RestTrade};
 pub(crate) use events::{UserStreamFrame, parse_user_frame};
 pub(crate) use replies::RestCallResult;
-pub(crate) use settle::RestOrderStatus;
-pub(crate) use crate::binance_compat::{FillInput, RestTrade};
 
 use super::Category;
 use super::units::OrderUnits;
+use crate::recovery::live::LiveOrder;
 use crate::worker::{Stamp, VenueEvent};
 use monte_core::{InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, Timestamp};
 use monte_execution::{
-    CancelOrderRequest, ExecutionError, FillLiquidity, OrderEvent, RejectReason,
-    ReplaceOrderRequest, SubmitOrderRequest,
+    CancelOrderRequest, ExecutionError, OrderEvent, RejectReason, ReplaceOrderRequest,
+    SubmitOrderRequest,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -49,50 +49,7 @@ pub(crate) enum CancelState {
     Sent,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EndKind {
-    Cancelled,
-    Expired,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Ending {
-    pub(crate) kind: EndKind,
-    /// Cumulative filled quantity (in steps, across the exchange order's
-    /// lifetime) reported when the order ended; the terminal event waits until
-    /// cumulative fills for that `clientOrderId` catch up.
-    pub(crate) venue_filled: u64,
-    pub(crate) at: Stamp,
-}
-
-#[derive(Debug)]
-pub(crate) struct Order {
-    pub(crate) internal_order_id: InternalOrderId,
-    pub(crate) client_order_id: String,
-    pub(crate) side: Side,
-    pub(crate) post_only: bool,
-    /// Exchange order's total `origQty` in steps (for `PUT /fapi/v1/order`
-    /// children this includes fills already executed before the modify).
-    pub(crate) quantity_steps: u64,
-    /// Quantized limit price in ticks, used to detect price-only modifies
-    /// during recovery or after a dropped `AMENDMENT` stream frame.
-    pub(crate) price_ticks: Option<u64>,
-    pub(crate) order_id: Option<u64>,
-    pub(crate) placing: bool,
-    pub(crate) accepted: bool,
-    pub(crate) cancel: CancelState,
-    pub(crate) cancel_early: bool,
-    /// True when the targeted follow-up cancel was triggered after a successful
-    /// `CancelAll` that raced with an in-flight `Submit`; a `-2011` on that
-    /// follow-up means `CancelAll` already cancelled the order and WS `CANCELED`
-    /// is still in flight.
-    pub(crate) cancel_all_followup: bool,
-    pub(crate) pending_replace: Option<InternalOrderId>,
-    pub(crate) filled_steps: u64,
-    pub(crate) ending: Option<Ending>,
-    pub(crate) terminal: bool,
-    pub(crate) rejected: bool,
-}
+type Order = crate::binance_compat::order::Order<CancelState>;
 
 /// Prepared REST parameters for placing a new order.
 #[derive(Clone, Debug)]
@@ -129,10 +86,6 @@ pub(crate) struct BasedOrders {
     pub(crate) by_cloid: HashMap<String, InternalOrderId>,
     pub(crate) by_oid: HashMap<u64, InternalOrderId>,
     pub(crate) seen_trades: HashSet<u64>,
-    /// Cumulative filled steps per `clientOrderId`, across `PUT /fapi/v1/order`
-    /// transitions so REST / WS reordering never double-counts or stalls
-    /// terminal events.
-    pub(crate) cum_filled_by_cloid: HashMap<String, u64>,
     /// Highest trade ID seen in this session, for `fromId` pagination on recovery.
     pub(crate) last_trade_id: Option<u64>,
     /// Set on `userStreamGap` so recovery queries from `session_start_ms`
@@ -172,7 +125,6 @@ impl BasedOrders {
             by_cloid: HashMap::new(),
             by_oid: HashMap::new(),
             seen_trades: HashSet::new(),
-            cum_filled_by_cloid: HashMap::new(),
             last_trade_id: None,
             trade_watermark_dirty: false,
             expected_position_steps: 0,
@@ -213,15 +165,41 @@ impl BasedOrders {
     }
 
     pub(crate) fn cum_filled_for(&self, cloid: &str) -> u64 {
-        self.cum_filled_by_cloid.get(cloid).copied().unwrap_or(0)
+        self.by_cloid
+            .get(cloid)
+            .and_then(|id| self.orders.get(id))
+            .map_or(0, |order| order.live.executed())
     }
 
     pub(crate) fn last_trade_id(&self) -> Option<u64> {
-        (!self.trade_watermark_dirty).then_some(self.last_trade_id).flatten()
+        if self.trade_watermark_dirty {
+            return None;
+        }
+        Order::replay_watermark(&self.orders, self.last_trade_id)
+    }
+
+    pub(super) fn exposure(&self) -> Result<crate::recovery::Exposure, ExecutionError> {
+        let mut exposure = crate::recovery::Exposure::default();
+        for order in self.orders.values().filter(|o| !o.live.complete()) {
+            exposure.track(
+                order.live.id(),
+                crate::recovery::Tracked {
+                    side: order.live.side(),
+                    step: self.units.step_size(),
+                    quantity: order.live.quantity(),
+                    executed: order.live.executed(),
+                    reported: order.live.reported(),
+                    terminal: order.live.ending(),
+                    accepted: order.live.accepted(),
+                    cancel_pending: order.cancel != CancelState::None,
+                },
+            )?;
+        }
+        Ok(exposure)
     }
 
     pub(crate) fn has_open_orders(&self) -> bool {
-        self.orders.values().any(|order| !order.terminal)
+        self.orders.values().any(|order| !order.live.complete())
     }
 
     /// Reject any unaccepted in-flight modify child whose parent already went
@@ -230,14 +208,14 @@ impl BasedOrders {
         let orphaned: Vec<(InternalOrderId, InternalOrderId)> = self
             .orders
             .values()
-            .filter(|parent| parent.terminal)
+            .filter(|parent| parent.live.complete())
             .filter_map(|parent| {
                 let child_id = parent.pending_replace.as_ref()?;
                 let child = self.orders.get(child_id)?;
-                (!child.accepted
-                    && !child.terminal
+                (!child.live.accepted()
+                    && !child.live.complete()
                     && child.client_order_id == parent.client_order_id)
-                    .then(|| (parent.internal_order_id.clone(), child_id.clone()))
+                    .then(|| (parent.live.id().clone(), child_id.clone()))
             })
             .collect();
         let mut events = Vec::new();
@@ -246,16 +224,16 @@ impl BasedOrders {
                 parent.pending_replace = None;
             }
             if let Some(child) = self.orders.get_mut(&child_id)
-                && !child.terminal
+                && !child.live.complete()
             {
                 child.placing = false;
-                child.terminal = true;
-                child.rejected = true;
-                events.push(local_reject(
-                    now_ns,
-                    &child_id,
+                if let Err(error) = child.live.reject(
                     RejectReason::ReplacedOrderGone,
-                ));
+                    Stamp::Local(now_ns),
+                    &mut events,
+                ) {
+                    self.needs_recovery = Some(error.to_string());
+                }
             }
         }
         events
@@ -271,16 +249,16 @@ impl BasedOrders {
             .filter_map(|parent| {
                 let child_id = parent.pending_replace.as_ref()?;
                 let child = self.orders.get(child_id)?;
-                (!child.accepted && child.client_order_id == parent.client_order_id)
+                (!child.live.accepted() && child.client_order_id == parent.client_order_id)
                     .then_some(child_id)
             })
             .collect();
         self.orders
             .values()
-            .filter(|order| !order.terminal && !shadowed_children.contains(&order.internal_order_id))
+            .filter(|order| !order.live.complete() && !shadowed_children.contains(order.live.id()))
             .map(|order| {
                 (
-                    order.internal_order_id.clone(),
+                    order.live.id().clone(),
                     order.client_order_id.clone(),
                     order.order_id,
                 )
@@ -398,23 +376,21 @@ impl BasedOrders {
         self.orders.insert(
             internal_order_id.clone(),
             Order {
-                internal_order_id: internal_order_id.clone(),
+                live: LiveOrder::submitted(
+                    internal_order_id.clone(),
+                    request.side,
+                    steps,
+                    request.time_in_force == TimeInForce::Ioc,
+                ),
                 client_order_id: cloid,
-                side: request.side,
                 post_only: request.post_only,
-                quantity_steps: steps,
                 price_ticks,
                 order_id: None,
                 placing: true,
-                accepted: false,
                 cancel: CancelState::None,
                 cancel_early: false,
                 cancel_all_followup: false,
                 pending_replace: None,
-                filled_steps: 0,
-                ending: None,
-                terminal: false,
-                rejected: false,
             },
         );
         Ok(PreparedSubmit {
@@ -437,7 +413,7 @@ impl BasedOrders {
                 transaction_hash: None,
             })]);
         };
-        if order.terminal {
+        if order.live.complete() {
             return Err(vec![VenueEvent::local(OrderEvent::CancelRejected {
                 timestamp: now_ns,
                 internal_order_id: request.internal_order_id.clone(),
@@ -446,7 +422,7 @@ impl BasedOrders {
             })]);
         }
         order.cancel = CancelState::Sent;
-        order.cancel_early = order.placing && !order.accepted;
+        order.cancel_early = order.placing && !order.live.accepted();
         let cloid = order.client_order_id.clone();
         Ok(PreparedCancel {
             internal_order_id: request.internal_order_id.clone(),
@@ -463,8 +439,8 @@ impl BasedOrders {
         internal_order_id: &InternalOrderId,
     ) -> Option<PreparedCancel> {
         let order = self.orders.get_mut(internal_order_id)?;
-        if order.terminal
-            || order.ending.is_some()
+        if order.live.complete()
+            || order.live.ending()
             || order.placing
             || order.cancel != CancelState::Deferred
         {
@@ -487,8 +463,8 @@ impl BasedOrders {
         let ready: Vec<InternalOrderId> = self
             .orders
             .values()
-            .filter(|o| !o.terminal && !o.placing && o.cancel == CancelState::Deferred)
-            .map(|o| o.internal_order_id.clone())
+            .filter(|o| !o.live.complete() && !o.placing && o.cancel == CancelState::Deferred)
+            .map(|o| o.live.id().clone())
             .collect();
         ready
             .into_iter()
@@ -541,7 +517,7 @@ impl BasedOrders {
                 RejectReason::ReplacedOrderGone,
             )]);
         };
-        if parent.terminal {
+        if parent.live.complete() {
             return Err(vec![local_reject(
                 now_ns,
                 child_id,
@@ -556,7 +532,7 @@ impl BasedOrders {
                 RejectReason::InvalidOrder("modify already in flight for order".to_owned()),
             ));
         }
-        if request.submit.side != parent.side {
+        if request.submit.side != parent.live.side() {
             return Err(replace_local_reject(
                 now_ns,
                 parent_id,
@@ -605,7 +581,7 @@ impl BasedOrders {
 
         let price_ticks = self.units.price_from_str(&price_str).ok();
         let parent_cloid = parent.client_order_id.clone();
-        let parent_side = parent.side;
+        let parent_side = parent.live.side();
         let parent_post_only = parent.post_only;
         let parent_oid = parent.order_id;
         // `PUT /fapi/v1/order` takes total quantity INCLUDING already-executed fills.
@@ -619,23 +595,16 @@ impl BasedOrders {
         self.orders.insert(
             child_id.clone(),
             Order {
-                internal_order_id: child_id.clone(),
+                live: LiveOrder::submitted(child_id.clone(), parent_side, total_steps, false),
                 client_order_id: parent_cloid.clone(),
-                side: parent_side,
                 post_only: parent_post_only,
-                quantity_steps: total_steps,
                 price_ticks,
                 order_id: parent_oid,
                 placing: true,
-                accepted: false,
                 cancel: CancelState::None,
                 cancel_early: false,
                 cancel_all_followup: false,
                 pending_replace: None,
-                filled_steps: 0,
-                ending: None,
-                terminal: false,
-                rejected: false,
             },
         );
 
@@ -674,11 +643,11 @@ impl BasedOrders {
         let mut uncovered = Vec::new();
         for req in requests {
             if let Some(order) = self.orders.get_mut(&req.internal_order_id)
-                && !order.terminal
+                && !order.live.complete()
             {
                 if order.cancel == CancelState::None {
                     order.cancel = CancelState::Sent;
-                    order.cancel_early = order.placing && !order.accepted;
+                    order.cancel_early = order.placing && !order.live.accepted();
                 }
                 covered.push(req.internal_order_id.clone());
             } else {
@@ -695,7 +664,9 @@ impl BasedOrders {
         let parent = self.orders.get(parent_id)?;
         let child_id = parent.pending_replace.as_ref()?;
         let child = self.orders.get(child_id)?;
-        (!child.accepted && !child.terminal && child.client_order_id == parent.client_order_id)
+        (!child.live.accepted()
+            && !child.live.complete()
+            && child.client_order_id == parent.client_order_id)
             .then(|| child_id.clone())
     }
 
@@ -705,230 +676,78 @@ impl BasedOrders {
         &mut self,
         parent_id: &InternalOrderId,
         child_id: &InternalOrderId,
-        order_id: Option<u64>,
-        orig_qty_steps: Option<u64>,
+        oid: Option<u64>,
+        orig_qty: Option<u64>,
         stamp: Stamp,
     ) -> Vec<VenueEvent> {
         let mut events = Vec::new();
-        // If WS AMENDMENT (or a subsequent chained modify) already completed
-        // this transition, ignore the delayed REST reply so we never rewind
-        // `by_cloid` / `by_oid` back to a terminal ancestor.
-        if self
-            .orders
-            .get(parent_id)
-            .is_none_or(|parent| parent.pending_replace.as_ref() != Some(child_id))
-            || self.orders.get(child_id).is_some_and(|c| c.terminal)
-        {
+        let [Some(parent), Some(child)] = self.orders.get_disjoint_mut([parent_id, child_id])
+        else {
+            return events;
+        };
+        // A delayed acknowledgement must never restore a previous owner.
+        if parent.pending_replace.as_ref() != Some(child_id) || child.live.complete() {
             return events;
         }
-        let cloid = match self.orders.get_mut(parent_id) {
-            Some(parent) => {
-                let cloid = parent.client_order_id.clone();
-                parent.pending_replace = None;
-                if !parent.terminal {
-                    parent.terminal = true;
-                    parent.ending = None;
-                    events.push(stamp.event(OrderEvent::CancelAccepted {
-                        timestamp: stamp.timestamp(),
-                        internal_order_id: parent_id.clone(),
-                        transaction_hash: None,
-                    }));
-                }
-                cloid
-            }
-            None => return events,
-        };
-        self.by_cloid.insert(cloid.clone(), child_id.clone());
-        if let Some(oid) = order_id {
-            self.by_oid.insert(oid, child_id.clone());
+        if let Err(error) = parent.transfer(child, oid, orig_qty, stamp, &mut events) {
+            self.needs_recovery = Some(error.to_string());
+            return events;
         }
-        if let Some(child) = self.orders.get_mut(child_id) {
-            if let Some(oid) = order_id {
-                child.order_id = Some(oid);
-            }
-            if let Some(total) = orig_qty_steps {
-                child.quantity_steps = total;
-            }
-            child.placing = false;
-            if !child.accepted && !child.terminal {
-                child.accepted = true;
-                let venue_order_id = child
-                    .order_id
-                    .map(|id| monte_core::VenueOrderId::from(id.to_string()))
-                    .unwrap_or_else(|| monte_core::VenueOrderId::from(cloid));
-                events.push(stamp.event(OrderEvent::Accepted {
-                    timestamp: stamp.timestamp(),
-                    internal_order_id: child_id.clone(),
-                    venue_order_id,
-                    transaction_hash: None,
-                }));
-            }
+        self.by_cloid
+            .insert(child.client_order_id.clone(), child_id.clone());
+        if let Some(id) = child.order_id {
+            self.by_oid.insert(id, child_id.clone());
         }
         events
     }
 
     pub(crate) fn apply_fill(&mut self, input: FillInput<'_>) -> EventResult {
-        if input.trade_id > 0 && !self.seen_trades.insert(input.trade_id) {
+        if input.trade_id > 0 && self.seen_trades.contains(&input.trade_id) {
             return Ok(Vec::new());
         }
+        let steps = self
+            .units
+            .qty_from_str(input.qty_str)
+            .map_err(ExecutionError::new)?;
+        let qty = self.units.qty_to_f64(steps);
+        let fee = self.commission_in_quote(input.commission, input.commission_asset, input.price);
+        let order = self
+            .orders
+            .get_mut(input.internal_order_id)
+            .ok_or_else(|| ExecutionError::new("fill for unknown order"))?;
+        let id = if input.trade_id > 0 {
+            input.trade_id.to_string()
+        } else {
+            format!(
+                "{}:{}",
+                input.internal_order_id,
+                order.live.executed().saturating_add(steps)
+            )
+        };
+        let events = order.execute(&input, id, steps, qty, fee)?;
         if input.trade_id > 0 {
+            self.seen_trades.insert(input.trade_id);
             self.last_trade_id = Some(
                 self.last_trade_id
                     .map_or(input.trade_id, |prev| prev.max(input.trade_id)),
             );
         }
-        let qty_steps = self
-            .units
-            .qty_from_str(input.qty_str)
-            .map_err(|e| ExecutionError::new(format!("Based fill qty: {e}")))?;
-        if qty_steps == 0 {
-            return Ok(Vec::new());
-        }
-        let fill_qty = self.units.qty_to_f64(qty_steps);
-        let fee_quote = self.commission_in_quote(input.commission, input.commission_asset, input.price);
-
-        let Some(order) = self.orders.get_mut(input.internal_order_id) else {
-            return Ok(Vec::new());
+        let sign = if order.live.side() == Side::Buy {
+            1i128
+        } else {
+            -1
         };
-        if order.rejected {
-            return Err(ExecutionError::new(format!(
-                "Based reported a fill (tradeId={}) for rejected order {}",
-                input.trade_id, input.internal_order_id
-            )));
-        }
-        if input.order_id > 0 {
-            order.order_id = Some(input.order_id);
-        }
-        order.placing = false;
-        let side = order.side;
-        let cloid = order.client_order_id.clone();
-
-        let mut events = Vec::new();
-        if !order.accepted && !order.terminal {
-            order.accepted = true;
-            let venue_order_id = order
-                .order_id
-                .map(|id| monte_core::VenueOrderId::from(id.to_string()))
-                .unwrap_or_else(|| monte_core::VenueOrderId::from(cloid.clone()));
-            events.push(input.stamp.event(OrderEvent::Accepted {
-                timestamp: input.stamp.timestamp(),
-                internal_order_id: input.internal_order_id.clone(),
-                venue_order_id,
-                transaction_hash: None,
-            }));
-        }
-
-        order.filled_steps = order.filled_steps.saturating_add(qty_steps);
-        let cum_entry = self.cum_filled_by_cloid.entry(cloid.clone()).or_insert(0);
-        *cum_entry = cum_entry.saturating_add(qty_steps);
-        let cum_filled = *cum_entry;
-
-        let signed_steps = match side {
-            Side::Buy => i128::from(qty_steps),
-            Side::Sell => -i128::from(qty_steps),
-        };
-        self.expected_position_steps = self.expected_position_steps.saturating_add(signed_steps);
+        self.expected_position_steps += sign * i128::from(steps);
         if self.category == Category::Spot {
-            let delta = match side {
-                Side::Buy => fill_qty,
-                Side::Sell => -fill_qty,
-            };
-            let base_fee = if input.commission_asset == Some(self.base.as_str()) {
-                input.commission
-            } else {
-                0.0
-            };
-            self.spot_base_balance_delta += delta - base_fee;
+            self.spot_base_balance_delta += sign as f64 * qty;
+            if input
+                .commission_asset
+                .is_some_and(|asset| asset.eq_ignore_ascii_case(&self.base))
+            {
+                self.spot_base_balance_delta -= input.commission;
+            }
         }
-
-        let order = self
-            .orders
-            .get_mut(input.internal_order_id)
-            .expect("checked above");
-        let is_full = input.reported_filled || cum_filled >= order.quantity_steps;
-        if is_full {
-            order.terminal = true;
-            order.ending = None;
-        }
-
-        let liquidity = if input.is_maker {
-            FillLiquidity::Passive
-        } else {
-            FillLiquidity::Aggressive
-        };
-        let fill_id = if input.trade_id > 0 {
-            input.trade_id.to_string()
-        } else {
-            format!("{}:{}", input.internal_order_id, cum_filled)
-        };
-        let fill_event = OrderEvent::Filled {
-            timestamp: input.stamp.timestamp(),
-            internal_order_id: input.internal_order_id.clone(),
-            fill_id,
-            liquidity,
-            side,
-            price: input.price,
-            quantity: fill_qty,
-            fee_quote,
-            transaction_hash: None,
-            left_book: is_full,
-        };
-        events.push(input.stamp.event(fill_event));
-
-        // Release a deferred terminal cancel/expire once fills catch up.
-        if !order.terminal
-            && let Some(ending) = order.ending
-            && cum_filled >= ending.venue_filled
-        {
-            order.terminal = true;
-            order.ending = None;
-            let end_ev = match ending.kind {
-                EndKind::Cancelled => OrderEvent::CancelAccepted {
-                    timestamp: ending.at.timestamp(),
-                    internal_order_id: input.internal_order_id.clone(),
-                    transaction_hash: None,
-                },
-                EndKind::Expired => OrderEvent::Expired {
-                    timestamp: ending.at.timestamp(),
-                    internal_order_id: input.internal_order_id.clone(),
-                    transaction_hash: None,
-                },
-            };
-            events.push(ending.at.event(end_ev));
-        }
-
         Ok(events)
-    }
-
-    pub(crate) fn maybe_flush_ending(
-        &mut self,
-        internal_order_id: &InternalOrderId,
-    ) -> Option<VenueEvent> {
-        let cloid = self.orders.get(internal_order_id)?.client_order_id.clone();
-        let cum_filled = self.cum_filled_for(&cloid);
-        let order = self.orders.get_mut(internal_order_id)?;
-        if order.terminal {
-            return None;
-        }
-        let ending = order.ending?;
-        if cum_filled < ending.venue_filled {
-            return None;
-        }
-        order.terminal = true;
-        order.ending = None;
-        let event = match ending.kind {
-            EndKind::Cancelled => OrderEvent::CancelAccepted {
-                timestamp: ending.at.timestamp(),
-                internal_order_id: internal_order_id.clone(),
-                transaction_hash: None,
-            },
-            EndKind::Expired => OrderEvent::Expired {
-                timestamp: ending.at.timestamp(),
-                internal_order_id: internal_order_id.clone(),
-                transaction_hash: None,
-            },
-        };
-        Some(ending.at.event(event))
     }
 
     fn commission_in_quote(&mut self, commission: f64, asset: Option<&str>, fill_price: f64) -> f64 {

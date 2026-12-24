@@ -37,7 +37,9 @@ placement reply with flat inventory, missing executions after a published
 closure, and a trade that survives socket loss before attribution.
 The [adapter](../qfex/recovery.rs) also recognizes definitive placement
 rejections without an exchange ID and applies reduce-only conversions
-before translating modify rejections.
+before translating modify rejections. Queued cancellations can use identity
+links from the same read. When a binding releases multiple trades, the
+ledger uses their execution timestamps to publish them in order.
 
 A live rollout still needs evidence of how to obtain final quantities
 after cancel-on-disconnect. Without it, an ordinary disconnect can stop
@@ -146,5 +148,3 @@ acceptance before a fill or a deferred expiry after the last missing fill.
 | Venue | Remaining case | Consequence |
 | --- | --- | --- |
 | [Hyperliquid](README.md#hyperliquid) | A socket `filled` update omits the client ID for an ambiguous modify whose fills are already accounted for. | The tracker can stop recovery despite consistent history and trades. |
-| [QFEX](README.md#qfex) | A cancellation names only an exchange ID first linked to the client in the same batch. | The adapter can stop recovery before the ledger learns the link. |
-| [QFEX](README.md#qfex) | An earlier trade arrives in the read that identifies a later, previously unbound trade. | Both trades count, but discovery order can put `left_book` on the earlier execution. |

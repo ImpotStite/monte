@@ -239,6 +239,7 @@ impl Stamp {
 
 /// What a worker reports back to the strategy thread.
 pub(crate) struct WorkerOutput {
+    pub(crate) recovery: crate::recovery::Observer,
     events: Sender<TimedOrderEvent>,
     timings: Sender<TimedActionLifecycle>,
     venue_times: Sender<VenueTime>,
@@ -251,6 +252,7 @@ impl WorkerOutput {
     pub(crate) fn capture_events() -> (Self, Receiver<TimedOrderEvent>) {
         let (events, rx) = mpsc::channel();
         let output = Self {
+            recovery: Default::default(),
             events,
             timings: mpsc::channel().0,
             venue_times: mpsc::channel().0,
@@ -286,6 +288,7 @@ impl WorkerOutput {
     }
 
     fn send_event(&self, event: VenueEvent, observed: Timestamp) {
+        self.recovery.record(&event.event);
         let timing = ResponseLifecycleTimestamps {
             answer_observed_ts: Some(observed),
             venue_ts: event.venue_ts,
@@ -485,6 +488,7 @@ impl WorkerVenue {
         let (venue_time_tx, venue_times) = mpsc::channel();
         let (fatal_tx, fatal) = mpsc::channel();
         let output = WorkerOutput {
+            recovery: Default::default(),
             events: event_tx.clone(),
             timings: timing_tx.clone(),
             venue_times: venue_time_tx,

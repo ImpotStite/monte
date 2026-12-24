@@ -1,7 +1,8 @@
 //! Settling open orders from the venue's order history after a lost
 //! connection, when their execution reports may never arrive.
 
-use super::{CancelState, HelloTradeOrders, decimal, fatal, signed};
+use super::{Execution, HelloTradeOrders, decimal, fatal, signed};
+use crate::worker::Stamp;
 use monte_core::Timestamp;
 use monte_execution::{ExecutionError, FillLiquidity, OrderEvent, RejectReason};
 use serde_json::Value;
@@ -25,136 +26,120 @@ impl HelloTradeOrders {
                 .and_then(|text| self.units.reported_quantity(text))
                 .map_err(|error| fatal(format!("HelloTrade order history {error}: {record}")))
         };
-        let status = record["status"].as_str().unwrap_or_default();
-        if !matches!(status, "Executed" | "Cancelled" | "Ended")
-            || quantity("remainingOpenQuantity")? > 0
-        {
-            return Ok(None);
-        }
-        let venue_filled = quantity("filledQuantity")?;
+        let terminal = matches!(
+            record["status"].as_str(),
+            Some("Executed" | "Cancelled" | "Ended")
+        ) && quantity("remainingOpenQuantity")? == 0;
         let order = self
             .orders
             .get_mut(&trader_order_id)
             .expect("settled orders are open");
-        let Some(missed) = venue_filled.checked_sub(order.filled) else {
-            return Err(fatal(format!(
-                "HelloTrade order history shows order {} filled less than its reports did: {record}",
-                order.internal_order_id
-            )));
-        };
+        if !terminal {
+            if record["filledQuantity"].is_string() {
+                order
+                    .live
+                    .report("", quantity("filledQuantity")?, None, None, &mut Vec::new())?;
+            }
+            return Ok(None);
+        }
+        let venue_filled = quantity("filledQuantity")?;
         let mut events = Vec::new();
-        if !order.accepted {
-            if venue_filled == 0 && record["cancelReason"].as_str() == Some("PostOnly") {
-                let order = self.remove(trader_order_id);
-                return Ok(Some(vec![OrderEvent::Rejected {
-                    timestamp: now,
-                    internal_order_id: order.internal_order_id,
-                    reason: RejectReason::PostOnlyWouldCross(
-                        "post-only order would have crossed".to_owned(),
-                    ),
-                    transaction_hash: None,
-                }]));
+        let at = Stamp::Local(now);
+        if !order.live.accepted()
+            && venue_filled == 0
+            && record["cancelReason"].as_str() == Some("PostOnly")
+        {
+            order.live.reject(
+                RejectReason::PostOnlyWouldCross("post-only order would have crossed".to_owned()),
+                at,
+                &mut events,
+            )?;
+        } else {
+            if let Some(id) = record["orderId"].as_u64() {
+                order.live.bind(&id.to_string())?;
             }
-            let Some(venue_order_id) = record["orderId"].as_u64() else {
-                return Err(fatal(format!(
-                    "HelloTrade order history without orderId: {record}"
-                )));
-            };
-            order.accepted = true;
-            events.push(OrderEvent::Accepted {
-                timestamp: now,
-                internal_order_id: order.internal_order_id.clone(),
-                venue_order_id: venue_order_id.to_string().into(),
-                transaction_hash: None,
-            });
-        }
-        if missed > 0 {
-            let average = decimal(record, "filledPrice")?;
-            let quantity = self
-                .units
-                .quantity_text(missed)
-                .parse::<f64>()
-                .expect("decimal text");
-            let total = self
-                .units
-                .quantity_text(venue_filled)
-                .parse::<f64>()
-                .expect("decimal text");
-            let price = (total * average - order.filled_notional) / quantity;
-            if !price.is_finite() || price <= 0.0 {
-                return Err(fatal(format!(
-                    "HelloTrade order history implies a fill price of {price} for order {}: {record}",
-                    order.internal_order_id
-                )));
+            let client = order
+                .live
+                .venue()
+                .ok_or_else(|| {
+                    fatal(format!(
+                        "HelloTrade order history without orderId: {record}"
+                    ))
+                })?
+                .to_owned();
+            order
+                .live
+                .report(&client, venue_filled, Some(at), Some(at), &mut events)?;
+            let missed = venue_filled - order.live.executed();
+            if missed > 0 {
+                let average = decimal(record, "filledPrice")?;
+                let quantity = self
+                    .units
+                    .quantity_text(missed)
+                    .parse::<f64>()
+                    .expect("decimal text");
+                let total = self
+                    .units
+                    .quantity_text(venue_filled)
+                    .parse::<f64>()
+                    .expect("decimal text");
+                let price = (total * average - order.filled_notional) / quantity;
+                if !price.is_finite() || price <= 0.0 {
+                    return Err(fatal(format!(
+                        "HelloTrade order history implies a fill price of {price} for order {}: {record}",
+                        order.live.id()
+                    )));
+                }
+                // A post-only order only ever rests, so it made every fill.
+                let liquidity = if order.post_only {
+                    FillLiquidity::Passive
+                } else {
+                    FillLiquidity::Unknown
+                };
+                let side = order.live.side();
+                order.live.execute(
+                    &client,
+                    Execution {
+                        id: format!("settled:{trader_order_id}:{venue_filled}"),
+                        steps: missed,
+                        side,
+                        price,
+                        quantity,
+                        liquidity,
+                        fee_quote: self.fees.fee_quote(liquidity, price * quantity),
+                        at,
+                    },
+                    &mut events,
+                )?;
+                self.position += signed(side, missed);
             }
-            // A post-only order only ever rests, so it made every fill.
-            let liquidity = if order.post_only {
-                FillLiquidity::Passive
-            } else {
-                FillLiquidity::Unknown
-            };
-            order.filled = venue_filled;
-            order.filled_notional = total * average;
-            self.position += signed(order.side, missed);
-            events.push(OrderEvent::Filled {
-                timestamp: now,
-                internal_order_id: order.internal_order_id.clone(),
-                fill_id: format!("settled:{trader_order_id}:{venue_filled}"),
-                liquidity,
-                side: order.side,
-                price,
-                quantity,
-                fee_quote: self.fees.fee_quote(liquidity, price * quantity),
-                transaction_hash: None,
-                left_book: false,
-            });
         }
-        let requested = !matches!(order.cancel, CancelState::None);
-        let order = self.remove(trader_order_id);
-        // A fully filled order ended with its last fill.
-        if status != "Executed" {
-            events.push(if requested {
-                OrderEvent::CancelAccepted {
-                    timestamp: now,
-                    internal_order_id: order.internal_order_id,
-                    transaction_hash: None,
-                }
-            } else {
-                OrderEvent::Expired {
-                    timestamp: now,
-                    internal_order_id: order.internal_order_id,
-                    transaction_hash: None,
-                }
-            });
-        }
-        Ok(Some(events))
+        self.remove(trader_order_id);
+        Ok(Some(events.into_iter().map(|e| e.event).collect()))
     }
 
-    /// End an order the venue's order history never showed. One whose
-    /// placement went unacknowledged when the connection was lost is taken
-    /// never to have reached the venue; recovery's position check catches it
-    /// if it did and filled. An acknowledged order must be there, so its
-    /// absence is fatal.
+    /// Only an unsent placement still in the local outbox can be rejected here.
     pub(crate) fn lose(
         &mut self,
         trader_order_id: u64,
         now: Timestamp,
     ) -> Result<OrderEvent, ExecutionError> {
-        let order = &self.orders[&trader_order_id];
+        let order = self.orders.get_mut(&trader_order_id).expect("queued order");
         if !order.placing {
             return Err(fatal(format!(
                 "HelloTrade order history does not show order {} (trader order ID {trader_order_id})",
-                order.internal_order_id
+                order.live.id()
             )));
         }
-        let order = self.remove(trader_order_id);
-        Ok(OrderEvent::Rejected {
-            timestamp: now,
-            internal_order_id: order.internal_order_id,
-            reason: RejectReason::NotSent(
+        let mut events = vec![];
+        order.live.reject(
+            RejectReason::NotSent(
                 "HelloTrade connection lost before the order reached the venue".to_owned(),
             ),
-            transaction_hash: None,
-        })
+            Stamp::Local(now),
+            &mut events,
+        )?;
+        self.remove(trader_order_id);
+        Ok(events.pop().expect("placement rejected").event)
     }
 }

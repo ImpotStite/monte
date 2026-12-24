@@ -13,14 +13,14 @@
 
 use super::{DEAD_MAN_SWITCH_TIMEOUT_SECS, Session, VENUE, open_session};
 use crate::live_session::{
-    SessionEnd, balance_confirmed, disconnected, drain_commands_during_recovery,
-    fatal as session_fatal, position_confirmed, read_frame, reject_command_during_recovery,
-    retry_until_or_shutdown,
+    SessionEnd, disconnected, drain_commands_during_recovery, fatal as session_fatal, read_frame,
+    reject_command_during_recovery, retry_until_or_shutdown,
 };
 use crate::okx::MarketKind;
+use crate::recovery::native::{Book, Recovery};
 use crate::worker::now_timestamp_ns;
-use monte_execution::ExecutionError;
 use futures_util::StreamExt;
+use monte_execution::ExecutionError;
 use tokio::time::{Instant, sleep};
 
 /// Base tolerance for spot base balance reconciliation (scaled with balance
@@ -63,8 +63,18 @@ impl Session {
         self.reject_ready_commands()?;
 
         let settle_deadline = Instant::now() + self.limits.settle;
-        self.settle_open_orders(&inst_id, settle_deadline).await?;
-        self.confirm_account_state(settle_deadline).await?;
+
+        let mut recovery = Recovery::new(VENUE, settle_deadline, true).map_err(session_fatal)?;
+        recovery
+            .run(
+                self,
+                |s| &s.orders.ledger,
+                async |s| s.read_orders(&inst_id).await,
+                Self::read_account,
+                Self::wait_poll,
+                session_fatal,
+            )
+            .await?;
 
         self.drain_dead_man_refresh().await;
         if let Err(error) = self
@@ -80,9 +90,11 @@ impl Session {
             });
         }
 
+        recovery.armed().map_err(session_fatal)?;
         // Refuse anything queued during settlement, position confirmation, or
         // dead-man switch re-arm so stale pre-recovery orders never enter `trade()`.
         self.reject_ready_commands()?;
+        recovery.drained().map_err(session_fatal)?;
         eprintln!("{VENUE} recovered");
         Ok(())
     }
@@ -127,82 +139,28 @@ impl Session {
         }
     }
 
-    async fn settle_open_orders(
-        &mut self,
-        inst_id: &str,
-        deadline: Instant,
-    ) -> Result<(), SessionEnd> {
-        loop {
-            self.reject_ready_commands()?;
-            let open = self.orders.open_cl_ord_ids();
-            if open.is_empty() {
-                return Ok(());
-            }
-            let _ = self.rest.cancel_batch_by_cl_ord_id(inst_id, &open).await;
-            let mut all_settled = true;
-            for cl_ord_id in open {
-                let status = match self.rest.order_status(inst_id, &cl_ord_id).await {
-                    Ok(status) => status,
-                    Err(error) => {
-                        if Instant::now() >= deadline {
-                            return Err(SessionEnd::Fatal {
-                                error: ExecutionError::new(format!(
-                                    "OKX recovery failed to read order {cl_ord_id}: {error}"
-                                )),
-                                connected: true,
-                            });
-                        }
-                        all_settled = false;
-                        continue;
-                    }
-                };
-                let mut order_events = Vec::new();
-                if let Some(ref item) = status {
-                    // Reconcile `Accepted` and any accepted amend (`sz`) BEFORE
-                    // applying missed fills.
-                    self.orders
-                        .reconcile_order_pre_fills(
-                            &cl_ord_id,
-                            item,
-                            now_timestamp_ns(),
-                            &mut order_events,
-                        )
-                        .map_err(|e| SessionEnd::Fatal {
-                            error: e,
-                            connected: true,
-                        })?;
-                    if let Some(ord_id) = item["ordId"].as_str().filter(|s| !s.is_empty()) {
-                        let fills = match self.rest.fills_for_order(inst_id, ord_id).await {
-                            Ok(fills) => fills,
-                            Err(error) => {
-                                if !order_events.is_empty() {
-                                    self.output.emit_all(order_events);
-                                }
-                                if Instant::now() >= deadline {
-                                    return Err(SessionEnd::Fatal {
-                                        error: ExecutionError::new(format!(
-                                            "OKX recovery failed to read fills for {ord_id}: {error}"
-                                        )),
-                                        connected: true,
-                                    });
-                                }
-                                all_settled = false;
-                                continue;
-                            }
-                        };
-                        self.orders
-                            .settle_fills(&cl_ord_id, &fills, now_timestamp_ns(), &mut order_events)
-                            .map_err(|e| SessionEnd::Fatal {
-                                error: e,
-                                connected: true,
-                            })?;
-                    }
+    async fn read_orders(&mut self, inst_id: &str) -> Result<(), SessionEnd> {
+        self.reject_ready_commands()?;
+        let open = self.orders.open_cl_ord_ids();
+        let _ = self.rest.cancel_batch_by_cl_ord_id(inst_id, &open).await;
+
+        for cl_ord_id in open {
+            let status = match self.rest.order_status(inst_id, &cl_ord_id).await {
+                Ok(status) => status,
+                Err(error) => {
+                    eprintln!("OKX recovery order {cl_ord_id}: {error}");
+                    continue;
                 }
-                let settled = self
-                    .orders
-                    .settle_order_status(
+            };
+            let mut order_events = Vec::new();
+            if let Some(ref item) = status {
+                // Reconcile `Accepted` and any accepted amend (`sz`) BEFORE
+                // applying missed fills.
+                self.orders
+                    .apply_status(
                         &cl_ord_id,
-                        status.as_ref(),
+                        item,
+                        crate::okx::orders::Source::Snapshot,
                         now_timestamp_ns(),
                         &mut order_events,
                     )
@@ -210,72 +168,79 @@ impl Session {
                         error: e,
                         connected: true,
                     })?;
-                if !order_events.is_empty() {
+                if self.orders.awaiting_amend(&cl_ord_id) {
                     self.output.emit_all(order_events);
+                    continue;
                 }
-                if !settled {
-                    all_settled = false;
+                if let Some(ord_id) = item["ordId"].as_str().filter(|s| !s.is_empty()) {
+                    let fills = match self.rest.fills_for_order(inst_id, ord_id).await {
+                        Ok(fills) => fills,
+                        Err(error) => {
+                            if !order_events.is_empty() {
+                                self.output.emit_all(order_events);
+                            }
+                            eprintln!("OKX recovery fills {ord_id}: {error}");
+                            continue;
+                        }
+                    };
+                    self.orders
+                        .settle_fills(&cl_ord_id, &fills, now_timestamp_ns(), &mut order_events)
+                        .map_err(|e| SessionEnd::Fatal {
+                            error: e,
+                            connected: true,
+                        })?;
                 }
             }
-            if all_settled {
-                return Ok(());
+            if !order_events.is_empty() {
+                self.output.emit_all(order_events);
             }
-            if Instant::now() >= deadline {
-                return Err(SessionEnd::Fatal {
-                    error: ExecutionError::new(format!(
-                        "OKX recovery timed out settling {} open orders",
-                        self.orders.open_cl_ord_ids().len()
-                    )),
-                    connected: true,
-                });
-            }
-            self.wait_poll().await?;
         }
+        Ok(())
     }
 
-    async fn confirm_account_state(&mut self, deadline: Instant) -> Result<(), SessionEnd> {
+    async fn recovery_book(&self) -> Book {
+        let inst_id = self.orders.units().inst_id();
+        Book::after_sweep(
+            VENUE,
+            self.orders.has_open_orders(),
+            self.rest.pending_orders_for(inst_id).await,
+            async |ids| self.rest.cancel_batch_by_ord_id(inst_id, &ids).await,
+        )
+        .await
+    }
+
+    async fn read_account(&mut self, recovery: &mut Recovery) -> Result<bool, SessionEnd> {
+        self.reject_ready_commands()?;
         let units = self.orders.units().clone();
-        match units.kind() {
+        let book = self.recovery_book().await;
+        let result = match units.kind() {
             MarketKind::Perp => {
-                let expected = self.orders.position_lots();
-                loop {
-                    self.reject_ready_commands()?;
-                    let read = self.rest.position_lots(&units).await;
-                    let past_deadline = Instant::now() >= deadline;
-                    match position_confirmed(VENUE, read, expected, past_deadline, |lots| {
-                        format!("{}", units.signed_lots_to_base(lots))
-                    }) {
-                        Ok(true) => return Ok(()),
-                        Ok(false) => self.wait_poll().await?,
-                        Err(error) => {
-                            return Err(SessionEnd::Fatal {
-                                error,
-                                connected: true,
-                            });
-                        }
-                    }
-                }
+                let read = self.rest.position_lots(&units).await;
+                recovery.position(
+                    book,
+                    read,
+                    self.orders.position_lots(),
+                    Instant::now() >= recovery.deadline(),
+                    |lots| units.signed_lots_to_base(lots).to_string(),
+                )
             }
             MarketKind::Spot => {
                 let expected = self.orders.base_balance();
                 let tol = SPOT_BALANCE_TOLERANCE.max(expected.abs() * 1e-9);
-                let base = units.base().to_owned();
-                loop {
-                    self.reject_ready_commands()?;
-                    let read = self.rest.base_balance(&base).await;
-                    let past_deadline = Instant::now() >= deadline;
-                    match balance_confirmed(VENUE, &base, read, expected, tol, past_deadline) {
-                        Ok(true) => return Ok(()),
-                        Ok(false) => self.wait_poll().await?,
-                        Err(error) => {
-                            return Err(SessionEnd::Fatal {
-                                error,
-                                connected: true,
-                            });
-                        }
-                    }
-                }
+                let read = self.rest.base_balance(units.base()).await;
+                recovery.balance(
+                    book,
+                    units.base(),
+                    read,
+                    expected,
+                    tol,
+                    Instant::now() >= recovery.deadline(),
+                )
             }
-        }
+        };
+        result.map_err(|error| SessionEnd::Fatal {
+            error,
+            connected: true,
+        })
     }
 }

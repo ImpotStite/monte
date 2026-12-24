@@ -530,6 +530,25 @@ impl Rest {
         Ok((uid, server_time_ms))
     }
 
+    // Only emptiness matters here. One row suffices to require another sweep.
+    async fn open_on_symbol(&self, category: Category, symbol: &str) -> Result<Vec<Value>, String> {
+        let query = format!(
+            "category={}&symbol={symbol}&openOnly=0&limit=1",
+            category.as_str()
+        );
+        let value = self
+            .signed_get("/v5/order/realtime", &query, "Bybit open orders")
+            .await?;
+        check_ret_code(&value, "Bybit open orders")?;
+        let list = value["result"]["list"]
+            .as_array()
+            .ok_or("missing Bybit order list")?;
+        if list.is_empty() && non_empty_str(&value["result"]["nextPageCursor"]).is_some() {
+            return Err("incomplete Bybit order list".into());
+        }
+        Ok(list.clone())
+    }
+
     /// Regular open orders across spot and linear (`USDT`, `USDC`, plus
     /// `extra_linear_settle_coin` if a linear contract settles in another coin),
     /// paginated via `nextPageCursor`.

@@ -25,11 +25,15 @@ pub(super) async fn cancel_all_open_orders(state: &mut SessionState, output: &mu
                 )
                 .await
             {
-                Ok(resp) => output.emit_all(state.tracker.on_cancel_accepted(
-                    &internal_id,
-                    &resp,
-                    now_timestamp_ns(),
-                )),
+                Ok(resp) => {
+                    match state
+                        .tracker
+                        .on_cancel_accepted(&internal_id, &resp, now_timestamp_ns())
+                    {
+                        Ok(events) => output.emit_all(events),
+                        Err(error) => eprintln!("Kalshi cleanup cancel {vid} failed: {error}"),
+                    }
+                }
                 Err(e) => eprintln!("Kalshi cleanup cancel {vid} failed: {}", e.summary()),
             }
         }

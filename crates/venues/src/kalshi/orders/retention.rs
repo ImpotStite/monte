@@ -30,12 +30,12 @@ impl KalshiOrderTracker {
             }
             self.by_cloid.remove(&order.client_order_id);
             // A later amend may now own the same venue ID.
-            if let Some(vid) = &order.venue_order_id
-                && self.by_venue_id.get(vid) == Some(&order.internal_id)
+            if let Some(vid) = order.core.venue().map(|v| v.as_str())
+                && self.by_venue_id.get(vid) == Some(&order.core.id)
             {
                 self.by_venue_id.remove(vid);
             }
-            self.successors.remove(&order.internal_id);
+            self.successors.remove(&order.core.id);
             false
         });
     }
@@ -73,18 +73,14 @@ mod tests {
             (parent.clone(), "old", Some(second)),
             (child.clone(), "current", None),
         ] {
+            let mut core =
+                crate::recovery::Order::submitted_lots(id.clone(), Side::Buy, 100, false);
+            core.state = crate::recovery::OrderState::Accepted("shared".into());
             let order = TrackedOrder {
-                internal_id: id.clone(),
+                core,
                 client_order_id: client.into(),
-                venue_order_id: Some("shared".into()),
-                side: Side::Buy,
-                qty_lots: 100,
-                filled_lots: 0,
-                is_ioc: false,
-                final_filled_lots: None,
-                cancel_requested: false,
-                acked: true,
                 terminal_at,
+                closure_stamp: None,
             };
             tracker.orders.insert(id.clone(), order);
             tracker.by_cloid.insert(client.into(), id.clone());

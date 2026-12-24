@@ -2862,3 +2862,149 @@ fn a_strategy_ioc_is_sent_as_ioc() {
         assert_eq!(sent["params"]["time_in_force"], "ioc", "{sent}");
     }
 }
+
+fn sent_spot() -> (super::orders::KrakenOrders, String) {
+    let units = super::units::OrderUnits {
+        pair: "BTC/USD".into(),
+        base: "BTC".into(),
+        quote: "USD".into(),
+        symbol: "BTCUSD".into(),
+        wsname: None,
+        altname: None,
+        price_precision: 1,
+        qty_precision: 8,
+        tick_size: 0.1,
+        min_quantity: 0.0001,
+        min_notional: 5.0,
+    };
+    let mut spot = super::orders::KrakenOrders::new("KRAKEN.BTCUSD".into(), units, 0);
+    spot.queue_submit(submit_req("test", Side::Buy, 45000., 0.01, false), 0)
+        .unwrap();
+    let request: Value = serde_json::from_str(&spot.next_requests("token")[0].text).unwrap();
+    (
+        spot,
+        request["params"]["cl_ord_id"].as_str().unwrap().to_owned(),
+    )
+}
+
+#[test]
+fn generated_native_recovery_history() {
+    use crate::recovery::{generated, native::Recovery};
+    for schedule in generated::schedules() {
+        let (mut spot, cid) = sent_spot();
+        let mut recovery = Recovery::new(
+            "Kraken",
+            tokio::time::Instant::now() + Duration::from_secs(10),
+            false,
+        )
+        .unwrap();
+        schedule.replay("test",0.003,false,|page|{
+            if page.reconnect {recovery.interrupt(page);}
+            let mut data=vec![];
+            for _ in page.cancellations(){
+                data.push(json!({"exec_type":"canceled","cl_ord_id":cid,"order_id":"O","cum_qty":0.006}));
+            }
+            for trade in page.trades(){
+                data.push(json!({"exec_type":"trade","cl_ord_id":cid,"order_id":"O","trade_id":trade,"last_qty":0.003,"last_price":45000.}));
+            }
+            let events=spot.on_message(&json!({"channel":"executions","data":data}),1).unwrap();
+            (events.into_iter().map(|e|e.event).collect(),recovery.live_orders_ready(&spot.ledger).unwrap())
+        });
+        assert_eq!(spot.base_balance_lots(), 600000);
+        assert!(
+            recovery
+                .balance(
+                    Default::default(),
+                    "BTC",
+                    Ok(0.006),
+                    spot.base_balance_lots() as f64 * 1e-8,
+                    1e-10,
+                    false
+                )
+                .unwrap()
+        );
+        recovery.drained().unwrap();
+    }
+}
+
+#[test]
+fn trade_beyond_terminal_total_does_not_change_balance() {
+    let (mut spot, cid) = sent_spot();
+    let message = json!({"channel":"executions","data":[
+        {"exec_type":"canceled","cl_ord_id":cid,"cum_qty":0.003},
+        {"exec_type":"trade","cl_ord_id":cid,"trade_id":1,"last_qty":0.006,"last_price":45000.}
+    ]});
+    assert!(spot.on_message(&message, 1).is_err());
+    assert_eq!(spot.base_balance_lots(), 0);
+    assert!(!spot.ledger.settled());
+}
+
+#[test]
+fn final_trade_before_earlier_trade_keeps_order_outstanding() {
+    let (mut spot, cid) = sent_spot();
+    for (trade, status, done) in [(2, "filled", false), (1, "partially_filled", true)] {
+        let message = json!({"channel":"executions","data":[
+            {"exec_type":"trade","order_status":status,"cl_ord_id":cid,"trade_id":trade,
+             "last_qty":0.005,"last_price":45000.}
+        ]});
+        let events = spot.on_message(&message, 1).unwrap();
+        assert!(
+            matches!(events.last().unwrap().event, OrderEvent::Filled { left_book, .. } if left_book == done)
+        );
+        assert_eq!(spot.ledger.settled(), done);
+    }
+    assert_eq!(spot.base_balance_lots(), 1_000_000);
+}
+
+#[test]
+fn full_rest_trade_cannot_hide_conflicting_order_history() {
+    use super::rest::{RestOrderInfo, RestTrade};
+    let (mut spot, cid) = sent_spot();
+    spot.bind_order_id(&cid, "O").unwrap();
+    let mut trade = RestTrade {
+        exec_id: "1".into(),
+        order_id: "O".into(),
+        price: 45000.,
+        qty: 0.01,
+        fee: 0.,
+        maker: true,
+        time_ns: 5,
+    };
+    spot.apply_rest_trade(&trade, 6).unwrap();
+    assert!(spot.apply_rest_trade(&trade, 6).unwrap().is_empty());
+    let mut info = RestOrderInfo {
+        status: "closed".into(),
+        vol_exec: 0.01,
+        close_time_ns: Some(5),
+    };
+    assert!(
+        spot.settle_from_rest(&cid, Some("O"), Some(&info), 6)
+            .unwrap()
+            .0
+    );
+    info.vol_exec = 0.005;
+    assert!(
+        spot.settle_from_rest(&cid, Some("O"), Some(&info), 6)
+            .is_err()
+    );
+    trade.exec_id = "2".into();
+    assert!(spot.apply_rest_trade(&trade, 6).is_err());
+    assert_eq!(spot.base_balance_lots(), 1_000_000);
+}
+
+#[test]
+fn closed_spot_order_checks_both_ids() {
+    let (mut spot, cid) = sent_spot();
+    let row = json!({"channel":"executions","data":[{"exec_type":"canceled","order_id":"O","cl_ord_id":cid,"cum_qty":0.}]});
+    spot.on_message(&row, 1).unwrap();
+    assert!(spot.on_message(&row, 2).unwrap().is_empty());
+    for report in [
+        json!({"exec_type":"canceled","order_id":"O","cum_qty":0.005}),
+        json!({"exec_type":"new","cl_ord_id":cid}),
+    ] {
+        assert!(
+            spot.on_message(&json!({"channel":"executions","data":[report]}), 2)
+                .is_err()
+        );
+    }
+}

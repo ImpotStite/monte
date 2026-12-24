@@ -4994,3 +4994,86 @@ fn optional_lookup_limit_and_throttling_preserve_order_reconciliation() {
         assert!(venue.check_health().is_ok());
     }
 }
+
+#[test]
+fn live_cumulative_fill_survives_stale_open_and_reconnect() {
+    for reconnect in [false, true] {
+        let mut tracker = orders();
+        let index = resting(&mut tracker, "a", 700);
+        for filled in ["500.0", "0.0"] {
+            assert!(
+                events(
+                    &mut tracker,
+                    update(order_json(index, 700, "open", "2500.0", filled))
+                )
+                .is_empty()
+            );
+        }
+        let canceled = order_json(index, 700, "canceled", "2500.0", "0.0");
+        let error = if reconnect {
+            tracker.lose_connection(NOW);
+            let mut recovery = Recovery::start(&mut tracker, RecoveryLimits::default()).unwrap();
+            recovery.episode.reply(Reply::Connected).unwrap();
+            recovery
+                .reconcile(
+                    &mut tracker,
+                    Some(vec![]),
+                    Some(vec![canceled]),
+                    Some(vec![]),
+                    NOW,
+                )
+                .unwrap_err()
+        } else {
+            tracker.on_message(&update(canceled), NOW).unwrap_err()
+        };
+        assert!(
+            error.message().contains("inconsistent terminal quantity"),
+            "{error}"
+        );
+        assert_eq!(tracker.position(), 0);
+    }
+}
+
+#[test]
+fn live_terminal_limits_trades_before_and_after_disconnect() {
+    for reconnect in [false, true] {
+        let mut tracker = orders();
+        let index = resting(&mut tracker, "a", 700);
+        assert!(
+            events(
+                &mut tracker,
+                update(order_json(index, 700, "canceled", "2500.0", "500.0"))
+            )
+            .is_empty()
+        );
+        let oversized = trade_json(1, index, 700, Side::Buy, "2500.0", true);
+        assert!(tracker.on_message(&trades(vec![oversized]), NOW).is_err());
+        assert_eq!(tracker.position(), 0);
+        let trade = trade_json(1, index, 700, Side::Buy, "500.0", true);
+        let published = if reconnect {
+            tracker.lose_connection(NOW);
+            let mut recovery = Recovery::start(&mut tracker, RecoveryLimits::default()).unwrap();
+            recovery.episode.reply(Reply::Connected).unwrap();
+            let (events, _) = recovery
+                .reconcile(
+                    &mut tracker,
+                    Some(vec![]),
+                    Some(vec![]),
+                    Some(vec![trade]),
+                    NOW,
+                )
+                .unwrap();
+            assert_eq!(recovery.episode.step, Some(Step::Position));
+            recovery.episode.reply(Reply::Position(5000)).unwrap();
+            recovery.episode.reply(Reply::Drained).unwrap();
+            plain(events)
+        } else {
+            events(&mut tracker, trades(vec![trade]))
+        };
+        assert!(matches!(
+            &published[..],
+            [OrderEvent::Filled { .. }, OrderEvent::Expired { .. }]
+        ));
+        assert_eq!(tracker.position(), 5000);
+    }
+}

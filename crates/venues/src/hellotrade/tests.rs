@@ -1335,7 +1335,7 @@ fn an_order_the_history_never_shows_ended_stops_the_venue() {
         assert!(Instant::now() < deadline, "the venue stayed healthy");
         thread::sleep(Duration::from_millis(2));
     };
-    assert!(error.message().contains("still shows"), "{error}");
+    assert!(error.message().contains("unresolved orders"), "{error}");
     // The recovery's cancel-all, then the fatal's own on a fresh session.
     mock.expect("cancelAll");
     mock.expect("cancelAll");
@@ -1996,4 +1996,121 @@ fn an_order_on_another_instrument_stops_startup() {
     )
     .unwrap_err();
     assert!(error.message().contains("\"ETH\" order"), "{error:?}");
+}
+
+#[test]
+fn generated_native_recovery_history() {
+    use crate::recovery::{generated, native::Recovery};
+    for schedule in generated::schedules() {
+        let mut orders = orders();
+        let id = placed(&mut orders, "test");
+        let mut recovery = Recovery::new(
+            "HelloTrade",
+            tokio::time::Instant::now() + Duration::from_secs(10),
+            false,
+        )
+        .unwrap();
+        schedule.replay_cumulative(0.005, |page| {
+            if page.reconnect && !orders.ledger.settled() {
+                recovery.interrupt(page);
+            }
+            let mut published = vec![];
+            for trade in page.trades() {
+                let remaining = if trade == 1 { "0.01" } else { "0.005" };
+                published.extend(events(&mut orders, executed(id, "0.005", remaining, trade)));
+            }
+            for _ in page.cancellations() {
+                if orders.has_open_orders() {
+                    let row = history(id, "Cancelled", "0.01", "65000.5", "0");
+                    published.extend(orders.settle(id, &row, NOW).unwrap().unwrap());
+                }
+            }
+            (published, orders.ledger.settled())
+        });
+        assert!(recovery.live_orders_ready(&orders.ledger).unwrap());
+        assert!(
+            recovery
+                .position(
+                    Default::default(),
+                    Ok(1_000_000),
+                    orders.position(),
+                    false,
+                    |n| n.to_string()
+                )
+                .unwrap()
+        );
+        recovery.drained().unwrap();
+    }
+}
+
+#[test]
+fn history_cannot_erase_an_earlier_reported_fill() {
+    let mut orders = orders();
+    let id = placed(&mut orders, "test");
+    let active = history(id, "Active", "0.01", "65000.5", "0.005");
+    assert!(orders.settle(id, &active, NOW).unwrap().is_none());
+    let bad = history(id, "Cancelled", "0.005", "65000.5", "0");
+    assert!(orders.settle(id, &bad, NOW).is_err());
+    assert!(!orders.ledger.settled());
+    assert_eq!(orders.position(), 0);
+}
+
+#[test]
+fn final_match_waits_for_earlier_matches_and_retains_their_ids() {
+    let mut orders = orders();
+    let id = placed(&mut orders, "test");
+    let last = executed(id, "0.01", "0", 2);
+    let first = executed(id, "0.005", "0.01", 1);
+    assert!(matches!(
+        events(&mut orders, last.clone()).as_slice(),
+        [
+            OrderEvent::Accepted { .. },
+            OrderEvent::Filled {
+                left_book: false,
+                ..
+            }
+        ]
+    ));
+    assert!(!orders.ledger.settled());
+    assert!(matches!(
+        events(&mut orders, first.clone()).as_slice(),
+        [OrderEvent::Filled {
+            left_book: true,
+            ..
+        }]
+    ));
+    assert!(orders.ledger.settled());
+    assert!(events(&mut orders, last).is_empty());
+    assert!(events(&mut orders, first).is_empty());
+    assert!(
+        orders
+            .on_message(&executed(id, "0.005", "0", 3), NOW)
+            .is_err()
+    );
+    assert_eq!(orders.position(), 1_500_000);
+}
+
+#[test]
+fn history_covers_only_the_unidentified_quantity() {
+    let mut orders = orders();
+    let id = placed(&mut orders, "test");
+    events(&mut orders, executed(id, "0.005", "0.01", 1));
+    orders
+        .settle(id, &history(id, "Cancelled", "0.01", "65000.5", "0"), NOW)
+        .unwrap()
+        .unwrap();
+    for trade in [1, 2, 2] {
+        assert!(events(&mut orders, executed(id, "0.005", "0.005", trade)).is_empty());
+    }
+    assert!(
+        orders
+            .on_message(&executed(id, "0.01", "0", 2), NOW)
+            .is_err()
+    );
+    assert!(
+        orders
+            .on_message(&executed(id, "0.005", "0", 3), NOW)
+            .is_err()
+    );
+    assert_eq!(orders.position(), 1_000_000);
 }

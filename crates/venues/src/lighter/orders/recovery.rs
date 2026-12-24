@@ -4,8 +4,7 @@ use super::updates::CheckedTrade;
 use super::*;
 use crate::live_session::RecoveryLimits;
 use crate::recovery::{
-    Action, CancelOutcome, Config, Fill, FillProgress, Order as Seed, OrderState, Policy, Reply,
-    Snapshot, Status, driver::RecoveryDriver,
+    Action, CancelOutcome, Config, Fill, Policy, Reply, Snapshot, Status, driver::RecoveryDriver,
 };
 use tokio::time::Instant;
 
@@ -205,56 +204,29 @@ impl Recovery {
         let mut identities = HashMap::new();
         let mut terminal = HashMap::new();
         for (&index, order) in &mut orders.orders {
-            let id = order.internal_order_id.clone();
-            let venue = index.to_string().into();
-            let mut fills = FillProgress::default();
-            if order.filled > 0 {
-                fills
-                    .execute(order.quantity, order.filled)
-                    .map_err(ExecutionError::new)?;
+            let id = order.core.id.clone();
+            // Keep live high-water marks, bindings and terminal totals intact.
+            // The recovery manager now owns closure publication, including
+            // trades that were already outstanding before disconnect.
+            let mut seed = order.core.clone();
+            seed.cancel_pending = order.cancel != CancelState::None;
+            if let Some(at) = order.ending.take() {
+                terminal.insert(id.clone(), (at, String::new()));
             }
-            // Transfer pending closure to the ledger. Applying a trade must
-            // not independently publish that closure in the live tracker.
-            let state = if let Some(end) = order.ending.take() {
-                if end.kind == EndKind::Filled && end.venue_filled != order.quantity {
-                    return Err(ExecutionError::new("incomplete Lighter filled order"));
-                }
-                fills
-                    .observe(order.quantity, end.venue_filled, true)
-                    .map_err(ExecutionError::new)?;
-                terminal.insert(id.clone(), (end.at, String::new()));
-                OrderState::Closed {
-                    venue,
-                    published: false,
-                }
-            } else if order.accepted {
-                OrderState::Accepted(venue)
-            } else {
-                OrderState::Uncertain
-            };
             identities.insert(
                 index,
                 Identity {
                     id: id.clone(),
                     venue: order.order_index,
-                    quantity: order.quantity,
-                    side: order.side,
+                    quantity: order.core.quantity,
+                    side: order.core.side,
                     at: None,
-                    accepted: order.accepted,
+                    accepted: order.core.venue().is_some(),
                     placement: order.placement.take(),
                     transaction_rejection: None,
                 },
             );
-            seeds.push(Seed {
-                id,
-                state,
-                fills,
-                side: order.side,
-                quantity: order.quantity,
-                cancel_pending: order.cancel != CancelState::None,
-                key: order.key,
-                ioc: order.time_in_force == TimeInForce::ImmediateOrCancel,
-            });
+            seeds.push(seed);
         }
         let config = Config {
             policy: if orders.keys.len() > 1 {
@@ -347,7 +319,7 @@ impl Recovery {
         let mut first = Vec::new();
         let mut alternatives = Vec::new();
         for (&index, order) in &orders.orders {
-            if order.accepted {
+            if order.core.venue().is_some() {
                 continue;
             }
             let Some(p) = &self.identities[&index].placement else {

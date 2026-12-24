@@ -1454,3 +1454,75 @@ fn identity_resolves_a_retained_terminal_report_before_expiry() {
         ]
     );
 }
+
+#[test]
+fn symbol_sweep_requires_fresh_history_after_a_late_open_or_balance_mismatch() {
+    let (mut m, _) = RecoveryManager::projected(config(Policy::SweepSymbol));
+    reply(&mut m, 1, Reply::Connected);
+    for (balance, empty) in [(1., false), (1.01, true), (f64::NAN, true)] {
+        reply(
+            &mut m,
+            2,
+            Reply::SpotProjection {
+                balance: 1.,
+                tolerance: 0.001,
+            },
+        );
+        let actions = reply(
+            &mut m,
+            3,
+            Reply::SpotAccount {
+                balance,
+                book_empty: empty,
+            },
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CancelMarket, Action::Request(_, Step::Read)]
+        ));
+    }
+    reply(
+        &mut m,
+        4,
+        Reply::SpotProjection {
+            balance: 1.,
+            tolerance: 0.001,
+        },
+    );
+    reply(
+        &mut m,
+        5,
+        Reply::SpotAccount {
+            balance: 1.0005,
+            book_empty: true,
+        },
+    );
+    assert_eq!(reply(&mut m, 6, Reply::Drained), [Action::Resume]);
+}
+
+#[test]
+fn symbol_sweep_keeps_one_budget_through_position_and_rearm() {
+    for late in [true, false] {
+        let (mut m, _) = RecoveryManager::projected(Config {
+            rearm: true,
+            ..config(Policy::SweepSymbol)
+        });
+        reply(&mut m, 1, Reply::Connected);
+        reply(&mut m, 48, Reply::Projection(-7));
+        reply(
+            &mut m,
+            49,
+            Reply::Account {
+                position: Some(-7),
+                book_empty: true,
+            },
+        );
+        assert_eq!(m.pending, Some(Step::Arm));
+        let actions = reply(&mut m, if late { 51 } else { 50 }, Reply::Armed);
+        if late {
+            assert!(matches!(actions.last(), Some(Action::Stop(_))));
+        } else {
+            assert_eq!(reply(&mut m, 50, Reply::Drained), [Action::Resume]);
+        }
+    }
+}

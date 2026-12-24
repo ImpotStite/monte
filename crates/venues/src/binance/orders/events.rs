@@ -3,10 +3,10 @@
 //!   over the Spot WebSocket API).
 //! - USD-M Futures: `ORDER_TRADE_UPDATE` (over `wss://fstream.binance.com/private/ws/<listenKey>`).
 
-use super::{BinanceOrders, CancelState, EndKind, Ending, EventResult};
+use super::{BinanceOrders, CancelState, EventResult};
 use crate::worker::Stamp;
-use monte_core::{Timestamp, VenueOrderId};
-use monte_execution::{ExecutionError, OrderEvent, RejectReason};
+use monte_core::Timestamp;
+use monte_execution::{ExecutionError, RejectReason};
 use serde_json::Value;
 
 struct StreamOrderUpdate<'a> {
@@ -161,6 +161,9 @@ impl BinanceOrders {
                     orig_qty,
                     stamp,
                 ));
+                if !self.orders[&child_id].live.accepted() {
+                    return Err(ExecutionError::new("unresolved amendment on stream"));
+                }
                 child_id
             }
             _ => internal_order_id,
@@ -176,7 +179,7 @@ impl BinanceOrders {
         match update.exec_type {
             "NEW" | "AMENDMENT" => {
                 if let Some(order) = self.orders.get_mut(&internal_order_id) {
-                    if order.rejected {
+                    if order.live.rejected() {
                         return Err(ExecutionError::new(format!(
                             "Binance reported {} for rejected order {} \
                              (orderId={}, clientOrderId={})",
@@ -187,20 +190,7 @@ impl BinanceOrders {
                         )));
                     }
                     order.placing = false;
-                    if !order.accepted && !order.terminal {
-                        order.accepted = true;
-                        let venue_order_id = if update.order_id > 0 {
-                            VenueOrderId::from(update.order_id.to_string())
-                        } else {
-                            VenueOrderId::from(order.client_order_id.clone())
-                        };
-                        events.push(stamp.event(OrderEvent::Accepted {
-                            timestamp: stamp.timestamp(),
-                            internal_order_id: internal_order_id.clone(),
-                            venue_order_id,
-                            transaction_hash: None,
-                        }));
-                    }
+                    order.accept(stamp, &mut events);
                 }
             }
             "TRADE" => {
@@ -210,106 +200,72 @@ impl BinanceOrders {
                     .parse()
                     .map_err(|e| ExecutionError::new(format!("Binance fill price: {e}")))?;
                 let commission: f64 = update.commission.parse().unwrap_or(0.0);
-                events.extend(self.apply_fill(super::FillInput {
-                    internal_order_id: &internal_order_id,
-                    order_id: update.order_id,
-                    trade_id,
-                    price,
-                    qty_str: update.last_qty,
-                    commission,
-                    commission_asset: update.commission_asset,
-                    is_maker: update.is_maker,
-                    reported_filled: update.order_status == "FILLED",
-                    stamp,
-                })?);
+                events.extend(
+                    self.apply_fill(super::FillInput {
+                        internal_order_id: &internal_order_id,
+                        order_id: update.order_id,
+                        trade_id,
+                        price,
+                        qty_str: update.last_qty,
+                        commission,
+                        commission_asset: update.commission_asset,
+                        is_maker: update.is_maker,
+                        report: Some((
+                            self.units
+                                .qty_from_str(update.cum_qty)
+                                .map_err(ExecutionError::new)?,
+                            update.order_status == "FILLED",
+                        )),
+                        stamp,
+                    })?,
+                );
             }
-            "CANCELED" => {
-                let cum_steps = self.units.qty_from_str(update.cum_qty).unwrap_or(0);
+            "CANCELED" | "EXPIRED" | "EXPIRED_IN_MATCH" | "TRADE_PREVENTION" => {
+                let total = self
+                    .units
+                    .qty_from_str(update.cum_qty)
+                    .map_err(ExecutionError::new)?;
                 let Some(order) = self.orders.get_mut(&internal_order_id) else {
                     return Ok(events);
                 };
-                if order.rejected && cum_steps > 0 {
+                if order.live.rejected() && total > 0 {
                     return Err(ExecutionError::new(format!(
-                        "Binance reported {} with filled qty {} for rejected order {} \
-                         (orderId={}, clientOrderId={})",
-                        update.exec_type,
-                        update.cum_qty,
-                        internal_order_id,
-                        update.order_id,
-                        update.client_order_id
+                        "filled qty for rejected order {internal_order_id}"
                     )));
                 }
-                if order.terminal {
+                if order.live.complete() {
+                    order.live.closure().check(false, total, stamp)?;
                     return Ok(events);
                 }
-                let kind = if order.cancel != CancelState::None || order.pending_replace.is_some() {
-                    EndKind::Cancelled
-                } else {
-                    EndKind::Expired
-                };
-                order.ending = Some(Ending {
-                    kind,
-                    venue_filled: cum_steps,
-                    at: stamp,
-                });
-                if let Some(ended) = self.maybe_flush_ending(&internal_order_id) {
-                    events.push(ended);
-                }
-            }
-            "EXPIRED" | "EXPIRED_IN_MATCH" | "TRADE_PREVENTION" => {
-                let cum_steps = self.units.qty_from_str(update.cum_qty).unwrap_or(0);
-                let Some(order) = self.orders.get_mut(&internal_order_id) else {
-                    return Ok(events);
-                };
-                if order.rejected && cum_steps > 0 {
-                    return Err(ExecutionError::new(format!(
-                        "Binance reported {} with filled qty {} for rejected order {} \
-                         (orderId={}, clientOrderId={})",
-                        update.exec_type,
-                        update.cum_qty,
-                        internal_order_id,
-                        update.order_id,
-                        update.client_order_id
-                    )));
-                }
-                if order.terminal {
-                    return Ok(events);
-                }
-                if order.post_only && !order.accepted && order.filled_steps == 0 && cum_steps == 0 {
-                    order.terminal = true;
-                    order.rejected = true;
-                    events.push(stamp.event(OrderEvent::Rejected {
-                        timestamp: stamp.timestamp(),
-                        internal_order_id: internal_order_id.clone(),
-                        reason: RejectReason::PostOnlyWouldCross(
+                let cancel = update.exec_type == "CANCELED";
+                if !cancel && order.post_only && !order.live.accepted() && total == 0 {
+                    order.live.reject(
+                        RejectReason::PostOnlyWouldCross(
                             "post-only order expired on arrival".to_owned(),
                         ),
-                        transaction_hash: None,
-                    }));
+                        stamp,
+                        &mut events,
+                    )?;
                     return Ok(events);
                 }
-                order.ending = Some(Ending {
-                    kind: EndKind::Expired,
-                    venue_filled: cum_steps,
-                    at: stamp,
-                });
-                if let Some(ended) = self.maybe_flush_ending(&internal_order_id) {
-                    events.push(ended);
-                }
+                order.end(
+                    total,
+                    cancel
+                        && (order.cancel != CancelState::None || order.pending_replace.is_some()),
+                    stamp,
+                    &mut events,
+                )?;
             }
             "REJECTED" => {
                 if let Some(order) = self.orders.get_mut(&internal_order_id)
-                    && !order.terminal
-                    && !order.accepted
+                    && !order.live.complete()
+                    && !order.live.accepted()
                 {
-                    order.terminal = true;
-                    order.rejected = true;
-                    events.push(stamp.event(OrderEvent::Rejected {
-                        timestamp: stamp.timestamp(),
-                        internal_order_id: internal_order_id.clone(),
-                        reason: RejectReason::VenueError("order rejected by Binance".to_owned()),
-                        transaction_hash: None,
-                    }));
+                    order.live.reject(
+                        RejectReason::VenueError("order rejected by Binance".to_owned()),
+                        stamp,
+                        &mut events,
+                    )?;
                 }
             }
             _ => {}
@@ -337,7 +293,7 @@ impl BinanceOrders {
         ) else {
             return false;
         };
-        cum > parent.quantity_steps
-            || (update.order_status == "FILLED" && cum < parent.quantity_steps)
+        cum > parent.live.quantity()
+            || (update.order_status == "FILLED" && cum < parent.live.quantity())
     }
 }

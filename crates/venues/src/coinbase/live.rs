@@ -341,7 +341,7 @@ impl Session {
                         &self.signer,
                         &mut self.orders,
                         &mut self.commands,
-                        &self.output,
+                        &mut self.output,
                         self.limits,
                         &cause,
                     )
@@ -573,11 +573,13 @@ impl Session {
                         outcome.send_start_ts,
                         Some(outcome.send_done_ts),
                     );
-                    let events = self
-                        .orders
-                        .apply_create_reply(&internal_order_id, outcome.reply, now);
-                    self.output.emit_all(events);
-                    None
+                    let events =
+                        self.orders
+                            .apply_create_reply(&internal_order_id, outcome.reply, now);
+                    events
+                        .map(|events| self.output.emit_all(events))
+                        .err()
+                        .map(fatal)
                 }
                 Err(RestError::RateLimited {
                     message,
@@ -597,8 +599,10 @@ impl Session {
                         },
                         now,
                     );
-                    self.output.emit_all(events);
-                    None
+                    events
+                        .map(|events| self.output.emit_all(events))
+                        .err()
+                        .map(fatal)
                 }
                 Err(RestError::Auth {
                     message,

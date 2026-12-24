@@ -1,9 +1,7 @@
 //! Reading what the venue says about our transactions and orders: each
 //! transaction's outcome, each order's status, and each trade.
 
-use super::{
-    CancelState, Carried, ClientIndex, EndKind, Ending, FEE_RATE_SCALE, LighterOrders, fatal,
-};
+use super::{CancelState, Carried, ClientIndex, FEE_RATE_SCALE, LighterOrders, fatal};
 use crate::worker::{Stamp, VenueEvent};
 use monte_core::{Side, Timestamp};
 use monte_execution::{ExecutionError, FillLiquidity, OrderEvent, RejectReason};
@@ -316,16 +314,16 @@ impl LighterOrders {
         // stamped on our clock and carries no venue time.
         let at = Stamp::from_us(update.transaction_time, now);
         let order_index = update.order_index;
-        let kind = match update.status {
-            "open" => return self.acknowledge(index, order_index, at, events),
-            "filled" => EndKind::Filled,
+        let terminal = match update.status {
+            "open" => false,
+            "filled" => true,
             "canceled-liquidation" => {
                 return Err(fatal(format!(
                     "Lighter cancelled an order in a liquidation: {}",
                     update.raw
                 )));
             }
-            status if status == "canceled" || status.starts_with("canceled-") => EndKind::Cancelled,
+            status if status == "canceled" || status.starts_with("canceled-") => true,
             // In progress, pending, or a trigger state: nothing yet.
             _ => return Ok(()),
         };
@@ -335,32 +333,47 @@ impl LighterOrders {
             .transpose()
             .map_err(|error| fatal(format!("Lighter order update {error}: {}", update.raw)))?;
         let order = &self.orders[&index];
-        if placement_rejected(update.status, order.accepted || order.filled > 0, cumulative) {
+        if placement_rejected(
+            update.status,
+            order.core.venue().is_some() || order.core.fills.executed() > 0,
+            cumulative,
+        ) {
             return self.reject_order(index, update.status, at, events);
         }
-        let filled = cumulative.ok_or_else(|| {
-            fatal(format!("Lighter order update no filled_base_amount: {}", update.raw))
-        })?;
         let initial = update
             .initial_base_amount
-            .and_then(|text| self.units.reported_quantity(text).ok());
-        let quantity = order.quantity;
-        if initial.is_some_and(|initial| initial != quantity) || filled > quantity {
+            .map(|s| self.units.reported_quantity(s))
+            .transpose()
+            .map_err(fatal)?;
+        let quantity = order.core.quantity;
+        if initial.is_some_and(|initial| initial != quantity)
+            || (update.status == "filled" && cumulative != Some(quantity))
+            || cumulative.is_some_and(|filled| filled > quantity)
+        {
             return Err(fatal(format!(
                 "Lighter order update does not match the order's size {}: {}",
                 self.units.signed_quantity_text(i128::from(quantity)),
                 update.raw
             )));
         }
-        self.acknowledge(index, order_index, at, events)?;
-        if let Some(order) = self.orders.get_mut(&index) {
-            order.ending = Some(Ending {
-                kind,
-                venue_filled: filled,
-                at,
-            });
+        if terminal && cumulative.is_none() {
+            return Err(fatal(format!(
+                "Lighter order update no filled_base_amount: {}",
+                update.raw
+            )));
         }
-        self.try_finish(index, events)
+        let mut fills = order.core.fills;
+        fills
+            .observe(quantity, cumulative.unwrap_or_default(), terminal)
+            .map_err(ExecutionError::new)?;
+        self.acknowledge(index, order_index, at, events)?;
+        let order = self.orders.get_mut(&index).expect("acknowledged order");
+        order.core.fills = fills;
+        if terminal {
+            order.ending.get_or_insert(at);
+            self.try_finish(index, events)?;
+        }
+        Ok(())
     }
 
     /// The venue has the order: accept it once, and remember its order index.
@@ -379,17 +392,22 @@ impl LighterOrders {
             (Some(known), Some(venue)) if known != venue => {
                 return Err(fatal(format!(
                     "Lighter reported order {} as order index {venue} after {known}",
-                    order.internal_order_id
+                    order.core.id
                 )));
             }
             _ => {}
         }
-        if !order.accepted {
-            order.accepted = true;
+        if order.core.venue().is_none() {
+            // Use the client index as the stable ledger identity on both
+            // API keys. The exchange index may only arrive with a later trade.
+            order
+                .core
+                .accept(&index.to_string().into(), &mut Vec::new())
+                .map_err(ExecutionError::new)?;
             events.push(
                 at.event(OrderEvent::Accepted {
                     timestamp: at.timestamp(),
-                    internal_order_id: order.internal_order_id.clone(),
+                    internal_order_id: order.core.id.clone(),
                     venue_order_id: order
                         .order_index
                         .map_or_else(|| index.to_string(), |venue| venue.to_string())
@@ -428,7 +446,7 @@ impl LighterOrders {
         let order = self.remove(index);
         events.push(at.event(OrderEvent::Rejected {
             timestamp: at.timestamp(),
-            internal_order_id: order.internal_order_id,
+            internal_order_id: order.core.id,
             reason,
             transaction_hash: None,
         }));
@@ -441,51 +459,27 @@ impl LighterOrders {
         index: ClientIndex,
         events: &mut Vec<VenueEvent>,
     ) -> Result<(), ExecutionError> {
-        let Some(order) = self.orders.get(&index) else {
+        let Some(order) = self.orders.get_mut(&index) else {
             return Ok(());
         };
-        let Some(ending) = order.ending else {
+        let Some(at) = order.ending else {
             return Ok(());
         };
-        if order.filled < ending.venue_filled {
-            return Ok(());
+        let venue = order.core.venue().expect("acknowledged order").clone();
+        // A full execution ends the order itself. A partial execution must
+        // publish the outstanding cancel or expiry after its final trade.
+        order.core.cancel_pending = order.cancel != CancelState::None
+            && order.core.fills.total() != Some(order.core.quantity);
+        let mut actions = Vec::new();
+        order
+            .core
+            .close(&venue, order.core.fills.total(), &mut actions)
+            .map_err(ExecutionError::new)?;
+        for action in actions {
+            events.push(action.order_event(at, || unreachable!())?);
         }
-        if order.filled > ending.venue_filled {
-            return Err(fatal(format!(
-                "Lighter says order {} filled {}, but its trades add up to {}",
-                order.internal_order_id,
-                self.units
-                    .signed_quantity_text(i128::from(ending.venue_filled)),
-                self.units.signed_quantity_text(i128::from(order.filled))
-            )));
-        }
-        let requested = order.cancel != CancelState::None;
-        let order = self.remove(index);
-        match ending.kind {
-            EndKind::Filled if order.filled == order.quantity => {}
-            EndKind::Filled => {
-                return Err(fatal(format!(
-                    "Lighter says order {} filled, but only {} of {} did",
-                    order.internal_order_id,
-                    self.units.signed_quantity_text(i128::from(order.filled)),
-                    self.units.signed_quantity_text(i128::from(order.quantity))
-                )));
-            }
-            // Anything we did not ask for, such as an IOC's remainder or
-            // self-trade prevention, left the book on the venue's own.
-            EndKind::Cancelled => events.push(ending.at.event(if requested {
-                OrderEvent::CancelAccepted {
-                    timestamp: ending.at.timestamp(),
-                    internal_order_id: order.internal_order_id,
-                    transaction_hash: None,
-                }
-            } else {
-                OrderEvent::Expired {
-                    timestamp: ending.at.timestamp(),
-                    internal_order_id: order.internal_order_id,
-                    transaction_hash: None,
-                }
-            })),
+        if order.core.accounted() {
+            self.remove(index);
         }
         Ok(())
     }
@@ -633,24 +627,25 @@ impl LighterOrders {
                 "Lighter filled an order this strategy did not place: {index}"
             ))
         })?;
-        if side != order.side {
+        if side != order.core.side {
             return Err(fatal(format!(
                 "Lighter trade side does not match order {}",
-                order.internal_order_id
+                order.core.id
             )));
         }
-        if lots > order.quantity - order.filled {
-            return Err(fatal(format!(
-                "Lighter filled order {} past its size",
-                order.internal_order_id
-            )));
-        }
+        let mut fills = order.core.fills;
+        fills.execute(order.core.quantity, lots).map_err(|e| {
+            fatal(format!(
+                "Lighter filled order {} past its size or final total: {e}",
+                order.core.id
+            ))
+        })?;
         self.acknowledge(index, order_id, at, events)?;
         let order = self
             .orders
             .get_mut(&index)
             .expect("indexed orders are open");
-        order.filled += lots;
+        order.core.fills = fills;
         self.seen_trades.insert(
             trade_id,
             Some(Execution {
@@ -666,7 +661,7 @@ impl LighterOrders {
         let fee_rate = fee_rate.unwrap_or(0);
         events.push(at.event(OrderEvent::Filled {
             timestamp: at.timestamp(),
-            internal_order_id: order.internal_order_id.clone(),
+            internal_order_id: order.core.id.clone(),
             fill_id: trade_id.to_string(),
             liquidity: match maker {
                 Some(true) => FillLiquidity::Passive,
@@ -680,7 +675,7 @@ impl LighterOrders {
             transaction_hash: None,
             left_book: false,
         }));
-        if order.filled == order.quantity {
+        if order.core.fills.executed() == order.core.quantity {
             self.remove(index);
             return Ok(());
         }

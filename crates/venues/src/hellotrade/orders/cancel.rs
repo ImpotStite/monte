@@ -16,15 +16,18 @@ impl HelloTradeOrders {
             .expect("indexed orders are open");
         match order.cancel {
             CancelState::None if order.placing => {
+                order.live.cancel();
                 order.cancel = CancelState::Deferred;
                 CancelAction::Deferred
             }
             CancelState::None => match self.cancel_message(trader_order_id, now) {
                 Ok(message) => {
-                    self.orders
+                    let order = self
+                        .orders
                         .get_mut(&trader_order_id)
-                        .expect("indexed orders are open")
-                        .cancel = CancelState::Sent;
+                        .expect("indexed orders are open");
+                    order.live.cancel();
+                    order.cancel = CancelState::Sent;
                     CancelAction::Send(message)
                 }
                 Err(reason) => CancelAction::Refused(RejectReason::InvalidOrder(reason)),
@@ -57,6 +60,7 @@ impl HelloTradeOrders {
                 .orders
                 .get_mut(&trader_order_id)
                 .expect("indexed orders are open");
+            order.live.cancel();
             match order.cancel {
                 CancelState::None if order.placing => order.cancel = CancelState::Deferred,
                 CancelState::None => {
@@ -78,10 +82,12 @@ impl HelloTradeOrders {
             }
             Err(reason) => {
                 for (trader_order_id, request) in covered {
-                    self.orders
+                    let order = self
+                        .orders
                         .get_mut(&trader_order_id)
-                        .expect("indexed orders are open")
-                        .cancel = CancelState::None;
+                        .expect("indexed orders are open");
+                    order.live.cancel_refused();
+                    order.cancel = CancelState::None;
                     rejected.push(cancel_rejected(
                         request,
                         RejectReason::InvalidOrder(reason.clone()),

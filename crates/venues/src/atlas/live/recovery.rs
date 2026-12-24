@@ -24,9 +24,10 @@
 use super::super::orders::{Reply, Unanswered, client_order_id_hex, outcome_unknown};
 use super::{Session, VENUE, open_account_stream, open_trading_socket};
 use crate::live_session::{
-    SessionEnd, drain_commands_during_recovery, fatal, position_confirmed,
-    reject_command_during_recovery, retry_until_or_shutdown,
+    SessionEnd, drain_commands_during_recovery, fatal, reject_command_during_recovery,
+    retry_until_or_shutdown,
 };
+use crate::recovery::native::Recovery;
 use crate::worker::now_timestamp_ns;
 use futures_util::StreamExt;
 use monte_execution::ExecutionError;
@@ -87,16 +88,19 @@ impl Session {
         .map_err(reconnect_failed)?;
         self.account_heard = Instant::now();
         self.trading_heard = Instant::now();
-        let unanswered_deadline = Instant::now() + self.limits.settle;
-        self.settle_unanswered(unanswered_deadline).await?;
         let settle_deadline = Instant::now() + self.limits.settle;
+        let mut recovery = Recovery::new(VENUE, settle_deadline, false).map_err(fatal)?;
+        recovery.watch(&mut self.output, self.orders.exposure().map_err(fatal)?);
+        self.settle_unanswered(settle_deadline).await?;
         self.await_fills(settle_deadline).await?;
-        self.confirm_position(settle_deadline).await?;
+        self.confirm_position(settle_deadline, &mut recovery)
+            .await?;
         self.account_heard = Instant::now();
         self.trading_heard = Instant::now();
         if drain_commands_during_recovery(&mut self.commands, &self.output, VENUE) {
             return Err(SessionEnd::Shutdown);
         }
+        recovery.drained().map_err(fatal)?;
         self.awaiting_fills_since = None;
         eprintln!(
             "ATLAS reconnected after {:.1}s; position {}",
@@ -232,7 +236,7 @@ impl Session {
 
     /// Apply the replayed reports until no ended order waits for fills.
     async fn await_fills(&mut self, deadline: Instant) -> Result<(), SessionEnd> {
-        while self.orders.awaiting_fills() {
+        while self.orders.awaiting_evidence() {
             tokio::select! {
                 command = self.commands.recv() => {
                     let Some(command) = command else {
@@ -262,7 +266,11 @@ impl Session {
     }
 
     /// Check the position the fills add up to against the account's.
-    async fn confirm_position(&mut self, deadline: Instant) -> Result<(), SessionEnd> {
+    async fn confirm_position(
+        &mut self,
+        deadline: Instant,
+        recovery: &mut Recovery,
+    ) -> Result<(), SessionEnd> {
         let market_id = self.orders.units().market_id;
         loop {
             let read = self
@@ -272,14 +280,15 @@ impl Session {
                 .and_then(|text| self.orders.units().reported_quantity(&text));
             let past = Instant::now() >= deadline;
             let orders = &self.orders;
-            let confirmed = position_confirmed(
-                VENUE,
-                read.map(i128::from),
-                i128::from(orders.position()),
-                past,
-                |position| orders.position_text(position as i64),
-            )
-            .map_err(fatal)?;
+            let confirmed = recovery
+                .position(
+                    orders.recovery_book().map_err(fatal)?,
+                    read.map(i128::from),
+                    i128::from(orders.position()),
+                    past,
+                    |position| orders.position_text(position as i64),
+                )
+                .map_err(fatal)?;
             if confirmed {
                 return Ok(());
             }

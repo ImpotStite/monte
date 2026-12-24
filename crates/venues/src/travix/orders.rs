@@ -2,11 +2,15 @@
 //! tracking, WebSocket update handling, fill/fee reconciliation, and
 //! reconnect recovery.
 
-use super::rest::{OpenOrderRecord, OrderAck, PlaceOrderBody, UserTradeRecord, value_to_i64, value_to_string};
+use super::rest::{
+    OpenOrderRecord, OrderAck, PlaceOrderBody, UserTradeRecord, value_to_i64, value_to_string,
+};
 use super::units::MarketUnits;
-use crate::recovery::{FillProgress, driver::size};
+use crate::recovery::{Action, Fill, Order, driver::size};
 use crate::worker::{Stamp, VenueEvent};
-use monte_core::{InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, Timestamp, VenueOrderId};
+use monte_core::{
+    InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, Timestamp, VenueOrderId,
+};
 use monte_execution::{
     CancelOrderRequest, ExecutionError, FillLiquidity, OrderEvent, RejectReason, SubmitOrderRequest,
 };
@@ -19,19 +23,11 @@ const MAX_REMEMBERED_SETTLED: usize = 2048;
 
 #[derive(Clone, Debug)]
 pub(crate) struct TrackedOrder {
-    pub(crate) internal_order_id: InternalOrderId,
+    core: Order,
     pub(crate) client_order_id: String,
     pub(crate) venue_order_id: Option<String>,
-    pub(crate) side: Side,
-    pub(crate) quantity: f64,
-    fills: FillProgress,
     pub(crate) post_only: bool,
-    pub(crate) accepted: bool,
-    pub(crate) cancel_requested: bool,
-    ioc: bool,
-    // The live stream may close an order before its last trade is visible.
-    closed: bool,
-    terminal_time_ms: Option<u64>,
+    terminal_at: Option<Stamp>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -47,22 +43,29 @@ pub(crate) struct WsOrderResult {
 impl TrackedOrder {
     fn observe_fills(&mut self, update: &WsOrderUpdate, step: f64) -> Result<bool, ExecutionError> {
         let status = update.normalized_status();
-        let terminal = matches!(status, Some(OrderStatusCode::Filled | OrderStatusCode::Canceled));
-        let qty = if status == Some(OrderStatusCode::Filled) {
-            Some(self.quantity)
+        let terminal = matches!(
+            status,
+            Some(OrderStatusCode::Filled | OrderStatusCode::Canceled)
+        );
+        let steps = if status == Some(OrderStatusCode::Filled) {
+            Some(self.core.quantity)
         } else {
-            update.filled_qty()?
+            update
+                .filled_qty()?
+                .map(|qty| size(qty, step))
+                .transpose()?
         };
-        if let Some(qty) = qty {
-            self.fills.observe(size(self.quantity, step)?, size(qty, step)?, terminal)
+        if let Some(steps) = steps {
+            self.core
+                .fills
+                .observe(self.core.quantity, steps, terminal)
                 .map_err(ExecutionError::new)?;
         }
-        self.closed |= terminal;
-        Ok(self.fills.missing())
+        Ok(self.core.fills.missing())
     }
 
     fn needs_accounting(&self) -> bool {
-        self.fills.missing() || (self.closed && self.fills.total().is_none())
+        !self.core.accounted()
     }
 }
 
@@ -135,7 +138,7 @@ impl TravixOrders {
             .filter_map(|o| {
                 o.venue_order_id
                     .as_ref()
-                    .map(|vid| (o.internal_order_id.clone(), vid.clone()))
+                    .map(|vid| (o.core.id.clone(), vid.clone()))
             })
             .collect()
     }
@@ -191,18 +194,11 @@ impl TravixOrders {
         };
 
         let tracked = TrackedOrder {
-            internal_order_id: request.internal_order_id.clone(),
+            core: Order::submitted(request, self.units.quantity_step.value())?,
             client_order_id: client_order_id.clone(),
             venue_order_id: None,
-            side: request.side,
-            quantity: request.quantity,
-            fills: FillProgress::default(),
             post_only: request.post_only,
-            accepted: false,
-            cancel_requested: false,
-            ioc: request.time_in_force == TimeInForce::Ioc,
-            closed: false,
-            terminal_time_ms: None,
+            terminal_at: None,
         };
         self.by_client_id
             .insert(client_order_id.clone(), request.internal_order_id.clone());
@@ -228,9 +224,9 @@ impl TravixOrders {
         internal_order_id: &InternalOrderId,
         ack: &OrderAck,
         now: Timestamp,
-    ) -> Vec<VenueEvent> {
+    ) -> Result<Vec<VenueEvent>, ExecutionError> {
         let Some(order) = self.active.get_mut(internal_order_id) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let venue_id = if !ack.order_id.is_empty() {
             ack.order_id.clone()
@@ -243,17 +239,15 @@ impl TravixOrders {
         self.by_venue_id
             .insert(venue_id.clone(), internal_order_id.clone());
 
-        if !order.accepted {
-            order.accepted = true;
-            vec![VenueEvent::local(OrderEvent::Accepted {
-                timestamp: now,
-                internal_order_id: internal_order_id.clone(),
-                venue_order_id: VenueOrderId::from(venue_id),
-                transaction_hash: None,
-            })]
-        } else {
-            Vec::new()
-        }
+        let mut actions = vec![];
+        order
+            .core
+            .accept(&venue_id.into(), &mut actions)
+            .map_err(ExecutionError::new)?;
+        actions
+            .into_iter()
+            .map(|a| a.order_event(Stamp::Local(now), retry_reason))
+            .collect()
     }
 
     pub(crate) fn on_submit_reject(
@@ -262,6 +256,9 @@ impl TravixOrders {
         reason: RejectReason,
         now: Timestamp,
     ) -> Vec<VenueEvent> {
+        if let Some(order) = self.active.get_mut(internal_order_id) {
+            order.core.state = crate::recovery::OrderState::Rejected;
+        }
         self.remove_order(internal_order_id);
         vec![VenueEvent::local(OrderEvent::Rejected {
             timestamp: now,
@@ -287,7 +284,7 @@ impl TravixOrders {
                 request.internal_order_id
             )));
         };
-        order.cancel_requested = true;
+        order.core.cancel_pending = true;
         Ok((venue_id, self.pair_id))
     }
 
@@ -298,7 +295,7 @@ impl TravixOrders {
         now: Timestamp,
     ) -> Vec<VenueEvent> {
         if let Some(order) = self.active.get_mut(internal_order_id) {
-            order.cancel_requested = false;
+            order.core.cancel_pending = false;
         }
         vec![VenueEvent::local(OrderEvent::CancelRejected {
             timestamp: now,
@@ -353,8 +350,9 @@ impl TravixOrders {
 
         let venue_id = update.order_id_str();
         let client_id = update.client_order_id.as_deref().unwrap_or("");
-        let internal_id = self.bind(&venue_id, Some(client_id))?
-            .map(|order| order.internal_order_id.clone())
+        let internal_id = self
+            .bind(&venue_id, Some(client_id))?
+            .map(|order| order.core.id.clone())
             .filter(|id| self.active.contains_key(id));
 
         let status = update.normalized_status();
@@ -377,44 +375,30 @@ impl TravixOrders {
         let mut result = WsOrderResult::default();
 
         if let Some(order) = self.active.get_mut(&internal_id) {
-            result.needs_trade_sync = order.observe_fills(update, self.units.quantity_step.value())?
-                || matches!(status, Some(OrderStatusCode::Partial | OrderStatusCode::Filled));
-            if !order.accepted && !matches!(status, Some(OrderStatusCode::Canceled)) {
-                return Ok(result);
+            result.needs_trade_sync = order
+                .observe_fills(update, self.units.quantity_step.value())?
+                || matches!(
+                    status,
+                    Some(OrderStatusCode::Partial | OrderStatusCode::Filled)
+                );
+            let mut actions = vec![];
+            if matches!(
+                status,
+                Some(OrderStatusCode::Canceled | OrderStatusCode::Filled)
+            ) {
+                order.terminal_at.get_or_insert(stamp);
+                let total = order.core.fills.total();
+                order
+                    .core
+                    .close(&venue_id.into(), total, &mut actions)
+                    .map_err(ExecutionError::new)?;
+                result.needs_recovery = total.is_none();
             }
-            if !order.accepted && !venue_id.is_empty() {
-                order.accepted = true;
-                result.events.push(stamp.event(OrderEvent::Accepted {
-                    timestamp: stamp.timestamp(),
-                    internal_order_id: internal_id.clone(),
-                    venue_order_id: VenueOrderId::from(venue_id.clone()),
-                    transaction_hash: None,
-                }));
+            for action in actions {
+                result.events.push(action.order_event(stamp, retry_reason)?);
             }
-            if matches!(status, Some(OrderStatusCode::Canceled)) {
-                if order.fills.total().is_none() {
-                    // Keep the closure unpublished until recovery accounts for
-                    // the final size, while the history row is still recent.
-                    order.terminal_time_ms = update.updated_at_ms().or_else(|| update.created_at_ms());
-                    result.needs_recovery = true;
-                    return Ok(result);
-                }
-                let cancel_requested = order.cancel_requested;
+            if order.core.accounted() {
                 self.remove_order(&internal_id);
-                let ev = if cancel_requested {
-                    OrderEvent::CancelAccepted {
-                        timestamp: stamp.timestamp(),
-                        internal_order_id: internal_id,
-                        transaction_hash: None,
-                    }
-                } else {
-                    OrderEvent::Expired {
-                        timestamp: stamp.timestamp(),
-                        internal_order_id: internal_id,
-                        transaction_hash: None,
-                    }
-                };
-                result.events.push(stamp.event(ev));
             }
         }
         Ok(result)
@@ -465,24 +449,7 @@ impl TravixOrders {
             let venue_order_id = trade.order_id_str();
             self.bind(&venue_order_id, trade.client_order_id.as_deref())?;
             let active_internal = self.by_venue_id.get(&venue_order_id).cloned();
-            let price: f64 = trade.price.parse().map_err(|_| {
-                ExecutionError::new(format!(
-                    "invalid Travix fill price {:?} on trade {trade_id}",
-                    trade.price
-                ))
-            })?;
-            let quantity: f64 = trade.quantity.parse().map_err(|_| {
-                ExecutionError::new(format!(
-                    "invalid Travix fill quantity {:?} on trade {trade_id}",
-                    trade.quantity
-                ))
-            })?;
-            if !price.is_finite() || price <= 0.0 || !quantity.is_finite() || quantity <= 0.0 {
-                return Err(ExecutionError::new(format!(
-                    "non-positive Travix fill price/qty ({price}/{quantity}) on trade {trade_id}"
-                )));
-            }
-
+            let quantity = parse_quantity(&trade.quantity)?;
             // Active and recently closed orders use the same cumulative fill
             // accounting. A REST page boundary never implies a final fill.
             let order = match &active_internal {
@@ -494,55 +461,99 @@ impl TravixOrders {
                     "Travix fill {trade_id} belongs to unknown order {venue_order_id}"
                 ))
             })?;
-            self.seen_trade_ids.insert(trade_id.clone());
-            let internal_id = order.internal_order_id.clone();
-            let step = self.units.quantity_step.value();
-            let requested = size(order.quantity, step)?;
-            order.fills.execute(requested, size(quantity, step)?).map_err(ExecutionError::new)?;
-            let side = order.side;
-            self.expected_position += match side {
-                Side::Buy => quantity,
-                Side::Sell => -quantity,
+            let internal_id = order.core.id.clone();
+            let mut actions = vec![];
+            let fill = Fill {
+                order: internal_id.clone(),
+                venue: venue_order_id.into(),
+                trade: trade_id,
+                quantity: size(quantity, self.units.quantity_step.value())?,
             };
-            let liquidity = match trade.is_maker {
-                Some(true) => FillLiquidity::Passive,
-                Some(false) => FillLiquidity::Aggressive,
-                None if order.post_only => FillLiquidity::Passive,
-                None => FillLiquidity::Unknown,
-            };
-            let left_book =
-                active_internal.is_none() || order.fills.executed() == requested;
-            if left_book && active_internal.is_some() {
+            order
+                .core
+                .execute(&fill, &mut actions)
+                .map_err(ExecutionError::new)?;
+            let left = order.core.fills.executed() == order.core.quantity;
+            let done = order.core.accounted();
+            let terminal = order.terminal_at.unwrap_or(Stamp::Local(now));
+            for action in actions {
+                events.push(match action {
+                    Action::Filled(_) => self.publish_trade(trade, now, left)?,
+                    Action::Accepted(..) => action
+                        .order_event(Stamp::from_ms(trade.created_at_ms(), now), retry_reason)?,
+                    _ => action.order_event(terminal, retry_reason)?,
+                });
+            }
+            if done {
                 self.remove_order(&internal_id);
             }
-            let stamp = Stamp::from_ms(trade.created_at_ms(), now);
-            let fee_quote = trade.net_fee_quote();
-            events.push(stamp.event(OrderEvent::Filled {
-                timestamp: stamp.timestamp(),
-                internal_order_id: internal_id,
-                fill_id: trade_id,
-                liquidity,
-                side,
-                price,
-                quantity,
-                fee_quote,
-                transaction_hash: None,
-                left_book,
-            }));
         }
         Ok(events)
     }
 
+    fn publish_trade(
+        &mut self,
+        trade: &UserTradeRecord,
+        now: Timestamp,
+        left_book: bool,
+    ) -> Result<VenueEvent, ExecutionError> {
+        let trade_id = trade.trade_id_str();
+        let venue = trade.order_id_str();
+        let price: f64 = trade
+            .price
+            .parse()
+            .map_err(|_| ExecutionError::new("invalid Travix fill price"))?;
+        let quantity = parse_quantity(&trade.quantity)?;
+        if !price.is_finite() || price <= 0. || quantity <= 0. {
+            return Err(ExecutionError::new("invalid Travix fill price or quantity"));
+        }
+        let order = self
+            .by_venue_id
+            .get(&venue)
+            .and_then(|id| self.active.get(id))
+            .or_else(|| self.settled_orders.get(&venue))
+            .ok_or_else(|| ExecutionError::new("missing Travix fill owner"))?;
+        let internal_id = order.core.id.clone();
+        self.seen_trade_ids.insert(trade_id.clone());
+        let side = order.core.side;
+        self.expected_position += match side {
+            Side::Buy => quantity,
+            Side::Sell => -quantity,
+        };
+        let liquidity = match trade.is_maker {
+            Some(true) => FillLiquidity::Passive,
+            Some(false) => FillLiquidity::Aggressive,
+            None if order.post_only => FillLiquidity::Passive,
+            None => FillLiquidity::Unknown,
+        };
+        let stamp = Stamp::from_ms(trade.created_at_ms(), now);
+        let fee_quote = trade.net_fee_quote();
+        Ok(stamp.event(OrderEvent::Filled {
+            timestamp: stamp.timestamp(),
+            internal_order_id: internal_id,
+            fill_id: trade_id,
+            liquidity,
+            side,
+            price,
+            quantity,
+            fee_quote,
+            transaction_hash: None,
+            left_book,
+        }))
+    }
+
     pub(crate) fn has_unresolved_submit(&self) -> bool {
         // A partial trade identifies the order but cannot settle the remainder.
-        self.active.values().any(|order| !order.accepted)
+        self.active
+            .values()
+            .any(|order| order.core.venue().is_none())
     }
 
     pub(crate) fn has_missing_fills(&self) -> bool {
         self.active
             .values()
             .chain(self.settled_orders.values())
-            .any(|order| order.fills.missing())
+            .any(|order| order.core.fills.missing())
     }
 
     #[cfg(test)]
@@ -580,6 +591,10 @@ impl TravixOrders {
             }
         }
     }
+}
+
+fn retry_reason() -> RejectReason {
+    RejectReason::NotSent("order still open after reconnect".into())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1227,10 +1227,7 @@ fn multi_fill_order_and_partial_fill_then_cancel_do_not_drop_fills() {
     .unwrap();
     let res = orders.on_ws_order_update(&ws_canceled, 500).unwrap();
     assert!(res.needs_trade_sync);
-    assert!(matches!(
-        &res.events[0].event,
-        OrderEvent::CancelAccepted { .. }
-    ));
+    assert!(res.events.is_empty());
 
     // A stale position can match even while the cancel reports a missing fill.
     assert!(orders.check_position(0.004).is_err());
@@ -1248,13 +1245,22 @@ fn multi_fill_order_and_partial_fill_then_cancel_do_not_drop_fills() {
     }]))
     .unwrap();
     let late_events = orders.apply_trades(&late_trade, 550).unwrap();
-    assert!(!orders.on_ws_order_update(&ws_canceled, 560).unwrap().needs_trade_sync);
-    assert_eq!(late_events.len(), 1);
+    assert!(
+        !orders
+            .on_ws_order_update(&ws_canceled, 560)
+            .unwrap()
+            .needs_trade_sync
+    );
+    assert_eq!(late_events.len(), 2);
+    assert!(matches!(
+        late_events[1].event,
+        OrderEvent::CancelAccepted { timestamp: 500, .. }
+    ));
     assert!(matches!(
         &late_events[0].event,
         OrderEvent::Filled {
             fill_id,
-            left_book: true,
+            left_book: false,
             ..
         } if fill_id == "t-pfc-1"
     ));
@@ -1897,4 +1903,51 @@ fn invalid_private_partial_fails_before_binding() {
         .reconcile(&mut orders, snapshot, &[], &mut vec![row], 10)
         .unwrap_err();
     assert!(err.to_string().contains("missing cumulative size"), "{err}");
+}
+
+#[test]
+fn resting_order_keeps_recovered_trades_through_live_cancel_and_second_disconnect() {
+    let mut orders = test_orders();
+    let req = submit_req("rest", Side::Buy, 50000., 0.003, true);
+    let body = orders.prepare_submit(&req).unwrap();
+    let open =
+        serde_json::from_value(json!({"order_id":"v1","client_order_id":body.client_order_id}))
+            .unwrap();
+    let trade = |id: &str| {
+        serde_json::from_value(
+            json!({"order_id":"v1","trade_id":id,"price":"50000","quantity":"0.001"}),
+        )
+        .unwrap()
+    };
+    let mut first = recovery(&orders);
+    let events = read(&mut first, &mut orders, &[open], &[trade("a")]);
+    assert!(matches!(events[0].event, OrderEvent::Accepted { .. }));
+    assert!(matches!(
+        events[1].event,
+        OrderEvent::Filled {
+            left_book: false,
+            ..
+        }
+    ));
+    first.position(0.001).unwrap();
+    assert!(first.drain(&mut orders, 100).unwrap().is_empty());
+    assert!(orders.apply_trades(&[trade("a")], 101).unwrap().is_empty());
+    let cancel = serde_json::from_value(
+        json!({"order_id":"v1","status":"CANCELED","filled_quantity":"0.002"}),
+    )
+    .unwrap();
+    let result = orders.on_ws_order_update(&cancel, 102).unwrap();
+    assert!(result.events.is_empty() && result.needs_trade_sync);
+    let mut second = recovery(&orders);
+    let events = read(&mut second, &mut orders, &[], &[trade("a"), trade("b")]);
+    assert_eq!(events.len(), 2);
+    assert!(
+        matches!(&events[0].event,OrderEvent::Filled{fill_id,left_book:false,..} if fill_id=="b")
+    );
+    assert!(matches!(
+        events[1].event,
+        OrderEvent::Expired { timestamp: 102, .. }
+    ));
+    assert_eq!(second.episode.step, Some(Step::Position));
+    orders.check_position(0.002).unwrap();
 }

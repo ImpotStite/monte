@@ -1,10 +1,57 @@
-//! REST conventions shared by Binance and Based.
+//! Order accounting and REST conventions shared by Binance and Based.
 use crate::worker::{Stamp, now_timestamp_ns};
 use monte_core::{InternalOrderId, Timestamp};
 use monte_execution::ExecutionError;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, Ordering};
+
+pub(crate) mod order;
+pub(crate) mod sweep;
+
+#[derive(Clone, Debug)]
+pub(crate) struct RestOrderStatus {
+    pub(crate) order_id: u64,
+    pub(crate) status: String,
+    pub(crate) update_time_ms: Option<u64>,
+    pub(crate) orig_qty: Option<String>,
+    pub(crate) price: Option<String>,
+    pub(crate) executed: u64,
+}
+
+impl RestOrderStatus {
+    fn ends_order(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "FILLED" | "CANCELED" | "EXPIRED" | "EXPIRED_IN_MATCH"
+        )
+    }
+
+    pub(crate) fn parse(row: &Value, client: &str, step: f64) -> Result<Self, String> {
+        if row["clientOrderId"].as_str() != Some(client) {
+            return Err("order query returned a different client order ID".into());
+        }
+        // Rounding an off-grid quantity down could hide a missing fill.
+        let value = row["executedQty"]
+            .as_str()
+            .and_then(|text| text.parse().ok())
+            .ok_or_else(|| format!("invalid executedQty: {row}"))?;
+        Ok(Self {
+            order_id: row["orderId"].as_u64().ok_or("missing orderId")?,
+            status: row["status"].as_str().ok_or("missing status")?.to_owned(),
+            update_time_ms: row["updateTime"].as_u64().or_else(|| row["time"].as_u64()),
+            orig_qty: row["origQty"].as_str().map(str::to_owned),
+            price: row["price"].as_str().map(str::to_owned),
+            executed: crate::recovery::driver::size(value, step)
+                .map_err(|error| error.to_string())?,
+        })
+    }
+
+    /// A stale REST report must not override a larger terminal stream total.
+    pub(crate) fn reconciled(&self, filled: u64, reported: u64) -> bool {
+        self.executed == filled && filled >= reported
+    }
+}
 
 pub(crate) enum Listing {
     Spot,
@@ -108,7 +155,7 @@ pub(crate) struct FillInput<'a> {
     pub(crate) commission: f64,
     pub(crate) commission_asset: Option<&'a str>,
     pub(crate) is_maker: bool,
-    pub(crate) reported_filled: bool,
+    pub(crate) report: Option<(u64, bool)>,
     pub(crate) stamp: Stamp,
 }
 
@@ -159,7 +206,7 @@ impl RestTrade {
             commission: self.commission,
             commission_asset: self.commission_asset.as_deref(),
             is_maker: self.is_maker,
-            reported_filled: false,
+            report: None,
             stamp: Stamp::from_ms(Some(self.time_ms), now_ns),
         }
     }
@@ -169,6 +216,21 @@ impl RestTrade {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn recovery_rejects_bad_identity_or_quantity_and_respects_stream_totals() {
+        let mut row =
+            json!({"clientOrderId":"a","orderId":1,"status":"CANCELED","executedQty":"0.002"});
+        let status = RestOrderStatus::parse(&row, "a", 0.001).unwrap();
+        assert!(status.reconciled(2, 0));
+        assert!(!status.reconciled(2, 3));
+        assert!(!status.reconciled(1, 0));
+        assert!(RestOrderStatus::parse(&row, "b", 0.001).is_err());
+        for invalid in [json!(null), json!("NaN"), json!("-0.001"), json!("0.0001")] {
+            row["executedQty"] = invalid;
+            assert!(RestOrderStatus::parse(&row, "a", 0.001).is_err());
+        }
+    }
 
     #[test]
     fn only_based_spot_accepts_the_perp_notional_fallback_on_spot() {

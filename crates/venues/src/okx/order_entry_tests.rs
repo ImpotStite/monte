@@ -4,7 +4,7 @@
 use super::live::{
     OkxLiveConfig, RecoveryLimits, spawn_live_venue_with, spawn_live_venue_with_heartbeat,
 };
-use super::orders::{CancelAction, OkxOrders};
+use super::orders::{CancelAction, OkxOrders, Source};
 use super::signing::OkxCredentials;
 use super::units::OrderUnits;
 use super::{Instrument, MarketId, MarketKind, resolve};
@@ -790,6 +790,7 @@ async fn handle_fake_ws(stream: tokio::net::TcpStream, state: Arc<Mutex<FakeOkxS
         s.ws_connections += 1;
         s.ws_connections
     };
+    let mut venue_ids = BTreeMap::new();
     while let Some(Ok(msg)) = ws.next().await {
         let Message::Text(text) = msg else {
             continue;
@@ -827,6 +828,7 @@ async fn handle_fake_ws(stream: tokio::net::TcpStream, state: Arc<Mutex<FakeOkxS
                 for (i, arg) in args.iter().enumerate() {
                     let cl = arg["clOrdId"].as_str().unwrap_or("").to_owned();
                     let ord_id = format!("okx-{conn_idx}-{i}");
+                    venue_ids.insert(cl.clone(), ord_id.clone());
                     reply_data.push(json!({
                         "clOrdId": cl,
                         "ordId": ord_id,
@@ -929,7 +931,7 @@ async fn handle_fake_ws(stream: tokio::net::TcpStream, state: Arc<Mutex<FakeOkxS
                         json!({
                             "clOrdId": arg["clOrdId"].as_str().unwrap_or(""),
                             "reqId": arg["reqId"].as_str().unwrap_or(""),
-                            "ordId": "okx-amended",
+                            "ordId": venue_ids.get(arg["clOrdId"].as_str().unwrap()),
                             "sCode": "0",
                             "sMsg": "",
                             "ts": "1700000000020"
@@ -953,7 +955,7 @@ async fn handle_fake_ws(stream: tokio::net::TcpStream, state: Arc<Mutex<FakeOkxS
                     .map(|arg| {
                         json!({
                             "instId": arg["instId"].as_str().unwrap_or(""),
-                            "ordId": "okx-amended",
+                            "ordId": venue_ids.get(arg["clOrdId"].as_str().unwrap()),
                             "clOrdId": arg["clOrdId"].as_str().unwrap_or(""),
                             "reqId": arg["reqId"].as_str().unwrap_or(""),
                             "amendResult": "0",
@@ -1832,5 +1834,254 @@ fn dead_man_switch_fatal_disarms_only_after_clean_sweep() {
     }
 }
 
+fn sent_spot() -> (OkxOrders, String) {
+    let mut orders = OkxOrders::new("OKX.BTCUSDT".into(), btc_spot_units(), 42);
+    orders
+        .queue_submit(submit_req(
+            "OKX.BTCUSDT",
+            "test",
+            Side::Buy,
+            95000.,
+            0.003,
+            true,
+            TimeInForce::Gtc,
+        ))
+        .unwrap();
+    orders.next_post().unwrap();
+    let client = orders.open_cl_ord_ids().pop().unwrap();
+    (orders, client)
+}
 
+fn spot_trade(id: u64) -> Value {
+    json!({"tradeId":id.to_string(),"side":"buy","fillSz":"0.001","fillPx":"95000","fee":"0"})
+}
 
+#[test]
+fn generated_native_recovery_history() {
+    use crate::recovery::{generated, native::Recovery};
+    for schedule in generated::schedules() {
+        let (mut orders, client) = sent_spot();
+        let mut recovery = Recovery::new(
+            "OKX",
+            tokio::time::Instant::now() + Duration::from_secs(10),
+            true,
+        )
+        .unwrap();
+        schedule.replay("test", 0.001, false, |page| {
+            if page.reconnect {
+                recovery.interrupt(page);
+                assert!(!recovery.live_orders_ready(&orders.ledger).unwrap());
+            }
+            let mut events = vec![];
+            for _ in page.cancellations() {
+                let row =
+                    json!({"clOrdId":client,"ordId":"oid","state":"canceled","accFillSz":"0.002"});
+                orders
+                    .apply_status(&client, &row, Source::Snapshot, 1, &mut events)
+                    .unwrap();
+            }
+            for id in page.trades() {
+                orders
+                    .settle_fills(&client, &[spot_trade(id)], 2, &mut events)
+                    .unwrap();
+            }
+            let ready = recovery.live_orders_ready(&orders.ledger).unwrap();
+            (events.into_iter().map(|e| e.event).collect(), ready)
+        });
+        assert!(
+            recovery
+                .balance(
+                    Default::default(),
+                    "BTC",
+                    Ok(0.002),
+                    orders.base_balance(),
+                    1e-10,
+                    false
+                )
+                .unwrap()
+        );
+        recovery.armed().unwrap();
+        recovery.drained().unwrap();
+    }
+}
+
+#[test]
+fn recovery_transfers_prior_fills_to_an_amended_order_once() {
+    let (mut orders, client) = sent_spot();
+    let mut events = vec![];
+    orders
+        .settle_fills(&client, &[spot_trade(1)], 1, &mut events)
+        .unwrap();
+    orders
+        .queue_replace(
+            ReplaceOrderRequest {
+                cancel: cancel_req("OKX.BTCUSDT", "test", Side::Buy),
+                submit: submit_req(
+                    "OKX.BTCUSDT",
+                    "child",
+                    Side::Buy,
+                    94000.,
+                    0.003,
+                    true,
+                    TimeInForce::Gtc,
+                ),
+            },
+            2,
+        )
+        .unwrap();
+    orders.next_post().unwrap();
+    let stale = json!({"arg":{"channel":"orders"},"data":[{
+        "instId":"BTC-USDT","clOrdId":client,"ordId":"oid","state":"live",
+        "sz":"0.004","accFillSz":"0.001"
+    }]});
+    assert!(orders.on_message(&stale, 3).unwrap().is_empty());
+    assert!(orders.clear_queues_on_disconnect(3).is_empty());
+    events.clear();
+    let row =
+        json!({"clOrdId":client,"ordId":"oid","state":"canceled","sz":"0.004","accFillSz":"0.002"});
+    orders
+        .apply_status(&client, &row, Source::Snapshot, 4, &mut events)
+        .unwrap();
+    assert!(!orders.ledger.settled());
+    assert_eq!(events.len(), 2);
+    assert!(
+        matches!(&events[0].event,OrderEvent::CancelAccepted{internal_order_id,..} if internal_order_id.as_str()=="test")
+    );
+    assert!(
+        matches!(&events[1].event,OrderEvent::Accepted{internal_order_id,..} if internal_order_id.as_str()=="child")
+    );
+    orders
+        .settle_fills(&client, &[spot_trade(2), spot_trade(1)], 5, &mut events)
+        .unwrap();
+    assert!(
+        matches!(&events[2].event,OrderEvent::Filled{internal_order_id,..} if internal_order_id.as_str()=="child")
+    );
+    assert!(matches!(&events[3].event, OrderEvent::Expired { .. }));
+    assert_eq!(orders.base_balance(), 0.002);
+    assert!(orders.ledger.settled());
+}
+
+#[test]
+fn a_terminal_total_bounds_the_fill_on_the_same_push() {
+    let (mut orders, client) = sent_spot();
+    let push = json!({"arg":{"channel":"orders"},"data":[{"instId":"BTC-USDT","clOrdId":client,"state":"canceled","accFillSz":"0.001","side":"buy","tradeId":"1","fillSz":"0.002","fillPx":"95000"}]});
+    let error = orders.on_message(&push, 1).unwrap_err();
+    assert!(error.message().contains("terminal total"));
+    assert_eq!(orders.base_balance(), 0.);
+    assert!(!orders.ledger.settled());
+}
+
+#[test]
+fn filling_the_old_size_cannot_resolve_a_sent_amendment() {
+    for accepted in [true, false] {
+        check_amend_race(accepted);
+    }
+}
+
+fn check_amend_race(accepted: bool) {
+    let (mut orders, client) = sent_spot();
+    let mut events = vec![];
+    orders
+        .apply_status(
+            &client,
+            &json!({"state":"live","ordId":"oid","accFillSz":"0"}),
+            Source::Push,
+            1,
+            &mut events,
+        )
+        .unwrap();
+    orders
+        .queue_replace(
+            ReplaceOrderRequest {
+                cancel: cancel_req("OKX.BTCUSDT", "test", Side::Buy),
+                submit: submit_req(
+                    "OKX.BTCUSDT",
+                    "child",
+                    Side::Buy,
+                    94000.,
+                    0.004,
+                    true,
+                    TimeInForce::Gtc,
+                ),
+            },
+            2,
+        )
+        .unwrap();
+    orders.next_post().unwrap();
+    let row = json!({"instId":"BTC-USDT","clOrdId":client,"ordId":"oid","state":"partially_filled","side":"buy",
+        "tradeId":"1","fillSz":"0.003","fillPx":"95000","accFillSz":"0.003"});
+    assert!(
+        orders
+            .on_message(&json!({"arg":{"channel":"orders"},"data":[row]}), 3)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(orders.take_needs_recovery().is_some());
+    assert_eq!(orders.base_balance(), 0.);
+    assert!(!orders.ledger.settled());
+    events.clear();
+    let mut status = json!({"ordId":"oid","state":"canceled","accFillSz":"0.003"});
+    orders
+        .apply_status(&client, &status, Source::Snapshot, 4, &mut events)
+        .unwrap();
+    assert!(events.is_empty());
+    assert!(!orders.ledger.settled());
+    status["sz"] = if accepted {
+        json!("0.004")
+    } else {
+        json!("0.003")
+    };
+    orders
+        .apply_status(&client, &status, Source::Snapshot, 5, &mut events)
+        .unwrap();
+    orders
+        .settle_fills(&client, &[row], 6, &mut events)
+        .unwrap();
+    if accepted {
+        assert!(
+            matches!(&events[2].event, OrderEvent::Filled { internal_order_id, left_book: false, .. } if internal_order_id.as_str() == "child")
+        );
+        assert!(matches!(&events[3].event, OrderEvent::Expired { .. }));
+    } else {
+        assert!(
+            matches!(&events[0].event, OrderEvent::Rejected { internal_order_id, .. } if internal_order_id.as_str() == "child")
+        );
+        assert!(
+            matches!(&events[1].event, OrderEvent::Filled { internal_order_id, left_book: true, .. } if internal_order_id.as_str() == "test")
+        );
+        assert_eq!(events.len(), 2);
+    }
+    assert!(orders.ledger.settled());
+    assert_eq!(orders.base_balance(), 0.003);
+}
+
+#[test]
+fn late_order_reports_check_the_closed_total_and_exchange_time() {
+    let (mut orders, client) = sent_spot();
+    let update = |state: &str, qty: &str, time: &str| {
+        json!({"arg":{"channel":"orders"},"data":[{
+            "instId":"BTC-USDT","clOrdId":client,"state":state,"accFillSz":qty,"uTime":time
+        }]})
+    };
+    orders
+        .on_message(&update("canceled", "0", "20"), 1)
+        .unwrap();
+    assert!(
+        orders
+            .on_message(&update("live", "0", "10"), 2)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        orders
+            .on_message(&update("canceled", "0", "30"), 3)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        orders
+            .on_message(&update("canceled", "0.001", "30"), 4)
+            .is_err()
+    );
+    assert!(orders.on_message(&update("live", "0", "31"), 5).is_err());
+}

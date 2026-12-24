@@ -2,11 +2,10 @@
 //! `DELETE /fapi/v1/order`, `PUT /fapi/v1/order`, `DELETE /fapi/v1/allOpenOrders`).
 
 use super::{
-    BasedOrders, CancelState, EndKind, Ending, EventResult, classify_reject, is_ambiguous_reply,
-    is_fatal_auth_error,
+    BasedOrders, CancelState, EventResult, classify_reject, is_ambiguous_reply, is_fatal_auth_error,
 };
 use crate::worker::{Stamp, VenueEvent};
-use monte_core::{InternalOrderId, Timestamp, VenueOrderId};
+use monte_core::{InternalOrderId, Timestamp};
 use monte_execution::{ExecutionError, OrderEvent, RejectReason};
 use serde_json::Value;
 
@@ -44,7 +43,7 @@ impl BasedOrders {
                 if let Some(oid) = oid {
                     order.order_id = Some(oid);
                     let cloid = order.client_order_id.clone();
-                    if !order.terminal
+                    if !order.live.complete()
                         && self.by_cloid.get(&cloid) == Some(internal_order_id)
                     {
                         self.by_oid.insert(oid, internal_order_id.clone());
@@ -55,18 +54,7 @@ impl BasedOrders {
                     .get_mut(internal_order_id)
                     .expect("checked above");
                 let mut events = Vec::new();
-                if !order.accepted && !order.terminal {
-                    order.accepted = true;
-                    let venue_order_id = oid
-                        .map(|id| VenueOrderId::from(id.to_string()))
-                        .unwrap_or_else(|| VenueOrderId::from(order.client_order_id.clone()));
-                    events.push(stamp.event(OrderEvent::Accepted {
-                        timestamp: stamp.timestamp(),
-                        internal_order_id: internal_order_id.clone(),
-                        venue_order_id,
-                        transaction_hash: None,
-                    }));
-                }
+                order.accept(stamp, &mut events);
                 Ok(events)
             }
             RestCallResult::ApiError { status, code, msg } => {
@@ -78,7 +66,7 @@ impl BasedOrders {
                 let Some(order) = self.orders.get_mut(internal_order_id) else {
                     return Ok(Vec::new());
                 };
-                if order.terminal || order.accepted {
+                if order.live.complete() || order.live.accepted() {
                     order.placing = false;
                     return Ok(Vec::new());
                 }
@@ -90,20 +78,19 @@ impl BasedOrders {
                     return Ok(Vec::new());
                 }
                 order.placing = false;
-                order.terminal = true;
-                order.rejected = true;
-                Ok(vec![VenueEvent::local(OrderEvent::Rejected {
-                    timestamp: now_ns,
-                    internal_order_id: internal_order_id.clone(),
-                    reason: classify_reject(code, &msg, false),
-                    transaction_hash: None,
-                })])
+                let mut events = Vec::new();
+                order.live.reject(
+                    classify_reject(code, &msg, false),
+                    Stamp::Local(now_ns),
+                    &mut events,
+                )?;
+                Ok(events)
             }
             RestCallResult::Transport(err) => {
                 if self
                     .orders
                     .get(internal_order_id)
-                    .is_some_and(|o| !o.terminal && !o.accepted)
+                    .is_some_and(|o| !o.live.complete() && !o.live.accepted())
                 {
                     self.needs_recovery = Some(format!(
                         "Based submit transport error for {internal_order_id}: {err}; reconciling"
@@ -135,7 +122,7 @@ impl BasedOrders {
             };
             // A stream report can confirm cancellation before the last trade.
             // Preserve that outcome until the missing fills arrive.
-            if order.terminal || order.ending.is_some() {
+            if order.live.complete() || order.live.ending() {
                 return Ok(Vec::new());
             }
             order.client_order_id.clone()
@@ -155,21 +142,11 @@ impl BasedOrders {
                     .orders
                     .get_mut(internal_order_id)
                     .expect("checked above");
-                if cum_filled >= venue_filled {
-                    order.terminal = true;
-                    order.ending = None;
-                    return Ok(vec![stamp.event(OrderEvent::CancelAccepted {
-                        timestamp: stamp.timestamp(),
-                        internal_order_id: internal_order_id.clone(),
-                        transaction_hash: None,
-                    })]);
+                let mut events = Vec::new();
+                if let Err(error) = order.end(venue_filled, true, stamp, &mut events) {
+                    self.needs_recovery = Some(error.to_string());
                 }
-                order.ending = Some(Ending {
-                    kind: EndKind::Cancelled,
-                    venue_filled,
-                    at: stamp,
-                });
-                Ok(Vec::new())
+                Ok(events)
             }
             RestCallResult::ApiError { status, code, msg } => {
                 if is_ambiguous_reply(status, code) {
@@ -245,16 +222,11 @@ impl BasedOrders {
                         .and_then(|s| self.units.qty_from_str(s).ok())
                         .unwrap_or(cum_filled);
                     if let Some(child) = self.orders.get_mut(child_id)
-                        && !child.terminal
+                        && child.live.accepted()
+                        && !child.live.complete()
+                        && let Err(error) = child.end(venue_filled, false, stamp, &mut events)
                     {
-                        child.ending = Some(Ending {
-                            kind: EndKind::Expired,
-                            venue_filled,
-                            at: stamp,
-                        });
-                    }
-                    if let Some(ended) = self.maybe_flush_ending(child_id) {
-                        events.push(ended);
+                        self.needs_recovery = Some(error.to_string());
                     }
                 }
                 Ok(events)
@@ -268,7 +240,7 @@ impl BasedOrders {
                 if self
                     .orders
                     .get(child_id)
-                    .is_some_and(|c| c.accepted || c.terminal)
+                    .is_some_and(|c| c.live.accepted() || c.live.complete())
                 {
                     return Ok(Vec::new());
                 }
@@ -283,30 +255,26 @@ impl BasedOrders {
                 if let Some(parent) = self.orders.get_mut(parent_id) {
                     parent.pending_replace = None;
                 }
-                if let Some(child) = self.orders.get_mut(child_id) {
-                    child.placing = false;
-                    child.terminal = true;
-                    child.rejected = true;
-                }
-                // Parent already left the book (-2011 / -2013): let the parent's
-                // own fill/cancel close it; do not emit CancelRejected(parent).
+                let parent_open = self
+                    .orders
+                    .get(parent_id)
+                    .is_some_and(|p| !p.live.complete() && !p.live.ending());
+                let Some(child) = self.orders.get_mut(child_id) else {
+                    return Ok(events);
+                };
+                child.placing = false;
                 if code == -2011 || code == -2013 {
-                    events.push(VenueEvent::local(OrderEvent::Rejected {
-                        timestamp: now_ns,
-                        internal_order_id: child_id.clone(),
-                        reason: RejectReason::ReplacedOrderGone,
-                        transaction_hash: None,
-                    }));
+                    child.live.reject(
+                        RejectReason::ReplacedOrderGone,
+                        Stamp::Local(now_ns),
+                        &mut events,
+                    )?;
                     return Ok(events);
                 }
                 // Atlas leaves the parent resting on modify refusal (including
                 // `-5022` post-only would cross): roll back the parent's pending
                 // cancel with `BatchRolledBack` and reject the child.
-                if self
-                    .orders
-                    .get(parent_id)
-                    .is_some_and(|parent| !parent.terminal && parent.ending.is_none())
-                {
+                if parent_open {
                     events.push(VenueEvent::local(OrderEvent::CancelRejected {
                         timestamp: now_ns,
                         internal_order_id: parent_id.clone(),
@@ -314,19 +282,18 @@ impl BasedOrders {
                         transaction_hash: None,
                     }));
                 }
-                events.push(VenueEvent::local(OrderEvent::Rejected {
-                    timestamp: now_ns,
-                    internal_order_id: child_id.clone(),
-                    reason: classify_reject(code, &msg, false),
-                    transaction_hash: None,
-                }));
+                child.live.reject(
+                    classify_reject(code, &msg, false),
+                    Stamp::Local(now_ns),
+                    &mut events,
+                )?;
                 Ok(events)
             }
             RestCallResult::Transport(err) => {
                 if self
                     .orders
                     .get(child_id)
-                    .is_some_and(|c| !c.accepted && !c.terminal)
+                    .is_some_and(|c| !c.live.accepted() && !c.live.complete())
                 {
                     self.needs_recovery = Some(format!(
                         "Based modify transport error for {parent_id}->{child_id}: {err}; reconciling"
@@ -351,8 +318,8 @@ impl BasedOrders {
                 // targeted follow-up cancel once placement settles.
                 for id in internal_order_ids {
                     if let Some(order) = self.orders.get_mut(id)
-                        && !order.terminal
-                        && order.ending.is_none()
+                        && !order.live.complete()
+                        && !order.live.ending()
                         && order.cancel_early
                     {
                         order.cancel = CancelState::Deferred;
@@ -371,8 +338,8 @@ impl BasedOrders {
                 if code == -2011 {
                     for id in internal_order_ids {
                         if let Some(order) = self.orders.get_mut(id)
-                            && !order.terminal
-                            && order.ending.is_none()
+                            && !order.live.complete()
+                            && !order.live.ending()
                             && order.cancel_early
                         {
                             order.cancel = CancelState::Deferred;
@@ -393,8 +360,8 @@ impl BasedOrders {
                 let mut events = Vec::new();
                 for id in internal_order_ids {
                     if let Some(order) = self.orders.get_mut(id)
-                        && !order.terminal
-                        && order.ending.is_none()
+                        && !order.live.complete()
+                        && !order.live.ending()
                     {
                         order.cancel = CancelState::None;
                         order.cancel_early = false;
@@ -430,7 +397,7 @@ impl BasedOrders {
             .as_str()
             .and_then(|s| self.units.qty_from_str(s).ok());
         let reason = match self.orders.get(child_id) {
-            Some(child) if executed.is_some_and(|filled| filled >= child.quantity_steps) => {
+            Some(child) if executed.is_some_and(|filled| filled >= child.live.quantity()) => {
                 RejectReason::InvalidSize(
                     "Based modify quantity is not above the filled quantity; the order was \
                      cancelled"
@@ -448,7 +415,7 @@ impl BasedOrders {
 
         let parent_cloid = self.orders.get_mut(parent_id).and_then(|parent| {
             parent.pending_replace = None;
-            (!parent.terminal).then(|| parent.client_order_id.clone())
+            (!parent.live.complete()).then(|| parent.client_order_id.clone())
         });
         if let Some(cloid) = parent_cloid {
             let venue_ms = body["transactTime"]
@@ -457,36 +424,19 @@ impl BasedOrders {
             let stamp = Stamp::from_ms(venue_ms, now_ns);
             let cum_filled = self.cum_filled_for(&cloid);
             let venue_filled = executed.unwrap_or(cum_filled);
-            if let Some(parent) = self.orders.get_mut(parent_id) {
-                if cum_filled >= venue_filled {
-                    parent.terminal = true;
-                    parent.ending = None;
-                    events.push(stamp.event(OrderEvent::CancelAccepted {
-                        timestamp: stamp.timestamp(),
-                        internal_order_id: parent_id.clone(),
-                        transaction_hash: None,
-                    }));
-                } else {
-                    parent.ending = Some(Ending {
-                        kind: EndKind::Cancelled,
-                        venue_filled,
-                        at: stamp,
-                    });
-                }
+            if let Some(parent) = self.orders.get_mut(parent_id)
+                && let Err(error) = parent.end(venue_filled, true, stamp, events)
+            {
+                self.needs_recovery = Some(error.to_string());
             }
         }
 
         if let Some(child) = self.orders.get_mut(child_id) {
             child.placing = false;
-            if !child.terminal {
-                child.terminal = true;
-                child.rejected = true;
-                events.push(VenueEvent::local(OrderEvent::Rejected {
-                    timestamp: now_ns,
-                    internal_order_id: child_id.clone(),
-                    reason,
-                    transaction_hash: None,
-                }));
+            if !child.live.complete()
+                && let Err(error) = child.live.reject(reason, Stamp::Local(now_ns), events)
+            {
+                self.needs_recovery = Some(error.to_string());
             }
         }
     }

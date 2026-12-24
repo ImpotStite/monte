@@ -285,7 +285,7 @@ impl Harness {
                     let frames = self.orders.cancel_all_frames(self.now());
                     assert_eq!(frames.len().to_string(), *count, "{line}");
                 }
-                ("lost", _) => self.orders.clear_on_disconnect(self.now()),
+                ("lost", _) => self.orders.clear_on_disconnect(self.now()).unwrap(),
                 ("recovers", _) => {}
                 ("tick", [ms]) => self.tick(ms.parse().unwrap()),
                 ("due", _) => assert_eq!(
@@ -458,11 +458,12 @@ scenarios! {
         gtc; ack = accepted
         order triggered 0 2; recovers; is Resting";
 
-    /// Recovery gives Bitget's reads the same grace: an order never answered
-    /// was then not placed.
-    recovery_refuses_an_unanswered_placement_past_the_grace: "
+    /// An unanswered placement can still surface after the indexing grace.
+    recovery_keeps_an_unanswered_placement_past_the_grace: "
         gtc; send; lost; tick 100; recovery none
-        tick 4800; recovery none; tick 200; recovery none = rejected NotSent";
+        tick 4800; recovery none; tick 200; recovery none
+        recovery live 0 1 = accepted
+        recovery cancelled 0 2 = expired";
 
     /// One accepted may show up within it, and is fatal past it.
     recovery_settles_an_accepted_order_or_calls_it_vanished: "
@@ -486,7 +487,7 @@ fn pushes_this_strategy_cannot_explain_are_fatal() {
         r#"fill e2 0.01 0.01 {"side": "sell"} ! side"#,
         r#"fill e2 0.01 0.01 {"feeDetail": [{"feeCoin": "BGB", "fee": "1"}]} ! BGB"#,
         "fill e2 0.03 0.01 ! past its size",
-        "order cancelled 0 1 ! more than",
+        "order cancelled 0 1 ! inconsistent terminal quantity",
     ] {
         let resting = "gtc; ack = accepted; fill e1 0.01 0.01 = *";
         Harness::new().run(resting).run(step);
@@ -681,4 +682,75 @@ proptest! {
         prop_assert_eq!(h.events.iter().filter(is_ending).count(), 1, "{:?}", h.events);
         prop_assert_eq!(h.orders.position_steps, fills as i128);
     }
+}
+
+#[test]
+fn generated_native_recovery_history() {
+    use crate::recovery::{generated, native::Recovery};
+    for schedule in generated::schedules() {
+        let mut h = Harness::new();
+        h.request(OrderIntent::SubmitLimit {
+            actor_id: ActorId::from("Quoter:q"),
+            instrument: InstrumentId::from(INSTRUMENT),
+            side: Side::Buy,
+            price: 1000.,
+            quantity: 0.03,
+            post_only: false,
+        });
+        h.answer("0").unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut recovery = Recovery::new("Bitget", deadline, false).unwrap();
+
+        let order_id = h.id.clone();
+        schedule.replay(order_id.as_str(), 0.01, true, |page| {
+            if page.reconnect {
+                recovery.interrupt(page);
+                assert!(!recovery.live_orders_ready(&h.orders.ledger).unwrap());
+            }
+            for _ in page.cancellations() {
+                let mut row = order(&h.cloid, "cancelled", "0.02", 200);
+                row["qty"] = json!("0.03");
+                h.orders
+                    .on_text(&push("order", row).to_string(), h.now())
+                    .unwrap();
+            }
+            for id in page.trades() {
+                let row = fill(&h.cloid, &id.to_string(), "0.01", "0.01");
+                h.orders
+                    .on_text(&push("fill", row).to_string(), h.now())
+                    .unwrap();
+            }
+            let events = h.orders.take_events();
+            let ready = recovery.live_orders_ready(&h.orders.ledger).unwrap();
+            (events.into_iter().map(|e| e.event).collect(), ready)
+        });
+        let projected = h.orders.position_steps;
+        assert!(
+            recovery
+                .position(Default::default(), Ok(2), projected, false, |n| n
+                    .to_string())
+                .unwrap()
+        );
+        recovery.drained().unwrap();
+    }
+}
+
+#[test]
+fn terminal_total_bounds_later_reports_and_unpriced_fills() {
+    for step in [
+        "order cancelled 0 2 ! inconsistent terminal quantity",
+        "fill e1 0.02 none ! inconsistent terminal quantity",
+        "fill e1 0.02 0.01 ! past its size",
+    ] {
+        let mut h = Harness::new();
+        h.run("gtc; ack = accepted; order cancelled 0.01 1")
+            .run(step);
+        assert!(!h.orders.ledger.settled());
+        assert_eq!(h.orders.position_steps, 0);
+    }
+}
+
+#[test]
+fn stale_timestamp_cannot_hide_a_conflicting_quantity() {
+    Harness::new().run("gtc; ack = accepted; order cancelled 0 20 = expired; order live 0.01 10 ! inconsistent terminal quantity");
 }

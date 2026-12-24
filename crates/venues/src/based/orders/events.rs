@@ -1,10 +1,10 @@
 //! Handling Based User Data Stream events (`ORDER_TRADE_UPDATE` on perpetuals,
 //! `executionReport` on spot).
 
-use super::{BasedOrders, CancelState, EndKind, Ending, EventResult, FillInput};
+use super::{BasedOrders, CancelState, EventResult, FillInput};
 use crate::worker::Stamp;
-use monte_core::{Timestamp, VenueOrderId};
-use monte_execution::{ExecutionError, OrderEvent, RejectReason};
+use monte_core::Timestamp;
+use monte_execution::{ExecutionError, RejectReason};
 use serde::Deserialize;
 use std::borrow::Cow;
 
@@ -296,6 +296,9 @@ impl BasedOrders {
                     orig_qty,
                     stamp,
                 ));
+                if !self.orders[&child_id].live.accepted() {
+                    return Err(ExecutionError::new("unresolved amendment on stream"));
+                }
                 child_id
             }
             _ => internal_order_id,
@@ -312,7 +315,7 @@ impl BasedOrders {
         match update.exec_type.as_ref() {
             "NEW" | "AMENDMENT" => {
                 if let Some(order) = self.orders.get_mut(&internal_order_id) {
-                    if order.rejected {
+                    if order.live.rejected() {
                         return Err(ExecutionError::new(format!(
                             "Based reported {} for rejected order {} \
                              (orderId={}, clientOrderId={})",
@@ -323,20 +326,7 @@ impl BasedOrders {
                         )));
                     }
                     order.placing = false;
-                    if !order.accepted && !order.terminal {
-                        order.accepted = true;
-                        let venue_order_id = if update.order_id > 0 {
-                            VenueOrderId::from(update.order_id.to_string())
-                        } else {
-                            VenueOrderId::from(order.client_order_id.clone())
-                        };
-                        events.push(stamp.event(OrderEvent::Accepted {
-                            timestamp: stamp.timestamp(),
-                            internal_order_id: internal_order_id.clone(),
-                            venue_order_id,
-                            transaction_hash: None,
-                        }));
-                    }
+                    order.accept(stamp, &mut events);
                 }
             }
             "TRADE" => {
@@ -346,111 +336,63 @@ impl BasedOrders {
                     .parse()
                     .map_err(|e| ExecutionError::new(format!("Based fill price: {e}")))?;
                 let commission: f64 = update.commission.parse().unwrap_or(0.0);
-                events.extend(self.apply_fill(FillInput {
-                    internal_order_id: &internal_order_id,
-                    order_id: update.order_id,
-                    trade_id,
-                    price,
-                    qty_str: update.last_qty.as_ref(),
-                    commission,
-                    commission_asset: update.commission_asset.as_deref(),
-                    is_maker: update.is_maker,
-                    reported_filled: update.order_status == "FILLED",
-                    stamp,
-                })?);
+                events.extend(
+                    self.apply_fill(FillInput {
+                        internal_order_id: &internal_order_id,
+                        order_id: update.order_id,
+                        trade_id,
+                        price,
+                        qty_str: update.last_qty.as_ref(),
+                        commission,
+                        commission_asset: update.commission_asset.as_deref(),
+                        is_maker: update.is_maker,
+                        report: Some((
+                            self.units
+                                .qty_from_str(update.cum_qty.as_ref())
+                                .map_err(ExecutionError::new)?,
+                            update.order_status == "FILLED",
+                        )),
+                        stamp,
+                    })?,
+                );
             }
-            "CANCELED" => {
-                let cum_steps = self.units.qty_from_str(update.cum_qty.as_ref()).unwrap_or(0);
-                let cloid = match self.orders.get(&internal_order_id) {
-                    Some(order) => order.client_order_id.clone(),
-                    None => return Ok(events),
+            "CANCELED" | "EXPIRED" | "EXPIRED_IN_MATCH" => {
+                let total = self
+                    .units
+                    .qty_from_str(update.cum_qty.as_ref())
+                    .map_err(ExecutionError::new)?;
+                let Some(order) = self.orders.get_mut(&internal_order_id) else {
+                    return Ok(events);
                 };
-                let seen_cum = self.cum_filled_for(&cloid);
-                let order = self
-                    .orders
-                    .get_mut(&internal_order_id)
-                    .expect("checked above");
-                if order.rejected && cum_steps > 0 {
+                if order.live.rejected() && total > 0 {
                     return Err(ExecutionError::new(format!(
-                        "Based reported CANCELED with filled qty {} for rejected order {}",
-                        update.cum_qty, internal_order_id
+                        "filled qty for rejected order {internal_order_id}"
                     )));
                 }
-                if order.terminal {
+                if order.live.complete() {
+                    order.live.closure().check(false, total, stamp)?;
                     return Ok(events);
                 }
-                let kind = if order.cancel != CancelState::None || order.pending_replace.is_some() {
-                    EndKind::Cancelled
-                } else {
-                    EndKind::Expired
-                };
-                if seen_cum >= cum_steps {
-                    order.terminal = true;
-                    order.ending = None;
-                    let ev = match kind {
-                        EndKind::Cancelled => OrderEvent::CancelAccepted {
-                            timestamp: stamp.timestamp(),
-                            internal_order_id: internal_order_id.clone(),
-                            transaction_hash: None,
-                        },
-                        EndKind::Expired => OrderEvent::Expired {
-                            timestamp: stamp.timestamp(),
-                            internal_order_id: internal_order_id.clone(),
-                            transaction_hash: None,
-                        },
-                    };
-                    events.push(stamp.event(ev));
-                } else {
-                    order.ending = Some(Ending {
-                        kind,
-                        venue_filled: cum_steps,
-                        at: stamp,
-                    });
-                }
-            }
-            "EXPIRED" | "EXPIRED_IN_MATCH" => {
-                let cum_steps = self.units.qty_from_str(update.cum_qty.as_ref()).unwrap_or(0);
-                let cloid = match self.orders.get(&internal_order_id) {
-                    Some(order) => order.client_order_id.clone(),
-                    None => return Ok(events),
-                };
-                let seen_cum = self.cum_filled_for(&cloid);
-                let order = self
-                    .orders
-                    .get_mut(&internal_order_id)
-                    .expect("checked above");
-                if order.terminal {
-                    return Ok(events);
-                }
-                if seen_cum >= cum_steps {
-                    order.terminal = true;
-                    order.ending = None;
-                    events.push(stamp.event(OrderEvent::Expired {
-                        timestamp: stamp.timestamp(),
-                        internal_order_id: internal_order_id.clone(),
-                        transaction_hash: None,
-                    }));
-                } else {
-                    order.ending = Some(Ending {
-                        kind: EndKind::Expired,
-                        venue_filled: cum_steps,
-                        at: stamp,
-                    });
-                }
+                let cancel = update.exec_type.as_ref() == "CANCELED";
+
+                order.end(
+                    total,
+                    cancel
+                        && (order.cancel != CancelState::None || order.pending_replace.is_some()),
+                    stamp,
+                    &mut events,
+                )?;
             }
             "REJECTED" => {
                 if let Some(order) = self.orders.get_mut(&internal_order_id)
-                    && !order.terminal
+                    && !order.live.complete()
                 {
                     order.placing = false;
-                    order.terminal = true;
-                    order.rejected = true;
-                    events.push(stamp.event(OrderEvent::Rejected {
-                        timestamp: stamp.timestamp(),
-                        internal_order_id: internal_order_id.clone(),
-                        reason: RejectReason::VenueError("order rejected by Based".to_owned()),
-                        transaction_hash: None,
-                    }));
+                    order.live.reject(
+                        RejectReason::VenueError("order rejected by Based".to_owned()),
+                        stamp,
+                        &mut events,
+                    )?;
                 }
             }
             _ => {}
@@ -473,7 +415,7 @@ impl BasedOrders {
             .orig_qty
             .as_deref()
             .and_then(|q| self.units.qty_from_str(q).ok())
-            && orig_qty != parent.quantity_steps
+            && orig_qty != parent.live.quantity()
         {
             return true;
         }
@@ -489,8 +431,11 @@ impl BasedOrders {
             return true;
         }
         if update.exec_type == "TRADE" && update.order_status == "FILLED" {
-            let cum = self.units.qty_from_str(update.cum_qty.as_ref()).unwrap_or(0);
-            if cum != parent.quantity_steps {
+            let cum = self
+                .units
+                .qty_from_str(update.cum_qty.as_ref())
+                .unwrap_or(0);
+            if cum != parent.live.quantity() {
                 return true;
             }
         }
