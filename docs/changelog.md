@@ -4,6 +4,46 @@ Daily changes to **monte**, grouped by merge date. Each day starts at midnight P
 
 ---
 
+## 2026-12-23
+
+### Venues & Order Entry
+- **[Order recovery](architecture/overview.md)** now checks outstanding orders, fills, and positions or balances on 15 more venues, including Travix, Hyperliquid, Lighter, and QFEX. Even when offsetting fills leave the position unchanged, recovery must account for every outstanding order before trading resumes ([#1083](https://github.com/monad-xyz/monte/pull/1083), [#1100](https://github.com/monad-xyz/monte/pull/1100), [#1116](https://github.com/monad-xyz/monte/pull/1116)).
+- **[Phoenix Eternal](venues/order-entry/phoenix.md)** supports live trading of USDC-settled perpetual futures on Solana using cross-margin subaccount `0`. You can also [record and backfill market data](venues/market-data/phoenix.md), sample Signals, and simulate Strategies ([#969](https://github.com/monad-xyz/monte/pull/969)).
+- **[Order reference prices](concepts/strategies/config.md#order-reference-price)** can now come from a Signal via `order_reference_price`, which sets the reference for price limits and the live cap on order value. If the configured Signal becomes unusable, the Strategy cancels working orders and blocks new ones for that instrument until it recovers ([#1123](https://github.com/monad-xyz/monte/pull/1123)).
+- **[Hyperliquid](venues/order-entry/hyperliquid.md) and [Lighter](venues/order-entry/lighter.md)** can resolve missing placement replies after a disconnect. Hyperliquid can invalidate an unacknowledged batch and recheck fills, while Lighter uses transaction records to establish whether an order could still execute ([#1115](https://github.com/monad-xyz/monte/pull/1115), [#1120](https://github.com/monad-xyz/monte/pull/1120)).
+- **[Aftermath](venues/order-entry/aftermath-perps.md)** now counts fills that arrive after a cancel or replacement acknowledgment and reports expired orders at the first Sui checkpoint past expiry ([#1089](https://github.com/monad-xyz/monte/pull/1089), [#1090](https://github.com/monad-xyz/monte/pull/1090)).
+- **[Extended](venues/order-entry/extended.md)** refreshes its automatic cancellation timer before processing queued commands so heavy traffic cannot cause unintended cancellations ([#1084](https://github.com/monad-xyz/monte/pull/1084)).
+
+### Market Data & Signals
+- **Signal sampling** now invalidates cached results when you change the fallback data root, `MARKET_DATA_COLO`, instrument metadata, or `DATA_DIR`. Older cache entries missing these settings are recomputed ([#1110](https://github.com/monad-xyz/monte/pull/1110)).
+- **[Lighter](venues/market-data/lighter.md)** processes trades in ascending trade ID order in live trading and replay, so the last trade reflects the newest execution even with older recordings ([#1122](https://github.com/monad-xyz/monte/pull/1122)).
+- **[Aster](venues/market-data/aster.md)** supports recording and replaying USD-M perpetual futures depth and individual fills for signal sampling. Order entry and execution simulation remain disabled ([#1077](https://github.com/monad-xyz/monte/pull/1077)).
+- **Pendle [pool](venues/market-data/pendle.md) and [limit order book](venues/market-data/pendle-lob.md) recorders** now cover all nine supported chains, including BNB Smart Chain, X Layer, Robinhood Chain, and Plasma ([#1051](https://github.com/monad-xyz/monte/pull/1051)).
+- **[HelloTrade funding](venues/market-data/hellotrade.md)** now supports backfill and simulation replay of settled rates and mark prices, including for delisted markets with archived definitions. Hourly funding collection moves to 20 minutes past the hour to allow for publication delays ([#1118](https://github.com/monad-xyz/monte/pull/1118)).
+- **[Exchange metadata](architecture/recording.md)** now includes Lighter trade IDs and types, plus source channels and sequence information for Bitget, OKX, Gate, and KuCoin where available ([#1114](https://github.com/monad-xyz/monte/pull/1114)).
+- **[On-chain backfills](architecture/recording.md)** can use MIP-16 to fetch logs and block headers for a fixed block range. Build the recorder with `--features mip16-backfill` to let the server size each page ([#1113](https://github.com/monad-xyz/monte/pull/1113)).
+
+### Replay & Simulation
+- **[Simulated fills](concepts/simulator-fill-model/level-venues.md)** now preserve queue depth and price-time priority when trade reports lag book updates on Kraken Futures, Hyperliquid, ATLAS, and Upbit. This prevents fills on orders that were ineligible when the trade occurred ([#1104](https://github.com/monad-xyz/monte/pull/1104)).
+- **Remote simulations** now keep separate results when runs share an instrument and time window but use different Strategies, simulation settings, or market data ([#1109](https://github.com/monad-xyz/monte/pull/1109)).
+
+### Runtime & Tools
+- **Drawdown checks** now pause trading when profit and loss (PnL) mark signals cannot value all starting or current positions. Another failure restarts the delay before trading can resume ([#1105](https://github.com/monad-xyz/monte/pull/1105)).
+- **[Feed holds](architecture/feed-validity.md)** now trigger cancellation attempts across all instruments if a required book disappears after quoting starts. Actors continue receiving order events during the hold so they can account for fills ([#1088](https://github.com/monad-xyz/monte/pull/1088)).
+- **[External risk controls](architecture/prod-strategy-architecture.md#independent-trading-holds)** can independently suspend trading in applications that embed Monte. Trading can resume only after every hold clears and the Strategy passes its risk and feed checks ([#1097](https://github.com/monad-xyz/monte/pull/1097)).
+- **[KURU2 onboarding](venues/order-entry/kuru2.md)** verifies externally signed grants with a finite lifetime and reports their expiry in UTC. Repeating onboarding for an existing grant leaves its expiry unchanged ([#1044](https://github.com/monad-xyz/monte/pull/1044)).
+
+### Narrow fixes
+- **[Kraken Futures](venues/order-entry/kraken-futures.md)** reports unmatched immediate-or-cancel orders as expired, so they no longer count toward the submit rejection limit ([#1092](https://github.com/monad-xyz/monte/pull/1092)).
+- **`MonteClmmExecutor`** handles large token amounts during v4 cancellations and replacements without overflowing and rejects the zero address as owner or withdrawal recipient ([#972](https://github.com/monad-xyz/monte/pull/972)).
+- **Lighter** can start alongside other venues while still rejecting reuse of the same account and API key index ([#1093](https://github.com/monad-xyz/monte/pull/1093)).
+- **Bybit and Bitget** now accept order size increments greater than one in live trading and simulation ([#1096](https://github.com/monad-xyz/monte/pull/1096)).
+- **Aster and Kalshi** now track book freshness separately from trades, so continuing trades cannot hide a stale order book ([#1077](https://github.com/monad-xyz/monte/pull/1077)).
+- **Simulated Lighter orders** keep cancels and replacements in the original request queue while a fill or other final order event awaits delivery ([#1126](https://github.com/monad-xyz/monte/pull/1126)).
+- **Hourly statistics** preserve full price precision unless you set `--price-decimals` and include instruments whose only segments are still uploading ([#1112](https://github.com/monad-xyz/monte/pull/1112), [#1111](https://github.com/monad-xyz/monte/pull/1111)).
+
+---
+
 ## 2026-12-22
 
 ### Venues & Order Entry
