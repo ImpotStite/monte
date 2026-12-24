@@ -363,7 +363,7 @@ to the shared level-image queue engine:
   never consumes worse-priced slices at a better price). A resting order
   fixes an implied rate, so it fills at the price of that rate at the trade's
   block time, not at the submitted `order.price`. Its price must be strictly
-  between 0 and 1; crossing GTC and IOC orders
+  between 0 and 1, also in a replacement; crossing GTC and IOC orders
   fill slice by slice at each slice's exact `accountingAsset` price.
 - **Expiry:** as soon as simulated time reaches or passes `expiry_ns` (`T <= 0`,
   parsed from the instrument ID), snapshots, trades, and pending submissions or

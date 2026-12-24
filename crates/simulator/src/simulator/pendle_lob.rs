@@ -568,11 +568,6 @@ impl PendleLobState {
             })
     }
 
-    /// Whether a public level is displayed at exactly this price.
-    pub(super) fn displays(&self, side: Side, price: f64) -> bool {
-        self.find_slice(side, |s| s.price == price).is_some()
-    }
-
     fn find_slice(
         &self,
         side: Side,

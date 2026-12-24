@@ -6793,6 +6793,103 @@ mod pendle_lob_priority {
         }
     }
 
+    /// Bids and asks at these APYs, each side priced at its own time.
+    fn rates(
+        sim: &mut OrderBookExchangeSimulator,
+        received: Timestamp,
+        bids: (Timestamp, &[f64]),
+        asks: (Timestamp, &[f64]),
+    ) {
+        let levels = |(clock, apys): (Timestamp, &[f64])| {
+            apys.iter()
+                .map(|&apy| monte_core::BookLevel::new(price_at(apy, clock), 1000.0).into())
+                .collect()
+        };
+        sim.on_book_snapshot(&BookSnapshot {
+            instrument: InstrumentId::from(PT),
+            timestamp: received,
+            bids: levels(bids),
+            asks: levels(asks),
+            curves: None,
+        });
+    }
+
+    fn price_at(apy: f64, t: Timestamp) -> f64 {
+        libm::pow(1.0 + apy, -((EXPIRY - t) as f64) / (365.0 * 86400e9))
+    }
+
+    #[test]
+    fn a_resting_order_keeps_its_rate_when_its_level_changes() {
+        let t = EXPIRY - 22 * 86400 * SEC;
+        let asks = [0.07, 0.069, 0.068];
+        let mut sim = simulator();
+        rates(&mut sim, t, (t, &[0.071, 0.072, 0.073]), (t, &asks));
+        join(&mut sim, t + 1, "maker", price_at(0.071, t));
+        // Another maker of the same 0.001% bucket is all that is left there.
+        let later = t + 180 * SEC;
+        rates(&mut sim, later, (later, &[0.070_995, 0.072, 0.073]), (later, &asks));
+        sell(&mut sim, later, price_at(0.0715, later));
+        let events = sim.poll_order_events();
+        let [OrderEvent::Filled { price, .. }] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert!((price - price_at(0.071, later)).abs() < 1e-9, "{price}");
+    }
+
+    #[test]
+    fn asks_compare_at_the_time_of_the_asks() {
+        let t = EXPIRY - 22 * 86400 * SEC;
+        let bids = [0.071, 0.072, 0.073];
+        let asks = [0.07, 0.069, 0.068];
+        let mut sim = simulator();
+        rates(&mut sim, t, (t, &bids), (t, &asks));
+        // The second order asks for a little less, in the same bucket.
+        for (id, apy) in [("worse", 0.069), ("better", 0.069_002)] {
+            let mut request = submit_request(id, PT, Side::Sell);
+            request.timestamp = t + 1;
+            request.price = price_at(apy, t);
+            request.quantity = 50.0;
+            sim.submit(request).unwrap();
+        }
+        sim.advance_to(t + 1);
+        let _ = sim.poll_order_events();
+        // Pendle refreshes the bids only.
+        let later = t + 180 * SEC;
+        rates(&mut sim, later, (later, &bids), (t, &asks));
+        sim.on_trade_update(
+            &InstrumentId::from(PT),
+            &TradeUpdate::new(later, Side::Buy, price_at(0.0685, later), 50.0),
+        );
+        assert_eq!(fills(&mut sim), [(InternalOrderId::from("better"), 50.0)]);
+    }
+
+    #[test]
+    fn a_replacement_needs_a_price_below_1() {
+        for (price, accepted) in [(1.2, false), (0.99, true)] {
+            let mut sim = simulator();
+            image(&mut sim, T, 0.9946, 0.99475);
+            join(&mut sim, T + 1, "parent", 0.9945);
+            sim.replace_generic(
+                T + 2,
+                GenericReplace::new(
+                    GenericCancel::new("parent", None),
+                    GenericOrder::new("child", Side::Buy, price, 50.0),
+                ),
+                false,
+            )
+            .unwrap();
+            sim.advance_to(T + 2);
+            let events = sim.poll_order_events();
+            assert_eq!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, OrderEvent::Accepted { .. })),
+                accepted,
+                "{price}: {events:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_resting_order_needs_a_price_below_1() {
         for (price, accepted) in [(1.0, false), (1.2, false), (0.99, true)] {

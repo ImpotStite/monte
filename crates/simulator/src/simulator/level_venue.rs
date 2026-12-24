@@ -251,6 +251,14 @@ impl OrderBookExchangeSimulator {
                         .follow(model, order.side, rest)
                         .unwrap_or(rest);
                     order.pendle_rest = Some(rest);
+                    // A level can come to average other makers of its bucket,
+                    // so it only helps while our own clock is uncertain.
+                    if order
+                        .pendle_rate
+                        .is_some_and(|rate| rate.slack > 0 && rest.slack <= rate.slack)
+                    {
+                        order.pendle_rate = Some(rest);
+                    }
                     order.queue_price = rest.key;
                     self.pendle_lob
                         .queue_depth(&self.level_book, model, order.side, rest)

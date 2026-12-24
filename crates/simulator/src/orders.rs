@@ -41,8 +41,12 @@ pub struct SimulatedOrder {
     /// every price-keyed venue, and holds the time-invariant canonical APY key
     /// on `PENDLELOB`.
     pub(crate) queue_price: f64,
-    /// Where the order rests on `PENDLELOB`. `None` on other venues.
+    /// Where the order rests on `PENDLELOB`: the public level it follows, for
+    /// its place in the queue. `None` on other venues.
     pub(crate) pendle_rest: Option<crate::simulator::PendleRest>,
+    /// The displayed price and clock that fix the order's own implied rate on
+    /// `PENDLELOB`. The level it follows can come to show another rate.
+    pub(crate) pendle_rate: Option<crate::simulator::PendleRest>,
     pub size: f64,
     pub remaining_size: f64,
     /// Kalshi fills still in transit, carried across native amends by receipt time.
