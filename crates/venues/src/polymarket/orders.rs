@@ -998,20 +998,9 @@ mod tests {
         // 10 shares * 0.05 * 0.80 * 0.20 = 0.08 USDC, on top of the 10 shares.
         let evs = tracker
             .on_ws_trade(&WsTradeMessage {
-                id: "t-buy".to_owned(),
-                market: COND.to_owned(),
-                asset_id: TOK.to_owned(),
                 side: "BUY".to_owned(),
-                size: "10".to_owned(),
                 price: "0.80".to_owned(),
-                status: "MATCHED".to_owned(),
-                taker_order_id: Some("0xbuy".to_owned()),
-                maker_orders: vec![],
-                trader_side: Some("TAKER".to_owned()),
-                transaction_hash: None,
-                match_time_micro: None,
-                matchtime: None,
-                timestamp: None,
+                ..ws_fill("t-buy", "0xbuy", "10", "MATCHED")
             })
             .unwrap();
         assert_eq!(evs.len(), 1);
@@ -1047,20 +1036,9 @@ mod tests {
         );
         let evs2 = tracker
             .on_ws_trade(&WsTradeMessage {
-                id: "t-sell".to_owned(),
-                market: COND.to_owned(),
-                asset_id: TOK.to_owned(),
                 side: "SELL".to_owned(),
-                size: "10".to_owned(),
                 price: "0.20".to_owned(),
-                status: "MATCHED".to_owned(),
-                taker_order_id: Some("0xsell".to_owned()),
-                maker_orders: vec![],
-                trader_side: Some("TAKER".to_owned()),
-                transaction_hash: None,
-                match_time_micro: None,
-                matchtime: None,
-                timestamp: None,
+                ..ws_fill("t-sell", "0xsell", "10", "MATCHED")
             })
             .unwrap();
         assert!(matches!(
@@ -1111,20 +1089,8 @@ mod tests {
         );
         let f1 = tracker
             .on_ws_trade(&WsTradeMessage {
-                id: "t1".to_owned(),
-                market: COND.to_owned(),
-                asset_id: TOK.to_owned(),
                 side: "BUY".to_owned(),
-                size: "4".to_owned(),
-                price: "0.50".to_owned(),
-                status: "MATCHED".to_owned(),
-                taker_order_id: Some("0x2".to_owned()),
-                maker_orders: vec![],
-                trader_side: Some("TAKER".to_owned()),
-                transaction_hash: None,
-                match_time_micro: None,
-                matchtime: None,
-                timestamp: None,
+                ..ws_fill("t1", "0x2", "4", "MATCHED")
             })
             .unwrap();
         assert!(matches!(f1[0].event, OrderEvent::Filled { left_book: false, .. }));
@@ -1132,20 +1098,9 @@ mod tests {
 
         let f2 = tracker
             .on_ws_trade(&WsTradeMessage {
-                id: "t2".to_owned(),
-                market: COND.to_owned(),
-                asset_id: TOK.to_owned(),
                 side: "BUY".to_owned(),
-                size: "4".to_owned(),
                 price: "0.51".to_owned(),
-                status: "MATCHED".to_owned(),
-                taker_order_id: Some("0x2".to_owned()),
-                maker_orders: vec![],
-                trader_side: Some("TAKER".to_owned()),
-                transaction_hash: None,
-                match_time_micro: None,
-                matchtime: None,
-                timestamp: None,
+                ..ws_fill("t2", "0x2", "4", "MATCHED")
             })
             .unwrap();
         assert!(matches!(f2[0].event, OrderEvent::Filled { left_book: true, .. }));
@@ -1175,20 +1130,8 @@ mod tests {
         // Unknown fill in our token is fatal.
         let err2 = tracker
             .on_ws_trade(&WsTradeMessage {
-                id: "t-unknown".to_owned(),
-                market: COND.to_owned(),
-                asset_id: TOK.to_owned(),
                 side: "BUY".to_owned(),
-                size: "5".to_owned(),
-                price: "0.50".to_owned(),
-                status: "MATCHED".to_owned(),
-                taker_order_id: Some("0xstranger".to_owned()),
-                maker_orders: vec![],
-                trader_side: Some("TAKER".to_owned()),
-                transaction_hash: None,
-                match_time_micro: None,
-                matchtime: None,
-                timestamp: None,
+                ..ws_fill("t-unknown", "0xstranger", "5", "MATCHED")
             })
             .unwrap_err();
         assert!(err2.to_string().contains("did not place"));
@@ -1212,58 +1155,23 @@ mod tests {
         );
         let filled = tracker
             .on_ws_trade(&WsTradeMessage {
-                id: "t-fail".to_owned(),
-                market: COND.to_owned(),
-                asset_id: TOK.to_owned(),
                 side: "BUY".to_owned(),
-                size: "5".to_owned(),
-                price: "0.50".to_owned(),
-                status: "MATCHED".to_owned(),
-                taker_order_id: Some("0xg1".to_owned()),
-                maker_orders: vec![],
-                trader_side: Some("TAKER".to_owned()),
-                transaction_hash: None,
-                match_time_micro: None,
-                matchtime: None,
-                timestamp: None,
+                ..ws_fill("t-fail", "0xg1", "5", "MATCHED")
             })
             .unwrap();
         assert_eq!(filled.len(), 1);
         let failed = tracker
             .on_ws_trade(&WsTradeMessage {
-                id: "t-fail".to_owned(),
-                market: COND.to_owned(),
-                asset_id: TOK.to_owned(),
                 side: "BUY".to_owned(),
-                size: "5".to_owned(),
-                price: "0.50".to_owned(),
-                status: "FAILED".to_owned(),
-                taker_order_id: Some("0xg1".to_owned()),
-                maker_orders: vec![],
-                trader_side: Some("TAKER".to_owned()),
-                transaction_hash: None,
-                match_time_micro: None,
-                matchtime: None,
-                timestamp: None,
+                ..ws_fill("t-fail", "0xg1", "5", "FAILED")
             })
             .unwrap();
         assert!(failed.is_empty());
         let confirmed = tracker
             .on_ws_trade(&WsTradeMessage {
-                id: "t-fail".to_owned(),
-                market: COND.to_owned(),
-                asset_id: TOK.to_owned(),
                 side: "BUY".to_owned(),
-                size: "5".to_owned(),
-                price: "0.50".to_owned(),
-                status: "CONFIRMED".to_owned(),
-                taker_order_id: Some("0xg1".to_owned()),
-                maker_orders: vec![],
-                trader_side: Some("TAKER".to_owned()),
                 transaction_hash: Some("0xnewtxhash".to_owned()),
-                match_time_micro: None,
-                matchtime: None,
-                timestamp: None,
+                ..ws_fill("t-fail", "0xg1", "5", "CONFIRMED")
             })
             .unwrap();
         assert!(confirmed.is_empty());
@@ -1342,20 +1250,8 @@ mod tests {
 
         let fill = tracker
             .on_ws_trade(&WsTradeMessage {
-                id: "t-stp-1".to_owned(),
-                market: COND.to_owned(),
-                asset_id: TOK.to_owned(),
                 side: "BUY".to_owned(),
-                size: "4".to_owned(),
-                price: "0.50".to_owned(),
-                status: "MATCHED".to_owned(),
-                taker_order_id: Some("0xstp1".to_owned()),
-                maker_orders: vec![],
-                trader_side: Some("TAKER".to_owned()),
-                transaction_hash: None,
-                match_time_micro: None,
-                matchtime: None,
-                timestamp: None,
+                ..ws_fill("t-stp-1", "0xstp1", "4", "MATCHED")
             })
             .unwrap();
         assert_eq!(fill.len(), 1);
@@ -1785,20 +1681,8 @@ mod tests {
         // Malformed/zero-size trade does not poison seen_fills.
         let empty = tracker
             .on_ws_trade(&WsTradeMessage {
-                id: "t-retry".to_owned(),
-                market: COND.to_owned(),
-                asset_id: TOK.to_owned(),
                 side: "BUY".to_owned(),
-                size: "".to_owned(),
-                price: "0.50".to_owned(),
-                status: "MATCHED".to_owned(),
-                taker_order_id: Some("0xo1".to_owned()),
-                maker_orders: vec![],
-                trader_side: Some("TAKER".to_owned()),
-                transaction_hash: None,
-                match_time_micro: None,
-                matchtime: None,
-                timestamp: None,
+                ..ws_fill("t-retry", "0xo1", "", "MATCHED")
             })
             .unwrap();
         assert!(empty.is_empty());
@@ -1821,20 +1705,8 @@ mod tests {
         // Subsequent valid trade still applies.
         let applied = tracker
             .on_ws_trade(&WsTradeMessage {
-                id: "t-retry".to_owned(),
-                market: COND.to_owned(),
-                asset_id: TOK.to_owned(),
                 side: "BUY".to_owned(),
-                size: "5".to_owned(),
-                price: "0.50".to_owned(),
-                status: "MATCHED".to_owned(),
-                taker_order_id: Some("0xo1".to_owned()),
-                maker_orders: vec![],
-                trader_side: Some("TAKER".to_owned()),
-                transaction_hash: None,
-                match_time_micro: None,
-                matchtime: None,
-                timestamp: None,
+                ..ws_fill("t-retry", "0xo1", "5", "MATCHED")
             })
             .unwrap();
         assert_eq!(applied.len(), 1);

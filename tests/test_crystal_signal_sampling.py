@@ -10,8 +10,8 @@ import unittest
 from monte.signal_sampling import (
     BookSampler, SignalSampling, ClockSampler, SignalSamplingSpec, TradeSampler,
 )
-from monte.signals import BookField, TradeAttrImpulse
 from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.venue_sampling import book_level_fields, trade_fields
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -21,12 +21,8 @@ INSTRUMENT = "CRYSTAL.MONUSDC"  # WMON/USDC uses the configured canonical symbol
 
 def sampling_spec(output_path):
     fields = [
-        BookField(INSTRUMENT, "bid", "price", 0),
-        BookField(INSTRUMENT, "bid", "quantity", 0),
-        BookField(INSTRUMENT, "ask", "quantity", 0),
-        BookField(INSTRUMENT, "ask", "price", 0),
-        TradeAttrImpulse(INSTRUMENT, "signed_quantity"),
-        TradeAttrImpulse(INSTRUMENT, "price"),
+        *book_level_fields(INSTRUMENT),
+        *trade_fields(INSTRUMENT),
     ]
     return SignalSamplingSpec(
         signals=fields,

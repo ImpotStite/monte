@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import os
+from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
 import subprocess
@@ -22,6 +23,8 @@ from monte.signal_sampling import (
     SignalSamplingSpec,
     EOPSignalSampler,
     ImpulseSampler,
+    Lookahead,
+    Sampler,
     SignalLookahead,
     TimeLookahead,
     TradeCountLookahead,
@@ -55,10 +58,36 @@ from monte.signals import (
     WeightedEMA,
 )
 from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.venue_sampling import book_level_fields, trade_fields
 
 
 class SignalSamplingSpecTests(unittest.TestCase):
     FIXTURES = Path(__file__).parent / "fixtures"
+
+    def sample_csv(
+        self,
+        *,
+        signals: Sequence[Signal],
+        output_signals: Sequence[Signal],
+        samplers: Sequence[Sampler],
+        start_ts: str,
+        end_ts: str,
+        lookaheads: Sequence[Lookahead] = (),
+    ) -> str:
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "samples.csv"
+            spec = SignalSamplingSpec(
+                signals=signals,
+                output_signals=output_signals,
+                samplers=samplers,
+                lookaheads=lookaheads,
+                start_ts=start_ts,
+                end_ts=end_ts,
+                output_path=str(output_path),
+                output_format="csv",
+            )
+            SignalSampling.run(spec, env={"MARKET_DATA_ROOT": self.FIXTURES / "market_data"})
+            return output_path.read_text(encoding="utf-8")
 
     def assert_matches_fixture(self, produced: str, fixture_stem: str) -> None:
         """Write a sampling to its fixture, and fail if that changed it."""
@@ -1292,26 +1321,14 @@ output_path.write_text("timestamp,value\\n1,2\\n")
         mid = Midpoint(instrument)
         mid1 = LinearCombination(weights=[1.0], signals=[mid])
 
-        with TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "samples.csv"
-            spec = SignalSamplingSpec(
-                signals=[mid1],
-                output_signals=[mid, mid1],
-                samplers=[BookSampler(instrument=instrument, bbo_price_only=True)],
-                start_ts="2026-05-26T00:00:00 GMT",
-                end_ts="2026-05-26T00:03:00 GMT",
-                output_path=str(output_path),
-                output_format="csv",
-            )
-
-            SignalSampling.run(
-                spec,
-                env={
-                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                },
-            )
-
-            rows = list(csv.DictReader(output_path.read_text().splitlines()))
+        output = self.sample_csv(
+            signals=[mid1],
+            output_signals=[mid, mid1],
+            samplers=[BookSampler(instrument=instrument, bbo_price_only=True)],
+            start_ts="2026-05-26T00:00:00 GMT",
+            end_ts="2026-05-26T00:03:00 GMT",
+        )
+        rows = list(csv.DictReader(output.splitlines()))
 
         self.assertGreater(len(rows), 0)
         for row in rows:
@@ -1333,30 +1350,17 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             TradeAttrImpulse(instrument, "signed_quantity"),
         ]
 
-        with TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "samples.csv"
-            spec = SignalSamplingSpec(
-                signals=fields,
-                output_signals=fields,
-                samplers=[
-                    BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
-                    BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
-                    TradeSampler(instrument=instrument, intra_packet=True),
-                ],
-                start_ts=start_ts,
-                end_ts=end_ts,
-                output_path=str(output_path),
-                output_format="csv",
-            )
-
-            SignalSampling.run(
-                spec,
-                env={
-                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                },
-            )
-
-            produced = output_path.read_text()
+        produced = self.sample_csv(
+            signals=fields,
+            output_signals=fields,
+            samplers=[
+                BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
+                BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
+                TradeSampler(instrument=instrument, intra_packet=True),
+            ],
+            start_ts=start_ts,
+            end_ts=end_ts,
+        )
         self.assert_matches_fixture(produced, fixture_stem)
         return produced
 
@@ -1407,30 +1411,18 @@ output_path.write_text("timestamp,value\\n1,2\\n")
         ]
         fixture_stem = "coinbase_monusd_bbo_2026-06-03_094948_094954"
 
-        with TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "samples.csv"
-            spec = SignalSamplingSpec(
-                signals=fields,
-                output_signals=fields,
-                samplers=[
-                    BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
-                    BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
-                    TradeSampler(instrument=instrument, intra_packet=True),
-                ],
-                start_ts="2026-06-03T09:49:48 GMT",
-                end_ts="2026-06-03T09:49:54 GMT",
-                output_path=str(output_path),
-                output_format="csv",
-            )
-
-            SignalSampling.run(
-                spec,
-                env={
-                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                },
-            )
-
-            self.assert_matches_fixture(output_path.read_text(), fixture_stem)
+        output = self.sample_csv(
+            signals=fields,
+            output_signals=fields,
+            samplers=[
+                BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
+                BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
+                TradeSampler(instrument=instrument, intra_packet=True),
+            ],
+            start_ts="2026-06-03T09:49:48 GMT",
+            end_ts="2026-06-03T09:49:54 GMT",
+        )
+        self.assert_matches_fixture(output, fixture_stem)
 
     def test_databento_spy_bbo_and_trades_csv_signal_sampling_uses_rust_engine(
         self,
@@ -1458,31 +1450,18 @@ output_path.write_text("timestamp,value\\n1,2\\n")
         )
         trade_sampler = TradeSampler(instrument=instrument, intra_packet=True)
 
-        with TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "samples.csv"
-            spec = SignalSamplingSpec(
-                signals=fields,
-                output_signals=fields,
-                samplers=[
-                    book_price_sampler,
-                    book_quantity_sampler,
-                    trade_sampler,
-                ],
-                start_ts="2026-09-18T14:30:00 GMT",
-                end_ts="2026-09-18T14:31:00 GMT",
-                output_path=str(output_path),
-                output_format="csv",
-            )
-
-            SignalSampling.run(
-                spec,
-                env={
-                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                },
-            )
-
-            with output_path.open(encoding="utf-8") as output_file:
-                rows = list(csv.DictReader(output_file))
+        output = self.sample_csv(
+            signals=fields,
+            output_signals=fields,
+            samplers=[
+                book_price_sampler,
+                book_quantity_sampler,
+                trade_sampler,
+            ],
+            start_ts="2026-09-18T14:30:00 GMT",
+            end_ts="2026-09-18T14:31:00 GMT",
+        )
+        rows = list(csv.DictReader(io.StringIO(output)))
 
         self.assertGreaterEqual(len(rows), 3000)
         self.assertGreaterEqual(
@@ -1529,37 +1508,22 @@ output_path.write_text("timestamp,value\\n1,2\\n")
         for instrument, fixture_stem in cases:
             with self.subTest(instrument=instrument):
                 fields = [
-                    BookField(instrument, "bid", "price", 0),
-                    BookField(instrument, "bid", "quantity", 0),
-                    BookField(instrument, "ask", "quantity", 0),
-                    BookField(instrument, "ask", "price", 0),
+                    *book_level_fields(instrument),
                     Midpoint(instrument),
-                    TradeAttrImpulse(instrument, "signed_quantity"),
-                    TradeAttrImpulse(instrument, "price"),
+                    *trade_fields(instrument),
                 ]
-                with TemporaryDirectory() as tmpdir:
-                    output_path = Path(tmpdir) / "samples.csv"
-                    spec = SignalSamplingSpec(
-                        signals=fields,
-                        output_signals=fields,
-                        samplers=[
-                            BookSampler(instrument=instrument, intra_packet=True),
-                            TradeSampler(instrument=instrument, intra_packet=True),
-                        ],
-                        start_ts="2026-11-23T14:45:00 GMT",
-                        end_ts="2026-11-23T14:45:05 GMT",
-                        output_path=str(output_path),
-                        output_format="csv",
-                    )
-
-                    SignalSampling.run(
-                        spec,
-                        env={"MARKET_DATA_ROOT": self.FIXTURES / "market_data"},
-                    )
-
-                    produced = output_path.read_text()
-                    self.assertGreaterEqual(len(produced.splitlines()), 201)
-                    self.assert_matches_fixture(produced, fixture_stem)
+                produced = self.sample_csv(
+                    signals=fields,
+                    output_signals=fields,
+                    samplers=[
+                        BookSampler(instrument=instrument, intra_packet=True),
+                        TradeSampler(instrument=instrument, intra_packet=True),
+                    ],
+                    start_ts="2026-11-23T14:45:00 GMT",
+                    end_ts="2026-11-23T14:45:05 GMT",
+                )
+                self.assertGreaterEqual(len(produced.splitlines()), 201)
+                self.assert_matches_fixture(produced, fixture_stem)
 
     def test_bybit_mon_bbo_csv_signal_sampling_uses_rust_engine(self) -> None:
         cases = [
@@ -1601,38 +1565,26 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                     TradeAttrImpulse(instrument, "signed_quantity"),
                 ]
 
-                with TemporaryDirectory() as tmpdir:
-                    output_path = Path(tmpdir) / "samples.csv"
-                    spec = SignalSamplingSpec(
-                        signals=fields,
-                        output_signals=fields,
-                        samplers=[
-                            BookSampler(
-                                instrument=instrument,
-                                bbo_price_only=True,
-                                intra_packet=True,
-                            ),
-                            BookSampler(
-                                instrument=instrument,
-                                bbo_quantity_only=True,
-                                intra_packet=True,
-                            ),
-                            TradeSampler(instrument=instrument, intra_packet=True),
-                        ],
-                        start_ts=start_ts,
-                        end_ts=end_ts,
-                        output_path=str(output_path),
-                        output_format="csv",
-                    )
-
-                    SignalSampling.run(
-                        spec,
-                        env={
-                            "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                        },
-                    )
-
-                    self.assert_matches_fixture(output_path.read_text(), fixture_stem)
+                output = self.sample_csv(
+                    signals=fields,
+                    output_signals=fields,
+                    samplers=[
+                        BookSampler(
+                            instrument=instrument,
+                            bbo_price_only=True,
+                            intra_packet=True,
+                        ),
+                        BookSampler(
+                            instrument=instrument,
+                            bbo_quantity_only=True,
+                            intra_packet=True,
+                        ),
+                        TradeSampler(instrument=instrument, intra_packet=True),
+                    ],
+                    start_ts=start_ts,
+                    end_ts=end_ts,
+                )
+                self.assert_matches_fixture(output, fixture_stem)
 
     def test_binance_mon_trade_eop_signal_sampler_csv_signal_sampling_uses_rust_engine(
         self,
@@ -1650,31 +1602,19 @@ output_path.write_text("timestamp,value\\n1,2\\n")
         signals = [bp, bq, aq, ap, sqty, px, sqty_ge_100, div2, lc]
         fixture_stem = "binance_perp_monusdt_trade_eop_2026-06-23_090000_090500"
 
-        with TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "samples.csv"
-            spec = SignalSamplingSpec(
-                signals=signals,
-                output_signals=signals,
-                samplers=[
-                    ClockSampler(interval_ms=10_000),
-                    TradeSampler(instrument, intra_packet=True),
-                    EOPSignalSampler(sqty, 0.000001, "absolute"),
-                    EOPSignalSampler(sqty_ge_100, 1.0, "absolute"),
-                ],
-                start_ts="2026-06-23T09:00:00 GMT",
-                end_ts="2026-06-23T09:05:00 GMT",
-                output_path=str(output_path),
-                output_format="csv",
-            )
-
-            SignalSampling.run(
-                spec,
-                env={
-                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                },
-            )
-
-            self.assert_matches_fixture(output_path.read_text(), fixture_stem)
+        output = self.sample_csv(
+            signals=signals,
+            output_signals=signals,
+            samplers=[
+                ClockSampler(interval_ms=10_000),
+                TradeSampler(instrument, intra_packet=True),
+                EOPSignalSampler(sqty, 0.000001, "absolute"),
+                EOPSignalSampler(sqty_ge_100, 1.0, "absolute"),
+            ],
+            start_ts="2026-06-23T09:00:00 GMT",
+            end_ts="2026-06-23T09:05:00 GMT",
+        )
+        self.assert_matches_fixture(output, fixture_stem)
 
     def test_binance_xaut_price_for_resting_quantity_eop_sampling_uses_rust_engine(
         self,
@@ -1747,32 +1687,19 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             "2026-07-11_015500_015633"
         )
 
-        with TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "samples.csv"
-            spec = SignalSamplingSpec(
-                signals=signals,
-                output_signals=signals,
-                samplers=[
-                    EOPSignalSampler(liquidity_ok, 1, "absolute"),
-                ],
-                start_ts="2026-07-11T01:55:00 GMT",
-                end_ts="2026-07-11T01:56:33 GMT",
-                output_path=str(output_path),
-                output_format="csv",
-            )
-
-            SignalSampling.run(
-                spec,
-                env={
-                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                },
-            )
-
-            output = output_path.read_text()
-            lines = output.splitlines()
-            self.assertGreaterEqual(len(lines) - 1, 200)
-            self.assertIn("EOPSignalSampler:", lines[0])
-            self.assert_matches_fixture(output, fixture_stem)
+        output = self.sample_csv(
+            signals=signals,
+            output_signals=signals,
+            samplers=[
+                EOPSignalSampler(liquidity_ok, 1, "absolute"),
+            ],
+            start_ts="2026-07-11T01:55:00 GMT",
+            end_ts="2026-07-11T01:56:33 GMT",
+        )
+        lines = output.splitlines()
+        self.assertGreaterEqual(len(lines) - 1, 200)
+        self.assertIn("EOPSignalSampler:", lines[0])
+        self.assert_matches_fixture(output, fixture_stem)
 
     def test_binance_mon_trade_packet_accumulator_impulse_csv_signal_sampling_uses_rust_engine(
         self,
@@ -1804,36 +1731,23 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             "binance_perp_monusdt_trade_packet_accumulator_impulse_2026-06-23_090000_090500"
         )
 
-        with TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "samples.csv"
-            spec = SignalSamplingSpec(
-                signals=signals,
-                output_signals=signals,
-                samplers=[
-                    TradeSampler(instrument, intra_packet=True),
-                    TradeSampler(instrument, intra_packet=False),
-                    EOPSignalSampler(packet_count, 1, "absolute"),
-                ],
-                start_ts="2026-06-23T09:00:00 GMT",
-                end_ts="2026-06-23T09:05:00 GMT",
-                output_path=str(output_path),
-                output_format="csv",
-            )
-
-            SignalSampling.run(
-                spec,
-                env={
-                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                },
-            )
-
-            output = output_path.read_text()
-            lines = output.splitlines()
-            self.assertGreaterEqual(len(lines) - 1, 200)
-            self.assertIn("TradeSampler:", lines[0])
-            self.assertEqual(lines[0].count("TradeSampler:"), 2)
-            self.assertIn("EOPSignalSampler:", lines[0])
-            self.assert_matches_fixture(output, fixture_stem)
+        output = self.sample_csv(
+            signals=signals,
+            output_signals=signals,
+            samplers=[
+                TradeSampler(instrument, intra_packet=True),
+                TradeSampler(instrument, intra_packet=False),
+                EOPSignalSampler(packet_count, 1, "absolute"),
+            ],
+            start_ts="2026-06-23T09:00:00 GMT",
+            end_ts="2026-06-23T09:05:00 GMT",
+        )
+        lines = output.splitlines()
+        self.assertGreaterEqual(len(lines) - 1, 200)
+        self.assertIn("TradeSampler:", lines[0])
+        self.assertEqual(lines[0].count("TradeSampler:"), 2)
+        self.assertIn("EOPSignalSampler:", lines[0])
+        self.assert_matches_fixture(output, fixture_stem)
 
     def test_binance_mon_hold_last_trade_price_csv_signal_sampling_uses_rust_engine(
         self,
@@ -1846,45 +1760,32 @@ output_path.write_text("timestamp,value\\n1,2\\n")
         signals = [trade_quantity, trade_price, last_trade_price]
         fixture_stem = "binance_perp_monusdt_hold_trade_price_2026-06-23_090000_090020"
 
-        with TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "samples.csv"
-            spec = SignalSamplingSpec(
-                signals=signals,
-                output_signals=signals,
-                samplers=[
-                    clock,
-                    TradeSampler(instrument, intra_packet=True),
-                    TradeSampler(instrument, intra_packet=False),
-                ],
-                start_ts="2026-06-23T09:00:00 GMT",
-                end_ts="2026-06-23T09:00:20 GMT",
-                output_path=str(output_path),
-                output_format="csv",
-            )
-
-            SignalSampling.run(
-                spec,
-                env={
-                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                },
-            )
-
-            output = output_path.read_text()
-            rows = list(csv.DictReader(io.StringIO(output)))
-            self.assertGreaterEqual(len(rows), 10)
-            clock_rows = 0
-            last_nonzero_trade_price: str | None = None
-            for row in rows:
-                if row["trade_price"] != "0":
-                    last_nonzero_trade_price = row["trade_price"]
-                    self.assertEqual(row[last_trade_price.id], row["trade_price"])
-                if row[clock.id] == "1":
-                    clock_rows += 1
-                    self.assertEqual(row["trade_price"], "0")
-                    self.assertIsNotNone(last_nonzero_trade_price)
-                    self.assertEqual(row[last_trade_price.id], last_nonzero_trade_price)
-            self.assertGreater(clock_rows, 0)
-            self.assert_matches_fixture(output, fixture_stem)
+        output = self.sample_csv(
+            signals=signals,
+            output_signals=signals,
+            samplers=[
+                clock,
+                TradeSampler(instrument, intra_packet=True),
+                TradeSampler(instrument, intra_packet=False),
+            ],
+            start_ts="2026-06-23T09:00:00 GMT",
+            end_ts="2026-06-23T09:00:20 GMT",
+        )
+        rows = list(csv.DictReader(io.StringIO(output)))
+        self.assertGreaterEqual(len(rows), 10)
+        clock_rows = 0
+        last_nonzero_trade_price: str | None = None
+        for row in rows:
+            if row["trade_price"] != "0":
+                last_nonzero_trade_price = row["trade_price"]
+                self.assertEqual(row[last_trade_price.id], row["trade_price"])
+            if row[clock.id] == "1":
+                clock_rows += 1
+                self.assertEqual(row["trade_price"], "0")
+                self.assertIsNotNone(last_nonzero_trade_price)
+                self.assertEqual(row[last_trade_price.id], last_nonzero_trade_price)
+        self.assertGreater(clock_rows, 0)
+        self.assert_matches_fixture(output, fixture_stem)
 
     def test_binance_mon_accumulator_csv_signal_sampling_uses_rust_engine(
         self,
@@ -1910,34 +1811,21 @@ output_path.write_text("timestamp,value\\n1,2\\n")
         ]
         fixture_stem = "binance_perp_monusdt_accumulator_2026-06-23_090000_090500"
 
-        with TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "samples.csv"
-            spec = SignalSamplingSpec(
-                signals=signals,
-                output_signals=signals,
-                samplers=[
-                    TradeSampler(instrument, intra_packet=True),
-                    EOPSignalSampler(accumulator, 1, "relative"),
-                ],
-                start_ts="2026-06-23T09:00:00 GMT",
-                end_ts="2026-06-23T09:05:00 GMT",
-                output_path=str(output_path),
-                output_format="csv",
-            )
-
-            SignalSampling.run(
-                spec,
-                env={
-                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                },
-            )
-
-            output = output_path.read_text()
-            lines = output.splitlines()
-            self.assertGreaterEqual(len(lines) - 1, 200)
-            self.assertIn("TradeSampler:", lines[0])
-            self.assertIn("EOPSignalSampler:", lines[0])
-            self.assert_matches_fixture(output, fixture_stem)
+        output = self.sample_csv(
+            signals=signals,
+            output_signals=signals,
+            samplers=[
+                TradeSampler(instrument, intra_packet=True),
+                EOPSignalSampler(accumulator, 1, "relative"),
+            ],
+            start_ts="2026-06-23T09:00:00 GMT",
+            end_ts="2026-06-23T09:05:00 GMT",
+        )
+        lines = output.splitlines()
+        self.assertGreaterEqual(len(lines) - 1, 200)
+        self.assertIn("TradeSampler:", lines[0])
+        self.assertIn("EOPSignalSampler:", lines[0])
+        self.assert_matches_fixture(output, fixture_stem)
 
     def test_binance_mon_lookahead_csv_signal_sampling_uses_rust_engine(
         self,
@@ -1955,48 +1843,36 @@ output_path.write_text("timestamp,value\\n1,2\\n")
         signals = [bp, bq, aq, ap, sqty, px, mid, packet_count, threshold]
         fixture_stem = "binance_perp_monusdt_lookahead_2026-06-23_090000_090500"
 
-        with TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "samples.csv"
-            spec = SignalSamplingSpec(
-                signals=signals,
-                output_signals=[bp, bq, aq, ap, sqty, px, mid, packet_count],
-                lookaheads=[
-                    TimeLookahead(mid, seconds=1.0),
-                    BBOPriceChangeLookahead(
-                        mid,
-                        instrument,
-                        length=5,
-                    ),
-                    BBOQuantityChangeLookahead(
-                        mid,
-                        instrument,
-                        length=5,
-                    ),
-                    VolumeLookahead(mid, instrument=instrument, volume=10_000),
-                    SignalLookahead(
-                        observation_signal=mid,
-                        clock_signal=packet_count,
-                        threshold_signal=threshold,
-                    ),
-                ],
-                samplers=[
-                    ClockSampler(interval_ms=10_000),
-                    TradeSampler(instrument, intra_packet=True),
-                ],
-                start_ts="2026-06-23T09:00:00 GMT",
-                end_ts="2026-06-23T09:05:00 GMT",
-                output_path=str(output_path),
-                output_format="csv",
-            )
-
-            SignalSampling.run(
-                spec,
-                env={
-                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                },
-            )
-
-            self.assert_matches_fixture(output_path.read_text(), fixture_stem)
+        output = self.sample_csv(
+            signals=signals,
+            output_signals=[bp, bq, aq, ap, sqty, px, mid, packet_count],
+            lookaheads=[
+                TimeLookahead(mid, seconds=1.0),
+                BBOPriceChangeLookahead(
+                    mid,
+                    instrument,
+                    length=5,
+                ),
+                BBOQuantityChangeLookahead(
+                    mid,
+                    instrument,
+                    length=5,
+                ),
+                VolumeLookahead(mid, instrument=instrument, volume=10_000),
+                SignalLookahead(
+                    observation_signal=mid,
+                    clock_signal=packet_count,
+                    threshold_signal=threshold,
+                ),
+            ],
+            samplers=[
+                ClockSampler(interval_ms=10_000),
+                TradeSampler(instrument, intra_packet=True),
+            ],
+            start_ts="2026-06-23T09:00:00 GMT",
+            end_ts="2026-06-23T09:05:00 GMT",
+        )
+        self.assert_matches_fixture(output, fixture_stem)
 
     def test_weth_sampler_lookahead_profile_fixture_csv_signal_sampling_uses_rust_engine(
         self,
@@ -2025,53 +1901,41 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             "weth_sampler_lookahead_profile_2026-06-29_060000_060100"
         )
 
-        with TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "samples.csv"
-            spec = SignalSamplingSpec(
-                signals=[baseline],
-                output_signals=[],
-                lookaheads=[
-                    TimeLookahead(baseline, seconds=1.0),
-                    TimeLookahead(baseline, seconds=2.0),
-                    TimeLookahead(baseline, seconds=4.0),
-                    TimeLookahead(baseline, seconds=8.0),
-                    TimeLookahead(baseline, seconds=16.0),
-                    TradeCountLookahead(
-                        baseline,
-                        "COINBASE.ETHUSD",
-                        length=10,
-                    ),
-                    VolumeLookahead(
-                        baseline,
-                        instrument="BINANCE.ETHUSDT",
-                        volume=100,
-                    ),
-                    SignalLookahead(
-                        observation_signal=baseline,
-                        clock_signal=cumulative_volume,
-                        threshold_signal=Constant(10),
-                    ),
-                    SignalLookahead(
-                        observation_signal=baseline,
-                        clock_signal=cumulative_volume,
-                        threshold_signal=Constant(20),
-                    ),
-                ],
-                samplers=samplers,
-                start_ts="2026-06-29T06:00:00 GMT",
-                end_ts="2026-06-29T06:01:00 GMT",
-                output_path=str(output_path),
-                output_format="csv",
-            )
-
-            SignalSampling.run(
-                spec,
-                env={
-                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                },
-            )
-
-            self.assert_matches_fixture(output_path.read_text(), fixture_stem)
+        output = self.sample_csv(
+            signals=[baseline],
+            output_signals=[],
+            lookaheads=[
+                TimeLookahead(baseline, seconds=1.0),
+                TimeLookahead(baseline, seconds=2.0),
+                TimeLookahead(baseline, seconds=4.0),
+                TimeLookahead(baseline, seconds=8.0),
+                TimeLookahead(baseline, seconds=16.0),
+                TradeCountLookahead(
+                    baseline,
+                    "COINBASE.ETHUSD",
+                    length=10,
+                ),
+                VolumeLookahead(
+                    baseline,
+                    instrument="BINANCE.ETHUSDT",
+                    volume=100,
+                ),
+                SignalLookahead(
+                    observation_signal=baseline,
+                    clock_signal=cumulative_volume,
+                    threshold_signal=Constant(10),
+                ),
+                SignalLookahead(
+                    observation_signal=baseline,
+                    clock_signal=cumulative_volume,
+                    threshold_signal=Constant(20),
+                ),
+            ],
+            samplers=samplers,
+            start_ts="2026-06-29T06:00:00 GMT",
+            end_ts="2026-06-29T06:01:00 GMT",
+        )
+        self.assert_matches_fixture(output, fixture_stem)
 
     def test_binance_mon_volume_and_accumulator_lookahead_match_csv_signal_sampling_uses_rust_engine(
         self,
@@ -2116,52 +1980,39 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             "binance_perp_monusdt_volume_accumulator_lookahead_2026-06-23_090000_090500"
         )
 
-        with TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "samples.csv"
-            spec = SignalSamplingSpec(
-                signals=signals,
-                output_signals=[
-                    bp,
-                    bq,
-                    aq,
-                    ap,
-                    trade_sqty,
-                    trade_price,
-                    packet_qty,
-                    cumulative_qty,
-                    packet_count,
-                    mid,
-                ],
-                lookaheads=[volume_lookahead, accumulator_lookahead],
-                samplers=[
-                    ClockSampler(interval_ms=1_000),
-                    TradeSampler(instrument, intra_packet=False),
-                ],
-                start_ts="2026-06-23T09:00:00 GMT",
-                end_ts="2026-06-23T09:05:00 GMT",
-                output_path=str(output_path),
-                output_format="csv",
+        output = self.sample_csv(
+            signals=signals,
+            output_signals=[
+                bp,
+                bq,
+                aq,
+                ap,
+                trade_sqty,
+                trade_price,
+                packet_qty,
+                cumulative_qty,
+                packet_count,
+                mid,
+            ],
+            lookaheads=[volume_lookahead, accumulator_lookahead],
+            samplers=[
+                ClockSampler(interval_ms=1_000),
+                TradeSampler(instrument, intra_packet=False),
+            ],
+            start_ts="2026-06-23T09:00:00 GMT",
+            end_ts="2026-06-23T09:05:00 GMT",
+        )
+        lines = output.splitlines()
+        self.assertGreaterEqual(len(lines) - 1, 200)
+        rows = list(csv.DictReader(io.StringIO(output)))
+        self.assertGreater(sum(row[volume_lookahead.id] != "" for row in rows), 0)
+        for row in rows:
+            self.assertEqual(
+                row[volume_lookahead.id],
+                row[accumulator_lookahead.id],
+                row["timestamp"],
             )
-
-            SignalSampling.run(
-                spec,
-                env={
-                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                },
-            )
-
-            output = output_path.read_text()
-            lines = output.splitlines()
-            self.assertGreaterEqual(len(lines) - 1, 200)
-            rows = list(csv.DictReader(io.StringIO(output)))
-            self.assertGreater(sum(row[volume_lookahead.id] != "" for row in rows), 0)
-            for row in rows:
-                self.assertEqual(
-                    row[volume_lookahead.id],
-                    row[accumulator_lookahead.id],
-                    row["timestamp"],
-                )
-            self.assert_matches_fixture(output, fixture_stem)
+        self.assert_matches_fixture(output, fixture_stem)
 
     def test_okx_mon_bbo_csv_signal_sampling_uses_rust_engine(self) -> None:
         cases = [
@@ -2198,29 +2049,17 @@ output_path.write_text("timestamp,value\\n1,2\\n")
         )
         fields = [midpoint, weighted_ema]
 
-        with TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "samples.csv"
-            spec = SignalSamplingSpec(
-                signals=fields,
-                output_signals=fields,
-                samplers=[ClockSampler(interval_ms=5_000)],
-                start_ts="2026-12-04T15:00:00 GMT",
-                end_ts="2026-12-04T15:05:00 GMT",
-                output_path=str(output_path),
-                output_format="csv",
-            )
-
-            SignalSampling.run(
-                spec,
-                env={
-                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                },
-            )
-
-            self.assert_matches_fixture(
-                output_path.read_text(),
-                "kuru2_monusdc_weighted_ema_between_trades_2026-12-04_150000_150500",
-            )
+        output = self.sample_csv(
+            signals=fields,
+            output_signals=fields,
+            samplers=[ClockSampler(interval_ms=5_000)],
+            start_ts="2026-12-04T15:00:00 GMT",
+            end_ts="2026-12-04T15:05:00 GMT",
+        )
+        self.assert_matches_fixture(
+            output,
+            "kuru2_monusdc_weighted_ema_between_trades_2026-12-04_150000_150500",
+        )
 
     def test_binance_mon_accumulator_invalidation_csv_signal_sampling_uses_rust_engine(
         self,
@@ -2264,26 +2103,14 @@ output_path.write_text("timestamp,value\\n1,2\\n")
         ]
         fixture_stem = "binance_perp_monusdt_accumulator_invalidation_2026-06-23_090000_090007"
 
-        with TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "samples.csv"
-            spec = SignalSamplingSpec(
-                signals=fields,
-                output_signals=fields,
-                samplers=[ClockSampler(500)],
-                start_ts="2026-06-23T09:00:00 GMT",
-                end_ts="2026-06-23T09:00:07 GMT",
-                output_path=str(output_path),
-                output_format="csv",
-            )
-
-            SignalSampling.run(
-                spec,
-                env={
-                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                },
-            )
-
-            self.assert_matches_fixture(output_path.read_text(), fixture_stem)
+        output = self.sample_csv(
+            signals=fields,
+            output_signals=fields,
+            samplers=[ClockSampler(500)],
+            start_ts="2026-06-23T09:00:00 GMT",
+            end_ts="2026-06-23T09:00:07 GMT",
+        )
+        self.assert_matches_fixture(output, fixture_stem)
 
 
 if __name__ == "__main__":

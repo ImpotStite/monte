@@ -519,16 +519,7 @@ fn write_due_images_stamps_live_envelope_with_last_book_receive_time_and_rotates
                 std::thread::sleep(Duration::from_millis(20));
             }
 
-            let envelopes: Vec<_> = payloads
-                .lock()
-                .unwrap()
-                .iter()
-                .filter_map(|payload| {
-                    crate::live_consume::parse_market_data_envelope(payload)
-                        .ok()
-                        .flatten()
-                })
-                .collect();
+            let envelopes = crate::test_env::decoded_envelopes(&payloads);
             assert_eq!(envelopes.len(), 2, "expected initial snapshot + minute image");
             assert_eq!(
                 envelopes[1].meta.received_ts_ns,

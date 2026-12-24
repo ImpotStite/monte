@@ -11,8 +11,9 @@ from monte.signal_sampling import (
     SignalSampling,
     SignalSamplingSpec,
 )
-from monte.signals import BookField, Microprice, Midpoint
+from monte.signals import Microprice, Midpoint
 from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.venue_sampling import book_level_fields
 
 REPO = Path(__file__).resolve().parents[1]
 MARKET_DATA_ROOT = REPO / "tests" / "fixtures" / "market_data"
@@ -29,10 +30,7 @@ MICROPRICE = Microprice(INSTRUMENT, exclude_own_orders=True)
 
 def _sample_book(output_path: Path) -> str:
     signals = [
-        BookField(INSTRUMENT, "bid", "price", 0),
-        BookField(INSTRUMENT, "bid", "quantity", 0),
-        BookField(INSTRUMENT, "ask", "quantity", 0),
-        BookField(INSTRUMENT, "ask", "price", 0),
+        *book_level_fields(INSTRUMENT),
         MIDPOINT,
         MICROPRICE,
     ]

@@ -23,6 +23,18 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
 
+fn swap_config(server: &FakeOkxServer) -> OkxLiveConfig {
+    OkxLiveConfig {
+        instrument: InstrumentId::from("OKX.BTCUSDTP"),
+        inst_id: "BTC-USDT-SWAP".to_owned(),
+        tick_size: 0.1,
+        rest_url: server.rest_url.clone(),
+        websocket_url: server.ws_url.clone(),
+        credentials: test_credentials(),
+        leverage: Some(5),
+    }
+}
+
 fn test_credentials() -> OkxCredentials {
     OkxCredentials {
         api_key: "test-key".into(),
@@ -84,6 +96,10 @@ fn btc_perp_units() -> OrderUnits {
     OrderUnits::from_instrument(&def, &inst).unwrap()
 }
 
+fn post_only_bid(instrument: &str, id: &str) -> SubmitOrderRequest {
+    submit_req(instrument, id, Side::Buy, 95_000.0, 0.001, true, TimeInForce::Gtc)
+}
+
 fn submit_req(
     instrument: &str,
     id: &str,
@@ -126,15 +142,7 @@ fn spot_order_lifecycle_with_base_and_quote_fees() {
 
     // Buy 0.001 BTC @ 95000.0 (fee charged in BTC)
     orders
-        .queue_submit(submit_req(
-            "OKX.BTCUSDT",
-            "o1",
-            Side::Buy,
-            95_000.0,
-            0.001,
-            true,
-            TimeInForce::Gtc,
-        ))
+        .queue_submit(post_only_bid("OKX.BTCUSDT", "o1"))
         .unwrap();
     let post = orders.next_post().unwrap();
     let wire: Value = serde_json::from_str(&post.text).unwrap();
@@ -308,15 +316,7 @@ fn perp_contract_conversion_and_maker_rebate() {
 fn in_place_amend_succeeds_and_refused_amend_keeps_parent() {
     let mut orders = OkxOrders::new(InstrumentId::from("OKX.BTCUSDTP"), btc_perp_units(), 7);
     orders
-        .queue_submit(submit_req(
-            "OKX.BTCUSDTP",
-            "o1",
-            Side::Buy,
-            95_000.0,
-            0.001,
-            true,
-            TimeInForce::Gtc,
-        ))
+        .queue_submit(post_only_bid("OKX.BTCUSDTP", "o1"))
         .unwrap();
     let post = orders.next_post().unwrap();
     let wire: Value = serde_json::from_str(&post.text).unwrap();
@@ -444,15 +444,7 @@ fn post_only_immediate_cancel_and_ioc_miss_and_cancel_before_send() {
 
     // 1. Cancel before send removes locally with nothing on wire.
     orders
-        .queue_submit(submit_req(
-            "OKX.BTCUSDT",
-            "local1",
-            Side::Buy,
-            95_000.0,
-            0.001,
-            true,
-            TimeInForce::Gtc,
-        ))
+        .queue_submit(post_only_bid("OKX.BTCUSDT", "local1"))
         .unwrap();
     let mut extra = Vec::new();
     let action = orders.queue_cancel(&cancel_req("OKX.BTCUSDT", "local1", Side::Buy), 2_000, &mut extra);
@@ -464,15 +456,7 @@ fn post_only_immediate_cancel_and_ioc_miss_and_cancel_before_send() {
 
     // 2. Post-only order pushed directly as `state: "canceled"` -> PostOnlyWouldCross.
     orders
-        .queue_submit(submit_req(
-            "OKX.BTCUSDT",
-            "po1",
-            Side::Buy,
-            95_000.0,
-            0.001,
-            true,
-            TimeInForce::Gtc,
-        ))
+        .queue_submit(post_only_bid("OKX.BTCUSDT", "po1"))
         .unwrap();
     let post = orders.next_post().unwrap();
     let cl_po = serde_json::from_str::<Value>(&post.text).unwrap()["args"][0]["clOrdId"]
@@ -1064,15 +1048,7 @@ fn startup_cancels_own_resting_orders_and_refuses_other_instrument() {
         ..Default::default()
     });
     let (venue, info) = spawn_live_venue_with(
-        OkxLiveConfig {
-            instrument: InstrumentId::from("OKX.BTCUSDTP"),
-            inst_id: "BTC-USDT-SWAP".into(),
-            tick_size: 0.1,
-            rest_url: server.rest_url.clone(),
-            websocket_url: server.ws_url.clone(),
-            credentials: test_credentials(),
-            leverage: Some(5),
-        },
+        swap_config(&server),
         RecoveryLimits::default(),
     )
     .unwrap();
@@ -1093,15 +1069,7 @@ fn startup_cancels_own_resting_orders_and_refuses_other_instrument() {
         ..Default::default()
     });
     let err = spawn_live_venue_with(
-        OkxLiveConfig {
-            instrument: InstrumentId::from("OKX.BTCUSDTP"),
-            inst_id: "BTC-USDT-SWAP".into(),
-            tick_size: 0.1,
-            rest_url: server2.rest_url,
-            websocket_url: server2.ws_url,
-            credentials: test_credentials(),
-            leverage: Some(5),
-        },
+        swap_config(&server2),
         RecoveryLimits::default(),
     )
     .err()
@@ -1114,15 +1082,7 @@ fn startup_cancels_own_resting_orders_and_refuses_other_instrument() {
         ..Default::default()
     });
     let err3 = spawn_live_venue_with(
-        OkxLiveConfig {
-            instrument: InstrumentId::from("OKX.BTCUSDTP"),
-            inst_id: "BTC-USDT-SWAP".into(),
-            tick_size: 0.1,
-            rest_url: server3.rest_url,
-            websocket_url: server3.ws_url,
-            credentials: test_credentials(),
-            leverage: Some(5),
-        },
+        swap_config(&server3),
         RecoveryLimits::default(),
     )
     .err()
@@ -1161,15 +1121,7 @@ fn every_request_is_timed_sent_or_not() {
         .unwrap();
     // 2. Valid submit -> sent and timed with send_start_ts & send_done_ts.
     venue
-        .submit(submit_req(
-            "OKX.BTCUSDT",
-            "ok1",
-            Side::Buy,
-            95_000.0,
-            0.001,
-            true,
-            TimeInForce::Gtc,
-        ))
+        .submit(post_only_bid("OKX.BTCUSDT", "ok1"))
         .unwrap();
 
     let events = poll_until(&mut venue, Duration::from_secs(3), |e| {
@@ -1208,15 +1160,7 @@ fn reconnect_recovery_settles_missed_fill_and_confirms_position() {
         ..Default::default()
     });
     let (mut venue, _) = spawn_live_venue_with(
-        OkxLiveConfig {
-            instrument: InstrumentId::from("OKX.BTCUSDTP"),
-            inst_id: "BTC-USDT-SWAP".into(),
-            tick_size: 0.1,
-            rest_url: server.rest_url,
-            websocket_url: server.ws_url,
-            credentials: test_credentials(),
-            leverage: Some(5),
-        },
+        swap_config(&server),
         RecoveryLimits {
             reconnect: Duration::from_secs(5),
             settle: Duration::from_secs(5),
@@ -1226,15 +1170,7 @@ fn reconnect_recovery_settles_missed_fill_and_confirms_position() {
     .unwrap();
 
     venue
-        .submit(submit_req(
-            "OKX.BTCUSDTP",
-            "rec1",
-            Side::Buy,
-            95_000.0,
-            0.001,
-            true,
-            TimeInForce::Gtc,
-        ))
+        .submit(post_only_bid("OKX.BTCUSDTP", "rec1"))
         .unwrap();
 
     // Fake server drops WS right after accepting rec1, then recovery settles
@@ -1277,15 +1213,7 @@ fn ioc_order_type_and_post_only_cross_after_scode_0() {
     // 2. Crossing post_only gets sCode: "0" on batch-orders, then state: "canceled"
     // on orders channel (never state: "live") -> must emit Rejected(PostOnlyWouldCross).
     orders
-        .queue_submit(submit_req(
-            "OKX.BTCUSDT",
-            "po_cross",
-            Side::Buy,
-            95_000.0,
-            0.001,
-            true,
-            TimeInForce::Gtc,
-        ))
+        .queue_submit(post_only_bid("OKX.BTCUSDT", "po_cross"))
         .unwrap();
     let post2 = orders.next_post().unwrap();
     let wire2: Value = serde_json::from_str(&post2.text).unwrap();
@@ -1530,7 +1458,7 @@ fn amend_parent_gone_51503_and_child_cancel_and_left_book_and_51402() {
 fn post_only_cancel_source_distinguishes_cross_from_stp() {
     let mut orders = OkxOrders::new(InstrumentId::from("OKX.BTCUSDT"), btc_spot_units(), 555);
     orders
-        .queue_submit(submit_req("OKX.BTCUSDT", "po-stp", Side::Buy, 95_000.0, 0.001, true, TimeInForce::Gtc))
+        .queue_submit(post_only_bid("OKX.BTCUSDT", "po-stp"))
         .unwrap();
     let p = orders.next_post().unwrap();
     let w: Value = serde_json::from_str(&p.text).unwrap();
@@ -1588,29 +1516,13 @@ fn post_only_cancel_source_distinguishes_cross_from_stp() {
 fn live_replace_timing_and_shutdown_cancel_sweep() {
     let server = FakeOkxServer::start(FakeOkxState::default());
     let (mut venue, _) = spawn_live_venue_with(
-        OkxLiveConfig {
-            instrument: InstrumentId::from("OKX.BTCUSDTP"),
-            inst_id: "BTC-USDT-SWAP".into(),
-            tick_size: 0.1,
-            rest_url: server.rest_url,
-            websocket_url: server.ws_url,
-            credentials: test_credentials(),
-            leverage: Some(5),
-        },
+        swap_config(&server),
         RecoveryLimits::default(),
     )
     .unwrap();
 
     venue
-        .submit(submit_req(
-            "OKX.BTCUSDTP",
-            "o1",
-            Side::Buy,
-            95_000.0,
-            0.001,
-            true,
-            TimeInForce::Gtc,
-        ))
+        .submit(post_only_bid("OKX.BTCUSDTP", "o1"))
         .unwrap();
     let accepted = poll_until(&mut venue, Duration::from_secs(3), |e| {
         matches!(e, OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "o1")
@@ -1660,7 +1572,7 @@ fn rejection_replies_preserve_exchange_venue_ts() {
 
     // 1. Place rejection with per-item `ts` (ms) preserves `venue_ts`.
     orders
-        .queue_submit(submit_req("OKX.BTCUSDT", "r1", Side::Buy, 95_000.0, 0.001, true, TimeInForce::Gtc))
+        .queue_submit(post_only_bid("OKX.BTCUSDT", "r1"))
         .unwrap();
     let p1 = orders.next_post().unwrap();
     let w1: Value = serde_json::from_str(&p1.text).unwrap();
@@ -1680,7 +1592,7 @@ fn rejection_replies_preserve_exchange_venue_ts() {
 
     // 2. Empty `data: []` rejection falls back to reply `outTime` (us -> ns).
     orders
-        .queue_submit(submit_req("OKX.BTCUSDT", "r2", Side::Buy, 95_000.0, 0.001, true, TimeInForce::Gtc))
+        .queue_submit(post_only_bid("OKX.BTCUSDT", "r2"))
         .unwrap();
     let p2 = orders.next_post().unwrap();
     let w2: Value = serde_json::from_str(&p2.text).unwrap();
@@ -1695,6 +1607,20 @@ fn rejection_replies_preserve_exchange_venue_ts() {
         .unwrap();
     assert_eq!(evs2.len(), 1);
     assert_eq!(evs2[0].venue_ts, Some(1_700_000_000_456_789_000));
+}
+
+fn spawn_with_heartbeat(server: &FakeOkxServer) -> crate::worker::WorkerVenue {
+    spawn_live_venue_with_heartbeat(
+        swap_config(server),
+        RecoveryLimits {
+            reconnect: Duration::from_secs(2),
+            settle: Duration::from_secs(2),
+            poll: Duration::from_millis(50),
+        },
+        Duration::from_millis(80),
+    )
+    .unwrap()
+    .0
 }
 
 fn wait_for_caa_calls(
@@ -1715,24 +1641,7 @@ fn wait_for_caa_calls(
 #[test]
 fn dead_man_switch_arms_at_startup_refreshes_on_heartbeat_and_disarms_on_clean_shutdown() {
     let server = FakeOkxServer::start(FakeOkxState::default());
-    let (venue, _) = spawn_live_venue_with_heartbeat(
-        OkxLiveConfig {
-            instrument: InstrumentId::from("OKX.BTCUSDTP"),
-            inst_id: "BTC-USDT-SWAP".to_owned(),
-            tick_size: 0.1,
-            rest_url: server.rest_url.clone(),
-            websocket_url: server.ws_url.clone(),
-            credentials: test_credentials(),
-            leverage: Some(5),
-        },
-        RecoveryLimits {
-            reconnect: Duration::from_secs(2),
-            settle: Duration::from_secs(2),
-            poll: Duration::from_millis(50),
-        },
-        Duration::from_millis(80),
-    )
-    .unwrap();
+    let venue = spawn_with_heartbeat(&server);
 
     // 1. Startup arms with "30", heartbeat refreshes with "30".
     let calls = wait_for_caa_calls(&server.state, Duration::from_secs(3), |c| c.len() >= 2);
@@ -1759,20 +1668,9 @@ fn dead_man_switch_startup_arm_failure_aborts_startup() {
         "code": "50001", "msg": "cancel-all-after refused", "data": []
     }));
     let server = FakeOkxServer::start(initial);
-    let err = spawn_live_venue_with(
-        OkxLiveConfig {
-            instrument: InstrumentId::from("OKX.BTCUSDTP"),
-            inst_id: "BTC-USDT-SWAP".to_owned(),
-            tick_size: 0.1,
-            rest_url: server.rest_url.clone(),
-            websocket_url: server.ws_url.clone(),
-            credentials: test_credentials(),
-            leverage: Some(5),
-        },
-        RecoveryLimits::default(),
-    )
-    .err()
-    .expect("startup must fail when arming cancel-all-after fails");
+    let err = spawn_live_venue_with(swap_config(&server), RecoveryLimits::default())
+        .err()
+        .expect("startup must fail when arming cancel-all-after fails");
     assert!(
         err.message().contains("dead-man switch"),
         "unexpected error: {}",
@@ -1792,24 +1690,7 @@ fn dead_man_switch_refresh_failure_triggers_recovery_and_rearms() {
         json!({"code": "0", "msg": "", "data": [{"triggerTime": "1700000060000", "ts": "1700000030000"}]}),
     ]);
     let server = FakeOkxServer::start(initial);
-    let (mut venue, _) = spawn_live_venue_with_heartbeat(
-        OkxLiveConfig {
-            instrument: InstrumentId::from("OKX.BTCUSDTP"),
-            inst_id: "BTC-USDT-SWAP".to_owned(),
-            tick_size: 0.1,
-            rest_url: server.rest_url.clone(),
-            websocket_url: server.ws_url.clone(),
-            credentials: test_credentials(),
-            leverage: Some(5),
-        },
-        RecoveryLimits {
-            reconnect: Duration::from_secs(2),
-            settle: Duration::from_secs(2),
-            poll: Duration::from_millis(50),
-        },
-        Duration::from_millis(80),
-    )
-    .unwrap();
+    let mut venue = spawn_with_heartbeat(&server);
 
     // Wait for startup arm, failed refresh, and recovery reconnect + re-arm.
     let calls = wait_for_caa_calls(&server.state, Duration::from_secs(3), |c| c.len() >= 3);
@@ -1835,24 +1716,7 @@ fn dead_man_switch_refresh_failure_and_rearm_failure_is_fatal() {
         json!({"code": "50001", "msg": "caa permanently refused", "data": []}),
     ]);
     let server = FakeOkxServer::start(initial);
-    let (mut venue, _) = spawn_live_venue_with_heartbeat(
-        OkxLiveConfig {
-            instrument: InstrumentId::from("OKX.BTCUSDTP"),
-            inst_id: "BTC-USDT-SWAP".to_owned(),
-            tick_size: 0.1,
-            rest_url: server.rest_url.clone(),
-            websocket_url: server.ws_url.clone(),
-            credentials: test_credentials(),
-            leverage: Some(5),
-        },
-        RecoveryLimits {
-            reconnect: Duration::from_secs(2),
-            settle: Duration::from_secs(2),
-            poll: Duration::from_millis(50),
-        },
-        Duration::from_millis(80),
-    )
-    .unwrap();
+    let mut venue = spawn_with_heartbeat(&server);
 
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut fatal_err = None;
@@ -1876,31 +1740,12 @@ fn dead_man_switch_refresh_failure_and_rearm_failure_is_fatal() {
 #[test]
 fn dead_man_switch_not_disarmed_when_shutdown_sweep_fails() {
     let server = FakeOkxServer::start(FakeOkxState::default());
-    let (mut venue, _) = spawn_live_venue_with(
-        OkxLiveConfig {
-            instrument: InstrumentId::from("OKX.BTCUSDTP"),
-            inst_id: "BTC-USDT-SWAP".to_owned(),
-            tick_size: 0.1,
-            rest_url: server.rest_url.clone(),
-            websocket_url: server.ws_url.clone(),
-            credentials: test_credentials(),
-            leverage: Some(5),
-        },
-        RecoveryLimits::default(),
-    )
-    .unwrap();
+    let (mut venue, _) = spawn_live_venue_with(swap_config(&server), RecoveryLimits::default())
+        .unwrap();
 
     // Place and accept an order so `has_open_orders()` is true on drop.
     venue
-        .submit(submit_req(
-            "OKX.BTCUSDTP",
-            "open1",
-            Side::Buy,
-            95_000.0,
-            0.001,
-            true,
-            TimeInForce::Gtc,
-        ))
+        .submit(post_only_bid("OKX.BTCUSDTP", "open1"))
         .unwrap();
     let accepted = poll_until(&mut venue, Duration::from_secs(3), |e| {
         matches!(e, OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "open1")
@@ -1941,24 +1786,7 @@ fn dead_man_switch_fatal_disarms_only_after_clean_sweep() {
             json!({"code": "0", "msg": "", "data": [{"triggerTime": "0", "ts": "1700000000000"}]}),
         ]);
         let server = FakeOkxServer::start(initial);
-        let (mut venue, _) = spawn_live_venue_with_heartbeat(
-            OkxLiveConfig {
-                instrument: InstrumentId::from("OKX.BTCUSDTP"),
-                inst_id: "BTC-USDT-SWAP".to_owned(),
-                tick_size: 0.1,
-                rest_url: server.rest_url.clone(),
-                websocket_url: server.ws_url.clone(),
-                credentials: test_credentials(),
-                leverage: Some(5),
-            },
-            RecoveryLimits {
-                reconnect: Duration::from_secs(2),
-                settle: Duration::from_secs(2),
-                poll: Duration::from_millis(50),
-            },
-            Duration::from_millis(80),
-        )
-        .unwrap();
+        let mut venue = spawn_with_heartbeat(&server);
 
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < deadline && venue.check_health().is_ok() {
@@ -1985,24 +1813,7 @@ fn dead_man_switch_fatal_disarms_only_after_clean_sweep() {
             json!({"code": "0", "msg": "", "data": [{"triggerTime": "0", "ts": "1700000000000"}]}),
         ]);
         let server = FakeOkxServer::start(initial);
-        let (mut venue, _) = spawn_live_venue_with_heartbeat(
-            OkxLiveConfig {
-                instrument: InstrumentId::from("OKX.BTCUSDTP"),
-                inst_id: "BTC-USDT-SWAP".to_owned(),
-                tick_size: 0.1,
-                rest_url: server.rest_url.clone(),
-                websocket_url: server.ws_url.clone(),
-                credentials: test_credentials(),
-                leverage: Some(5),
-            },
-            RecoveryLimits {
-                reconnect: Duration::from_secs(2),
-                settle: Duration::from_secs(2),
-                poll: Duration::from_millis(50),
-            },
-            Duration::from_millis(80),
-        )
-        .unwrap();
+        let mut venue = spawn_with_heartbeat(&server);
 
         // Fail REST pending-orders sweep after startup has completed.
         server.state.lock().unwrap().fail_pending_orders = true;

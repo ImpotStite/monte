@@ -12,8 +12,9 @@ from monte.signal_sampling import (
     SignalSamplingSpec,
     TradeSampler,
 )
-from monte.signals import BookField, TradeAttrImpulse
+from monte.signals import BookField
 from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.venue_sampling import book_level_fields, trade_fields
 
 REPO = Path(__file__).resolve().parents[1]
 MARKET_DATA_ROOT = REPO / "tests" / "fixtures" / "market_data"
@@ -26,12 +27,8 @@ END_NS = 1796977890572629000
 
 def _sample_trades(output_path: Path) -> str:
     signals = [
-        BookField(INSTRUMENT, "bid", "price", 0),
-        BookField(INSTRUMENT, "bid", "quantity", 0),
-        BookField(INSTRUMENT, "ask", "quantity", 0),
-        BookField(INSTRUMENT, "ask", "price", 0),
-        TradeAttrImpulse(INSTRUMENT, "signed_quantity"),
-        TradeAttrImpulse(INSTRUMENT, "price"),
+        *book_level_fields(INSTRUMENT),
+        *trade_fields(INSTRUMENT),
     ]
     spec = SignalSamplingSpec(
         signals=signals,

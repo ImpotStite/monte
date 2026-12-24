@@ -6,7 +6,7 @@ use super::live::{
 };
 use super::orders::{CancelAction, HelloTradeOrders};
 use super::signing::{HelloTradeSigner, OrderFields};
-use crate::worker::VenueEvent;
+use crate::worker::{VenueEvent, wait_for_events};
 use monte_core::{ActorId, InstrumentId, OrderType, Side, TimeInForce, Timestamp};
 use monte_execution::{
     CancelOrderRequest, ExecutionVenue, FeeBps, FillLiquidity, OrderEvent, OrderRequest,
@@ -1058,22 +1058,6 @@ fn test_limits(settle: Duration) -> RecoveryLimits {
     }
 }
 
-fn wait_for(
-    venue: &mut impl ExecutionVenue,
-    mut done: impl FnMut(&[OrderEvent]) -> bool,
-) -> Vec<OrderEvent> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut events = Vec::new();
-    while Instant::now() < deadline {
-        events.extend(venue.poll());
-        if done(&events) {
-            return events;
-        }
-        thread::sleep(Duration::from_millis(2));
-    }
-    panic!("timed out; events so far: {events:?}");
-}
-
 /// Open the venue, place `o1`, and fill 0.005 of it; returns its trader order ID.
 fn trading_with_a_partial_fill(
     mock: &MockVenue,
@@ -1090,7 +1074,7 @@ fn trading_with_a_partial_fill(
     mock.send(json!({"type": "orderPlaced", "traderOrderId": id, "orderId": 9_001}));
     mock.send(report("Add", id, json!({})));
     mock.send(executed(id, "0.005", "0.01", 77));
-    let events = wait_for(&mut venue, |events| events.len() >= 2);
+    let events = wait_for_events(&mut venue, |events| events.len() >= 2);
     assert!(matches!(
         events.as_slice(),
         [OrderEvent::Accepted { .. }, OrderEvent::Filled { quantity, .. }] if *quantity == 0.005
@@ -1124,7 +1108,7 @@ fn the_live_venue_trades_and_replaces() {
     };
     mock.send(json!({"type": "orderPlaced", "traderOrderId": id, "orderId": 9_001}));
     mock.send(report("Add", id, json!({})));
-    wait_for(&mut venue, |events| !events.is_empty());
+    wait_for_events(&mut venue, |events| !events.is_empty());
     venue.replace(replace).unwrap();
     assert_eq!(mock.expect("cancelOrder")["traderOrderId"], id);
     assert!(mock.expect("placeOrder")["traderOrderId"].as_u64().unwrap() > id);
@@ -1208,7 +1192,7 @@ fn commands_queued_during_recovery_are_timed() {
         .unwrap();
     mock.release_replies();
     mock.expect("cancelAll");
-    let settled = wait_for(&mut venue, |events| events.len() >= 2);
+    let settled = wait_for_events(&mut venue, |events| events.len() >= 2);
     assert!(
         settled.iter().any(|event| matches!(
             event,
@@ -1247,7 +1231,7 @@ fn a_lost_connection_reconnects_and_settles_the_missed_fills() {
     venue
         .submit(submit("o2", Side::Buy, 65000.0, 0.01))
         .unwrap();
-    let refused = wait_for(&mut venue, |events| !events.is_empty());
+    let refused = wait_for_events(&mut venue, |events| !events.is_empty());
     assert!(matches!(
         refused.as_slice(),
         [OrderEvent::Rejected { internal_order_id, reason, .. }]
@@ -1263,7 +1247,7 @@ fn a_lost_connection_reconnects_and_settles_the_missed_fills() {
         "historic/orders",
         json!({"orders": [history(id, "Cancelled", "0.01", "65000", "0")]}),
     );
-    let settled = wait_for(&mut venue, |events| events.len() >= 2);
+    let settled = wait_for_events(&mut venue, |events| events.len() >= 2);
     assert!(
         matches!(
             settled.as_slice(),
@@ -1386,7 +1370,7 @@ fn the_live_venue_sends_a_burst_at_once_and_cancels_on_drop() {
         "type": "error", "code": 4029, "message": "Rate limit exceeded",
         "traderOrderId": ids[24], "instrument": "BTC",
     }));
-    let events = wait_for(&mut venue, |events| !events.is_empty());
+    let events = wait_for_events(&mut venue, |events| !events.is_empty());
     assert!(matches!(
         events.as_slice(),
         [OrderEvent::Rejected { internal_order_id, reason, .. }]
@@ -1417,7 +1401,7 @@ fn shutdown_cancels_reach_the_live_venue_as_one_cancel_all() {
         mock.send(report("Add", id, json!({})));
         ids.push(id);
     }
-    wait_for(&mut venue, |events| events.len() == 2);
+    wait_for_events(&mut venue, |events| events.len() == 2);
 
     venue
         .send_shutdown_cancels(&[
@@ -1438,7 +1422,7 @@ fn shutdown_cancels_reach_the_live_venue_as_one_cancel_all() {
             json!({"cancelReason": "User requested"}),
         ));
     }
-    let events = wait_for(&mut venue, |events| events.len() == 2);
+    let events = wait_for_events(&mut venue, |events| events.len() == 2);
     assert!(
         events
             .iter()

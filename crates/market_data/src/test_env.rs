@@ -518,6 +518,38 @@ pub(crate) fn write_recorded_instruments<T: serde::Serialize>(dir: &Path, entrie
     path.to_string_lossy().into_owned()
 }
 
+/// Both sides of the recorder serialization fixtures use these same levels.
+pub(crate) fn sample_levels() -> Vec<crate::level_events::Level> {
+    use crate::level_events::Level;
+    vec![
+        Level {
+            price: 100.0,
+            size: 2.0,
+        },
+        Level {
+            price: 99.5,
+            size: 0.25,
+        },
+    ]
+}
+
+pub(crate) fn sample_level_changes() -> Vec<crate::level_events::LevelChange> {
+    use crate::level_events::LevelChange;
+    use monte_core::Side;
+    vec![
+        LevelChange {
+            side: Side::Buy,
+            price: 100.0,
+            size: 0.0,
+        },
+        LevelChange {
+            side: Side::Sell,
+            price: 101.0,
+            size: 3.5,
+        },
+    ]
+}
+
 /// Every segment (`.avro` file) under `dir`, sorted; none if it is missing.
 pub(crate) fn segment_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
@@ -547,6 +579,24 @@ fn segment_reader(path: &Path) -> apache_avro::Reader<'static, std::fs::File> {
 pub(crate) fn segment_definition<T: serde::de::DeserializeOwned>(path: &Path) -> T {
     serde_json::from_slice(&segment_reader(path).user_metadata()["market_definition"])
         .expect("the segment carries a market definition")
+}
+
+pub(crate) fn segment_event_types(path: &Path) -> Vec<String> {
+    use apache_avro::types::Value;
+
+    segment_reader(path)
+        .map(|row| match row.unwrap() {
+            Value::Record(fields) => fields
+                .into_iter()
+                .find(|(name, _)| name == "eventType")
+                .and_then(|(_, value)| match value {
+                    Value::Enum(_, label) => Some(label),
+                    _ => None,
+                })
+                .expect("eventType enum"),
+            other => panic!("expected record, got {other:?}"),
+        })
+        .collect()
 }
 
 /// The number of rows in the segment at `path`.
@@ -642,6 +692,19 @@ pub(crate) fn assert_recorder_stops<F>(
     );
 }
 
+pub(crate) fn decoded_envelopes(
+    payloads: &Mutex<Vec<Vec<u8>>>,
+) -> Vec<crate::live_consume::ParsedEnvelope> {
+    payloads
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|raw| {
+            crate::live_consume::parse_market_data_envelope(raw).expect("decode live envelope")
+        })
+        .collect()
+}
+
 pub(crate) fn captured_envelopes(
     payloads: &Mutex<Vec<Vec<u8>>>,
     instrument: &str,
@@ -650,15 +713,8 @@ pub(crate) fn captured_envelopes(
     use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
-        let envelopes: Vec<_> = payloads
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|raw| {
-                crate::live_consume::parse_market_data_envelope(raw).expect("decode live envelope")
-            })
-            .filter(|env| env.meta.instrument.as_str() == instrument)
-            .collect();
+        let mut envelopes = decoded_envelopes(payloads);
+        envelopes.retain(|env| env.meta.instrument.as_str() == instrument);
         if envelopes.len() >= expected || Instant::now() >= deadline {
             assert_eq!(envelopes.len(), expected, "{instrument} live envelopes");
             return envelopes;

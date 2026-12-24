@@ -1237,7 +1237,6 @@ fn subscription_arg_batches(args: &[String]) -> impl Iterator<Item = &[String]> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::level_events::LevelChange;
     use std::fs;
 
     #[test]
@@ -1269,26 +1268,8 @@ mod tests {
                 update_id: Some(7),
                 book_depth: Some(50),
                 payload: BybitPayload::Snapshot {
-                    bids: vec![
-                        Level {
-                            price: 100.0,
-                            size: 2.0,
-                        },
-                        Level {
-                            price: 99.5,
-                            size: 0.25,
-                        },
-                    ],
-                    asks: vec![
-                        Level {
-                            price: 100.0,
-                            size: 2.0,
-                        },
-                        Level {
-                            price: 99.5,
-                            size: 0.25,
-                        },
-                    ],
+                    bids: crate::test_env::sample_levels(),
+                    asks: crate::test_env::sample_levels(),
                 },
             },
             BybitEvent {
@@ -1300,18 +1281,7 @@ mod tests {
                 update_id: Some(7),
                 book_depth: Some(1000),
                 payload: BybitPayload::L2Update {
-                    changes: vec![
-                        LevelChange {
-                            side: Side::Buy,
-                            price: 100.0,
-                            size: 0.0,
-                        },
-                        LevelChange {
-                            side: Side::Sell,
-                            price: 101.0,
-                            size: 3.5,
-                        },
-                    ],
+                    changes: crate::test_env::sample_level_changes(),
                 },
             },
             BybitEvent {

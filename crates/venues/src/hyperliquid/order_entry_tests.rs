@@ -9,7 +9,7 @@ use super::orders::{
 };
 use super::signing::HyperliquidSigner;
 use super::units::OrderUnits;
-use crate::worker::VenueEvent;
+use crate::worker::{VenueEvent, wait_for_events};
 use monte_core::{ActorId, InstrumentId, OrderType, Side, TimeInForce, Timestamp};
 use monte_execution::VenueTime;
 use monte_execution::{
@@ -3192,6 +3192,13 @@ fn the_live_venue_trades_a_sub_account_when_told_to() {
     assert_eq!(action(&post)["orders"][0]["a"], 1);
 }
 
+const TEST_RECOVERY_LIMITS: RecoveryLimits = RecoveryLimits {
+    reconnect: Duration::from_secs(2),
+    settle: Duration::from_secs(2),
+    poll: Duration::from_millis(50),
+};
+const TEST_HEARTBEAT: Duration = Duration::from_millis(80);
+
 fn spawn(
     config: HyperliquidLiveConfig,
     settle: Duration,
@@ -3205,22 +3212,6 @@ fn spawn(
             poll: Duration::from_millis(10),
         },
     )
-}
-
-fn wait_for(
-    venue: &mut impl ExecutionVenue,
-    mut done: impl FnMut(&[OrderEvent]) -> bool,
-) -> Vec<OrderEvent> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut events = Vec::new();
-    while Instant::now() < deadline {
-        events.extend(venue.poll());
-        if done(&events) {
-            return events;
-        }
-        thread::sleep(Duration::from_millis(2));
-    }
-    panic!("timed out; events so far: {events:?}");
 }
 
 fn wait_unhealthy(venue: &mut impl ExecutionVenue) -> String {
@@ -3250,7 +3241,7 @@ fn trading_with_a_partial_fill(
     let cloid = Cloid::from_str_radix(&cloid[2..], 16).unwrap();
     socket.send(reply(&post, json!([{"resting": {"oid": 77}}])));
     socket.send(fills(vec![fill_json(77, 1, "B", "0.001", false)]));
-    let events = wait_for(&mut venue, |events| events.len() >= 2);
+    let events = wait_for_events(&mut venue, |events| events.len() >= 2);
     assert!(matches!(
         events.as_slice(),
         [OrderEvent::Accepted { .. }, OrderEvent::Filled { quantity, .. }] if *quantity == 0.001
@@ -3284,7 +3275,7 @@ fn the_live_venue_starts_trades_and_replaces() {
     );
     let first_cloid = action(&post)["orders"][0]["c"].clone();
     socket.send(reply(&post, json!([{"resting": {"oid": 77}}])));
-    wait_for(&mut venue, |events| !events.is_empty());
+    wait_for_events(&mut venue, |events| !events.is_empty());
 
     // A replace goes out as one modify naming the old order by cloid, the new
     // order under its own.
@@ -3393,7 +3384,7 @@ fn a_lost_connection_reconnects_and_settles_the_missed_fills() {
     venue
         .submit(submit("o2", Side::Buy, 60_000.0, 0.001))
         .unwrap();
-    let settled = wait_for(&mut venue, |events| events.len() >= 3);
+    let settled = wait_for_events(&mut venue, |events| events.len() >= 3);
     assert!(
         settled.iter().any(|event| matches!(
             event,
@@ -3473,7 +3464,7 @@ fn commands_queued_during_recovery_are_timed() {
         .unwrap();
     socket.release_replies();
     socket.expect("cancelByCloid");
-    let settled = wait_for(&mut venue, |events| events.len() >= 2);
+    let settled = wait_for_events(&mut venue, |events| events.len() >= 2);
     assert!(
         settled.iter().any(|event| matches!(
             event,
@@ -3515,7 +3506,7 @@ fn a_refused_cancel_all_is_sent_again() {
     let refused = socket.expect("cancelByCloid");
     let retried = socket.expect("cancelByCloid");
     assert_eq!(action(&refused)["cancels"], action(&retried)["cancels"]);
-    let settled = wait_for(&mut venue, |events| !events.is_empty());
+    let settled = wait_for_events(&mut venue, |events| !events.is_empty());
     assert!(
         matches!(settled.as_slice(), [OrderEvent::Expired { .. }]),
         "{settled:?}"
@@ -3773,7 +3764,7 @@ fn every_request_is_timed_sent_or_not() {
     let place = socket.expect("order");
     crate::worker::assert_timings(&mut venue, [("r1", true)]);
     socket.send(reply(&place, json!([{"resting": {"oid": 77}}])));
-    wait_for(&mut venue, |events| {
+    wait_for_events(&mut venue, |events| {
         events.iter().any(|event| {
             matches!(event, OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "r1")
         })
@@ -3875,7 +3866,7 @@ fn cancelling_unsent_order_at_in_flight_cap_skips_wire_and_updates_order_manager
     );
     venue.cancel(c).unwrap();
 
-    let evs = wait_for(&mut venue, |evs| !evs.is_empty());
+    let evs = wait_for_events(&mut venue, |evs| !evs.is_empty());
     assert!(
         matches!(
             evs.as_slice(),
@@ -3939,13 +3930,13 @@ fn hyperliquid_testnet_takes_our_signed_orders_and_cancels() {
     venue
         .submit(submit("t1", Side::Buy, 20_000.0, 0.0006))
         .unwrap();
-    let accepted = wait_for(&mut venue, |events| !events.is_empty());
+    let accepted = wait_for_events(&mut venue, |events| !events.is_empty());
     assert!(
         matches!(accepted.as_slice(), [OrderEvent::Accepted { .. }]),
         "{accepted:?}"
     );
     venue.cancel(cancel("t1", Side::Buy)).unwrap();
-    let cancelled = wait_for(&mut venue, |events| !events.is_empty());
+    let cancelled = wait_for_events(&mut venue, |events| !events.is_empty());
     assert!(
         matches!(cancelled.as_slice(), [OrderEvent::CancelAccepted { .. }]),
         "{cancelled:?}"
@@ -4002,9 +3993,9 @@ fn hyperliquid_testnet_takes_our_modifies() {
     venue
         .submit(submit("m1", Side::Buy, 20_000.0, 0.0006))
         .unwrap();
-    wait_for(&mut venue, |events| has(events, "accepted", "m1"));
+    wait_for_events(&mut venue, |events| has(events, "accepted", "m1"));
     venue.replace(replace("m1", "m2", 20_001.0)).unwrap();
-    wait_for(&mut venue, |events| {
+    wait_for_events(&mut venue, |events| {
         has(events, "accepted", "m2") && has(events, "canceled", "m1")
     });
 
@@ -4020,7 +4011,7 @@ fn hyperliquid_testnet_takes_our_modifies() {
             )
         })
     };
-    let pipelined = wait_for(&mut venue, |events| {
+    let pipelined = wait_for_events(&mut venue, |events| {
         has(events, "canceled", "m2")
             && has(events, "accepted", "m3")
             && has(events, "accepted", "m4")
@@ -4028,7 +4019,7 @@ fn hyperliquid_testnet_takes_our_modifies() {
     });
     let last = if restored(&pipelined) { "m3" } else { "m4" };
     venue.cancel(cancel(last, Side::Buy)).unwrap();
-    wait_for(&mut venue, |events| has(events, "canceled", last));
+    wait_for_events(&mut venue, |events| has(events, "canceled", last));
 }
 
 /// Live HIP-4 outcome smoke test: places a far-from-mid GTC post-only Buy,
@@ -4130,7 +4121,7 @@ fn hyperliquid_live_hip4_outcome_orders_modifies_and_cancels() {
     venue
         .submit(mk_submit("h1", Side::Buy, 0.011, 100.0, TimeInForce::Gtc, true))
         .unwrap();
-    let ev1 = wait_for(&mut venue, |events| !events.is_empty());
+    let ev1 = wait_for_events(&mut venue, |events| !events.is_empty());
     println!("h1 events: {ev1:?}");
     assert!(has(&ev1, "accepted", "h1"), "expected h1 accepted: {ev1:?}");
 
@@ -4141,14 +4132,14 @@ fn hyperliquid_live_hip4_outcome_orders_modifies_and_cancels() {
             submit: mk_submit("h2", Side::Buy, 0.012, 100.0, TimeInForce::Gtc, true),
         })
         .unwrap();
-    let ev2 = wait_for(&mut venue, |events| {
+    let ev2 = wait_for_events(&mut venue, |events| {
         has(events, "accepted", "h2") && has(events, "canceled", "h1")
     });
     println!("h1->h2 modify events: {ev2:?}");
 
     // 3. Cancel h2.
     venue.cancel(mk_cancel("h2", Side::Buy)).unwrap();
-    let ev3 = wait_for(&mut venue, |events| has(events, "canceled", "h2"));
+    let ev3 = wait_for_events(&mut venue, |events| has(events, "canceled", "h2"));
     println!("h2 cancel events: {ev3:?}");
 
     // 4. Optional IOC Buy + Sell round-trip.
@@ -4174,7 +4165,7 @@ fn hyperliquid_live_hip4_outcome_orders_modifies_and_cancels() {
                 false,
             ))
             .unwrap();
-        let ev_buy = wait_for(&mut venue, |events| {
+        let ev_buy = wait_for_events(&mut venue, |events| {
             has(events, "filled", "hb") || has(events, "expired", "hb") || has(events, "rejected", "hb")
         });
         println!("hb IOC buy events: {ev_buy:?}");
@@ -4193,7 +4184,7 @@ fn hyperliquid_live_hip4_outcome_orders_modifies_and_cancels() {
                 false,
             ))
             .unwrap();
-        let ev_sell = wait_for(&mut venue, |events| {
+        let ev_sell = wait_for_events(&mut venue, |events| {
             has(events, "filled", "hs") || has(events, "expired", "hs") || has(events, "rejected", "hs")
         });
         println!("hs IOC sell events: {ev_sell:?}");
@@ -4305,12 +4296,8 @@ fn dead_man_switch_arms_at_startup_refreshes_on_heartbeat_and_disarms_on_clean_s
     let venue = spawn_live_venue_with_heartbeat(
         live_config(&socket, &api),
         signer,
-        RecoveryLimits {
-            reconnect: Duration::from_secs(2),
-            settle: Duration::from_secs(2),
-            poll: Duration::from_millis(50),
-        },
-        Duration::from_millis(80),
+        TEST_RECOVERY_LIMITS,
+        TEST_HEARTBEAT,
     )
     .unwrap();
 
@@ -4609,12 +4596,8 @@ fn dead_man_switch_refresh_failure_triggers_recovery_and_rearms() {
     let mut venue = spawn_live_venue_with_heartbeat(
         live_config(&socket, &api),
         signer,
-        RecoveryLimits {
-            reconnect: Duration::from_secs(2),
-            settle: Duration::from_secs(2),
-            poll: Duration::from_millis(50),
-        },
-        Duration::from_millis(80),
+        TEST_RECOVERY_LIMITS,
+        TEST_HEARTBEAT,
     )
     .unwrap();
 
@@ -4651,12 +4634,8 @@ fn dead_man_switch_refresh_failure_and_rearm_failure_is_fatal() {
     let mut venue = spawn_live_venue_with_heartbeat(
         live_config(&socket, &api),
         signer,
-        RecoveryLimits {
-            reconnect: Duration::from_secs(2),
-            settle: Duration::from_secs(2),
-            poll: Duration::from_millis(50),
-        },
-        Duration::from_millis(80),
+        TEST_RECOVERY_LIMITS,
+        TEST_HEARTBEAT,
     )
     .unwrap();
 
@@ -4688,11 +4667,7 @@ fn armed_venue_with_open_order(
     let mut venue = spawn_live_venue_with(
         live_config(socket, api),
         signer,
-        RecoveryLimits {
-            reconnect: Duration::from_secs(2),
-            settle: Duration::from_secs(2),
-            poll: Duration::from_millis(50),
-        },
+        TEST_RECOVERY_LIMITS,
     )
     .unwrap();
 
@@ -4702,7 +4677,7 @@ fn armed_venue_with_open_order(
         .unwrap();
     let post = socket.expect("order");
     socket.send(reply(&post, json!([{"resting": {"oid": oid}}])));
-    wait_for(&mut venue, |events| {
+    wait_for_events(&mut venue, |events| {
         events.iter().any(|e| {
             matches!(e, OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "open1")
         })
@@ -4833,11 +4808,7 @@ fn submits_queued_during_dead_man_rearm_are_refused_and_fresh_quote_succeeds() {
     let mut venue = spawn_live_venue_with(
         live_config(&socket, &api),
         signer,
-        RecoveryLimits {
-            reconnect: Duration::from_secs(2),
-            settle: Duration::from_secs(2),
-            poll: Duration::from_millis(50),
-        },
+        TEST_RECOVERY_LIMITS,
     )
     .unwrap();
 
@@ -4860,7 +4831,7 @@ fn submits_queued_during_dead_man_rearm_are_refused_and_fresh_quote_succeeds() {
     drop(hold);
 
     // Both stale legs must be refused locally with no send timestamps.
-    let events = wait_for(&mut venue, |events| events.len() >= 2);
+    let events = wait_for_events(&mut venue, |events| events.len() >= 2);
     for id in ["bid_stale", "ask_stale"] {
         assert!(
             events.iter().any(|event| matches!(
@@ -4911,7 +4882,7 @@ fn submits_queued_during_dead_man_rearm_are_refused_and_fresh_quote_succeeds() {
             }
         }
     }));
-    let accepted = wait_for(&mut venue, |events| {
+    let accepted = wait_for_events(&mut venue, |events| {
         events.iter().any(|e| {
             matches!(
                 e,
@@ -4935,11 +4906,7 @@ fn replace_queued_during_dead_man_rearm_is_refused_as_not_sent() {
     let mut venue = spawn_live_venue_with(
         live_config(&socket, &api),
         signer,
-        RecoveryLimits {
-            reconnect: Duration::from_secs(2),
-            settle: Duration::from_secs(2),
-            poll: Duration::from_millis(50),
-        },
+        TEST_RECOVERY_LIMITS,
     )
     .unwrap();
 
@@ -4951,7 +4918,7 @@ fn replace_queued_during_dead_man_rearm_is_refused_as_not_sent() {
     venue.replace(replace("absent_parent", "child_stale", 60_005.0)).unwrap();
     drop(hold);
 
-    let events = wait_for(&mut venue, |events| {
+    let events = wait_for_events(&mut venue, |events| {
         events.iter().any(|event| {
             matches!(
                 event,
@@ -5061,7 +5028,7 @@ fn hip4_outcome_live_venue_starts_submits_fills_recovers_and_shuts_down() {
     let mut bad_sz = submit("bad_sz", Side::Buy, 0.45, 1.5);
     bad_sz.instrument = outcome_inst.clone();
     venue.submit(bad_sz).unwrap();
-    let rejects = wait_for(&mut venue, |events| events.len() >= 2);
+    let rejects = wait_for_events(&mut venue, |events| events.len() >= 2);
     assert!(
         matches!(
             &rejects[0],
@@ -5113,7 +5080,7 @@ fn hip4_outcome_live_venue_starts_submits_fills_recovers_and_shuts_down() {
             "statusTimestamp": 1_700_000_000_001u64
         }]
     }));
-    let events = wait_for(&mut venue, |events| {
+    let events = wait_for_events(&mut venue, |events| {
         events.iter().any(|e| matches!(e, OrderEvent::Filled { .. }))
     });
     assert!(events.iter().any(|e| matches!(
@@ -5133,7 +5100,7 @@ fn hip4_outcome_live_venue_starts_submits_fills_recovers_and_shuts_down() {
     let sell_post = socket.expect("order");
     let cloid2 = action(&sell_post)["orders"][0]["c"].as_str().unwrap().to_owned();
     socket.send(reply(&sell_post, json!([{"resting": {"oid": 9002}}])));
-    wait_for(&mut venue, |events| {
+    wait_for_events(&mut venue, |events| {
         events.iter().any(|e| matches!(
             e, OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "o2"
         ))
@@ -5187,7 +5154,7 @@ fn hip4_outcome_live_venue_starts_submits_fills_recovers_and_shuts_down() {
             "statusTimestamp": 1_700_000_000_101u64
         }]
     }));
-    wait_for(&mut venue, |events| {
+    wait_for_events(&mut venue, |events| {
         events.iter().any(|e| matches!(
             e, OrderEvent::Filled { internal_order_id, quantity, side, .. }
                 if internal_order_id.as_str() == "o3" && *quantity == 3.0 && *side == Side::Sell
@@ -5202,7 +5169,7 @@ fn hip4_outcome_live_venue_starts_submits_fills_recovers_and_shuts_down() {
     let rest_post = socket.expect("order");
     let cloid4 = action(&rest_post)["orders"][0]["c"].as_str().unwrap().to_owned();
     socket.send(reply(&rest_post, json!([{"resting": {"oid": 9004}}])));
-    wait_for(&mut venue, |events| {
+    wait_for_events(&mut venue, |events| {
         events.iter().any(|e| matches!(
             e, OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "o4"
         ))
@@ -5239,7 +5206,7 @@ fn hip4_outcome_live_venue_starts_submits_fills_recovers_and_shuts_down() {
     let rec_cancel = socket.expect("cancelByCloid");
     assert_eq!(action(&rec_cancel)["cancels"][0]["asset"], 100_713_380);
     assert_eq!(action(&rec_cancel)["cancels"][0]["cloid"], cloid4);
-    wait_for(&mut venue, |events| {
+    wait_for_events(&mut venue, |events| {
         events.iter().any(|e| matches!(
             e, OrderEvent::Expired { internal_order_id, .. } if internal_order_id.as_str() == "o4"
         ))
@@ -5264,7 +5231,7 @@ fn hip4_outcome_live_venue_starts_submits_fills_recovers_and_shuts_down() {
     assert!(api.route_count("spotClearinghouseState") >= 2);
     let cloid5 = action(&final_post)["orders"][0]["c"].as_str().unwrap().to_owned();
     socket.send(reply(&final_post, json!([{"resting": {"oid": 9005}}])));
-    wait_for(&mut venue, |events| {
+    wait_for_events(&mut venue, |events| {
         events.iter().any(|e| matches!(
             e, OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == final_id
         ))
@@ -5438,12 +5405,8 @@ fn late_resting_order_is_cancelled_between_history_reads() {
     let mut venue = spawn_live_venue_with_heartbeat(
         live_config(&socket, &api),
         HyperliquidSigner::new(KEY, true).unwrap(),
-        RecoveryLimits {
-            reconnect: Duration::from_secs(2),
-            settle: Duration::from_secs(2),
-            poll: Duration::from_millis(50),
-        },
-        Duration::from_millis(80),
+        TEST_RECOVERY_LIMITS,
+        TEST_HEARTBEAT,
     )
     .unwrap();
     venue
@@ -5499,7 +5462,7 @@ fn recover_repeated_prices(case: &str) {
     let first = socket.expect("order");
     let wire = &action(&first)["orders"][0]["c"];
     socket.send(reply(&first, json!([{"resting":{"oid":77}}])));
-    wait_for(&mut venue, |ev| !ev.is_empty());
+    wait_for_events(&mut venue, |ev| !ev.is_empty());
     for (old, new, price) in [
         ("a", "b", 60_001.),
         ("b", "c", 60_002.),
@@ -5600,7 +5563,7 @@ fn unanswered_modify_with_empty_history_blocks_fresh_orders() {
     let first = socket.expect("order");
     let wire = action(&first)["orders"][0]["c"].as_str().unwrap();
     socket.send(reply(&first, json!([{"resting":{"oid":77}}])));
-    wait_for(&mut venue, |ev| !ev.is_empty());
+    wait_for_events(&mut venue, |ev| !ev.is_empty());
     // Give the child a distinct submission time in milliseconds.
     thread::sleep(Duration::from_millis(5));
     venue.replace(replace("parent", "child", 60_001.)).unwrap();
@@ -5744,11 +5707,11 @@ fn recovery_applies_late_open_and_counts_a_repeated_fill_once() {
     socket.close();
     socket.expect("cancelByCloid");
     socket.send(update(key, 77, "open", "0.003", "0.003"));
-    let accepted = wait_for(&mut venue, |events| !events.is_empty());
+    let accepted = wait_for_events(&mut venue, |events| !events.is_empty());
     assert!(matches!(accepted.as_slice(), [OrderEvent::Accepted { .. }]));
     let fill = fill_json(77, 1, "B", "0.001", false);
     socket.send(fills(vec![fill.clone()]));
-    let filled = wait_for(&mut venue, |events| !events.is_empty());
+    let filled = wait_for_events(&mut venue, |events| !events.is_empty());
     assert!(matches!(filled.as_slice(), [OrderEvent::Filled { .. }]));
     let reads = api.route_count("userFillsByTime");
     api.reply("userFillsByTime", json!([fill]));
@@ -5968,7 +5931,7 @@ fn previous_session_open_after_startup_blocks_quotes_until_reconciled() {
     venue
         .submit(submit("blocked", Side::Buy, 59_999., 0.003))
         .unwrap();
-    let rejected = wait_for(&mut venue, |events| !events.is_empty());
+    let rejected = wait_for_events(&mut venue, |events| !events.is_empty());
     assert!(matches!(rejected.as_slice(), [OrderEvent::Rejected {
         internal_order_id, reason: RejectReason::Reconnecting(_), ..
     }] if internal_order_id.as_str() == "blocked"));

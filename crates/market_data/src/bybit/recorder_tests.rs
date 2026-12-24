@@ -307,21 +307,9 @@ fn live_packets_are_the_packets_replay_builds() {
             let before_ns = now_timestamp_ns().unwrap() - 60_000_000_000;
             run_until_done(&runtime, run_from_env).expect_err("closed");
             let after_ns = now_timestamp_ns().unwrap() + 60_000_000_000;
-            // The publisher writes from its own thread.
-            std::thread::sleep(Duration::from_millis(500));
 
             let instrument = monte_core::InstrumentId::from("BYBIT.DOGEUSDTP");
-            let envelopes: Vec<_> = payloads
-                .lock()
-                .unwrap()
-                .iter()
-                .filter_map(|payload| {
-                    crate::live_consume::parse_market_data_envelope(payload)
-                        .ok()
-                        .flatten()
-                })
-                .filter(|envelope| envelope.meta.instrument == instrument)
-                .collect();
+            let envelopes = crate::test_env::captured_envelopes(&payloads, instrument.as_str(), 2);
             let sequences: Vec<_> = envelopes
                 .iter()
                 .map(|envelope| envelope.meta.publisher_sequence)

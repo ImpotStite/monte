@@ -14,8 +14,9 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from monte.signal_sampling import BookSampler, SignalSampling, SignalSamplingSpec
-from monte.signals import BookField, Microprice, Midpoint
+from monte.signals import Microprice, Midpoint
 from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.venue_sampling import book_level_fields
 
 REPO = Path(__file__).resolve().parents[1]
 MARKET_DATA_ROOT = REPO / "tests" / "fixtures" / "market_data"
@@ -30,10 +31,7 @@ NOMINAL_QUANTITY = 1.0
 
 def _sample(instrument: str, output_path: Path) -> str:
     signals = [
-        BookField(instrument, "bid", "price", 0),
-        BookField(instrument, "bid", "quantity", 0),
-        BookField(instrument, "ask", "quantity", 0),
-        BookField(instrument, "ask", "price", 0),
+        *book_level_fields(instrument),
         Midpoint(instrument),
         Microprice(instrument, exclude_own_orders=True),
     ]

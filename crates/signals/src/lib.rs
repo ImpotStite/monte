@@ -2364,6 +2364,17 @@ pub(crate) mod test_support {
         ]
     }
 
+    pub(crate) fn trade_attr_input(attr: &str) -> SignalConfig {
+        signal_config(
+            &format!("TradeAttrImpulse:{attr}"),
+            "TradeAttrImpulse",
+            vec![
+                ("instrument", Value::String("EX.A".to_owned())),
+                ("attr", Value::String(attr.to_owned())),
+            ],
+        )
+    }
+
     pub(crate) fn signal_config(
         id: &str,
         signal_type: &str,

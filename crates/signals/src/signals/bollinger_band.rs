@@ -463,22 +463,8 @@ mod tests {
     #[test]
     fn samples_once_per_trade_and_holds_through_impulse_cleanup() {
         let configs = vec![
-            signal_config(
-                "TradeAttrImpulse:price",
-                "TradeAttrImpulse",
-                vec![
-                    ("instrument", Value::String("EX.A".to_owned())),
-                    ("attr", Value::String("price".to_owned())),
-                ],
-            ),
-            signal_config(
-                "TradeAttrImpulse:quantity",
-                "TradeAttrImpulse",
-                vec![
-                    ("instrument", Value::String("EX.A".to_owned())),
-                    ("attr", Value::String("quantity".to_owned())),
-                ],
-            ),
+            crate::test_support::trade_attr_input("price"),
+            crate::test_support::trade_attr_input("quantity"),
             signal_config(
                 "Expression:clock",
                 "Expression",
@@ -577,14 +563,7 @@ mod tests {
     #[test]
     fn after_packet_impulse_reset_does_not_double_sample_with_persistent_clock() {
         let mut configs = vec![
-            signal_config(
-                "TradeAttrImpulse:price",
-                "TradeAttrImpulse",
-                vec![
-                    ("instrument", Value::String("EX.A".to_owned())),
-                    ("attr", Value::String("price".to_owned())),
-                ],
-            ),
+            crate::test_support::trade_attr_input("price"),
             signal_config(
                 "Constant:clock",
                 "Constant",

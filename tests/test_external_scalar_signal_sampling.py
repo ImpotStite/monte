@@ -23,7 +23,6 @@ import unittest
 
 from monte.signal_sampling import BookSampler, SignalSampling, SignalSamplingSpec
 from monte.signals import (
-    BookField,
     Constant,
     EMA,
     Expression,
@@ -31,10 +30,10 @@ from monte.signals import (
     LinearCombination,
     Midpoint,
     TimeClock,
-    TradeAttrImpulse,
     deserialize_signal,
 )
 from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.venue_sampling import book_level_fields, trade_fields
 
 REPO = Path(__file__).resolve().parents[1]
 MARKET_DATA_ROOT = REPO / "tests" / "fixtures" / "market_data"
@@ -65,12 +64,8 @@ def _build_signals() -> tuple[
     edge = Expression("s0 - s1", [fair_value, midpoint])
     adjusted_fair = Expression("s0 + s1", [fair_value, regime_bias])
     fields = [
-        BookField(INSTRUMENT, "bid", "price", 0),
-        BookField(INSTRUMENT, "bid", "quantity", 0),
-        BookField(INSTRUMENT, "ask", "quantity", 0),
-        BookField(INSTRUMENT, "ask", "price", 0),
-        TradeAttrImpulse(INSTRUMENT, "signed_quantity"),
-        TradeAttrImpulse(INSTRUMENT, "price"),
+        *book_level_fields(INSTRUMENT),
+        *trade_fields(INSTRUMENT),
         midpoint,
         fair_value,
         confidence,

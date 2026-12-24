@@ -20,11 +20,10 @@ from monte.signal_sampling import (
 )
 from monte.signals import (
     BlockchainAttr,
-    BookField,
     PriceForNotional,
-    TradeAttrImpulse,
 )
 from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.venue_sampling import book_level_fields, trade_fields
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -58,18 +57,10 @@ COL_BLOCK = 24
 
 def sampling_spec(output_path):
     fields = [
-        BookField(PT_INSTRUMENT, "bid", "price", 0),
-        BookField(PT_INSTRUMENT, "bid", "quantity", 0),
-        BookField(PT_INSTRUMENT, "ask", "quantity", 0),
-        BookField(PT_INSTRUMENT, "ask", "price", 0),
-        TradeAttrImpulse(PT_INSTRUMENT, "signed_quantity"),
-        TradeAttrImpulse(PT_INSTRUMENT, "price"),
-        BookField(YT_INSTRUMENT, "bid", "price", 0),
-        BookField(YT_INSTRUMENT, "bid", "quantity", 0),
-        BookField(YT_INSTRUMENT, "ask", "quantity", 0),
-        BookField(YT_INSTRUMENT, "ask", "price", 0),
-        TradeAttrImpulse(YT_INSTRUMENT, "signed_quantity"),
-        TradeAttrImpulse(YT_INSTRUMENT, "price"),
+        *book_level_fields(PT_INSTRUMENT),
+        *trade_fields(PT_INSTRUMENT),
+        *book_level_fields(YT_INSTRUMENT),
+        *trade_fields(YT_INSTRUMENT),
         # Multi-level marginal telescoping walks on PT ($10k and $100k USDe)
         # and YT ($1k USDe).
         PriceForNotional(PT_INSTRUMENT, 10_000, "bid"),

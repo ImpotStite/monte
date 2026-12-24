@@ -1623,26 +1623,8 @@ mod tests {
                 symbol: "MONUSDT".to_string(),
                 source_sequence: Some(42),
                 payload: OkxPayload::Snapshot {
-                    bids: vec![
-                        Level {
-                            price: 100.0,
-                            size: 2.0,
-                        },
-                        Level {
-                            price: 99.5,
-                            size: 0.25,
-                        },
-                    ],
-                    asks: vec![
-                        Level {
-                            price: 100.0,
-                            size: 2.0,
-                        },
-                        Level {
-                            price: 99.5,
-                            size: 0.25,
-                        },
-                    ],
+                    bids: crate::test_env::sample_levels(),
+                    asks: crate::test_env::sample_levels(),
                 },
             },
             OkxEvent {
@@ -1653,18 +1635,7 @@ mod tests {
                 symbol: "MONUSDT".to_string(),
                 source_sequence: Some(42),
                 payload: OkxPayload::L2Update {
-                    changes: vec![
-                        LevelChange {
-                            side: Side::Buy,
-                            price: 100.0,
-                            size: 0.0,
-                        },
-                        LevelChange {
-                            side: Side::Sell,
-                            price: 101.0,
-                            size: 3.5,
-                        },
-                    ],
+                    changes: crate::test_env::sample_level_changes(),
                 },
             },
             OkxEvent {

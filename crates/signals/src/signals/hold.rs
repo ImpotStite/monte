@@ -191,22 +191,8 @@ mod tests {
     fn trade_price_runtime() -> SignalGraph {
         SignalGraph::from_configs(
             &[
-                signal_config(
-                    "TradeAttrImpulse:price",
-                    "TradeAttrImpulse",
-                    vec![
-                        ("instrument", Value::String("EX.A".to_owned())),
-                        ("attr", Value::String("price".to_owned())),
-                    ],
-                ),
-                signal_config(
-                    "TradeAttrImpulse:quantity",
-                    "TradeAttrImpulse",
-                    vec![
-                        ("instrument", Value::String("EX.A".to_owned())),
-                        ("attr", Value::String("quantity".to_owned())),
-                    ],
-                ),
+                crate::test_support::trade_attr_input("price"),
+                crate::test_support::trade_attr_input("quantity"),
                 signal_config(
                     "Hold:last_trade_price",
                     "Hold",

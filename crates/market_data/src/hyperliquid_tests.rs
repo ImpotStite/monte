@@ -1,7 +1,8 @@
 use super::*;
 use crate::recorder_websocket::RECONNECT_LIMIT_ENV;
 use crate::test_env::{
-    Hangup, Pace, assert_gave_up, assert_idle_unhealthy, captured_envelopes, capturing_nats,
+    Hangup, Pace, assert_gave_up, assert_idle_unhealthy, assert_recorder_stops,
+    captured_envelopes, capturing_nats,
     frames, reconnect_books, reconnecting_socket, replay_recent, run_until_done, scripted_socket,
     segment_files, serve_json, whole_books, write_recorded_instruments,
 };
@@ -256,16 +257,7 @@ fn a_recording_carries_the_definition_it_looked_up() {
         &["xyz:ANT"],
         &[("HYPERLIQUID_WS_URL", Some(ws_url.as_str()))],
         |root| {
-            let result = runtime.block_on(async {
-                tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-            });
-            let error = result
-                .expect("the recorder ends")
-                .expect_err("the venue closed");
-            assert!(
-                error.to_string().contains("closed by the venue"),
-                "{error:#}"
-            );
+            assert_recorder_stops(&runtime, run_from_env, "closed by the venue");
 
             let files = segment_files(&root.join("market_data/hyperliquid/events/xyz:ANT"));
             assert_eq!(files.len(), 1, "{files:?}");
@@ -600,33 +592,10 @@ fn book_and_bbo_older_than_lookback_are_not_dropped() {
         &["xyz:ANT"],
         &[("HYPERLIQUID_WS_URL", Some(socket.url.as_str()))],
         |root| {
-            let error = runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                })
-                .expect("the recorder ends")
-                .expect_err("the venue closed");
-            assert!(
-                error.to_string().contains("closed by the venue"),
-                "{error:#}"
-            );
+            assert_recorder_stops(&runtime, run_from_env, "closed by the venue");
             let files = segment_files(&root.join("market_data/hyperliquid/events/xyz:ANT"));
             assert_eq!(files.len(), 1, "{files:?}");
-            let reader =
-                apache_avro::Reader::new(std::fs::File::open(&files[0]).unwrap()).unwrap();
-            let event_types: Vec<String> = reader
-                .map(|row| match row.unwrap() {
-                    apache_avro::types::Value::Record(fields) => fields
-                        .into_iter()
-                        .find(|(name, _)| name == "eventType")
-                        .and_then(|(_, value)| match value {
-                            apache_avro::types::Value::Enum(_, label) => Some(label),
-                            _ => None,
-                        })
-                        .expect("eventType enum"),
-                    other => panic!("expected record, got {other:?}"),
-                })
-                .collect();
+            let event_types = crate::test_env::segment_event_types(&files[0]);
             assert_eq!(
                 event_types,
                 vec!["L2Book".to_string(), "Bbo".to_string()],
@@ -675,16 +644,7 @@ fn a_multi_trade_frame_shares_one_envelope_sequence() {
         &["xyz:ANT"],
         &[("HYPERLIQUID_WS_URL", Some(socket.url.as_str()))],
         |root| {
-            let error = runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                })
-                .expect("the recorder ends")
-                .expect_err("the venue closed");
-            assert!(
-                error.to_string().contains("closed by the venue"),
-                "{error:#}"
-            );
+            assert_recorder_stops(&runtime, run_from_env, "closed by the venue");
             let files = segment_files(&root.join("market_data/hyperliquid/events/xyz:ANT"));
             assert_eq!(files.len(), 1, "{files:?}");
             let reader =
@@ -801,16 +761,7 @@ fn l2_snapshot_and_diffs_reconstruct_and_replay_across_bbo() {
         &[("HYPERLIQUID_WS_URL", Some(socket.url.as_str()))],
         |root| {
             let before_ns = now_timestamp_ns().unwrap() - 60_000_000_000;
-            let error = runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                })
-                .expect("the recorder ends")
-                .expect_err("the venue closed");
-            assert!(
-                error.to_string().contains("closed by the venue"),
-                "{error:#}"
-            );
+            assert_recorder_stops(&runtime, run_from_env, "closed by the venue");
             let after_ns = now_timestamp_ns().unwrap() + 60_000_000_000;
 
             let reader =
@@ -986,12 +937,8 @@ fn l2_diff_before_snapshot_errors() {
         &["xyz:ANT"],
         &[("HYPERLIQUID_WS_URL", Some(socket.url.as_str()))],
         |_| {
-            let error = runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                })
-                .expect("the recorder ends")
-                .expect_err("diff before snapshot must error");
+            let error =
+                run_until_done(&runtime, run_from_env).expect_err("diff before snapshot must error");
             assert!(
                 format!("{error:#}").contains("arrived before snapshot"),
                 "{error:#}"
@@ -1037,12 +984,8 @@ fn l2_diff_out_of_bounds_removal_errors() {
         &["xyz:ANT"],
         &[("HYPERLIQUID_WS_URL", Some(socket.url.as_str()))],
         |_| {
-            let error = runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                })
-                .expect("the recorder ends")
-                .expect_err("out-of-bounds removal must error");
+            let error =
+                run_until_done(&runtime, run_from_env).expect_err("out-of-bounds removal must error");
             assert!(format!("{error:#}").contains("out of bounds"), "{error:#}");
         },
     );
@@ -1102,12 +1045,7 @@ fn recorded_duplicate_initial_l2_diff_preserves_book_and_replay() {
         &[("HYPERLIQUID_WS_URL", Some(socket.url.as_str()))],
         |root| {
             let before = now_timestamp_ns().unwrap() - 60_000_000_000;
-            let error = runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                })
-                .unwrap()
-                .unwrap_err();
+            let error = run_until_done(&runtime, run_from_env).unwrap_err();
             assert!(
                 format!("{error:#}").contains("closed by the venue"),
                 "{error:#}"
@@ -1198,12 +1136,7 @@ fn hip4_outcome_omits_bbo_and_replays_l2_and_trades() {
         &[("HYPERLIQUID_WS_URL", Some(socket.url.as_str()))],
         |root| {
             let before = now_timestamp_ns().unwrap() - 60_000_000_000;
-            let error = runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                })
-                .unwrap()
-                .unwrap_err();
+            let error = run_until_done(&runtime, run_from_env).unwrap_err();
             assert!(
                 format!("{error:#}").contains("closed by the venue"),
                 "{error:#}"

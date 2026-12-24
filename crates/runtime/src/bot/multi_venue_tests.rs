@@ -761,7 +761,7 @@ fn worker_venue_runs_shutdown_sweep_when_cancels_outlast_grace() {
             next_tx: 0,
             place_confirmed: false,
         },
-        params,
+        params.clone(),
     )
     .unwrap()
     .with_fatal_sweep(Box::new(move |_| {
@@ -898,36 +898,15 @@ fn worker_venue_runs_shutdown_sweep_when_cancels_outlast_grace() {
     // Clean shutdown with zero open orders does not invoke the Worker fatal sweep.
     let clean_sweeps = Arc::new(AtomicUsize::new(0));
     let clean_sweeps_hook = Arc::clone(&clean_sweeps);
-    let clean_params = ClmmPoolParams {
-        instrument: InstrumentId::from(UNIV4_INST),
-        chain_id: 143,
-        target: ClmmTarget::V4 {
-            pool_manager: POOL_MANAGER,
-            key: PoolKey {
-                currency0: [0; 20],
-                currency1: [0x44; 20],
-                fee: 500,
-                tick_spacing: 10,
-                hooks: [0; 20],
-            },
-        },
-        executor: EXECUTOR,
-        base_decimals: 18,
-        quote_decimals: 6,
-        fee_pips: 500,
-        tick_spacing: 10,
-        range_tick_spacings: 1,
-        inverted: false,
-    };
     let clean_clmm = ClmmExecutionVenue::new(
         SlowCancelTransport {
-            pool_hash_hex: clean_params.target.pool_key_hash_hex(),
+            pool_hash_hex: params.target.pool_key_hash_hex(),
             sent: Arc::new(Mutex::new(Vec::new())),
             receipts: Vec::new(),
             next_tx: 0,
             place_confirmed: false,
         },
-        clean_params,
+        params.clone(),
     )
     .unwrap()
     .with_fatal_sweep(Box::new(move |_| {
@@ -970,36 +949,15 @@ fn worker_venue_runs_shutdown_sweep_when_cancels_outlast_grace() {
     // A panic shutdown still sweeps healthy Worker venues even with zero tracked open orders.
     let panic_sweeps = Arc::new(AtomicUsize::new(0));
     let panic_sweeps_hook = Arc::clone(&panic_sweeps);
-    let panic_params = ClmmPoolParams {
-        instrument: InstrumentId::from(UNIV4_INST),
-        chain_id: 143,
-        target: ClmmTarget::V4 {
-            pool_manager: POOL_MANAGER,
-            key: PoolKey {
-                currency0: [0; 20],
-                currency1: [0x44; 20],
-                fee: 500,
-                tick_spacing: 10,
-                hooks: [0; 20],
-            },
-        },
-        executor: EXECUTOR,
-        base_decimals: 18,
-        quote_decimals: 6,
-        fee_pips: 500,
-        tick_spacing: 10,
-        range_tick_spacings: 1,
-        inverted: false,
-    };
     let panic_clmm = ClmmExecutionVenue::new(
         SlowCancelTransport {
-            pool_hash_hex: panic_params.target.pool_key_hash_hex(),
+            pool_hash_hex: params.target.pool_key_hash_hex(),
             sent: Arc::new(Mutex::new(Vec::new())),
             receipts: Vec::new(),
             next_tx: 0,
             place_confirmed: false,
         },
-        panic_params,
+        params.clone(),
     )
     .unwrap()
     .with_fatal_sweep(Box::new(move |_| {
@@ -1054,28 +1012,7 @@ fn worker_venue_runs_shutdown_sweep_when_cancels_outlast_grace() {
 
     let fatal_sweeps = Arc::new(AtomicUsize::new(0));
     let fatal_sweeps_hook = Arc::clone(&fatal_sweeps);
-    let fatal_params = ClmmPoolParams {
-        instrument: InstrumentId::from(UNIV4_INST),
-        chain_id: 143,
-        target: ClmmTarget::V4 {
-            pool_manager: POOL_MANAGER,
-            key: PoolKey {
-                currency0: [0; 20],
-                currency1: [0x44; 20],
-                fee: 500,
-                tick_spacing: 10,
-                hooks: [0; 20],
-            },
-        },
-        executor: EXECUTOR,
-        base_decimals: 18,
-        quote_decimals: 6,
-        fee_pips: 500,
-        tick_spacing: 10,
-        range_tick_spacings: 1,
-        inverted: false,
-    };
-    let fatal_clmm = ClmmExecutionVenue::new(FailingPollTransport, fatal_params)
+    let fatal_clmm = ClmmExecutionVenue::new(FailingPollTransport, params)
         .unwrap()
         .with_fatal_sweep(Box::new(move |_| {
             fatal_sweeps_hook.fetch_add(1, Ordering::SeqCst);

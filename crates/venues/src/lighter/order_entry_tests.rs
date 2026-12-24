@@ -7,7 +7,7 @@ use super::signing::tests::{TEST_KEY, TEST_PUBLIC_KEY};
 use super::tx::TxContext;
 use super::units::MarketUnits;
 use super::units::tests::mon;
-use crate::worker::{VenueEvent, now_timestamp_ns};
+use crate::worker::{VenueEvent, now_timestamp_ns, wait_for_events};
 use monte_core::{ActorId, InstrumentId, OrderType, Side, TimeInForce, Timestamp};
 use monte_execution::{
     CancelOrderRequest, ExecutionVenue, FillLiquidity, OrderEvent, RejectKind, RejectReason,
@@ -1721,22 +1721,6 @@ fn spawn(
     )
 }
 
-fn wait_for(
-    venue: &mut impl ExecutionVenue,
-    mut done: impl FnMut(&[OrderEvent]) -> bool,
-) -> Vec<OrderEvent> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut events = Vec::new();
-    while Instant::now() < deadline {
-        events.extend(venue.poll());
-        if done(&events) {
-            return events;
-        }
-        thread::sleep(Duration::from_millis(2));
-    }
-    panic!("timed out; events so far: {events:?}");
-}
-
 fn wait_unhealthy(venue: &mut impl ExecutionVenue) -> String {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -1776,7 +1760,7 @@ fn trading_with_a_partial_fill(
         "1000.0",
         true,
     )]));
-    let events = wait_for(&mut venue, |events| events.len() >= 2);
+    let events = wait_for_events(&mut venue, |events| events.len() >= 2);
     assert!(matches!(
         events.as_slice(),
         [OrderEvent::Accepted { .. }, OrderEvent::Filled { quantity, .. }] if *quantity == 1000.0
@@ -1839,7 +1823,7 @@ fn the_live_venue_starts_and_trades() {
     assert_eq!(cancelled.txs()[0].1["Index"], index);
     assert_eq!(cancelled.txs()[0].1["Nonce"], 41);
     socket.send(ws_order(index, 700, "canceled", "0.0"));
-    let events = wait_for(&mut venue, |events| events.len() >= 2);
+    let events = wait_for_events(&mut venue, |events| events.len() >= 2);
     assert!(
         matches!(
             events.as_slice(),
@@ -1890,7 +1874,7 @@ fn a_burst_of_submits_goes_out_in_one_batch() {
     // Barrier: a locally-refused cancel confirms the worker has processed the
     // three queued submits above before we release the held replies.
     venue.cancel(cancel("barrier")).unwrap();
-    wait_for(&mut venue, |events| {
+    wait_for_events(&mut venue, |events| {
         events.iter().any(|event| {
             matches!(
                 event,
@@ -1936,7 +1920,7 @@ fn queued_submits_go_out_in_one_sendtxbatch() {
     let _ = socket.expect_send();
 
     socket.release_next_send();
-    wait_for(&mut venue, |events| {
+    wait_for_events(&mut venue, |events| {
         events.iter().any(|event| {
             matches!(
                 event,
@@ -1953,7 +1937,7 @@ fn queued_submits_go_out_in_one_sendtxbatch() {
     }
     // Barrier: confirm all three submits are queued before releasing `o2`.
     venue.cancel(cancel("barrier")).unwrap();
-    wait_for(&mut venue, |events| {
+    wait_for_events(&mut venue, |events| {
         events.iter().any(|event| {
             matches!(
                 event,
@@ -2075,7 +2059,7 @@ fn a_lost_connection_reconnects_and_settles_the_missed_fills() {
     assert_eq!(*kind, 16);
     assert_eq!(info["Nonce"], 41);
     assert_eq!(info["L2TxAttributes"], json!({"5": MARKET}));
-    let events = wait_for(&mut venue, |events| events.len() >= 2);
+    let events = wait_for_events(&mut venue, |events| events.len() >= 2);
     assert!(
         matches!(events.as_slice(), [OrderEvent::Filled { quantity, .. }, OrderEvent::Expired { .. }] if *quantity == 500.0),
         "{events:?}"
@@ -2201,7 +2185,7 @@ fn reconnect_recovery_ignores_older_prior_run_trades_on_same_page() {
     api.reply("account", account_reply("1500.0"));
     socket.close();
     api.expect_send();
-    let events = wait_for(&mut venue, |events| events.len() >= 2);
+    let events = wait_for_events(&mut venue, |events| events.len() >= 2);
     assert!(
         matches!(events.as_slice(), [OrderEvent::Filled { quantity, .. }, OrderEvent::Expired { .. }] if *quantity == 500.0),
         "{events:?}"
@@ -2240,7 +2224,7 @@ fn reconnect_recovery_ignores_recent_prior_run_trade_within_lookback_window() {
     api.reply("account", account_reply("1500.0"));
     socket.close();
     api.expect_send();
-    let events = wait_for(&mut venue, |events| events.len() >= 2);
+    let events = wait_for_events(&mut venue, |events| events.len() >= 2);
     assert!(
         matches!(events.as_slice(), [OrderEvent::Filled { quantity, .. }, OrderEvent::Expired { .. }] if *quantity == 500.0),
         "{events:?}"
@@ -2355,7 +2339,7 @@ fn commands_queued_during_recovery_are_timed() {
         .submit(submit("o2", Side::Buy, 0.0097, 2500.0))
         .unwrap();
     api.release_sends();
-    let events = wait_for(&mut venue, |events| events.len() >= 2);
+    let events = wait_for_events(&mut venue, |events| events.len() >= 2);
     assert!(
         events.iter().any(|event| matches!(
             event,
@@ -2429,7 +2413,7 @@ fn a_refused_send_rejects_and_the_next_reuses_the_nonce() {
         .submit(submit("o1", Side::Buy, 0.0098, 2500.0))
         .unwrap();
     assert_eq!(socket.expect_send().txs()[0].1["Nonce"], 40);
-    let events = wait_for(&mut venue, |events| !events.is_empty());
+    let events = wait_for_events(&mut venue, |events| !events.is_empty());
     assert!(matches!(
         events.as_slice(),
         [OrderEvent::Rejected {
@@ -2582,7 +2566,7 @@ fn cancelling_unsent_order_while_in_flight_skips_wire_and_updates_order_manager(
     venue.cancel(c2).unwrap();
 
     // CancelAccepted arrives immediately while the window is still held.
-    let evs = wait_for(&mut venue, |evs| !evs.is_empty());
+    let evs = wait_for_events(&mut venue, |evs| !evs.is_empty());
     assert!(
         matches!(
             evs.as_slice(),
@@ -3220,7 +3204,7 @@ fn split_keys_send_on_two_sockets_with_one_account_stream() {
         .send(MockAction::Text(ws_order(index, 700, "open", "0.0")))
         .unwrap();
     assert!(matches!(
-        wait_for(&mut venue, |events| !events.is_empty()).as_slice(),
+        wait_for_events(&mut venue, |events| !events.is_empty()).as_slice(),
         [OrderEvent::Accepted { .. }]
     ));
 }
@@ -3279,7 +3263,7 @@ fn lost_taker_socket_reconciles_open_maker_order() {
     socket.connections.lock().unwrap()[0]
         .send(MockAction::Text(ws_order(index, 700, "open", "0.0")))
         .unwrap();
-    wait_for(&mut venue, |events| !events.is_empty());
+    wait_for_events(&mut venue, |events| !events.is_empty());
     api.replies("nextNonce", vec![json!({"nonce":41}), json!({"nonce":80})]);
     api.reply(
         "accountInactiveOrders",
@@ -3294,7 +3278,7 @@ fn lost_taker_socket_reconciles_open_maker_order() {
     assert_eq!(sweep[0].0, super::tx::TX_TYPE_CANCEL_ORDER);
     assert_eq!(sweep[0].1["Index"], index);
     assert!(matches!(
-        wait_for(&mut venue, |events| !events.is_empty()).as_slice(),
+        wait_for_events(&mut venue, |events| !events.is_empty()).as_slice(),
         [OrderEvent::Expired { .. }]
     ));
     assert!(venue.check_health().is_ok());
@@ -3331,7 +3315,7 @@ fn open_order_before_renewal(
         .as_i64()
         .unwrap();
     socket.send(ws_order(index, 700, "open", "0.0"));
-    wait_for(&mut venue, |events| !events.is_empty());
+    wait_for_events(&mut venue, |events| !events.is_empty());
     (venue, index)
 }
 
@@ -3345,7 +3329,7 @@ fn renewal_applies_a_fill_sent_on_the_old_connection() {
     let fill = trade_json(1, index, 700, Side::Buy, "1000.0", true);
     *socket.late_on_old.lock().unwrap() = Some(MockAction::Text(trades(vec![fill])));
     socket.release_sends();
-    let events = wait_for(&mut venue, |events| !events.is_empty());
+    let events = wait_for_events(&mut venue, |events| !events.is_empty());
     assert!(
         matches!(events.as_slice(), [OrderEvent::Filled { quantity, .. }] if *quantity == 1000.0),
         "{events:?}"
@@ -3378,7 +3362,7 @@ fn assert_renewal_recovers_missed_fill(action: MockAction) {
     *socket.late_on_old.lock().unwrap() = Some(action);
     socket.release_sends();
 
-    let events = wait_for(&mut venue, |events| events.len() >= 2);
+    let events = wait_for_events(&mut venue, |events| events.len() >= 2);
     assert!(
         matches!(events.as_slice(), [OrderEvent::Filled { quantity, .. }, OrderEvent::Expired { .. }] if *quantity == 1000.0),
         "{events:?}"

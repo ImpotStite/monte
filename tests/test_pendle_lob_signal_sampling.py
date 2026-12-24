@@ -29,6 +29,7 @@ from monte.signals import (
     TimeToExpiry,
 )
 from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.venue_sampling import book_level_fields
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -76,24 +77,15 @@ COL_USDAT_YT_APY = 30
 
 def sampling_spec(output_path):
     fields = [
-        BookField(SUSDE_PT, "bid", "price", 0),
-        BookField(SUSDE_PT, "bid", "quantity", 0),
-        BookField(SUSDE_PT, "ask", "quantity", 0),
-        BookField(SUSDE_PT, "ask", "price", 0),
+        *book_level_fields(SUSDE_PT),
         Microprice(SUSDE_PT, exclude_own_orders=True),
         ImpliedApy(Midpoint(SUSDE_PT), expiry_s=SUSDE_EXPIRY_S),
         MarketDataCounter(SUSDE_PT, "packets"),
-        BookField(SUSDE_YT, "bid", "price", 0),
-        BookField(SUSDE_YT, "bid", "quantity", 0),
-        BookField(SUSDE_YT, "ask", "quantity", 0),
-        BookField(SUSDE_YT, "ask", "price", 0),
+        *book_level_fields(SUSDE_YT),
         ImpliedApy(Midpoint(SUSDE_YT), expiry_s=SUSDE_EXPIRY_S, is_yt_price=True),
         PriceForNotional(SUSDE_YT, 10_000, "bid"),
         PriceForNotional(SUSDE_YT, 100_000, "bid"),
-        BookField(USDAT_PT, "bid", "price", 0),
-        BookField(USDAT_PT, "bid", "quantity", 0),
-        BookField(USDAT_PT, "ask", "quantity", 0),
-        BookField(USDAT_PT, "ask", "price", 0),
+        *book_level_fields(USDAT_PT),
         PriceForNotional(USDAT_PT, 10_000, "bid"),
         PriceForNotional(USDAT_PT, 100_000, "bid"),
         PriceForNotional(USDAT_PT, 100_000, "ask"),

@@ -17,8 +17,9 @@ from monte.signal_sampling import (
     SignalSamplingSpec,
     TradeSampler,
 )
-from monte.signals import BookField, Midpoint, TradeAttrImpulse, TradeImpactImpulse
+from monte.signals import Midpoint, TradeImpactImpulse
 from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.venue_sampling import book_level_fields, trade_fields
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests/fixtures"
@@ -28,12 +29,8 @@ INSTRUMENT = "KURU2.MONUSDC"
 
 def sampling_spec(output_path):
     fields = [
-        BookField(INSTRUMENT, "bid", "price", 0),
-        BookField(INSTRUMENT, "bid", "quantity", 0),
-        BookField(INSTRUMENT, "ask", "quantity", 0),
-        BookField(INSTRUMENT, "ask", "price", 0),
-        TradeAttrImpulse(INSTRUMENT, "signed_quantity"),
-        TradeAttrImpulse(INSTRUMENT, "price"),
+        *book_level_fields(INSTRUMENT),
+        *trade_fields(INSTRUMENT),
         Midpoint(INSTRUMENT),
         TradeImpactImpulse(INSTRUMENT, metric="signed_power_notional", power=0.5),
         TradeImpactImpulse(INSTRUMENT, metric="impact_bps", power=0.0),

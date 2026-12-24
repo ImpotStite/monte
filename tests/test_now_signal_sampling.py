@@ -15,8 +15,9 @@ import unittest
 from monte.signal_sampling import (
     BookSampler, ClockSampler, SignalSampling, SignalSamplingSpec, TradeSampler,
 )
-from monte.signals import BookField, Expression, Now, TimeClock, TradeAttrImpulse
+from monte.signals import Expression, Now, TimeClock
 from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.venue_sampling import book_level_fields, trade_fields
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests/fixtures"
@@ -27,12 +28,8 @@ WINDOW_START_NS = 1_792_421_220_000_000_000
 
 def sampling_spec(output_path):
     fields = [
-        BookField(INSTRUMENT, "bid", "price", 0),
-        BookField(INSTRUMENT, "bid", "quantity", 0),
-        BookField(INSTRUMENT, "ask", "quantity", 0),
-        BookField(INSTRUMENT, "ask", "price", 0),
-        TradeAttrImpulse(INSTRUMENT, "signed_quantity"),
-        TradeAttrImpulse(INSTRUMENT, "price"),
+        *book_level_fields(INSTRUMENT),
+        *trade_fields(INSTRUMENT),
         TimeClock(2),
         Now(),
         # Seconds since 14:47:00. Depends on `Now`, so its sampler-tick rows

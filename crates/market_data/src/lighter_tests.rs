@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_env::{
-    replay_recent, scripted_socket, segment_definition, segment_files, segment_rows, serve_json,
+    assert_recorder_stops, replay_recent, run_until_done, scripted_socket, segment_definition,
+    segment_files, segment_rows, serve_json,
 };
 use std::path::Path;
 
@@ -80,16 +81,7 @@ fn a_recording_carries_the_definition_it_looked_up_and_replays_by_it() {
         &[4510],
         &[("LIGHTER_WS_URL", Some(socket.url.as_str()))],
         |root| {
-            let error = runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                })
-                .expect("the recorder ends")
-                .expect_err("the venue closed");
-            assert!(
-                error.to_string().contains("closed by the venue"),
-                "{error:#}"
-            );
+            assert_recorder_stops(&runtime, run_from_env, "closed by the venue");
             let files = segment_files(&root.join("market_data/lighter/spot/events/WEETHUSDC"));
             assert_eq!(files.len(), 1, "{files:?}");
             let definition: MarketDefinition = segment_definition(&files[0]);
@@ -232,26 +224,8 @@ fn sample_events() -> Vec<LighterEvent> {
             offset: Some(5),
             begin_nonce: None,
             payload: LighterPayload::Snapshot {
-                bids: vec![
-                    Level {
-                        price: 100.0,
-                        size: 2.0,
-                    },
-                    Level {
-                        price: 99.5,
-                        size: 0.25,
-                    },
-                ],
-                asks: vec![
-                    Level {
-                        price: 100.0,
-                        size: 2.0,
-                    },
-                    Level {
-                        price: 99.5,
-                        size: 0.25,
-                    },
-                ],
+                bids: crate::test_env::sample_levels(),
+                asks: crate::test_env::sample_levels(),
             },
         },
         LighterEvent {
@@ -264,18 +238,7 @@ fn sample_events() -> Vec<LighterEvent> {
             offset: Some(5),
             begin_nonce: None,
             payload: LighterPayload::L2Update {
-                changes: vec![
-                    LevelChange {
-                        side: Side::Buy,
-                        price: 100.0,
-                        size: 0.0,
-                    },
-                    LevelChange {
-                        side: Side::Sell,
-                        price: 101.0,
-                        size: 3.5,
-                    },
-                ],
+                changes: crate::test_env::sample_level_changes(),
             },
         },
         LighterEvent {
@@ -389,33 +352,10 @@ fn book_messages_older_than_lookback_are_not_dropped_or_promoted() {
         &[4510],
         &[("LIGHTER_WS_URL", Some(socket.url.as_str()))],
         |root| {
-            let error = runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                })
-                .expect("the recorder ends")
-                .expect_err("the venue closed");
-            assert!(
-                error.to_string().contains("closed by the venue"),
-                "{error:#}"
-            );
+            assert_recorder_stops(&runtime, run_from_env, "closed by the venue");
             let files = segment_files(&root.join("market_data/lighter/spot/events/WEETHUSDC"));
             assert_eq!(files.len(), 1, "{files:?}");
-            let reader =
-                apache_avro::Reader::new(std::fs::File::open(&files[0]).unwrap()).unwrap();
-            let event_types: Vec<String> = reader
-                .map(|row| match row.unwrap() {
-                    apache_avro::types::Value::Record(fields) => fields
-                        .into_iter()
-                        .find(|(name, _)| name == "eventType")
-                        .and_then(|(_, value)| match value {
-                            apache_avro::types::Value::Enum(_, label) => Some(label),
-                            _ => None,
-                        })
-                        .expect("eventType enum"),
-                    other => panic!("expected record, got {other:?}"),
-                })
-                .collect();
+            let event_types = crate::test_env::segment_event_types(&files[0]);
             assert_eq!(
                 event_types,
                 vec!["Snapshot".to_string(), "L2Update".to_string()],
@@ -640,12 +580,7 @@ fn sequence_gap_unseeds_resubscribes_and_resumes_on_fresh_snapshot() {
         &[4510],
         &[("LIGHTER_WS_URL", Some(ws_url.as_str()))],
         |root| {
-            let error = runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                })
-                .expect("the recorder ends")
-                .expect_err("the venue closed");
+            let error = run_until_done(&runtime, run_from_env).expect_err("the venue closed");
             let server_result = runtime.block_on(async {
                 tokio::time::timeout(Duration::from_secs(5), server_handle).await
             });
@@ -775,12 +710,7 @@ fn three_consecutive_sequence_gaps_exit_the_recorder() {
         &[4510],
         &[("LIGHTER_WS_URL", Some(ws_url.as_str()))],
         |root| {
-            let error = runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                })
-                .expect("the recorder ends")
-                .expect_err("circuit breaker exits");
+            let error = run_until_done(&runtime, run_from_env).expect_err("circuit breaker exits");
             let server_result = runtime.block_on(async {
                 tokio::time::timeout(Duration::from_secs(5), server_handle).await
             });
@@ -821,12 +751,7 @@ fn contiguous_update_resets_consecutive_gap_counter() {
         &[4510],
         &[("LIGHTER_WS_URL", Some(ws_url.as_str()))],
         |_| {
-            let error = runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                })
-                .expect("the recorder ends")
-                .expect_err("the venue closed");
+            let error = run_until_done(&runtime, run_from_env).expect_err("the venue closed");
             let server_result = runtime.block_on(async {
                 tokio::time::timeout(Duration::from_secs(5), server_handle).await
             });
@@ -860,16 +785,7 @@ fn snapshot_missing_nonce_exits_with_error() {
         &[4510],
         &[("LIGHTER_WS_URL", Some(socket.url.as_str()))],
         |_| {
-            let error = runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                })
-                .expect("the recorder ends")
-                .expect_err("snapshot missing nonce");
-            assert!(
-                error.to_string().contains("snapshot missing nonce"),
-                "{error:#}"
-            );
+            assert_recorder_stops(&runtime, run_from_env, "snapshot missing nonce");
         },
     );
 }
@@ -948,16 +864,7 @@ fn trades_record_account_and_order_ids_and_replay() {
         &[4510],
         &[("LIGHTER_WS_URL", Some(socket.url.as_str()))],
         |root| {
-            let error = runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                })
-                .expect("the recorder ends")
-                .expect_err("the venue closed");
-            assert!(
-                error.to_string().contains("closed by the venue"),
-                "{error:#}"
-            );
+            assert_recorder_stops(&runtime, run_from_env, "closed by the venue");
 
             let files = segment_files(&root.join("market_data/lighter/spot/events/WEETHUSDC"));
             assert_eq!(files.len(), 1, "{files:?}");
@@ -1233,16 +1140,7 @@ fn ticker_bbo_arbitrates_ahead_of_order_book_and_reconciles() {
         &[4510],
         &[("LIGHTER_WS_URL", Some(socket.url.as_str()))],
         |root| {
-            let error = runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                })
-                .expect("the recorder ends")
-                .expect_err("the venue closed");
-            assert!(
-                error.to_string().contains("closed by the venue"),
-                "{error:#}"
-            );
+            assert_recorder_stops(&runtime, run_from_env, "closed by the venue");
 
             let files = segment_files(&root.join("market_data/lighter/spot/events/WEETHUSDC"));
             assert_eq!(files.len(), 1, "{files:?}");
@@ -1349,12 +1247,7 @@ fn ws_auth_token_sends_auth_frame_before_subscribing() {
             ("LIGHTER_WS_AUTH_TOKEN", Some("  ro-test-token  ")),
         ],
         |root| {
-            let error = runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                })
-                .expect("the recorder ends")
-                .expect_err("the venue closed");
+            let error = run_until_done(&runtime, run_from_env).expect_err("the venue closed");
             let server_result = runtime.block_on(async {
                 tokio::time::timeout(Duration::from_secs(5), server_handle).await
             });
@@ -1397,11 +1290,7 @@ fn ws_error_frames_exit_with_error() {
             &[4510],
             &[("LIGHTER_WS_URL", Some(socket.url.as_str()))],
             |_| {
-                let error = runtime
-                    .block_on(async {
-                        tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                    })
-                    .expect("the recorder ends")
+                let error = run_until_done(&runtime, run_from_env)
                     .expect_err("websocket error frame must fail");
                 assert!(
                     error.to_string().contains("Lighter websocket error"),
@@ -1454,16 +1343,7 @@ fn ws_route_fallback_handles_reordered_keys_and_control_frames() {
         &[4510],
         &[("LIGHTER_WS_URL", Some(ws_url.as_str()))],
         |root| {
-            let error = runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
-                })
-                .expect("the recorder ends")
-                .expect_err("the venue closed");
-            assert!(
-                error.to_string().contains("closed by the venue"),
-                "{error:#}"
-            );
+            assert_recorder_stops(&runtime, run_from_env, "closed by the venue");
             runtime
                 .block_on(async {
                     tokio::time::timeout(Duration::from_secs(5), server_handle).await

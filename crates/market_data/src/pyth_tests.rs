@@ -1330,19 +1330,7 @@ fn a_live_recording_matches_replay_over_the_same_ticks() {
             assert!(format!("{error:#}").contains("closed"), "{error:#}");
             // The recorder flushed before it returned; wait for the fake NATS
             // server to read every envelope (20 per market) off its socket.
-            let envelopes = || {
-                payloads
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|payload| {
-                        crate::live_consume::parse_market_data_envelope(payload)
-                            .ok()
-                            .flatten()
-                            .is_some()
-                    })
-                    .count()
-            };
+            let envelopes = || crate::test_env::decoded_envelopes(&payloads).len();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while envelopes() < 40 && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -1374,18 +1362,7 @@ fn a_live_recording_matches_replay_over_the_same_ticks() {
                 let definition: MarketDefinition = segment_definition(files.last().unwrap());
                 assert_eq!(definition.instrument, name);
 
-                let instrument = InstrumentId::from(name);
-                let envelopes: Vec<_> = payloads
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter_map(|payload| {
-                        crate::live_consume::parse_market_data_envelope(payload)
-                            .ok()
-                            .flatten()
-                    })
-                    .filter(|envelope| envelope.meta.instrument == instrument)
-                    .collect();
+                let envelopes = crate::test_env::captured_envelopes(&payloads, name, 20);
                 let sequences: Vec<_> = envelopes
                     .iter()
                     .map(|e| e.meta.publisher_sequence)

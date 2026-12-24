@@ -178,22 +178,8 @@ mod tests {
     fn weighted_ema_matches_ema_notional_over_ema_quantity_for_uneven_trades() {
         let mut runtime = SignalGraph::from_configs(
             &[
-                signal_config(
-                    "TradeAttrImpulse:price",
-                    "TradeAttrImpulse",
-                    vec![
-                        ("instrument", Value::String("EX.A".to_owned())),
-                        ("attr", Value::String("price".to_owned())),
-                    ],
-                ),
-                signal_config(
-                    "TradeAttrImpulse:quantity",
-                    "TradeAttrImpulse",
-                    vec![
-                        ("instrument", Value::String("EX.A".to_owned())),
-                        ("attr", Value::String("quantity".to_owned())),
-                    ],
-                ),
+                crate::test_support::trade_attr_input("price"),
+                crate::test_support::trade_attr_input("quantity"),
                 signal_config(
                     "Expression:clock",
                     "Expression",
@@ -326,22 +312,8 @@ mod tests {
     fn overflow_invalidates_weighted_ema_without_emitting_infinity() {
         let mut runtime = SignalGraph::from_configs(
             &[
-                signal_config(
-                    "TradeAttrImpulse:price",
-                    "TradeAttrImpulse",
-                    vec![
-                        ("instrument", Value::String("EX.A".to_owned())),
-                        ("attr", Value::String("price".to_owned())),
-                    ],
-                ),
-                signal_config(
-                    "TradeAttrImpulse:quantity",
-                    "TradeAttrImpulse",
-                    vec![
-                        ("instrument", Value::String("EX.A".to_owned())),
-                        ("attr", Value::String("quantity".to_owned())),
-                    ],
-                ),
+                crate::test_support::trade_attr_input("price"),
+                crate::test_support::trade_attr_input("quantity"),
                 signal_config(
                     "Constant:clock",
                     "Constant",
@@ -378,22 +350,8 @@ mod tests {
     fn zero_weight_samples_hold_the_average_until_the_next_weighted_one() {
         let mut runtime = SignalGraph::from_configs(
             &[
-                signal_config(
-                    "TradeAttrImpulse:price",
-                    "TradeAttrImpulse",
-                    vec![
-                        ("instrument", Value::String("EX.A".to_owned())),
-                        ("attr", Value::String("price".to_owned())),
-                    ],
-                ),
-                signal_config(
-                    "TradeAttrImpulse:quantity",
-                    "TradeAttrImpulse",
-                    vec![
-                        ("instrument", Value::String("EX.A".to_owned())),
-                        ("attr", Value::String("quantity".to_owned())),
-                    ],
-                ),
+                crate::test_support::trade_attr_input("price"),
+                crate::test_support::trade_attr_input("quantity"),
                 signal_config(
                     "Constant:length",
                     "Constant",
@@ -433,14 +391,7 @@ mod tests {
     fn after_packet_impulse_reset_does_not_double_sample_with_persistent_clock() {
         let mut runtime = SignalGraph::from_configs(
             &[
-                signal_config(
-                    "TradeAttrImpulse:price",
-                    "TradeAttrImpulse",
-                    vec![
-                        ("instrument", Value::String("EX.A".to_owned())),
-                        ("attr", Value::String("price".to_owned())),
-                    ],
-                ),
+                crate::test_support::trade_attr_input("price"),
                 signal_config(
                     "Constant:one",
                     "Constant",

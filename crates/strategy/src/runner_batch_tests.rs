@@ -1,6 +1,5 @@
 use super::*;
-use crate::RuntimeBuildOptions;
-use monte_config::StrategyConfig;
+use crate::tests::runner_engine as engine;
 use monte_core::{OrderType, Side, TimeInForce};
 use monte_execution::{
     BatchSendError, CancelOrderRequest, SubmitOrderRequest, TimedActionLifecycle,
@@ -9,7 +8,6 @@ use monte_post_trade::{
     ActionType, BboRecord, DecisionContextRecord, InMemoryPostTradeSink, PostTradeRecord,
     RecordStrategyMode,
 };
-use monte_signals::SignalRegistry;
 
 #[derive(Default)]
 struct PartialVenue {
@@ -75,58 +73,6 @@ impl ExecutionVenue for PartialVenue {
                 .collect(),
         })
     }
-}
-
-/// A Quoter on `KURU1.MONUSDC` priced from `REF.MONUSDC`.
-fn engine() -> StrategyEngine {
-    let config = StrategyConfig::from_json(
-        r#"
-        {
-          "actors": [
-            {
-              "id": "Quoter:runner",
-              "type": "Quoter",
-              "valuation": "Midpoint:fair",
-              "instrument": "KURU1.MONUSDC",
-              "quantity": 1000,
-              "iterations_widen": 50,
-              "iterations_max": 100,
-              "baseline_edge_bps": 2,
-              "prop_skew_entry": 0.5,
-              "prop_skew_exit": 0.25,
-              "prop_maintain": 0.3
-            }
-          ],
-          "signals": [
-            {
-              "id": "Midpoint:fair",
-              "type": "Midpoint",
-              "instrument": "REF.MONUSDC"
-            }
-          ],
-          "feeds": [
-            {
-              "instrument": "KURU1.MONUSDC"
-            },
-            {
-              "instrument": "REF.MONUSDC"
-            }
-          ],
-          "pnl_monitor_params": {
-            "drawdown_reduce": 500,
-            "drawdown_shutdown": 1500,
-            "pnl_mark_resume_delay_seconds": 0
-          }
-        }
-        "#,
-    )
-    .unwrap();
-    StrategyEngine::from_config(
-        &config,
-        &RuntimeBuildOptions::new(0.01).with_strategy_id("Strategy:runner"),
-        &SignalRegistry::with_builtins(),
-    )
-    .unwrap()
 }
 
 #[path = "runner_handoff_bench.rs"]

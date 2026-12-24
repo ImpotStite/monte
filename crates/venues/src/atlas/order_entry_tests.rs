@@ -5,7 +5,7 @@ use super::signing::{InstructionKey, MAINNET_CHAIN_ID, nonce_millis};
 use super::tests::btc;
 use super::typed::handshake_digest;
 use super::units::tests::btc_units;
-use crate::worker::VenueEvent;
+use crate::worker::{VenueEvent, wait_for_events};
 use monte_core::{ActorId, InstrumentId, OrderType, Side, TimeInForce, Timestamp};
 use monte_execution::{
     CancelOrderRequest, ExecutionVenue, FillLiquidity, OrderEvent, RejectKind, RejectReason,
@@ -1165,22 +1165,6 @@ fn spawn(
     )
 }
 
-fn wait_for(
-    venue: &mut impl ExecutionVenue,
-    mut done: impl FnMut(&[OrderEvent]) -> bool,
-) -> Vec<OrderEvent> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut events = Vec::new();
-    while Instant::now() < deadline {
-        events.extend(venue.poll());
-        if done(&events) {
-            return events;
-        }
-        thread::sleep(Duration::from_millis(2));
-    }
-    panic!("timed out; events so far: {events:?}");
-}
-
 fn wait_unhealthy(venue: &mut impl ExecutionVenue) -> String {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -1273,7 +1257,7 @@ fn the_live_venue_starts_and_trades() {
         ack(&order.client_order_id, "0.5", "0.5", "0", 48213),
     );
     sockets.push_fill(fill("t1", &order.client_order_id, "buy", "0.5"));
-    let events = wait_for(&mut venue, |events| events.len() >= 2);
+    let events = wait_for_events(&mut venue, |events| events.len() >= 2);
     assert!(matches!(
         events.as_slice(),
         [OrderEvent::Accepted { .. }, OrderEvent::Filled { left_book: true, quantity, .. }]
@@ -1284,7 +1268,7 @@ fn the_live_venue_starts_and_trades() {
     venue.submit(ioc("o2", Side::Buy, 79_000.0, 0.5)).unwrap();
     let write = sockets.expect_write();
     sockets.refuse(&write, 55, "Price collar exceeded");
-    let events = wait_for(&mut venue, |events| !events.is_empty());
+    let events = wait_for_events(&mut venue, |events| !events.is_empty());
     assert!(matches!(
         events.as_slice(),
         [OrderEvent::Rejected {
@@ -1362,7 +1346,7 @@ fn a_lost_answer_is_settled_from_the_record_not_resent() {
     assert_eq!(resubscribe["params"]["afterReportNo"], "100");
     sockets.restart_stream();
     sockets.push_fill(fill("t1", &order.client_order_id, "buy", "0.2"));
-    let events = wait_for(&mut venue, |events| events.len() >= 3);
+    let events = wait_for_events(&mut venue, |events| events.len() >= 3);
     assert!(matches!(
         events.as_slice(),
         [
@@ -1399,7 +1383,7 @@ fn a_lost_placement_never_recorded_is_refused_not_resent() {
     sockets.close_trading();
     sockets.expect_subscribe();
     sockets.restart_stream();
-    let events = wait_for(&mut venue, |events| !events.is_empty());
+    let events = wait_for_events(&mut venue, |events| !events.is_empty());
     assert!(matches!(
         events.as_slice(),
         [OrderEvent::Rejected {
@@ -1444,7 +1428,7 @@ fn shutdown_cancels_what_rests() {
     let write = sockets.expect_write();
     let order = placed(&write);
     sockets.answer(&write, ack(&order.client_order_id, "0.5", "0", "0.5", 9));
-    wait_for(&mut venue, |events| !events.is_empty());
+    wait_for_events(&mut venue, |events| !events.is_empty());
     drop(venue);
     let cancel = api.expect("/seq/tx");
     assert_eq!(cancel_target(&cancel.body), order.client_order_id);
@@ -1496,7 +1480,7 @@ fn recovery_drains_replayed_fill_of_resting_order() {
     let write = sockets.expect_write();
     let order = placed(&write);
     sockets.answer(&write, ack(&order.client_order_id, "0.5", "0", "0.5", 9));
-    let events = wait_for(&mut venue, |events| !events.is_empty());
+    let events = wait_for_events(&mut venue, |events| !events.is_empty());
     assert!(matches!(events.as_slice(), [OrderEvent::Accepted { .. }]));
 
     // Disconnect while resting; the order fills while away.
@@ -1509,7 +1493,7 @@ fn recovery_drains_replayed_fill_of_resting_order() {
     sockets.restart_stream();
     sockets.push_fill(fill("t_away", &order.client_order_id, "buy", "0.5"));
 
-    let events = wait_for(&mut venue, |events| !events.is_empty());
+    let events = wait_for_events(&mut venue, |events| !events.is_empty());
     assert!(matches!(
         events.as_slice(),
         [OrderEvent::Filled { quantity, left_book: true, .. }] if (*quantity - 0.5).abs() < 1e-9

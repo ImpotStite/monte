@@ -18,8 +18,9 @@ from monte.signal_sampling import (
     SignalSamplingSpec,
     TradeSampler,
 )
-from monte.signals import BookField, PriceForNotional, TradeAttrImpulse
+from monte.signals import PriceForNotional
 from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.venue_sampling import book_level_fields, trade_fields
 
 FIXTURES = Path(__file__).parent / 'fixtures'
 
@@ -106,20 +107,10 @@ CASES = [
 
 def level_book_signals(instrument: str):
     return [
-        BookField(instrument, 'bid', 'price', 0),
-        BookField(instrument, 'bid', 'quantity', 0),
-        BookField(instrument, 'ask', 'quantity', 0),
-        BookField(instrument, 'ask', 'price', 0),
-        TradeAttrImpulse(instrument, 'signed_quantity'),
-        TradeAttrImpulse(instrument, 'price'),
-        BookField(instrument, 'bid', 'price', 1),
-        BookField(instrument, 'bid', 'quantity', 1),
-        BookField(instrument, 'ask', 'quantity', 1),
-        BookField(instrument, 'ask', 'price', 1),
-        BookField(instrument, 'bid', 'price', 4),
-        BookField(instrument, 'bid', 'quantity', 4),
-        BookField(instrument, 'ask', 'quantity', 4),
-        BookField(instrument, 'ask', 'price', 4),
+        *book_level_fields(instrument),
+        *trade_fields(instrument),
+        *book_level_fields(instrument, level=1),
+        *book_level_fields(instrument, level=4),
         PriceForNotional(instrument, 10_000, 'mean', invalid_if_out_of_size=False),
     ]
 

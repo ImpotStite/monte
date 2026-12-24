@@ -347,20 +347,7 @@ fn book_messages_older_than_lookback_are_not_dropped() {
             run_until_done(&runtime, run_from_env).expect_err("closed");
             let files = segment_files(&root.join("market_data/okx/swap/events/BTC-USDT-SWAP"));
             assert_eq!(files.len(), 1, "{files:?}");
-            let reader = apache_avro::Reader::new(fs_file(&files[0])).unwrap();
-            let event_types: Vec<String> = reader
-                .map(|row| match row.unwrap() {
-                    apache_avro::types::Value::Record(fields) => fields
-                        .into_iter()
-                        .find(|(name, _)| name == "eventType")
-                        .and_then(|(_, value)| match value {
-                            apache_avro::types::Value::Enum(_, label) => Some(label),
-                            _ => None,
-                        })
-                        .expect("eventType enum"),
-                    other => panic!("expected record, got {other:?}"),
-                })
-                .collect();
+            let event_types = crate::test_env::segment_event_types(&files[0]);
             assert_eq!(
                 event_types,
                 vec!["Snapshot".to_string(), "L2Update".to_string()],
@@ -806,20 +793,9 @@ fn live_and_replay_parity_for_merged_books_and_bbo_tbt_swap() {
             let before_ns = now_timestamp_ns().unwrap() - 60_000_000_000;
             run_until_done(&runtime, run_from_env).expect_err("closed");
             let after_ns = now_timestamp_ns().unwrap() + 60_000_000_000;
-            std::thread::sleep(Duration::from_millis(300));
 
             let instrument = monte_core::InstrumentId::from("OKX.BTCUSDTP");
-            let envelopes: Vec<_> = payloads
-                .lock()
-                .unwrap()
-                .iter()
-                .filter_map(|payload| {
-                    crate::live_consume::parse_market_data_envelope(payload)
-                        .ok()
-                        .flatten()
-                })
-                .filter(|envelope| envelope.meta.instrument == instrument)
-                .collect();
+            let envelopes = crate::test_env::captured_envelopes(&payloads, instrument.as_str(), 3);
             let live: Vec<_> = envelopes
                 .into_iter()
                 .filter_map(|envelope| envelope.packet)

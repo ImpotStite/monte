@@ -318,20 +318,7 @@ fn partial_depth_older_than_lookback_is_not_dropped() {
             run_until_done(&runtime, run_from_env).expect_err("closed");
             let files = segment_files(&root.join("market_data/binance/usdm/events/DOGEUSDT"));
             assert_eq!(files.len(), 1, "{files:?}");
-            let reader = apache_avro::Reader::new(std::fs::File::open(&files[0]).unwrap()).unwrap();
-            let event_types: Vec<String> = reader
-                .map(|row| match row.unwrap() {
-                    apache_avro::types::Value::Record(fields) => fields
-                        .into_iter()
-                        .find(|(name, _)| name == "eventType")
-                        .and_then(|(_, value)| match value {
-                            apache_avro::types::Value::Enum(_, label) => Some(label),
-                            _ => None,
-                        })
-                        .expect("eventType enum"),
-                    other => panic!("expected record, got {other:?}"),
-                })
-                .collect();
+            let event_types = crate::test_env::segment_event_types(&files[0]);
             assert_eq!(
                 event_types,
                 vec!["Snapshot".to_string()],

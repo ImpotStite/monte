@@ -304,7 +304,6 @@ fn live_packets_are_the_packets_replay_builds_and_chunk_splits_match() {
             let before_ns = (now_timestamp_ns().unwrap() - 60_000_000_000) as u64;
             run_until_done(&runtime, run_from_env).expect_err("closed by server");
             let after_ns = (now_timestamp_ns().unwrap() + 60_000_000_000) as u64;
-            std::thread::sleep(Duration::from_millis(300));
 
             let market_data = root.join("market_data");
             let files = segment_files(&market_data.join("pendlelob"));
@@ -317,17 +316,7 @@ fn live_packets_are_the_packets_replay_builds_and_chunk_splits_match() {
 
             for inst_name in [SUSDE_PT, SUSDE_YT] {
                 let instrument = InstrumentId::from(inst_name);
-                let envelopes: Vec<_> = payloads
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter_map(|payload| {
-                        crate::live_consume::parse_market_data_envelope(payload)
-                            .ok()
-                            .flatten()
-                    })
-                    .filter(|env| env.meta.instrument == instrument)
-                    .collect();
+                let envelopes = crate::test_env::captured_envelopes(&payloads, inst_name, 5);
                 let sequences: Vec<_> = envelopes
                     .iter()
                     .map(|env| env.meta.publisher_sequence)
@@ -868,7 +857,6 @@ fn onchain_order_filled_v2_streams_live_and_replays_matching_nats_byte_for_byte(
             let before_ns = (now_timestamp_ns().unwrap() - 60_000_000_000) as u64;
             run_until_done(&runtime, run_from_env).unwrap();
             let after_ns = (now_timestamp_ns().unwrap() + 60_000_000_000) as u64;
-            std::thread::sleep(Duration::from_millis(300));
 
             let reader = HistoricalMarketDataReader::new(Some(root.join("market_data"))).unwrap();
 
@@ -891,21 +879,14 @@ fn onchain_order_filled_v2_streams_live_and_replays_matching_nats_byte_for_byte(
                 ),
             ] {
                 let instrument = InstrumentId::from(inst_name);
-                let live_packets: Vec<_> = payloads
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter_map(|payload| {
-                        crate::live_consume::parse_market_data_envelope(payload)
-                            .ok()
-                            .flatten()
-                    })
-                    .filter(|env| env.meta.instrument == instrument)
-                    .filter_map(|env| env.packet)
-                    .collect();
                 let replayed = reader
                     .load_packets(&instrument, before_ns, after_ns)
                     .unwrap();
+                let live_packets: Vec<_> =
+                    crate::test_env::captured_envelopes(&payloads, inst_name, replayed.len())
+                        .into_iter()
+                        .filter_map(|env| env.packet)
+                        .collect();
                 assert_eq!(
                     live_packets, replayed,
                     "{inst_name}: live envelopes must match Avro replay byte for byte"

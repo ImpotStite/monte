@@ -19,10 +19,11 @@ from monte.signal_sampling import (
     TradeSampler,
 )
 from monte.signals import (
-    Accumulator, BookField, Constant, Expression, Midpoint, PreviousPacket,
-    TimeLag, TradeAttrImpulse, TradeImpactImpulse,
+    Accumulator, Constant, Expression, Midpoint, PreviousPacket,
+    TimeLag, TradeImpactImpulse,
 )
 from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.venue_sampling import book_level_fields, trade_fields
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests/fixtures"
@@ -35,12 +36,8 @@ def sampling_spec(output_path):
     lag_2s = TimeLag(mid, lag_seconds=2.0)
     ret_2s_bps = Expression("10000.0 * (s0 - s1) / s1", [mid, lag_2s])
     fields = [
-        BookField(INSTRUMENT, "bid", "price", 0),
-        BookField(INSTRUMENT, "bid", "quantity", 0),
-        BookField(INSTRUMENT, "ask", "quantity", 0),
-        BookField(INSTRUMENT, "ask", "price", 0),
-        TradeAttrImpulse(INSTRUMENT, "signed_quantity"),
-        TradeAttrImpulse(INSTRUMENT, "price"),
+        *book_level_fields(INSTRUMENT),
+        *trade_fields(INSTRUMENT),
         mid,
         lag_2s,
         ret_2s_bps,

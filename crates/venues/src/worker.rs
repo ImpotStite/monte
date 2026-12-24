@@ -686,6 +686,24 @@ pub(crate) fn now_timestamp_ns() -> Timestamp {
         .min(u128::from(u64::MAX)) as u64
 }
 
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn wait_for_events(
+    venue: &mut impl ExecutionVenue,
+    mut done: impl FnMut(&[OrderEvent]) -> bool,
+) -> Vec<OrderEvent> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut events = Vec::new();
+    while std::time::Instant::now() < deadline {
+        events.extend(venue.poll());
+        if done(&events) {
+            return events;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    panic!("timed out; events so far: {events:?}");
+}
+
 /// Wait for `count` action timings from `venue`, and say for each whose it
 /// is and whether it was sent: with a start and a later answer, or with
 /// neither. Half a send fails the test.
