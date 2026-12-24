@@ -15,6 +15,8 @@ pub enum RejectReason {
     OrderAlreadyFilled,
     /// A replace whose parent had already left the book.
     ReplacedOrderGone,
+    /// A resting price that no implied rate can give, at 0, 1 or beyond.
+    PriceOutOfRange,
     /// A passive or resting order on an AMM venue that only accepts IOC swaps.
     PassiveOrderUnsupported,
 }
@@ -33,6 +35,7 @@ impl RejectReason {
             Self::UnknownSimulatedOrder => "unknown_simulated_order",
             Self::OrderAlreadyFilled => ORDER_ALREADY_FILLED_REASON,
             Self::ReplacedOrderGone => REPLACED_ORDER_GONE_REASON,
+            Self::PriceOutOfRange => "price_out_of_range",
             Self::PassiveOrderUnsupported => "passive_order_unsupported",
         }
     }
@@ -49,7 +52,7 @@ impl RejectReason {
                 Execution::InvalidOrder(id)
             }
             Self::MaximumOrderNotional | Self::InvalidAmendQuantity => Execution::InvalidSize(id),
-            Self::InvalidTick => Execution::InvalidPrice(id),
+            Self::InvalidTick | Self::PriceOutOfRange => Execution::InvalidPrice(id),
             Self::PostOnlyWouldCrossSimulatedLiquidity
             | Self::PostOnlyWouldCrossRestingLiquidity => Execution::PostOnlyWouldCross(id),
             Self::UnknownSimulatedOrder => Execution::OrderNotLive(id),

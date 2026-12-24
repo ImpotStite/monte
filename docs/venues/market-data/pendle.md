@@ -21,7 +21,7 @@ On-chain yield-tokenization AMM feed for Pendle V2 markets (`PendleMarketV7` and
 - **Three distinct assets (`SY`, `yieldToken`, `accountingAsset`):** `1 PT + 1 YT = 1 accountingAsset` (`SY.assetInfo().assetAddress`, e.g. `USDe` for Monad `sUSDe`) `= 1 / pyIndex SY`. Both `PT` and `YT` books are quoted in `accountingAsset` with prices in `(0, 1)`. Because `MarketMathCore.sol` computes `totalAsset = totalSy * pyIndex / 1e18` in the same raw scale (`10^pt_decimals`) as `totalPt`, both standard and `Scaled18` SY wrappers normalize identically.
 - **Router fee override (`readState(ROUTER_V4)`):** `market.readState(0x0)` returns the base `lnFeeRateRoot`, whereas `market.readState(ROUTER_V4)` applies `factory.getMarketConfig(market, router)` (`overriddenFee`, often more than 2× lower). Recording passes the configured router address (the chain's `PendleRouterV4` by default) and persists `lnFeeRateRoot` and `reserveFeePercent` on every minute snapshot.
 - **`caps_book_depth` is `false`:** `YT` tokens trade near zero (e.g. `~0.0057 USDe` with ~600 bps spread on Monad `sUSDe` at 43 days to expiry), where bps-based depth capping would truncate nearly the entire YT book.
-- **Exact PT vs. YT trade attribution:** Both PT swaps and YT flash-swaps emit `PendleMarket.Swap`. The recorder correlates `YT.Mint` / `YT.Burn` logs strictly between `Market.UpdateImpliedRate` and `Market.Swap` within the same transaction (ignoring unrelated `YT.Mint`/`YT.Burn` logs earlier in multi-step zap transactions) and persists `isYtTrade` in Avro so live and replay match bit-for-bit without double-counting volume.
+- **Exact PT vs. YT trade attribution:** Both PT swaps and YT flash-swaps emit `PendleMarket.Swap`. The recorder correlates `YT.Mint` / `YT.Burn` logs strictly between `Market.UpdateImpliedRate` and `Market.Swap` within the same transaction (ignoring unrelated `YT.Mint`/`YT.Burn` logs earlier in multi-step zap transactions) and persists `isYtTrade` and `ytAmount` in Avro so live and replay match bit-for-bit without double-counting volume.
 - **Reserve accounting includes `netSyToReserve`:** On every `Swap`, `totalSy -= (netSyOut + netSyToReserve)` (the treasury skim leaves pool liquidity immediately).
 :::
 
@@ -68,7 +68,7 @@ Each instrument ID follows the form `PENDLE.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYY
 ### Trades and book alignment
 
 - For a `PendleMarket.Swap`, the traded instrument receives a `TradeUpdate` followed by its resulting `MultiLevelBookUpdate` in the same packet. The other instrument receives its book update in a separate packet at the same timestamp.
-- **PT vs. YT attribution:** the recorder correlates `YT.Mint` and `YT.Burn` logs strictly between `Market.UpdateImpliedRate` and `Market.Swap` inside each transaction (`isYtTrade` persisted in Avro). A flash-swap `YT` Buy (`netPtOut < 0` + `YT.Mint`) emits `Side::Buy` on `YT` at `1 - pt_price`; a flash-swap `YT` Sell (`netPtOut > 0` + `YT.Burn`) emits `Side::Sell` on `YT` at `1 - pt_price`; pure `PT` swaps emit on `PT` at `pt_price`.
+- **PT vs. YT attribution:** the recorder correlates `YT.Mint` and `YT.Burn` logs strictly between `Market.UpdateImpliedRate` and `Market.Swap` inside each transaction (`isYtTrade` and `ytAmount` persisted in Avro). A flash-swap `YT` Buy (`netPtOut < 0` + `YT.Mint`) emits `Side::Buy` on `YT` at `1 - pt_price`; a flash-swap `YT` Sell (`netPtOut > 0` + `YT.Burn`) emits `Side::Sell` on `YT` at `1 - pt_price`; pure `PT` swaps emit on `PT` at `pt_price`. A direct swap between PT and YT moves both through one pool swap: `ytAmount` is the YT part, and the rest of the pool's PT prints on `PT`.
 
 ### Clock and latency
 
@@ -104,7 +104,8 @@ is unavailable.
 
 The `PendleAmm` fill model uses neither a FIFO queue nor a book lead. IOC swaps
 (`Aggressor`) walk the drawn PT or YT marginal telescoping levels directly at
-their recorded fee-inclusive prices without de-grossing, and `default_fee_bps`
+their recorded fee-inclusive prices without de-grossing (a swap after earlier
+ones pays less, see below), and `default_fee_bps`
 is `0 / 0` so swap fees are not double-counted (simulations can still pass an
 explicit `fees_bps` override).
 
@@ -114,9 +115,19 @@ Each side has its own cumulative quantity axis, starting at the best price.
 For a limit covering `Q` tokens, let `C(Q)` be the amount already taken
 within that prefix of the curve.
 
+A snapshot that repeats the current book, such as a recorder checkpoint,
+changes nothing: what was taken stays taken.
+
 - **IOC.** Fill at most `Q - C(Q)`, taking the earliest available units.
   A fill of `f` increases consumption at every prefix `x` to
   `min(x, C(x) + f)`. Repeating an exhausted order fills zero.
+- **Price of a later swap.** The contract charges a whole swap at the average
+  price at its end. With `P(x)` the average price of the first `x` tokens
+  drawn, a swap of `q` after `c` already taken costs `q * P(c + q)`. It is
+  never worse than the levels it takes. This ignores the small change in the
+  pool's total reserves, so on 6,000 random later swaps the price was off by
+  0.25 bp of the asset at the median and 1.7 bp at the 95th percentile. The
+  remaining levels alone were off by 9.4 and 36.5 bp.
 - **Time, index and fee changes.** Keep `C` unchanged. A redraw can move
   prices, merge levels or hide the entire book. Restoring visibility alone
   cannot restore consumed tokens.
@@ -130,9 +141,11 @@ within that prefix of the curve.
   the same quantity inside a merged level. Two fills of 40 and 20 PT in
   a slice shrinking from 100 to 75 PT leave 15 PT available. Excess
   consumption never spills into another slice.
-- **Swap.** Both instruments receive the swap marker, even though only
-  one receives a trade print. A removed price transfers no consumption
-  to a nearby price.
+- **Swap.** Both instruments receive the swap marker and the PT that left
+  the pool, even though only one receives a trade print. A swap of `d` PT
+  moves the start of both sides by `d`, so what we took stays taken at the
+  same place on the curve. A small swap does not refill the pool. Older
+  updates without the size clear consumption.
 
 Replay can infer a missed proportional resize from the LP supply and both
 reserves when the implied rate is unchanged. Integer rounding may leave
@@ -204,7 +217,7 @@ Shared on-chain recorder setup: [On-chain Venue Recording](../../operations/reco
   Public endpoints that prune historical state ahead of `finalized` (such as Ethereum or Robinhood Chain) require pointing `<CHAIN>_RPC_URL` at an archive RPC for `pendle_recorder` seeding, verification, and backfills.
 
 ::: details Avro schemas
-- **`crates/market_data/schemas/pendle_pool_event.avsc` (`PendlePoolEvent`):** correlated `Swap`, `Mint`, `Burn`, standalone `UpdateImpliedRate`, and deduplicated `NewInterestIndex` rows carrying `timestampNs`, `blockNumber`, `transactionIndex`, `logIndex`, `transactionHash`, `eventType`, addresses (`caller`, `receiver`), raw integer amounts as decimal strings (`netPtAmount`, `netSyAmount`, `netLpAmount`, `netSyFee`, `netSyToReserve`), `lastLnImpliedRate`, `pyIndex`, `isYtTrade`, and `receivedTimestampNs`.
+- **`crates/market_data/schemas/pendle_pool_event.avsc` (`PendlePoolEvent`):** correlated `Swap`, `Mint`, `Burn`, standalone `UpdateImpliedRate`, and deduplicated `NewInterestIndex` rows carrying `timestampNs`, `blockNumber`, `transactionIndex`, `logIndex`, `transactionHash`, `eventType`, addresses (`caller`, `receiver`), raw integer amounts as decimal strings (`netPtAmount`, `netSyAmount`, `netLpAmount`, `netSyFee`, `netSyToReserve`), `lastLnImpliedRate`, `pyIndex`, `isYtTrade`, `ytAmount` (absent in older recordings), and `receivedTimestampNs`.
 - **`crates/market_data/schemas/pendle_pool_snapshot.avsc` (`PendlePoolSnapshot`):** `snapshotTimestampNs`, `blockNumber`, `blockHash`, `totalPt`, `totalSy`, `totalLp`, `scalarRoot`, `lnFeeRateRoot`, `lastLnImpliedRate`, `pyIndex`, `expiry`, and `reserveFeePercent`.
 :::
 

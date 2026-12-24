@@ -1494,6 +1494,10 @@ pub struct MultiLevelBookUpdate {
     /// Absent on other venues, unclassified changes and older envelopes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pendle_redraw: Option<PendleRedraw>,
+    /// PT the pool paid out in a `Swap`, negative when it took PT in. Absent
+    /// in envelopes from before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pendle_pt_out: Option<f64>,
 }
 
 impl MultiLevelBookUpdate {
@@ -1506,6 +1510,7 @@ impl MultiLevelBookUpdate {
             timestamp,
             updates,
             pendle_redraw: None,
+            pendle_pt_out: None,
         }
     }
 }

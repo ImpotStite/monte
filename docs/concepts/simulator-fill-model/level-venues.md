@@ -180,6 +180,10 @@ prints for it, since the venue had no order of ours to trade with.
     makers moving their quotes onto ours as the book slid, while our cancels
     were on their way.
 
+- **On PENDLELOB, nothing fills this way.** Pendle's contract never matches
+  two makers. Their orders can rest crossed until a taker comes, and only its
+  print fills one.
+
 ## Crossing and post-only
 
 - **An order crossing the levels** takes the best levels first, at their
@@ -330,12 +334,15 @@ to the shared level-image queue engine:
 - **Quantization and cached pricing clock:** implied APY is computed from
   `(price, expiry_ns - pricing_ts)` using `apy = price^(-YEAR / T) - 1` (using
   `1 - price` on `YT`) and rounded to `1e-5` (`0.001%` = `0.1 bp` APY, matching
-  `precision_decimal = 3`). While Socket.IO repeats cached prices unchanged
-  between clock refreshes, `pricing_ts` stays anchored at the start of the
-  cached image so unchanged levels never drift across bucket boundaries and
-  replenish consumed liquidity; once prices shift on a refresh, `pricing_ts`
-  advances to the new snapshot timestamp.
-- **Trade pricing and priority:** Replay schedules trades on receive time. The simulator uses the recorded block time to recover trade APY, falling back to receive time for older rows. Within a bucket, it projects resting limits to the trade clock for prints and to the current pricing clock for crossing snapshots. Only marketable orders fill, best price first and FIFO at equal prices.
+  `precision_decimal = 3`), the way Pendle does: down for makers who buy `YT`,
+  up for makers who sell it.
+- **Pricing clock:** Socket.IO does not send the time at which it priced an
+  image. Most makers post a round APY, so the simulator looks for the whole
+  second at which the prices land on round APYs, on each side of the book. If
+  none stands out, it keeps the receive time and allows for a clock up to
+  200 s older. The clock holds while the prices repeat, and a level Pendle
+  reprices alone gets its own clock.
+- **Trade pricing and priority:** Replay schedules trades on receive time. The simulator uses the recorded block time to recover trade APY, falling back to receive time for older rows. Within a bucket, it projects resting limits to the trade clock. A print belongs to the level nearest its price once both are at the same time, allowing for the contract's rounding to a token unit on small trades. Only marketable orders fill, best price first and FIFO at equal prices.
 - **Queue depth and refreshes:** Each snapshot replaces the full book, including
   omitted levels beyond the deepest displayed price. Orders join behind public
   quantity at their exact price. A print clears better depth and consumes up to
@@ -350,11 +357,13 @@ to the shared level-image queue engine:
 - **Exact-price depth and marketability:** the `Feed`, strategy orders, PnL
   marks, and fill reports stay in `accountingAsset` prices. Within each APY
   bucket, executable quantity is preserved per exact `accountingAsset` price
-  slice. Post-only admission, aggressive execution, and passive crossing fills
-  all apply the same exact-price marketability check (so a bid strictly below
+  slice. Post-only admission and aggressive execution apply the same
+  exact-price marketability check (so a bid strictly below
   an ask in the same APY bucket never fills on an unchanged ask, and an IOC
-  never consumes worse-priced slices at a better price). Resting passive orders
-  execute at their exact submitted `order.price`; crossing GTC and IOC orders
+  never consumes worse-priced slices at a better price). A resting order
+  fixes an implied rate, so it fills at the price of that rate at the trade's
+  block time, not at the submitted `order.price`. Its price must be strictly
+  between 0 and 1; crossing GTC and IOC orders
   fill slice by slice at each slice's exact `accountingAsset` price.
 - **Expiry:** as soon as simulated time reaches or passes `expiry_ns` (`T <= 0`,
   parsed from the instrument ID), snapshots, trades, and pending submissions or

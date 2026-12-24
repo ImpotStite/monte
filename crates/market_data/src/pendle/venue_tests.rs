@@ -813,6 +813,7 @@ fn replay_refuses_events_without_snapshot_and_applies_fee_jump_on_continue() {
         net_sy_to_reserve: 800_000_000_000_000,
         last_ln_implied_rate: Some(initial.last_ln_implied_rate),
         is_yt_trade: false,
+        yt_amount: None,
     };
     let ev_val = apache_avro::to_value(to_stored_event(&swap_ev, &swap_ctx).unwrap()).unwrap();
     publish_window(
@@ -1155,6 +1156,7 @@ fn replay_starting_before_first_snapshot_does_not_double_apply_same_block_event(
         net_sy_to_reserve: 8_000_000_000_000_000,
         last_ln_implied_rate: Some(after_burn.last_ln_implied_rate - 100_000_000_000),
         is_yt_trade: false,
+        yt_amount: None,
     };
     let swap_ctx = EventContext {
         timestamp_ns: (t_snap_ns + 10_000_000_000) as u64,

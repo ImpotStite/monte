@@ -210,19 +210,21 @@ fn expand_entries_validates_kind_precision_duplicates_and_expected_fields() {
         .is_err()
     );
 
-    // Reject out-of-range precision_decimal.
-    assert!(
-        expand_entries(vec![RecordedMarket {
-            chain_id: 143,
-            market_address: SUSDE_MARKET.to_owned(),
-            kind: RecordedKind::Pt,
-            precision_decimal: 4,
-            expected_instrument: None,
-            expected_pt_instrument: None,
-            expected_yt_instrument: None,
-        }])
-        .is_err()
-    );
+    // Pendle only has rooms for precisions 0 to 3.
+    for precision_decimal in [-3, -1, 4] {
+        assert!(
+            expand_entries(vec![RecordedMarket {
+                chain_id: 143,
+                market_address: SUSDE_MARKET.to_owned(),
+                kind: RecordedKind::Pt,
+                precision_decimal,
+                expected_instrument: None,
+                expected_pt_instrument: None,
+                expected_yt_instrument: None,
+            }])
+            .is_err()
+        );
+    }
 
     // Reject duplicate (chain_id, market_address, kind).
     assert!(
@@ -259,7 +261,7 @@ fn live_packets_are_the_packets_replay_builds_and_chunk_splits_match() {
     }));
 
     let susde_room = socket_room(143, SUSDE_MARKET, 3);
-    // 2 valid two-sided snapshots + 1 locked, 1 crossed (empty unseed) + 1 one-sided snapshot.
+    // 2 valid two-sided snapshots + 1 locked, 1 crossed + 1 one-sided snapshot.
     let crossed = susde_frame("990000000000000000000", "1990000000000000000000");
     let one_sided = concat!(
         "42/pendle-v2,[\"order-book\",{",
@@ -324,7 +326,7 @@ fn live_packets_are_the_packets_replay_builds_and_chunk_splits_match() {
                 assert_eq!(
                     sequences,
                     vec![Some(0), Some(1), Some(2), Some(3), Some(4)],
-                    "{inst_name}: crossed frame publishes an empty snapshot with no sequence hole"
+                    "{inst_name}: a crossed frame leaves no sequence hole"
                 );
                 let live_packets: Vec<_> =
                     envelopes.into_iter().filter_map(|env| env.packet).collect();
@@ -340,11 +342,13 @@ fn live_packets_are_the_packets_replay_builds_and_chunk_splits_match() {
                     locked.asks.to_vec(),
                 );
                 assert!(feed.is_valid() && !feed.is_crossed());
-                let unseed = replayed[1].updates()[0].as_book_snapshot().unwrap();
-                assert!(
-                    unseed.bids.is_empty() && unseed.asks.is_empty(),
-                    "{inst_name}: crossed frame must unseed with an empty snapshot"
+                let crossed = replayed[1].updates()[0].as_book_snapshot().unwrap();
+                let feed = monte_feed::Feed::from_levels(
+                    instrument.clone(),
+                    crossed.bids.to_vec(),
+                    crossed.asks.to_vec(),
                 );
+                assert!(feed.is_crossed(), "{inst_name}: a crossed book is kept");
                 assert_eq!(
                     live_packets, replayed,
                     "{inst_name}: live envelopes must match Avro replay byte for byte"
@@ -583,6 +587,40 @@ fn a_stalled_upgrade_does_not_block_another_subscription() {
     );
 }
 
+/// Pendle sends no book after maturity. One quiet matured market must not stop
+/// the others, whether it matures before or while recording.
+#[test]
+fn a_matured_market_does_not_stop_the_recorder() {
+    for seconds_left in [-3600, 3] {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let expiry = (chrono::Utc::now() + chrono::TimeDelta::seconds(seconds_left)).to_rfc3339();
+        let rest = runtime.block_on(serve_json(move |_, _| {
+            let mut market = susde_api_json();
+            market["expiry"] = json!(expiry);
+            (200, market)
+        }));
+        let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        runtime.spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (_socket, _) = accept_room(stream).await;
+            std::future::pending::<()>().await;
+        });
+        with_recorder_env(
+            "pendle_lob_matured",
+            &[json!({"chain_id": 143, "market_address": SUSDE_MARKET})],
+            &[
+                ("PENDLE_LOB_REST_URL", Some(&rest)),
+                ("PENDLE_LOB_WS_URL", Some(&url)),
+                ("PENDLE_LOB_ENABLE_FILLS", Some("false")),
+                ("PENDLE_LOB_SILENCE_SECONDS", Some("5")),
+                ("RUN_SECONDS", Some("8")),
+            ],
+            |_| run_until_done(&runtime, run_from_env).unwrap(),
+        );
+    }
+}
+
 #[test]
 fn heartbeats_cannot_keep_a_stalled_book_alive() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -660,7 +698,10 @@ fn adjacent_notionals_preserve_the_spread_direction() {
                     );
                     assert!(bids[0].price <= asks[0].price);
                 }
-                NormalizedBook::Crossed { .. } => assert_eq!((bid, ask), (high, low)),
+                NormalizedBook::Crossed { bids, asks } => {
+                    assert_eq!((bid, ask), (high, low));
+                    assert_eq!((bids.len(), asks.len()), (1, 1));
+                }
             }
         }
     }
@@ -2011,7 +2052,7 @@ fn multichain_expand_entries_and_resolve_fill_chains_cover_all_nine_chains() {
 
     // Same market_address across all 9 chains with different precision_decimal per chain
     // is allowed; conflicting precision on the same (chain_id, market_address) is refused.
-    let precisions = [-3_i8, -2, -1, 0, 1, 2, 3, -3, 3];
+    let precisions = [0_i8, 1, 2, 3, 0, 1, 2, 3, 3];
     let entries: Vec<RecordedMarket> = monte_venues::pendle_lob::SUPPORTED_CHAINS
         .iter()
         .zip(precisions)

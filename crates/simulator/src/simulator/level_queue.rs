@@ -1190,6 +1190,17 @@ impl LevelBook {
         })
     }
 
+    /// Whether `snapshot` shows exactly the levels held here.
+    pub(super) fn shows(&self, snapshot: &BookSnapshot) -> bool {
+        let same = |side, levels: &[monte_feed::FeedBookLevel]| {
+            let shown = levels.iter().map(|level| (level.price, level.quantity()));
+            self.curve_levels(side)
+                .map(|(key, quantity)| (key.price(), quantity))
+                .eq(shown)
+        };
+        same(Side::Buy, &snapshot.bids) && same(Side::Sell, &snapshot.asks)
+    }
+
     pub(super) fn clear_aggressed(&mut self) {
         self.aggressed.clear();
     }
@@ -1554,7 +1565,7 @@ mod tests {
                 BookUpdate::new(1, Side::Sell, 0.7, 8.0, 10.0),
             ],
             1,
-            1.0,
+            crate::simulator::pendle_amm::CurveChange::Scale(1.0),
         );
         assert_eq!(
             book.next_crossed_level(Side::Sell, 0.3),
@@ -1585,7 +1596,7 @@ mod tests {
                 BookUpdate::new(1, Side::Buy, 0.3, 5.0, 0.0),
             ],
             1,
-            1.0,
+            crate::simulator::pendle_amm::CurveChange::Scale(1.0),
         );
         assert_eq!(book.aggressed_at(best), 4.0);
         book.aggress(best, 1.0);
@@ -1598,7 +1609,7 @@ mod tests {
                 BookUpdate::new(2, Side::Buy, 0.3, 0.0, 5.0),
             ],
             2,
-            1.0,
+            crate::simulator::pendle_amm::CurveChange::Scale(1.0),
         );
         assert_eq!(book.aggressed_at(best), 4.0);
         assert_eq!(book.aggressed_at(next), 4.0);

@@ -12,12 +12,12 @@
 //! - invalidate the simulated book as soon as simulated time reaches maturity,
 //!   even without a subsequent snapshot; and
 //! - project consumed levels at constant implied rate for unclassified updates.
-//!   Tagged swaps skip projection. Repricing, Mint and Burn carry consumption
-//!   in cumulative token quantities independent of delivery latency.
+//!   Tagged swaps, repricing, Mint and Burn carry consumption in cumulative
+//!   token quantities independent of delivery latency.
 
 use super::pendle_lob::{PendleLobKind, parse_pendle_instrument};
 use super::{LevelBook, LevelKey};
-use crate::util::{QTY_EPSILON, side_rank};
+use crate::util::{QTY_EPSILON, limit_price_crosses_resting, side_rank};
 use monte_core::{InstrumentId, Side, Timestamp};
 use monte_feed::BookUpdate;
 use std::{collections::BTreeSet, ops::Range};
@@ -140,6 +140,19 @@ impl CurveSide {
         self.slice_ends.drain(visible..visible + covered);
     }
 
+    /// Another swap took `taken` from the front of this side, or put quantity
+    /// back there when negative. Our consumption keeps its place on the curve:
+    /// what the swap took of it is gone, what it put back is fresh.
+    fn advance(&mut self, taken: f64) {
+        self.consumed.retain_mut(|range| {
+            range.start = (range.start - taken).max(0.0);
+            range.end -= taken;
+            range.end - range.start > QTY_EPSILON
+        });
+        // Levels are drawn again from the new price.
+        self.slice_ends.clear();
+    }
+
     fn resize(&mut self, scale: f64) {
         resize_consumption(&mut self.consumed, &self.slice_ends, scale);
         for end in &mut self.slice_ends {
@@ -177,6 +190,77 @@ fn resize_consumption(ranges: &mut Vec<Range<f64>>, slice_ends: &[f64], scale: f
     *ranges = resized;
 }
 
+/// How a tagged pool event moves the curve under our consumption.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CurveChange {
+    /// A redraw, a Mint or a Burn scales quantities.
+    Scale(f64),
+    /// Another swap took this much of the asks, and gave it to the bids.
+    Swap { asks_taken: f64 },
+}
+
+/// What one swap has taken so far.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct SwapProgress {
+    quantity: f64,
+    cost: f64,
+}
+
+impl SwapProgress {
+    /// The next level this swap takes, with its quantity and price.
+    ///
+    /// The drawn levels split the cost of one swap starting from the pool as
+    /// it stands. The contract charges a whole swap at the average price at
+    /// its end, so a swap of `q` after `c` already taken costs `q * P(c + q)`,
+    /// where `P(x)` is the average price of the first `x` tokens. Walking the
+    /// remaining levels instead would charge `c * (P(c + q) - P(c))` too much.
+    pub(super) fn next_level(
+        &mut self,
+        book: &LevelBook,
+        side: Side,
+        limit: f64,
+        remaining: f64,
+    ) -> Option<(LevelKey, f64, f64)> {
+        let resting = match side {
+            Side::Buy => Side::Sell,
+            Side::Sell => Side::Buy,
+        };
+        let (mut start, mut cost) = (0.0, 0.0);
+        for (key, size) in book.curve_levels(resting) {
+            let taken = book.aggressed_at(key);
+            if size - taken <= QTY_EPSILON {
+                start += size;
+                cost += size * key.price();
+                continue;
+            }
+            let quantity = (size - taken).min(remaining);
+            let end = start + taken + quantity;
+            let total = self.quantity + quantity;
+            let level = key.price();
+            // The limit stops at the same level as before, so repeating an
+            // exhausted order still fills nothing.
+            if !limit_price_crosses_resting(side, limit, level) {
+                return None;
+            }
+            // Nothing was taken before this swap, so the level price is exact.
+            let price = if end - total <= QTY_EPSILON {
+                level
+            } else {
+                let average = (cost + (end - start) * level) / end;
+                let price = (total * average - self.cost) / quantity;
+                match side {
+                    Side::Buy => price.min(level),
+                    Side::Sell => price.max(level),
+                }
+            };
+            self.quantity = total;
+            self.cost += quantity * price;
+            return Some((key, quantity, price));
+        }
+        None
+    }
+}
+
 /// Live per-simulator state for `PENDLE.*` AMM books.
 #[derive(Clone, Debug, Default)]
 pub(super) struct PendleAmmState {
@@ -199,7 +283,7 @@ impl PendleAmmState {
         timestamp: Timestamp,
         changes: &[BookUpdate],
         pricing_ts: Timestamp,
-        scale: f64,
+        change: CurveChange,
     ) {
         for side in [Side::Buy, Side::Sell] {
             let curve = &mut self.sides[side_rank(side) as usize];
@@ -215,8 +299,13 @@ impl PendleAmmState {
             }
             // A fee change can hide a boundary before the first simulated fill.
             curve.remember_slices(book.curve_levels(side).map(|(_, qty)| qty));
-            if scale != 1.0 {
-                curve.resize(scale);
+            match change {
+                CurveChange::Scale(1.0) => {}
+                CurveChange::Scale(scale) => curve.resize(scale),
+                CurveChange::Swap { asks_taken } => curve.advance(match side {
+                    Side::Buy => -asks_taken,
+                    Side::Sell => asks_taken,
+                }),
             }
         }
         book.clear_aggressed();

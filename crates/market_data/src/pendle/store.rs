@@ -47,6 +47,8 @@ pub(crate) struct StoredEvent {
     pub py_index: Option<String>,
     #[serde(default)]
     pub is_yt_trade: bool,
+    #[serde(default)]
+    pub yt_amount: Option<String>,
     pub received_timestamp_ns: Option<i64>,
 }
 
@@ -85,6 +87,7 @@ pub(crate) fn to_stored_event(event: &PendleEvent, ctx: &EventContext) -> Result
         last_ln_implied_rate: None,
         py_index: None,
         is_yt_trade: false,
+        yt_amount: None,
         received_timestamp_ns: None,
     };
     Ok(match event {
@@ -97,6 +100,7 @@ pub(crate) fn to_stored_event(event: &PendleEvent, ctx: &EventContext) -> Result
             net_sy_to_reserve,
             last_ln_implied_rate,
             is_yt_trade,
+            yt_amount,
         } => StoredEvent {
             event_type: StoredEventType::Swap,
             caller: Some(caller.clone()),
@@ -107,6 +111,7 @@ pub(crate) fn to_stored_event(event: &PendleEvent, ctx: &EventContext) -> Result
             net_sy_to_reserve: Some(net_sy_to_reserve.to_string()),
             last_ln_implied_rate: last_ln_implied_rate.map(|r| r.to_string()),
             is_yt_trade: *is_yt_trade,
+            yt_amount: yt_amount.map(|amount| amount.to_string()),
             ..base
         },
         PendleEvent::Mint {
@@ -199,6 +204,7 @@ pub(crate) fn from_stored_event(row: &StoredEvent) -> Result<(PendleEvent, Event
             net_sy_to_reserve: req_u128(&row.net_sy_to_reserve, "netSyToReserve")?,
             last_ln_implied_rate: opt_u128(&row.last_ln_implied_rate, "lastLnImpliedRate")?,
             is_yt_trade: row.is_yt_trade,
+            yt_amount: opt_u128(&row.yt_amount, "ytAmount")?,
         },
         StoredEventType::Mint => PendleEvent::Mint {
             receiver: row.caller.clone().unwrap_or_default(),
@@ -309,6 +315,7 @@ mod tests {
             net_sy_to_reserve: 283_900_000_000_000_000,
             last_ln_implied_rate: Some(48_498_295_276_769_233),
             is_yt_trade: true,
+            yt_amount: Some(2_000_000_000_000_000_000_000),
         };
         let row = to_stored_event(&event, &ctx).unwrap();
         let val = apache_avro::to_value(&row)

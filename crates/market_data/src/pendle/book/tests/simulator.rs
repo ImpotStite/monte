@@ -87,6 +87,7 @@ fn small_swap_replaces_consumed_asks_even_without_a_trade_print() {
             net_sy_to_reserve: 140_000_000_000_000_000,
             last_ln_implied_rate: Some((libm::log1p(0.12010437) * 1e18) as u128),
             is_yt_trade,
+            yt_amount: None,
         };
         let updates = book.apply(&swap, &ctx).unwrap();
         assert_eq!(
@@ -692,4 +693,191 @@ fn snapshot_burn_allows_one_raw_unit_of_reserve_rounding() {
     );
 }
 
+/// A swap moves the curve by its size. It does not refill what we took.
+#[test]
+fn dust_swaps_do_not_replenish_the_pool() {
+    let s = monad_susde_state();
+    let mut book = PendlePoolBook::new(pt_market(), s.clone(), TS_NS);
+    let b0 = book.book_snapshot(TS_NS);
+    let mut sim = OrderBookExchangeSimulator::new(
+        b0.instrument.clone(),
+        OrderBookExchangeSimulatorConfig::new(0, 0),
+    );
+    sim.on_book_snapshot(&b0);
+    let n = 20;
+    let q: f64 = b0.asks[..n].iter().map(|l| l.quantity()).sum();
+    let lim = b0.asks[n - 1].price;
+    let mut tot = ioc(Side::Buy, &mut sim, &b0, "a", lim, q);
+    let once = tot;
+    for k in 1..=10u64 {
+        let now = TS_NS + k * 1_000_000_000;
+        let comp = crate::pendle::math::pre_compute(book.pool(), 18, now / 1_000_000_000).unwrap();
+        let sy = calc_pt_trade(&comp, -1.0).unwrap().net_sy_to_account;
+        let new_ln = {
+            let c = &comp;
+            let p = (c.total_pt + 1.0) / (c.total_pt + c.total_asset - sy * c.py_index + 1.0);
+            let e = libm::log(p / (1.0 - p)) / c.rate_scalar + c.rate_anchor;
+            libm::log(e) * 31_536_000.0 / c.time_to_expiry
+        };
+        let ev = PendleEvent::Swap {
+            caller: "0x8".into(),
+            receiver: "0x8".into(),
+            net_pt_out: -WAD,
+            net_sy_out: (sy * 1e18) as i128,
+            net_sy_fee: 0,
+            net_sy_to_reserve: 0,
+            last_ln_implied_rate: Some((new_ln * 1e18) as u128),
+            is_yt_trade: false,
+            yt_amount: None,
+        };
+        let ctx = EventContext {
+            timestamp_ns: now,
+            block_number: k,
+            transaction_index: 0,
+            log_index: 0,
+            transaction_hash: "0x1".into(),
+        };
+        for u in book.apply(&ev, &ctx).unwrap() {
+            sim.on_market_data_update(&u);
+        }
+        let b = book.book_snapshot(now);
+        tot += ioc(Side::Buy, &mut sim, &b, &format!("b{k}"), lim, q);
+    }
+    assert!(tot < 1.05 * once, "bought {tot} from levels holding {q}");
+}
+
+/// The contract charges each swap at the pool the previous one left. The
+/// remaining levels alone would charge a repeat buyer much more.
+#[test]
+fn repeated_swaps_cost_what_the_contract_charges() {
+    use rand::{Rng, SeedableRng, rngs::StdRng};
+    let mut rng = StdRng::seed_from_u64(11);
+    let mut checked = 0;
+    let mut worst: f64 = 0.0;
+    for _ in 0..500 {
+        let base = balanced_pool();
+        let state = PendlePoolState {
+            total_pt: rng.random_range(200_000..2_000_000) * WAD,
+            scalar_root: rng.random_range(20..120) * WAD,
+            last_ln_implied_rate: rng.random_range(60_000_000_000_000_000..250_000_000_000_000_000),
+            ..base
+        };
+        let t = (state.expiry - rng.random_range(10..300) * 86_400) * 1_000_000_000;
+        for market in [pt_market(), yt_market()] {
+            let is_yt = market.token_kind == PendleTokenKind::Yt;
+            let book = PendlePoolBook::new(market, state.clone(), t);
+            let snapshot = book.book_snapshot(t);
+            for side in [Side::Buy, Side::Sell] {
+                let (levels, limit) = match side {
+                    Side::Buy => (&snapshot.asks, 0.999_999),
+                    Side::Sell => (&snapshot.bids, 0.000_001),
+                };
+                let depth: f64 = levels.iter().map(|l| l.quantity()).sum();
+                let mut sim = OrderBookExchangeSimulator::new(
+                    snapshot.instrument.clone(),
+                    OrderBookExchangeSimulatorConfig::new(0, 0),
+                );
+                sim.on_book_snapshot(&snapshot);
+                let mut pool = state.clone();
+                let best = levels[0].price;
+                for swap in 0..4 {
+                    let quantity = depth * rng.random_range(0.02..0.1);
+                    let sells_pt = (side == Side::Sell) != is_yt;
+                    let net_pt = if sells_pt { -quantity } else { quantity };
+                    let comp =
+                        crate::pendle::math::pre_compute(&pool, 18, t / 1_000_000_000).unwrap();
+                    let Some(quote) = calc_pt_trade(&comp, net_pt) else {
+                        break;
+                    };
+                    let pt_price = quote.net_asset_to_account.abs() / quantity;
+                    let exact = if is_yt { 1.0 - pt_price } else { pt_price };
+                    let before = sim.fill_log().len();
+                    let filled = ioc(
+                        side,
+                        &mut sim,
+                        &snapshot,
+                        &format!("{swap}"),
+                        limit,
+                        quantity,
+                    );
+                    assert!((filled - quantity).abs() < 1e-6);
+                    let paid: f64 = sim.fill_log()[before..]
+                        .iter()
+                        .map(|fill| fill.price * fill.quantity)
+                        .sum();
+                    // Compare with how far the price moved since the start.
+                    let moved = (exact - best).abs().max(1e-5);
+                    let error = (paid / quantity - exact).abs() / moved;
+                    if swap > 0 {
+                        worst = worst.max(error);
+                    } else {
+                        assert!(error < 0.02, "{error}");
+                    }
+                    checked += 1;
+
+                    // `MarketMathCore._setNewMarketStateTrade`, without a reserve fee.
+                    let total_pt = comp.total_pt - net_pt;
+                    let total_asset = comp.total_asset - quote.net_asset_to_account;
+                    let rate =
+                        libm::log(total_pt / total_asset) / comp.rate_scalar + comp.rate_anchor;
+                    let ln_rate = libm::log(rate) * 31_536_000.0 / comp.time_to_expiry;
+                    pool.apply_swap(
+                        (net_pt * 1e18) as i128,
+                        (quote.net_sy_to_account * 1e18) as i128,
+                        0,
+                        Some((ln_rate * 1e18) as u128),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+    assert!(checked > 5_000, "{checked}");
+    // Pendle's reserves also move a little with each swap, which the drawn
+    // levels cannot show. The levels alone would miss by 125%.
+    assert!(worst < 0.15, "{worst}");
+}
+
+#[test]
+fn recorder_snapshot_keeps_hidden_consumption() {
+    let mut state = monad_susde_state();
+    state.last_ln_implied_rate = state.ln_fee_rate_root + 3_000_000_000_000;
+    let t = TS_NS / 60_000_000_000 * 60_000_000_000;
+    for snap in [false, true] {
+        let mut book = PendlePoolBook::new(pt_market(), state.clone(), t);
+        let b0 = book.book_snapshot(t);
+        let mut sim = OrderBookExchangeSimulator::new(
+            b0.instrument.clone(),
+            OrderBookExchangeSimulatorConfig::new(0, 0),
+        );
+        sim.on_book_snapshot(&b0);
+        let q = b0.asks[0].quantity();
+        let first = ioc(Side::Buy, &mut sim, &b0, "a", b0.asks[0].price, q);
+        let mut hi = state.clone();
+        hi.ln_fee_rate_root *= 2;
+        sim.on_market_data_update(&book.refresh(hi, t + 60_000_000_000, 1).unwrap());
+        if snap {
+            let mut s = book.book_snapshot(t + 60_000_000_001);
+            s.timestamp = t + 60_000_000_001;
+            sim.on_market_data_update(&MarketDataUpdate::recorder_book_snapshot(s));
+        }
+        let now = t + 120_000_000_000;
+        sim.on_market_data_update(&book.refresh(state.clone(), now, 2).unwrap());
+        let b1 = book.book_snapshot(now);
+        let again = ioc(
+            Side::Buy,
+            &mut sim,
+            &b1,
+            "b",
+            b1.asks[0].price,
+            b1.asks[0].quantity(),
+        );
+        assert!(
+            again < 1e-6,
+            "snapshot={snap}: took {first}, refilled {again}"
+        );
+    }
+}
+
 mod differential;
+mod differential_sell;
