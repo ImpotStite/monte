@@ -243,6 +243,7 @@ impl OrderBookExchangeSimulator {
     /// the message did not move reads as it did, and moves nothing.
     pub(super) fn update_level_queues(&mut self, timestamp: Timestamp, batch: Option<Timestamp>) {
         let exponent = self.config.level_cancel_ahead_exponent;
+        let same_rate_queue = self.config.pendle_same_rate_queue;
         for order in self.live_orders.values_mut() {
             let Some(position) = order.level_queue.as_mut() else {
                 continue;
@@ -263,8 +264,14 @@ impl OrderBookExchangeSimulator {
                         order.pendle_rate = Some(rest);
                     }
                     order.queue_price = rest.key;
-                    self.pendle_lob
-                        .queue_depth(&self.level_book, model, order.side, rest)
+                    let depth =
+                        self.pendle_lob
+                            .queue_depth(&self.level_book, model, order.side, rest)?;
+                    if *position == LevelQueuePosition::OutOfView {
+                        *position =
+                            LevelQueuePosition::joining_pendle(Some(depth), same_rate_queue);
+                    }
+                    Some(depth)
                 })
             } else {
                 self.level_book

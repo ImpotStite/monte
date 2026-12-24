@@ -318,6 +318,12 @@ class StrategySimulationTests(unittest.TestCase):
         )
         self.assertEqual(
             SimulatorConfig(
+                "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C", 0, 0, pendle_same_rate_queue="front"
+            ).to_dict()["pendle_same_rate_queue"],
+            "front",
+        )
+        self.assertEqual(
+            SimulatorConfig(
                 "BYBIT.BTCUSDTP", 0, 0, clock="venue", response_latency_ms=5
             ).to_dict(),
             {

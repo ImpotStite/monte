@@ -96,6 +96,18 @@ impl SubmitLatency {
     }
 }
 
+/// Where an order of ours joins a PENDLELOB level that others already quote at
+/// the same rate. Pendle publishes no rule for that choice, so the two places
+/// bound the result. See `docs/concepts/simulator-fill-model/level-venues.md`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PendleSameRateQueue {
+    /// Behind everything the level shows: the fewest fills.
+    #[default]
+    Behind,
+    /// Ahead of everything the level shows: the most fills.
+    Front,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OrderBookExchangeSimulatorConfig {
     pub kraken_futures: Option<KrakenFuturesRules>,
@@ -107,6 +119,9 @@ pub struct OrderBookExchangeSimulatorConfig {
     /// cancels evenly through the queue; above 1 puts them toward the back.
     /// See `docs/concepts/simulator-fill-model/level-venues.md`.
     pub level_cancel_ahead_exponent: f64,
+    /// PENDLELOB only: where an order joins a level at its own rate. Setting
+    /// `Front` on any other venue is rejected.
+    pub pendle_same_rate_queue: PendleSameRateQueue,
     /// The fees each fill pays.
     pub fees: FeeBps,
     pub clock: SimulatorClock,
@@ -191,6 +206,7 @@ impl OrderBookExchangeSimulatorConfig {
             cancel_latency_ms,
             fill_delta_vs_md_ms: 0,
             level_cancel_ahead_exponent: DEFAULT_LEVEL_CANCEL_AHEAD_EXPONENT,
+            pendle_same_rate_queue: PendleSameRateQueue::Behind,
             fees: FeeBps::ZERO,
             clock: SimulatorClock::Receive,
             response_latency_ms: 0,
@@ -215,6 +231,11 @@ impl OrderBookExchangeSimulatorConfig {
 
     pub fn with_level_cancel_ahead_exponent(mut self, exponent: f64) -> Self {
         self.level_cancel_ahead_exponent = exponent;
+        self
+    }
+
+    pub fn with_pendle_same_rate_queue(mut self, queue: PendleSameRateQueue) -> Self {
+        self.pendle_same_rate_queue = queue;
         self
     }
 

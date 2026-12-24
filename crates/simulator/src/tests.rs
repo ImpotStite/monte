@@ -7071,6 +7071,96 @@ mod pendle_lob_priority {
         }
     }
 
+    fn simulator_joining(queue: PendleSameRateQueue) -> OrderBookExchangeSimulator {
+        OrderBookExchangeSimulator::new(
+            PT,
+            OrderBookExchangeSimulatorConfig::new(0, 0)
+                .with_fees(monte_execution::FeeBps::new(0.0, 5.0).unwrap())
+                .with_pendle_same_rate_queue(queue),
+        )
+    }
+
+    /// Pendle publishes no rule for orders at one rate, so a taker of 50 from a
+    /// level of 1,000 either misses ours or fills it.
+    #[test]
+    fn an_order_joins_its_rate_behind_or_in_front_as_configured() {
+        for (queue, filled) in [
+            (PendleSameRateQueue::Behind, 0.0),
+            (PendleSameRateQueue::Front, 50.0),
+        ] {
+            let mut sim = simulator_joining(queue);
+            image(&mut sim, T, 0.9946, 0.99475);
+            join(&mut sim, T + 1, "ours", 0.9946);
+            // The level growing or shrinking leaves an order in front there.
+            for (at, size) in [(1, 1500.0), (2, 800.0)] {
+                sim.on_book_snapshot(&BookSnapshot {
+                    instrument: InstrumentId::from(PT),
+                    timestamp: T + at * SEC,
+                    bids: vec![monte_core::BookLevel::new(0.9946, size).into()],
+                    asks: vec![monte_core::BookLevel::new(0.99475, 50.0).into()],
+                    curves: None,
+                });
+            }
+            sell(&mut sim, T + 3 * SEC, 0.9946);
+            let total: f64 = fills(&mut sim).iter().map(|(_, quantity)| quantity).sum();
+            assert_eq!(total, filled, "{queue:?}");
+        }
+        assert_eq!(
+            OrderBookExchangeSimulatorConfig::new(0, 0).pendle_same_rate_queue,
+            PendleSameRateQueue::Behind
+        );
+    }
+
+    #[test]
+    fn an_order_joins_a_level_that_comes_into_view_as_configured() {
+        for (queue, filled) in [
+            (PendleSameRateQueue::Behind, 0.0),
+            (PendleSameRateQueue::Front, 50.0),
+        ] {
+            let mut sim = simulator_joining(queue);
+            image(&mut sim, T, 0.9946, 0.99475);
+            // The feed is lost, so nothing is known about the level.
+            sim.on_book_snapshot(&BookSnapshot {
+                instrument: InstrumentId::from(PT),
+                timestamp: T + 1,
+                bids: vec![],
+                asks: vec![],
+                curves: None,
+            });
+            join(&mut sim, T + 2, "ours", 0.9946);
+            image(&mut sim, T + SEC, 0.9946, 0.99475);
+            sell(&mut sim, T + 2 * SEC, 0.9946);
+            let total: f64 = fills(&mut sim).iter().map(|(_, quantity)| quantity).sum();
+            assert_eq!(total, filled, "{queue:?}");
+        }
+    }
+
+    /// Only the place at one rate is in doubt: a better rate always goes first.
+    #[test]
+    fn control_an_order_in_front_still_waits_for_better_rates_and_older_orders_of_ours() {
+        let mut sim = simulator_joining(PendleSameRateQueue::Front);
+        image(&mut sim, T, 0.9946, 0.99475);
+        join(&mut sim, T + 1, "worse", 0.9945);
+        join(&mut sim, T + 2, "first", 0.9946);
+        join(&mut sim, T + 3, "second", 0.9946);
+        sell(&mut sim, T + SEC, 0.9946);
+        assert_eq!(fills(&mut sim), [(InternalOrderId::from("first"), 50.0)]);
+        sell(&mut sim, T + 2 * SEC, 0.9946);
+        assert_eq!(fills(&mut sim), [(InternalOrderId::from("second"), 50.0)]);
+        sell(&mut sim, T + 3 * SEC, 0.9946);
+        assert!(fills(&mut sim).is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "pendle_same_rate_queue is only supported on PENDLELOB")]
+    fn pendle_same_rate_queue_is_refused_elsewhere() {
+        let _ = OrderBookExchangeSimulator::new(
+            "KRAKEN.BTCUSDP",
+            OrderBookExchangeSimulatorConfig::new(0, 0)
+                .with_pendle_same_rate_queue(PendleSameRateQueue::Front),
+        );
+    }
+
     /// An IOC stands for a call to the router, so it takes the book at once.
     #[test]
     fn control_an_ioc_through_the_book_takes_it() {

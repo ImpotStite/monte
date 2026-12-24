@@ -349,11 +349,18 @@ to the shared level-image queue engine:
 - **Trade pricing and priority:** Replay schedules trades on receive time. The simulator uses the recorded block time to recover trade APY, falling back to receive time for older rows. Within a bucket, it projects resting limits to the trade clock. A print belongs to the level nearest its price once both are at the same time, allowing for the contract's rounding to a token unit on small trades. Only marketable orders fill, best price first and FIFO at equal prices.
 - **Queue depth and refreshes:** Each snapshot replaces the full book, including
   omitted levels beyond the deepest displayed price. Orders join behind public
-  quantity at their exact price. A print clears better depth and consumes up to
-  its size at the printed price. A print outside an order’s limit leaves its
-  queue unchanged. When the pricing clock changes, the simulator matches
+  quantity at their exact price, or ahead of it as the next item describes. A
+  print clears better depth and consumes up to its size at the printed price. A
+  print outside an order’s limit leaves its queue unchanged. When the pricing clock changes, the simulator matches
   unchanged and projected prices first. If the remaining slice counts agree
   within a bucket, it pairs them in price order to allow for clock uncertainty.
+- **Place at one rate:** Pendle's contract fills whatever orders the taker
+  passes, and Pendle publishes no rule for how its API picks between makers at
+  the same rate. `pendle_same_rate_queue` sets where our order joins: `"behind"`
+  (the default) all the quantity its level shows, or in `"front"` of it. Run both to
+  bound the result: the first fills least and the second most. Levels at better
+  rates and our own older orders go first either way. Pendle shows one level per
+  `0.001%` of APY, so makers within that step count as one rate.
 - **Monotonic canonical key:** the bucket maps to `1 / (1 + apy_q)` on `PT`
   and `apy_q / (1 + apy_q)` on `YT`, strictly preserving price ordering in
   `(0, 1)` on both sides while keeping `LevelBook` invariant across clock

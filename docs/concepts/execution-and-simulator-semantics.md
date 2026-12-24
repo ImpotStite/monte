@@ -105,6 +105,7 @@ delay, after applying any venue speed bumps. There is no separate modify setting
 | `cancel_latency_ms` | required | Delay for a cancel. With shared timing only, Lighter adds its tier’s cancel speed bump. |
 | `fill_delta_vs_md_ms` | `0` | Shift of the fill response timestamp relative to the market-data event that caused the fill. May be negative. |
 | `level_cancel_ahead_exponent` | `2` | On a level venue, the share of a level's cancel taken from ahead of a simulated order is `(ahead / level) ^ exponent`. See [fills](#submit-cancel-modify-and-fill-behavior). |
+| `pendle_same_rate_queue` | `"behind"` (PENDLELOB only) | Where an order joins the level at its own rate: `"behind"` all the quantity shown, or in `"front"` of it. Pendle publishes no rule for that choice, so the two bound the result. See [Level Venues](simulator-fill-model/level-venues.md). |
 | `clock` | `"receive"` | The clock the simulator matches on: `"receive"`, the recorder's receive time, or `"venue"`, the venue's own time. See [Venue Time](#venue-time). |
 | `response_latency_ms` | `0` | Venue time only: delay from the venue stamping a response (an ack, reject, cancel response, or fill) to the Strategy receiving it. |
 | `account_type` | `"premium"` (Lighter only) | Sets the default fee tier and automatic speed bumps. Explicit ALO and non-ALO timings already include speed bumps. |

@@ -31,6 +31,10 @@ class SimulatorConfig:
     # On a level venue, the share of a level's cancel that was ahead of an
     # order is (ahead / level) ** exponent; None keeps the simulator's 2.
     level_cancel_ahead_exponent: float | None = None
+    # PENDLELOB only: whether an order joins "behind" (default) or in "front" of
+    # the orders already resting at its rate. Pendle publishes no rule for that
+    # choice; the two bound the result.
+    pendle_same_rate_queue: Literal["behind", "front"] | None = None
     # "receive" matches on the recorder's receive time, as the strategy runs.
     # "venue" matches on the venue's own time on each update: request
     # latencies then run to the venue stamping the request, and each response
@@ -88,6 +92,8 @@ class SimulatorConfig:
                 payload[name] = value
         if self.level_cancel_ahead_exponent is not None:
             payload["level_cancel_ahead_exponent"] = self.level_cancel_ahead_exponent
+        if self.pendle_same_rate_queue is not None:
+            payload["pendle_same_rate_queue"] = self.pendle_same_rate_queue
         if self.clock != "receive":
             payload["clock"] = self.clock
         if self.response_latency_ms:
