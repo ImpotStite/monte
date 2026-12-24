@@ -24,6 +24,16 @@ use std::path::Path;
 /// covered. The recorder and its backfills store one every minute.
 const MAX_INDEX_GAP_NS: i64 = 3_600_000_000_000;
 
+/// One archived `pyIndex`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Reading {
+    /// When replay sees it.
+    at: i64,
+    /// When the chain had it. A snapshot holds the last block before `at`.
+    block: i64,
+    index: u128,
+}
+
 /// The token kind and maturity of a `PENDLE` or `PENDLELOB` instrument, from
 /// its ID (`<venue>.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>`). `None`
 /// for any other instrument.
@@ -52,7 +62,8 @@ fn chain_and_symbol(instrument: &InstrumentId) -> Option<(&str, &str)> {
 
 /// The interest one `YT` earns in `[start_ns, end_ns)`, before Pendle's fee:
 /// each time `pyIndex` rose and by what fraction. Accrual ends at maturity, on
-/// the first index read from then on, as `PostExpiryData.firstPYIndex` does.
+/// the index of the first later call, as `PostExpiryData.firstPYIndex` does
+/// (see [`settle_at_maturity`]).
 ///
 /// A `PENDLELOB` archive does not store `pyIndex`, so both venues read it from
 /// the market's `PENDLE` archive, whichever of its two tokens was recorded.
@@ -73,12 +84,13 @@ pub fn yt_interest(
             .or_else(|_| resolve_archived_market(root, &pt.as_str().into()))?;
         let (start, end) = (i64::try_from(start_ns)?, i64::try_from(end_ns)?);
         let maturity = i64::try_from(maturity)?;
-        if maturity >= end {
-            return index_rises(read_index(root, &market, start, end)?, start, end);
-        }
-        let mut readings = read_index(root, &market, start, maturity + MAX_INDEX_GAP_NS)?;
-        settle_at_maturity(&mut readings, maturity);
-        index_rises(readings, start, maturity)
+        let read_until = if maturity < end {
+            maturity + MAX_INDEX_GAP_NS
+        } else {
+            end
+        };
+        let readings = read_index(root, &market, start, read_until)?;
+        interest_between(readings, start, end, maturity)
     };
     read().with_context(|| {
         format!(
@@ -89,6 +101,26 @@ pub fn yt_interest(
     })
 }
 
+/// The rises of `readings` (oldest first) that a position earns in
+/// `[start_ns, end_ns)`.
+fn interest_between(
+    mut readings: Vec<Reading>,
+    start_ns: i64,
+    end_ns: i64,
+    maturity: i64,
+) -> Result<Vec<(Timestamp, f64)>> {
+    // Before settling, which moves the last reading.
+    ensure_covered(
+        &readings,
+        start_ns,
+        end_ns.min(maturity.saturating_add(MAX_INDEX_GAP_NS)),
+    )?;
+    if maturity < end_ns {
+        readings = settle_at_maturity(readings, maturity);
+    }
+    index_rises(readings, start_ns)
+}
+
 /// Every archived `pyIndex` from the last snapshot at or before `start_ns` up
 /// to `end_ns`, on the clock replay runs on, oldest first.
 fn read_index(
@@ -96,7 +128,7 @@ fn read_index(
     market: &PendleMarket,
     start_ns: i64,
     end_ns: i64,
-) -> Result<Vec<(i64, u128)>> {
+) -> Result<Vec<Reading>> {
     let from = start_ns - MAX_INDEX_GAP_NS;
     let mut readings = Vec::new();
     for path in discover_avro_files(&snapshot_root(root, market), from, end_ns)? {
@@ -106,63 +138,82 @@ fn read_index(
             ..
         } in read_snapshots(&path)?
         {
-            readings.push((snapshot_timestamp_ns, py_index.parse()?));
+            readings.push(Reading {
+                at: snapshot_timestamp_ns,
+                block: snapshot_timestamp_ns - 1,
+                index: py_index.parse()?,
+            });
         }
     }
     for path in discover_avro_files(&incremental_root(root, market), from, end_ns)? {
         crate::avro_decode::read_rows(&path, |row: StoredEvent| {
             if let Some(index) = &row.py_index {
-                let timestamp = row.received_timestamp_ns.unwrap_or(row.timestamp_ns);
-                readings.push((timestamp, index.parse()?));
+                readings.push(Reading {
+                    at: row.received_timestamp_ns.unwrap_or(row.timestamp_ns),
+                    block: row.timestamp_ns,
+                    index: index.parse()?,
+                });
             }
             Ok(())
         })?;
     }
-    readings.retain(|(timestamp, _)| (from..end_ns).contains(timestamp));
+    readings.retain(|reading| (from..end_ns).contains(&reading.at));
     readings.sort_unstable();
     Ok(readings)
 }
 
-/// Move the first of `readings` (oldest first) from `maturity` on to
-/// `maturity`, and drop the later ones.
-fn settle_at_maturity(readings: &mut Vec<(i64, u128)>, maturity: i64) {
-    let after = readings.partition_point(|(timestamp, _)| *timestamp < maturity);
-    readings.truncate(after + 1);
-    if let Some(last) = readings.get_mut(after) {
-        last.0 = maturity;
+/// End `readings` (oldest first) at `maturity`: keep those of earlier blocks,
+/// then the first higher index of a later one.
+///
+/// The contract settles on the first call from maturity on. The archive only
+/// holds calls that moved the index, so an unchanged reading does not show
+/// that the call has happened.
+fn settle_at_maturity(readings: Vec<Reading>, maturity: i64) -> Vec<Reading> {
+    let (mut settled, after): (Vec<_>, Vec<_>) = readings
+        .into_iter()
+        .partition(|reading| reading.block < maturity);
+    let index = settled.iter().map(|reading| reading.index).max();
+    settled.extend(
+        after
+            .into_iter()
+            .find(|reading| Some(reading.index) > index),
+    );
+    for reading in &mut settled {
+        reading.at = reading.at.min(maturity);
     }
+    settled
 }
 
-/// The rises of `readings` (oldest first) after `start_ns`, once they are
-/// known to cover `[start_ns, end_ns)` without a gap.
-fn index_rises(
-    readings: Vec<(i64, u128)>,
-    start_ns: i64,
-    end_ns: i64,
-) -> Result<Vec<(Timestamp, f64)>> {
+/// The rises of `readings` (oldest first) after `start_ns`.
+fn index_rises(readings: Vec<Reading>, start_ns: i64) -> Result<Vec<(Timestamp, f64)>> {
     let mut rises = Vec::new();
-    let mut index = 0_u128;
-    let mut covered = None;
-    for (timestamp, reading) in readings {
-        ensure!(reading > 0, "pyIndex is zero at {timestamp}");
-        if timestamp > start_ns {
-            let last = covered.context("no reading in the hour before the start")?;
-            ensure_no_gap(last, timestamp)?;
-            // Snapshots and events run on slightly different clocks, so an
-            // older index can follow a newer one. The index itself never falls.
-            if reading > index {
-                let fraction = (reading - index) as f64 / index as f64;
-                rises.push((u64::try_from(timestamp)?, fraction));
-            }
+    let mut highest = 0_u128;
+    for Reading { at, index, .. } in readings {
+        ensure!(index > 0, "pyIndex is zero at {at}");
+        // Snapshots and events run on slightly different clocks, so an older
+        // index can follow a newer one. The index itself never falls.
+        if at > start_ns && index > highest {
+            let fraction = (index - highest) as f64 / highest as f64;
+            rises.push((u64::try_from(at)?, fraction));
         }
-        index = index.max(reading);
-        covered = Some(timestamp);
+        highest = highest.max(index);
     }
-    ensure_no_gap(
-        covered.context("no reading in the hour before the start")?,
-        end_ns,
-    )?;
     Ok(rises)
+}
+
+/// Check that `readings` (oldest first) cover `[start_ns, end_ns)` without a
+/// gap.
+fn ensure_covered(readings: &[Reading], start_ns: i64, end_ns: i64) -> Result<()> {
+    let first = readings.partition_point(|reading| reading.at <= start_ns);
+    let mut covered = first
+        .checked_sub(1)
+        .map(|last| readings[last].at)
+        .context("no reading in the hour before the start")?;
+    for reading in &readings[first..] {
+        ensure_no_gap(covered, reading.at)?;
+        covered = reading.at;
+    }
+    ensure_no_gap(covered, end_ns)
 }
 
 fn ensure_no_gap(from: i64, to: i64) -> Result<()> {
@@ -179,6 +230,16 @@ mod tests {
 
     const HOUR: i64 = 3_600_000_000_000;
     const ONE: u128 = 1_000_000_000_000_000_000;
+
+    /// Snapshots of `readings`: when, and which index.
+    fn snapshots(readings: &[(i64, u128)]) -> Vec<Reading> {
+        let snapshot = |&(at, index)| Reading {
+            at,
+            block: at - 1,
+            index,
+        };
+        readings.iter().map(snapshot).collect()
+    }
 
     #[test]
     fn maturity_and_token_come_from_the_instrument_id() {
@@ -203,29 +264,39 @@ mod tests {
 
     #[test]
     fn rises_after_the_start_compound_to_the_whole_move() {
-        let readings = vec![
+        let readings = snapshots(&[
             (-60, ONE * 11 / 10),
             (0, ONE * 12 / 10), // before the position: not earned
             (10, ONE * 12 / 10),
             (20, ONE * 1203 / 1000),
             (21, ONE * 12 / 10), // a late, older reading is not a fall
             (30, ONE * 1206 / 1000),
-        ];
-        let rises = index_rises(readings, 0, 40).unwrap();
+        ]);
+        let rises = index_rises(readings, 0).unwrap();
         assert_eq!(rises.iter().map(|r| r.0).collect::<Vec<_>>(), [20, 30]);
         let total: f64 = rises.iter().map(|r| 1.0 + r.1).product();
         assert!((total - 1.005).abs() < 1e-12, "{total}");
     }
 
     #[test]
-    fn accrual_ends_on_the_first_index_from_maturity_on() {
-        let mut readings = vec![(0, 10), (50, 11), (103, 12), (110, 13)];
-        settle_at_maturity(&mut readings, 100);
-        assert_eq!(readings, [(0, 10), (50, 11), (100, 12)]);
+    fn accrual_ends_on_the_first_higher_index_after_maturity() {
+        let event = |at, block, index| Reading { at, block, index };
+        let settle = |readings: &[Reading]| {
+            let settled = settle_at_maturity(readings.to_vec(), 100);
+            settled.iter().map(|r| (r.at, r.index)).collect::<Vec<_>>()
+        };
+        // The snapshot at maturity holds the block before it, and the next one
+        // repeats it: neither is the index the contract settles on.
+        let mut readings = snapshots(&[(50, 10), (100, 11), (160, 11)]);
+        assert_eq!(settle(&readings), [(50, 10), (100, 11)]);
+        readings.extend([event(171, 170, 12), event(181, 180, 13)]);
+        assert_eq!(settle(&readings), [(50, 10), (100, 11), (100, 12)]);
+        // A block before maturity can be received after it; one at maturity
+        // has expired.
+        let readings = [event(90, 89, 10), event(101, 99, 11), event(102, 100, 12)];
+        assert_eq!(settle(&readings), [(90, 10), (100, 11), (100, 12)]);
         // An archive that stops before maturity keeps what it has.
-        let mut readings = vec![(0, 10), (50, 11)];
-        settle_at_maturity(&mut readings, 100);
-        assert_eq!(readings, [(0, 10), (50, 11)]);
+        assert_eq!(settle(&readings[..1]), [(90, 10)]);
     }
 
     /// Both venues read the same archive, which may hold only the `PT` half,
@@ -279,9 +350,10 @@ mod tests {
         for (at, py_index) in [
             (start - 60 * second, ONE * 12 / 10),
             (maturity - 600 * second, ONE * 12 / 10),
-            // The first index from maturity on is the last one YT earns.
-            (maturity + 60 * second, ONE * 1206 / 1000),
-            (maturity + 300 * second, ONE * 13 / 10),
+            (maturity, ONE * 12 / 10),
+            // The first higher index after maturity is the last YT earns.
+            (maturity + 180 * second, ONE * 1206 / 1000),
+            (maturity + 360 * second, ONE * 13 / 10),
         ] {
             let pool = PendlePoolState {
                 py_index,
@@ -311,15 +383,21 @@ mod tests {
 
     #[test]
     fn missing_history_is_an_error_not_zero_yield() {
-        let at = |times: &[i64]| times.iter().map(|&t| (t, ONE)).collect::<Vec<_>>();
-        assert!(index_rises(at(&[0, HOUR, 2 * HOUR]), 0, 3 * HOUR).is_ok());
+        let at = |times: &[i64]| snapshots(&times.iter().map(|&t| (t, ONE)).collect::<Vec<_>>());
+        assert!(ensure_covered(&at(&[0, HOUR, 2 * HOUR]), 0, 3 * HOUR).is_ok());
         for (name, times, end) in [
             ("empty", &[][..], HOUR),
             ("starts late", &[1], HOUR),
             ("hole", &[0, HOUR + 1], 2 * HOUR),
             ("stops early", &[0], HOUR + 1),
         ] {
-            assert!(index_rises(at(times), 0, end).is_err(), "{name}");
+            assert!(ensure_covered(&at(times), 0, end).is_err(), "{name}");
         }
+        // Both sides of maturity are within the hour, the hole is not.
+        let minute = HOUR / 60;
+        let readings = at(&[0, 10 * minute, 115 * minute]);
+        assert!(interest_between(readings, 0, 2 * HOUR, HOUR).is_err());
+        let readings = at(&[0, 10 * minute, 65 * minute]);
+        assert!(interest_between(readings, 0, 2 * HOUR, HOUR).is_ok());
     }
 }
