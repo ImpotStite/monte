@@ -1,15 +1,14 @@
-use super::funding::{next_deadline, settle};
 use super::lookahead::LookaheadReplayHandler;
 use super::output::SimulationPostTradeSink;
 #[cfg(feature = "profiling")]
 use super::profile::{SimulationHandlerProfile, profile_start, record_profile_counter};
 use super::records::{SimulationStateRecord, record_latest_metrics_and_state};
+use super::settlement::{Schedule, next_deadline, settle, trigger};
 use crate::markouts::FillMarkouts;
 use anyhow::{Result, anyhow};
 use monte_core::{BookEvent, InstrumentId, SignalId, Timestamp};
 use monte_engine::{ClockTick, EventLoopHandler, MarketDataEngine, MarketDataPacket};
 use monte_execution::{ExecutionVenue, OrderEvent, OrderRequest};
-use monte_market_data::funding::Schedule;
 use monte_post_trade::ActionTriggerType;
 use monte_signals::{SignalNotification, SignalSnapshot};
 use monte_simulator::{MultiInstrumentOrderBookExchangeSimulator, SimulatorTimeline};
@@ -48,7 +47,7 @@ fn update_last_marks(
 
 pub(crate) struct SimulationReplayHandler {
     pub(crate) runner: SimulationRunner,
-    pub(crate) funding: Schedule,
+    pub(crate) settlements: Schedule,
     pub(crate) markouts: Option<FillMarkouts>,
     pub(crate) start_ns: Timestamp,
     pub(crate) submitted_orders: usize,
@@ -81,7 +80,7 @@ impl SimulationReplayHandler {
         crate::configure_packet_valuations(&mut runner.engine);
         Self {
             runner,
-            funding: Schedule::new(),
+            settlements: Schedule::new(),
             markouts,
             start_ns,
             submitted_orders: 0,
@@ -226,25 +225,25 @@ impl SimulationReplayHandler {
         Ok(())
     }
 
-    /// The next funding settlement, strategy deadline or simulated order event,
+    /// The next settlement, strategy deadline or simulated order event,
     /// whichever is first.
     fn next_wakeup_ns(&self) -> Option<Timestamp> {
         let venue_work = next_venue_work_ns(&self.runner, self.last_wakeup_ns);
-        let deadline = next_deadline(&self.funding, self.runner.engine.next_deadline_ns());
+        let deadline = next_deadline(&self.settlements, self.runner.engine.next_deadline_ns());
         deadline.into_iter().chain(venue_work).min()
     }
 
-    /// Funding and any coincident engine deadlines share one cycle.
+    /// Settlements and any coincident engine deadlines share one cycle.
     fn run_deadline_cycle(&mut self, timestamp: Timestamp) -> Result<()> {
         self.last_wakeup_ns = timestamp;
         self.mark_markouts_before(timestamp);
         let engine = &mut self.runner.engine;
-        let trigger = if let Some(rows) = self.funding.remove(&timestamp) {
+        let trigger = if let Some(rows) = self.settlements.remove(&timestamp) {
             let marks = engine
                 .market_data
                 .signal_snapshots_for(engine.pnl_mark_signals.values());
             settle(engine, &self.runner.venue, &rows, &marks)?;
-            ActionTriggerType::Funding
+            trigger(&rows)
         } else if deadline_due(engine.next_deadline_ns(), timestamp) {
             engine.deadline_trigger_at(timestamp)
         } else {
@@ -772,8 +771,8 @@ pub(crate) struct MultiSimulationReplayHandler {
     shared_mark_index: Option<usize>,
     shared_fair_index: Option<usize>,
     last_wakeup_ns: Timestamp,
+    pub(crate) settlements: Schedule,
     has_markouts: bool,
-    pub(crate) funding: Schedule,
     pub(crate) start_ns: Timestamp,
     pub(crate) packets_in_window: usize,
     #[cfg(feature = "profiling")]
@@ -870,7 +869,7 @@ impl MultiSimulationReplayHandler {
             has_markouts,
             fair_value_signal_ids,
             actor_instruments,
-            funding: Schedule::new(),
+            settlements: Schedule::new(),
             start_ns,
             packets_in_window: 0,
             #[cfg(feature = "profiling")]
@@ -1054,7 +1053,7 @@ impl MultiSimulationReplayHandler {
         Ok(())
     }
 
-    /// The earliest funding settlement, deadline or order event across cases.
+    /// The earliest settlement, deadline or order event across cases.
     fn next_wakeup_ns(&self) -> Option<Timestamp> {
         let venue_work = match self.next_venue_work {
             Some(next) if next > self.last_wakeup_ns => Some(next),
@@ -1064,7 +1063,7 @@ impl MultiSimulationReplayHandler {
                 .filter_map(|case| next_venue_work_ns(&case.runner, self.last_wakeup_ns))
                 .min(),
         };
-        next_deadline(&self.funding, self.next_case_deadline)
+        next_deadline(&self.settlements, self.next_case_deadline)
             .into_iter()
             .chain(venue_work)
             .min()
@@ -1075,12 +1074,12 @@ impl MultiSimulationReplayHandler {
     fn run_deadline_cycles(&mut self, timestamp: Timestamp) -> Result<()> {
         self.last_wakeup_ns = timestamp;
         self.mark_markouts_before(timestamp);
-        let funding = self.funding.remove(&timestamp);
+        let settled = self.settlements.remove(&timestamp);
         let due = self
             .cases
             .iter()
             .map(|case| {
-                funding.is_some() || deadline_due(case.runner.engine.next_deadline_ns(), timestamp)
+                settled.is_some() || deadline_due(case.runner.engine.next_deadline_ns(), timestamp)
             })
             .collect::<Vec<_>>();
         if !due.contains(&true) {
@@ -1089,7 +1088,7 @@ impl MultiSimulationReplayHandler {
         self.quiet_mark = None;
         self.flush_warmup_marks();
         self.invalidate_venue_work();
-        if let Some(rows) = &funding {
+        if let Some(rows) = &settled {
             let marks = self.fair_value_snapshots();
             for case in &mut self.cases {
                 settle(&mut case.runner.engine, &case.runner.venue, rows, &marks)?;
@@ -1139,8 +1138,8 @@ impl MultiSimulationReplayHandler {
             } else {
                 current.as_ref()
             };
-            let trigger = if funding.is_some() {
-                ActionTriggerType::Funding
+            let trigger = if let Some(rows) = &settled {
+                trigger(rows)
             } else {
                 case.runner.engine.deadline_trigger_at(timestamp)
             };
@@ -1658,8 +1657,8 @@ impl MultiSimulationReplayHandler {
 
 impl LookaheadReplayHandler for MultiSimulationReplayHandler {
     fn set_case_deadline(&mut self, deadline: Option<Timestamp>) {
-        // Funding wakes every case, including those without a strategy deadline.
-        let deadline = deadline.filter(|ts| !self.funding.contains_key(ts));
+        // A settlement wakes every case, including those without a strategy deadline.
+        let deadline = deadline.filter(|ts| !self.settlements.contains_key(ts));
         // Decide once for both polls. A peer waking up must not retry this
         // case's zero-latency responses deferred at an earlier timestamp.
         for case in &mut self.cases {

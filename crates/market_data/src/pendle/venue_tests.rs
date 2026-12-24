@@ -86,7 +86,7 @@ fn sample_state() -> PendlePoolState {
     }
 }
 
-fn sample_definition(kind: PendleTokenKind) -> MarketDefinition {
+pub(super) fn sample_definition(kind: PendleTokenKind) -> MarketDefinition {
     let prefix = kind.prefix();
     MarketDefinition {
         schema_version: DEFINITION_SCHEMA_VERSION,

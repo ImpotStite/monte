@@ -107,6 +107,9 @@ pub enum ActionTriggerType {
     /// resumed at that deadline with nothing else to run a cycle.
     PnlMarkResume,
     Funding,
+    /// Simulation only: a Pendle yield token paid interest or a Pendle
+    /// instrument matured.
+    Yield,
     /// The strategy's trading hours opened or closed, so it ran a cycle at
     /// that boundary with nothing else to run one.
     TradingHours,

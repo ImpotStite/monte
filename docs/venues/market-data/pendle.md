@@ -156,6 +156,45 @@ Each instrument has its own simulator instance, so simultaneous fills on paired
 `PT` and `YT` books in the same block do not deduct from each other's pool
 liquidity.
 
+### Yield and maturity
+
+A Yield Token (`YT`) pays its holder the interest its asset earns until
+maturity, then is worth nothing. A Principal Token (`PT`) pays no interest and
+redeems for 1 `accountingAsset` at maturity. By default a simulation counts
+neither, so a strategy that holds `YT` looks worse than it was. Set
+`include_yield=True` on a `StrategySimulation` or `StrategySimulationBatch` to
+settle both, on `PENDLE` and `PENDLELOB` instruments alike.
+
+For example, `pyIndex` goes from 1.200 to 1.206 while a strategy holds 1,000
+`YT`. The interest is `1000 * (1.206 / 1.200 - 1) = 5`, Pendle keeps 5% of
+it, and the strategy receives 4.75 in the `accountingAsset`.
+
+- **Interest.** Each archived rise of `pyIndex` in `[start_ns, end_ns)` pays
+  `position * (new / old - 1)` on the position held at that moment. The
+  summary's `yield_quote` is the total, already included in `pnl`.
+- **Pendle's fee.** A holder receives the interest minus `yield_fee_rate`,
+  default `0.05`. That is `interestFeeRate()` on the current yield contract
+  factories. Older ones charge `0.03`. A short position pays the interest in
+  full: Pendle's fee comes out of the holder's share.
+- **Maturity.** From the maturity in the instrument ID, the PnL mark is 1 for
+  `PT` and 0 for `YT`, in place of the mark signal, whose book is gone. The
+  position stays open at that mark. `YT` earns up to the first `pyIndex`
+  archived from maturity on, as the contract does. `end_ns` must be later than maturity to
+  include it.
+- **Data.** Interest is read from the market's `PENDLE` archive under
+  `market_data_root`, from its `YT` or else its `PT` directory. A `PENDLELOB`
+  archive does not store `pyIndex`, so record or
+  [backfill](../../operations/data-backfill/README.md) the same market on
+  `PENDLE`. For a remote run, also list that `PENDLE` instrument in
+  `instruments` so that it is fetched. The run fails if more than an hour
+  passes without a reading.
+
+Reward tokens and points are not counted. Interest is booked as cash when the
+index rises, so it does not itself earn interest before being claimed. On
+chain, a claim also uses the index at the exact purchase block, while a
+simulation uses the last archived one, at most 15 minutes old while the
+recorder follows the chain.
+
 ## Recording and Development
 
 Shared on-chain recorder setup: [On-chain Venue Recording](../../operations/recorder-setup/onchain.md).

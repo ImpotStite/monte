@@ -115,6 +115,9 @@ base inventory.
   can replay settlements with `include_funding=True`. Live, only
   [Bybit](../../venues/order-entry/bybit.md#fills-and-fees) reports funding to
   the strategy so far.
+- **Yield** (`YieldQuote`) is interest settled on Pendle Yield Tokens, in quote.
+  Only strategy simulation counts it, with
+  [`include_yield=True`](../../venues/market-data/pendle.md#yield-and-maturity).
 - **Positions are marked** to each instrument's PnL mark: `pnl_mark_signal` if
   set, else the instrument's own `Microprice`. See
   [Default PnL mark](#default-pnl-mark).
@@ -124,8 +127,8 @@ base inventory.
 ```text
 InitialPositionValue = sum over instruments of StartingPosition * LaunchMark
 PositionValue        = sum over instruments of Position * Mark
-PnL                  = RealizedQuotePnL + FundingQuote + PositionValue
-                       - InitialPositionValue
+PnL                  = RealizedQuotePnL + FundingQuote + YieldQuote
+                       + PositionValue - InitialPositionValue
 
 HighWaterMark = max(HighWaterMark, CurrentPnL)
 Drawdown      = HighWaterMark - CurrentPnL
