@@ -1627,7 +1627,7 @@ dependencies = [
 
 [[package]]
 name = "monte-actors"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "monte-core",
  "monte-signals",
@@ -1635,7 +1635,7 @@ dependencies = [
 
 [[package]]
 name = "monte-config"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1646,7 +1646,7 @@ dependencies = [
 
 [[package]]
 name = "monte-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1655,7 +1655,7 @@ dependencies = [
 
 [[package]]
 name = "monte-engine"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "monte-config",
  "monte-core",
@@ -1668,7 +1668,7 @@ dependencies = [
 
 [[package]]
 name = "monte-execution"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "monte-actors",
@@ -1680,7 +1680,7 @@ dependencies = [
 
 [[package]]
 name = "monte-feed"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "monte-core",
  "proptest",
@@ -1690,7 +1690,7 @@ dependencies = [
 
 [[package]]
 name = "monte-live-viewer"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -1708,7 +1708,7 @@ dependencies = [
 
 [[package]]
 name = "monte-market-data"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "apache-avro",
@@ -1747,7 +1747,7 @@ dependencies = [
 
 [[package]]
 name = "monte-market-data-backfill"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "apache-avro",
@@ -1769,7 +1769,7 @@ dependencies = [
 
 [[package]]
 name = "monte-market-data-recorder"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "monte-core",
@@ -1779,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "monte-post-trade"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "monte-actors",
  "monte-core",
@@ -1792,7 +1792,7 @@ dependencies = [
 
 [[package]]
 name = "monte-runtime"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1819,7 +1819,7 @@ dependencies = [
 
 [[package]]
 name = "monte-signal-sampling"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1840,7 +1840,7 @@ dependencies = [
 
 [[package]]
 name = "monte-signals"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libm",
  "monte-config",
@@ -1853,7 +1853,7 @@ dependencies = [
 
 [[package]]
 name = "monte-simulator"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libm",
  "monte-core",
@@ -1864,7 +1864,7 @@ dependencies = [
 
 [[package]]
 name = "monte-strategy"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "monte-actors",
  "monte-config",
@@ -1880,7 +1880,7 @@ dependencies = [
 
 [[package]]
 name = "monte-venues"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "bcs",
