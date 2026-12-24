@@ -95,9 +95,10 @@ Rules to remember when handling instrument IDs in code:
   rest, such as a chain ID or a Databento schema. Never take only the last part:
   `SPY` alone could be any of several markets.
 - **A final `P` means perpetual:** `BINANCE.BTCUSDT` is spot and
-  `BINANCE.BTCUSDTP` is perpetual. The exception is Hyperliquid's prediction
-  markets, where a side's name can end in `P`, as in
-  `HYPERLIQUID.OUTCOME.70373_NOP`.
+  `BINANCE.BTCUSDTP` is perpetual. Some instruments are never
+  perpetual, whatever their last letter: those of `PENDLE`, `PENDLELOB` and
+  `POLYMARKET`, and Hyperliquid's prediction markets, where a side's name can
+  end in `P`, as in `HYPERLIQUID.OUTCOME.70373_NOP`.
 - **Always write the instrument ID**, not the venue's own name for the market,
   such as `BTC/USD` or `BTC-USDT-SWAP`.
 

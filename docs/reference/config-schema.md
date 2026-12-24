@@ -498,8 +498,8 @@ Recorded ticks are read from:
 Venues without a single fixed recorded tick here fall back to
 `default_tick_size` with a warning when `tick_sizes` is unset: Hyperliquid and
 Upbit (price-level-dependent grid), Polymarket (tick can change mid-recording),
-Kalshi (multiple price-range steps), and Uniswap and other AMMs, Crystal, Kuru
-v1 (no fixed tick in recorded definitions).
+Kalshi (multiple price-range steps), and Uniswap, `PENDLE` and other AMMs,
+`PENDLELOB`, Crystal, Kuru v1 (no fixed tick in recorded definitions).
 
 ### Gas
 

@@ -137,8 +137,9 @@ SLIPSTREAM, UNIV3, UNIV4, and PENDLE are on chain but have no orders: their
 pools hold continuous liquidity curves rather than individual limit orders.
 Concentrated-liquidity AMMs (SLIPSTREAM, UNIV3, UNIV4) draw one level per tick
 out to 501 levels a side, each level carrying the curve range it covers;
-PENDLE draws coupled `PT` and `YT` books on a 2-tier implied-APY grid (up to
-200 levels a side) quoted in `accountingAsset`. Each `Swap` is a public trade
+PENDLE draws coupled `PT` and `YT` books on a 2-tier implied-APY grid (switching
+to a dimensionless logit grid above 1000% spot implied APY; up to 200 levels a
+side) quoted in `accountingAsset`. Each `Swap` is a public trade
 (on PENDLE, attributed exclusively to `PT` or `YT`) followed by a level batch
 of the levels it moved; liquidity and parameter changes are level batches. The
 minute snapshot is the drawn book as a recorder book snapshot. See

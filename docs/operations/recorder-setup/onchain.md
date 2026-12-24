@@ -41,7 +41,9 @@ Each file lists the venue's native IDs, and nothing else:
   traded asset and pricing currency, e.g. `MON` and `USDC`), and the token
   decimal and price scales replay needs to turn raw on-chain integers into
   human-readable prices and sizes, so a market any installation recorded
-  replays and registers.
+  replays and registers. PENDLE's definition instead carries fields including
+  its market and token addresses, PT/SY/accounting-asset symbols and decimals,
+  `is_scaled18`, `expiry`, `scalar_root`, and `market_version`.
 - **Older segments** name their market, and the units replay needs, through
   their market directory's `legacy-market.json` sidecar (see
   [Older segments: sidecars](../../architecture/market-definitions.md#older-segments-sidecars)).

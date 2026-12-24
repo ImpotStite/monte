@@ -50,8 +50,9 @@ without hardcoding a fixed clip size.
   - It can't be deeper than the book the feed keeps
     ([`max_book_depth_bps`](../concepts/strategies/config.md#max_book_depth_bps),
     200 bps by default on many venues), or the config fails to load.
-- **AMM pool levels:** levels drawn from an AMM pool (UNIV3, UNIV4, SLIPSTREAM) are priced
-  along their curve range rather than at their far-edge price.
+- **AMM pool levels:** levels whose feed carries a curve range (UNIV3, UNIV4, SLIPSTREAM) are
+  priced along their curve range rather than at their far-edge price. Flat AMM levels without
+  curve metadata, such as PENDLE AMM's telescoping slices, are priced at their level price.
 - **Excluding own orders (`exclude_own_orders=true`):** our quantity is taken
   off each level first, and a level holding only ours is skipped, as in
   [`Microprice`](microprice.md#behavior-and-validity). Both the quantity resting
