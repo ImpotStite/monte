@@ -787,19 +787,15 @@ impl OrderBookExchangeSimulator {
         if update.instrument() != &self.instrument {
             return;
         }
-        // Kraken Futures book reductions and their prints share an engine timestamp.
-        let batch = if self.level_book.feed().is_kraken_futures {
-            update.header.venue_timestamp_ns
-        } else {
-            None
-        };
+        let batch = self.level_book.feed().matching.batch(update);
         if let Some(snapshot) = update.as_book_snapshot() {
-            if (self.level_book.feed().is_kalshi
+            if (batch.is_some()
+                || self.level_book.feed().is_kalshi
                 || matches!(self.queue_model, QueueModel::PendleAmm(_)))
                 && let monte_feed::SourceEventType::Generic(origin) =
                     update.header.source_event_type
             {
-                self.apply_level_image(snapshot, origin, update.header.curve_timestamp_ns);
+                self.apply_level_image(snapshot, origin, update.header.curve_timestamp_ns, batch);
             } else {
                 self.on_book_snapshot(snapshot);
             }
@@ -874,7 +870,12 @@ impl OrderBookExchangeSimulator {
                 | QueueModel::PendleAmm(_)
                 | QueueModel::PendleLob(_)
         ) {
-            self.apply_level_image(snapshot, monte_feed::GenericSourceEventType::BookSnapshot, None);
+            self.apply_level_image(
+                snapshot,
+                monte_feed::GenericSourceEventType::BookSnapshot,
+                None,
+                None,
+            );
             return;
         }
         self.real_queues.clear();

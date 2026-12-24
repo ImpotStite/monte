@@ -220,7 +220,7 @@ impl PendleAmmState {
             }
         }
         book.clear_aggressed();
-        book.apply_changes_at(timestamp, changes, None, |_, _| {});
+        book.apply_changes_at(timestamp, changes, None, |_, _, _| {});
         self.last_book_ts = book.has_levels().then_some(pricing_ts);
         for side in [Side::Buy, Side::Sell] {
             let mut ranges = self.sides[side_rank(side) as usize].consumed.as_slice();

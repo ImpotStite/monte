@@ -63,8 +63,13 @@ price consume that estimate first. The model treats unexplained reductions as
 cancels and estimates how much was ahead. A matching print within the lead replaces
 that estimate to avoid counting the reduction twice.
 
-The real-time BBO can show a reduction before its trade, while the 50 ms book can
-combine several changes. The lead covers both spot and perpetuals.
+On spot and perpetuals, the best bid and offer (BBO) can change before the
+trade arrives. The 50 ms depth feed can combine several changes. Within the
+15 ms window, the simulator [matches delayed trades](../../concepts/simulator-fill-model/level-venues.md#which-reduction-can-a-delayed-trade-explain)
+by exchange sequence number. If the bid at a price changed at sequences 100
+and 110, a sell at that price with sequence 107 can explain the second
+change. Sequences 100 and 111 fall outside that interval. A trade without
+a sequence number uses receipt order.
 
 ## Recording and Development
 

@@ -1,6 +1,5 @@
 {
-  "closed_usd": 79.32471699999996,
-  "num_actions": 94,
+  "closed_usd": 79.34771354999998,
   "instr_stats": {
     "HYPERLIQUID.BTCUSDCP": {
       "aggr_volume": 0.0,
@@ -8,16 +7,17 @@
       "ending_position": -0.001,
       "max_position": 0.0,
       "min_position": -0.005,
-      "num_cancel_attempts": 75,
+      "num_cancel_attempts": 82,
       "num_cancel_rejects": 0,
-      "num_cancel_successes": 71,
+      "num_cancel_successes": 77,
       "num_fills": 13,
-      "num_submit_attempts": 93,
-      "num_submit_rejects": 9,
-      "num_submit_successes": 84,
+      "num_submit_attempts": 100,
+      "num_submit_rejects": 10,
+      "num_submit_successes": 90,
       "pass_volume": 0.011000000000000001,
       "volume": 0.011000000000000001
     }
   },
-  "pnl": -0.2627830000000415
+  "num_actions": 101,
+  "pnl": -0.2397864500000253
 }

@@ -2553,9 +2553,12 @@ class StrategySimulationTests(unittest.TestCase):
         block's trades. The Quoter reprices with modifies, which Hyperliquid
         lets it send before the last one is answered.
 
-        13 fills on a $1 tick (0.011 BTC). Five submits reach the book after
+        13 fills on a $1 tick (0.011 BTC). When the ask at 79551
+        disappears, a delayed buy of 0.00205 BTC only reaches the orders
+        ahead of us. Our ask fills when the bid moves up to 79551.
+        Five submits reach the book after
         the price has moved through them and are rejected as post-only
-        crossings. Four modifies name an order that filled before the modify
+        crossings. Five modifies name an order that filled before the modify
         arrived, or the new order of such a modify, and are rejected because
         it already left the book; once the fill is known, the chain is not
         extended. The cancel sent on that fill is dropped unanswered when its
@@ -2569,7 +2572,7 @@ class StrategySimulationTests(unittest.TestCase):
         )
         self.assertEqual(stats["num_fills"], 13)
         self.assertAlmostEqual(stats["pass_volume"], 0.011)
-        self.assertEqual(stats["num_submit_rejects"], 9)
+        self.assertEqual(stats["num_submit_rejects"], 10)
         self.assertEqual(stats["num_cancel_rejects"], 0)
         self.assertEqual(stats["min_position"], -0.005)
         details = Counter(
@@ -2579,7 +2582,7 @@ class StrategySimulationTests(unittest.TestCase):
             details,
             {
                 "post_only_would_cross_resting_liquidity": 5,
-                "replaced order already left the book": 4,
+                "replaced order already left the book": 5,
             },
         )
 

@@ -103,9 +103,17 @@ The model treats unexplained reductions as cancels and estimates how much was ah
 A matching print within the lead replaces that estimate to avoid counting the
 reduction twice.
 
-The model sees 20 levels per side. Per-block book updates can beat the trades on
-spot and perpetuals. HIP-4 outcomes lack the per-block BBO feed and use slower
-images. See [Level Venue Measurements](../../concepts/simulator-fill-model/level-venue-measurements.md#hyperliquid).
+On spot and perpetuals, best bid and offer (BBO) updates and trades from
+the same block share an exchange timestamp. Within the 5 ms window, the
+simulator [matches delayed trades](../../concepts/simulator-fill-model/level-venues.md#which-reduction-can-a-delayed-trade-explain)
+to BBO reductions with that exact timestamp. The slower 20-level snapshots
+can combine changes from several blocks, so their reductions use receipt
+order. A trade without a block timestamp also uses receipt order.
+
+HIP-4 outcomes receive only the slower snapshots. With a
+[book lead of 0 ms](../../concepts/simulator-fill-model/level-venue-measurements.md#hyperliquid),
+the simulator treats reductions as cancellations without waiting for a
+delayed trade.
 
 ## Recording and Development
 

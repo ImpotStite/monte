@@ -37,6 +37,7 @@ impl OrderBookExchangeSimulator {
         snapshot: &BookSnapshot,
         origin: monte_feed::GenericSourceEventType,
         curve_timestamp_ns: Option<Timestamp>,
+        batch: Option<u64>,
     ) {
         use monte_feed::GenericSourceEventType::{EmptyBookSeed, RecorderBookSnapshot};
         let recorder = origin == RecorderBookSnapshot;
@@ -62,7 +63,8 @@ impl OrderBookExchangeSimulator {
             }
             let mapped = self.pendle_lob.map_snapshot(model, snapshot);
             // Pendle sends full snapshots, including the empty tail.
-            self.level_book.apply_snapshot(&mapped, recorder, false);
+            self.level_book
+                .apply_snapshot(&mapped, recorder, false, None);
         } else if let QueueModel::PendleAmm(model) = self.queue_model {
             if self.invalidate_if_pendle_expired(snapshot.timestamp) {
                 return;
@@ -86,9 +88,11 @@ impl OrderBookExchangeSimulator {
             }
             self.level_book.apply_image(&degrossed);
         } else {
-            self.level_book.apply_image_with_origin(snapshot, recorder);
+            let partial = self.level_book.feed().images;
+            self.level_book
+                .apply_snapshot(snapshot, recorder, partial, batch);
         }
-        self.update_level_queues(snapshot.timestamp, None);
+        self.update_level_queues(snapshot.timestamp, batch);
         self.fill_level_crosses(snapshot.timestamp);
     }
 
@@ -140,7 +144,7 @@ impl OrderBookExchangeSimulator {
                 None
             };
             self.level_book
-                .apply_changes_at(timestamp, changes, None, |_, _| {});
+                .apply_changes_at(timestamp, changes, None, |_, _, _| {});
             self.pendle_amm
                 .after_update(model, &mut self.level_book, pre, pricing_ts);
             return;
@@ -157,22 +161,56 @@ impl OrderBookExchangeSimulator {
                 })
                 .collect();
             self.level_book
-                .apply_changes_at(timestamp, &degrossed, None, |_, _| {});
+                .apply_changes_at(timestamp, &degrossed, None, |_, _, _| {});
         } else {
             // The same price can appear repeatedly. Advance its queue in
             // wire order, then evaluate crosses on the complete message.
-            let feed = self.level_book.feed();
             let exponent = self.config.level_cancel_ahead_exponent;
-            self.level_book
-                .apply_changes_at(timestamp, changes, batch, |key, size| {
-                    for order in self.live_orders.values_mut() {
-                        if LevelKey::new(order.side, order.queue_price) == key
-                            && let Some(position) = order.level_queue.as_mut()
-                        {
-                            position.on_level(size, exponent, timestamp, feed, batch);
+            if changes.len() > 1
+                && self.live_orders.len() > 1
+                && self.level_book.feed().book_lead_ns > 0
+            {
+                // Index each order once for the whole packet. Repeated
+                // changes to a price still run in their original order.
+                let mut positions = self
+                    .live_orders
+                    .values_mut()
+                    .filter_map(|order| {
+                        let key = LevelKey::new(order.side, order.queue_price);
+                        Some((key, order.level_queue.as_mut()?))
+                    })
+                    .collect::<Vec<_>>();
+                positions.sort_unstable_by_key(|(key, _)| *key);
+                self.level_book
+                    .apply_changes_at(timestamp, changes, batch, |key, size, book| {
+                        let start = positions.partition_point(|(k, _)| *k < key);
+                        for (k, position) in &mut positions[start..] {
+                            if *k != key {
+                                break;
+                            }
+                            position.on_level(
+                                size,
+                                exponent,
+                                book.pending_drop(key, batch, timestamp),
+                            );
                         }
-                    }
-                });
+                    });
+            } else {
+                self.level_book
+                    .apply_changes_at(timestamp, changes, batch, |key, size, book| {
+                        for order in self.live_orders.values_mut() {
+                            if LevelKey::new(order.side, order.queue_price) == key
+                                && let Some(position) = order.level_queue.as_mut()
+                            {
+                                position.on_level(
+                                    size,
+                                    exponent,
+                                    book.pending_drop(key, batch, timestamp),
+                                );
+                            }
+                        }
+                    });
+            }
         }
         self.update_level_queues(timestamp, batch);
         self.fill_level_crosses(timestamp);
@@ -182,7 +220,6 @@ impl OrderBookExchangeSimulator {
     /// the message did not move reads as it did, and moves nothing.
     pub(super) fn update_level_queues(&mut self, timestamp: Timestamp, batch: Option<Timestamp>) {
         let exponent = self.config.level_cancel_ahead_exponent;
-        let feed = self.level_book.feed();
         for order in self.live_orders.values_mut() {
             let Some(position) = order.level_queue.as_mut() else {
                 continue;
@@ -203,7 +240,11 @@ impl OrderBookExchangeSimulator {
                 self.level_book.visible_quantity(key)
             };
             if let Some(quantity) = depth {
-                position.on_level(quantity, exponent, timestamp, feed, batch);
+                position.on_level(
+                    quantity,
+                    exponent,
+                    self.level_book.pending_drop(key, batch, timestamp),
+                );
             }
         }
     }
@@ -308,19 +349,27 @@ impl OrderBookExchangeSimulator {
         batch: Option<Timestamp>,
     ) -> f64 {
         let mut crossed = self.orders_traded_through(resting_side, price);
+        // A global sequence gap can be an unrelated ask. Only a later
+        // order at this same price can keep its batch eligible for FIFO.
+        for level in crossed.chunk_by(|a, b| a.0 == b.0) {
+            let first_excluded = cutoff.and_then(|limit| {
+                level
+                    .iter()
+                    .map(|(_, id)| self.live_orders[id].sequence)
+                    .filter(|&seq| seq >= limit)
+                    .min()
+            });
+            for (_, id) in level {
+                let order = self.live_orders.get_mut(id).unwrap();
+                if cutoff.is_none_or(|limit| order.sequence < limit)
+                    && let Some(position) = order.level_queue.as_mut()
+                {
+                    position.clear_through(batch, first_excluded);
+                }
+            }
+        }
         if let Some(cutoff) = cutoff {
             crossed.retain(|(_, id)| self.live_orders[id].sequence < cutoff);
-        }
-        // The taker took these levels on its way to the price it printed at,
-        // as `LevelBook::apply_trade` records for the levels themselves, so
-        // nothing real is left ahead of an order of ours on them. This holds
-        // whether or not the trade had the quantity left to fill the order.
-        for (_, local_order_id) in &crossed {
-            if let Some(order) = self.live_orders.get_mut(local_order_id)
-                && let Some(position) = order.level_queue.as_mut()
-            {
-                position.clear_through(batch);
-            }
         }
         let mut remaining = quantity;
         for (_key, local_order_id) in crossed {
@@ -362,7 +411,6 @@ impl OrderBookExchangeSimulator {
             return;
         }
         let key = LevelKey::new(resting_side, price);
-        let book_lead_ns = self.level_book.feed().book_lead_ns;
         // Pendle has no book-lead window, so the full print applies to depth.
         let (depletion, printed_slice) = match (self.queue_model, pendle_print) {
             (QueueModel::PendleLob(model), Some((print, ts))) => {
@@ -406,14 +454,22 @@ impl OrderBookExchangeSimulator {
         // Consume reductions oldest first, then match any unexplained volume
         // against all current orders. Each order participates only from its
         // first eligible part of the print.
+        let mut batches = self.level_book.matching_batches(key, batch, timestamp);
+        let mut matched_batch = batches.next().flatten();
+        // Only Kraken has trade-through supersession and trade-first
+        // accounting by engine timestamp. A block can contain many sweeps.
+        let batch = batch.filter(|_| self.level_book.feed().is_kraken_futures);
         let mut remaining = quantity;
         while remaining > QTY_EPSILON {
-            let (shown, cutoff) = self
-                .level_book
-                .take_shown_drop(timestamp, key, remaining, batch);
+            let (shown, matched) =
+                self.level_book
+                    .take_shown_drop(timestamp, key, remaining, matched_batch);
+
+            let cutoff = matched.map(|group| group.cutoff);
             let part = if cutoff.is_some() { shown } else { remaining };
             let mut filled =
                 self.fill_through_levels(timestamp, resting_side, price, part, cutoff, batch);
+            let mut max_prior_fills = 0.0_f64;
             for (sequence, id, prior_fills, limit_price) in &mut at_price {
                 if cutoff.is_some_and(|limit| *sequence >= limit) {
                     continue;
@@ -435,14 +491,19 @@ impl OrderBookExchangeSimulator {
                     && resting != order.queue_slice_price
                     && limit_price_crosses_resting(resting_side, order.queue_slice_price, resting)
                 {
-                    position.clear_through(batch);
+                    position.clear_through(batch, cutoff);
                 }
                 let order_price = order.price;
-                let reached = position.on_trade(part, shown, timestamp, book_lead_ns, batch);
+                let reached = position.on_trade(part, matched);
                 // Queue depth counts only real orders. If earlier fills of
                 // ours exceed the volume reaching this order, deduct the
-                // difference from later parts of this same print.
-                let available = reached.min(part) - (*prior_fills + filled);
+                // difference from later parts of this same print. Carry the
+                // highest prior-fill debt forward across same-price orders in
+                // priority order so a later joiner cannot leapfrog an earlier
+                // order that absorbed prior fills in an earlier cutoff.
+                let effective_prior = f64::max(*prior_fills, max_prior_fills);
+                max_prior_fills = effective_prior;
+                let available = reached.min(part) - (effective_prior + filled);
                 *prior_fills = (-available).max(0.0);
                 let fill_price = match self.queue_model {
                     QueueModel::PendleLob(_) => order_price,
@@ -460,6 +521,11 @@ impl OrderBookExchangeSimulator {
                 break;
             }
             remaining -= shown;
+            // An unlabelled report can span interleaved labelled and
+            // unlabelled cutoffs. Consume only one cutoff per turn.
+            if let Some(next) = batches.next() {
+                matched_batch = next;
+            }
         }
         if pendle_print.is_some() {
             self.level_book

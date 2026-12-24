@@ -13,8 +13,10 @@ enabling a new one; the model itself is in [Level Venues](level-venues.md).
 
 ## Summary
 
-Each venue's book messages and book lead are set in
-`QueueModel::for_instrument` (`crates/simulator/src/simulator/level_queue.rs`).
+The book lead is how long a trade can arrive after a book reduction and
+still explain it. Some venues update the best bid and offer (BBO) more often
+than deeper prices. See `QueueModel::for_instrument` in
+`crates/simulator/src/simulator/level_queue.rs` for each venue's settings.
 
 | Venue | Book messages | Order | Book lead |
 | --- | --- | --- | --- |
@@ -31,7 +33,8 @@ Each venue's book messages and book lead are set in
 | Coinbase | Changes | Book usually first | 100 ms |
 | Extended (spot, perpetual) | Changes (100 ms full + 10 ms BBO) | Mixed (7/9 trades first, 2/9 book first up to 3.2 ms) | 5 ms |
 | Gate (spot, perpetual) | Changes every 20 ms | Mixed; book leads in bursts | 200 ms |
-| Hyperliquid | Image of 20 levels a side | Book first | 5 ms |
+| Hyperliquid (spot, perpetual) | Per-block BBO changes and 20-level snapshots | BBO can arrive first | 5 ms |
+| Hyperliquid (HIP-4 outcomes) | 20-level snapshots only | No per-block BBO | none |
 | [Kalshi](../../venues/market-data/kalshi.md) (Event, Perp) | Changes | Unmeasured | 5 ms provisional |
 | Kraken (spot) | Changes | Trades first | none |
 | Kraken Futures | Changes | Mixed, book leads by up to 52.314 ms | 53 ms |
@@ -59,12 +62,19 @@ For ATLAS we also sampled BTC, ETH, SOL and ZRO perpetuals and ZRO spot
 at 14:00 on December 16 and 01:00 on December 19. We checked the chosen
 windows on December 20 separately.
 
-For each passive side and price, we summed prints by venue time between
-consecutive level observations. Upbit uses the interval after the prior
-snapshot through the current one. ATLAS includes ties with the previous
-update and looks back at most 50 ms. We kept exact quantity drops and
-measured each print's receive time minus the drop's receive time.
-This excludes ambiguous changes such as a fill offset by a simultaneous join.
+To choose the windows, we summed trade sizes by venue time between
+consecutive observations of the same side and price. For Upbit we included
+trades after the prior snapshot through the current one. For ATLAS we
+included ties with the previous update and looked back at most 50 ms.
+We kept exact quantity drops and measured each trade's receive time minus
+the drop's receive time. This excludes ambiguous changes such as a fill
+offset by a simultaneous join.
+
+During simulation, [delayed trade matching](level-venues.md#which-reduction-can-a-delayed-trade-explain)
+uses the same snapshot interval for Upbit. For ATLAS, the 50 ms lookback
+was specific to calibration. Within the 15 ms book lead, a trade's sequence
+must exceed the previous sequence at that side and price and be at most
+the sequence showing the drop. Trades without a sequence use receipt order.
 
 We tried windows from 0 to 300 ms in 5 ms steps, counting two cases equally:
 
@@ -269,10 +279,19 @@ cancel risk came from the busiest hour, 14:00 UTC.
 
 ### Hyperliquid
 
-- **Book first.** Each block's image comes about a tenth of a millisecond
-  before that block's trades, for all 205 matched BTC trades.
-- **Depth.** 20 levels a side, in whole dollars on BTC.
-- **Book lead:** 5 ms.
+In the BTC recording, the book arrived about a tenth of a millisecond
+before the trades for all 205 matched trades. The simulator allows a
+**5 ms book lead on spot and perpetuals**.
+
+The [Hyperliquid feed](../../venues/market-data/hyperliquid.md#simulation)
+publishes best bid and offer (BBO) changes per block. Those changes share
+a block timestamp with the trades. The simulator uses that timestamp to
+match a delayed trade to a BBO change. The slower snapshots cover 20 levels
+per side and can span multiple blocks, so the simulator uses receipt order
+for reductions in those snapshots.
+
+**HIP-4 outcomes have a 0 ms book lead.** They receive the slower snapshots
+without the per-block BBO updates.
 
 ### Pendle LOB
 

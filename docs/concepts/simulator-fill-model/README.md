@@ -49,7 +49,7 @@ When adding a venue or changing fill rules, use the
 | Venue kind | Venues | Queue position |
 | --- | --- | --- |
 | Order-by-order | Aftermath Perps, Kuru, KURU2, Crystal | Behind the named resting orders ([Queue Model](#queue-model)) |
-| Level | ATLAS, Based, Binance, Bitget, Bybit, CDC, Coinbase, EdgeX, Extended, Gate, HelloTrade, Hyperliquid, Kalshi, Kraken, KuCoin, Lighter, OKX, Ondo, Polymarket, QFEX, Travix, Upbit | Estimated from the levels ([Level Venues](level-venues.md)) |
+| Level | ATLAS, Based, Binance, Bitget, Bybit, CDC, Coinbase, EdgeX, Extended, Gate, HelloTrade, Hyperliquid, Kalshi, Kraken (spot), Kraken Futures, KuCoin, Lighter, OKX, Ondo, Polymarket, QFEX, Travix, Upbit | Estimated from the levels ([Level Venues](level-venues.md)) |
 | Pendle LOB | PENDLELOB | Estimated by implied-APY bucket ([Level Venues](level-venues.md#pendle-lob-apy-keyed-levels)) |
 | AMM curve | UNIV3, UNIV4 (`Clmm`), PENDLE (`PendleAmm`, IOC swaps only) | No FIFO queue; IOC swaps walk the drawn curve levels (UNIV3/UNIV4 also allow resting range orders with no queue ahead; PENDLE rejects passive orders) |
 

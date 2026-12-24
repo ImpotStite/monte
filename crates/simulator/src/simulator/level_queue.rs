@@ -12,7 +12,7 @@ use crate::util::{QTY_EPSILON, side_rank};
 use monte_core::{Side, Timestamp};
 use monte_engine::{BookSnapshot, SourceExchange};
 use monte_feed::{BookUpdate, CrossingEvidence, FeedBookLevel, evidence_crosses_itself};
-use reconciliation::{QueueDrops, ShownDrops, Traded};
+use reconciliation::{Matched, Pending, QueueDrops, ShownDrops, Traded};
 use std::{
     collections::BTreeMap,
     ops::Bound,
@@ -57,6 +57,12 @@ impl QueueModel {
                 is_kalshi: source == SourceExchange::Kalshi,
                 book_lead_ns,
                 drop_merge_ns: book_lead_ns,
+                matching: match source {
+                    SourceExchange::Atlas => Matching::Sequence,
+                    SourceExchange::Upbit => Matching::SnapshotInterval,
+                    SourceExchange::Hyperliquid if book_lead_ns > 0 => Matching::Exact,
+                    _ => Matching::ReceiveTime,
+                },
                 is_kraken_futures: false,
                 crossing_spares_canceling: false,
             }))
@@ -114,6 +120,7 @@ impl QueueModel {
                 book_lead_ns: 53 * NS_PER_MS,
                 // Only group by receive time when venue time is absent.
                 drop_merge_ns: 6 * NS_PER_MS,
+                matching: Matching::Exact,
                 is_kraken_futures: true,
                 crossing_spares_canceling: false,
             })),
@@ -133,6 +140,7 @@ impl QueueModel {
                 is_kalshi: false,
                 book_lead_ns: 0,
                 drop_merge_ns: 0,
+                matching: Matching::ReceiveTime,
                 is_kraken_futures: false,
                 crossing_spares_canceling: true,
             })),
@@ -147,6 +155,7 @@ impl QueueModel {
                     is_kalshi: false,
                     book_lead_ns: PENDLE_LOB_BOOK_LEAD_NS,
                     drop_merge_ns: PENDLE_LOB_BOOK_LEAD_NS,
+                    matching: Matching::ReceiveTime,
                     is_kraken_futures: false,
                     crossing_spares_canceling: false,
                 },
@@ -185,6 +194,28 @@ const PENDLE_LOB_BOOK_LEAD_NS: Timestamp = 0;
 const TRADE_SHOWN_WITHIN_NS: Timestamp = 1_000 * NS_PER_MS;
 const NS_PER_MS: Timestamp = 1_000_000;
 
+/// Public information linking a trade to a reduction. Receive time still
+/// bounds retention, independently of how the venue labels a batch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Matching {
+    #[default]
+    ReceiveTime,
+    Exact,
+    Sequence,
+    SnapshotInterval,
+}
+
+impl Matching {
+    pub(super) fn batch(self, update: &monte_engine::MarketDataUpdate) -> Option<u64> {
+        match self {
+            Self::ReceiveTime => None,
+            Self::Exact if update.as_book_snapshot().is_some() => None,
+            Self::Exact | Self::SnapshotInterval => update.header.venue_timestamp_ns,
+            Self::Sequence => update.header.source_sequence,
+        }
+    }
+}
+
 /// How a level venue's feed shows its levels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct LevelFeed {
@@ -197,6 +228,7 @@ pub(super) struct LevelFeed {
     /// Maximum gap between successive drops to combine at a price.
     /// A delayed trade can still explain the latest batch for book_lead_ns.
     pub(super) drop_merge_ns: Timestamp,
+    pub(super) matching: Matching,
     pub(super) is_kraken_futures: bool,
     pub(super) is_kalshi: bool,
     /// Whether a book message showing the other side at or through an order
@@ -321,12 +353,21 @@ impl LevelQueuePosition {
 
     /// The order's level was traded through, so the taker took everything
     /// real on it on the way to the price it printed at.
-    pub(super) fn clear_through(&mut self, batch: Option<Timestamp>) {
-        if let Some(at) = batch
-            && let Self::InView { ahead, drops, .. } = self
+    pub(super) fn clear_through(&mut self, batch: Option<Timestamp>, cutoff: Option<u64>) {
+        if let Self::InView {
+            ahead,
+            drops,
+            level_quantity,
+            joins_behind,
+        } = self
         {
             *ahead = 0.;
-            drops.clear_through(at);
+            if let Some(at) = batch {
+                drops.clear_through(at, cutoff);
+            } else {
+                *level_quantity = 0.;
+                *joins_behind = JoinsBehind::default();
+            }
         } else {
             *self = Self::cleared();
         }
@@ -348,14 +389,7 @@ impl LevelQueuePosition {
     /// Reclassify any reduction the book already showed as a trade, then
     /// take the remaining quantity from the front of the current queue.
     /// Returns how much of the print reached this order.
-    pub(super) fn on_trade(
-        &mut self,
-        quantity: f64,
-        shown: f64,
-        timestamp: Timestamp,
-        book_lead_ns: Timestamp,
-        batch: Option<Timestamp>,
-    ) -> f64 {
+    pub(super) fn on_trade(&mut self, quantity: f64, matched: Option<Matched>) -> f64 {
         let Self::InView {
             ahead,
             level_quantity,
@@ -365,12 +399,16 @@ impl LevelQueuePosition {
         else {
             return 0.0;
         };
-        let reached = drops.on_trade(ahead, shown, timestamp, book_lead_ns, batch);
-        let unseen = quantity - shown;
-        let additional = (unseen - *ahead).max(0.0);
-        *ahead = (*ahead - unseen).max(0.0);
-        *level_quantity = (*level_quantity - unseen).max(0.0);
-        reached + additional
+        if let Some(group) = matched {
+            return drops.on_trade(ahead, quantity, group);
+        }
+        // A trade arriving before its own book change can still use
+        // depth that older, as yet unreported trades would encounter.
+        drops.consume_front(*ahead, quantity.min(*ahead));
+        let reached = (quantity - *ahead).max(0.0);
+        *ahead = (*ahead - quantity).max(0.0);
+        *level_quantity = (*level_quantity - quantity).max(0.0);
+        reached
     }
 
     /// The level now shows `quantity`. A drop the trades since did not
@@ -380,14 +418,7 @@ impl LevelQueuePosition {
     /// allows: no more than was ahead, and at least what was more than the
     /// quantity behind. A rise is orders joining behind us. Where the book
     /// can lead its trades, group nearby drops for `on_trade`.
-    pub(super) fn on_level(
-        &mut self,
-        quantity: f64,
-        exponent: f64,
-        timestamp: Timestamp,
-        feed: LevelFeed,
-        batch: Option<Timestamp>,
-    ) {
+    pub(super) fn on_level(&mut self, quantity: f64, exponent: f64, pending: Option<Pending<'_>>) {
         let Self::InView {
             ahead: current,
             level_quantity: held,
@@ -416,8 +447,10 @@ impl LevelQueuePosition {
         }
         next_ahead = next_ahead.clamp(0.0, quantity);
         joins_behind.fit(quantity - next_ahead);
-        if feed.book_lead_ns > 0 && canceled > QTY_EPSILON {
-            drops.record(feed, timestamp, batch, canceled, ahead, next_ahead);
+        if canceled > QTY_EPSILON
+            && let Some(group) = pending
+        {
+            drops.record(group, canceled, ahead, next_ahead);
         }
         *current = next_ahead;
         *held = quantity;
@@ -548,6 +581,15 @@ impl LevelBook {
         self.feed
     }
 
+    pub(super) fn pending_drop(
+        &self,
+        key: LevelKey,
+        batch: Option<Timestamp>,
+        timestamp: Timestamp,
+    ) -> Option<Pending<'_>> {
+        self.shown_drops.pending(key, batch, timestamp)
+    }
+
     pub(super) fn invalidate(&mut self) {
         *self = Self::new(self.feed);
         self.awaiting_seed = [true; 2];
@@ -566,7 +608,7 @@ impl LevelBook {
     }
 
     pub(super) fn apply_image_with_origin(&mut self, snapshot: &BookSnapshot, recorder: bool) {
-        self.apply_snapshot(snapshot, recorder, self.feed.images);
+        self.apply_snapshot(snapshot, recorder, self.feed.images, None);
     }
 
     pub(super) fn apply_snapshot(
@@ -574,12 +616,15 @@ impl LevelBook {
         snapshot: &BookSnapshot,
         recorder: bool,
         partial: bool,
+        batch: Option<u64>,
     ) {
         // A recorder image repeats the latest book, which can still lag
         // prints. An invalidation already resets the book before reseeding.
         if recorder && self.feed.is_kalshi {
             self.expire(snapshot.timestamp);
         }
+        self.shown_drops
+            .expire(snapshot.timestamp, self.feed.book_lead_ns);
         let preserve_prints = (self.feed.is_kraken_futures || (self.feed.is_kalshi && recorder))
             && !self.recovering();
         self.awaiting_seed = [false; 2];
@@ -604,7 +649,7 @@ impl LevelBook {
                     snapshot.timestamp,
                     self.next_order_sequence,
                     key,
-                    None,
+                    batch,
                     remaining(held, traded).unwrap_or(0.0)
                         - shown.get(&key).copied().unwrap_or(0.0),
                 );
@@ -625,6 +670,7 @@ impl LevelBook {
                 }
             }
         }
+        self.shown_drops.observe_snapshot(self.feed, batch);
         if !images {
             self.quantities = Arc::new(shown);
         } else if self.quantities.len() <= shown.len().saturating_mul(2) {
@@ -685,7 +731,7 @@ impl LevelBook {
 
     #[cfg(test)]
     fn apply_changes(&mut self, timestamp: Timestamp, changes: &[BookUpdate]) {
-        self.apply_changes_at(timestamp, changes, None, |_, _| {});
+        self.apply_changes_at(timestamp, changes, None, |_, _, _| {});
     }
 
     /// A venue message changing `changes`' levels to the quantities they
@@ -697,7 +743,7 @@ impl LevelBook {
         timestamp: Timestamp,
         changes: &[BookUpdate],
         batch: Option<Timestamp>,
-        mut on_change: impl FnMut(LevelKey, f64),
+        mut on_change: impl FnMut(LevelKey, f64, &Self),
     ) {
         // A feed that sends changes is not one of images, whatever its venue
         // sent before: a Binance diff-depth recording's book messages are
@@ -719,10 +765,11 @@ impl LevelBook {
                 );
             }
             if let Some(traded) = self.traded.get_mut(&key) {
-                let pending = batch.is_some_and(|at| {
-                    let before = self.quantities.get(&key).copied().unwrap_or_default();
-                    traded.reconcile(at, before, change.qty_after)
-                });
+                let pending = self.feed.is_kraken_futures
+                    && batch.is_some_and(|at| {
+                        let before = self.quantities.get(&key).copied().unwrap_or_default();
+                        traded.reconcile(at, before, change.qty_after)
+                    });
                 if !pending {
                     self.traded.remove(&key);
                 }
@@ -742,14 +789,28 @@ impl LevelBook {
             } else {
                 Arc::make_mut(&mut self.quantities).remove(&key);
             }
-            if self.feed.is_kraken_futures {
-                on_change(key, self.level(key).unwrap_or(0.0));
+            if self.feed.book_lead_ns > 0 && !self.awaiting_seed(change.side) {
+                let size = if self.feed.is_kraken_futures {
+                    self.level(key).unwrap_or(0.0)
+                } else {
+                    change.qty_after
+                };
+                on_change(key, size, self);
             }
             if let Some(aggressed) = self.aggressed.get_mut(&key) {
                 *aggressed = aggressed.min(change.qty_after);
                 if *aggressed <= QTY_EPSILON {
                     self.aggressed.remove(&key);
                 }
+            }
+        }
+        // All changes in one ATLAS packet use the observation preceding
+        // the packet, including a price that was updated more than once.
+        if self.feed.matching == Matching::Sequence {
+            for change in changes {
+                let key = LevelKey::new(change.side, change.price);
+                self.shown_drops
+                    .observe_delta(key, batch, change.qty_after, timestamp);
             }
         }
         if self.recovering() {
@@ -795,6 +856,9 @@ impl LevelBook {
                 for key in stale {
                     Arc::make_mut(&mut self.quantities).remove(&key);
                     self.traded.remove(&key);
+                    if self.feed.matching == Matching::Sequence {
+                        self.shown_drops.observe_delta(key, batch, 0., timestamp);
+                    }
                     // The level is gone, so what our orders took from it is
                     // too, as it is when a change or an image empties one.
                     self.aggressed.remove(&key);
@@ -807,6 +871,16 @@ impl LevelBook {
         self.debug_check_bounds();
     }
 
+    pub(super) fn matching_batches(
+        &self,
+        key: LevelKey,
+        batch: Option<u64>,
+        timestamp: Timestamp,
+    ) -> impl Iterator<Item = Option<u64>> + use<> {
+        self.shown_drops
+            .matching_batches(self.feed, key, batch, timestamp)
+    }
+
     /// Take up to `quantity` from the oldest outstanding drop at `key`,
     /// stopping at the first change of order cutoff. No cutoff means
     /// there are no more drops to explain this trade.
@@ -816,7 +890,7 @@ impl LevelBook {
         key: LevelKey,
         quantity: f64,
         batch: Option<Timestamp>,
-    ) -> (f64, Option<u64>) {
+    ) -> (f64, Option<Matched>) {
         self.shown_drops
             .take(self.feed, timestamp, key, batch, quantity)
     }
@@ -1240,6 +1314,7 @@ mod tests {
         images: true,
         book_lead_ns: 0,
         drop_merge_ns: 0,
+        matching: Matching::ReceiveTime,
         is_kraken_futures: false,
         is_kalshi: false,
         crossing_spares_canceling: false,
@@ -1251,6 +1326,7 @@ mod tests {
         images: true,
         book_lead_ns: 5 * NS_PER_MS,
         drop_merge_ns: 5 * NS_PER_MS,
+        matching: Matching::ReceiveTime,
         is_kraken_futures: false,
         is_kalshi: false,
         crossing_spares_canceling: false,
@@ -1261,6 +1337,7 @@ mod tests {
         images: false,
         book_lead_ns: 0,
         drop_merge_ns: 0,
+        matching: Matching::ReceiveTime,
         is_kraken_futures: false,
         is_kalshi: false,
         crossing_spares_canceling: false,
@@ -1334,17 +1411,17 @@ mod tests {
     #[test]
     fn a_cancel_with_nothing_behind_is_all_ahead() {
         let mut position = LevelQueuePosition::joining(Some(100.0));
-        position.on_level(90.0, EXPONENT, 0, CHANGES, None);
+        position.on_level(90.0, EXPONENT, None);
         assert_eq!(position, in_view(90.0, 90.0));
     }
 
     #[test]
     fn a_cancel_splits_by_the_share_ahead() {
         let mut position = LevelQueuePosition::joining(Some(100.0));
-        position.on_level(150.0, EXPONENT, 0, CHANGES, None);
+        position.on_level(150.0, EXPONENT, None);
         assert_eq!(position.ahead(), Some(100.0));
         // 100 of 150 ahead: (2/3)^2 = 4/9 of the 30 canceled was ahead.
-        position.on_level(120.0, EXPONENT, 0, CHANGES, None);
+        position.on_level(120.0, EXPONENT, None);
         let ahead = position.ahead().unwrap();
         assert!((ahead - (100.0 - 30.0 * 4.0 / 9.0)).abs() < 1e-9, "{ahead}");
     }
@@ -1353,7 +1430,7 @@ mod tests {
     #[test]
     fn a_cancel_larger_than_the_quantity_behind_takes_the_rest_from_ahead() {
         let mut position = in_view(100.0, 110.0);
-        position.on_level(50.0, EXPONENT, 0, CHANGES, None);
+        position.on_level(50.0, EXPONENT, None);
         assert_eq!(position, in_view(50.0, 50.0));
     }
 
@@ -1361,9 +1438,9 @@ mod tests {
     #[test]
     fn a_trade_is_not_counted_again_as_a_cancel() {
         let mut position = in_view(40.0, 100.0);
-        assert_eq!(position.on_trade(10.0, 0.0, 0, 0, None), 0.0);
+        assert_eq!(position.on_trade(10.0, None), 0.0);
         assert_eq!(position, in_view(30.0, 90.0));
-        position.on_level(90.0, EXPONENT, 0, CHANGES, None);
+        position.on_level(90.0, EXPONENT, None);
         assert_eq!(position, in_view(30.0, 90.0));
     }
 
@@ -1374,16 +1451,16 @@ mod tests {
     #[test]
     fn an_order_that_joined_behind_us_leaves_from_behind() {
         let mut position = LevelQueuePosition::joining(Some(360_000.0));
-        position.on_level(114_000.0, EXPONENT, 0, CHANGES, None);
+        position.on_level(114_000.0, EXPONENT, None);
         assert_eq!(position.ahead(), Some(114_000.0));
         for _ in 0..4 {
-            position.on_level(359_800.0, EXPONENT, 0, CHANGES, None);
-            position.on_level(114_100.0, EXPONENT, 0, CHANGES, None);
+            position.on_level(359_800.0, EXPONENT, None);
+            position.on_level(114_100.0, EXPONENT, None);
             assert_eq!(position.ahead(), Some(114_000.0));
         }
         // A drop no join behind us explains still splits by the share ahead.
-        position.on_level(359_800.0, EXPONENT, 0, CHANGES, None);
-        position.on_level(300_000.0, EXPONENT, 0, CHANGES, None);
+        position.on_level(359_800.0, EXPONENT, None);
+        position.on_level(300_000.0, EXPONENT, None);
         let ahead = position.ahead().unwrap();
         assert!(ahead < 114_000.0 && ahead > 100_000.0, "{ahead}");
     }
@@ -1393,20 +1470,20 @@ mod tests {
     #[test]
     fn joins_behind_fit_in_the_quantity_behind() {
         let mut position = LevelQueuePosition::joining(Some(100.0));
-        position.on_level(150.0, EXPONENT, 0, CHANGES, None);
-        position.on_level(180.0, EXPONENT, 0, CHANGES, None);
+        position.on_level(150.0, EXPONENT, None);
+        position.on_level(180.0, EXPONENT, None);
         // 80 behind, of joins of 50 and 30; then everything behind leaves.
-        position.on_level(100.0, 1e9, 0, CHANGES, None);
+        position.on_level(100.0, 1e9, None);
         assert_eq!(position.ahead(), Some(100.0));
         // No join behind is left to take a drop of 30, so it is from ahead.
-        position.on_level(70.0, EXPONENT, 0, CHANGES, None);
+        position.on_level(70.0, EXPONENT, None);
         assert_eq!(position.ahead(), Some(70.0));
     }
 
     #[test]
     fn a_trade_past_the_quantity_ahead_reaches_the_order() {
         let mut position = in_view(3.0, 10.0);
-        assert_eq!(position.on_trade(5.0, 0.0, 0, 0, None), 2.0);
+        assert_eq!(position.on_trade(5.0, None), 2.0);
         assert_eq!(position, in_view(0.0, 5.0));
     }
 
@@ -1415,15 +1492,15 @@ mod tests {
     #[test]
     fn an_emptied_level_survives_rounding_in_the_quantity_behind() {
         let mut position = in_view(7e-5, 0.0020300000000000006);
-        position.on_level(0.0, EXPONENT, 0, CHANGES, None);
+        position.on_level(0.0, EXPONENT, None);
         assert_eq!(position, in_view(0.0, 0.0));
     }
 
     #[test]
     fn an_order_out_of_view_joins_the_back_once_its_level_is_shown() {
         let mut position = LevelQueuePosition::joining(None);
-        assert_eq!(position.on_trade(5.0, 0.0, 0, 0, None), 0.0);
-        position.on_level(20.0, EXPONENT, 0, CHANGES, None);
+        assert_eq!(position.on_trade(5.0, None), 0.0);
+        position.on_level(20.0, EXPONENT, None);
         assert_eq!(position, in_view(20.0, 20.0));
     }
 

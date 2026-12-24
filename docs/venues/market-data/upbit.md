@@ -73,9 +73,15 @@ price consume that estimate first. The model treats unexplained reductions as
 cancels and estimates how much was ahead. A matching print within the lead replaces
 that estimate to avoid counting the reduction twice.
 
-The model sees top-30 images about 100 ms apart. Trades can arrive on either side of
-an image, and multiple changes can net out between images. Set `fees_bps`
-explicitly.
+Upbit sends snapshots of the top 30 levels about 100 ms apart. Within the
+60 ms window, the simulator [matches a delayed trade](../../concepts/simulator-fill-model/level-venues.md#which-reduction-can-a-delayed-trade-explain)
+to a reduction if the trade's exchange timestamp falls after the previous
+snapshot and at or before the snapshot showing the reduction. A trade
+stamped later than that snapshot cannot explain the reduction even if it
+arrives just 1 ms later. A trade without an exchange timestamp uses receipt
+order. Multiple changes can net out between snapshots.
+
+Set `fees_bps` explicitly.
 
 ## Recording and Development
 
