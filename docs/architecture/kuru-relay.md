@@ -90,7 +90,8 @@ Running a strategy (onboarding, config, env vars):
     intent reverts with `StaleAuthorizationEpoch` stops and must restart.
 - The venue locks the account and every trading key at startup, so two
   strategies cannot share either.
-- `kuru2_onboard` grants a key and installs its delegation in one Relay
+- `kuru2_onboard` verifies the external owner signature on a time-limited
+  TRADE grant, grants a key and installs its delegation in one Relay
   message, on a socket for the account the grant is for. The key cannot
   trade the account yet, so it logs in wallet-only (no `uid`).
 
