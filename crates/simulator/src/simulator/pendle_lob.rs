@@ -26,8 +26,7 @@
 //!   without a subsequent snapshot.
 
 use super::{
-    CrossedRealLiquidity, LevelBook, LevelFeed, LevelKey, LevelQueuePosition,
-    OrderBookExchangeSimulator, QueueModel,
+    LevelBook, LevelFeed, LevelKey, LevelQueuePosition, OrderBookExchangeSimulator, QueueModel,
 };
 use crate::util::{QTY_EPSILON, limit_price_crosses_resting, opposite_side, side_rank};
 use monte_core::{BookLevel, InstrumentId, Side, Timestamp};
@@ -950,50 +949,6 @@ impl OrderBookExchangeSimulator {
             order.level_queue = Some(LevelQueuePosition::OutOfView);
         }
         true
-    }
-
-    /// Check whether a `post_only` order at real `accountingAsset` `limit_price`
-    /// would cross any resting liquidity in the `PENDLELOB` book, checking each
-    /// exact-price slice individually.
-    pub(super) fn pendle_lob_crossed_liquidity(
-        &self,
-        taker_side: Side,
-        limit_price: f64,
-    ) -> Option<CrossedRealLiquidity> {
-        let resting_side = opposite_side(taker_side);
-        let mut simulated_only = false;
-        let iter: Box<dyn Iterator<Item = (&LevelKey, &PendleLobBucket)> + '_> = match taker_side {
-            Side::Buy => Box::new(self.pendle_lob.buckets.iter()),
-            Side::Sell => Box::new(self.pendle_lob.buckets.iter().rev()),
-        };
-        for (&key, bucket) in iter {
-            if key.side() != resting_side {
-                continue;
-            }
-            let Some(visible) = self.level_book.visible_quantity(key) else {
-                continue;
-            };
-            if visible <= QTY_EPSILON {
-                continue;
-            }
-            let mut traded_skip = (bucket.total_quantity - visible).max(0.0);
-            for slice in &bucket.slices {
-                let rem_visible = (slice.quantity - traded_skip).max(0.0);
-                traded_skip = (traded_skip - slice.quantity).max(0.0);
-                if rem_visible <= QTY_EPSILON {
-                    continue;
-                }
-                if !limit_price_crosses_resting(taker_side, limit_price, slice.price) {
-                    break;
-                }
-                let rem_available = (rem_visible - slice.aggressed).max(0.0);
-                if rem_available > QTY_EPSILON {
-                    return Some(CrossedRealLiquidity::MarketData);
-                }
-                simulated_only = true;
-            }
-        }
-        simulated_only.then_some(CrossedRealLiquidity::SimulatedOnly)
     }
 
     /// Take the best available opposite-side `PENDLELOB` exact-price slice

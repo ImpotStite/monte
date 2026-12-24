@@ -161,7 +161,8 @@ opposite-side real book at once:
   updates and snapshots, so it cannot reappear. The total is capped at that
   order's remaining source size.
 
-On a level venue, crossing uses the levels; see
+On a level venue, crossing uses the levels, and on PENDLELOB a limit order
+that crosses rests instead; see
 [Level Venues](level-venues.md#crossing-and-post-only).
 
 ## IOC Submissions

@@ -4831,11 +4831,11 @@ fn pendle_lob_apy_queue_survives_time_decay_matches_trades_and_handles_ioc_and_e
     sim.advance_to(t1 + 1);
     let _ = sim.poll_order_events();
 
-    // Post-only order crossing real ask is rejected.
-    let bad_po = InternalOrderId::from("lob-bad-po");
+    // Post-only order crossing real ask rests: posting on Pendle takes nothing.
+    let crossing_po = InternalOrderId::from("lob-crossing-po");
     sim.submit(SubmitOrderRequest {
         timestamp: t1 + 2,
-        internal_order_id: bad_po.clone(),
+        internal_order_id: crossing_po.clone(),
         actor_id: ActorId::from("Quoter:q1"),
         instrument: InstrumentId::from(pt_inst),
         side: Side::Buy,
@@ -4848,10 +4848,10 @@ fn pendle_lob_apy_queue_survives_time_decay_matches_trades_and_handles_ioc_and_e
     })
     .unwrap();
     sim.advance_to(t1 + 2);
-    assert!(sim.poll_order_events().iter().any(|e| matches!(
-        e,
-        OrderEvent::Rejected { internal_order_id, .. } if *internal_order_id == bad_po
-    )));
+    assert!(matches!(
+        sim.poll_order_events().as_slice(),
+        [OrderEvent::Accepted { internal_order_id, .. }] if *internal_order_id == crossing_po
+    ));
 
     // 2. Pendle backend clock refresh shifts prices by ~3e-7 at unchanged sizes.
     // Must NOT treat the 1,000 PT ahead as canceled.
@@ -6951,6 +6951,123 @@ mod pendle_lob_priority {
                 other => panic!("unexpected event {other:?}"),
             })
             .collect()
+    }
+
+    fn crossing(
+        id: &str,
+        side: Side,
+        order_type: OrderType,
+        post_only: bool,
+    ) -> SubmitOrderRequest {
+        let mut request = submit_request(id, PT, side);
+        request.timestamp = T + 1;
+        request.order_type = order_type;
+        request.time_in_force = match order_type {
+            OrderType::Ioc => TimeInForce::Ioc,
+            OrderType::Limit => TimeInForce::Gtc,
+        };
+        // Through the best 0.9946 bid and the best 0.99475 ask.
+        request.price = if side == Side::Buy { 0.995 } else { 0.994 };
+        request.quantity = 20.0;
+        request.post_only = post_only;
+        request
+    }
+
+    /// Posting on Pendle only signs an offer. It takes no liquidity, even at a
+    /// price that crosses the book, and waits for a taker.
+    #[test]
+    fn a_limit_order_through_the_book_waits_for_a_taker() {
+        for side in [Side::Buy, Side::Sell] {
+            for post_only in [false, true] {
+                let mut sim = simulator();
+                image(&mut sim, T, 0.9946, 0.99475);
+                sim.submit(crossing("maker", side, OrderType::Limit, post_only))
+                    .unwrap();
+                sim.advance_to(T + 1);
+                let events = sim.poll_order_events();
+                assert!(
+                    matches!(events.as_slice(), [OrderEvent::Accepted { .. }]),
+                    "{side:?} {post_only}: {events:?}"
+                );
+                // Neither do later images of the crossed book fill it.
+                image(&mut sim, T + SEC, 0.9946, 0.99475);
+                assert!(fills(&mut sim).is_empty());
+                // A taker reaches our better price first.
+                let (taker, price) = match side {
+                    Side::Buy => (Side::Sell, 0.9946),
+                    Side::Sell => (Side::Buy, 0.99475),
+                };
+                sim.on_trade_update(
+                    &InstrumentId::from(PT),
+                    &TradeUpdate::new(T + 2 * SEC, taker, price, 50.0),
+                );
+                let events = sim.poll_order_events();
+                let [
+                    OrderEvent::Filled {
+                        price, quantity, ..
+                    },
+                ] = events.as_slice()
+                else {
+                    panic!("{side:?} {post_only}: {events:?}")
+                };
+                let ours = if side == Side::Buy { 0.995 } else { 0.994 };
+                assert_eq!(*quantity, 20.0);
+                assert!((price - ours).abs() < 1e-7, "{price}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_replacement_through_the_book_waits_for_a_taker() {
+        for post_only in [false, true] {
+            let mut sim = simulator();
+            image(&mut sim, T, 0.9946, 0.99475);
+            join(&mut sim, T + 1, "parent", 0.9945);
+            sim.replace_generic(
+                T + 2,
+                GenericReplace::new(
+                    GenericCancel::new("parent", None),
+                    GenericOrder::new("child", Side::Buy, 0.995, 20.0),
+                ),
+                post_only,
+            )
+            .unwrap();
+            sim.advance_to(T + 2);
+            let events = sim.poll_order_events();
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, OrderEvent::Accepted { .. }))
+                    && !events.iter().any(|event| matches!(
+                        event,
+                        OrderEvent::Filled { .. } | OrderEvent::Rejected { .. }
+                    )),
+                "{post_only}: {events:?}"
+            );
+            sell(&mut sim, T + SEC, 0.9946);
+            assert_eq!(fills(&mut sim), [(InternalOrderId::from("child"), 20.0)]);
+        }
+    }
+
+    /// An IOC stands for a call to the router, so it takes the book at once.
+    #[test]
+    fn control_an_ioc_through_the_book_takes_it() {
+        for (side, price) in [(Side::Buy, 0.99475), (Side::Sell, 0.9946)] {
+            let mut sim = simulator();
+            image(&mut sim, T, 0.9946, 0.99475);
+            sim.submit(crossing("taker", side, OrderType::Ioc, false))
+                .unwrap();
+            sim.advance_to(T + 1);
+            let events = sim.poll_order_events();
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    OrderEvent::Filled { price: paid, quantity, .. }
+                        if *paid == price && *quantity == 20.0
+                )),
+                "{side:?}: {events:?}"
+            );
+        }
     }
 
     #[test]

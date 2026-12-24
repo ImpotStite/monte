@@ -1260,6 +1260,13 @@ impl OrderBookExchangeSimulator {
         }
     }
 
+    /// Whether an order that crosses the book rests until a taker fills it.
+    /// A Pendle limit order is only a signed offer: posting it takes nothing,
+    /// and just an IOC, which stands for a call to the router, does.
+    fn crossing_orders_rest(&self) -> bool {
+        matches!(self.queue_model, QueueModel::PendleLob(_))
+    }
+
     /// A Pendle order rests at an implied rate, which only a price strictly
     /// between 0 and 1 has.
     fn price_can_rest(&self, price: f64) -> bool {
@@ -1731,7 +1738,9 @@ impl OrderBookExchangeSimulator {
             },
             None,
         );
-        self.match_crossing_order(pending.visible_timestamp, &local_order_id, pending.held);
+        if pending.immediate_or_cancel || !self.crossing_orders_rest() {
+            self.match_crossing_order(pending.visible_timestamp, &local_order_id, pending.held);
+        }
         if pending.immediate_or_cancel {
             self.expire_ioc_remainder(pending.visible_timestamp, &local_order_id);
         }
@@ -1972,7 +1981,8 @@ impl OrderBookExchangeSimulator {
             QueueModel::Levels(_) | QueueModel::Clmm | QueueModel::PendleAmm(_) => {
                 self.level_book.crossed_liquidity(taker_side, limit_price)
             }
-            QueueModel::PendleLob(_) => self.pendle_lob_crossed_liquidity(taker_side, limit_price),
+            // Posting takes nothing there, whatever the price.
+            QueueModel::PendleLob(_) => None,
         }
     }
 
@@ -2248,7 +2258,9 @@ impl OrderBookExchangeSimulator {
             return;
         }
         self.live_orders.insert(replacement.child.clone(), order);
-        self.match_crossing_order(timestamp, &replacement.child, false);
+        if !self.crossing_orders_rest() {
+            self.match_crossing_order(timestamp, &replacement.child, false);
+        }
     }
 
     fn reject_replace_with_gone_parent(

@@ -193,6 +193,10 @@ prints for it, since the venue had no order of ours to trade with.
   back only as far as a level grows past it.
 - **A post-only order** crossing only liquidity ours already took is rejected
   with `post_only_would_cross_simulated_liquidity`.
+- **On PENDLELOB, a limit order takes nothing,** post-only or not. Posting only
+  signs an offer, so an order that crosses the book is accepted and rests until
+  a taker's print fills it. Only an IOC, which stands for a call to the router,
+  takes the levels.
 
 ## Trades and the levels they took
 
@@ -357,14 +361,12 @@ to the shared level-image queue engine:
 - **Exact-price depth and marketability:** the `Feed`, strategy orders, PnL
   marks, and fill reports stay in `accountingAsset` prices. Within each APY
   bucket, executable quantity is preserved per exact `accountingAsset` price
-  slice. Post-only admission and aggressive execution apply the same
-  exact-price marketability check (so a bid strictly below
-  an ask in the same APY bucket never fills on an unchanged ask, and an IOC
-  never consumes worse-priced slices at a better price). A resting order
-  fixes an implied rate, so it fills at the price of that rate at the trade's
+  slice. An IOC takes only the slices its exact price reaches, even within one
+  APY bucket, and never consumes worse-priced slices at a better price. A resting
+  order fixes an implied rate, so it fills at the price of that rate at the trade's
   block time, not at the submitted `order.price`. Its price must be strictly
-  between 0 and 1, also in a replacement; crossing GTC and IOC orders
-  fill slice by slice at each slice's exact `accountingAsset` price.
+  between 0 and 1, also in a replacement. An IOC fills slice by slice, at each
+  slice's exact `accountingAsset` price.
 - **Expiry:** as soon as simulated time reaches or passes `expiry_ns` (`T <= 0`,
   parsed from the instrument ID), snapshots, trades, and pending submissions or
   replacements invalidate the book and clear simulated liquidity even without a
