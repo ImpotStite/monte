@@ -319,8 +319,11 @@ impl RealPriceSlice {
         } else {
             0.0
         };
-        let ours = model.implied_price_at(rest.price, rest.clock, self.clock);
-        (ours - self.price).abs() <= rounding + f64::EPSILON
+        self.distance_to(rest, model) <= rounding + f64::EPSILON
+    }
+
+    fn distance_to(&self, rest: PendleRest, model: PendleLobModel) -> f64 {
+        (model.implied_price_at(rest.price, rest.clock, self.clock) - self.price).abs()
     }
 
     /// Whether `old` shows the same makers, repriced at constant implied rate.
@@ -609,7 +612,7 @@ impl PendleLobState {
         price: f64,
         timestamp: Timestamp,
     ) -> PendleRest {
-        if let Some(rest) = self.find_slice(side, |s| s.price == price) {
+        if let Some(rest) = self.find_slice(side, |_, s| s.price == price) {
             return rest;
         }
         let clock = self.pricing_clock(side, timestamp);
@@ -622,15 +625,16 @@ impl PendleLobState {
     }
 
     /// The public level whose queue an order resting at `rate` joins. With 6
-    /// decimals it can show a slightly different price.
+    /// decimals it can show a slightly different price, but in the same bucket:
+    /// a tiny level is rounded by more than the gap to better prices.
     pub(super) fn level_of(
         &self,
         model: PendleLobModel,
         side: Side,
         rate: PendleRest,
     ) -> PendleRest {
-        self.find_slice(side, |s| s.price == rate.price)
-            .or_else(|| self.find_slice(side, |s| s.shows_rate_of(rate, model)))
+        self.find_slice(side, |_, s| s.price == rate.price)
+            .or_else(|| self.find_rate(model, side, rate))
             .unwrap_or(rate)
     }
 
@@ -642,20 +646,30 @@ impl PendleLobState {
         side: Side,
         rest: PendleRest,
     ) -> Option<PendleRest> {
-        self.find_slice(side, |s| s.previous_price == Some(rest.price))
-            .or_else(|| self.find_slice(side, |s| s.shows_rate_of(rest, model)))
+        self.find_slice(side, |_, s| s.previous_price == Some(rest.price))
+            .or_else(|| self.find_rate(model, side, rest))
+    }
+
+    /// The public level that shows the rate of `rest`.
+    fn find_rate(&self, model: PendleLobModel, side: Side, rest: PendleRest) -> Option<PendleRest> {
+        self.find_slice(side, |_, s| s.distance_to(rest, model) <= f64::EPSILON)
+            .or_else(|| {
+                self.find_slice(side, |key, s| {
+                    key == rest.key && s.shows_rate_of(rest, model)
+                })
+            })
     }
 
     fn find_slice(
         &self,
         side: Side,
-        matches: impl Fn(&RealPriceSlice) -> bool,
+        matches: impl Fn(f64, &RealPriceSlice) -> bool,
     ) -> Option<PendleRest> {
         self.buckets
             .iter()
             .filter(|(key, _)| key.side() == side)
             .find_map(|(key, bucket)| {
-                let slice = bucket.slices.iter().find(|s| matches(s))?;
+                let slice = bucket.slices.iter().find(|s| matches(key.price(), s))?;
                 Some(PendleRest {
                     price: slice.price,
                     clock: slice.clock,

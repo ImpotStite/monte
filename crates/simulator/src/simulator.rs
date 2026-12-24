@@ -1248,13 +1248,14 @@ impl OrderBookExchangeSimulator {
         })
     }
 
-    // Compare orders submitted across clock refreshes at one common time.
-    // Orders on one public level tie, whenever they joined it.
+    // Compare orders submitted across clock refreshes at one common time, by
+    // their own rate. Orders at one rate tie, whenever they were submitted: the
+    // rounding drops what projecting the price adds, far below an APY bucket.
     fn order_priority_price(&self, order: &SimulatedOrder) -> f64 {
-        match (self.queue_model, order.pendle_rest) {
-            (QueueModel::PendleLob(model), Some(rest)) => {
-                let common = self.pendle_lob.pricing_timestamp(order.side, rest.clock);
-                model.implied_price_at(rest.price, rest.clock, common)
+        match (self.queue_model, order.pendle_rate) {
+            (QueueModel::PendleLob(_), Some(rate)) => {
+                let common = self.pendle_lob.pricing_timestamp(order.side, rate.clock);
+                (self.pendle_price_at(order, common) * 1e10).round() / 1e10
             }
             _ => order.price,
         }

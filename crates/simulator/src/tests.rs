@@ -6827,6 +6827,28 @@ mod pendle_lob_six_decimals {
         check_partial_fill(1e-8);
     }
 
+    /// A level of about one token is rounded by more than the gap to a better
+    /// price, which still goes first.
+    #[test]
+    fn a_better_price_does_not_queue_behind_a_tiny_level() {
+        let tiny = (price(RATE, T), 1.000_001);
+        let ours = price(RATE - 0.000_05, T);
+        for shown_first in [true, false] {
+            let mut sim = simulator();
+            let first = if shown_first {
+                tiny
+            } else {
+                (price(0.079, T), 500.123_457)
+            };
+            image(&mut sim, T + 3 * SEC, first);
+            join(&mut sim, T + 4 * SEC, ours);
+            image(&mut sim, T + 5 * SEC, tiny);
+            let block = T + 10 * SEC;
+            sell(&mut sim, block, price(RATE, block), 0.5);
+            assert_eq!(filled(&mut sim), 0.5, "shown first: {shown_first}");
+        }
+    }
+
     /// Near maturity, a refresh moves a level by as much as the gap to the next
     /// one: that is a new price, not the old one of its neighbor.
     #[test]
@@ -7134,6 +7156,26 @@ mod pendle_lob_priority {
             panic!("{events:?}")
         };
         assert!((price - price_at(0.071, later)).abs() < 1e-9, "{price}");
+    }
+
+    #[test]
+    fn our_orders_rank_by_their_own_rate_when_a_level_changes() {
+        let t = EXPIRY - 22 * 86400 * SEC;
+        let asks = [0.07, 0.069, 0.068];
+        let mut sim = simulator();
+        rates(&mut sim, t, (t, &[0.071, 0.072, 0.073]), (t, &asks));
+        join(&mut sim, t + 1, "worse", price_at(0.071, t));
+        join(&mut sim, t + 2, "better", price_at(0.070_997, t));
+        // The public level of the worse one moves past the better one.
+        let later = t + 180 * SEC;
+        rates(
+            &mut sim,
+            later,
+            (later, &[0.070_995, 0.072, 0.073]),
+            (later, &asks),
+        );
+        sell(&mut sim, later, price_at(0.0715, later));
+        assert_eq!(fills(&mut sim), [(InternalOrderId::from("better"), 50.0)]);
     }
 
     #[test]
