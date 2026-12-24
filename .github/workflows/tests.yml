@@ -223,3 +223,51 @@ jobs:
           MONTE_TARDIS_PREFETCH_BINARY: ${{ github.workspace }}/target/debug/tardis_prefetch
           MONTE_CANDLE_REPLAY_BINARY: ${{ github.workspace }}/target/debug/candle_replay
           MONTE_HELLOTRADE_RECORDER_BINARY: ${{ github.workspace }}/target/debug/hellotrade_recorder
+
+  contracts:
+    name: Contract Foundry & Halmos tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: changes
+        name: Check contract-related changes
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            CHANGED=$(git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD" -- contracts/ crates/venues/src/clmm/ .github/workflows/tests.yml)
+          else
+            CHANGED=$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}" -- contracts/ crates/venues/src/clmm/ .github/workflows/tests.yml 2>/dev/null || echo "run")
+          fi
+          if [ -n "$CHANGED" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install Foundry
+        if: steps.changes.outputs.run == 'true'
+        uses: foundry-rs/foundry-toolchain@v1
+      - name: Foundry unit, fuzz, and invariant tests
+        if: steps.changes.outputs.run == 'true'
+        run: forge test --root contracts --fuzz-seed 42045
+      - id: setup-python
+        if: steps.changes.outputs.run == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: halmos-cache
+        if: steps.changes.outputs.run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.venv-halmos
+          key: halmos-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-0.2.6-rich13
+      - name: Install Halmos
+        if: steps.changes.outputs.run == 'true' && steps.halmos-cache.outputs.cache-hit != 'true'
+        run: |
+          python -m venv ~/.venv-halmos
+          ~/.venv-halmos/bin/python -m pip install --quiet "halmos==0.2.6" "rich<14"
+      - name: Halmos symbolic proofs
+        if: steps.changes.outputs.run == 'true'
+        # Symbolic wide-take cases need two iterations; the third proves termination.
+        run: ~/.venv-halmos/bin/halmos --root contracts --contract MonteClmmExecutorSymbolic --loop 3 --no-status

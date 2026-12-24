@@ -29,6 +29,10 @@ __pycache__/
 # Rust build output
 target/
 
+# Foundry build artifacts
+contracts/out/
+contracts/cache/
+
 # Nix build outputs and direnv cache
 result
 result-*

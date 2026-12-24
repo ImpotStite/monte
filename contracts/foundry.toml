@@ -1,0 +1,24 @@
+[profile.default]
+src = "."
+test = "test"
+out = "out"
+cache_path = "cache"
+libs = []
+solc = "0.8.30"
+via_ir = true
+optimizer = true
+optimizer_runs = 200
+ast = true
+extra_output = ["storageLayout", "metadata"]
+
+[lint]
+lint_on_build = false
+
+[fuzz]
+runs = 1000
+seed = "0xa43d"
+
+[invariant]
+runs = 256
+depth = 32
+fail_on_revert = true
