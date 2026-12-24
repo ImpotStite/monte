@@ -857,6 +857,88 @@ fn strategy_with(field: &str) -> String {
 }
 
 #[test]
+fn order_reference_aliases_must_agree() {
+    let config = |entries: &str| {
+        StrategyConfig::from_json(
+            &strategy_with(&format!(r#""order_reference_price": {{{entries}}}"#))
+                .replace("KURU2.MONUSDC", "KURU1.MONUSDC"),
+        )
+    };
+    for entries in [
+        r#""KURU.MONUSDC":"Midpoint:okx","KURU1.MONUSDC":"LinearCombination:fair""#,
+        r#""KURU1.MONUSDC":"LinearCombination:fair","KURU.MONUSDC":"Midpoint:okx""#,
+        r#""KURU1.MONUSDC":"LinearCombination:fair","KURU1.MONUSDC":"Midpoint:okx""#,
+    ] {
+        let error = config(entries).unwrap_err();
+        assert!(
+            error.to_string().contains("conflicting order_reference_price for KURU1.MONUSDC"),
+            "{error}"
+        );
+    }
+    let same = config(r#""KURU.MONUSDC":"Midpoint:okx","KURU1.MONUSDC":"Midpoint:okx""#).unwrap();
+    assert_eq!(same.order_reference_price.unwrap().signal_ids().len(), 1);
+}
+
+#[test]
+fn runtime_preserves_order_reference_entries_for_validation() {
+    let load = |entries: &str| {
+        let strategy = strategy_with(&format!(r#""order_reference_price": {{{entries}}}"#));
+        RuntimeConfig::from_json(&valid_runtime_json_with_strategy(&strategy))
+    };
+    for (entries, instrument) in [
+        (
+            r#""KURU2.MONUSDC":"Midpoint:okx","KURU2.MONUSDC":"LinearCombination:fair""#,
+            "KURU2.MONUSDC",
+        ),
+        (
+            r#""KURU.MONUSDC":"Midpoint:okx","KURU1.MONUSDC":"LinearCombination:fair""#,
+            "KURU1.MONUSDC",
+        ),
+    ] {
+        assert_json_error_contains(
+            load(entries),
+            &format!("strategy: conflicting order_reference_price for {instrument}"),
+        );
+    }
+    let same = load(r#""KURU2.MONUSDC":"Midpoint:okx","KURU2.MONUSDC":"Midpoint:okx""#).unwrap();
+    assert_eq!(
+        same.strategy
+            .order_reference_price
+            .unwrap()
+            .signal_ids()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn validates_order_reference_price() {
+    for value in [r#""Midpoint:okx""#, r#"{"KURU2.MONUSDC":"Midpoint:okx"}"#] {
+        let config = StrategyConfig::from_json(&strategy_with(&format!(
+            r#""order_reference_price": {value}"#
+        )))
+        .unwrap();
+        assert!(config.order_reference_price.is_some());
+        assert!(config.pnl_mark_signal.is_none());
+    }
+    for value in [
+        r#""Midpoint:unknown""#,
+        r#"{"OKX.MONUSDT":"Midpoint:okx"}"#,
+        "{}",
+        r#"{"KURU2.MONUSDC":"Midpoint:unknown"}"#,
+    ] {
+        let error = StrategyConfig::from_json(&strategy_with(&format!(
+            r#""order_reference_price": {value}"#
+        )))
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("order_reference_price"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn parses_and_validates_max_order_price_deviation_bps() {
     let config = StrategyConfig::from_json(&strategy_with(
         r#""max_order_price_deviation_bps": {"KURU2.MONUSDC": 500}"#,

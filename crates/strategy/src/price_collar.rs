@@ -1,8 +1,8 @@
 use crate::{StrategyEngine, StrategyRuntime};
 use monte_actors::{ActorOrderStatus, OrderIntent};
-use monte_core::{BookEvent, BookLevel, InstrumentId, Side, Timestamp};
+use monte_core::{BookEvent, BookLevel, InstrumentId, Side, SignalId, Timestamp};
 use monte_execution::{OrderManager, OrderManagerError, OrderRequest};
-use monte_signals::OwnRestingOrders;
+use monte_signals::{OwnRestingOrders, SignalSnapshot};
 use std::collections::BTreeMap;
 
 fn own_orders_for(manager: &OrderManager, instrument: &InstrumentId) -> OwnRestingOrders {
@@ -105,17 +105,23 @@ impl StrategyRuntime {
     }
 }
 
+pub(crate) fn valid_reference(snapshot: Option<&SignalSnapshot>) -> Option<f64> {
+    let price = snapshot.filter(|s| s.is_valid)?.value.as_f64()?;
+    (price.is_finite() && price > 0.0).then_some(price)
+}
+
 impl StrategyEngine {
     pub(crate) fn apply_intents_with_books(
         &mut self,
         order_intents: &[OrderIntent],
         timestamp: Timestamp,
         books: &BTreeMap<InstrumentId, BookEvent>,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
     ) -> Result<monte_execution::OrderRequests, OrderManagerError> {
         let mut intents = std::mem::take(&mut self.intent_scratch);
         intents.extend_from_slice(order_intents);
         let mut order_requests = self.apply_order_intents(intents, timestamp)?;
-        annotate_reference_prices(&self.strategy, &mut order_requests, books);
+        annotate_reference_prices(&self.strategy, &mut order_requests, books, fair_values);
         Ok(order_requests)
     }
 }
@@ -124,6 +130,7 @@ pub(crate) fn gate_price_collar(
     runtime: &StrategyRuntime,
     intent: OrderIntent,
     book: Option<&BookEvent>,
+    reference: Option<f64>,
 ) -> Option<OrderIntent> {
     let (instrument, order_price) = match &intent {
         OrderIntent::SubmitLimit {
@@ -151,8 +158,8 @@ pub(crate) fn gate_price_collar(
         && order_price > 0.0
         && max_deviation_bps.is_finite()
         && max_deviation_bps > 0.0
-        && book
-            .and_then(|book| runtime.reference_price_for_book(instrument, book))
+        && reference
+            .or_else(|| book.and_then(|book| runtime.reference_price_for_book(instrument, book)))
             .is_some_and(|reference| {
                 let deviation_bps = ((order_price - reference).abs() / reference) * 10_000.0;
                 deviation_bps.is_finite() && deviation_bps <= max_deviation_bps
@@ -165,12 +172,13 @@ pub(crate) fn gate_price_collar(
     }
 }
 
-/// Attach each submit/replace request's book reference price so
+/// Attach each submit/replace request's order reference price so
 /// `ExecutionLimits` can value quote notional at `max(order_price, reference)`.
 pub(crate) fn annotate_reference_prices(
     strategy: &StrategyRuntime,
     requests: &mut [OrderRequest],
     books: &BTreeMap<InstrumentId, BookEvent>,
+    fair_values: &BTreeMap<SignalId, SignalSnapshot>,
 ) {
     for request in requests {
         let submit = match request {
@@ -178,9 +186,15 @@ pub(crate) fn annotate_reference_prices(
             OrderRequest::Replace(replace) => &mut replace.submit,
             OrderRequest::Cancel(_) => continue,
         };
-        submit.reference_price = books
-            .get(&submit.instrument)
-            .and_then(|book| strategy.reference_price_for_book(&submit.instrument, book));
+        submit.reference_price = match strategy
+            .actor_slot(&submit.actor_id, &submit.instrument)
+            .and_then(|slot| slot.order_reference_price.as_ref())
+        {
+            Some(id) => valid_reference(fair_values.get(id)),
+            None => books
+                .get(&submit.instrument)
+                .and_then(|book| strategy.reference_price_for_book(&submit.instrument, book)),
+        };
     }
 }
 

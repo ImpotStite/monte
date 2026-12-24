@@ -41,6 +41,7 @@ INSTRUMENT_KEYED_FIELDS = frozenset(
         "feed_overrides",
         "max_order_price_deviation_bps",
         "pnl_mark_signal",
+        "order_reference_price",
     }
 )
 
@@ -58,10 +59,21 @@ def canonicalize_payload(value: Any) -> Any:
                 # Map only: a projector's `instruments` lines up with its `weights`.
                 item = [canonical_instrument_id(name) for name in item]
             elif key in INSTRUMENT_KEYED_FIELDS and isinstance(item, Mapping):
-                item = {
-                    canonical_instrument_id(str(name)): canonicalize_payload(entry)
-                    for name, entry in item.items()
-                }
+                normalized: dict[str, Any] = {}
+                for name, entry in item.items():
+                    instrument = canonical_instrument_id(str(name))
+                    entry = canonicalize_payload(entry)
+                    if (
+                        key == "order_reference_price"
+                        and instrument in normalized
+                        and normalized[instrument] != entry
+                    ):
+                        raise ValueError(
+                            f"conflicting order_reference_price for {instrument} "
+                            f"({normalized[instrument]} and {entry})"
+                        )
+                    normalized[instrument] = entry
+                item = normalized
             else:
                 item = canonicalize_payload(item)
             out[key] = item

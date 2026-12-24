@@ -11,8 +11,8 @@ New to market-making concepts (`edge`, `skew`, `iterations`, `GTC`/`IOC`,
 Key rules:
 
 - **You configure a Strategy in Python and run it in Rust.** `Strategy`
-  collects the Signals its Actor valuations and PnL mark reference and infers
-  the feeds; you list neither.
+  collects the Signals used for Actor valuations, the PnL mark and the order
+  reference price. It infers the required feeds unless you supply them explicitly.
 - **Simulation runs the same code as live.** Signals, Actors, and the order
   manager run unchanged; the exchange simulator stands in for the venue.
 - **Simulated fills pay fees,** by default each venue's lowest-volume tier;
@@ -58,6 +58,12 @@ Signals, Actors, risk parameters, and PnL monitor parameters.
 
 ## Configure Actors and Strategy
 
+Suppose the MON/USDC book on KURU2 is thin. You can use the midpoint of
+a more liquid market for the [order reference price](../concepts/strategies/config.md#order-reference-price).
+Here the Quoter prices orders around a blend of Coinbase and OKX prices.
+The price collar blocks orders more than 500 basis points (5%) from the
+Coinbase midpoint. The example assumes USD, USDT and USDC trade at parity.
+
 ```python
 from monte.fit_signals import SpreadFilteredMidpointFitSignal
 from monte.signals import LinearCombination, Midpoint, PriceForSize
@@ -92,6 +98,8 @@ pnl_mark_signal = SpreadFilteredMidpointFitSignal(
 
 strategy = Strategy(
     actors=[quoter],
+    order_reference_price=Midpoint("COINBASE.MONUSD"),
+    max_order_price_deviation_bps={instrument: 500},
     pnl_mark_signal=pnl_mark_signal,  # marks open inventory for PnL & drawdown monitoring
     pnl_monitor_params={
         "drawdown_reduce": 500,               # enter ReducePosition mode after $500 drawdown from peak PnL
@@ -101,8 +109,12 @@ strategy = Strategy(
 )
 ```
 
-`Strategy` includes the Signals referenced by Actor valuations and the PnL mark,
-and infers the required feeds from Actors and Signals. Parameter meanings are
+The Coinbase midpoint also sets the reference for the live order notional
+limit. The PnL monitor still marks inventory using the spread-filtered KURU2
+midpoint. If the Coinbase midpoint becomes invalid, the Strategy requests
+cancellation of working orders and blocks new orders until it recovers.
+
+Parameter meanings are
 in [Actors](../concepts/actors/README.md#shared-parameters) and
 [Strategy Config](../concepts/strategies/config.md#top-level-keys).
 

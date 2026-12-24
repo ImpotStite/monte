@@ -766,7 +766,10 @@ impl MultiSimulationReplayHandler {
             .and_then(|case| valuations(case).next())
             .and_then(|id| market_data.signal_index(id));
         let traded_prices = TradedBookPrices::new(&market_data, actor_instruments.iter());
-        let valuation_batch = ValuationBatch::new(&market_data, cases.iter().flat_map(valuations));
+        let valuation_batch = ValuationBatch::for_actors(
+            &market_data,
+            cases.iter().flat_map(|case| case.runner.engine.strategy.actors()),
+        );
         let packet_filter = market_data
             .signal_graph
             .notification_filter(cases.iter().flat_map(valuations));
@@ -1282,6 +1285,27 @@ impl MultiSimulationReplayHandler {
         }
     }
 
+    fn finish_packet_cleanup(&mut self) {
+        self.market_data.on_after_packet();
+        for (id, usability_changed) in self
+            .valuation_batch
+            .changed_order_references(&self.market_data)
+        {
+            // A quiet batch would skip the next decision before the cases
+            // can consume their instrument wakeups.
+            for case in &mut self.cases {
+                if case
+                    .runner
+                    .engine
+                    .strategy
+                    .wake_order_reference(id, usability_changed)
+                {
+                    self.quiet_mark = None;
+                }
+            }
+        }
+    }
+
     /// Runs the strategy step of a time-clock tick, shared by lookahead and
     /// event-loop replay; callers wrap it with their venue steps.
     fn run_strategy_time_clock(&mut self, tick: &ClockTick) -> Result<()> {
@@ -1380,7 +1404,7 @@ impl MultiSimulationReplayHandler {
         }
 
         self.market_data.on_time_clock_cleanup();
-        self.market_data.on_after_packet();
+        self.finish_packet_cleanup();
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.strategy_time_clock, strategy_start);
         Ok(())
@@ -1505,7 +1529,7 @@ impl MultiSimulationReplayHandler {
             )?;
         }
 
-        self.market_data.on_after_packet();
+        self.finish_packet_cleanup();
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.strategy_market_data, strategy_start);
         Ok(())

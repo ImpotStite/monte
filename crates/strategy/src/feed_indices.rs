@@ -81,7 +81,7 @@ pub(crate) struct FeedIndices {
     /// First frames since the last strategy cycle, including those seen
     /// while handling an order event.
     first_books: Vec<InstrumentId>,
-    pub(crate) book_wakeups: Vec<InstrumentId>,
+    pub(crate) instrument_wakeups: Vec<InstrumentId>,
     traded_prices: TradedBookPrices,
     price_source: Option<(u64, usize)>,
     shared: Option<(u64, Box<[Option<FeedIndex>]>)>,
@@ -120,7 +120,7 @@ impl FeedIndices {
             own: own.feeds.indices().map(Some).collect(),
             waiting: (0..requires_book.len()).filter(|&i| !requires_book[i]).collect(),
             first_books: Vec::new(),
-            book_wakeups: Vec::new(),
+            instrument_wakeups: Vec::new(),
             traded_prices: Default::default(),
             price_source: None,
             requires_book,
@@ -219,11 +219,11 @@ impl FeedIndices {
         }
     }
 
-    pub(crate) fn update_book_wakeups(&mut self, data: &MarketDataEngine) {
-        self.book_wakeups.clear();
-        self.book_wakeups.append(&mut self.first_books);
+    pub(crate) fn update_instrument_wakeups(&mut self, data: &MarketDataEngine) {
+        self.instrument_wakeups.clear();
+        self.instrument_wakeups.append(&mut self.first_books);
         self.traded_prices.update(data, |instrument| {
-            self.book_wakeups.push(instrument.clone());
+            self.instrument_wakeups.push(instrument.clone());
         });
     }
 

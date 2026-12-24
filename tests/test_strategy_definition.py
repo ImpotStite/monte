@@ -212,6 +212,22 @@ class StrategyDefinitionTests(unittest.TestCase):
 
         plain = Strategy(actors=[quoter], pnl_monitor_params={}).to_dict()
         self.assertNotIn("max_order_price_deviation_bps", plain)
+        self.assertNotIn("order_reference_price", plain)
+
+        reference = Midpoint("OKX.MONUSDT")
+        for price, expected in (
+            (reference, reference.id),
+            ({"KURU.MONUSDC": reference}, {"KURU1.MONUSDC": reference.id}),
+        ):
+            payload = Strategy(
+                actors=[quoter],
+                pnl_monitor_params={},
+                order_reference_price=price,
+            ).to_dict()
+            self.assertEqual(payload["order_reference_price"], expected)
+            self.assertNotIn("pnl_mark_signal", payload)
+            self.assertIn(reference.id, {s["id"] for s in payload["signals"]})
+            self.assertIn({"instrument": "OKX.MONUSDT"}, payload["feeds"])
 
         configured = Strategy(
             actors=[quoter],
@@ -223,6 +239,25 @@ class StrategyDefinitionTests(unittest.TestCase):
             configured["max_order_price_deviation_bps"],
             {"KURU1.MONUSDC": 500},
         )
+
+    def test_order_reference_aliases_must_agree(self) -> None:
+        reference = Midpoint("OKX.MONUSDT")
+        other = Midpoint("COINBASE.MONUSD")
+        aliases = {"KURU.MONUSDC": reference, "KURU1.MONUSDC": other}
+        for prices in (aliases, dict(reversed(list(aliases.items())))):
+            with self.assertRaisesRegex(
+                ValueError, r"conflicting order_reference_price for KURU1\.MONUSDC"
+            ):
+                Strategy(
+                    actors=[], pnl_monitor_params={}, order_reference_price=prices
+                ).to_dict()
+
+        payload = Strategy(
+            actors=[],
+            pnl_monitor_params={},
+            order_reference_price={"KURU.MONUSDC": reference, "KURU1.MONUSDC": reference.id},
+        ).to_dict()
+        self.assertEqual(payload["order_reference_price"], {"KURU1.MONUSDC": reference.id})
 
     def test_trading_hours_serialize_only_when_set(self) -> None:
         quoter = _quoter(Midpoint("COINBASE.MONUSD"))

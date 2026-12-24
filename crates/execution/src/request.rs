@@ -82,8 +82,7 @@ pub struct SubmitOrderRequest {
     pub price: f64,
     pub quantity: f64,
     pub post_only: bool,
-    /// Optional market reference price (the instrument's own book Microprice
-    /// excluding own resting orders, or best bid/ask when one-sided) used by
+    /// Order reference price from a configured Signal or the traded book, used by
     /// [`crate::ExecutionLimits`] to compute notional at `max(price, reference)`
     /// so low-priced sells cannot bypass `max_quote_notional`.
     pub reference_price: Option<f64>,

@@ -8,7 +8,7 @@ use monte_actors::{
 };
 use monte_config::{
     ActorConfig, ActorFields, GlobalPositionProjectorConfig, IterationConfig, PnlMonitorParams,
-    PriceChangeMode, QuoterConfig, StrategyConfig,
+    PriceChangeMode, PriceSignalConfig, QuoterConfig, StrategyConfig,
 };
 use monte_core::{ActorId, BookEvent, InstrumentId, Side, SignalId, StrategyId};
 use monte_execution::{CancelOrderIdentifier, OrderManager};
@@ -24,6 +24,7 @@ pub struct ActorSlot {
     /// A Quoter's per-side valuations; see `ActorContext::bid_fair_value`.
     pub bid_valuation: Option<SignalId>,
     pub ask_valuation: Option<SignalId>,
+    pub order_reference_price: Option<SignalId>,
     pub instrument: InstrumentId,
     pub tick_size: f64,
     pub order_rules: OrderSizeRules,
@@ -60,6 +61,7 @@ impl ActorSlot {
             valuation: valuation.into(),
             bid_valuation: None,
             ask_valuation: None,
+            order_reference_price: None,
             instrument: instrument.into(),
             tick_size,
             order_rules: OrderSizeRules::default(),
@@ -93,16 +95,16 @@ impl ActorSlot {
         self
     }
 
-    /// Every signal the Actor prices against: `valuation`, then any per-side
-    /// valuations.
+    /// Signals that must wake the Actor, including its order checks.
     pub fn valuations(&self) -> impl Iterator<Item = &SignalId> {
-        std::iter::once(&self.valuation)
-            .chain(self.bid_valuation.iter())
-            .chain(self.ask_valuation.iter())
+        std::iter::once(&self.valuation).chain(self.additional_signals())
     }
 
-    fn side_valuations(&self) -> impl Iterator<Item = &SignalId> {
-        self.bid_valuation.iter().chain(self.ask_valuation.iter())
+    fn additional_signals(&self) -> impl Iterator<Item = &SignalId> {
+        self.bid_valuation
+            .iter()
+            .chain(self.ask_valuation.iter())
+            .chain(self.order_reference_price.iter())
     }
 
     pub fn with_order_rules(mut self, order_rules: OrderSizeRules) -> Self {
@@ -190,10 +192,17 @@ impl GlobalPositionProjector {
     }
 }
 
+enum ActorPhase {
+    Signals,
+    OrderEvents { held: bool },
+}
+
 pub struct StrategyRuntime {
     pub state: StrategyState,
     pub(crate) trading_holds: crate::hold::TradingHolds,
     actors: Vec<ActorSlot>,
+    order_reference_price: Option<PriceSignalConfig>,
+    pub(crate) reference_wakeups: Vec<InstrumentId>,
     quote_hold: Option<(f64, std::ops::RangeInclusive<f64>)>,
     positions_by_instrument: BTreeMap<InstrumentId, f64>,
     starting_positions_by_instrument: BTreeMap<InstrumentId, f64>,
@@ -352,6 +361,8 @@ impl StrategyRuntime {
         Self {
             state,
             actors: Vec::new(),
+            order_reference_price: None,
+            reference_wakeups: Vec::new(),
             quote_hold: None,
             trading_holds: Default::default(),
             positions_by_instrument: BTreeMap::new(),
@@ -391,6 +402,17 @@ impl StrategyRuntime {
         runtime.global_position_projectors = global_position_projectors;
         runtime.max_order_price_deviation_bps = config.max_order_price_deviation_bps.clone();
         runtime.feeds_show_own_orders = options.feeds_show_own_orders;
+        if let Some(reference) = &config.order_reference_price {
+            for (_, id) in reference.signal_ids() {
+                if !signal_ids.contains(id) {
+                    return Err(StrategyBuildError::UnknownValuationSignal {
+                        owner: "order_reference_price".into(),
+                        valuation: id.clone(),
+                    });
+                }
+            }
+            runtime.order_reference_price = Some(reference.clone());
+        }
         for actor in &config.actors {
             runtime.add_actor(build_actor_slot(
                 actor,
@@ -404,9 +426,36 @@ impl StrategyRuntime {
         Ok(runtime)
     }
 
-    pub fn add_actor(&mut self, actor: ActorSlot) {
+    pub fn add_actor(&mut self, mut actor: ActorSlot) {
+        // Apply the same instrument policy at startup and on later additions.
+        if let Some(reference) = &self.order_reference_price {
+            actor.order_reference_price = match reference {
+                PriceSignalConfig::Single(id) => Some(id.clone()),
+                PriceSignalConfig::ByInstrument(ids) => ids.get(&actor.instrument).cloned(),
+            };
+        }
         self.quote_hold = None;
         self.actors.push(actor);
+    }
+
+    /// Recheck only instruments using this reference on the next decision.
+    /// Cleanup itself cannot run Actors or send orders.
+    pub fn wake_order_reference(&mut self, id: &SignalId, usability_changed: bool) -> bool {
+        let mut wake = false;
+        for slot in &self.actors {
+            if slot.order_reference_price.as_ref() == Some(id)
+                && (usability_changed
+                    || self
+                        .max_order_price_deviation_bps
+                        .contains_key(&slot.instrument))
+            {
+                wake = true;
+                if !self.reference_wakeups.contains(&slot.instrument) {
+                    self.reference_wakeups.push(slot.instrument.clone());
+                }
+            }
+        }
+        wake
     }
 
     pub fn actors(&self) -> &[ActorSlot] {
@@ -521,6 +570,7 @@ impl StrategyRuntime {
         if self.effective_mode() != StrategyMode::Normal
             || slot.bid_valuation.is_some()
             || slot.ask_valuation.is_some()
+            || slot.order_reference_price.is_some()
             || slot.global_position_projector.is_some()
         {
             return false;
@@ -629,7 +679,10 @@ impl StrategyRuntime {
         let [slot] = self.actors.as_slice() else {
             return None;
         };
-        if slot.bid_valuation.is_some() || slot.ask_valuation.is_some() {
+        if slot.bid_valuation.is_some()
+            || slot.ask_valuation.is_some()
+            || slot.order_reference_price.is_some()
+        {
             return None;
         }
         Some(valuation_update(notifications, &slot.valuation))
@@ -641,7 +694,7 @@ impl StrategyRuntime {
         books: &BTreeMap<InstrumentId, BookEvent>,
         signal_notifications: &[SignalNotification],
         force_all: bool,
-        book_wakeups: &[InstrumentId],
+        instrument_wakeups: &[InstrumentId],
         single_update: Option<SignalUpdate>,
     ) -> Vec<OrderIntent> {
         let mut intents = Vec::new();
@@ -649,16 +702,16 @@ impl StrategyRuntime {
         self.collect_actor_intents_phase(
             books,
             &mut intents,
-            false,
+            ActorPhase::Signals,
             |signal_id| fair_values.get(signal_id).cloned(),
-            |slot, ctx| {
+            |slot, ctx, _| {
                 let update = single_update
                     .unwrap_or_else(|| valuation_update(signal_notifications, &slot.valuation));
                 let value_or_side_changed = force_all
-                    || book_wakeups.contains(&slot.instrument)
+                    || instrument_wakeups.contains(&slot.instrument)
                     || update.value_dirty
                     || slot
-                        .side_valuations()
+                        .additional_signals()
                         .any(|signal_id| signal_changed_for(signal_notifications, signal_id));
                 // A per-side valuation turning invalid cancels only its side,
                 // which `on_signal_update` does, so its validity changes are
@@ -712,9 +765,9 @@ impl StrategyRuntime {
         self.collect_actor_intents_phase(
             books,
             &mut intents,
-            false,
+            ActorPhase::Signals,
             |signal_id| fair_values.get(signal_id).cloned(),
-            |slot, ctx| {
+            |slot, ctx, _| {
                 if slot
                     .valuations()
                     .any(|signal_id| signal_changed_for(signal_notifications, signal_id))
@@ -771,9 +824,9 @@ impl StrategyRuntime {
         self.collect_actor_intents_phase(
             books,
             &mut intents,
-            held,
+            ActorPhase::OrderEvents { held },
             |signal_id| fair_values.get(signal_id).cloned(),
-            |slot, ctx| {
+            |slot, ctx, deliver_only| {
                 let owned: Vec<&ActorOrderEvent> = events
                     .iter()
                     .filter(|event| {
@@ -784,13 +837,24 @@ impl StrategyRuntime {
                 if !owned.is_empty() {
                     intents = slot.actor.on_order_events(ctx, &owned);
                 }
-                if held {
+                if deliver_only {
                     // Deliver fills and acknowledgements, but never trade on stale inputs.
                     return Vec::new();
                 }
                 // A delayed modify left an older quote resting. Recheck it
                 // against the current signal even if no new tick arrives.
                 let reevaluate = evaluate_all
+                    // The reference may have recovered while a cancel was
+                    // pending. Recheck both an absent quote and a surviving
+                    // one, including after a retry or a collar-blocked modify.
+                    || (slot.order_reference_price.is_some()
+                        && owned.iter().any(|event| {
+                            matches!(
+                                event.event,
+                                ActorOrderEventKind::CancelAccepted
+                                    | ActorOrderEventKind::CancelRejected { .. }
+                            )
+                        }))
                     || owned
                         .iter()
                         .any(|event| event.event == ActorOrderEventKind::ModifyOvertaken)
@@ -821,11 +885,17 @@ impl StrategyRuntime {
         &self,
         books: &BTreeMap<InstrumentId, BookEvent>,
         snapshot_for: impl Fn(&SignalId) -> Option<SignalSnapshot>,
-        actor_intents: impl FnMut(&ActorSlot, &ActorContext) -> Vec<OrderIntent>,
+        mut actor_intents: impl FnMut(&ActorSlot, &ActorContext) -> Vec<OrderIntent>,
     ) -> Vec<OrderIntent> {
         let mut intents = Vec::new();
 
-        self.collect_actor_intents_phase(books, &mut intents, false, snapshot_for, actor_intents);
+        self.collect_actor_intents_phase(
+            books,
+            &mut intents,
+            ActorPhase::Signals,
+            snapshot_for,
+            |slot, ctx, _| actor_intents(slot, ctx),
+        );
 
         intents
     }
@@ -834,20 +904,43 @@ impl StrategyRuntime {
         &self,
         books: &BTreeMap<InstrumentId, BookEvent>,
         intents: &mut Vec<OrderIntent>,
-        deliver_only: bool,
+        phase: ActorPhase,
         snapshot_for: impl Fn(&SignalId) -> Option<SignalSnapshot>,
-        mut actor_intents: impl FnMut(&ActorSlot, &ActorContext) -> Vec<OrderIntent>,
+        mut actor_intents: impl FnMut(&ActorSlot, &ActorContext, bool) -> Vec<OrderIntent>,
     ) {
-        if !deliver_only && self.is_held() {
-            return;
-        }
+        let held = match phase {
+            ActorPhase::Signals if self.is_held() => return,
+            ActorPhase::Signals => false,
+            ActorPhase::OrderEvents { held } => held,
+        };
         let mut projected_sell_quantities = None;
-        // In cancel-only modes, still evaluate Actors when the book is empty or
-        // the valuation has no snapshot, so Quoters can cancel resting orders
-        // (for example, orders accepted before public book depth arrives).
-        // `gate_intent` ensures only cancel intents can pass in these modes.
-        let allow_missing = deliver_only || self.effective_mode().allows_only_cancels();
+        let cancel_only = self.effective_mode().allows_only_cancels();
         for slot in &self.actors {
+            // A configured reference must be usable even without a price collar:
+            // the execution limit also depends on it. Never substitute the book.
+            let reference = match &slot.order_reference_price {
+                Some(id) if !held => {
+                    crate::price_collar::valid_reference(snapshot_for(id).as_ref())
+                }
+                _ => None,
+            };
+            let blocked = !held && slot.order_reference_price.is_some() && reference.is_none();
+            if blocked {
+                if !slot.resting_orders.is_empty() {
+                    intents.push(OrderIntent::CancelAllForActor {
+                        actor_id: slot.actor.id().clone(),
+                        instrument: slot.instrument.clone(),
+                    });
+                }
+                // A fill can race the cancellation. Keep this Actor's
+                // accounting current without waking it to trade.
+                if matches!(phase, ActorPhase::Signals) {
+                    continue;
+                }
+            }
+            let deliver_only = held || blocked;
+            // Missing inputs must not prevent event delivery or cancellation.
+            let allow_missing = deliver_only || cancel_only;
             let book = match books.get(&slot.instrument) {
                 Some(book) => Cow::Borrowed(book),
                 None if allow_missing => Cow::Owned(BookEvent::new(
@@ -901,8 +994,12 @@ impl StrategyRuntime {
                 },
             };
 
-            let gated = actor_intents(slot, &ctx).into_iter().filter_map(|intent| {
-                let intent = self.gate_intent(intent, Some(&ctx.book))?;
+            let proposed = actor_intents(slot, &ctx, deliver_only);
+            if deliver_only {
+                continue;
+            }
+            let gated = proposed.into_iter().filter_map(|intent| {
+                let intent = self.gate_intent_with_reference(intent, Some(&ctx.book), reference)?;
                 self.gate_short_capacity(intent, slot, &mut projected_sell_quantities)
             });
             // Collecting an owning iterator lets Vec reuse the Actor's buffer.
@@ -936,6 +1033,26 @@ impl StrategyRuntime {
         &self,
         intent: OrderIntent,
         book: Option<&BookEvent>,
+    ) -> Option<OrderIntent> {
+        // Direct callers have no Signal snapshot. They can always cancel, but
+        // cannot submit against a configured reference without its value.
+        if let OrderIntent::SubmitLimit { instrument, .. }
+        | OrderIntent::SubmitIoc { instrument, .. }
+        | OrderIntent::ModifyLimit { instrument, .. } = &intent
+            && self.actors.iter().any(|slot| {
+                &slot.instrument == instrument && slot.order_reference_price.is_some()
+            })
+        {
+            return self.cancel_blocked_replacement(intent);
+        }
+        self.gate_intent_with_reference(intent, book, None)
+    }
+
+    fn gate_intent_with_reference(
+        &self,
+        intent: OrderIntent,
+        book: Option<&BookEvent>,
+        reference: Option<f64>,
     ) -> Option<OrderIntent> {
         let intent = match self.effective_mode() {
             StrategyMode::Normal => intent,
@@ -980,7 +1097,7 @@ impl StrategyRuntime {
                 | OrderIntent::CancelAllForActor { .. } => return Some(intent),
             },
         };
-        crate::price_collar::gate_price_collar(self, intent, book)
+        crate::price_collar::gate_price_collar(self, intent, book, reference)
     }
 
     /// A blocked replacement never gets the acknowledgement that would

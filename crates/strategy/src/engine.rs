@@ -518,10 +518,7 @@ impl StrategyEngine {
     fn capture_valuations(&mut self) {
         let actors = self.strategy.actors();
         if actors.len() != self.valuation_actor_count {
-            self.valuation_batch = ValuationBatch::new(
-                &self.market_data,
-                actors.iter().flat_map(ActorSlot::valuations),
-            );
+            self.valuation_batch = ValuationBatch::for_actors(&self.market_data, actors.iter());
             self.valuation_actor_count = actors.len();
         }
         self.valuation_batch.capture(&self.market_data);
@@ -1115,11 +1112,15 @@ impl StrategyEngine {
             record_profile_counter(&mut self.profile.actor_intents, actor_start);
             #[cfg(feature = "profiling")]
             let order_manager_start = profile_start(self.profile.enabled());
-            let order_requests =
-                match self.apply_intents_with_books(&order_intents, timestamp, books) {
-                    Ok(requests) => requests,
-                    Err(error) => return Err(OrderEventGroupFailure { error, cycles }),
-                };
+            let order_requests = match self.apply_intents_with_books(
+                &order_intents,
+                timestamp,
+                books,
+                fair_values,
+            ) {
+                Ok(requests) => requests,
+                Err(error) => return Err(OrderEventGroupFailure { error, cycles }),
+            };
             #[cfg(feature = "profiling")]
             record_profile_counter(
                 &mut self.profile.order_manager_apply_intents,
@@ -1386,12 +1387,15 @@ impl StrategyEngine {
         };
         self.feed_indices
             .track_traded_books(data, self.strategy.actors());
-        self.feed_indices.update_book_wakeups(data);
+        self.feed_indices.update_instrument_wakeups(data);
+        self.feed_indices
+            .instrument_wakeups
+            .append(&mut self.strategy.reference_wakeups);
         let mut single_update = None;
         if self.strategy.is_held()
             || !feeds_valid
             || (!force_all
-                && self.feed_indices.book_wakeups.is_empty()
+                && self.feed_indices.instrument_wakeups.is_empty()
                 && !actor_valuation_changed.unwrap_or_else(|| {
                     single_update = self.strategy.single_valuation_update(notifications);
                     match single_update {
@@ -1477,7 +1481,7 @@ impl StrategyEngine {
         self.sync_resting_orders_if_dirty();
         let order_intents = if matches!(signal_notifications, CycleNotifications::Omit(_))
             && !force_all
-            && self.feed_indices.book_wakeups.is_empty()
+            && self.feed_indices.instrument_wakeups.is_empty()
             && self.strategy.holds_quotes(fair_values)
         {
             Vec::new()
@@ -1489,7 +1493,7 @@ impl StrategyEngine {
                 books,
                 notifications,
                 force_all,
-                &self.feed_indices.book_wakeups,
+                &self.feed_indices.instrument_wakeups,
                 single_update,
             );
             #[cfg(feature = "profiling")]
@@ -1522,7 +1526,8 @@ impl StrategyEngine {
         }
         #[cfg(feature = "profiling")]
         let order_manager_start = profile_start(self.profile.enabled());
-        let order_requests = self.apply_intents_with_books(&order_intents, timestamp, books)?;
+        let order_requests =
+            self.apply_intents_with_books(&order_intents, timestamp, books, fair_values)?;
         #[cfg(feature = "profiling")]
         record_profile_counter(
             &mut self.profile.order_manager_apply_intents,
@@ -1550,6 +1555,16 @@ impl StrategyEngine {
         Ok(cycle)
     }
 
+    fn finish_packet_cleanup(&mut self) {
+        self.market_data.on_after_packet();
+        for (id, usability_changed) in self
+            .valuation_batch
+            .changed_order_references(&self.market_data)
+        {
+            self.strategy.wake_order_reference(id, usability_changed);
+        }
+    }
+
     fn collect_end_of_packet_cycle(
         &mut self,
         timestamp: Timestamp,
@@ -1563,7 +1578,7 @@ impl StrategyEngine {
             CycleNotifications::Store(signal_notifications),
             ActionTriggerType::EndOfPacket,
         )?;
-        self.market_data.on_after_packet();
+        self.finish_packet_cleanup();
         Ok(())
     }
 
@@ -1581,7 +1596,7 @@ impl StrategyEngine {
             ActionTriggerType::TimeClock,
         )?;
         self.market_data.on_time_clock_cleanup();
-        self.market_data.on_after_packet();
+        self.finish_packet_cleanup();
         Ok(())
     }
 
@@ -1691,7 +1706,8 @@ impl StrategyEngine {
         record_profile_counter(&mut self.profile.actor_intents, actor_start);
         #[cfg(feature = "profiling")]
         let order_manager_start = profile_start(self.profile.enabled());
-        let order_requests = self.apply_intents_with_books(&order_intents, timestamp, books)?;
+        let order_requests =
+            self.apply_intents_with_books(&order_intents, timestamp, books, fair_values)?;
         #[cfg(feature = "profiling")]
         record_profile_counter(
             &mut self.profile.order_manager_apply_intents,

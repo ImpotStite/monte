@@ -1,4 +1,4 @@
-use crate::MarketDataEngine;
+use crate::{ActorSlot, MarketDataEngine, price_collar::valid_reference};
 use monte_core::SignalId;
 use monte_signals::{SignalNotification, SignalSnapshot, SignalUpdate};
 use std::borrow::Cow;
@@ -13,6 +13,8 @@ pub struct ValuationBatch {
     // Deferred batches retain their own values but share this fixed mapping.
     slots: Arc<[usize]>,
     values: Vec<Valuation>,
+    // Positions in values, once per distinct order reference in this graph.
+    order_references: Vec<usize>,
 }
 
 #[derive(Clone)]
@@ -40,7 +42,44 @@ impl ValuationBatch {
         Self {
             slots: slots.into(),
             values,
+            order_references: Vec::new(),
         }
+    }
+
+    pub fn for_actors<'a>(
+        data: &MarketDataEngine,
+        actors: impl Iterator<Item = &'a ActorSlot> + Clone,
+    ) -> Self {
+        let mut batch = Self::new(data, actors.clone().flat_map(ActorSlot::valuations));
+        for id in actors.filter_map(|actor| actor.order_reference_price.as_ref()) {
+            if let Some(index) = data.signal_index(id) {
+                batch.order_references.push(batch.slots[index]);
+            }
+        }
+        batch.order_references.sort_unstable();
+        batch.order_references.dedup();
+        batch
+    }
+
+    /// Compare the last normal decision's snapshot (captured before the
+    /// packet tail) with the final state after all cleanup callbacks.
+    /// Report whether usability changed so only instruments with collars
+    /// need to reevaluate moves between two usable prices.
+    pub fn changed_order_references<'a>(
+        &'a self,
+        data: &'a MarketDataEngine,
+    ) -> impl Iterator<Item = (&'a SignalId, bool)> {
+        self.order_references.iter().filter_map(move |&slot| {
+            let value = &self.values[slot];
+            let before = valid_reference(Some(&value.before));
+            let after = valid_reference(data.signal_snapshot_by_index(value.index));
+            (before != after).then(|| {
+                (
+                    &data.signal_graph.topological_order()[value.index],
+                    before.is_some() != after.is_some(),
+                )
+            })
+        })
     }
 
     pub fn capture(&mut self, data: &MarketDataEngine) {

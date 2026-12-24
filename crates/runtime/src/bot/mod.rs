@@ -48,7 +48,7 @@ use monte_venues::kuru::{
 use monte_venues::kuru::{
     KuruCancelOrderRequest, KuruIocOrderRequest, KuruLimitOrderRequest, KuruOrderEvent,
 };
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
 use std::ffi::c_void;
@@ -273,11 +273,9 @@ fn read_config(
 }
 
 fn inject_runtime_strategy(input: &str, strategy_path: &PathBuf) -> Result<String, CliError> {
-    let mut value =
-        serde_json::from_str::<Value>(input).map_err(monte_config::ConfigError::from)?;
-    let Some(object) = value.as_object_mut() else {
-        return Ok(input.to_owned());
-    };
+    // Preserve duplicate keys inside the strategy for its field validators.
+    let mut object: BTreeMap<String, &RawValue> =
+        serde_json::from_str(input).map_err(monte_config::ConfigError::from)?;
     if object.contains_key("strategy") {
         return Err(CliError::Usage(
             "runtime config files must not embed strategy; pass the strategy JSON with --strategy"
@@ -285,10 +283,10 @@ fn inject_runtime_strategy(input: &str, strategy_path: &PathBuf) -> Result<Strin
         ));
     }
     let strategy_input = fs::read_to_string(strategy_path)?;
-    let strategy = serde_json::from_str::<Value>(&strategy_input)
+    let strategy = serde_json::from_str::<&RawValue>(&strategy_input)
         .map_err(monte_config::ConfigError::from)?;
     object.insert("strategy".to_owned(), strategy);
-    serde_json::to_string(&value)
+    serde_json::to_string(&object)
         .map_err(monte_config::ConfigError::from)
         .map_err(Into::into)
 }
@@ -2105,6 +2103,42 @@ mod tests {
 
         assert_eq!(config.strategy.actors.len(), 1);
         assert_eq!(config.strategy.signals.len(), 1);
+    }
+
+    #[test]
+    fn read_config_preserves_order_reference_entries_for_validation() {
+        let dir = test_dir("bot-runtime-order-references");
+        let strategy_path = dir.join("strategy.json");
+        let runtime_path = dir.join("runtime.json");
+        std::fs::write(&runtime_path, runtime_config_without_strategy_json()).unwrap();
+        let load = |entries: &str| {
+            let strategy = strategy_json().replacen(
+                '{',
+                &format!(r#"{{"order_reference_price": {{{entries}}},"#),
+                1,
+            );
+            std::fs::write(&strategy_path, strategy).unwrap();
+            read_config(&runtime_path, &strategy_path, &ValidationRegistry::default())
+        };
+        for (entries, instrument) in [
+            (
+                r#""KURU2.XAUT0USDC":"Midpoint:other","KURU2.XAUT0USDC":"Midpoint:fair""#,
+                "KURU2.XAUT0USDC",
+            ),
+            (
+                r#""KURU.XAUT0USDC":"Midpoint:other","KURU1.XAUT0USDC":"Midpoint:fair""#,
+                "KURU1.XAUT0USDC",
+            ),
+        ] {
+            let error = load(entries).unwrap_err();
+            assert!(
+                error.to_string().contains(&format!(
+                    "strategy: conflicting order_reference_price for {instrument}"
+                )),
+                "{error}"
+            );
+        }
+        load(r#""KURU2.XAUT0USDC":"Midpoint:fair","KURU2.XAUT0USDC":"Midpoint:fair""#).unwrap();
     }
 
     #[test]

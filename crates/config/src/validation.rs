@@ -1,7 +1,7 @@
 use crate::{
     ActorConfig, ActorFields, ArchiveSource, FeedConfig, FeedSettings,
-    GlobalPositionProjectorConfig, LookaheadConfig, PnlMarkSignalConfig, PnlMonitorParams,
-    PostTradeConfig, PriceChangeMode, QuoterConfig, SamplerConfig, SignalConfig, StrategyConfig,
+    GlobalPositionProjectorConfig, LookaheadConfig, PnlMonitorParams, PostTradeConfig,
+    PriceChangeMode, PriceSignalConfig, QuoterConfig, SamplerConfig, SignalConfig, StrategyConfig,
     VenueConfig,
 };
 use monte_core::venue_capabilities::{ModifySupport, venue_capabilities};
@@ -1528,17 +1528,23 @@ pub(crate) fn validate_strategy_venue_compatibility(
     }
 }
 
-pub(crate) fn validate_pnl_mark_signal(
-    pnl_mark_signal: Option<&PnlMarkSignalConfig>,
+pub(crate) fn validate_price_signal(
+    price_signal: Option<&PriceSignalConfig>,
     strategy: &StrategyConfig,
     path: impl Into<String>,
     errors: &mut Vec<ValidationError>,
 ) {
-    let Some(pnl_mark_signal) = pnl_mark_signal else {
+    let Some(price_signal) = price_signal else {
         return;
     };
     let path = path.into();
-    if let PnlMarkSignalConfig::ByInstrument(signals) = pnl_mark_signal
+    let order_reference = path == "order_reference_price";
+    let label = if order_reference {
+        "order reference"
+    } else {
+        "PnL mark"
+    };
+    if let PriceSignalConfig::ByInstrument(signals) = price_signal
         && signals.is_empty()
     {
         errors.push(ValidationError::new(
@@ -1546,7 +1552,16 @@ pub(crate) fn validate_pnl_mark_signal(
             "must contain at least one instrument valuation",
         ));
     }
-    for (instrument, signal_id) in pnl_mark_signal.signal_ids() {
+    for (instrument, signal_id) in price_signal.signal_ids() {
+        if order_reference
+            && let Some(id) = instrument
+            && !strategy.actors.iter().any(|actor| actor.instrument() == id)
+        {
+            errors.push(ValidationError::new(
+                format!("{path}.{id}"),
+                "names an instrument no actor trades",
+            ));
+        }
         if !strategy
             .signals
             .iter()
@@ -1557,7 +1572,7 @@ pub(crate) fn validate_pnl_mark_signal(
                 .unwrap_or_else(|| path.clone());
             errors.push(ValidationError::new(
                 signal_path,
-                format!("unknown PnL mark signal {signal_id}"),
+                format!("unknown {label} signal {signal_id}"),
             ));
         }
     }

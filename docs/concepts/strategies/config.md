@@ -32,11 +32,12 @@ The generated Strategy JSON fully specifies the Strategy. Top-level keys:
 | Key | Meaning |
 | --- | --- |
 | `actors` | List of Actor configs. |
-| `signals` | Generated: every Signal referenced by Actor valuations and the PnL mark. |
+| `signals` | Includes dependencies of Actor valuations, the PnL mark and the order reference price. |
 | `feeds` | Generated feed subscriptions. |
 | `feed_settings` | Optional instrument-to-settings map; see [Feed settings](#feed-settings). |
 | `max_short_position` | Optional absolute maximum short exposure in base units, per instrument; see [Position Model](README.md#position-model). |
-| `max_order_price_deviation_bps` | Optional per-instrument price collar (safety bound blocking orders priced too far from the instrument's own book, excluding own resting orders), in basis points. |
+| `max_order_price_deviation_bps` | Optional per-instrument price collar around the order reference price, in basis points. |
+| `order_reference_price` | Optional Signal ID or instrument-to-Signal-ID map for the price collar and maximum order notional. |
 | `global_position_projectors` | Optional position conversion definitions. |
 | `pnl_mark_signal` | Optional Signal ID, or instrument-to-Signal-ID map. Without it, the runtime uses the first Actor valuation for each instrument. |
 | `pnl_monitor_params` | [PnL monitor](README.md#pnl-monitor) parameters. |
@@ -49,16 +50,45 @@ loads, naming the key and where it is: `max_short_postion` fails with
 An Actor takes only its `type`'s keys, so `post_only` on an Aggressor fails
 too.
 
-In Python, `Strategy` takes Actors, `pnl_monitor_params`, and optionally
-`pnl_mark_signal`, position settings, `feed_settings`, `max_order_price_deviation_bps`, and `trading_hours`. It takes no
-`signals` parameter: it derives `signals` and `feeds` from the Actors and the
-PnL mark. See
+In Python, pass a Signal directly as `order_reference_price` or use a map
+such as `order_reference_price={"KURU2.MONUSDC": reference}`. The Strategy
+includes the Signal's dependencies and infers its feeds unless you supply
+`feeds` explicitly. You can use the same Signal for `pnl_mark_signal` and
+`order_reference_price`. Setting either field alone leaves the other unchanged.
+See
 [Build A Strategy](../../core-workflow/build-a-strategy.md#configure-actors-and-strategy)
 for a full example.
 
+## Order reference price
+
+Choose a reliable price in the traded instrument's quote currency. For a
+thin book, a liquid external market can provide a better reference. The
+price collar checks the order price against this reference. The live
+notional cap uses `quantity × max(order price, reference price)`.
+The reference does not set an Actor's order price.
+
+If a configured Signal is missing at evaluation time, invalid, nonnumeric,
+nonfinite or nonpositive, the Strategy cancels working orders for that
+instrument and blocks new ones until the reference recovers. When a reference
+becomes usable or unusable at the end of a packet or during cleanup, the
+Strategy rechecks that instrument at the next decision, even if its valuation
+and traded book stay unchanged. Other trading and feed checks still apply.
+
+All entries in `order_reference_price` for the same instrument must specify
+the same Signal ID. Python and Rust reject conflicting entries that use
+different names for a renamed venue. The Rust config loaders also check
+repeated instrument keys in JSON, including in the bot's `--strategy` file.
+
+Instruments without a configured reference use their own book's Microprice
+excluding own resting orders, or the best available price on a one-sided
+book. A configured Signal never falls back to that book.
+
 ## Example: Two Instruments
 
-One Quoter per instrument, sharing a reference price and a
+Both Quoters use the Coinbase midpoint for valuation, the PnL mark and the
+order reference price. A single `order_reference_price` applies to both
+instruments. Each has a 500 basis point (5%) price collar. This example
+assumes USD and USDC trade at parity. The Quoters also share a
 [global position projector](../actors/global-position.md).
 
 - Simulate it with one `SimulatorConfig` per instrument.
@@ -113,6 +143,11 @@ crystal_quoter = Quoter(
 
 strategy = Strategy(
     actors=[kuru2_quoter, crystal_quoter],
+    order_reference_price=fair_value,
+    max_order_price_deviation_bps={
+        KURU2_INSTRUMENT: 500,
+        CRYSTAL_INSTRUMENT: 500,
+    },
     pnl_mark_signal={
         KURU2_INSTRUMENT: fair_value,
         CRYSTAL_INSTRUMENT: fair_value,
