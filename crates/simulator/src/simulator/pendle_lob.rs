@@ -1128,6 +1128,42 @@ mod tests {
         );
     }
 
+    /// Days are counted one by one from 1 January 2024.
+    #[test]
+    fn dates_follow_the_calendar() {
+        const MONTHS: [(&str, u32); 12] = [
+            ("JAN", 31),
+            ("FEB", 28),
+            ("MAR", 31),
+            ("APR", 30),
+            ("MAY", 31),
+            ("JUN", 30),
+            ("JUL", 31),
+            ("AUG", 31),
+            ("SEP", 30),
+            ("OCT", 31),
+            ("NOV", 30),
+            ("DEC", 31),
+        ];
+        let mut day_number = 19_723;
+        for year in 2024..2032 {
+            for (month, days) in MONTHS {
+                let days = days + u32::from(month == "FEB" && year % 4 == 0);
+                for day in 1..=days {
+                    assert_eq!(
+                        parse_ddmmmyyyy_utc_seconds(&format!("{day:02}{month}{year}")),
+                        Some(day_number * 86_400)
+                    );
+                    day_number += 1;
+                }
+                for day in [0, days + 1] {
+                    let raw = format!("{day:02}{month}{year}");
+                    assert_eq!(parse_ddmmmyyyy_utc_seconds(&raw), None, "{raw}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn quantities_tell_the_decimals() {
         let decimals = |quantities: &[f64]| {

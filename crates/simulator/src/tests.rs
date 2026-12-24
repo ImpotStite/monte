@@ -1,5 +1,6 @@
 mod delayed_trade_reference;
 mod matching_clocks;
+mod pendle_lob_queue;
 mod shuffled_trades;
 
 use super::*;
