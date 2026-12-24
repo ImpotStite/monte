@@ -27,6 +27,15 @@ pub(crate) enum Settlement {
     },
 }
 
+impl Settlement {
+    fn interest(gross: f64, fee_rate: f64) -> Self {
+        Self::Yield {
+            gross,
+            net: gross * (1.0 - fee_rate),
+        }
+    }
+}
+
 pub(crate) type Schedule = BTreeMap<Timestamp, Vec<(InstrumentId, Settlement)>>;
 
 pub(super) fn add_funding(schedule: &mut Schedule, funding: funding::Schedule) {
@@ -64,11 +73,10 @@ pub(super) fn add_yield<'a>(
             PendleTokenKind::Pt => 1.0,
             PendleTokenKind::Yt => {
                 for (timestamp, gross) in yt_interest(root, id, start, end)? {
-                    let net = gross * (1.0 - fee_rate);
                     schedule
                         .entry(timestamp)
                         .or_default()
-                        .push((id.clone(), Settlement::Yield { gross, net }));
+                        .push((id.clone(), Settlement::interest(gross, fee_rate)));
                 }
                 0.0
             }
@@ -244,8 +252,8 @@ mod tests {
         const NAME: &str = "interest";
         let cases = [(0.0, 1000.0), (0.0, -1000.0), (1000.0, 0.0)];
         let interest = |at, gross: f64| {
-            let net = gross * 0.95;
-            (START + at * SECOND, YT, Settlement::Yield { gross, net })
+            let row = Settlement::interest(gross, DEFAULT_YIELD_FEE_RATE);
+            (START + at * SECOND, YT, row)
         };
         let without = hold(NAME, &cases, &[]);
         let with = hold(NAME, &cases, &[interest(90, 0.004), interest(150, 0.001)]);

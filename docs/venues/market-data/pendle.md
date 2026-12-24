@@ -179,8 +179,8 @@ it, and the strategy receives 4.75 in the `accountingAsset`.
 - **Maturity.** From the maturity in the instrument ID, the PnL mark is 1 for
   `PT` and 0 for `YT`, in place of the mark signal, whose book is gone. The
   position stays open at that mark. `YT` earns up to the first `pyIndex`
-  archived from maturity on, as the contract does. `end_ns` must be later than maturity to
-  include it.
+  archived from maturity on, as the contract does. `end_ns` must be later than
+  maturity to include it.
 - **Data.** Interest is read from the market's `PENDLE` archive under
   `market_data_root`, from its `YT` or else its `PT` directory. A `PENDLELOB`
   archive does not store `pyIndex`, so record or
@@ -194,6 +194,10 @@ index rises, so it does not itself earn interest before being claimed. On
 chain, a claim also uses the index at the exact purchase block, while a
 simulation uses the last archived one, at most 15 minutes old while the
 recorder follows the chain.
+
+Simulate with a submit latency above zero. At zero, an order sent on the same
+snapshot that shows a rise can fill before the interest is paid, and so earn
+interest it did not hold the `YT` for.
 
 ## Recording and Development
 
