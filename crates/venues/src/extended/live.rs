@@ -945,6 +945,13 @@ async fn run_session(
     loop {
         tokio::select! {
             biased;
+            // Refresh before draining more commands so a busy queue cannot
+            // let the venue-side countdown expire.
+            _ = dms_tick.tick() => {
+                if let Err(err) = state.rest.set_deadmanswitch(DMS_COUNTDOWN_SECS).await {
+                    return fatal(ExecutionError::new(format!("Extended switch refresh failed: {err}")));
+                }
+            }
             cmd = rx.recv() => {
                 match cmd {
                     Some(cmd) => {
@@ -990,11 +997,6 @@ async fn run_session(
                 }
                 if let Err(err) = ws.send(Message::Ping(Vec::new().into())).await {
                     return disconnected(format!("Extended account WS ping failed: {err}"));
-                }
-            }
-            _ = dms_tick.tick() => {
-                if let Err(err) = state.rest.set_deadmanswitch(DMS_COUNTDOWN_SECS).await {
-                    return fatal(ExecutionError::new(format!("Extended switch refresh failed: {err}")));
                 }
             }
         }

@@ -66,6 +66,8 @@ struct FakeState {
     cancelled_external_ids: Vec<String>,
     mass_cancel_count: usize,
     dms_countdowns: Vec<u64>,
+    dms_armed_at: Vec<std::time::Instant>,
+    mass_cancel_delay: Duration,
     fail_dms: bool,
     fail_after_placement: bool,
     delayed_placement: bool,
@@ -174,6 +176,12 @@ impl FakeServer {
                                         }));
                                     }
                                     return;
+                                }
+                            }
+                            if path == "/api/v1/user/order/massCancel" {
+                                let delay = st.lock().unwrap().mass_cancel_delay;
+                                if !delay.is_zero() {
+                                    tokio::time::sleep(delay).await;
                                 }
                             }
                             let (code, resp_body) = handle_http(method, path, body_str, &st);
@@ -389,6 +397,9 @@ fn handle_http(method: &str, path: &str, body: &str, state: &Arc<Mutex<FakeState
             && let Ok(n) = v.parse::<u64>()
         {
             st.dms_countdowns.push(n);
+            if n != 0 {
+                st.dms_armed_at.push(std::time::Instant::now());
+            }
         }
         return (200, json!({"status": "OK"}).to_string());
     }
@@ -480,6 +491,31 @@ fn poll_events(venue: &mut crate::WorkerVenue, want: usize) -> Vec<OrderEvent> {
         std::thread::sleep(Duration::from_millis(15));
     }
     all
+}
+
+#[test]
+fn dead_man_switch_refreshes_through_a_full_countdown_of_queued_commands() {
+    let server = FakeServer::start(FakeState {
+        mass_cancel_delay: Duration::from_secs(1),
+        ..Default::default()
+    });
+    let (mut venue, _) = connect_extended_live_venue(server.config()).unwrap();
+    for i in 0..34 {
+        venue.cancel_all(vec![cancel_req(&format!("queued-{i}"), Side::Buy)]).unwrap();
+    }
+    let start = server.state.lock().unwrap().dms_armed_at[0];
+    while start.elapsed() < Duration::from_secs(31) {
+        std::thread::sleep(Duration::from_millis(100));
+        venue.check_health().unwrap();
+    }
+    let (completed, arms) = {
+        let state = server.state.lock().unwrap();
+        (state.mass_cancel_count, state.dms_armed_at.clone())
+    };
+    assert!((1..34).contains(&completed));
+    assert!(arms.len() >= 3, "switch arming count during continuous load: {}", arms.len());
+    assert!(arms.windows(2).all(|pair| pair[1] - pair[0] < Duration::from_secs(30)));
+    assert!(arms.last().unwrap().elapsed() < Duration::from_secs(30));
 }
 
 #[test]
