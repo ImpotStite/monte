@@ -173,11 +173,13 @@ fn settle_at_maturity(readings: Vec<Reading>, maturity: i64) -> Vec<Reading> {
         .into_iter()
         .partition(|reading| reading.block < maturity);
     let index = settled.iter().map(|reading| reading.index).max();
-    settled.extend(
-        after
-            .into_iter()
-            .find(|reading| Some(reading.index) > index),
-    );
+    // In chain order: an event can be received after a snapshot that already
+    // holds later rises.
+    let first = after
+        .into_iter()
+        .filter(|reading| Some(reading.index) > index)
+        .min_by_key(|reading| (reading.block, reading.index));
+    settled.extend(first);
     for reading in &mut settled {
         reading.at = reading.at.min(maturity);
     }
@@ -295,8 +297,12 @@ mod tests {
         // has expired.
         let readings = [event(90, 89, 10), event(101, 99, 11), event(102, 100, 12)];
         assert_eq!(settle(&readings), [(90, 10), (100, 11), (100, 12)]);
+        // The snapshot at 160 holds both rises, whose events come later.
+        let mut readings = snapshots(&[(100, 11), (160, 13)]);
+        readings.extend([event(161, 110, 12), event(162, 150, 13)]);
+        assert_eq!(settle(&readings), [(100, 11), (100, 12)]);
         // An archive that stops before maturity keeps what it has.
-        assert_eq!(settle(&readings[..1]), [(90, 10)]);
+        assert_eq!(settle(&snapshots(&[(90, 10)])), [(90, 10)]);
     }
 
     /// Both venues read the same archive, which may hold only the `PT` half,
