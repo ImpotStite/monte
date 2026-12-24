@@ -82,6 +82,7 @@ RECORDER_NATS_VENUES: dict[str, str] = {
     "okx_recorder": "okx",
     "pendle_lob_recorder": "pendlelob",
     "pendle_recorder": "pendle",
+    "phoenix_recorder": "phoenix",
     "polymarket_recorder": "polymarket",
     "kalshi_recorder": "kalshi",
     "pyth_recorder": "pyth",

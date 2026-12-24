@@ -11,7 +11,7 @@
 
 use crate::{
     aster, atlas, based, binance, bitget, bybit, cdc, coinbase, crystal, extended, gate,
-    hellotrade, hyperliquid, kraken, kucoin, kuru, kuru2, lighter, okx, polymarket, qfex, travix,
+    hellotrade, hyperliquid, kraken, kucoin, kuru, kuru2, lighter, okx, phoenix, polymarket, qfex, travix,
     univ3, univ4,
 };
 use monte_execution::FeeBps;
@@ -117,6 +117,10 @@ pub fn default_fee_bps(instrument: &str) -> Option<FeeBps> {
         // authenticated `/api/v1/account/fee-rates/{symbol}`). Simulations
         // must specify fees explicitly until a public schedule is confirmed.
         travix::VENUE => None,
+        // Phoenix Eternal fees are configured per market on-chain (and recorded
+        // per slot in `history/v1/market_state`), so simulations specify
+        // maker/taker fees explicitly rather than assuming one flat tier.
+        phoenix::VENUE => None,
         // Polymarket fees vary per market (0% on many markets; nonlinear
         // price-dependent taker fees `C * rate * (p * (1 - p))^exp` with
         // maker rebates on fee-enabled markets, docs.polymarket.com, 2026-12),
@@ -247,6 +251,7 @@ mod tests {
         for instrument in [
             "BASED.BTCUSDT",
             "DB.EQUSM.AAPL",
+            "PHOENIX.SOLUSDCP",
             "POLYMARKET.TEST_YES_01234567",
             "PYTH.METAL.XAUUSD",
             "NOWHERE.BTCUSD",

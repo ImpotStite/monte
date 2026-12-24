@@ -798,9 +798,11 @@ pub(crate) fn assert_live_replay_equivalence(
         );
         for (j, (actual, expected)) in packet.updates().iter().zip(archived.updates()).enumerate() {
             let mut header = expected.header.clone();
-            // Binance and EdgeX publish full trade updates with per-trade venue time.
-            // Flat book updates and generic trades only carry the envelope time.
+            // Binance, EdgeX, and recorders using live_updates_from_market_data_updates
+            // keep per-trade venue time; flat book updates and generic trades only
+            // carry the envelope time.
             if header.source_exchange != monte_engine::SourceExchange::EdgeX
+                && actual.header.venue_timestamp_ns.is_none()
                 && !matches!(
                     expected.payload,
                     monte_engine::MarketDataUpdatePayload::PublicTrade(

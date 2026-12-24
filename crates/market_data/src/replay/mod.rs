@@ -30,6 +30,7 @@ mod lighter;
 mod okx;
 pub(crate) mod onchain;
 mod pendle_lob;
+mod phoenix;
 mod polymarket;
 #[cfg(feature = "profiling")]
 mod profile;
@@ -68,7 +69,7 @@ pub use tardis_prefetch::tardis_prefetch_coverage;
 pub use generic::{HistoricalArchiveSource, HistoricalFeedSource};
 pub use size_rules::{
     RecordedSizeRules, recorded_base_asset, recorded_kraken_futures_definition,
-    recorded_size_rules, size_units_for_step, units_per_step,
+    recorded_phoenix_size_rules, recorded_size_rules, size_units_for_step, units_per_step,
 };
 
 use crate::aftermath_perps::replay::AftermathPerpsHistoricalSource;
@@ -101,6 +102,7 @@ use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 use okx::OkxHistoricalSource;
 use pendle_lob::PendleLobHistoricalSource;
+use phoenix::PhoenixHistoricalSource;
 use polymarket::PolymarketHistoricalSource;
 use pyth::PythHistoricalSource;
 use qfex::QfexHistoricalSource;
@@ -849,6 +851,7 @@ impl HistoricalMarketDataReader {
             "LIGHTER" => load!(LighterHistoricalSource),
             "HELLOTRADE" => load!(HelloTradeHistoricalSource),
             "PENDLELOB" => load!(PendleLobHistoricalSource),
+            "PHOENIX" => load!(PhoenixHistoricalSource),
             "QFEX" => load!(QfexHistoricalSource),
             "KALSHI" => load!(KalshiHistoricalSource),
             "TRAVIX" => TravixHistoricalSource.load_packets(

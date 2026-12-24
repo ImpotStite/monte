@@ -147,7 +147,15 @@ where
         None => &mut transient,
     };
     let start_ns = if archive.seeds_from_snapshot && !continuing {
-        newest_snapshot_ns(partition_root, segments, start_ns)?.unwrap_or(start_ns)
+        let seed = if SourceExchange::from_instrument(instrument) == SourceExchange::Phoenix {
+            match super::phoenix::opening_asset(partition_root, start_ns, end_ns)? {
+                Some(asset) => newest_snapshot_ns(partition_root, segments, start_ns, Some(asset))?,
+                None => None,
+            }
+        } else {
+            newest_snapshot_ns(partition_root, segments, start_ns, None)?
+        };
+        seed.unwrap_or(start_ns)
     } else {
         start_ns
     };
@@ -206,6 +214,7 @@ fn newest_snapshot_ns(
     partition_root: &Path,
     segments: &mut Segments,
     start_ns: i64,
+    phoenix_asset: Option<u32>,
 ) -> Result<Option<i64>> {
     let earliest_ns = start_ns.saturating_sub(SEED_LOOKBACK_NS);
     // Read back from the newest segment and stop at the first that holds a
@@ -220,6 +229,11 @@ fn newest_snapshot_ns(
         .iter()
         .rev()
     {
+        if let Some(asset) = phoenix_asset
+            && super::phoenix::definition(path)?.asset_id != asset
+        {
+            continue;
+        }
         let newest = segments
             .rows_with::<ArchivedRecord, _>(
                 path,

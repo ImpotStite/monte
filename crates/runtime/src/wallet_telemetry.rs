@@ -114,6 +114,7 @@ impl WalletMonitor {
             VenueConfig::Bybit(v) => v.instrument.clone(),
             VenueConfig::Coinbase(v) => v.instrument.clone(),
             VenueConfig::Ondo(v) => v.instrument.clone(),
+            VenueConfig::Phoenix(v) => v.instrument.clone(),
             VenueConfig::Qfex(v) => v.instrument.clone(),
             VenueConfig::Kalshi(v) => v.instrument.clone(),
             VenueConfig::Travix(v) => v.instrument.clone(),
@@ -424,6 +425,9 @@ pub(crate) fn balance_reader(
             }
         }
         VenueConfig::Ondo(v) => BalanceSource::Ondo(ondo_account(v)?),
+        VenueConfig::Phoenix(_) => {
+            BalanceSource::Phoenix(crate::phoenix::phoenix_balance_params(config, address.clone())?)
+        }
         VenueConfig::Qfex(v) => {
             let rest_url = crate::qfex::qfex_endpoints(v).rest_url;
             let venue_symbol = v
@@ -553,6 +557,7 @@ fn balance_rpc_url(source: &BalanceSource) -> Result<Option<String>, String> {
         | BalanceSource::Bybit { .. }
         | BalanceSource::Coinbase { .. }
         | BalanceSource::Ondo(_)
+        | BalanceSource::Phoenix(_)
         | BalanceSource::Qfex(_)
         | BalanceSource::Kalshi(_)
         | BalanceSource::Travix { .. }

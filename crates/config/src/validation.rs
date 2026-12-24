@@ -1080,12 +1080,13 @@ fn validate_private_key_env(venue: &VenueConfig, errors: &mut Vec<ValidationErro
 /// transactions cannot. A venue that sets no `private_key_env` signs with
 /// `STRATEGY_PRIVATE_KEY`. Two names holding the same key are refused at
 /// startup, when the keys are read.
-fn validate_separate_signing_keys(
+pub(crate) fn validate_separate_signing_keys(
     venues: &[VenueConfig],
     listed_venues: bool,
     errors: &mut Vec<ValidationError>,
 ) {
     let mut by_key: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut by_keypair_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (index, venue) in venues.iter().enumerate() {
         if !venue.signs_with_key() {
             continue;
@@ -1097,6 +1098,14 @@ fn validate_separate_signing_keys(
                 .entry(&taker.private_key_env)
                 .or_default()
                 .push(index);
+        }
+        // A Phoenix venue with a `keypair_path` reads no `private_key_env`.
+        if let Some(path) = venue
+            .as_phoenix()
+            .and_then(|phoenix| phoenix.keypair_path.as_deref())
+        {
+            by_keypair_file.entry(path.trim()).or_default().push(index);
+            continue;
         }
         by_key
             .entry(venue.private_key_env())
@@ -1120,8 +1129,28 @@ fn validate_separate_signing_keys(
             format!(
                 "{} all sign with {name}, and their nonces would collide; give each venue \
                  that sends its own transactions (Crystal, Kuru2 direct, Univ3, Univ4) or trades \
-                 HelloTrade, Hyperliquid, Kraken, Lighter, Atlas, Extended, Coinbase, Travix, or Polymarket its own key. A Kuru2 venue through Relay may share \
+                 HelloTrade, Hyperliquid, Kraken, Lighter, Atlas, Extended, Coinbase, Travix, or Polymarket its own key. A Kuru2 venue through Relay or multiple Solana (Phoenix) venues may share \
                  one",
+                paths.join(", ")
+            ),
+        ));
+    }
+    for (path, indices) in by_keypair_file {
+        let uses: Vec<_> = indices
+            .iter()
+            .map(|&index| venues[index].key_use())
+            .collect();
+        if crate::KeyUse::can_share(&uses) {
+            continue;
+        }
+        let paths: Vec<_> = indices
+            .iter()
+            .map(|&index| venue_path(listed_venues, index))
+            .collect();
+        errors.push(ValidationError::new(
+            format!("{}.keypair_path", paths[paths.len() - 1]),
+            format!(
+                "{} all sign with the keypair file {path}; give each venue its own wallet",
                 paths.join(", ")
             ),
         ));
@@ -1306,6 +1335,7 @@ pub(crate) fn validate_venue(venue: &VenueConfig, errors: &mut Vec<ValidationErr
             crate::venues::lighter::validate_lighter_venue(config, errors)
         }
         VenueConfig::Okx(config) => crate::venues::okx::validate_okx_venue(config, errors),
+        VenueConfig::Phoenix(config) => crate::phoenix::validate_phoenix_venue(config, errors),
         VenueConfig::Coinbase(config) => {
             crate::venues::coinbase::validate_coinbase_venue(config, errors)
         }

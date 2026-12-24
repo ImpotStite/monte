@@ -167,6 +167,26 @@ pub fn qfex_order_rules(
     )
 }
 
+/// Phoenix: whole base lots of `quantity_step`, and no minimum, matching
+/// what `recorded_size_rules` gives simulation. A lot larger than one base
+/// unit (a negative `baseLotsDecimals`) gives fewer than one unit per lot.
+pub fn phoenix_order_rules(
+    definition: &monte_venues::phoenix::MarketDefinition,
+) -> Result<OrderSizeRules, String> {
+    let step: f64 = definition
+        .quantity_step
+        .parse()
+        .map_err(|e| format!("invalid quantity_step {:?}: {e}", definition.quantity_step))?;
+    if !(step.is_finite() && step > 0.0) {
+        return Err(format!("quantity_step {step} is not a positive number"));
+    }
+    Ok(OrderSizeRules {
+        size_units: Some(units_per_step(step).unwrap_or(1.0 / step)),
+        min_notional: 0.0,
+        min_quantity: 0.0,
+    })
+}
+
 /// Kalshi: whole steps of `(0.01 or 1) * contract_size` and at least
 /// `min_order_size * contract_size` in base units, matching what
 /// `recorded_size_rules` gives simulation.

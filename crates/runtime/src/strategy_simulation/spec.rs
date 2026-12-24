@@ -211,8 +211,8 @@ impl SimulationSpec {
             );
         }
         spec.validate_with_registry(validation_registry)?;
+        spec.fees = resolve_fees(&spec.simulators, &raw.fees_bps)?;
         let order_rules = spec.resolve_order_rules(&futures_sizes)?;
-        let fees = resolve_fees(&spec.simulators, &raw.fees_bps)?;
         let simulated: BTreeSet<&InstrumentId> = spec
             .simulators
             .iter()
@@ -246,7 +246,6 @@ impl SimulationSpec {
         })?;
         Ok(Self {
             order_rules,
-            fees,
             gas,
             funding,
             ..spec
@@ -269,11 +268,32 @@ impl SimulationSpec {
             .chain(self.size_steps.keys())
             .chain(self.min_order_notionals.keys())
             .collect();
+        // A signal-only feed can seed strategy state from a prior listing
+        // just as a simulated instrument can seed the exchange book.
+        let mut window = None;
         let mut rules = BTreeMap::new();
-        for instrument in instruments {
-            let recorded = if SourceExchange::from_instrument(instrument)
-                == SourceExchange::KrakenFutures
+        for instrument in instruments
+            .iter()
+            .copied()
+            .chain(self.instruments.iter().filter(|id| {
+                !instruments.contains(id)
+                    && SourceExchange::from_instrument(id) == SourceExchange::Phoenix
+            }))
+        {
+            let recorded = if SourceExchange::from_instrument(instrument) == SourceExchange::Phoenix
             {
+                let (start, end) = *window.get_or_insert_with(|| super::run::replay_window(self));
+                let sizes = monte_market_data::replay::recorded_phoenix_size_rules(
+                    &self.market_data_root,
+                    instrument.as_str(),
+                    start,
+                    end,
+                )?;
+                if !instruments.contains(instrument) {
+                    continue;
+                }
+                sizes.unwrap_or_default()
+            } else if SourceExchange::from_instrument(instrument) == SourceExchange::KrakenFutures {
                 futures_sizes.get(instrument).copied().unwrap_or_default()
             } else {
                 recorded_size_rules(&self.market_data_root, instrument.as_str())
@@ -1279,6 +1299,7 @@ mod tests {
     #[test]
     fn accepts_venue_time_with_explicit_fees() {
         for instrument in [
+            "PHOENIX.SOLUSDCP",
             "POLYMARKET.BTC-UPDOWN-5M-1796977800_UP_6C76E172",
             "TRAVIX.BTCUSDCP",
             "UPBIT.BTCKRW",

@@ -486,6 +486,36 @@ pub fn venue_capabilities(venue: &str) -> VenueCapabilities {
             fills_report_fees: true,
             cancel_all: false,
         },
+        // Established from the Phoenix Eternal program source
+        // (`programs/eternal-lib/src/processor`) and the order-entry adapter
+        // (`crates/venues/src/phoenix/order_entry`):
+        // - Orders are named by `(price_in_ticks, order_sequence_number)`, which
+        //   only the `traderState` stream's order row provides; the packet's
+        //   `client_order_id` is not a cancel target, so no cancel before ack.
+        // - No modify: `CancelOrdersById` of an order that has just filled
+        //   only logs and succeeds, so a cancel and place in one transaction
+        //   would still rest the new order while a `Supported` modify of a
+        //   filled parent places nothing. The adapter refuses replaces; the
+        //   order manager sends a cancel and a separate submit.
+        // - Limit orders may take liquidity, so resting orders need not be
+        //   post-only.
+        // - A fill read from an order row's falling size carries no fee, so
+        //   the adapter charges configured fees there (by default the
+        //   market's, times the trader's fee override multiplier); fills from
+        //   `tradeHistory` rows carry their own fee, used unless the config
+        //   sets fees.
+        // - `CancelAll` names the market's orderbook, so it cancels only this
+        //   instrument; the adapter ends each order it covers from the
+        //   stream's closed rows.
+        "PHOENIX" => VenueCapabilities {
+            client_order_ids: false,
+            modify: ModifySupport::Unsupported,
+            rejected_modify_keeps_parent: true,
+            modify_pipelining: ModifyPipelining::None,
+            requires_post_only: false,
+            fills_report_fees: false,
+            cancel_all: true,
+        },
         _ => NO_ADAPTER,
     }
 }
@@ -726,6 +756,16 @@ mod tests {
                 false,
                 true,
                 false,
+            ),
+            (
+                "PHOENIX",
+                false,
+                ModifySupport::Unsupported,
+                true,
+                ModifyPipelining::None,
+                false,
+                false,
+                true,
             ),
             (
                 "QFEX",

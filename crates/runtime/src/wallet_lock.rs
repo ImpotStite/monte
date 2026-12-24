@@ -46,6 +46,19 @@ pub fn claim(address: &str) -> Result<(), RuntimeBuildError> {
     })
 }
 
+/// Claim the Solana wallet `pubkey` (base58) for this process until it
+/// exits. Base58 is case-sensitive, so the address is kept as it is: two
+/// wallets differing only in case are two wallets.
+pub fn claim_solana_wallet(pubkey: &str) -> Result<(), RuntimeBuildError> {
+    let pubkey = pubkey.trim();
+    claim_named(&format!("solana-{pubkey}"), |holder| {
+        format!(
+            "Solana wallet {pubkey} is already trading under {holder}. Each strategy needs its \
+             own wallet; give this one a separate key or stop the other first."
+        )
+    })
+}
+
 /// Claim the trading account `account` (for example `kuru2-143-account-12`)
 /// for this process until it exits.
 pub fn claim_account(account: &str) -> Result<(), RuntimeBuildError> {

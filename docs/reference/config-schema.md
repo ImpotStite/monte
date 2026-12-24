@@ -114,7 +114,7 @@ must not contain `strategy` or `strategy_path`.
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `strategy_id` | yes | Strategy identifier in `StrategyName:identifier` form. |
-| `venue` | one of `venue`, `venues` | Venue config, tagged by `type`: `Kuru2`, `Crystal`, `AftermathPerps`, `HelloTrade`, `Hyperliquid`, `Kraken`, `Lighter`, `Atlas`, `Based`, `EdgeX`, `Extended`, `Okx`, `Binance`, `Bitget`, `Bybit`, `Coinbase`, `Polymarket`, `Ondo`, `Qfex`, `Kalshi`, `Travix`, `Univ3`, or `Univ4`. |
+| `venue` | one of `venue`, `venues` | Venue config, tagged by `type`: `Kuru2`, `Crystal`, `AftermathPerps`, `HelloTrade`, `Hyperliquid`, `Kraken`, `Lighter`, `Atlas`, `Based`, `EdgeX`, `Extended`, `Okx`, `Binance`, `Bitget`, `Bybit`, `Coinbase`, `Phoenix`, `Polymarket`, `Ondo`, `Qfex`, `Kalshi`, `Travix`, `Univ3`, or `Univ4`. |
 | `venues` | one of `venue`, `venues` | A list of venue configs, for a strategy trading several venues: one per instrument its actors trade. Errors name each as `venues[i]`. See [Several Venues](../operations/live-strategies.md#several-venues). |
 | `onchain_blocks` | no | Which blocks on-chain feeds follow: `finalized` (the default) or `proposed`, on the live stream's proposed channel. See [Proposed Channel](market-data-spec/onchain-engine.md#proposed-channel). |
 | `post_trade` | no | Post-trade writer settings: `async_queue_capacity`. Output paths are not config; `monte_bot` writes to `--output-dir` (see [Output Files](../operations/live-strategies.md#output-files)), and `jsonl_path`, `actions_csv_path`, and `responses_csv_path` are rejected. |
@@ -204,7 +204,7 @@ key only where their nonces cannot collide: at most one venue per key sends
 its own transactions (Crystal, `Kuru2` with `order_entry` `direct`),
 at most one signs Kuru Relay intents (`Kuru2` through Relay), and an
 AftermathPerps, HelloTrade, Hyperliquid, Kraken, Lighter, Atlas, EdgeX, Extended, Coinbase,
-Polymarket, Ondo Perps, QFEX, Kalshi, or Travix venue shares its key with nothing.
+Polymarket, Ondo Perps, Phoenix, QFEX, Kalshi, or Travix venue shares its key with nothing.
 
 `venue` fields by `type`:
 
@@ -295,6 +295,14 @@ Polymarket, Ondo Perps, QFEX, Kalshi, or Travix venue shares its key with nothin
   `true`), `api_key_env` (default `QFEX_API_KEY`), `api_secret_env` (default
   `QFEX_API_SECRET`), and `shutdown_grace_secs`; see
   [QFEX Order Entry](../venues/order-entry/qfex.md).
+- `Phoenix`: `instrument` (`PHOENIX.<BASE>USDCP`), `tick_size`, `rpc_url`, and
+  optionally `send_urls`, `asset_id`, `rest_url`, `websocket_url`,
+  `program_id`, `trader_pda_index`, `subaccount_index` (must be `0`, cross-margin only), `compute_unit_limit`
+  (default `400000`), `priority_fee_lamports`, `max_priority_fee_lamports`
+  (default `100000`), `skip_preflight`,
+  `commitment` (default `confirmed`), `maker_fee_bps`, `taker_fee_bps`,
+  `keypair_path` (instead of `private_key_env`), and `shutdown_grace_secs`
+  (default `20`); see [Phoenix Eternal Order Entry](../venues/order-entry/phoenix.md).
 - `Kalshi`: `instrument` (`KALSHI.<TICKER>` or `KALSHI.PERP.<BASE><QUOTE>P`),
   `ticker`, `tick_size`, `target_base_quantity` (required for `event`,
   forbidden for `perp`), and optionally `category` (`event` default, or `perp`),

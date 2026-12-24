@@ -113,6 +113,17 @@ EXCHANGES: dict[str, ExchangeBackfillDefinition] = {
         writer_finalizes_segments=True,
         package=BACKFILL_PACKAGE,
     ),
+    # Phoenix Eternal flat `history/v1/` Parquet exports
+    # (`trades` + end-of-slot top-50 unified FIFO + Spline `l2_book` images).
+    "phoenix": ExchangeBackfillDefinition(
+        exchange="phoenix",
+        binary="phoenix_backfill",
+        data_subdir="phoenix",
+        extra_env={"PHOENIX_BACKFILL_STAGING": "1"},
+        block_based=False,
+        writer_finalizes_segments=True,
+        package=BACKFILL_PACKAGE,
+    ),
     # Pyth Pro's REST history; PYTH_PRO_API_KEY comes from the caller's
     # environment, and PYTH_PRO_CHANNEL must match the channel recorded in
     # the archive, which the writer reads from PYTH_PRO_ARCHIVE_ROOT.
@@ -535,9 +546,48 @@ def promote_closed_segments(
     if not source_root.exists():
         return PromotionResult(copied=(), skipped_existing=())
 
+    sources = sorted(source_root.rglob("*.avro"))
+    if exchange_subdir != "phoenix":
+        return _publish_segments(sources, staging_market_data_root, target_market_data_root, overwrite)
+
+    # Each run has a separate staging tree. Serialize the interval check
+    # and publication across concurrent promotions to this archive.
+    import fcntl
+
+    destination = target_market_data_root / exchange_subdir
+    destination.mkdir(parents=True, exist_ok=True)
+    fd = os.open(destination, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        partitions: dict[Path, set[Path]] = {}
+        for source in sources:
+            relative = source.relative_to(source_root)
+            partition = destination.joinpath(*relative.parts[:2])
+            partitions.setdefault(partition, set()).add(destination / relative)
+        for partition, incoming in partitions.items():
+            paths = incoming.union(partition.rglob("*.avro"))
+            previous: tuple[Path, int | None] | None = None
+            windows = [
+                (window[0], path, window[1]) for path in paths if (window := parse_avro_window(path)) is not None
+            ]
+            for start, path, end in sorted(windows):
+                if previous and (previous[1] is None or start < previous[1]):
+                    if path in incoming or previous[0] in incoming:
+                        raise FileExistsError(f"overlapping Phoenix segments: {previous[0]} and {path}")
+                    if previous[1] is None or (end is not None and previous[1] >= end):
+                        continue
+                previous = path, end
+        return _publish_segments(sources, staging_market_data_root, target_market_data_root, overwrite)
+    finally:
+        os.close(fd)
+
+
+def _publish_segments(
+    sources: list[Path], staging_market_data_root: Path, target_market_data_root: Path, overwrite: bool
+) -> PromotionResult:
     copied: list[str] = []
     skipped_existing: list[str] = []
-    for source in sorted(source_root.rglob("*.avro")):
+    for source in sources:
         if not _is_closed_segment(source):
             raise ValueError(f"refusing to promote active segment: {source}")
         relative = source.relative_to(staging_market_data_root)

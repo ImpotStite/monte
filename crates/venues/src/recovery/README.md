@@ -11,13 +11,13 @@ signed position across repeated reads. Workers share these checks so that
 the same evidence leads to the same order events even when venues use
 different protocols.
 
-Atlas, Extended, Hyperliquid, Kalshi, Lighter, Polymarket, Travix and QFEX
+Atlas, Extended, Hyperliquid, Kalshi, Lighter, Phoenix, Polymarket, Travix and QFEX
 use shared records for individual orders during live trading and recovery.
 Binance, Based, Bitget, Bybit, Coinbase, HelloTrade, Kraken spot and OKX
 use the ledger continuously for live updates and history. Binance and Based
 also register outstanding orders at disconnect, along with Atlas, Kalshi,
-Hyperliquid and Polymarket. Hyperliquid reports the projected position or
-balance to the manager. Atlas, Kalshi and Polymarket pass their reconciled
+Hyperliquid, Phoenix and Polymarket. Hyperliquid reports the projected position or
+balance to the manager. Atlas, Kalshi, Phoenix and Polymarket pass their reconciled
 book and account read through the [native tracker interface](native.rs).
 See the [venue policies](#venue-policies) and [six-venue comparison](venue-findings.md)
 for coverage and known limits.
@@ -102,6 +102,7 @@ position in each snapshot.
 | Lighter, one key | Live | `SweepSingleKey` | Sweep the market and verify the position within the original settlement budget. |
 | Lighter, split keys | Live | `SweepByKey` | Cancel only pre-disconnect orders eligible to rest, using the originating key. Still settle IOC fills. |
 | QFEX | Live | `Keep` | Restore the configured cancel-on-disconnect setting and resolve pending modifies before resuming. |
+| Phoenix | Live | Native | Verify surviving order sequences and quantities against REST and compare the position with published fills. Stop on ambiguous attribution. |
 | Atlas | Live | Native | Replay account reports and resolve unanswered writes within the nonce window. Wait for trades reported by placement replies even if the remainder rests. |
 | Kalshi | Live | Native | Resolve ambiguous creates and amendments against the listing and fill history. Charge delayed fills to each replacement and update the position once. |
 | Bitget | Live | Streaming ledger | Verify the contract is clear, compare the position and refresh protection when enabled. |
@@ -243,7 +244,7 @@ The ledger keeps the four executions. If a listing instead reports six,
 the worker must account for two more before resuming. A later empty listing
 cannot erase those missing executions.
 
-Binance, Based, Hyperliquid, Atlas, Kalshi and Polymarket register every outstanding order
+Binance, Based, Hyperliquid, Atlas, Kalshi, Phoenix and Polymarket register every outstanding order
 with the [ledger](exposure.rs), including pending cancellations and both
 requests in a replacement. During recovery the ledger observes events sent
 through [WorkerOutput](../worker.rs). If a tracker forgets an order,
@@ -284,7 +285,7 @@ changing the position or marking the trade confirmed. The venue can report
 a failed settlement after a match, so the worker tracks confirmations
 separately from executed size.
 
-Atlas, Kalshi and Polymarket use the native tracker interface to publish
+Atlas, Kalshi, Phoenix and Polymarket use the native tracker interface to publish
 order events themselves. They share the following recovery checks with
 workers using the streaming ledger.
 

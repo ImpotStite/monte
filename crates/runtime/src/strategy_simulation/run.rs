@@ -848,6 +848,14 @@ impl SimulatorTimelines {
     }
 }
 
+/// Include warmup and every packet the simulator can read ahead.
+pub(super) fn replay_window(spec: &SimulationSpec) -> (Timestamp, Timestamp) {
+    (
+        init_ns(spec),
+        replay_end_ns(spec, &simulator_timelines(spec)),
+    )
+}
+
 fn replay_end_ns(spec: &SimulationSpec, timelines: &SimulatorTimelines) -> Timestamp {
     spec.end_ns
         .saturating_add(timelines.max_receive_lookahead_ns())

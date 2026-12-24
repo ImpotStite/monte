@@ -14,8 +14,8 @@
 //!   base balance by exactly its size, so a restart resumes the last run's
 //!   inventory, while quote deposits and price moves leave it alone.
 //!
-//! The read is the wallet telemetry's, so the strategy starts from the same
-//! balances the dashboard shows.
+//! Phoenix uses the order tracker's post-sweep stream snapshot. Other venues
+//! use the wallet telemetry read.
 
 use crate::wallet_telemetry::balance_reader;
 use monte_config::VenueConfig;
@@ -27,7 +27,15 @@ use std::collections::BTreeMap;
 pub fn venue_starting_positions(
     config: &VenueConfig,
 ) -> Result<BTreeMap<InstrumentId, f64>, String> {
+    let instrument = config
+        .instrument()
+        .ok_or("the venue names no instrument")?
+        .clone();
     let read = match config {
+        VenueConfig::Phoenix(venue) => {
+            let position = crate::phoenix::take_starting_position(venue)?;
+            return Ok(BTreeMap::from([(instrument, position)]));
+        }
         VenueConfig::AftermathPerps(_)
         | VenueConfig::EdgeX(_)
         | VenueConfig::Atlas(_)
@@ -77,10 +85,6 @@ pub fn venue_starting_positions(
             )?)
         }
     };
-    let instrument = config
-        .instrument()
-        .ok_or("the venue names no instrument")?
-        .clone();
     let address = account_address(config)?;
     let balances = balance_reader(config, address)?
         .read()
@@ -143,6 +147,9 @@ pub(crate) fn account_address(config: &VenueConfig) -> Result<String, String> {
     }
     if let VenueConfig::Ondo(v) = config {
         return Ok(v.account_id.clone());
+    }
+    if matches!(config, VenueConfig::Phoenix(_)) {
+        return crate::phoenix::phoenix_authority(config);
     }
     if let VenueConfig::Qfex(venue) = config {
         return crate::qfex::qfex_account_label(venue);
@@ -233,6 +240,22 @@ mod tests {
             balance("WETH", base, "deposited"),
             balance("USDC", "100", "deposited"),
         ]
+    }
+
+    #[test]
+    fn phoenix_starts_from_the_tracker_even_when_rest_lags() {
+        let venue = serde_json::from_str(r#"{"instrument":"PHOENIX.SOLUSDCP"}"#).unwrap();
+        let lagging = AccountRead::Position.position(&perp("0")).unwrap();
+        crate::phoenix::record_starting_position(&venue, -2.5);
+        let config = VenueConfig::Phoenix(venue);
+        let positions = venue_starting_positions(&config).unwrap();
+        let position = positions[config.instrument().unwrap()];
+        assert_eq!(position, -2.5);
+        assert_ne!(position, lagging);
+        assert!(
+            venue_starting_positions(&config).is_err(),
+            "cannot reuse an old startup"
+        );
     }
 
     #[test]

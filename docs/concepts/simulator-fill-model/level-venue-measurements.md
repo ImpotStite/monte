@@ -43,6 +43,7 @@ than deeper prices. See `QueueModel::for_instrument` in
 | Pendle LOB | Full APY-keyed limit-order images (~5 s) | Unmeasured | none (provisional) |
 | Polymarket (prediction market) | Changes (`price_change`) + post-match `book` | Book first (90–95% of trades, p50 21.6 ms, p90 39.5 ms) | 50 ms |
 | Ondo Perps | Image of 100 levels per side | Trades first | none |
+| Phoenix Eternal | Image of visible levels (`l2Book`, ~500 ms live / end-of-slot backfill) | Trades first | none |
 | QFEX | Image of 20 levels a side, every 500 ms | Trades first | none |
 
 ## How trades were matched
@@ -309,6 +310,20 @@ The simulator uses `QueueModel::PendleLob` (full images keyed by `0.001%` quanti
   `39.5 ms`; see [Handling Leading Trades](../../analysis/leading-trades.md#polymarket)).
 - **Depth.** Uncapped full book (`price_change` deltas + post-match `book` snapshots).
 - **Book lead:** 50 ms.
+
+### Phoenix Eternal
+
+Measured 2026-12-22 over ~13.75 hours of live `wss://perp-api.phoenix.trade/v1/ws` recordings across five perpetual markets (`SOLUSDCP`, `BTCUSDCP`, `ZECUSDCP`, `NEARUSDCP`, `MSTRUSDCP`: 218,861 `l2Book` snapshots and 8,690 trades):
+
+- **Trades first (100.0%).** Both `l2Book` and `trades` carry the Solana `slot`. Across all 8,690 trades, **8,690 / 8,690** arrived before the earliest `l2Book` snapshot at or after their slot (**0** book-first).
+- **Exact passive-drop matches:** summing prints with `prev_book.slot < trade.slot <= cur_book.slot` at each passive price and keeping exact quantity drops yielded **3,960 / 3,960** trades-first matches (**0** book-first):
+  - `SOLUSDCP`: 1,047/1,047 trades-first (median 377.5 ms, p90 592.6 ms, p99 752.6 ms)
+  - `BTCUSDCP`: 1,143/1,143 trades-first (median 413.7 ms, p90 618.1 ms, p99 732.0 ms)
+  - `ZECUSDCP`: 526/526 trades-first (median 402.4 ms, p90 611.0 ms, p99 732.7 ms)
+  - `NEARUSDCP`: 790/790 trades-first (median 420.5 ms, p90 616.9 ms, p99 752.4 ms)
+  - `MSTRUSDCP`: 454/454 trades-first (median 427.6 ms, p90 637.9 ms, p99 770.0 ms)
+- **Backfill (`history/v1/`):** emits full top-50 end-of-slot `l2Book` snapshots after that slot's fills, preserving trades-first ordering.
+- **Depth and queue model:** `images = true`, `book_lead_ns = 0`.
 
 ### QFEX
 

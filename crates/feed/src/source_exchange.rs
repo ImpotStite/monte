@@ -29,6 +29,9 @@ pub enum SourceExchange {
     Kuru2,
     Lighter,
     Okx,
+    /// Phoenix Eternal on Solana: top-50 unified (FIFO + Spline) end-of-slot
+    /// L2 book images and per-fill trades.
+    Phoenix,
     Polymarket,
     Qfex,
     Crystal,
@@ -96,6 +99,7 @@ impl SourceExchange {
             Some(("KURU2", _)) => Self::Kuru2,
             Some(("LIGHTER", _)) => Self::Lighter,
             Some(("OKX", _)) => Self::Okx,
+            Some(("PHOENIX", _)) => Self::Phoenix,
             Some(("POLYMARKET", _)) => Self::Polymarket,
             Some(("QFEX", _)) => Self::Qfex,
             Some(("CRYSTAL", _)) => Self::Crystal,
@@ -149,6 +153,7 @@ impl SourceExchange {
             | Self::Lighter
             | Self::Okx
             | Self::PendleLob
+            | Self::Phoenix
             | Self::Polymarket
             | Self::Qfex
             | Self::HelloTrade
@@ -189,6 +194,7 @@ impl SourceExchange {
             | Self::Ondo
             | Self::Lighter
             | Self::Okx
+            | Self::Phoenix
             | Self::Polymarket
             | Self::Qfex
             | Self::HelloTrade
@@ -245,6 +251,7 @@ impl SourceExchange {
             | Self::Kuru2
             | Self::Pendle
             | Self::PendleLob
+            | Self::Phoenix
             | Self::Polymarket
             | Self::Qfex
             | Self::Crystal
@@ -310,6 +317,7 @@ impl SourceExchange {
             | Self::Kuru2
             | Self::Pendle
             | Self::PendleLob
+            | Self::Phoenix
             | Self::Polymarket
             | Self::Qfex
             | Self::Crystal
@@ -361,6 +369,7 @@ impl SourceExchange {
             | Self::Kuru2
             | Self::Pendle
             | Self::PendleLob
+            | Self::Phoenix
             | Self::Polymarket
             | Self::Crystal
             | Self::Travix

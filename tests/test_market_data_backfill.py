@@ -388,6 +388,40 @@ class MarketDataBackfillTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "expects DATABENTO_DATASET"):
                             build_backfill_plan(request)
 
+    def test_phoenix_writer_checks_staging_even_when_promotion_is_deferred(self) -> None:
+        for deferred in (False, True):
+            request = BackfillRequest(
+                exchange="phoenix",
+                write_start_ns=100,
+                write_end_ns=200,
+                market_data_root=Path("market_data"),
+                staging_root=Path("staging"),
+                repo_root=Path("."),
+                skip_promote=deferred,
+            )
+            self.assertEqual(build_backfill_plan(request).writer_env["PHOENIX_BACKFILL_STAGING"], "1")
+
+    def test_phoenix_promotion_checks_other_windows_before_publishing(self) -> None:
+        with TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "archive"
+            partition = Path("phoenix/events/SOLUSDCP/2026/12/22")
+
+            def promote(run: str, *segments: str) -> None:
+                staging = Path(tmp) / run
+                (staging / partition).mkdir(parents=True, exist_ok=True)
+                for name in segments:
+                    (staging / partition / name).write_bytes(b"closed")
+                promote_closed_segments(
+                    staging_market_data_root=staging, target_market_data_root=archive, exchange_subdir="phoenix"
+                )
+
+            promote("first", "100_200.avro")
+            promote("first", "100_200.avro")
+            with self.assertRaisesRegex(FileExistsError, "overlapping"):
+                promote("second", "000_100.avro", "150_200.avro")
+            self.assertFalse((archive / partition / "000_100.avro").exists())
+            promote("third", "200_300.avro")
+
     def test_a_failed_promotion_leaves_no_partial_segment(self) -> None:
         def copy_then_fail(source: Path, target: Path) -> None:
             Path(target).write_bytes(Path(source).read_bytes()[:3])

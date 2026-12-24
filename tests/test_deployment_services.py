@@ -656,6 +656,7 @@ class DeploymentServicesTests(unittest.TestCase):
             ("ondo_recorder", {"market": "BTC-USD.P"}, {"market": ""}),
             ("aster_recorder", {"symbol": "BTCUSDT"}, {"symbol": ""}),
             ("qfex_recorder", {"symbol": "AAPL-USD"}, {"symbol": ""}),
+            ("phoenix_recorder", {"symbol": "SOL"}, {"symbol": ""}),
             ("kalshi_recorder", {"category": "event", "ticker": "KXBTC-26DEC31-T100000"}, {"category": "event", "ticker": ""}),
             ("lighter_recorder", {"market_index": 91}, {"market_index": "91"}),
             ("databento_recorder", {"raw_symbol": "SPY"}, {"symbol": "SPY"}),
@@ -686,6 +687,21 @@ class DeploymentServicesTests(unittest.TestCase):
                     ],
                 }
             )
+    def test_a_phoenix_entry_may_pin_a_u32_asset_id(self) -> None:
+        def recorder(instrument: dict) -> dict:
+            return {
+                "repo_path": "/srv/monte", "colo": "fal",
+                "recorders": [{"name": "unit", "binary": "phoenix_recorder", "instruments": [instrument]}],
+            }
+
+        for asset_id in (0, 7, 2**32 - 1):
+            entry = {"symbol": "SNDK", "asset_id": asset_id}
+            self.assertEqual(DeploymentConfig.from_dict(recorder(entry)).recorders[0].instruments, (entry,))
+        for asset_id in (-1, 2**32, True, "7", 7.0):
+            with self.subTest(asset_id=asset_id):
+                with self.assertRaisesRegex(ValueError, "recorder unit: .*instrument"):
+                    DeploymentConfig.from_dict(recorder({"symbol": "SNDK", "asset_id": asset_id}))
+
     def test_onchain_recorders_list_market_addresses_or_ids(self) -> None:
         for binary, good, bad in (
             ("kuru_recorder", {"market_address": "0x065c"}, {"address": "0x065c"}),

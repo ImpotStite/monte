@@ -84,7 +84,7 @@ Key guarantees:
 | --- | --- | --- |
 | Shadow | `--shadow-live` | Never sent. A local client acknowledges them. |
 | Live simulation | `--live-sim` | Never sent. Executed locally against the live NATS order book by `MultiInstrumentOrderBookExchangeSimulator` with queue modeling (order-book price-time priority), latencies, and venue fees. |
-| Live | `--live` | Signed and sent to the venue `runtime.json` names: on chain, over ATLAS's, HelloTrade's, Hyperliquid's, Kraken's, OKX's, Binance's, Bitget's, Bybit's, or QFEX's websocket, or over Based's, Coinbase's, EdgeX's, Extended's, Kalshi's, Lighter's, Polymarket's, or Travix's REST API. |
+| Live | `--live` | Signed and sent to the venue `runtime.json` names: on chain (Phoenix Eternal as Solana transactions), over ATLAS's, HelloTrade's, Hyperliquid's, Kraken's, OKX's, Binance's, Bitget's, Bybit's, or QFEX's websocket, or over Based's, Coinbase's, EdgeX's, Extended's, Kalshi's, Lighter's, Polymarket's, or Travix's REST API. |
 
 - All three live-stream modes share the runtime config, signal graph, actor
   logic, post-trade action records, and `VenueEventLoop::process_live_packet`
@@ -93,7 +93,7 @@ Key guarantees:
 - There is no per-venue flag: `--live` reads each venue's `type` from
   `runtime.json` (`Kuru2`, `Crystal`, `AftermathPerps`, `HelloTrade`, `Hyperliquid`,
   `Kraken`, `Lighter`, `Atlas`, `Based`, `EdgeX`, `Extended`, `Okx`, `Binance`, `Bitget`, `Bybit`,
-  `Coinbase`, `Polymarket`, `Ondo`, `Qfex`, or `Travix`). Retired KURU1 (`Kuru1` / `Kuru`) configs are refused.
+  `Coinbase`, `Phoenix`, `Polymarket`, `Ondo`, `Qfex`, or `Travix`). Retired KURU1 (`Kuru1` / `Kuru`) configs are refused.
 
 ## Shadow Mode
 
@@ -273,7 +273,7 @@ are uniform across venues:
 
 | Variable | Venues | Required | When unset |
 | --- | --- | --- | --- |
-| `STRATEGY_PRIVATE_KEY` | Kuru2, Crystal, Univ3, Univ4, Aftermath Perps, HelloTrade, Hyperliquid, Lighter, ATLAS, EdgeX, Extended, Kraken, Coinbase, Travix, Polymarket | Yes, or each venue's `private_key_env` (Aftermath Perps accepts Ed25519 or ML-DSA-65 `suiprivkey1...` / Base64 / 32-byte hex, plus optional `pq_private_key_env` for Hybrid multisig) | |
+| `STRATEGY_PRIVATE_KEY` | Kuru2, Crystal, Univ3, Univ4, Aftermath Perps, HelloTrade, Hyperliquid, Lighter, ATLAS, EdgeX, Extended, Kraken, Coinbase, Travix, Polymarket, Phoenix | Yes, or each venue's `private_key_env` (Phoenix takes a base58 or JSON-byte-array Solana key, or `keypair_path`; Aftermath Perps accepts Ed25519 or ML-DSA-65 `suiprivkey1...` / Base64 / 32-byte hex, plus optional `pq_private_key_env` for Hybrid multisig) | |
 | `EDGEX_API_KEY`, `EDGEX_API_SECRET`, `EDGEX_PASSPHRASE` | [EdgeX](../venues/order-entry/edgex.md) | Yes, names configurable | Also requires the trading private key |
 | `EXTENDED_API_KEY` | Extended | Yes, or `api_key_env` | |
 | `POLYMARKET_API_KEY`, `POLYMARKET_API_SECRET`, `POLYMARKET_API_PASSPHRASE` | Polymarket | Yes, or `api_*_env` | |
@@ -297,7 +297,8 @@ are uniform across venues:
   chain-specific `<CHAIN>_RPC_URL` variable) (Kuru2 also requires an
   independent `https://` `RECONCILE_RPC_URL`);
   HelloTrade, Hyperliquid, Lighter, and ATLAS strategies need only the key (on
-  Lighter, the API key's private key; on ATLAS, the instruction key's); Extended needs `EXTENDED_API_KEY` and
+  Lighter, the API key's private key; on ATLAS, the instruction key's); Phoenix
+  needs the Solana wallet key and `venue.rpc_url`; Extended needs `EXTENDED_API_KEY` and
   `STRATEGY_PRIVATE_KEY` (the Stark private key); Kraken needs `KRAKEN_API_KEY` and
   `STRATEGY_PRIVATE_KEY` (the base64 API secret); Coinbase needs
   `COINBASE_API_KEY_NAME` and `STRATEGY_PRIVATE_KEY` (the CDP private key);

@@ -43,6 +43,10 @@ refresh immediately from the cleaned `Feed`.
   [KuCoin](../venues/market-data/kucoin.md#trades-and-book-alignment)),
   `PENDLELOB` (see
   [Pendle Limit Order Book](../venues/market-data/pendle-lob.md#trades-and-book-alignment)),
+  `PHOENIX` (live `trades` arrive ~378–428 ms before the ~500 ms `l2Book` image
+  that reflects them across 8,690 measured trades on 2026-12-22; see
+  [Level Venue Measurements](../concepts/simulator-fill-model/level-venue-measurements.md#phoenix-eternal);
+  local leading-trade subtraction is left disabled for now),
   `POLYMARKET` (see [Polymarket](#polymarket)), `TRAVIX` (unmeasured pending live
   production volume), and `UPBIT` (see [Upbit](#upbit)), where the observed
   relationship is less consistently a clean leading-trade pattern (or the book

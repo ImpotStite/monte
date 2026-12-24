@@ -147,6 +147,7 @@ segments fall back to `legacy-market.json`; see
 | [OKX](../../venues/market-data/okx.md) | `okx_recorder` | `inst_id` |
 | [Pendle V2 AMM (PENDLE)](../../venues/market-data/pendle.md) | `pendle_recorder` | `chain_id`, `market_address` |
 | [Pendle LOB](../../venues/market-data/pendle-lob.md) | `pendle_lob_recorder` | `chain_id`, `market_address` |
+| [Phoenix Eternal](../../venues/market-data/phoenix.md) | `phoenix_recorder` | `symbol` |
 | [Polymarket](../../venues/market-data/polymarket.md) | `polymarket_recorder` | `token_id` |
 | [QFEX](../../venues/market-data/qfex.md) | `qfex_recorder` | `symbol` |
 | [Kalshi](../../venues/market-data/kalshi.md) | `kalshi_recorder` | `category`, `ticker` |

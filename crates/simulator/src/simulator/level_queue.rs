@@ -88,6 +88,13 @@ impl QueueModel {
             // its diff-depth recordings send changes, and `apply_changes`
             // reads the feed as one once the first arrives.
             SourceExchange::HelloTrade | SourceExchange::Binance => levels(true, 0),
+            // Measured 2026-12-22 on live wss://perp-api.phoenix.trade/v1/ws across
+            // 5 markets (SOL, BTC, ZEC, NEAR, MSTR; 218,861 l2Book images, 8,690 trades):
+            // 8,690/8,690 trades arrived before the first l2Book at or after their Solana
+            // slot (3,960/3,960 exact-drop matches trades-first, 0 book-first, median
+            // 378-428 ms lead). Backfill `history/v1/` also emits end-of-slot images after
+            // that slot's fills. See level-venue-measurements.md.
+            SourceExchange::Phoenix => levels(true, 0),
             // Measured 2026-12-12 on live wss://mds.qfex.com: `level2` sends a
             // 20-level full book image every 500 ms while `trade` prints in
             // real time (167-497 ms before the next L2 image that reflects it),

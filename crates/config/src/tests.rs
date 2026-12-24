@@ -2996,12 +2996,16 @@ fn venues_share_a_key_only_where_their_nonces_cannot_collide() {
 
 #[test]
 fn a_key_shares_one_account_nonce_sender_and_one_relay_signer_at_most() {
-    use KeyUse::{AccountNonce, RelayIntents, Unshared};
+    use KeyUse::{AccountNonce, RelayIntents, SolanaBlockhash, Unshared};
     assert!(KeyUse::can_share(&[Unshared]));
     assert!(KeyUse::can_share(&[RelayIntents, AccountNonce]));
+    assert!(KeyUse::can_share(&[SolanaBlockhash, SolanaBlockhash]));
     assert!(!KeyUse::can_share(&[AccountNonce, AccountNonce]));
     assert!(!KeyUse::can_share(&[RelayIntents, RelayIntents]));
     assert!(!KeyUse::can_share(&[Unshared, RelayIntents]));
+    assert!(!KeyUse::can_share(&[SolanaBlockhash, AccountNonce]));
+    assert!(!KeyUse::can_share(&[SolanaBlockhash, RelayIntents]));
+    assert!(!KeyUse::can_share(&[SolanaBlockhash, Unshared]));
 }
 
 /// Every actor trades on some venue, each instrument on one, and every venue

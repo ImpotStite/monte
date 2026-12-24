@@ -521,12 +521,20 @@ impl WorkerVenue {
         self
     }
 
+    /// Start the final sweep for workers that report cleanup results.
+    /// Multi-venue shutdown signals every such worker before joining any.
+    pub fn request_verified_shutdown(&mut self) {
+        if self.verify_shutdown {
+            self.commands = None;
+        }
+    }
+
     /// Stop accepting commands and wait for the session's final account sweep.
     pub fn verify_shutdown(&mut self) -> Result<(), ExecutionError> {
         if !self.verify_shutdown {
             return Ok(());
         }
-        self.commands = None;
+        self.request_verified_shutdown();
         if let Some(worker) = self.worker.take() {
             worker
                 .join()
@@ -854,6 +862,31 @@ mod tests {
             [("ioc".to_owned(), false), ("child".to_owned(), false)]
         );
         venue.check_health().unwrap();
+    }
+
+    #[test]
+    fn verified_shutdown_can_signal_all_workers_before_joining() {
+        let (ready, wait) = mpsc::channel();
+        let mut workers: Vec<_> = (0..2)
+            .map(|_| {
+                let (commands, rx) = mpsc::sync_channel(1);
+                let ready = ready.clone();
+                WorkerVenue::spawn("Test", "test-sweep", commands, move |_| {
+                    assert!(rx.recv().is_err());
+                    ready.send(()).unwrap();
+                })
+                .unwrap()
+                .with_verified_shutdown()
+            })
+            .collect();
+        for worker in &mut workers {
+            worker.request_verified_shutdown();
+        }
+        for worker in &mut workers {
+            wait.recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap();
+            worker.verify_shutdown().unwrap();
+        }
     }
 
     #[test]

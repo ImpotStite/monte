@@ -38,6 +38,7 @@ pub mod okx;
 mod onchain;
 pub mod order_rules;
 pub(crate) mod own_order_valuation;
+pub mod phoenix;
 pub mod output_access;
 pub mod polymarket;
 pub mod kalshi;
@@ -425,6 +426,7 @@ fn cancel_identifier_for_venue(venue: &VenueConfig) -> CancelOrderIdentifier {
         VenueConfig::Kraken(_) => SourceExchange::Kraken,
         VenueConfig::Lighter(_) => SourceExchange::Lighter,
         VenueConfig::Okx(_) => SourceExchange::Okx,
+        VenueConfig::Phoenix(_) => SourceExchange::Phoenix,
         VenueConfig::Based(_) => SourceExchange::Based,
         VenueConfig::Binance(_) => SourceExchange::Binance,
         VenueConfig::Bitget(_) => SourceExchange::Bitget,

@@ -11,11 +11,16 @@ mod based;
 mod component_config;
 mod feed_overrides;
 mod iteration_validation;
+pub mod phoenix;
 mod price_collar;
 mod signal_runner;
 mod trading_hours;
 mod validation;
 mod venues;
+
+pub use phoenix::{
+    DEFAULT_PHOENIX_COMPUTE_UNIT_LIMIT, PhoenixCommitmentConfig, PhoenixVenueConfig,
+};
 
 pub use aftermath_perps::{
     AftermathBuilderCodeConfig, AftermathCapabilityRole, AftermathFeedMode, AftermathIocOrderType,
@@ -286,6 +291,8 @@ venue_configs! {
     Kraken(KrakenVenueConfig),
     Lighter(LighterVenueConfig),
     Okx(OkxVenueConfig),
+    /// A Phoenix Eternal perp on Solana, traded with a Solana wallet.
+    Phoenix(PhoenixVenueConfig),
     Coinbase(CoinbaseVenueConfig),
     Based(BasedVenueConfig),
     Binance(BinanceVenueConfig),
@@ -373,6 +380,7 @@ impl VenueConfig {
             Self::Kraken(config) => config.instrument.as_ref(),
             Self::Lighter(config) => config.instrument.as_ref(),
             Self::Okx(config) => config.instrument.as_ref(),
+            Self::Phoenix(config) => config.instrument.as_ref(),
             Self::Coinbase(config) => config.instrument.as_ref(),
             Self::Based(config) => config.instrument.as_ref(),
             Self::Binance(config) => config.instrument.as_ref(),
@@ -420,6 +428,7 @@ impl VenueConfig {
             | Self::Hyperliquid(_)
             | Self::Lighter(_)
             | Self::Ondo(_)
+            | Self::Phoenix(_)
             | Self::Qfex(_)
             | Self::Travix(_) => None,
         }
@@ -459,6 +468,7 @@ impl VenueConfig {
                 _ => KeyUse::RelayIntents,
             },
             Self::Crystal(_) | Self::Univ3(_) | Self::Univ4(_) => KeyUse::AccountNonce,
+            Self::Phoenix(_) => KeyUse::SolanaBlockhash,
             Self::AftermathPerps(_)
             | Self::Atlas(_)
             | Self::EdgeX(_)
@@ -497,6 +507,7 @@ impl VenueConfig {
                 .primary_key()
                 .map(|k| k.private_key_env.as_str())
                 .or(config.private_key_env.as_deref()),
+            Self::Phoenix(config) => config.private_key_env.as_deref(),
             Self::Okx(_)
             | Self::Based(_)
             | Self::Binance(_)
@@ -526,6 +537,7 @@ impl VenueConfig {
             Self::Kraken(config) => config.tick_size,
             Self::Lighter(config) => config.tick_size,
             Self::Okx(config) => config.tick_size,
+            Self::Phoenix(config) => config.tick_size,
             Self::Coinbase(config) => config.tick_size,
             Self::Based(config) => config.tick_size,
             Self::Binance(config) => config.tick_size,

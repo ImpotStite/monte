@@ -57,6 +57,45 @@ pub fn recorded_size_rules(
         .map(Some)
 }
 
+/// Phoenix symbols may be relisted with a different lot grid. A simulation
+/// uses one set of rules and must stay within one listing.
+pub fn recorded_phoenix_size_rules(
+    market_data_root: &Path,
+    instrument: &str,
+    start: u64,
+    end: u64,
+) -> Result<Option<RecordedSizeRules>> {
+    use super::recorded_markets::market_dir_name;
+    use crate::avro_files::{discover_avro_files, parse_avro_file_name};
+    let root = market_data_root.join("phoenix/events");
+    let Some(dir) = market_dir_name(&root, instrument)? else {
+        return Ok(None);
+    };
+    let (start, end) = (i64::try_from(start)?, i64::try_from(end)?);
+    let mut selected = None;
+    for path in discover_avro_files(&root.join(dir), start, end)? {
+        let window = parse_avro_file_name(&path).context("invalid Phoenix segment name")?;
+        if window.start_ns >= end || window.stop_ns.is_some_and(|stop| stop <= start) {
+            continue;
+        }
+        let definition = super::phoenix::definition(&path)?;
+        anyhow::ensure!(
+            definition.instrument == instrument,
+            "wrong instrument in {}",
+            path.display()
+        );
+        anyhow::ensure!(
+            selected.as_ref().is_none_or(|prior| prior == &definition),
+            "{instrument} market definition changed during replay at {}",
+            path.display()
+        );
+        selected = Some(definition);
+    }
+    selected
+        .map(|definition| phoenix_rules(&serde_json::to_value(definition)?))
+        .transpose()
+}
+
 /// Native trading rules carried in a Kraken Futures segment header.
 /// Older recordings predate Maker Protection metadata.
 pub fn recorded_kraken_futures_definition(
@@ -156,6 +195,7 @@ fn recorded(market_data_root: &Path, instrument: &str) -> Result<Option<Recorded
         "BYBIT" => ("bybit/spot/events", bybit_rules),
         "COINBASE" => ("coinbase/events", coinbase_rules),
         "ONDO" => ("ondo/perp/events", quantity_step_rules),
+        "PHOENIX" => ("phoenix/events", phoenix_rules),
         "QFEX" => ("qfex/events", quantity_step_rules),
         "TRAVIX" => ("travix/events", quantity_step_rules),
         "EDGEX" => ("edgex/perp/events", step_and_minimum_rules),
@@ -264,6 +304,22 @@ fn hellotrade_rules(definition: &Value) -> Result<RecordedSizeRules> {
     })
 }
 
+/// Whole steps of `quantity_step` from Phoenix Eternal's `MarketDefinition`.
+/// Supports both fractional steps (e.g. `"0.001"`) and multi-unit lots (e.g. `"10"`).
+fn phoenix_rules(definition: &Value) -> Result<RecordedSizeRules> {
+    let size_units = decimal_field(definition, "quantity_step")?
+        .map(|step| {
+            (step.is_finite() && step > 0.0)
+                .then(|| units_per_step(step).unwrap_or(1.0 / step))
+                .with_context(|| format!("quantity_step {step} is not a positive number"))
+        })
+        .transpose()?;
+    Ok(RecordedSizeRules {
+        size_units,
+        min_notional: None,
+        min_quantity: None,
+    })
+}
 /// Whole steps of `quantity_step`, `min_notional`, and `min_quantity`, all
 /// decimal text in Ondo, QFEX and Travix's `MarketDefinition`.
 fn quantity_step_rules(definition: &Value) -> Result<RecordedSizeRules> {

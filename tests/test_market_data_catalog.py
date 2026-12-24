@@ -398,6 +398,7 @@ class MarketDataCatalogTests(unittest.TestCase):
             (("edgx", "dbmbp10", "events", "SPY"), "EDGX.DBMBP10.SPY", "events"),
             (("edgx", "dbmbo", "snapshots", "SPY"), "EDGX.DBMBO.SPY", "snapshots"),
             (("hellotrade", "events", "DOGE"), "HELLOTRADE.DOGEUSDCP", "events"),
+            (("phoenix", "events", "SOLUSDCP"), "PHOENIX.SOLUSDCP", "events"),
             (("upbit", "events", "KRW-BTC"), "UPBIT.BTCKRW", "events"),
             # Pyth Pro's market directory is the feed id; the instrument
             # keeps every dotted part of the Pyth symbol.

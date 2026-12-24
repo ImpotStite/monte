@@ -79,6 +79,7 @@ and process layout.
 | OKX | [✓](venues/market-data/okx.md) | [✓](venues/order-entry/okx.md) | CEX | Spot, perpetual | Levels |
 | Pendle V2 AMM (PENDLE) | [✓](venues/market-data/pendle.md) |  | many | PT, YT (AMM) | Levels, drawn from each pool |
 | Pendle LOB | [✓](venues/market-data/pendle-lob.md) |  | Off-chain (many) | PT, YT (limit book) | Levels (images) |
+| Phoenix Eternal (PHOENIX) | [✓](venues/market-data/phoenix.md) | [✓](venues/order-entry/phoenix.md) | Solana | Perpetual | Levels (images) |
 | Polymarket | [✓](venues/market-data/polymarket.md) | [✓](venues/order-entry/polymarket.md) | Polygon | Prediction market | Levels |
 | Ondo Perps | [✓](venues/market-data/ondo.md) | [✓](venues/order-entry/ondo.md) | Off-chain | Perpetual | Levels |
 | QFEX | [✓](venues/market-data/qfex.md) | [✓](venues/order-entry/qfex.md) | Off-chain | Perpetual | Levels |

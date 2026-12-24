@@ -1,0 +1,38 @@
+{
+  "actors": [
+    {
+      "id": "Quoter:phoenix_sol",
+      "type": "Quoter",
+      "valuation": "Midpoint:phoenix_sol",
+      "instrument": "PHOENIX.SOLUSDCP",
+      "quantity": 0.01,
+      "iterations_widen": 5,
+      "iterations_max": 5,
+      "baseline_edge_bps": 0.25,
+      "prop_skew_entry": 0,
+      "prop_skew_exit": 0,
+      "prop_maintain": 0.5,
+      "price_change_mode": "cancel_and_submit",
+      "post_only": true
+    }
+  ],
+  "signals": [
+    {
+      "id": "Midpoint:phoenix_sol",
+      "type": "Midpoint",
+      "instrument": "PHOENIX.SOLUSDCP"
+    }
+  ],
+  "feeds": [
+    {
+      "instrument": "PHOENIX.SOLUSDCP"
+    }
+  ],
+  "pnl_monitor_params": {
+    "drawdown_reduce": 50,
+    "drawdown_shutdown": 100,
+    "pnl_mark_resume_delay_seconds": 0
+  },
+  "max_short_position": 0.05,
+  "pnl_mark_signal": "Midpoint:phoenix_sol"
+}

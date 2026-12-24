@@ -31,6 +31,7 @@ pub fn cancel_identifier_for_exchange(exchange: &SourceExchange) -> CancelOrderI
         SourceExchange::Kuru2 => "KURU2",
         SourceExchange::Lighter => "LIGHTER",
         SourceExchange::Okx => "OKX",
+        SourceExchange::Phoenix => "PHOENIX",
         SourceExchange::Polymarket => "POLYMARKET",
         SourceExchange::Qfex => "QFEX",
         SourceExchange::Kalshi => "KALSHI",

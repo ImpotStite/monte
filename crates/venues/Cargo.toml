@@ -13,6 +13,8 @@ sui-rpc = "=0.5.0"
 sui-sdk-types = { version = "=0.5.0", features = ["serde", "hash"] }
 sui-crypto = { version = "=0.5.0", default-features = false, features = ["ed25519", "mldsa65", "bech32"] }
 bcs = "0.1.6"
+# Solana base58 keys and signatures (fast stack-only 32/64-byte codec; no Solana SDK crates).
+five8 = "1.0.0"
 rand_core = "0.6"
 tonic = "0.14"
 prost-types = "0.14"

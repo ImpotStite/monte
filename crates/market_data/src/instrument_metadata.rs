@@ -60,6 +60,7 @@ const BASE_UNIT_VENUES: &[&str] = &[
     monte_venues::polymarket::VENUE,
     monte_venues::pendle::definition::VENUE,
     monte_venues::pendle_lob::VENUE,
+    monte_venues::phoenix::VENUE,
     monte_venues::univ3::definition::VENUE,
     monte_venues::univ4::definition::VENUE,
     monte_venues::slipstream::definition::VENUE,

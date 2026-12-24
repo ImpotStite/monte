@@ -148,6 +148,7 @@ nanoseconds:
 | **Lighter** — trades (`trade`) | `receivedTimestampNs` | `transaction_time` (μs) | — (not archived separately) |
 | **OKX** — book & trades | `receivedTimestampNs` | `ts` (ms) | — (not archived separately) |
 | **PENDLELOB** — book (`order-book`) & trades (`OrderFilledV2`) | `receivedTimestampNs` | `timestampNs` stores block time for fills and receive time for snapshots | None |
+| **PHOENIX** — book (`l2_book` / `l2Book`) & trades (`trades`) | `receivedTimestampNs` (local receive time live; synthetic slot clock in historical backfills) | `timestamp_s` (Solana slot timestamp, s → ns); live `l2Book` frames carry the API server's broadcast time in whole seconds instead | — (not archived separately) |
 | **Polymarket** — book (`book`, `price_change`) | `receivedTimestampNs` | `timestamp` (ms; minute images use write time) | — (not archived separately) |
 | **Polymarket** — trades (`last_trade_price`) | `receivedTimestampNs` | `timestamp` (ms) | — (not archived separately) |
 | **Ondo Perps** — book and trades | `receivedTimestampNs` | Row `time` (RFC3339 ns) | Frame `timestamp` (RFC3339 ns) |

@@ -2791,6 +2791,91 @@ class StrategySimulationTests(unittest.TestCase):
                     f"QFEX simulation fixture mismatch in {name}",
                 )
 
+    def test_phoenix_relisting_during_warmup_is_rejected(self) -> None:
+        fixture = self.FIXTURES / "simulations" / "phoenix_solusdcp_2026-12-22"
+        spec = json.loads((fixture / "simulation.json").read_text())
+        source = next(
+            (self.FIXTURES / "market_data" / "phoenix" / "events" / "SOLUSDCP").rglob(
+                f"{spec['init_ns']}_{spec['end_ns']}.avro"
+            )
+        )
+        with TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            shutil.copy(fixture / "strategy.json", tmp)
+            spec["market_data_root"] = str(tmp)
+            spec["output"] = {"actions_csv": str(tmp / "actions.csv"), "responses_csv": str(tmp / "responses.csv")}
+            partition = tmp / source.parent.relative_to(self.FIXTURES / "market_data")
+            partition.mkdir(parents=True)
+            # Only the header is read during validation. Keep its encoded length unchanged.
+            data = source.read_bytes()
+            prior = data.replace(b'"asset_id":0', b'"asset_id":1', 1)
+            self.assertNotEqual(data, prior)
+            start, end = spec["start_ns"], spec["end_ns"]
+            (partition / f"{spec['init_ns']}_{start}.avro").write_bytes(prior)
+            (partition / f"{start}_{end}.avro").write_bytes(data)
+            for scenario in ("explicit", "default", "signal_only"):
+                if scenario == "default":
+                    del spec["init_ns"]
+                elif scenario == "signal_only":
+                    strategy = json.loads((fixture / "strategy.json").read_text())
+                    strategy["actors"] = []
+                    (tmp / "strategy.json").write_text(json.dumps(strategy))
+                    spec["instruments"].append("KURU1.MONUSDC")
+                    spec["simulator"] = {
+                        "instrument": "KURU1.MONUSDC",
+                        "submit_latency_to_md_ms": 0,
+                        "cancel_latency_to_md_ms": 0,
+                    }
+                    del spec["fees_bps"]
+                path = tmp / "simulation.json"
+                path.write_text(json.dumps(spec))
+                result = run_strategy_simulation_binary(path, self.REPO_ROOT)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("market definition changed during replay", result.stderr)
+
+    def test_phoenix_solusdcp_simulation_matches_fixtures(self) -> None:
+        """PHOENIX.SOLUSDCP, a Solana perpetual level venue with l2Book
+        snapshots and real-time aggressor trades. A post-only cancel-and-submit
+        Quoter over 180 s of 2026-12-22 live data exercises submits, cancels,
+        post-only rejects, recorded size rules (0.01 SOL lots), and both
+        trade-driven (9) and level-image (19) queue fills.
+        """
+        fixture = self.FIXTURES / "simulations" / "phoenix_solusdcp_2026-12-22"
+        spec = json.loads((fixture / "simulation.json").read_text(encoding="utf-8"))
+        with TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "strategy.json").write_text(
+                (fixture / "strategy.json").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            spec["market_data_root"] = str(self.FIXTURES / "market_data")
+            spec["output"] = {
+                "actions_csv": str(tmp / "actions.csv"),
+                "responses_csv": str(tmp / "responses.csv"),
+                "fills_csv": str(tmp / "fills.csv"),
+                "states_csv": str(tmp / "states.csv"),
+            }
+            spec_path = tmp / "simulation.json"
+            spec_path.write_text(json.dumps(spec), encoding="utf-8")
+            result = run_strategy_simulation_binary(spec_path, self.REPO_ROOT)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            summary = json.loads(result.stdout)
+            stats = summary["instr_stats"]["PHOENIX.SOLUSDCP"]
+            self.assertEqual(stats["num_fills"], 28)
+            self.assertAlmostEqual(stats["pass_volume"], 0.27)
+            self.assertEqual(stats["aggr_volume"], 0.0)
+            self.assertEqual(stats["num_submit_attempts"], 69)
+            self.assertEqual(stats["num_submit_rejects"], 18)
+            self.assertEqual(stats["num_submit_successes"], 51)
+            self.assertEqual(stats["num_cancel_attempts"], 23)
+            self.assertEqual(stats["num_cancel_successes"], 23)
+            for name in ("actions.csv", "responses.csv", "fills.csv", "states.csv"):
+                self.assertEqual(
+                    (tmp / name).read_text(encoding="utf-8"),
+                    (fixture / name).read_text(encoding="utf-8"),
+                    f"Phoenix simulation fixture mismatch in {name}",
+                )
+
     def test_lighter_account_type_standard_applies_zero_fees_and_cancel_speed_bump(self) -> None:
         fixture = self.FIXTURES / "simulations" / "lighter_btcusdcp_2026-10-26_023020_023120"
         spec = json.loads((fixture / "simulation.json").read_text(encoding="utf-8"))

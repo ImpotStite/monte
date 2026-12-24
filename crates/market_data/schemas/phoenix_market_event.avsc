@@ -1,0 +1,159 @@
+{
+  "type": "record",
+  "name": "MarketEvent",
+  "namespace": "com.phoenix.marketdata.v1",
+  "doc": "Phoenix Eternal market data event row (top-50 unified L2 book snapshot, level delta, or per-fill trade) stored in an Avro Object Container File.",
+  "fields": [
+    {
+      "name": "eventType",
+      "type": {
+        "type": "enum",
+        "name": "EventType",
+        "symbols": ["Reserved0", "Snapshot", "L2Update", "Trade"]
+      },
+      "doc": "Valid binary enum codes are Snapshot=1, L2Update=2, Trade=3. Reserved0 is invalid."
+    },
+    {
+      "name": "sequenceNumber",
+      "type": "long",
+      "doc": "Writer-local monotonic sequence number preserving deterministic event order per market."
+    },
+    {
+      "name": "sourceSequence",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "Phoenix sequence number: `l2_book.sequence_number` for end-of-slot book snapshots or `trades.trade_sequence_number` for trades."
+    },
+    {
+      "name": "timestampNs",
+      "type": "long",
+      "doc": "Solana slot timestamp in Unix epoch nanoseconds (exposed as venue_timestamp_ns)."
+    },
+    {
+      "name": "receivedTimestampNs",
+      "type": "long",
+      "doc": "Local receive time in Unix epoch nanoseconds (synthetic sub-second slot clock for historical S3 Parquet backfills)."
+    },
+    {
+      "name": "symbol",
+      "type": "string",
+      "doc": "Native Phoenix market symbol, for example SOL, BTC, or NVDA."
+    },
+    {
+      "name": "slot",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "Solana slot number when known."
+    },
+    {
+      "name": "slotIndex",
+      "type": ["null", "int"],
+      "default": null,
+      "doc": "Transaction index within the slot (null for end-of-slot book images)."
+    },
+    {
+      "name": "instructionIndex",
+      "type": ["null", "int"],
+      "default": null,
+      "doc": "Instruction index within the transaction for trade fills."
+    },
+    {
+      "name": "eventIndex",
+      "type": ["null", "int"],
+      "default": null,
+      "doc": "Event index within the instruction for trade fills."
+    },
+    {
+      "name": "payload",
+      "type": [
+        {
+          "type": "record",
+          "name": "SnapshotPayload",
+          "fields": [
+            {
+              "name": "bids",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotBidLevel",
+                  "fields": [
+                    { "name": "price", "type": "double" },
+                    { "name": "size", "type": "double" }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "asks",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotAskLevel",
+                  "fields": [
+                    { "name": "price", "type": "double" },
+                    { "name": "size", "type": "double" }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "L2UpdatePayload",
+          "fields": [
+            {
+              "name": "changes",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "LevelChange",
+                  "fields": [
+                    {
+                      "name": "side",
+                      "type": {
+                        "type": "enum",
+                        "name": "BookSide",
+                        "symbols": ["Reserved0", "Buy", "Sell"]
+                      }
+                    },
+                    { "name": "price", "type": "double" },
+                    {
+                      "name": "size",
+                      "type": "double",
+                      "doc": "Updated aggregate quantity at the price level. Zero removes the level."
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "TradePayload",
+          "fields": [
+            {
+              "name": "side",
+              "type": {
+                "type": "enum",
+                "name": "TradeSide",
+                "symbols": ["Reserved0", "Buy", "Sell"]
+              },
+              "doc": "Aggressor (taker) side (`Buy` consumes asks, `Sell` consumes bids)."
+            },
+            { "name": "price", "type": "double" },
+            { "name": "size", "type": "double" },
+            { "name": "tradeId", "type": "string" },
+            { "name": "liquiditySource", "type": ["null", "string"], "default": null },
+            { "name": "isLiquidation", "type": ["null", "boolean"], "default": null }
+          ]
+        }
+      ],
+      "doc": "Event-specific payload. The branch must agree with eventType."
+    }
+  ]
+}
