@@ -1270,23 +1270,28 @@ impl OrderBookExchangeSimulator {
     }
 
     // Compare orders submitted across clock refreshes at one common time.
+    // Orders on one public level tie, whenever they joined it.
     fn order_priority_price(&self, order: &SimulatedOrder) -> f64 {
-        match order.pendle_rest {
-            // A public level at our rate shows our price as Pendle displays it.
-            Some(rest) if self.pendle_lob.displays(order.side, rest.price) => rest.price,
-            Some(rest) => {
-                let shown = self.pendle_lob.pricing_timestamp(Side::Buy, rest.clock);
-                self.pendle_price_at(order, shown)
+        match (self.queue_model, order.pendle_rest) {
+            (QueueModel::PendleLob(model), Some(rest)) => {
+                let common = self.pendle_lob.pricing_timestamp(order.side, rest.clock);
+                model.implied_price_at(rest.price, rest.clock, common)
             }
-            None => order.price,
+            _ => order.price,
         }
+    }
+
+    /// A Pendle order rests at an implied rate, which only a price strictly
+    /// between 0 and 1 has.
+    fn price_can_rest(&self, price: f64) -> bool {
+        !matches!(self.queue_model, QueueModel::PendleLob(_)) || (price > 0.0 && price < 1.0)
     }
 
     /// A resting order keeps its implied rate, so its price moves with time.
     fn pendle_price_at(&self, order: &SimulatedOrder, timestamp: Timestamp) -> f64 {
-        match (self.queue_model, order.pendle_rest) {
-            (QueueModel::PendleLob(model), Some(rest)) => {
-                model.implied_price_at(rest.price, rest.clock, timestamp)
+        match (self.queue_model, order.pendle_rate) {
+            (QueueModel::PendleLob(model), Some(rate)) => {
+                model.implied_price_at(rate.price, rate.clock, timestamp)
             }
             _ => order.price,
         }
@@ -1654,10 +1659,7 @@ impl OrderBookExchangeSimulator {
             rejection = Some(RejectReason::PassiveOrderUnsupported);
         }
         // An IOC only limits what it takes, and any limit does that.
-        if rejection.is_none()
-            && matches!(self.queue_model, QueueModel::PendleLob(_))
-            && !pending.immediate_or_cancel
-            && !(order.price > 0.0 && order.price < 1.0)
+        if rejection.is_none() && !pending.immediate_or_cancel && !self.price_can_rest(order.price)
         {
             rejection = Some(RejectReason::PriceOutOfRange);
         }
@@ -1723,6 +1725,7 @@ impl OrderBookExchangeSimulator {
             price: pending.order.price,
             queue_price,
             pendle_rest,
+            pendle_rate: pendle_rest,
             size: pending.order.size,
             remaining_size: pending.order.size,
             unreported_fills: Vec::new(),
@@ -2191,6 +2194,8 @@ impl OrderBookExchangeSimulator {
             Some(RejectReason::ModifyOfPartialFill)
         } else if total_cancels || total_refused {
             Some(RejectReason::InvalidAmendQuantity)
+        } else if !exhausted && !self.price_can_rest(replace.order.price) {
+            Some(RejectReason::PriceOutOfRange)
         } else if !exhausted
             && pending.post_only
             && let Some(crossed_liquidity) =
@@ -2268,6 +2273,7 @@ impl OrderBookExchangeSimulator {
             price: replace.order.price,
             queue_price,
             pendle_rest,
+            pendle_rate: pendle_rest,
             size: replace.order.size,
             remaining_size: if exhausted { 0.0 } else { remaining_size },
             unreported_fills: parent.unreported_fills,
