@@ -5,7 +5,7 @@ On-chain yield-tokenization AMM feed for Pendle V2 markets (`PendleMarketV7` and
 | | |
 | --- | --- |
 | **Products & IDs** | Multi-chain Pendle PT and YT instruments (`PENDLE.<chain ID>.<PT\|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>`, e.g. `PENDLE.143.PT_SUSDE_28JAN2027_9BF15C`, `PENDLE.143.YT_SUSDE_28JAN2027_9BF15C`) |
-| **Chain & finality** | Ethereum (`1`), BNB Smart Chain (`56`), Monad (`143`), X Layer (`196`), HyperEVM (`999`), Robinhood Chain (`4663`), Base (`8453`), Plasma (`9745`), Arbitrum One (`42161`) · `default` records **finalized** blocks; `proposed` publishes from proposed blocks |
+| **Chain & finality** | Ethereum (`1`), BNB Smart Chain (`56`), Monad (`143`), X Layer (`196`), HyperEVM (`999`), Robinhood Chain (`4663`), Base (`8453`), Plasma (`9745`), Arbitrum One (`42161`) · `default` records **finalized** blocks. With the default endpoints, only Monad can publish earlier updates on `.proposed`. |
 | **Book** | **Level** book drawn from `MarketMathCore` on a 2-tier implied-APY grid (100 × `0.5 bp` near touch + 100 × `5.0 bp` deep, ≤ 200 levels/side) with marginal telescoping prices in `accountingAsset` (`caps_book_depth: false`); two streams (`incremental` events + 1-minute `snapshot`s) |
 | **Trades vs. book** | Each instrument has its own packet. Only the packet for the traded instrument includes a `TradeUpdate` before the book update. |
 | **Per-event updates** | Yes for pool-state-moving logs: correlated `Swap`, `Mint`, `Burn`, standalone `UpdateImpliedRate`, and deduplicated `YT.NewInterestIndex` rows archive and redraw the book; minute snapshots capture `timeToExpiry` drift and dynamic `pyIndex` / router fee overrides |
@@ -73,7 +73,7 @@ Each instrument ID follows the form `PENDLE.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYY
 ### Clock and latency
 
 - **Following vs. backfill timestamps:** follows the [On-chain Recording Engine](../../reference/market-data-spec/onchain-engine.md) convention: `receivedTimestampNs` when following live blocks, whole-second block time (`timestampNs`) on backfill (`receivedTimestampNs` null), and minute-aligned block time on snapshots. See [Timestamp Basis](../../reference/market-data-spec/README.md#timestamp-basis).
-- **Finality:** `default` records only finalized blocks; `proposed` publishes from proposed blocks.
+- **Finality:** `.default` publishes only finalized blocks. For earlier updates, `.proposed` needs a source of block proposals, such as Monad’s `monadNewHeads` WebSocket subscription. The other eight chains use HTTP polling by default, so `.proposed` forwards the same updates as `.default` at finality.
 
 ## Gaps and Validity
 
