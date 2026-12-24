@@ -591,7 +591,9 @@ fn a_stalled_upgrade_does_not_block_another_subscription() {
 /// the others, whether it matures before or while recording.
 #[test]
 fn a_matured_market_does_not_stop_the_recorder() {
-    for seconds_left in [-3600, 3] {
+    // Already matured at the start, then maturing while connected. Each run
+    // outlasts the silence limit.
+    for (seconds_left, silence, run) in [(-3600, "1", "2"), (2, "3", "4")] {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let expiry = (chrono::Utc::now() + chrono::TimeDelta::seconds(seconds_left)).to_rfc3339();
         let rest = runtime.block_on(serve_json(move |_, _| {
@@ -613,8 +615,8 @@ fn a_matured_market_does_not_stop_the_recorder() {
                 ("PENDLE_LOB_REST_URL", Some(&rest)),
                 ("PENDLE_LOB_WS_URL", Some(&url)),
                 ("PENDLE_LOB_ENABLE_FILLS", Some("false")),
-                ("PENDLE_LOB_SILENCE_SECONDS", Some("5")),
-                ("RUN_SECONDS", Some("8")),
+                ("PENDLE_LOB_SILENCE_SECONDS", Some(silence)),
+                ("RUN_SECONDS", Some(run)),
             ],
             |_| run_until_done(&runtime, run_from_env).unwrap(),
         );
