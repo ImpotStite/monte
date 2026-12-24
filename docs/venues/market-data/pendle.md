@@ -178,9 +178,10 @@ it, and the strategy receives 4.75 in the `accountingAsset`.
   full: Pendle's fee comes out of the holder's share.
 - **Maturity.** From the maturity in the instrument ID, the PnL mark is 1 for
   `PT` and 0 for `YT`, in place of the mark signal, whose book is gone. The
-  position stays open at that mark. `YT` earns up to the first `pyIndex`
-  archived from maturity on, as the contract does. `end_ns` must be later than
-  maturity to include it.
+  position stays open at that mark. The contract settles `YT` on the first
+  call after maturity, so the last interest is the first higher `pyIndex`
+  archived in the hour that follows. `end_ns` must be later than maturity to
+  include it.
 - **Data.** Interest is read from the market's `PENDLE` archive under
   `market_data_root`, from its `YT` or else its `PT` directory. A `PENDLELOB`
   archive does not store `pyIndex`, so record or
