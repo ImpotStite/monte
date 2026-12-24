@@ -101,6 +101,7 @@ fn empty_archived_trade(
         price: 101.0,
         size: 3.0,
         trade_id_core_seq: None,
+        batch_start: false,
         trade_type,
         taker_order_id: None,
         maker_order_id: None,
@@ -114,6 +115,48 @@ fn empty_archived_trade(
         ask_order_id: None,
         bid_order_id: None,
     }
+}
+
+#[test]
+fn unmarked_lighter_trades_stay_within_their_receive_time_and_book_boundaries() {
+    let print = |time, id| LevelEvent {
+        timestamp_ns: time,
+        venue_timestamp_ns: None,
+        source_sequence: id,
+        kind: event_kind(
+            &archive_without_a_book_trade_type(),
+            &trade(ArchivedSide::Buy),
+        ),
+    };
+    let mut rows = [
+        print(1, Some(8)),
+        print(1, Some(7)),
+        LevelEvent {
+            timestamp_ns: 1,
+            venue_timestamp_ns: None,
+            source_sequence: Some(99),
+            kind: LevelEventKind::L2Update { changes: vec![] },
+        },
+        print(1, Some(6)),
+        print(1, Some(5)),
+        print(2, Some(4)),
+        print(2, None),
+        print(2, Some(3)),
+    ];
+    order_lighter_trades(&InstrumentId::from("LIGHTER.BTCUSDCP"), &mut rows);
+    assert_eq!(
+        rows.map(|row| row.source_sequence),
+        [
+            Some(7),
+            Some(8),
+            Some(99),
+            Some(5),
+            Some(6),
+            Some(4),
+            None,
+            Some(3)
+        ]
+    );
 }
 
 #[test]
@@ -278,6 +321,7 @@ fn archived_coinbase_and_lighter_trade_metadata_decode_into_venue_variants() {
         price: 0.04,
         size: 100.0,
         trade_id_core_seq: None,
+        batch_start: false,
         trade_type: None,
         taker_order_id: Some(ArchivedUuidU128::from_str_inline(
             "550e8400-e29b-41d4-a716-446655440000",
@@ -327,6 +371,7 @@ fn archived_coinbase_and_lighter_trade_metadata_decode_into_venue_variants() {
         price: 0.04,
         size: 50.0,
         trade_id_core_seq: None,
+        batch_start: false,
         trade_type: Some(archived_trade_type("long-unrecognized-liquidation-type")),
         taker_order_id: None,
         maker_order_id: None,
@@ -379,6 +424,7 @@ fn archived_bybit_and_okx_trade_metadata_decode_into_venue_variants() {
         price: 0.04,
         size: 120.0,
         trade_id_core_seq: None,
+        batch_start: false,
         trade_type: None,
         taker_order_id: None,
         maker_order_id: None,
@@ -417,6 +463,7 @@ fn archived_bybit_and_okx_trade_metadata_decode_into_venue_variants() {
         price: 0.04,
         size: 80.0,
         trade_id_core_seq: None,
+        batch_start: false,
         trade_type: None,
         taker_order_id: None,
         maker_order_id: None,

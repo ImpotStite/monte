@@ -77,6 +77,17 @@ impl LiveBatcher {
         &self.instrument_id
     }
 
+    /// Keep separate trade messages in one socket read distinguishable without
+    /// starting a new strategy cycle. A boundary decodes to no engine update.
+    pub(crate) fn start_trade_batch(&mut self, received_ts_ns: i64) {
+        if let Some(pending) = &mut self.pending
+            && pending.received_ts_ns == received_ts_ns
+            && !pending.updates.is_empty()
+        {
+            pending.updates.push(LiveMarketDataUpdate::RowBoundary);
+        }
+    }
+
     /// Adds one event's updates to the envelope of its receive time, first
     /// publishing the pending envelope if it holds another receive time.
     /// Returns the envelope's publisher sequence, which the event's archive

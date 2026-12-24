@@ -256,6 +256,7 @@ fn sample_events() -> Vec<LighterEvent> {
                 size: 1.5,
                 trade_id: "t1".to_string(),
                 extra: LighterTradeExtra {
+                    batch_start: true,
                     trade_id: Some(42),
                     trade_type: "trade".to_string(),
                     tx_hash: "0xabc".to_string(),
@@ -282,6 +283,7 @@ fn sample_events() -> Vec<LighterEvent> {
                 size: 0.5,
                 trade_id: "t2".to_string(),
                 extra: LighterTradeExtra {
+                    batch_start: true,
                     trade_id: Some(43),
                     trade_type: "liquidation".to_string(),
                     tx_hash: "0xdef".to_string(),
@@ -850,7 +852,7 @@ fn trades_record_account_and_order_ids_and_replay() {
             "transaction_time": now_ms * 1_000
         }],
         "liquidation_trades": [{
-            "trade_id": 16_164_557_908i64,
+            "trade_id": 16_164_557_906i64,
             "tx_hash": "0x019e",
             "type": "liquidation",
             "price": "4012.50",
@@ -900,7 +902,7 @@ fn trades_record_account_and_order_ids_and_replay() {
                 ]
             );
 
-            // Replay must decode the new TradePayload fields without error.
+            // The earlier liquidation is last on the wire and first in both parsers.
             let packets = replay_recent(&root.join("market_data"), "LIGHTER.WEETHUSDC").unwrap();
             let live = crate::test_env::captured_envelopes(&captured, "LIGHTER.WEETHUSDC", 1);
             assert_eq!(
@@ -924,8 +926,8 @@ fn trades_record_account_and_order_ids_and_replay() {
             assert_eq!(
                 trades,
                 [
+                    (Some(16_164_557_906), Some("liquidation"), 4012.50),
                     (Some(16_164_557_907), Some("trade"), 4012.75),
-                    (Some(16_164_557_908), Some("liquidation"), 4012.50),
                 ]
             );
         },
@@ -1002,7 +1004,7 @@ fn old_schema_trade_segments_decode_against_updated_schema_and_replay() {
     trade_fields.retain(|f| {
         !matches!(
             f["name"].as_str(),
-            Some("askAccountId" | "bidAccountId" | "askOrderId" | "bidOrderId")
+            Some("askAccountId" | "bidAccountId" | "askOrderId" | "bidOrderId" | "batchStart")
         )
     });
     let old_schema = Schema::parse_str(&old_schema_json.to_string()).unwrap();
@@ -1384,4 +1386,96 @@ fn ws_route_fallback_handles_reordered_keys_and_control_frames() {
             );
         },
     );
+}
+
+#[test]
+fn trade_messages_keep_wire_order_until_consumed_live_or_replayed() {
+    use crate::live_publish::{LiveMarketDataUpdate, encode_live_updates};
+    use monte_engine::{MarketDataUpdate, MarketDataUpdatePayload, PublicTradeUpdate};
+
+    fn id(update: &MarketDataUpdate) -> u64 {
+        let MarketDataUpdatePayload::PublicTrade(PublicTradeUpdate::Lighter(trade)) =
+            &update.payload
+        else {
+            panic!("expected a Lighter trade");
+        };
+        trade.trade_id.unwrap()
+    }
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    with_recorder_env(&runtime, "lighter_batches", &[4510], &[], |root| {
+        let config = runtime.block_on(Config::from_env()).unwrap();
+        let schema = Box::leak(Box::new(
+            Schema::parse_str(include_str!("../schemas/lighter_market_event.avsc")).unwrap(),
+        ));
+        let mut app = App::from_config(config, schema).unwrap();
+        let now = now_timestamp_ns().unwrap();
+        let trade = |id: u64| {
+            json!({
+                "trade_id": id, "tx_hash": "0xabc", "type": if id == 13 { "liquidation" } else { "trade" },
+                "price": id.to_string(),
+                "size": "0.5", "is_maker_ask": true, "timestamp": now / 1_000_000
+            })
+        };
+        // A second frame in the same socket read must not move ahead of the first.
+        for message in [
+            json!({"trades": [trade(14), trade(12)], "liquidation_trades": [trade(13)]}),
+            json!({"trades": [trade(10), trade(9)]}),
+        ] {
+            let mut frame = message;
+            frame["channel"] = json!("trade:4510");
+            frame["type"] = json!("update/trade");
+            app.handle_text(&frame.to_string(), now).unwrap();
+        }
+        let live = &app.markets_by_index[&4510].live;
+        let pending = live.pending_updates().unwrap();
+        let raw: Vec<_> = pending
+            .iter()
+            .filter_map(|update| match update {
+                LiveMarketDataUpdate::Update(u) => Some(id(u)),
+                LiveMarketDataUpdate::RowBoundary => None,
+                _ => panic!("unexpected live update"),
+            })
+            .collect();
+        assert_eq!(raw, [14, 12, 13, 10, 9]);
+        let decode = |wire: &str| {
+            crate::live_consume::decode_wire_updates(wire, live.instrument_id(), now as u64)
+                .unwrap()
+        };
+        let decoded = decode(&encode_live_updates(pending).unwrap());
+        assert_eq!(
+            decoded.iter().map(id).collect::<Vec<_>>(),
+            [12, 13, 14, 9, 10]
+        );
+        // The legacy decoder accepts updates with the type field last.
+        let legacy = pending
+            .iter()
+            .map(|update| match update {
+                LiveMarketDataUpdate::Update(u) => format!(
+                    r#"{{"update":{},"type":"MarketDataUpdate"}}"#,
+                    serde_json::to_string(u).unwrap()
+                ),
+                _ => r#"{"type":"RowBoundary"}"#.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(decode(&format!("[{legacy}]")), decoded);
+        app.flush_live().unwrap();
+        app.close_writers().unwrap();
+
+        let files = segment_files(&root.join("market_data/lighter/spot/events/WEETHUSDC"));
+        let reader = apache_avro::Reader::new(std::fs::File::open(&files[0]).unwrap()).unwrap();
+        let ids: Vec<_> = reader
+            .map(|row| {
+                let Value::Record(fields) = row.unwrap() else {
+                    panic!("expected record")
+                };
+                avro_optional_long(&fields, "sourceSequence").unwrap() as u64
+            })
+            .collect();
+        assert_eq!(ids, raw);
+        let packets = replay_recent(&root.join("market_data"), "LIGHTER.WEETHUSDC").unwrap();
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0].updates(), decoded.as_slice());
+    });
 }

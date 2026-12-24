@@ -978,6 +978,8 @@ fn decode_wire_update_list(
     venue_ts_ns: Option<Timestamp>,
 ) -> Result<Vec<MarketDataUpdate>> {
     let source = SourceExchange::from_instrument(instrument);
+    let lighter = source == SourceExchange::Lighter;
+    let mut batch_start = 0;
     let seq_gated = source.trades_lead_the_book_by_sequence();
     let onchain = source.is_onchain();
     let mut parsed_updates = Vec::with_capacity(updates.len());
@@ -1080,6 +1082,12 @@ fn decode_wire_update_list(
                 update.set_timestamp(timestamp_ns);
             }
         }
+        // RowBoundary and status markers disappear during normalization.
+        // Finish their preceding message before losing that boundary.
+        if lighter && normalized.is_empty() {
+            order_lighter_trades(&mut parsed_updates[batch_start..]);
+            batch_start = parsed_updates.len();
+        }
         parsed_updates.extend(normalized);
     }
     flush_pending_book_updates(
@@ -1089,7 +1097,19 @@ fn decode_wire_update_list(
         timestamp_ns,
         seq_gated.then_some((envelope_source_sequence, venue_ts_ns)),
     );
+    if lighter {
+        order_lighter_trades(&mut parsed_updates[batch_start..]);
+    }
     Ok(parsed_updates)
+}
+
+fn order_lighter_trades(updates: &mut [MarketDataUpdate]) {
+    crate::level_events::order_lighter_trades(updates, |update| match &update.payload {
+        monte_feed::MarketDataUpdatePayload::PublicTrade(
+            monte_feed::PublicTradeUpdate::Lighter(trade),
+        ) => trade.trade_id,
+        _ => None,
+    });
 }
 
 fn flat_levels(levels: Vec<FlatLevel>) -> Vec<FeedBookLevel> {

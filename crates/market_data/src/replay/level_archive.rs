@@ -172,6 +172,7 @@ where
     #[cfg(feature = "profiling")]
     record_replay_avro_read(profile.as_deref_mut(), avro_start, events.len());
 
+    order_lighter_trades(instrument, &mut events);
     collect_packets(
         events,
         |event| event.timestamp_ns,
@@ -191,6 +192,7 @@ pub(super) fn replay_archive_file(
     let mut segments = Segments::transient();
     let mut events = Vec::new();
     read_events(archive, segments.rows(path)?, 0, i64::MAX, &mut events);
+    order_lighter_trades(instrument, &mut events);
     let mut updates = Vec::new();
     for event in events {
         updates.extend(event.into_updates(instrument.clone())?);
@@ -251,6 +253,7 @@ pub(crate) struct LevelEvent {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LevelTradeExtra {
+    batch_start: bool,
     trade_type: Option<ArchivedTradeType>,
     pub(crate) taker_order_id: Option<u128>,
     pub(crate) maker_order_id: Option<u128>,
@@ -477,6 +480,8 @@ pub(super) enum ArchivedPayload {
         size: f64,
         #[serde(rename = "tradeId", default)]
         trade_id_core_seq: Option<ArchivedAtlasCoreSeq>,
+        #[serde(rename = "batchStart", default)]
+        batch_start: bool,
         /// The venue's own trade type, which only
         /// [`LevelArchive::book_trade_type`] gives a meaning.
         #[serde(rename = "tradeType", default)]
@@ -663,6 +668,23 @@ pub(super) struct ArchivedLevelChange {
     pub(super) size: f64,
 }
 
+fn order_lighter_trades(instrument: &InstrumentId, events: &mut [LevelEvent]) {
+    if SourceExchange::from_instrument(instrument) != SourceExchange::Lighter {
+        return;
+    }
+    // Older segments have no message markers. Adjacent trades at one receive
+    // time are the smallest identifiable group in those recordings.
+    for batch in events.chunk_by_mut(|a, b| {
+        a.timestamp_ns == b.timestamp_ns
+            && !matches!(&b.kind, LevelEventKind::Trade { extra, .. } if extra.batch_start)
+    }) {
+        crate::level_events::order_lighter_trades(batch, |event| match event.kind {
+            LevelEventKind::Trade { .. } => event.source_sequence,
+            _ => None,
+        });
+    }
+}
+
 fn read_events(
     archive: &LevelArchive,
     records: &[ArchivedRecord],
@@ -721,6 +743,7 @@ fn event_kind(archive: &LevelArchive, payload: &ArchivedPayload) -> LevelEventKi
             price,
             size,
             trade_id_core_seq: _,
+            batch_start,
             trade_type,
             taker_order_id,
             maker_order_id,
@@ -744,6 +767,7 @@ fn event_kind(archive: &LevelArchive, payload: &ArchivedPayload) -> LevelEventKi
                 None => true,
             },
             extra: LevelTradeExtra {
+                batch_start: *batch_start,
                 trade_type: trade_type.clone(),
                 taker_order_id: taker_order_id.and_then(|v| v.0),
                 maker_order_id: maker_order_id.and_then(|v| v.0),

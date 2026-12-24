@@ -376,6 +376,7 @@ enum LevelTradeFieldOp {
     Price,
     Size,
     TradeId(NullableKind),
+    BatchStart,
     TradeType(NullableKind),
     TakerOrderId(NullableKind),
     MakerOrderId(NullableKind),
@@ -532,6 +533,7 @@ impl LevelArchivePlan {
                 let mut price = 0.0;
                 let mut size = 0.0;
                 let mut trade_id_core_seq = None;
+                let mut batch_start = false;
                 let mut trade_type = None;
                 let mut taker_order_id = None;
                 let mut maker_order_id = None;
@@ -549,6 +551,7 @@ impl LevelArchivePlan {
                         LevelTradeFieldOp::Side(map) => side = map.decode(input)?,
                         LevelTradeFieldOp::Price => price = read_double(input)?,
                         LevelTradeFieldOp::Size => size = read_double(input)?,
+                        LevelTradeFieldOp::BatchStart => batch_start = read_bool(input)?,
                         LevelTradeFieldOp::TradeId(kind) => {
                             trade_id_core_seq = read_nullable(*kind, input, |i| {
                                 Ok(
@@ -610,6 +613,7 @@ impl LevelArchivePlan {
                     price,
                     size,
                     trade_id_core_seq,
+                    batch_start,
                     trade_type,
                     taker_order_id,
                     maker_order_id,
@@ -656,6 +660,9 @@ fn compile_level_trade_fields(plan: &[Node], node: usize) -> Option<Vec<LevelTra
                 }
                 has_size = true;
                 ops.push(LevelTradeFieldOp::Size);
+            }
+            "batchStart" if matches!(plan[*field_node], Node::Boolean) => {
+                ops.push(LevelTradeFieldOp::BatchStart)
             }
             "tradeId" => ops.push(LevelTradeFieldOp::TradeId(compile_nullable(
                 plan,

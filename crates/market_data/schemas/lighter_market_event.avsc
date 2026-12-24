@@ -176,7 +176,8 @@
               "type": ["null", "long"],
               "default": null,
               "doc": "Lighter trade bid_id (exchange order index) when present."
-            }
+            },
+            { "name": "batchStart", "type": "boolean", "default": false, "doc": "First retained trade of an exchange message." }
           ]
         }
       ],

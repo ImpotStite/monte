@@ -253,9 +253,8 @@ pub enum LiveMarketDataUpdate {
     Status {
         message: String,
     },
-    /// Ends the run of book deltas before it: the deltas of two archive rows
-    /// in one envelope stay two level batches, as replay builds them (see
-    /// `LiveBatcher`). Gives no update.
+    /// Separates book delta rows or Lighter trade messages in one envelope.
+    /// Ends the current batch without emitting an engine update.
     RowBoundary,
 }
 

@@ -636,6 +636,7 @@ impl App {
         let Some(market) = self.markets_by_index.get_mut(&market_index) else {
             return Ok(());
         };
+        let mut first = true;
         for trade in message.trades.into_iter().chain(message.liquidation_trades) {
             let timestamp_ns = trade
                 .transaction_time
@@ -644,6 +645,9 @@ impl App {
                 .unwrap_or(timestamp_ms_to_ns(VENUE, trade.timestamp)?);
             if timestamp_ns < market.min_trade_timestamp_ns {
                 continue;
+            }
+            if first {
+                market.live.start_trade_batch(received_timestamp_ns);
             }
             market.append_event(LighterEvent {
                 timestamp_ns,
@@ -662,6 +666,7 @@ impl App {
                         .trade_id_str
                         .unwrap_or_else(|| trade.trade_id.to_string()),
                     extra: LighterTradeExtra {
+                        batch_start: std::mem::take(&mut first),
                         trade_id: u64::try_from(trade.trade_id).ok(),
                         trade_type: trade.trade_type,
                         tx_hash: trade.tx_hash,
@@ -914,6 +919,7 @@ type LighterPayload = LevelPayload<LighterTradeExtra>;
 
 #[derive(Clone)]
 struct LighterTradeExtra {
+    batch_start: bool,
     trade_id: Option<u64>,
     trade_type: String,
     tx_hash: String,
@@ -946,6 +952,7 @@ impl TradeExtra for LighterTradeExtra {
                 "bidOrderId".to_string(),
                 optional_long_value(self.bid_order_id),
             ),
+            ("batchStart".to_string(), Value::Boolean(self.batch_start)),
         ]
     }
 

@@ -104,6 +104,17 @@ pub(crate) enum LevelPayload<T> {
     },
 }
 
+/// Lighter sends newest-first prints and a separate liquidation array.
+/// Sort consecutive identified trades together. Book events, message
+/// boundaries and older live trades without IDs must stay in place.
+pub(crate) fn order_lighter_trades<T>(rows: &mut [T], id: impl Fn(&T) -> Option<u64>) {
+    for trades in rows.split_mut(|row| id(row).is_none()) {
+        if trades.len() > 1 {
+            trades.sort_by_key(&id);
+        }
+    }
+}
+
 /// Whether a trade printed anything. A trade with no price or size says
 /// nothing about the market, and a signal that took its price for a real one
 /// would be wrong; the live stream and replay both drop one on every venue
