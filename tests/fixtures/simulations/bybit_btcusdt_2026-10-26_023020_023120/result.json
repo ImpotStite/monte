@@ -1,6 +1,5 @@
 {
   "closed_usd": -239.91910170000003,
-  "num_actions": 95,
   "instr_stats": {
     "BYBIT.BTCUSDT": {
       "aggr_volume": 0.0,
@@ -19,5 +18,7 @@
       "volume": 0.013000000000000001
     }
   },
+  "max_drawdown": 1.0367517000000248,
+  "num_actions": 95,
   "pnl": -1.0367517000000248
 }

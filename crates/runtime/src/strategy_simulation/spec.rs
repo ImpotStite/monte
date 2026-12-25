@@ -32,6 +32,8 @@ struct RawSimulationSpec {
     include_funding: bool,
     funding_root: Option<PathBuf>,
     #[serde(default)]
+    include_markouts: bool,
+    #[serde(default)]
     strategy_path: Option<PathBuf>,
     market_data_root: PathBuf,
     instruments: Vec<InstrumentId>,
@@ -89,6 +91,7 @@ struct RawSimulationCaseSpec {
 #[derive(Clone, Debug)]
 pub(crate) struct SimulationSpec {
     pub(crate) funding: Option<monte_market_data::funding::Schedule>,
+    pub(crate) include_markouts: bool,
     pub(crate) strategy_cases: Vec<SimulationStrategyCaseSpec>,
     pub(crate) market_data_root: PathBuf,
     pub(crate) instruments: Vec<InstrumentId>,
@@ -150,6 +153,7 @@ impl SimulationSpec {
         let simulators = raw.load_simulators()?;
         let mut spec = Self {
             funding: None,
+            include_markouts: raw.include_markouts,
             strategy_cases,
             kraken_futures: BTreeMap::new(),
             market_data_root: raw.market_data_root,
@@ -1828,10 +1832,24 @@ mod tests {
         runner.hold(key, 1).unwrap();
         runner.engine.strategy.state.reset_to_normal();
         let mut records = Vec::new();
-        record_latest_metrics_and_state(1, None, &runner.engine.strategy, &mut None, &mut records);
+        record_latest_metrics_and_state(
+            1,
+            None,
+            &runner.engine.strategy,
+            &mut None,
+            &mut None,
+            &mut records,
+        );
         assert_eq!(records[0].mode, StrategyMode::Stopped);
         runner.lift(key, 2).unwrap();
-        record_latest_metrics_and_state(2, None, &runner.engine.strategy, &mut None, &mut records);
+        record_latest_metrics_and_state(
+            2,
+            None,
+            &runner.engine.strategy,
+            &mut None,
+            &mut None,
+            &mut records,
+        );
         assert_eq!(records[1].mode, runner.engine.strategy.state.mode);
     }
 

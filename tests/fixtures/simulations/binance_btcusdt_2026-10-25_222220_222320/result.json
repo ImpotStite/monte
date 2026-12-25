@@ -1,6 +1,5 @@
 {
   "closed_usd": -241.68987843000008,
-  "num_actions": 526,
   "instr_stats": {
     "BINANCE.BTCUSDT": {
       "aggr_volume": 0.0,
@@ -19,5 +18,7 @@
       "volume": 0.0030000000000000005
     }
   },
+  "max_drawdown": 0.2759934300000566,
+  "num_actions": 526,
   "pnl": -0.27569343000007507
 }

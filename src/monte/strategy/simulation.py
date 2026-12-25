@@ -337,6 +337,7 @@ class StrategySimulationBatch:
     config_json: Path | None = None
     include_funding: bool = False
     funding_root: Path | None = None
+    include_markouts: bool = False
 
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
@@ -356,6 +357,8 @@ class StrategySimulationBatch:
             payload["include_funding"] = True
             if self.funding_root is not None:
                 payload["funding_root"] = str(self.funding_root)
+        if self.include_markouts:
+            payload["include_markouts"] = True
         _add_simulator_payload(payload, self.simulator)
         if self.init_ns is not None:
             payload["init_ns"] = self.init_ns
@@ -469,6 +472,7 @@ class StrategySimulation:
     strategy_json: Path | None = None
     include_funding: bool = False
     funding_root: Path | None = None
+    include_markouts: bool = False
 
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
@@ -489,6 +493,8 @@ class StrategySimulation:
             payload["include_funding"] = True
             if self.funding_root is not None:
                 payload["funding_root"] = str(self.funding_root)
+        if self.include_markouts:
+            payload["include_markouts"] = True
         _add_simulator_payload(payload, self.simulator)
         if self.init_ns is not None:
             payload["init_ns"] = self.init_ns

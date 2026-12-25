@@ -1,6 +1,5 @@
 {
   "closed_usd": 95.01038876000001,
-  "num_actions": 109,
   "instr_stats": {
     "BITGET.BTCUSDTP": {
       "aggr_volume": 0.0,
@@ -19,5 +18,7 @@
       "volume": 0.012000000000000002
     }
   },
+  "max_drawdown": 0.21611123999998938,
+  "num_actions": 109,
   "pnl": -0.1111112399999854
 }

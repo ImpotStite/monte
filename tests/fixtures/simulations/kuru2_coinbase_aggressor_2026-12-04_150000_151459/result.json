@@ -1,6 +1,5 @@
 {
   "closed_usd": 163.6450405478,
-  "num_actions": 158,
   "instr_stats": {
     "KURU2.MONUSDC": {
       "aggr_volume": 150553.61,
@@ -19,5 +18,7 @@
       "volume": 150553.61
     }
   },
+  "max_drawdown": 1.6649383049999642,
+  "num_actions": 158,
   "pnl": -0.8448772071999713
 }

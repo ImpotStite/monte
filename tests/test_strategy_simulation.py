@@ -160,7 +160,11 @@ class StrategySimulationTests(unittest.TestCase):
         return expected
 
     def assert_summary_pnl_identity(self, summary: dict[str, object]) -> None:
-        self.assertEqual(set(summary), {"num_actions", "pnl", "closed_usd", "instr_stats"})
+        self.assertEqual(
+            set(summary), {"num_actions", "pnl", "max_drawdown", "closed_usd", "instr_stats"}
+        )
+        self.assertIsInstance(summary["max_drawdown"], (int, float))
+        self.assertGreaterEqual(summary["max_drawdown"], 0.0)
         instr_stats = summary["instr_stats"]
         self.assertIsInstance(instr_stats, dict)
         expected_stat_fields = {

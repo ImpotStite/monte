@@ -1,6 +1,5 @@
 {
   "closed_usd": 78.66637744,
-  "num_actions": 120,
   "instr_stats": {
     "OKX.BTCUSDT": {
       "aggr_volume": 0.0,
@@ -19,5 +18,7 @@
       "volume": 0.013000000000000001
     }
   },
+  "max_drawdown": 0.9744725600000095,
+  "num_actions": 120,
   "pnl": -0.9669725600000021
 }

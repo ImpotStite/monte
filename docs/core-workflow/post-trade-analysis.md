@@ -159,8 +159,11 @@ them:
 Every markout in this repo uses the same canonical **markout mark**: the
 instrument's `Microprice` with `exclude_own_orders: true` (not midpoint, which
 reads a fill on the thin side of an imbalanced book as an instant loss before
-the market moves, and not the strategy's `pnl_mark_signal`). See
-[LiveViewer Markouts](live-viewer/README.md#markouts) for live horizons and
+the market moves, and not the strategy's `pnl_mark_signal`). In strategy
+simulations, pass `include_markouts=True` to `StrategySimulation` or
+`StrategySimulationBatch` to compute these horizons directly in `summary.json`
+(see [Fill markouts in simulations](build-a-strategy.md#fill-markouts-in-simulations)).
+See [LiveViewer Markouts](live-viewer/README.md#markouts) for live horizons and
 [Trading & Market-Making Primer](../trading-primer.md) for worked examples.
 
 ## Latency Timestamps

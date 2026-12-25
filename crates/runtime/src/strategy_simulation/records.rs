@@ -7,6 +7,7 @@ pub(crate) fn record_latest_metrics_and_state(
     metrics: Option<StrategyMetrics>,
     strategy: &StrategyRuntime,
     last_metrics: &mut Option<StrategyMetrics>,
+    max_drawdown: &mut Option<f64>,
     state_records: &mut Vec<SimulationStateRecord>,
 ) {
     let mode_changed = state_records
@@ -19,6 +20,11 @@ pub(crate) fn record_latest_metrics_and_state(
     }
     if let Some(metrics) = metrics {
         *last_metrics = Some(metrics);
+        if metrics.drawdown.is_finite() {
+            *max_drawdown = Some(
+                max_drawdown.map_or(metrics.drawdown, |previous| previous.max(metrics.drawdown)),
+            );
+        }
     }
 }
 

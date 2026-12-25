@@ -34,6 +34,7 @@ pub mod kraken;
 pub mod lighter;
 pub(crate) mod live_feed_health;
 pub mod markout_mark;
+pub(crate) mod markouts;
 pub mod okx;
 mod onchain;
 pub mod order_rules;
@@ -601,13 +602,26 @@ pub(crate) fn build_live_sim_strategy_engine(
 /// Only for runners that consume final Actor valuations and do not expose
 /// intermediate Signal notifications. PnL marks must remain eager.
 fn configure_packet_valuations(engine: &mut StrategyEngine) {
+    configure_packet_valuations_with_eager(engine, std::iter::empty());
+}
+
+fn configure_packet_valuations_with_eager<'a>(
+    engine: &mut StrategyEngine,
+    extra_eager: impl Iterator<Item = &'a monte_core::SignalId>,
+) {
+    let eager: Vec<monte_core::SignalId> = engine
+        .pnl_mark_signals
+        .values()
+        .cloned()
+        .chain(extra_eager.cloned())
+        .collect();
     engine.market_data.signal_graph.configure_packet_valuations(
         engine
             .strategy
             .actors()
             .iter()
             .flat_map(|actor| actor.valuations()),
-        engine.pnl_mark_signals.values(),
+        eager.iter(),
     );
 }
 

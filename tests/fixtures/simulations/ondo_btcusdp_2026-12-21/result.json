@@ -1,6 +1,5 @@
 {
   "closed_usd": 108.72412788,
-  "num_actions": 412,
   "instr_stats": {
     "ONDO.BTCUSDP": {
       "aggr_volume": 0.0,
@@ -19,5 +18,7 @@
       "volume": 0.018800000000000004
     }
   },
+  "max_drawdown": 0.6224225599999897,
+  "num_actions": 412,
   "pnl": -0.5358721199999792
 }

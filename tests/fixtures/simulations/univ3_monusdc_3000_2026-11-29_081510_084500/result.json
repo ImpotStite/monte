@@ -1,6 +1,5 @@
 {
   "closed_usd": 2.8530201869278464,
-  "num_actions": 178,
   "instr_stats": {
     "UNIV3.143.MONUSDC_3000": {
       "aggr_volume": 1800.0,
@@ -19,5 +18,7 @@
       "volume": 6300.0
     }
   },
+  "max_drawdown": 0.03669816086972011,
+  "num_actions": 178,
   "pnl": 0.02811996181439902
 }

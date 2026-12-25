@@ -137,10 +137,14 @@ Each case writes its own directory under `/tmp/my_first_experiment/<case>/`:
   resulting position.
 - `actions.csv` — every order submit/cancel decision and the fair-value signal
   that produced it.
-- `summary.json` — summary PnL, volumes, and order counts.
+- `summary.json` — summary PnL, `max_drawdown`, volumes, and order counts
+  (plus per-horizon fill `markouts` when `include_markouts=True`).
 
-To evaluate whether your fills were profitable *after* the fill (markout
-analysis) and see which files answer which debugging questions, see
+To evaluate whether your fills were profitable *after* the fill (pass
+`include_markouts=True` on `StrategySimulation` or `StrategySimulationBatch`,
+as described in
+[Fill markouts in simulations](build-a-strategy.md#fill-markouts-in-simulations))
+and see which files answer which debugging questions, see
 [Post-Trade Analysis](post-trade-analysis.md).
 
 ## 4. Ideas to try next
