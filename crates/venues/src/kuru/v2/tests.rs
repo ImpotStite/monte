@@ -2769,6 +2769,11 @@ fn a_relay_transaction_the_chain_ran_whose_receipt_cannot_be_read_is_fatal() {
     rpc_server.join().unwrap();
 }
 
+// Relay checks expiry in whole seconds. A one-second deadline can expire
+// while the mock sends RATE_LIMITED across a second boundary, skipping the
+// retry. Leave a full second for that reply before checking the old nonce.
+const RETRY_INTENT_DEADLINE: Duration = Duration::from_secs(2);
+
 fn health_after_rate_limited_retry(superseded_tx: Option<&str>) -> Result<(), KuruClientError> {
     use super::relay::tests::{broadcast, mock_relay};
     use crate::mock_rpc::mock_rpc;
@@ -2822,7 +2827,7 @@ fn health_after_rate_limited_retry(superseded_tx: Option<&str>) -> Result<(), Ku
     .unwrap();
     tx_client.kuru2_relays = vec![
         Kuru2Relay::for_test_key(relay_url, 1, 3, LOST_LAST_NONCE, true)
-            .with_deadline(Duration::from_secs(1))
+            .with_deadline(RETRY_INTENT_DEADLINE)
             .with_rpc(verify_rpc_url),
     ];
     let mut client = KuruAsyncExecutionClient::new(tx_client, params);
@@ -2930,7 +2935,7 @@ fn a_relayed_startup_cancel_verifies_superseded_intents() {
     .unwrap();
     client.kuru2_relays = vec![
         Kuru2Relay::for_test_key(relay_url, 1, 3, LOST_LAST_NONCE, true)
-            .with_deadline(Duration::from_secs(1))
+            .with_deadline(RETRY_INTENT_DEADLINE)
             .with_rpc(rpc_url),
     ];
     let block = client
@@ -2974,7 +2979,7 @@ fn a_relayed_startup_cancel_verifies_superseded_intents() {
     .unwrap();
     client.kuru2_relays = vec![
         Kuru2Relay::for_test_key(relay_url, 1, 3, LOST_LAST_NONCE, true)
-            .with_deadline(Duration::from_secs(1))
+            .with_deadline(RETRY_INTENT_DEADLINE)
             .with_rpc(rpc_url),
     ];
     let error = client
