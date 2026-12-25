@@ -112,7 +112,7 @@ Shutdown:
 | `account_id` | Relay | Signer's root (`direct`) | Owner key's AccountCore root account ID (number); refused if missing on Relay |
 | `target_base_quantity` | Yes | — | Base balance held when flat |
 | `gas` | No | See [Gas](#gas) | `direct` only (`packed_base`, `packed_per_op`, `ioc`; refused with `relay`) |
-| `max_fee_per_gas_gwei` | No | `eth_gasPrice` (≤ 500) | `direct` only (refused with `relay`) |
+| `max_fee_per_gas_gwei` | No | `eth_gasPrice` + 25% (≤ 500) | `direct` only (refused with `relay`) |
 | `max_priority_fee_per_gas_gwei` | No | `2` | `direct` only (refused with `relay`) |
 | `max_order_quantity` | No | *(none)* | Optional per-order base size cap |
 | `max_order_quote_notional` | No | *(none)* | Optional per-order quote notional cap; unknown fields rejected |
@@ -160,7 +160,7 @@ With `direct`, Monad charges the gas limit, not gas used. Configure in `venue` (
 | `gas.packed_base` | `420,000` | Base gas limit for `replaceBySlotPacked` before its orders |
 | `gas.packed_per_op` | `100,000` | Added per order (a post-only reprice = 1 call, 2 orders) |
 | `gas.ioc` | `600,000` | Gas limit for an IOC |
-| `max_fee_per_gas_gwei` | `eth_gasPrice` (≤ 500 gwei) | Total gas price cap |
+| `max_fee_per_gas_gwei` | `eth_gasPrice` + 25% (≤ 500 gwei) | Total gas price cap |
 | `max_priority_fee_per_gas_gwei` | `2` gwei (≤ `max_fee_per_gas`) | Tip; cannot exceed `max_fee_per_gas_gwei` (or 500 gwei default) |
 
 - Running out of gas reverts, pays the whole limit, and places no orders. Lower limits only as far as `eth_estimateGas` plus headroom allows (new price levels and multi-maker crossing orders cost more).

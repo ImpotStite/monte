@@ -6,7 +6,7 @@
 //!
 //! Monad charges `gas_limit * min(max_fee, base_fee + priority_fee)`. Either
 //! cap may be fixed. An unset max-fee cap follows `eth_gasPrice` (refreshed on
-//! a background thread so sends never wait on it), clamped to
+//! a background thread so sends never wait on it) plus a quarter, clamped to
 //! [`DEFAULT_MAX_FEE_PER_GAS_WEI`]. An unset priority fee defaults to
 //! [`DEFAULT_MAX_PRIORITY_FEE_PER_GAS_WEI`] (clamped to `max_fee_per_gas`),
 //! never the full `eth_gasPrice`.
@@ -254,10 +254,13 @@ impl GasFees {
     /// `max_priority_fee_per_gas` never exceeds `max_fee_per_gas` (defaulting
     /// to [`DEFAULT_MAX_PRIORITY_FEE_PER_GAS_WEI`] when unset).
     pub(crate) fn current(&self) -> (u128, u128) {
+        // The base fee can rise by an eighth a block before the send lands, and
+        // Arbitrum refuses a cap that is under it.
         let gas_price = || {
-            self.gas_price_wei
-                .as_ref()
-                .map_or(0, |wei| u128::from(wei.load(Ordering::Relaxed)))
+            self.gas_price_wei.as_ref().map_or(0, |wei| {
+                let wei = u128::from(wei.load(Ordering::Relaxed));
+                wei + wei / 4
+            })
         };
         let ceiling = self.max_fee_ceiling();
         match (
@@ -404,11 +407,11 @@ mod tests {
         let gwei = 1_000_000_000_u64;
         assert_eq!(fees(caps(Some(100), Some(2)), 50).current(), (100, 2));
         // Below default tip (2 gwei): priority fee is clamped to max_fee.
-        assert_eq!(fees(caps(None, None), 50).current(), (50, 50));
+        assert_eq!(fees(caps(None, None), 40).current(), (50, 50));
         // Normal Monad gas price (100 gwei): max_fee follows gas price, tip stays at 2 gwei.
         assert_eq!(
             fees(caps(None, None), 100 * gwei).current(),
-            (100 * u128::from(gwei), DEFAULT_MAX_PRIORITY_FEE_PER_GAS_WEI)
+            (125 * u128::from(gwei), DEFAULT_MAX_PRIORITY_FEE_PER_GAS_WEI)
         );
         // Inflated gas price above default ceiling (500 gwei): clamped to ceiling, tip stays at 2 gwei.
         assert_eq!(
@@ -416,8 +419,8 @@ mod tests {
             (DEFAULT_MAX_FEE_PER_GAS_WEI, DEFAULT_MAX_PRIORITY_FEE_PER_GAS_WEI)
         );
         // Priority fee only: max_fee clamped between priority_fee and default ceiling.
-        assert_eq!(fees(caps(None, Some(2)), 50).current(), (50, 2));
-        assert_eq!(fees(caps(None, Some(80)), 50).current(), (80, 80));
+        assert_eq!(fees(caps(None, Some(2)), 40).current(), (50, 2));
+        assert_eq!(fees(caps(None, Some(80)), 40).current(), (80, 80));
         assert_eq!(
             fees(caps(None, Some(5 * u128::from(gwei))), 2_000 * gwei).current(),
             (DEFAULT_MAX_FEE_PER_GAS_WEI, 5 * u128::from(gwei))
@@ -425,13 +428,26 @@ mod tests {
     }
 
     #[test]
+    fn an_unset_max_fee_leaves_room_for_the_base_fee_to_rise() {
+        let gwei = 1_000_000_000_u64;
+        // A full block raises the base fee by an eighth.
+        let next_base_fee = u128::from(100 * gwei + 100 * gwei / 8);
+        assert!(fees(caps(None, None), 100 * gwei).current().0 >= next_base_fee);
+        assert!(fees(caps(None, Some(2)), 100 * gwei).current().0 >= next_base_fee);
+        assert_eq!(
+            fees(caps(None, None), 450 * gwei).current().0,
+            DEFAULT_MAX_FEE_PER_GAS_WEI
+        );
+    }
+
+    #[test]
     fn a_max_fee_alone_caps_the_gas_price_and_uses_default_tip() {
         let gwei = 1_000_000_000_u64;
-        assert_eq!(fees(caps(Some(100), None), 50).current(), (50, 50));
+        assert_eq!(fees(caps(Some(100), None), 40).current(), (50, 50));
         assert_eq!(fees(caps(Some(100), None), 300).current(), (100, 100));
         assert_eq!(
             fees(caps(Some(250 * u128::from(gwei)), None), 100 * gwei).current(),
-            (100 * u128::from(gwei), DEFAULT_MAX_PRIORITY_FEE_PER_GAS_WEI)
+            (125 * u128::from(gwei), DEFAULT_MAX_PRIORITY_FEE_PER_GAS_WEI)
         );
         assert_eq!(
             fees(caps(Some(250 * u128::from(gwei)), None), 600 * gwei).current(),
@@ -475,8 +491,8 @@ mod tests {
         server.join().unwrap();
 
         // The server is gone, so any further RPC would fail.
-        assert_eq!(fees.current(), (100, 100));
-        assert_eq!(fees.current(), (100, 100));
+        assert_eq!(fees.current(), (125, 125));
+        assert_eq!(fees.current(), (125, 125));
     }
 
     #[test]
@@ -558,8 +574,8 @@ mod tests {
         let gwei = 1_000_000_000_u64;
         let explicit_max = 800 * u128::from(gwei);
         assert_eq!(
-            fees(caps(Some(explicit_max), None), 700 * gwei).current(),
-            (700 * u128::from(gwei), DEFAULT_MAX_PRIORITY_FEE_PER_GAS_WEI)
+            fees(caps(Some(explicit_max), None), 600 * gwei).current(),
+            (750 * u128::from(gwei), DEFAULT_MAX_PRIORITY_FEE_PER_GAS_WEI)
         );
         assert_eq!(
             fees(caps(Some(explicit_max), None), 1_000 * gwei).current(),
@@ -567,7 +583,7 @@ mod tests {
         );
         assert_eq!(
             fees(caps(None, Some(0)), 100 * gwei).current(),
-            (100 * u128::from(gwei), 0)
+            (125 * u128::from(gwei), 0)
         );
     }
 
