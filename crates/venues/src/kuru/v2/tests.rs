@@ -1740,7 +1740,8 @@ fn the_shutdown_sweep_cancels_an_order_whose_relay_reply_was_lost() {
         ("/relay", 0, json!(null)),
         broadcast(&format!("0x{}", "b1".repeat(32))),
     ]);
-    let mut rpc = vec![finalized_past_deadline()];
+    let epoch = ("eth_call", json!({"result": format!("0x{:064x}", 3)}));
+    let mut rpc = vec![finalized_past_deadline(), epoch];
     rpc.extend(slot_reads(Some((0, 900))));
     // The sweep's cancel is the intent after the lost one, landing after the
     // finalized anchor block.
@@ -1803,11 +1804,11 @@ fn the_shutdown_sweep_cancels_an_order_whose_relay_reply_was_lost() {
     let max_slots = usize::from(slots::MAX_SLOTS);
     assert_eq!(rpc_params[0], json!(["finalized", false]));
     // Initial slot reads are pinned to the finalized block past the deadline.
-    for call in &rpc_params[1..=max_slots] {
+    for call in &rpc_params[2..max_slots + 2] {
         assert_eq!(call[1], LOST_ANCHOR);
     }
     // Post-cancel read-back is pinned to the cancel's receipt block.
-    for call in &rpc_params[max_slots + 3..] {
+    for call in &rpc_params[max_slots + 4..] {
         assert_eq!(call[1], "0x205");
     }
     let received = relay_server.join().unwrap();
@@ -1822,6 +1823,40 @@ fn the_shutdown_sweep_cancels_an_order_whose_relay_reply_was_lost() {
         "{:?}",
         received[1].at - received[0].at
     );
+}
+
+#[test]
+fn the_shutdown_sweep_signs_the_current_authorization_epoch() {
+    use super::relay::tests::{broadcast, hash, mock_relay};
+    use crate::mock_rpc::mock_rpc;
+    use serde_json::json;
+
+    let word = |value: u64| ("eth_call", json!({"result": format!("0x{value:064x}")}));
+    let mut rpc = vec![finalized_past_deadline(), word(4), word(900)];
+    rpc.extend((1..slots::MAX_SLOTS).map(|_| word(0)));
+    rpc.push((
+        "eth_getTransactionReceipt",
+        receipt_with(vec![wallet_log(1, LOST_LAST_NONCE + 1, &["shutdown-cancel"])]),
+    ));
+    rpc.push((
+        "eth_getBlockByNumber",
+        json!({"result": {"timestamp": "0x1"}}),
+    ));
+    rpc.extend((0..slots::MAX_SLOTS).map(|_| word(0)));
+    let (rpc_url, _rpc_server) = mock_rpc(rpc);
+    let (relay_url, relay_server) = mock_relay(vec![broadcast(&hash("b1"))]);
+    let mut relays = vec![Kuru2Relay::for_test_key(relay_url, 1, 3, LOST_LAST_NONCE, true)];
+    let config = KuruRpcTransactionClientConfig::new(rpc_url, format!("{:064x}", 1))
+        .with_chain_id(143)
+        .with_fees(100, 2);
+    let tx_client = KuruRpcTransactionClient::try_new(config).unwrap();
+    let sweep = Kuru2Sweep::new(tx_client, &mut relays).unwrap();
+
+    let swept = sweep.run(&params(&context(&[])));
+
+    let received = relay_server.join().unwrap();
+    assert_eq!(received[0].body["payload"]["header"]["authNonce"], "4");
+    assert_eq!(swept.unwrap(), 1);
 }
 
 /// Once the sweep has closed the gate, a send worker signs nothing more.
