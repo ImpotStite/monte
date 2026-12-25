@@ -256,6 +256,30 @@ class SignalViewerSimTests(unittest.TestCase):
             self.assertEqual(request.fills_csv, run / "fills.csv")
             self.assertTrue(simulation_fill_rows(request))
 
+    def test_replay_uses_the_strategys_feed_settings(self) -> None:
+        shown = {
+            "COINBASE.MONUSD": {"max_book_depth_bps": 500},
+            "KURU2.MONUSDC": {"archive_source": "external", "archive_channel": "bbo"},
+        }
+        with TemporaryDirectory() as root:
+            run = self._copied_run(Path(root), ())
+            path = run / "strategy.json"
+            strategy = json.loads(path.read_text())
+            strategy["feed_settings"] = {**shown, "OKX.MONUSDT": {"max_book_depth_bps": 0}}
+            path.write_text(json.dumps(strategy))
+            with (
+                mock.patch(
+                    "monte.signal_sampling.signal_viewer._builder.build_viewer_trace",
+                    side_effect=RuntimeError("stop"),
+                ) as build,
+                self.assertRaisesRegex(RuntimeError, "stop"),
+            ):
+                main([str(run), "--no-cache"])
+        spec = build.call_args.kwargs["spec_payload"]
+        self.assertEqual(spec["feed_settings"], shown)
+        # The replay refuses settings for an instrument without a feed.
+        self.assertLessEqual(shown.keys(), {feed["instrument"] for feed in spec["feeds"]})
+
     def test_cloud_fetch_reads_the_colo_it_is_given(self) -> None:
         sim_viewer = "monte.signal_sampling.signal_viewer_sim"
         with (

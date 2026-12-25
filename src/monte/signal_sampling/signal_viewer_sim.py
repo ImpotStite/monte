@@ -41,7 +41,7 @@ DEFAULT_TRADED_BOOK_DEPTH = 20
 DEFAULT_FOCUS_BEFORE = "2s"
 DEFAULT_FOCUS_AFTER = "2s"
 DEFAULT_EVENT_LIST_LIMIT = 50
-_TRACE_CACHE_SCHEMA_VERSION = 2
+_TRACE_CACHE_SCHEMA_VERSION = 3
 NS_PER_SECOND = 1_000_000_000
 _DURATION_UNITS_NS = {
     "ns": 1,
@@ -393,6 +393,7 @@ def serve_simulation_viewer(
             responses_csv=request.responses_csv,
             fills_csv=request.fills_csv,
             strategy_source=request.strategy_path,
+            feed_settings=_read_json_object(request.strategy_path).get("feed_settings"),
             source_from_cloud=source_from_cloud,
             colo=request.colo,
             remote=remote,
