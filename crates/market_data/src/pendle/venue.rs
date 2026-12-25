@@ -193,7 +193,13 @@ impl PendleVenue {
 
         for indices in by_pool.into_values() {
             let rep = &self.pools[indices[0]];
-            let current_py_index = state.books[indices[0]].pool().py_index;
+            // From maturity on, the first index call settles YT interest even
+            // when the index has not moved. Archive every one.
+            let current_py_index = if timestamp_ns >= rep.expiry * 1_000_000_000 {
+                0
+            } else {
+                state.books[indices[0]].pool().py_index
+            };
             let events = match correlate_pool_block_logs(
                 &rep.market_address,
                 &rep.yt_address,
