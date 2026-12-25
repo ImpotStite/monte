@@ -79,7 +79,8 @@ timestamps of historical market-data packets and scheduled `TimeClock` ticks.
   fill caused by the packet, if visible at or before the packet timestamp, is
   polled before the Strategy processes that packet's Signal updates.
 - At the end of a run, the runner advances to `end_ns` and polls once more, so
-  responses due inside the window are flushed.
+  responses due inside the window are flushed. A fill whose response is due
+  after `end_ns` never reaches the Strategy, so the results leave it out.
 - A filled order leaves the simulated book at the source market-data
   timestamp that filled it, whatever its fill notification timestamp. The
   simulator never creates synthetic market-data updates; its order and fill

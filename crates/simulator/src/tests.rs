@@ -474,10 +474,42 @@ fn on_venue_time_every_response_reaches_the_strategy_after_the_response_latency(
     assert!(!simulator.has_events_until(3_000_009));
     assert!(simulator.has_events_until(3_000_010));
     assert!(simulator.poll_events_until(3_000_009).is_empty());
+    assert_eq!(simulator.fill_count(), 1);
+    assert_eq!(simulator.undelivered_fill_count(), 1);
     let events = simulator.poll_events_until(3_000_010);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].timestamp(), 3_000_010);
     assert!(matches!(events[0], OrderEvent::Filled { .. }));
+    assert_eq!(simulator.undelivered_fill_count(), 0);
+}
+
+/// With a positive `fill_delta_vs_md_ms` the response waits in the simulator
+/// until its receive time, before it is even emitted.
+#[test]
+fn a_fill_is_undelivered_until_its_fill_delta_has_passed() {
+    let mut simulator = OrderBookExchangeSimulator::new(
+        "KURU1.MONUSDC",
+        OrderBookExchangeSimulatorConfig::new(0, 0).with_fill_delta_vs_md_ms(3),
+    );
+    simulator
+        .submit_order(
+            1,
+            GenericOrder::new(InternalOrderId::from("local-1"), Side::Sell, 101.0, 10.0),
+        )
+        .unwrap();
+    simulator.advance_to(1);
+    assert_eq!(simulator.poll_events().len(), 1);
+    simulator.on_trade_update(
+        &InstrumentId::from("KURU1.MONUSDC"),
+        &TradeUpdate::new(10, Side::Buy, 101.0, 10.0),
+    );
+    simulator.advance_to(3_000_009);
+    assert!(simulator.poll_events().is_empty());
+    assert_eq!(simulator.fill_count(), 1);
+    assert_eq!(simulator.undelivered_fill_count(), 1);
+    simulator.advance_to(3_000_010);
+    assert_eq!(simulator.poll_events().len(), 1);
+    assert_eq!(simulator.undelivered_fill_count(), 0);
 }
 
 #[test]

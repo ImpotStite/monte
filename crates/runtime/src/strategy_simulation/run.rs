@@ -540,7 +540,8 @@ fn summarize_case(
     ending_mark_prices: impl FnOnce(&StrategyEngine) -> Result<BTreeMap<InstrumentId, f64>>,
 ) -> Result<SimulationSummary> {
     let simulator_submitted_orders = runner.venue.submitted_order_count();
-    let simulator_fills = runner.venue.fill_count();
+    // A fill whose response is due after the end never reached the strategy.
+    let simulator_fills = runner.venue.fill_count() - runner.venue.undelivered_fill_count();
     let output_counts = runner.post_trade_sink.counts();
     #[cfg(feature = "profiling")]
     record_output_counts(profile, output_counts, state_records);

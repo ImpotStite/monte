@@ -319,6 +319,17 @@ impl OrderBookExchangeSimulator {
         self.fill_count
     }
 
+    /// Fills the venue has made whose response has not reached the strategy:
+    /// at the end of a run, those due only after it.
+    pub fn undelivered_fill_count(&self) -> usize {
+        self.pending_order_events
+            .iter()
+            .map(|pending| &pending.queued)
+            .chain(&self.events)
+            .filter(|queued| matches!(queued.event, OrderEvent::Filled { .. }))
+            .count()
+    }
+
     pub fn submit_generic(
         &mut self,
         timestamp: Timestamp,

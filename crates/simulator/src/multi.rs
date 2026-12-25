@@ -273,6 +273,13 @@ impl MultiInstrumentOrderBookExchangeSimulator {
             .sum()
     }
 
+    pub fn undelivered_fill_count(&self) -> usize {
+        self.simulators
+            .values()
+            .map(OrderBookExchangeSimulator::undelivered_fill_count)
+            .sum()
+    }
+
     /// Check only emitted events. Scheduled actions become visible when
     /// the replay advances their simulator. No cutoff means a full poll.
     pub fn has_pollable_events(&self, until: Option<Timestamp>) -> bool {

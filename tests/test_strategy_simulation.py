@@ -2499,6 +2499,44 @@ class StrategySimulationTests(unittest.TestCase):
                         expected = root / case["name"] / key
                         self.assertEqual(Path(actual).read_bytes(), expected.read_bytes(), str(expected))
 
+    def test_a_run_can_end_with_a_fill_response_still_on_its_way(self) -> None:
+        """The venue has filled the order, but the Strategy would only hear after `end_ns`."""
+        if not shutil.which("cargo"):
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        fixture = self.FIXTURES / "simulations/bybit_btcusdtp_venue_time_2026-10-26_023020_023120"
+
+        def run(root: Path, config: dict[str, Any]) -> tuple[dict[str, Any], list[int]]:
+            fills = root / "fills.csv"
+            path = root / "simulation.json"
+            path.write_text(json.dumps({**config, "output": {"fills_csv": str(fills)}}))
+            result = run_strategy_simulation_binary(path, self.REPO_ROOT)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with fills.open() as handle:
+                times = [int(row["timestamp"]) for row in csv.DictReader(handle)]
+            return json.loads(result.stdout), times
+
+        # A fill is stamped when the venue makes it on venue time, and when the
+        # Strategy hears of it on receive time: the end falls between the two.
+        for timing, end_after_stamp_ms in [
+            ({"clock": "venue", "response_latency_ms": 20}, 10),
+            ({"clock": "receive", "fill_delta_vs_md_ms": 20}, -10),
+        ]:
+            with self.subTest(**timing), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                config = json.loads((fixture / "simulation.json").read_text())
+                config["market_data_root"] = str(self.FIXTURES / "market_data")
+                config["strategy_path"] = str(fixture / config["strategy_path"])
+                config["simulator"].pop("response_latency_ms")
+                config["simulator"].update(timing)
+                _, times = run(root, config)
+                # A fill well apart from the one before it.
+                last = next(i for i in range(1, len(times)) if times[i] - times[i - 1] > 10**8)
+                config["end_ns"] = times[last] + end_after_stamp_ms * 1_000_000
+                summary, heard = run(root, config)
+                self.assertEqual(heard, times[:last])
+                (stats,) = summary["instr_stats"].values()
+                self.assertEqual(stats["num_fills"], last)
+
     def test_batch_venue_deadlines_match_single_case_replay(self) -> None:
         """Delayed acknowledgements and fill-triggered requotes keep their exact timing."""
         self.assert_batch_matches_fixture("bybit_btcusdtp_venue_time_2026-10-26_023020_023120")
