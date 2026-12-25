@@ -454,7 +454,7 @@
     let hourlyRows = [], tableRows = [], pageIndex = 0;
     const whole = new Intl.NumberFormat();
     const compact = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-    const precise = new Intl.NumberFormat(undefined, { maximumFractionDigits: 8 });
+    const precise = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 12 });
 
     function setLoading(loading) {
       datesLoading = loading;

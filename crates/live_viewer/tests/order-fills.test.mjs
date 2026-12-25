@@ -61,6 +61,15 @@ test('fills stay on the correct price, side, instrument and order state', () => 
   assert.doesNotMatch(render(context), /order-filled-qty/);
 });
 
+test('neighbouring ticks of a very low price stay apart', () => {
+  const {context, strategy} = page();
+  strategy.active_orders = [order({price: 0.0000039201})];
+  assert.deepEqual([...levels(context).keys()], ['buy|0.0000039201']);
+  assert.equal(context.formatPrice(0.0000039202), '0.0000039202');
+  assert.equal(context.formatPrice(0.00012345), '0.00012345');
+  assert.equal(context.formatPrice(0), '0');
+});
+
 test('filled quantities contribute decimal precision and missing or invalid values are ignored', () => {
   const {context, strategy} = page();
   strategy.active_orders = [order({remaining_quantity: 3, filled_quantity: 0.125})];

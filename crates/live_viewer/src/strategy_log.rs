@@ -237,7 +237,12 @@ fn format_number(value: Option<f64>) -> String {
     let Some(value) = value.filter(|value| value.is_finite()) else {
         return "?".to_owned();
     };
-    let text = format!("{value:.8}");
+    // At least five significant digits, so neighbouring ticks stay apart.
+    let decimals = match value.abs() {
+        0.0 => 8,
+        abs => (4 - abs.log10().floor() as i32).clamp(8, 20) as usize,
+    };
+    let text = format!("{value:.decimals$}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
     if text == "-0" { "0" } else { text }.to_owned()
 }
@@ -356,6 +361,14 @@ mod tests {
         assert_eq!(entry_level("info"), "info");
         assert_eq!(entry_level("warn"), "warn");
         assert_eq!(entry_level("error"), "error");
+    }
+
+    #[test]
+    fn a_very_low_price_keeps_its_digits() {
+        assert_eq!(format_number(Some(0.0000039201)), "0.0000039201");
+        assert_eq!(format_number(Some(0.00012345)), "0.00012345");
+        assert_eq!(format_number(Some(1500.25)), "1500.25");
+        assert_eq!(format_number(Some(-0.0)), "0");
     }
 
     #[test]

@@ -939,7 +939,7 @@ function renderStrategyRow(strategy) {
   const pnl = Number(strategy.pnl);
   const pnlClass = !Number.isFinite(pnl) || pnl === 0 ? "" : pnl > 0 ? " pnl-positive" : " pnl-negative";
   const fairValue = strategy.pnl_mark_valid
-    ? escapeHtml(formatMaybeNumber(strategy.fair_value))
+    ? escapeHtml(formatMaybePrice(strategy.fair_value))
     : `<span class="muted" title="PnL mark invalid">invalid</span>`;
   // Staleness and gaps always hold the strategy. Only required books
   // can hold it while crossed or unseeded. Older publishers require all books.
@@ -1093,7 +1093,7 @@ function renderStrategyDetailRow(strategy, draft, telemetry, busy) {
     <td>${escapeHtml(actor.actor_id)}</td>
     <td>${escapeHtml(actor.instrument)}</td>
     <td>${escapeHtml(actor.valuation)}</td>
-    <td>${actor.fair_value_is_valid ? formatMaybeNumber(actor.fair_value_number) : "invalid"}</td>
+    <td>${actor.fair_value_is_valid ? formatMaybePrice(actor.fair_value_number) : "invalid"}</td>
   </tr>`).join("");
   return `<tr class="strategy-detail-row">
     <td colspan="${STRATEGY_GRID_COLUMNS}">
@@ -2293,6 +2293,10 @@ function formatPrice(value) {
   return formatNumber(value, priceDecimals(value));
 }
 
+function formatMaybePrice(value) {
+  return value == null ? "" : formatPrice(value);
+}
+
 function formatQuantity(value) {
   return formatNumber(value, quantityDecimals(value));
 }
@@ -2350,7 +2354,8 @@ function priceDecimals(value) {
   const abs = Math.abs(Number(value));
   if (abs >= 1000) return 2;
   if (abs >= 1) return 5;
-  return 8;
+  // At least five significant digits, so neighbouring ticks stay apart.
+  return abs > 0 ? Math.min(20, Math.max(8, 4 - Math.floor(Math.log10(abs)))) : 8;
 }
 
 function quantityDecimals(value) {
