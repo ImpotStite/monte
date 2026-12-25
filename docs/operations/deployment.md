@@ -400,6 +400,9 @@ titles merged to `main`.
 - Release notes list `feat`, `fix`, `perf`, and `revert` changes, one entry per
   commit on `main`, worded as the PR title. They are on the GitHub Release only;
   [the changelog](../changelog.md) stays curated by hand.
+- Release notes are grouped by topic, then by type of change. The first scope in
+  the PR title picks the topic: `fix(binance): …` goes under Venues. Scopes
+  missing from `scripts/release/changelog-notes.cjs` go under Other.
 - The release commit is built without caches for `x86_64-unknown-linux-gnu`
   (on Ubuntu 24.04, so glibc 2.39 or newer) and `aarch64-apple-darwin`, with
   `build-release.sh --stage`.
