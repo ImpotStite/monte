@@ -1606,6 +1606,7 @@ impl OrderBookExchangeSimulator {
             return 0.0;
         };
         let fill_id = self.next_fill_id();
+        let price = self.settled_price(liquidity, side, price, fill_quantity);
         let fee_quote = self.fill_fee_quote(liquidity, side, price, fill_quantity, timestamp);
         self.fill_count += 1;
         if self.retain_logs {

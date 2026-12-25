@@ -164,10 +164,24 @@ fn price_drifts_past_limit(order: &LiveOrder) -> bool {
     token.is_some_and(|token| token.starts_with(drifting))
 }
 
+/// How far settling whole token units can move the price of a passive fill.
+///
+/// `PENDLELOB` settles markets with 6 decimals in units of 0.000001, and rounds
+/// against the maker: a sale pays up to a unit less, a purchase costs up to a
+/// unit more. On a fill of a few `YT`, that is far more than the price slack.
+fn settlement_slack(order: &LiveOrder, quantity: f64) -> f64 {
+    if order.instrument.as_str().starts_with("PENDLELOB.") {
+        1e-6 / quantity
+    } else {
+        0.0
+    }
+}
+
 fn validate_fill_price(
     order: &LiveOrder,
     liquidity: FillLiquidity,
     price: f64,
+    quantity: f64,
 ) -> Result<(), OrderManagerError> {
     // Both passive (including CLMM LP-range fills that execute strictly better
     // than order.price) and aggressive fills must not execute worse than the
@@ -178,7 +192,9 @@ fn validate_fill_price(
         return Ok(());
     }
     let slack = match liquidity {
-        FillLiquidity::Passive => passive_price_slack(order.price),
+        FillLiquidity::Passive => {
+            passive_price_slack(order.price) + settlement_slack(order, quantity)
+        }
         FillLiquidity::Aggressive | FillLiquidity::Unknown => aggressive_price_slack(order.price),
     };
     let violates_limit = match order.side {
@@ -262,7 +278,7 @@ pub(crate) fn apply_fill(
             message: "fill side does not match order side".to_owned(),
         });
     }
-    validate_fill_price(order, liquidity, price)?;
+    validate_fill_price(order, liquidity, price, quantity)?;
     if quantity > order.remaining_quantity + fill_slack(order.quantity) {
         return Err(OrderManagerError::InvalidOrder {
             field: "quantity",
@@ -339,7 +355,7 @@ fn apply_fill_after_cancel(
             message: "fill side does not match order side".to_owned(),
         });
     }
-    validate_fill_price(order, liquidity, price)?;
+    validate_fill_price(order, liquidity, price, quantity)?;
     let unfilled = order.quantity - order.filled_quantity;
     if quantity > unfilled + fill_slack(order.quantity) {
         return Err(OrderManagerError::InvalidOrder {

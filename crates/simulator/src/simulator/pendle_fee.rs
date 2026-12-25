@@ -1,12 +1,61 @@
-//! Taker fee of a `PENDLELOB` fill, as `LimitMathCore.sol` computes it.
+//! Settled amounts and taker fee of a `PENDLELOB` fill, as `LimitMathCore.sol`
+//! computes them.
 
 use super::OrderBookExchangeSimulator;
 use super::level_queue::QueueModel;
 use super::pendle_lob::PendleLobKind;
+use crate::util::opposite_side;
 use monte_core::{Side, Timestamp};
 use monte_execution::FillLiquidity;
 
 const YEAR_NS: f64 = 365.0 * 86_400.0 * 1_000_000_000.0;
+/// Units in one token of a market that settles in whole units.
+const UNITS_PER_TOKEN: f64 = 1e6;
+
+/// Tolerance, in token units, for an amount that `f64` holds just off a whole
+/// number of units.
+fn slack(units: f64) -> f64 {
+    1e-6 + 4.0 * f64::EPSILON * units
+}
+
+fn floor_units(amount: f64) -> f64 {
+    let units = amount * UNITS_PER_TOKEN;
+    (units + slack(units)).floor() / UNITS_PER_TOKEN
+}
+
+/// The price at which `quantity` settles in whole token units.
+///
+/// The contract rounds down what the maker gets: the proceeds of a maker who
+/// sells, the tokens of one who buys, who so pays up to a unit more for them.
+fn whole_unit_price(maker: Side, price: f64, quantity: f64) -> f64 {
+    let notional = price * quantity;
+    let settled = match maker {
+        Side::Sell => floor_units(notional),
+        Side::Buy => {
+            let units = notional * UNITS_PER_TOKEN;
+            (units - slack(units)).ceil() / UNITS_PER_TOKEN
+        }
+    };
+    // The contract refuses a fill worth less than a unit.
+    if settled > 0.0 && settled < quantity {
+        settled / quantity
+    } else {
+        price
+    }
+}
+
+/// `fee` in whole token units.
+///
+/// When a taker buys YT, the contract rounds the fee down before dividing it
+/// by `yt_price / pt_price`, which can lower a small fee by a visible amount.
+fn whole_unit_taker_fee(fee: f64, kind: PendleLobKind, taker: Side, price: f64) -> f64 {
+    if kind == PendleLobKind::Yt && taker == Side::Buy {
+        let ratio = price / (1.0 - price);
+        floor_units(floor_units(fee * ratio) / ratio)
+    } else {
+        floor_units(fee)
+    }
+}
 
 /// The fee, in quote, a taker pays for `quantity` PT or YT at `price`.
 ///
@@ -36,6 +85,28 @@ fn taker_fee(
 }
 
 impl OrderBookExchangeSimulator {
+    /// The price a fill of our order on `side` settles at: `price`, except that
+    /// `PENDLELOB` moves whole token units.
+    pub(super) fn settled_price(
+        &self,
+        liquidity: FillLiquidity,
+        side: Side,
+        price: f64,
+        quantity: f64,
+    ) -> f64 {
+        match self.queue_model {
+            QueueModel::PendleLob(model) if model.settles_in_token_units() => {
+                let maker = if liquidity == FillLiquidity::Passive {
+                    side
+                } else {
+                    opposite_side(side)
+                };
+                whole_unit_price(maker, price, quantity)
+            }
+            _ => price,
+        }
+    }
+
     /// The fee, in quote, of a fill of our order on `side`.
     pub(super) fn fill_fee_quote(
         &self,
@@ -50,7 +121,12 @@ impl OrderBookExchangeSimulator {
             && liquidity != FillLiquidity::Passive
         {
             let years = model.expiry_ns.saturating_sub(timestamp) as f64 / YEAR_NS;
-            return taker_fee(model.kind, side, price, quantity, years, annual_bps);
+            let fee = taker_fee(model.kind, side, price, quantity, years, annual_bps);
+            return if model.settles_in_token_units() {
+                whole_unit_taker_fee(fee, model.kind, side, price)
+            } else {
+                fee
+            };
         }
         self.config.fees.fee_quote(liquidity, price * quantity)
     }
@@ -100,5 +176,58 @@ mod tests {
             let fee = taker_fee(PendleLobKind::Pt, Side::Buy, 0.99, 10.0, years, 20.0);
             assert_eq!(fee, 0.0);
         }
+    }
+
+    /// Real fills on Monad, in units of 1e-6: a taker's purchase of YT with its
+    /// fee, two sales of ours and a purchase of ours.
+    #[test]
+    fn settles_the_exact_amounts_of_real_fills() {
+        const EXPIRY: f64 = 1_799_884_800.0;
+        let cases = [
+            (
+                Side::Sell,
+                0.067_144_497_629_330_39,
+                1_798_128_840.0,
+                518.459_262,
+                1_934_734.0,
+            ),
+            (Side::Sell, 1.0688_f64, 1_798_194_800.0, 135.5, 482_286.0),
+            (Side::Sell, 1.069_f64, 1_798_194_800.0, 130.0, 464_009.0),
+            (
+                Side::Buy,
+                1.068_73_f64,
+                1_798_131_292.0,
+                135.531_048,
+                500_000.0,
+            ),
+        ];
+        for (maker, rate, at, quantity, expected) in cases {
+            let ln_rate = if rate > 1.0 { libm::log(rate) } else { rate };
+            let years = (EXPIRY - at) / (365.0 * 86_400.0);
+            let price = -libm::expm1(-ln_rate * years);
+            let settled = whole_unit_price(maker, price, quantity) * quantity;
+            assert!(
+                (settled * 1e6 - expected).abs() < 1e-4,
+                "{settled} {expected}"
+            );
+        }
+        let years = (EXPIRY - 1_798_128_840.0) / (365.0 * 86_400.0);
+        let price = -libm::expm1(-0.067_144_497_629_330_39 * years);
+        let annual_bps = 20.159_293_506_563_09;
+        let fee = taker_fee(
+            PendleLobKind::Yt,
+            Side::Buy,
+            price,
+            518.459_262,
+            years,
+            annual_bps,
+        );
+        let fee = whole_unit_taker_fee(fee, PendleLobKind::Yt, Side::Buy, price);
+        assert!((fee * 1e6 - 57_666.0).abs() < 1e-4, "{fee}");
+    }
+
+    #[test]
+    fn a_fill_below_one_unit_keeps_its_price() {
+        assert_eq!(whole_unit_price(Side::Sell, 0.003, 1e-4), 0.003);
     }
 }

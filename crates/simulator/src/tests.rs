@@ -5660,7 +5660,7 @@ fn pendle_lob_ioc_preserves_exact_price_depth_within_apy_bucket() {
                 price,
                 quantity,
                 ..
-            } if (*price - second_bid).abs() < 1e-12 && (*quantity - 1_000.0).abs() < 1e-9
+            } if (*price - second_bid).abs() < 1e-9 && (*quantity - 1_000.0).abs() < 1e-9
         )),
         "{second_events:?}"
     );
@@ -5886,7 +5886,7 @@ fn pendle_lob_post_only_same_bucket_does_not_fill_on_unchanged_ask() {
                 price,
                 quantity,
                 ..
-            } if (*price - quote_price).abs() < 1e-8 && (*quantity - 1.0).abs() < 1e-9
+            } if (0.0..1e-6).contains(&(*price - quote_price)) && (*quantity - 1.0).abs() < 1e-9
         )),
         "a sell printed below the resting bid should fill it: {printed:?}"
     );
@@ -7582,10 +7582,19 @@ mod pendle_lob_six_decimals {
         // It still pays its own rate, not the rounded one.
         sell(&mut sim, block, price(RATE, block), 5_100.0);
         let events = sim.poll_order_events();
-        let [OrderEvent::Filled { price: paid, .. }] = events.as_slice() else {
+        let [
+            OrderEvent::Filled {
+                price: paid,
+                quantity,
+                ..
+            },
+        ] = events.as_slice()
+        else {
             panic!("{events:?}")
         };
-        assert!((paid - price(RATE, block)).abs() < 1e-12, "{paid}");
+        // The total is rounded up to a whole unit.
+        let extra = (paid - price(RATE, block)) * quantity;
+        assert!((-1e-12..1e-6).contains(&extra), "{paid}");
     }
 }
 
