@@ -241,7 +241,7 @@ cumulative markout at each horizon over the current run. Press it again, or
 ### Risk and balances
 
 **Risk** shows the strategy's safety controls, per-actor fair values, and
-account balances on each venue (with a Monadscan link for on-chain wallets):
+account balances on each venue (with a block explorer link for on-chain wallets):
 
 - **Drawdown limits & high-water mark reset:** a drawdown limit is a loss
   circuit breaker that switches the strategy to `Stopped` mode if PnL drops more
@@ -275,11 +275,12 @@ account balances on each venue (with a Monadscan link for on-chain wallets):
   notional (the total market value of open contracts) or unrealized PnL.
 - The value is unavailable when the mark or feed is invalid, or the balance
   read is stale or failed.
-- **MON balance (gas):** the native MON held directly by the strategy wallet,
-  read with `eth_getBalance` alongside the funding balances, so you can see
-  when it needs topping up for on-chain gas. It is not part of the deposit
-  value. Off-chain/API venues (HelloTrade, Hyperliquid, Lighter, Kraken, OKX,
-  Binance, Bybit, and Coinbase) send no on-chain transactions and do not show it.
+- **MON balance (gas):** the native token held directly by the strategy wallet
+  (MON on Monad, ETH on Base), read with `eth_getBalance` alongside the funding
+  balances, so you can see when it needs topping up for on-chain gas. It is not
+  part of the deposit value. Off-chain/API venues (HelloTrade, Hyperliquid,
+  Lighter, Kraken, OKX, Binance, Bybit, and Coinbase) send no on-chain
+  transactions and do not show it.
 - The strategy process reads balances in a separate thread, pausing 30 seconds
   between reads. The view shows the last update time; failed reads and samples
   older than 90 seconds show as unavailable.

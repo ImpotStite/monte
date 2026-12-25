@@ -43,6 +43,8 @@ pub(crate) struct ViewerLogLine {
     pub(crate) level: &'static str,
     pub(crate) kind: String,
     pub(crate) text: String,
+    /// Carried through so the client can link a transaction on its own chain.
+    pub(crate) instrument: Option<String>,
     /// Carried through so the client can colour a line by side without
     /// re-parsing `text`.
     pub(crate) side: Option<String>,
@@ -92,6 +94,7 @@ impl StrategyLogs {
                 level,
                 kind: "note".to_owned(),
                 text,
+                instrument: None,
                 side: None,
                 internal_order_id: None,
                 transaction_hash: None,
@@ -105,6 +108,7 @@ impl StrategyLogs {
                 level: entry_level(&entry.kind),
                 text: format_entry(&entry),
                 kind: entry.kind,
+                instrument: entry.instrument,
                 side: entry.side,
                 internal_order_id: entry.internal_order_id,
                 transaction_hash: entry.transaction_hash,
@@ -416,6 +420,15 @@ mod tests {
             "order_already_filled"
         );
         assert_eq!(lines[1].reject_reason, None);
+    }
+
+    #[test]
+    fn lines_carry_the_instrument_the_client_links_by() {
+        let mut order = entry("submit", "buy", 1.0, 1.0);
+        order.instrument = Some("UNIV3.8453.ETHUSDC_500".to_owned());
+        let lines = StrategyLogs::default().apply(batch("s1", 1, vec![order]));
+        let json = serde_json::to_value(&lines[0]).unwrap();
+        assert_eq!(json["instrument"], "UNIV3.8453.ETHUSDC_500");
     }
 
     #[test]
