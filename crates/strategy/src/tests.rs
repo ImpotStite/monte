@@ -1,7 +1,7 @@
 use super::*;
 #[path = "hold_tests.rs"]
 mod hold_tests;
-use crate::markout_mark::DefaultPnlMarkError;
+use crate::pnl_mark::DefaultPnlMarkError;
 use crate::feed_indices::FeedIndices;
 use monte_actors::{
     Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, ActorParams,
@@ -4805,7 +4805,7 @@ fn an_unset_pnl_mark_accepts_a_feed_under_its_old_venue_name() {
         engine.pnl_mark_signals,
         BTreeMap::from([(
             InstrumentId::from("KURU1.MONUSDC"),
-            SignalId::from("Microprice:markout_mark_KURU1_MONUSDC"),
+            SignalId::from("Microprice:pnl_mark_KURU1_MONUSDC"),
         )])
     );
 }

@@ -1,5 +1,3 @@
-use crate::{RuntimeBuildError, markout_mark};
-use monte_config::StrategyConfig;
 use monte_core::{InstrumentId, Side, SignalId, Timestamp};
 use monte_engine::MarketDataEngine;
 use monte_execution::OrderEvent;
@@ -7,7 +5,7 @@ use monte_strategy::{StrategyEngine, StrategyEngineOrderEventCycle};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-/// How long after a fill each markout marks it. The 0s horizon is the mark
+/// How long after a fill each PnL marks it. The 0s horizon is the mark
 /// in effect when the fill is applied: how far on the wrong side of the mark
 /// a fill already was, before the market moves.
 pub(crate) const MARKOUT_HORIZONS_SECONDS: [u64; 6] = [0, 1, 2, 4, 8, 16];
@@ -29,14 +27,14 @@ pub(crate) const MARKOUT_TIMER_INTERVAL_NS: Timestamp = NANOS_PER_SECOND / 10;
 /// How late a mark may be and still be this horizon's markout: a quarter of
 /// the horizon, so the drift a late mark adds stays a small part of what the
 /// column means, and never less than a couple of timer ticks, so ordinary
-/// jitter drops nothing. A fill the markout mark was invalid through goes
+/// jitter drops nothing. A fill the PnL mark was invalid through goes
 /// uncounted past this rather than being marked at whatever the price is when
 /// the mark comes back, which would put minutes of drift in the 1s column.
 fn mark_tolerance_ns(horizon_ns: Timestamp) -> Timestamp {
     (horizon_ns / 4).max(2 * MARKOUT_TIMER_INTERVAL_NS)
 }
 
-/// Every fill this session marked to its instrument's markout mark a fixed
+/// Every fill this session marked to its instrument's PnL mark a fixed
 /// time after it, summed in the quote currency at each horizon, with the fees
 /// of the fills each horizon counted beside it. A fill counts
 /// toward a horizon only once that much time has passed since it, and only if
@@ -49,7 +47,8 @@ fn mark_tolerance_ns(horizon_ns: Timestamp) -> Timestamp {
 /// the tolerance out on, fills the other instruments marked fine.
 #[derive(Clone, Debug)]
 pub(crate) struct FillMarkouts {
-    /// Each traded instrument's markout mark; see [`markout_mark`].
+    /// Each traded instrument's PnL mark signal, which is what its fills are
+    /// marked to.
     mark_signals: BTreeMap<InstrumentId, SignalId>,
     instruments: BTreeMap<InstrumentId, InstrumentMarkouts>,
     /// When a queue front next needs looking at, so a tick with nothing to do
@@ -131,13 +130,19 @@ pub(crate) struct MarkoutHorizonSummary {
 }
 
 impl FillMarkouts {
-    /// Markouts marked to `strategy`'s markout marks, the signals
-    /// `build_strategy_engine_starting_at` gave its engine.
-    pub(crate) fn for_strategy(strategy: &StrategyConfig) -> Result<Self, RuntimeBuildError> {
-        Ok(Self {
-            mark_signals: markout_mark::signal_ids(strategy)?,
+    /// Markouts marked to `engine`'s PnL marks: the strategy's
+    /// `pnl_mark_signal`, or the default one. Only for the instruments its
+    /// Actors trade, which is every instrument a fill can be on.
+    pub(crate) fn for_engine(engine: &StrategyEngine) -> Self {
+        let mark_signals = engine
+            .actor_instruments()
+            .filter_map(|instrument| engine.pnl_mark_signals.get_key_value(instrument))
+            .map(|(instrument, signal)| (instrument.clone(), signal.clone()))
+            .collect();
+        Self {
+            mark_signals,
             ..Self::default()
-        })
+        }
     }
 
     pub(crate) fn mark_signals(&self) -> &BTreeMap<InstrumentId, SignalId> {
@@ -190,7 +195,7 @@ impl FillMarkouts {
     }
 
     /// `mark_at_fill` scores the 0s horizon now. Without one, because the
-    /// markout mark is invalid, the fill waits for the timer like the others.
+    /// PnL mark is invalid, the fill waits for the timer like the others.
     pub(crate) fn record_fill(
         &mut self,
         timestamp_ns: Timestamp,
@@ -236,7 +241,7 @@ impl FillMarkouts {
     }
 
     /// Mark every fill whose horizon has passed by `now_ns` to the engine's
-    /// current markout marks. The `MARKOUT_TIMER_TOKEN` tick calls it, so a fill
+    /// current PnL marks. The `MARKOUT_TIMER_TOKEN` tick calls it, so a fill
     /// is marked to the value in effect at the first tick at or after its
     /// horizon, and no packet pays for scoring.
     pub(crate) fn mark_to_engine(&mut self, now_ns: Timestamp, engine: &StrategyEngine) {
@@ -536,8 +541,7 @@ impl FillMarkouts {
     }
 }
 
-/// A markout mark's value, if valid: an instrument's microprice without our
-/// own orders, not its PnL mark signal; see [`markout_mark`].
+/// A PnL mark signal's value, if valid.
 fn markout_mark_from_market_data(
     market_data: &MarketDataEngine,
     signal_id: &SignalId,
@@ -586,6 +590,70 @@ mod tests {
         while now_ns <= to_ns {
             markouts.mark(now_ns, mark);
             now_ns += MARKOUT_TIMER_INTERVAL_NS;
+        }
+    }
+
+    /// Two Quoters valued by `Midpoint:ref`, holding OKX without trading it.
+    fn engine(pnl_mark_signal: serde_json::Value) -> StrategyEngine {
+        let quoter = |id: &str, instrument: &str| {
+            serde_json::json!({
+                "id": id, "type": "Quoter", "instrument": instrument,
+                "valuation": "Midpoint:ref", "quantity": 1,
+                "iterations_widen": 1, "iterations_max": 2, "baseline_edge_bps": 2,
+                "prop_skew_entry": 0, "prop_skew_exit": 0, "prop_maintain": 0
+            })
+        };
+        let feeds = ["KURU2.MONUSDC", "KURU1.MONUSDC", "COINBASE.MONUSD", "OKX.MONUSDT"];
+        let mut config = serde_json::json!({
+            "actors": [quoter("Quoter:a", "KURU2.MONUSDC"), quoter("Quoter:b", "KURU1.MONUSDC")],
+            "signals": [
+                {"id": "Midpoint:ref", "type": "Midpoint", "instrument": "COINBASE.MONUSD"},
+                {"id": "Midpoint:kuru1", "type": "Midpoint", "instrument": "KURU1.MONUSDC"}
+            ],
+            "feeds": feeds.map(|instrument| serde_json::json!({"instrument": instrument})),
+            "pnl_monitor_params": {"drawdown_reduce": 100, "drawdown_shutdown": 200}
+        });
+        if !pnl_mark_signal.is_null() {
+            config["pnl_mark_signal"] = pnl_mark_signal;
+        }
+        let mut options = monte_strategy::RuntimeBuildOptions::new(0.01);
+        options.starting_positions = BTreeMap::from([("OKX.MONUSDT".into(), 1.0)]);
+        StrategyEngine::from_config(
+            &monte_config::StrategyConfig::from_json(&config.to_string()).unwrap(),
+            &options,
+            &monte_signals::SignalRegistry::with_builtins(),
+        )
+        .unwrap()
+    }
+
+    /// Markouts follow the PnL mark, wherever it is read from, and only for
+    /// the instruments a fill can be on.
+    #[test]
+    fn fills_are_marked_to_the_pnl_mark_of_each_traded_instrument() {
+        for (pnl_mark_signal, kuru1, kuru2) in [
+            (
+                serde_json::Value::Null,
+                "Microprice:pnl_mark_KURU1_MONUSDC",
+                "Microprice:pnl_mark_KURU2_MONUSDC",
+            ),
+            (serde_json::json!("Midpoint:ref"), "Midpoint:ref", "Midpoint:ref"),
+            (
+                serde_json::json!({
+                    "KURU1.MONUSDC": "Midpoint:kuru1",
+                    "KURU2.MONUSDC": "Midpoint:ref",
+                    "OKX.MONUSDT": "Midpoint:ref"
+                }),
+                "Midpoint:kuru1",
+                "Midpoint:ref",
+            ),
+        ] {
+            assert_eq!(
+                FillMarkouts::for_engine(&engine(pnl_mark_signal)).mark_signals(),
+                &BTreeMap::from([
+                    ("KURU1.MONUSDC".into(), SignalId::from(kuru1)),
+                    ("KURU2.MONUSDC".into(), SignalId::from(kuru2)),
+                ])
+            );
         }
     }
 
@@ -756,7 +824,7 @@ mod tests {
         assert!(round_to_cents(-0.001).is_sign_positive());
     }
 
-    /// A fill the markout mark was invalid through goes uncounted at the horizons
+    /// A fill the PnL mark was invalid through goes uncounted at the horizons
     /// whose tolerance ran out, rather than being marked at whatever the
     /// price is when the mark comes back. The longer horizons wait longer, so
     /// they still count it.

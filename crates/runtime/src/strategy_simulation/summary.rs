@@ -57,6 +57,10 @@ pub(crate) struct InstrumentStats {
     pub(crate) ending_mark_price: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) gas: Option<InstrumentGas>,
+    /// What `markouts` are marked to, reported beside them because markouts
+    /// on different marks are not comparable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pnl_mark_signal: Option<SignalId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) markouts: Option<Vec<MarkoutHorizonSummary>>,
 }
@@ -223,6 +227,7 @@ fn finish_summary(
                 max_position: builder.max_position,
                 ending_mark_price,
                 gas: None,
+                pnl_mark_signal: None,
                 markouts: None,
             },
         );

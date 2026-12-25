@@ -1,20 +1,15 @@
-//! The mark a live strategy's markouts score fills against: each traded
-//! instrument's microprice without this strategy's own resting orders.
+//! The mark a strategy's positions and markouts are valued at when its config
+//! sets no `pnl_mark_signal`: each traded instrument's microprice without
+//! this strategy's own resting orders.
 //!
-//! Not the PnL mark signal: that is often a midpoint, which a one-sided
-//! book drags toward the thin side, so a fill on the thin side looks like
-//! a loss before the market moves. And with our orders left in, the mark
-//! would lean toward whichever side we were just filled on, scoring our own
-//! quotes rather than the market's move.
+//! Not a midpoint, which a one-sided book drags toward the thin side, so a
+//! fill on the thin side looks like a loss before the market moves. And with
+//! our orders left in, the mark would lean toward whichever side we were just
+//! filled on, scoring our own quotes rather than the market's move.
 //!
-//! The strategy's config need not ask for it. For each instrument its Actors
-//! trade, a configured `Microprice` on that instrument with
-//! `exclude_own_orders` is the mark; without one, the strategy process adds
-//! `Microprice:markout_mark_<instrument>` (`.` as `_`). So a strategy that already prices
-//! with that signal does not compute it twice.
-//!
-//! The same signal is the PnL mark of a strategy that sets no
-//! `pnl_mark_signal`; see [`with_default_pnl_mark_signals`].
+//! A configured `Microprice` on the instrument with `exclude_own_orders` is
+//! that mark; without one, `Microprice:pnl_mark_<instrument>` (`.` as `_`) is
+//! added. So a strategy that already prices with it does not compute it twice.
 
 use monte_config::{PnlMarkSignalConfig, SignalConfig, StrategyConfig};
 use monte_core::{InstrumentId, SignalId};
@@ -40,7 +35,7 @@ impl fmt::Display for MarkSignalIdTaken {
         let Self { id, instrument } = self;
         write!(
             f,
-            "{id} is the markout mark the strategy process adds for {instrument}; \
+            "{id} is the default PnL mark the strategy process adds for {instrument}; \
              configure it as a Microprice on {instrument} with \
              exclude_own_orders true, or rename it"
         )
@@ -81,32 +76,9 @@ impl From<MarkSignalIdTaken> for DefaultPnlMarkError {
     }
 }
 
-/// The markout mark signal of every instrument `strategy`'s Actors trade,
-/// which is every instrument a fill can be on: the first configured signal
-/// that is one, or else the one [`with_markout_mark_signals`] adds.
-pub fn signal_ids(
-    strategy: &StrategyConfig,
-) -> Result<BTreeMap<InstrumentId, SignalId>, MarkSignalIdTaken> {
-    Ok(resolve(strategy, actor_instruments(strategy))?
-        .into_iter()
-        .map(|(instrument, mark)| (instrument, mark.id().clone()))
-        .collect())
-}
-
-/// `strategy` with a markout mark signal added for every traded instrument
-/// whose config has none.
-pub fn with_markout_mark_signals(
-    strategy: &StrategyConfig,
-) -> Result<StrategyConfig, MarkSignalIdTaken> {
-    let mut strategy = strategy.clone();
-    let marks = resolve(&strategy, actor_instruments(&strategy))?;
-    add_missing(&mut strategy, marks);
-    Ok(strategy)
-}
-
 /// `strategy` with its PnL marks spelled out. One that sets `pnl_mark_signal`
 /// is unchanged. Otherwise each instrument its Actors trade, and each of
-/// `starting_positions`, is marked to its own markout mark, added if the
+/// `starting_positions`, is marked to its own microprice, added if the
 /// config has none. Not to an Actor's valuation: a position marked to the
 /// model that opened it hides that model's losses.
 pub fn with_default_pnl_mark_signals<'a>(
@@ -186,7 +158,7 @@ fn resolve<'a>(
             if let Some(id) = strategy
                 .signals
                 .iter()
-                .find(|signal| is_markout_mark(signal, instrument))
+                .find(|signal| is_default_mark(signal, instrument))
                 .and_then(|signal| signal.id.clone())
             {
                 return Ok((instrument.clone(), Mark::Configured(id)));
@@ -203,14 +175,14 @@ fn resolve<'a>(
         .collect()
 }
 
-fn is_markout_mark(signal: &SignalConfig, instrument: &InstrumentId) -> bool {
+fn is_default_mark(signal: &SignalConfig, instrument: &InstrumentId) -> bool {
     signal.id.is_some()
         && signal.signal_type.as_deref() == Some(SIGNAL_TYPE)
         && names_instrument(&signal.params, instrument)
         && signal.params.get("exclude_own_orders") == Some(&Value::Bool(true))
 }
 
-/// `Microprice:markout_mark_<instrument>`, with each character a signal id
+/// `Microprice:pnl_mark_<instrument>`, with each character a signal id
 /// cannot hold, such as the instrument's `.`, as `_`.
 fn added_signal_config(instrument: &InstrumentId) -> SignalConfig {
     let identifier: String = instrument
@@ -223,7 +195,7 @@ fn added_signal_config(instrument: &InstrumentId) -> SignalConfig {
         .collect();
     SignalConfig {
         id: Some(SignalId::from(format!(
-            "{SIGNAL_TYPE}:markout_mark_{identifier}"
+            "{SIGNAL_TYPE}:pnl_mark_{identifier}"
         ))),
         signal_type: Some(SIGNAL_TYPE.to_owned()),
         params: Map::from_iter([
@@ -278,6 +250,13 @@ mod tests {
         RuntimeConfig::from_json(&json).unwrap().strategy
     }
 
+    /// [`strategy`] without its `pnl_mark_signal`.
+    fn unmarked(signals: &str) -> StrategyConfig {
+        let mut strategy = strategy(signals);
+        strategy.pnl_mark_signal = None;
+        strategy
+    }
+
     fn ids(signals: &[SignalConfig]) -> Vec<&str> {
         signals
             .iter()
@@ -285,36 +264,22 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn a_strategy_without_one_gets_one_added() {
-        let strategy = strategy("");
-        let with = with_markout_mark_signals(&strategy).unwrap();
-        assert_eq!(
-            ids(&with.signals),
-            ["Midpoint:fair", "Microprice:markout_mark_KURU2_XAUT0USDC"]
-        );
-        assert_eq!(
-            signal_ids(&strategy).unwrap(),
-            BTreeMap::from([(
-                InstrumentId::from("KURU2.XAUT0USDC"),
-                SignalId::from("Microprice:markout_mark_KURU2_XAUT0USDC"),
-            )])
-        );
-    }
-
     /// A configured microprice without our orders is the mark, under its own
     /// id, and nothing is added to compute it a second time.
     #[test]
     fn a_configured_one_is_used_rather_than_duplicated() {
-        let strategy = strategy(
+        let strategy = unmarked(
             r#", {"id": "Microprice:fair", "type": "Microprice",
                   "instrument": "KURU2.XAUT0USDC", "exclude_own_orders": true}"#,
         );
-        let with = with_markout_mark_signals(&strategy).unwrap();
+        let with = with_default_pnl_mark_signals(&strategy, []).unwrap();
         assert_eq!(ids(&with.signals), ["Midpoint:fair", "Microprice:fair"]);
         assert_eq!(
-            signal_ids(&strategy).unwrap()[&InstrumentId::from("KURU2.XAUT0USDC")],
-            SignalId::from("Microprice:fair")
+            with.pnl_mark_signal,
+            Some(PnlMarkSignalConfig::ByInstrument(BTreeMap::from([(
+                InstrumentId::from("KURU2.XAUT0USDC"),
+                SignalId::from("Microprice:fair"),
+            )])))
         );
     }
 
@@ -329,13 +294,13 @@ mod tests {
             r#", {"id": "Microprice:fair", "type": "Microprice",
                   "instrument": "OKX.XAUUSDTP", "exclude_own_orders": true}"#,
         ] {
-            let with = with_markout_mark_signals(&strategy(other)).unwrap();
+            let with = with_default_pnl_mark_signals(&unmarked(other), []).unwrap();
             assert_eq!(
                 ids(&with.signals),
                 [
                     "Midpoint:fair",
                     "Microprice:fair",
-                    "Microprice:markout_mark_KURU2_XAUT0USDC"
+                    "Microprice:pnl_mark_KURU2_XAUT0USDC"
                 ],
                 "{other}"
             );
@@ -346,27 +311,26 @@ mod tests {
     /// anything else it would clash, so startup refuses it by name.
     #[test]
     fn the_added_id_configured_as_something_else_is_refused() {
-        let as_the_mark = strategy(
-            r#", {"id": "Microprice:markout_mark_KURU2_XAUT0USDC", "type": "Microprice",
+        let as_the_mark = unmarked(
+            r#", {"id": "Microprice:pnl_mark_KURU2_XAUT0USDC", "type": "Microprice",
                   "instrument": "KURU2.XAUT0USDC", "exclude_own_orders": true}"#,
         );
         assert_eq!(
-            ids(&with_markout_mark_signals(&as_the_mark).unwrap().signals),
-            ["Midpoint:fair", "Microprice:markout_mark_KURU2_XAUT0USDC"]
+            ids(&with_default_pnl_mark_signals(&as_the_mark, []).unwrap().signals),
+            ["Midpoint:fair", "Microprice:pnl_mark_KURU2_XAUT0USDC"]
         );
 
-        let as_something_else = strategy(
-            r#", {"id": "Microprice:markout_mark_KURU2_XAUT0USDC", "type": "Microprice",
+        let as_something_else = unmarked(
+            r#", {"id": "Microprice:pnl_mark_KURU2_XAUT0USDC", "type": "Microprice",
                   "instrument": "KURU2.XAUT0USDC"}"#,
         );
-        let error = with_markout_mark_signals(&as_something_else)
+        let error = with_default_pnl_mark_signals(&as_something_else, [])
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("Microprice:markout_mark_KURU2_XAUT0USDC is the markout mark"),
+            error.contains("Microprice:pnl_mark_KURU2_XAUT0USDC is the default PnL mark"),
             "{error}"
         );
-        assert!(signal_ids(&as_something_else).is_err());
     }
 
     /// Without a `pnl_mark_signal`, the mark is the traded instrument's own
@@ -392,8 +356,8 @@ mod tests {
         feed.params.insert("instrument".to_owned(), Value::from(held.as_str()));
         strategy.feeds.push(feed);
         let with = with_default_pnl_mark_signals(&strategy, [&held]).unwrap();
-        let kuru = SignalId::from("Microprice:markout_mark_KURU2_XAUT0USDC");
-        let okx = SignalId::from("Microprice:markout_mark_OKX_XAUUSDTP");
+        let kuru = SignalId::from("Microprice:pnl_mark_KURU2_XAUT0USDC");
+        let okx = SignalId::from("Microprice:pnl_mark_OKX_XAUUSDTP");
         assert_eq!(
             with.pnl_mark_signal,
             Some(PnlMarkSignalConfig::ByInstrument(BTreeMap::from([
@@ -405,7 +369,7 @@ mod tests {
             ids(&with.signals),
             ["Midpoint:fair", kuru.as_str(), okx.as_str()]
         );
-        // Markouts then read the same signal rather than adding another.
-        assert_eq!(with_markout_mark_signals(&with).unwrap(), with);
+        // The simulator resolves the marks before the engine does it again.
+        assert_eq!(with_default_pnl_mark_signals(&with, []).unwrap(), with);
     }
 }

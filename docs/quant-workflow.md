@@ -150,12 +150,13 @@ flowchart LR
 - **Post-trade analysis & markouts:** inspect fills, order-generation edge
   (edge vs. valuation at submit time), reject rates, and hop latencies
   (per-stage receipt-to-reply timings) in
-  [Post-Trade Analysis](core-workflow/post-trade-analysis.md). Always compute
-  markouts against the instrument's `Microprice` with `exclude_own_orders: true`
-  (the canonical markout mark in [Glossary](glossary.md)) so simulation, live,
-  and one-off research numbers stay comparable — marking to midpoint falsely
-  reads a fill on the thin side of an imbalanced book as an instant loss before
-  the market moves, and including own resting orders distorts the mark.
+  [Post-Trade Analysis](core-workflow/post-trade-analysis.md). Compute
+  markouts against the strategy's PnL mark, as live trading and simulation do,
+  and only compare markouts that use the same mark. The default, the
+  instrument's `Microprice` with `exclude_own_orders: true`, is usually the
+  best choice: marking to midpoint falsely reads a fill on the thin side of an
+  imbalanced book as an instant loss before the market moves, and including own
+  resting orders distorts the mark.
 - **Live-to-replay parity:** replay a live window in simulation using observed
   hop latencies and fees to separate model error from latency/adverse selection
   or sim-vs-live divergence.

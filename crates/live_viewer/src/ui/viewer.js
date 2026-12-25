@@ -1237,6 +1237,20 @@ async function loadChartHistory() {
   }
 }
 
+/// What the strategy's markouts are marked to, as the bot reports it: each
+/// signal once, with its instruments when there are several signals. Empty
+/// from a bot that predates reporting it.
+function markoutMarkLabel(strategy) {
+  const instrumentsBySignal = new Map();
+  for (const [instrument, signal] of Object.entries(strategy?.pnl_mark_signals || {})) {
+    instrumentsBySignal.set(signal, [...(instrumentsBySignal.get(signal) || []), instrument]);
+  }
+  if (instrumentsBySignal.size === 0) return "";
+  const marks = [...instrumentsBySignal].map(([signal, instruments]) =>
+    (instrumentsBySignal.size === 1 ? signal : `${signal} (${instruments.join(", ")})`));
+  return `marked to ${marks.join("; ")}`;
+}
+
 function chartPointFromStatus(strategy, horizons) {
   const markouts = strategy.markouts || [];
   return {
@@ -1350,7 +1364,7 @@ function renderChartPanel() {
       ${pnlSvg}
     </div>
     <div class="chart-block">
-      <div class="chart-heading"><span>Cumulative markout, net of fees</span><div class="chart-legend">${legend}</div></div>
+      <div class="chart-heading"><span>Cumulative markout, net of fees</span><span class="muted">${escapeHtml(markoutMarkLabel(strategies.get(chartStrategyId)))}</span><div class="chart-legend">${legend}</div></div>
       ${markoutSvg}
     </div>
     <div class="chart-tooltip" hidden></div>`;

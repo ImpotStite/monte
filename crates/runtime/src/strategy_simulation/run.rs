@@ -18,7 +18,6 @@ use super::{
         SimulationRunSummary, SimulationSummary, final_pnl_marks, final_pnl_marks_from_snapshots,
     },
 };
-use crate::markout_mark;
 use crate::markouts::FillMarkouts;
 use monte_config::{ArchiveSource, FeedSettings, SignalConfig, StrategyConfig};
 use monte_core::{InstrumentId, SignalId, Timestamp};
@@ -39,6 +38,7 @@ use monte_simulator::{
 };
 use monte_strategy::{
     RuntimeBuildOptions, StrategyEngine, StrategyRunner, cancel_identifier_for_instrument,
+    pnl_mark::with_default_pnl_mark_signals,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
@@ -95,12 +95,7 @@ fn run_single_simulation(
 
     let init_ns = init_ns(spec);
     let options = runtime_options(spec, case);
-    let strategy = strategy_for_run(case, spec.include_markouts)?;
-    let markouts = spec
-        .include_markouts
-        .then(|| FillMarkouts::for_strategy(&strategy))
-        .transpose()
-        .map_err(|error| anyhow!("failed to build markouts: {error}"))?;
+    let strategy = strategy_for_run(case)?;
 
     #[cfg(feature = "profiling")]
     let strategy_build_start = profile_start(profile.enabled());
@@ -113,6 +108,9 @@ fn run_single_simulation(
         engine
     };
 
+    let markouts = spec
+        .include_markouts
+        .then(|| FillMarkouts::for_engine(&engine));
     let timelines = simulator_timelines(spec);
     let mut simulator = simulator_from_spec(spec, &engine)?;
     simulator.set_log_retention(false);
@@ -296,7 +294,7 @@ fn run_multi_simulation(
     let case_strategies: Vec<StrategyConfig> = spec
         .strategy_cases
         .iter()
-        .map(|case| strategy_for_run(case, spec.include_markouts))
+        .map(strategy_for_run)
         .collect::<Result<_>>()?;
     let signal_configs =
         combined_signal_configs_from_strategies(&spec.strategy_cases, &case_strategies)?;
@@ -320,16 +318,6 @@ fn run_multi_simulation(
     let mut cases = Vec::with_capacity(spec.strategy_cases.len());
     for (case, strategy) in spec.strategy_cases.iter().zip(&case_strategies) {
         let options = runtime_options(spec, case);
-        let markouts = spec
-            .include_markouts
-            .then(|| FillMarkouts::for_strategy(strategy))
-            .transpose()
-            .map_err(|error| {
-                anyhow!(
-                    "failed to build markouts for strategy case {}: {error}",
-                    case.name
-                )
-            })?;
         let engine = StrategyEngine::from_config(strategy, &options, registry)
             .with_context(|| format!("failed to build strategy case {}", case.name))?;
         for instrument in engine.strategy.traded_instruments() {
@@ -341,6 +329,9 @@ fn run_multi_simulation(
             engine.set_profiling_enabled(profile.enabled());
             engine
         };
+        let markouts = spec
+            .include_markouts
+            .then(|| FillMarkouts::for_engine(&engine));
         let mut simulator = simulator_from_spec(spec, &engine)?;
         simulator.set_log_retention(false);
         let post_trade_sink = SimulationPostTradeSink::create(&case.output, &engine)
@@ -654,26 +645,16 @@ fn attach_markouts(summary: &mut SimulationSummary, markouts: Option<&FillMarkou
     for (instrument, stats) in &mut summary.instr_stats {
         if let Some(horizons) = by_instrument.get(instrument) {
             stats.markouts = Some(horizons.clone());
+            stats.pnl_mark_signal = markouts.mark_signals().get(instrument).cloned();
         }
     }
 }
 
-/// The case's strategy with every mark signal the run reads, so a batch's
-/// shared engine computes them too.
-fn strategy_for_run(
-    case: &SimulationStrategyCaseSpec,
-    include_markouts: bool,
-) -> Result<StrategyConfig> {
-    let strategy = markout_mark::with_default_pnl_mark_signals(
-        &case.strategy,
-        case.starting_positions.keys(),
-    )
-    .map_err(|error| anyhow!("strategy case {}: {error}", case.name))?;
-    if !include_markouts {
-        return Ok(strategy);
-    }
-    markout_mark::with_markout_mark_signals(&strategy)
-        .map_err(|error| anyhow!("failed to configure markout mark signals: {error}"))
+/// The case's strategy with its default PnL mark signals, if it needs them,
+/// so a batch's shared engine computes them too.
+fn strategy_for_run(case: &SimulationStrategyCaseSpec) -> Result<StrategyConfig> {
+    with_default_pnl_mark_signals(&case.strategy, case.starting_positions.keys())
+        .map_err(|error| anyhow!("strategy case {}: {error}", case.name))
 }
 
 #[cfg(feature = "profiling")]
@@ -1196,15 +1177,15 @@ mod tests {
     #[test]
     fn a_default_pnl_mark_without_its_book_is_refused() {
         let mut case = make_case("no_book", &["COINBASE.MONUSD"], json!({}));
-        assert_eq!(strategy_for_run(&case, false).unwrap(), case.strategy);
+        assert_eq!(strategy_for_run(&case).unwrap(), case.strategy);
         case.strategy.pnl_mark_signal = None;
-        let error = strategy_for_run(&case, false).unwrap_err().to_string();
+        let error = strategy_for_run(&case).unwrap_err().to_string();
         assert!(error.contains("no_book"), "{error}");
         assert!(error.contains("KURU2.MONUSDC"), "{error}");
 
         let mut case = make_case("booked", &["KURU2.MONUSDC"], json!({}));
         case.strategy.pnl_mark_signal = None;
-        let strategy = strategy_for_run(&case, false).unwrap();
+        let strategy = strategy_for_run(&case).unwrap();
         assert_eq!(strategy.signals.len(), case.strategy.signals.len() + 1);
     }
 

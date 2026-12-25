@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -112,51 +113,92 @@ class SimulationMarkoutsTest(unittest.TestCase):
             )
             self.assertIs(batch_enabled.to_dict()["include_markouts"], True)
 
-    def test_kuru2_reference_markouts_max_drawdown_and_identical_csvs(self) -> None:
+    def test_kuru2_reference_markouts_follow_the_pnl_mark_and_keep_csvs(self) -> None:
+        """The same 20 fills scored against each PnL mark. The configured
+        midpoint and the default microprice differ only in the mark, so
+        counts, fees and notionals match and only the markouts move.
+        """
         cargo = self._require_backend()
-        expected = [
-            (0, 20, 0, 0.017997, 0.021049, 210.486958, -0.1450),
-            (1, 20, 0, -0.005099, 0.021049, 210.486958, -1.2423),
-            (2, 20, 0, -0.012131, 0.021049, 210.486958, -1.5763),
-            (4, 20, 0, 0.003171, 0.021049, 210.486958, -0.8494),
-            (8, 20, 0, -0.050915, 0.021049, 210.486958, -3.4189),
-            (16, 19, 1, -0.131515, 0.019048, 190.481212, -7.9044),
+        reference = self._reference_strategy()
+        midpoint = reference.pnl_mark_signal
+        fills = [(0, 20, 0), (1, 20, 0), (2, 20, 0), (4, 20, 0), (8, 20, 0), (16, 19, 1)]
+        marks = [
+            (
+                reference,
+                midpoint.id,
+                0.232407,
+                [
+                    (0.017366, -0.1750),
+                    (0.001291, -0.9387),
+                    (-0.006804, -1.3233),
+                    (-0.004536, -1.2155),
+                    (-0.034672, -2.6472),
+                    (-0.109322, -6.7392),
+                ],
+            ),
+            (
+                replace(reference, pnl_mark_signal=None),
+                "Microprice:pnl_mark_KURU2_MONUSDC",
+                0.239482,
+                [
+                    (0.017997, -0.1450),
+                    (-0.005099, -1.2423),
+                    (-0.012131, -1.5763),
+                    (0.003171, -0.8494),
+                    (-0.050915, -3.4189),
+                    (-0.131515, -7.9044),
+                ],
+            ),
         ]
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            out_off = SimulationOutput(root / "off", SIMULATION_CSVS)
-            out_on = SimulationOutput(root / "on", SIMULATION_CSVS)
-
-            res_off = self._reference_simulation(out_off, include_markouts=False).run(
-                self.REPO_ROOT, cargo=cargo
-            )
-            res_on = self._reference_simulation(out_on, include_markouts=True).run(
-                self.REPO_ROOT, cargo=cargo
-            )
-
-            self.assertNotIn("markouts", res_off.summary["instr_stats"]["KURU2.MONUSDC"])
-            self.assertAlmostEqual(res_off.summary["max_drawdown"], 0.232407, places=6)
-            self.assertAlmostEqual(res_on.summary["max_drawdown"], 0.232407, places=6)
-
-            stats = res_on.summary["instr_stats"]["KURU2.MONUSDC"]
-            markouts = stats["markouts"]
-            self.assertEqual(len(markouts), len(expected))
-            for row, (h, scored, unmarked, mq, fq, nq, bps) in zip(markouts, expected):
-                self.assertEqual(row["horizon_seconds"], h)
-                self.assertEqual(row["num_fills"], scored)
-                self.assertEqual(row["num_unmarked"], unmarked)
-                self.assertEqual(row["num_fills"] + row["num_unmarked"], stats["num_fills"])
-                self.assertAlmostEqual(row["markout_quote"], mq, places=6)
-                self.assertAlmostEqual(row["fee_quote"], fq, places=6)
-                self.assertAlmostEqual(row["notional_quote"], nq, places=6)
-                self.assertAlmostEqual(row["net_markout_bps"], bps, places=4)
-
-            for name in SIMULATION_CSVS:
-                self.assertEqual(
-                    out_off.csv_path(name).read_bytes(),
-                    out_on.csv_path(name).read_bytes(),
-                    f"{name}.csv differed with include_markouts",
+        for strategy, signal, max_drawdown, expected in marks:
+            with self.subTest(mark=signal), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                outputs = {on: SimulationOutput(root / str(on), SIMULATION_CSVS) for on in (False, True)}
+                off, on = (
+                    self._reference_simulation(
+                        outputs[include], include_markouts=include, strategy=strategy
+                    )
+                    .run(self.REPO_ROOT, cargo=cargo)
+                    .summary
+                    for include in (False, True)
                 )
+
+                self.assertNotIn("markouts", off["instr_stats"]["KURU2.MONUSDC"])
+                self.assertNotIn("pnl_mark_signal", off["instr_stats"]["KURU2.MONUSDC"])
+                self.assertAlmostEqual(off["max_drawdown"], max_drawdown, places=6)
+                self.assertEqual(off["max_drawdown"], on["max_drawdown"])
+
+                stats = on["instr_stats"]["KURU2.MONUSDC"]
+                self.assertEqual(stats["pnl_mark_signal"], signal)
+                self.assertEqual(len(stats["markouts"]), len(expected))
+                for row, counts, (markout, bps) in zip(stats["markouts"], fills, expected):
+                    self.assertEqual(
+                        (row["horizon_seconds"], row["num_fills"], row["num_unmarked"]), counts
+                    )
+                    self.assertEqual(row["num_fills"] + row["num_unmarked"], stats["num_fills"])
+                    last = row["horizon_seconds"] == 16
+                    self.assertAlmostEqual(row["fee_quote"], 0.019048 if last else 0.021049, places=6)
+                    self.assertAlmostEqual(
+                        row["notional_quote"], 190.481212 if last else 210.486958, places=6
+                    )
+                    self.assertAlmostEqual(row["markout_quote"], markout, places=6)
+                    self.assertAlmostEqual(row["net_markout_bps"], bps, places=4)
+
+                for name in SIMULATION_CSVS:
+                    self.assertEqual(
+                        outputs[False].csv_path(name).read_bytes(),
+                        outputs[True].csv_path(name).read_bytes(),
+                        f"{name}.csv differed with include_markouts",
+                    )
+
+    def test_a_mark_on_another_venue_scores_both_legs(self) -> None:
+        """Hyperliquid's midpoint is the PnL mark of the Lighter leg too."""
+        _, on = self._run_fixture_pair("hyperliquid_lighter_monusdcp_2026-12-15_204245_204355")
+        self.assertEqual(set(on["instr_stats"]), {"HYPERLIQUID.MONUSDCP", "LIGHTER.MONUSDCP"})
+        for stats in on["instr_stats"].values():
+            self.assertEqual(stats["pnl_mark_signal"], "Midpoint:0aa4b2831ad64b42")
+            for row in stats["markouts"]:
+                self.assertEqual(row["num_fills"] + row["num_unmarked"], stats["num_fills"])
 
     def test_batch_equals_single_and_csvs_identical_with_different_peer(self) -> None:
         cargo = self._require_backend()

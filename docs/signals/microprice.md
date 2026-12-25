@@ -57,8 +57,9 @@ computing the best levels.
 
 ## Markouts
 
-`Microprice(instrument, exclude_own_orders=True)` is the standard markout mark
-across live monitoring, simulation analysis, and research scripts. Unlike
+`Microprice(instrument, exclude_own_orders=True)` is the default mark for
+PnL and markouts, used live and in simulation unless a Strategy sets
+`pnl_mark_signal`. Research scripts without a Strategy use it too. Unlike
 [`Midpoint`](midpoint.md), which misreads a fill on the thin side of an
 imbalanced book as an immediate loss before the market moves, `Microprice`
 reflects top-of-book depth imbalance. See [Glossary](../glossary.md).

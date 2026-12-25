@@ -23,7 +23,7 @@ function page(history) {
   vm.runInContext(chartSource, context);
   for (const [start, end] of [
     ["function markoutNetOfFees(", "function renderMarkoutCell("],
-    ["function chartPointFromStatus(", "/// Statuses arrive several times a second"],
+    ["function markoutMarkLabel(", "/// Statuses arrive several times a second"],
   ]) {
     vm.runInContext(viewerSource.slice(viewerSource.indexOf(start), viewerSource.indexOf(end)), context);
   }
@@ -50,6 +50,20 @@ test("live statuses sample one point per interval and keep the newest as latest"
   assert.deepEqual(Array.from(points, point => point.pnl), [1, 3, 4]);
   assert.deepEqual(Array.from(points[1].markouts), [-1, -0.75], "markouts follow the horizons' order");
   assert.equal(context.chartHistory.points.length, 2, "the newest status is not a sampled point");
+});
+
+test("the markout heading names what fills are marked to", () => {
+  const { markoutMarkLabel } = page(null);
+  assert.equal(markoutMarkLabel({}), "", "an older bot reports no marks");
+  assert.equal(markoutMarkLabel(undefined), "");
+  assert.equal(
+    markoutMarkLabel({ pnl_mark_signals: { "KURU1.MONUSDC": "Midpoint:ref", "KURU2.MONUSDC": "Midpoint:ref" } }),
+    "marked to Midpoint:ref",
+  );
+  assert.equal(
+    markoutMarkLabel({ pnl_mark_signals: { "KURU1.MONUSDC": "Midpoint:a", "KURU2.MONUSDC": "Midpoint:b" } }),
+    "marked to Midpoint:a (KURU1.MONUSDC); Midpoint:b (KURU2.MONUSDC)",
+  );
 });
 
 test("a new session reloads the chart from the server", () => {

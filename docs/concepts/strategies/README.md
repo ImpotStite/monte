@@ -146,8 +146,9 @@ drawdown.
 
 Leave `pnl_mark_signal` unset and each traded instrument is marked to its own
 [`Microprice`](../../signals/microprice.md), the size-weighted price between
-its best bid and ask, with `exclude_own_orders: true`. This is the same mark
-that [markouts](../../core-workflow/post-trade-analysis.md) use. An Actor's
+its best bid and ask, with `exclude_own_orders: true`.
+[Markouts](../../core-workflow/post-trade-analysis.md#fill-edge-vs-markouts)
+always use the PnL mark, whether it is this default or your own. An Actor's
 valuation is never the default: a position marked to the model that opened it
 hides that model's losses.
 

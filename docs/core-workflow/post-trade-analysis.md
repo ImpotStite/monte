@@ -156,12 +156,26 @@ them:
   test whether your fills made money once the market moved, or whether faster
   traders picked off stale resting orders (**adverse selection**).
 
-Every markout in this repo uses the same canonical **markout mark**: the
-instrument's `Microprice` with `exclude_own_orders: true` (not midpoint, which
-reads a fill on the thin side of an imbalanced book as an instant loss before
-the market moves, and not the strategy's `pnl_mark_signal`). In strategy
-simulations, pass `include_markouts=True` to `StrategySimulation` or
-`StrategySimulationBatch` to compute these horizons directly in `summary.json`
+Markouts use the same mark as the strategy's PnL. By default that is the
+traded instrument's `Microprice` with `exclude_own_orders: true`; a strategy
+that sets `pnl_mark_signal` is marked to that Signal instead. This holds live
+and in simulation.
+
+The mark changes what a markout tells you, so only compare markouts that use
+the same one:
+
+- **The default `Microprice`** weights the best bid and ask by size, so it
+  leans toward the thinner side, the one more likely to be traded through.
+- **A midpoint of the traded book** reads a fill on the thin side of an
+  imbalanced book as an instant loss, before the market moves.
+- **A price on another venue** is useful when that venue leads, but adds the
+  gap between the two venues. If the traded venue sits 5 bps (0.05%) below the
+  reference, every buy looks 5 bps better and every sell 5 bps worse.
+- **The Actor's own fair value** lets the model grade itself. Avoid it.
+
+In strategy simulations, pass `include_markouts=True` to `StrategySimulation` or
+`StrategySimulationBatch` to compute these horizons directly in `summary.json`,
+which names the mark in `instr_stats.<instrument>.pnl_mark_signal`
 (see [Fill markouts in simulations](build-a-strategy.md#fill-markouts-in-simulations)).
 See [LiveViewer Markouts](live-viewer/README.md#markouts) for live horizons and
 [Trading & Market-Making Primer](../trading-primer.md) for worked examples.

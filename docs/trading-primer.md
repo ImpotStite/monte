@@ -116,8 +116,9 @@ from multiple reference venues:
   compares your fill price to the market price `N` seconds later (for example,
   5 s or 30 s after the fill). Positive markout means the future price is better
   than your fill price (you captured edge or the market moved your way);
-  negative markout means you got picked off. In `monte`, markouts always use the
-  instrument's `Microprice` with `exclude_own_orders: true` rather than midpoint,
+  negative markout means you got picked off. In `monte`, markouts use the
+  strategy's PnL mark. By default that is the instrument's `Microprice` with
+  `exclude_own_orders: true` rather than midpoint,
   because midpoint falsely reads a fill on the thin side of an imbalanced book
   as an instant loss before the market moves.
 
@@ -181,7 +182,7 @@ Venue feeds  -->  MarketDataEngine  -->  SignalGraph (DAG)  -->  StrategyEngine
 | **Ladder** | A vertical price-level view of an order book (in UIs like LiveViewer), or a multi-level stack of resting orders placed by a Quoter. |
 | **Lookahead** | Future price change (e.g. 2 seconds ahead) recorded during offline sampling as the ML training target. Never available live. |
 | **Maker / Passive** | Resting a limit order on the book and waiting to be filled. |
-| **Markout** | Post-fill price movement (`signed_side * (future_price - fill_price)`, with `+1` for buy and `-1` for sell), measured against `Microprice` (`exclude_own_orders: true`) to test whether a fill made or lost money after `N` seconds. |
+| **Markout** | Post-fill price movement (`signed_side * (future_price - fill_price)`, with `+1` for buy and `-1` for sell), measured against the strategy's PnL mark (by default `Microprice` with `exclude_own_orders: true`) to test whether a fill made or lost money after `N` seconds. |
 | **Midpoint** | `(Best Bid + Best Ask) / 2`. |
 | **Microprice** | Opposite-size-weighted midpoint at the BBO: `(Best Bid × Ask Size + Best Ask × Bid Size) / (Bid Size + Ask Size)`. |
 | **Notional** | Order or trade value in quote currency: `price × quantity` (e.g. `1,000 MON × $1.00 = $1,000` notional). |
