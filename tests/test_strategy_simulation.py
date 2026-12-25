@@ -160,7 +160,11 @@ class StrategySimulationTests(unittest.TestCase):
         return expected
 
     def assert_summary_pnl_identity(self, summary: dict[str, object]) -> None:
-        self.assertEqual(set(summary), {"num_actions", "pnl", "closed_usd", "instr_stats"})
+        self.assertEqual(
+            set(summary), {"num_actions", "pnl", "max_drawdown", "closed_usd", "instr_stats"}
+        )
+        self.assertIsInstance(summary["max_drawdown"], (int, float))
+        self.assertGreaterEqual(summary["max_drawdown"], 0.0)
         instr_stats = summary["instr_stats"]
         self.assertIsInstance(instr_stats, dict)
         expected_stat_fields = {
@@ -316,6 +320,56 @@ class StrategySimulationTests(unittest.TestCase):
             ).to_dict()["level_cancel_ahead_exponent"],
             1.5,
         )
+        self.assertNotIn(
+            "level_queue_model",
+            SimulatorConfig("BYBIT.BTCUSDTP", 0, 0).to_dict(),
+        )
+        self.assertEqual(
+            SimulatorConfig(
+                "BYBIT.BTCUSDTP", 0, 0, level_queue_model="risk_averse"
+            ).to_dict()["level_queue_model"],
+            "risk_averse",
+        )
+        self.assertEqual(
+            SimulatorConfig(
+                "BYBIT.BTCUSDTP",
+                0,
+                0,
+                level_queue_model="power",
+                level_cancel_ahead_exponent=3.0,
+            ).to_dict(),
+            {
+                "instrument": "BYBIT.BTCUSDTP",
+                "submit_latency_to_md_ms": 0,
+                "cancel_latency_to_md_ms": 0,
+                "fill_delta_vs_md_ms": 0,
+                "level_queue_model": "power",
+                "level_cancel_ahead_exponent": 3.0,
+            },
+        )
+        with self.assertRaises(ValueError):
+            SimulatorConfig(
+                "BYBIT.BTCUSDTP",
+                0,
+                0,
+                level_queue_model="risk_averse",
+                level_cancel_ahead_exponent=2.0,
+            )
+        with self.assertRaises(ValueError):
+            SimulatorConfig(
+                "BYBIT.BTCUSDTP",
+                0,
+                0,
+                level_queue_model="bogus",  # type: ignore[arg-type]
+            )
+        for bad_exp in (0.0, -1.0, float("nan"), float("inf"), True):
+            with self.assertRaises(ValueError):
+                SimulatorConfig(
+                    "BYBIT.BTCUSDTP",
+                    0,
+                    0,
+                    level_cancel_ahead_exponent=bad_exp,
+                )
         self.assertEqual(
             SimulatorConfig(
                 "BYBIT.BTCUSDTP", 0, 0, clock="venue", response_latency_ms=5

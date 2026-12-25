@@ -4,6 +4,7 @@ use super::output::SimulationPostTradeSink;
 use super::profile::{SimulationHandlerProfile, profile_start, record_profile_counter};
 use super::records::{SimulationStateRecord, record_latest_metrics_and_state};
 use super::settlement::{Schedule, next_deadline, settle, trigger};
+use crate::markouts::FillMarkouts;
 use anyhow::{Result, anyhow};
 use monte_core::{BookEvent, InstrumentId, SignalId, Timestamp};
 use monte_engine::{ClockTick, EventLoopHandler, MarketDataEngine, MarketDataPacket};
@@ -47,6 +48,7 @@ fn update_last_marks(
 pub(crate) struct SimulationReplayHandler {
     pub(crate) runner: SimulationRunner,
     pub(crate) settlements: Schedule,
+    pub(crate) markouts: Option<FillMarkouts>,
     pub(crate) start_ns: Timestamp,
     pub(crate) submitted_orders: usize,
     pub(crate) cancel_requests: usize,
@@ -54,6 +56,7 @@ pub(crate) struct SimulationReplayHandler {
     pub(crate) filled_orders: usize,
     pub(crate) packets_in_window: usize,
     pub(crate) last_metrics: Option<StrategyMetrics>,
+    pub(crate) max_drawdown: Option<f64>,
     pub(crate) last_pnl_marks: Option<BTreeMap<InstrumentId, f64>>,
     pub(crate) state_records: Vec<SimulationStateRecord>,
     last_wakeup_ns: Timestamp,
@@ -66,6 +69,7 @@ impl SimulationReplayHandler {
         mut runner: SimulationRunner,
         start_ns: Timestamp,
         profile_enabled: bool,
+        markouts: Option<FillMarkouts>,
     ) -> Self {
         #[cfg(not(feature = "profiling"))]
         let _ = profile_enabled;
@@ -73,10 +77,18 @@ impl SimulationReplayHandler {
         let mut profile = SimulationHandlerProfile::default();
         #[cfg(feature = "profiling")]
         profile.set_enabled(profile_enabled);
-        crate::configure_packet_valuations(&mut runner.engine);
+        if let Some(markouts) = &markouts {
+            crate::configure_packet_valuations_with_eager(
+                &mut runner.engine,
+                markouts.mark_signals().values(),
+            );
+        } else {
+            crate::configure_packet_valuations(&mut runner.engine);
+        }
         Self {
             runner,
             settlements: Schedule::new(),
+            markouts,
             start_ns,
             submitted_orders: 0,
             cancel_requests: 0,
@@ -84,11 +96,30 @@ impl SimulationReplayHandler {
             filled_orders: 0,
             packets_in_window: 0,
             last_metrics: None,
+            max_drawdown: None,
             last_pnl_marks: None,
             state_records: Vec::new(),
             last_wakeup_ns: 0,
             #[cfg(feature = "profiling")]
             profile,
+        }
+    }
+
+    fn mark_markouts_before(&mut self, timestamp: Timestamp) {
+        if let Some(markouts) = &mut self.markouts {
+            markouts.mark_before(timestamp, &self.runner.engine.market_data);
+        }
+    }
+
+    fn mark_markouts_overdue(&mut self, timestamp: Timestamp) {
+        if let Some(markouts) = &mut self.markouts {
+            markouts.mark_overdue_after_update(timestamp, &self.runner.engine.market_data);
+        }
+    }
+
+    pub(crate) fn finish_markouts(&mut self, end_ns: Timestamp) {
+        if let Some(markouts) = &mut self.markouts {
+            markouts.finish_at(end_ns, &self.runner.engine.market_data);
         }
     }
 
@@ -100,6 +131,7 @@ impl SimulationReplayHandler {
             cycle.metrics,
             &self.runner.engine.strategy,
             &mut self.last_metrics,
+            &mut self.max_drawdown,
             &mut self.state_records,
         );
         self.record_latest_pnl_mark_signals(cycle.pnl_mark_values.as_ref());
@@ -175,11 +207,23 @@ impl SimulationReplayHandler {
             .or(cycle.applied_order_event.as_ref())
             .map(OrderEvent::timestamp)
             .unwrap_or(fallback_timestamp);
+        if let Some(markouts) = &mut self.markouts
+            && let Some(OrderEvent::Filled { timestamp, .. }) = &cycle.applied_order_event
+        {
+            markouts.mark_before(*timestamp, &self.runner.engine.market_data);
+            markouts.record_cycle_with_market_data(
+                cycle,
+                &self.runner.engine,
+                &self.runner.engine.market_data,
+                *timestamp,
+            );
+        }
         record_latest_metrics_and_state(
             event_timestamp,
             cycle.metrics,
             &self.runner.engine.strategy,
             &mut self.last_metrics,
+            &mut self.max_drawdown,
             &mut self.state_records,
         );
         self.record_latest_pnl_marks_from_engine();
@@ -199,6 +243,7 @@ impl SimulationReplayHandler {
     /// Settlements and any coincident engine deadlines share one cycle.
     fn run_deadline_cycle(&mut self, timestamp: Timestamp) -> Result<()> {
         self.last_wakeup_ns = timestamp;
+        self.mark_markouts_before(timestamp);
         let engine = &mut self.runner.engine;
         let trigger = if let Some(rows) = self.settlements.remove(&timestamp) {
             let marks = engine
@@ -216,6 +261,7 @@ impl SimulationReplayHandler {
             .on_deadline(timestamp, trigger)
             .map_err(|error| anyhow!("failed to process deadline: {error:?}"))?;
         self.record_strategy_cycle(timestamp, &cycle);
+        self.mark_markouts_overdue(timestamp);
         Ok(())
     }
 
@@ -242,6 +288,7 @@ impl SimulationReplayHandler {
     fn run_strategy_time_clock(&mut self, tick: &ClockTick) -> Result<()> {
         #[cfg(feature = "profiling")]
         let strategy_start = profile_start(self.profile.enabled());
+        self.mark_markouts_before(tick.timestamp_ns);
         let cycle = self
             .runner
             .on_time_clock_with_start_time(
@@ -253,6 +300,7 @@ impl SimulationReplayHandler {
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.strategy_time_clock, strategy_start);
         self.record_strategy_cycle(tick.timestamp_ns, &cycle);
+        self.mark_markouts_overdue(tick.timestamp_ns);
         Ok(())
     }
 
@@ -265,6 +313,7 @@ impl SimulationReplayHandler {
     ) -> Result<()> {
         #[cfg(feature = "profiling")]
         let strategy_start = profile_start(self.profile.enabled());
+        self.mark_markouts_before(timestamp);
         let cycle = self
             .runner
             .on_market_data_packet_with_start_time(packet, self.start_ns)
@@ -272,6 +321,7 @@ impl SimulationReplayHandler {
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.strategy_market_data, strategy_start);
         self.record_strategy_cycle(timestamp, &cycle);
+        self.mark_markouts_overdue(timestamp);
         Ok(())
     }
 }
@@ -432,11 +482,13 @@ impl EventLoopHandler for SimulationReplayHandler {
 pub(crate) struct SimulationStrategyCase {
     pub(crate) name: String,
     pub(crate) runner: SimulationRunner,
+    pub(crate) markouts: Option<FillMarkouts>,
     pub(crate) submitted_orders: usize,
     pub(crate) cancel_requests: usize,
     pub(crate) cancelled_orders: usize,
     pub(crate) filled_orders: usize,
     pub(crate) last_metrics: Option<StrategyMetrics>,
+    pub(crate) max_drawdown: Option<f64>,
     pub(crate) last_pnl_marks: Option<BTreeMap<InstrumentId, f64>>,
     pub(crate) state_records: Vec<SimulationStateRecord>,
     /// First peer deadline whose notifications this case has yet to see.
@@ -445,15 +497,21 @@ pub(crate) struct SimulationStrategyCase {
 }
 
 impl SimulationStrategyCase {
-    pub(crate) fn new(name: String, runner: SimulationRunner) -> Self {
+    pub(crate) fn new(
+        name: String,
+        runner: SimulationRunner,
+        markouts: Option<FillMarkouts>,
+    ) -> Self {
         Self {
             name,
             runner,
+            markouts,
             submitted_orders: 0,
             cancel_requests: 0,
             cancelled_orders: 0,
             filled_orders: 0,
             last_metrics: None,
+            max_drawdown: None,
             last_pnl_marks: None,
             state_records: Vec::new(),
             pending_since: None,
@@ -489,6 +547,7 @@ impl SimulationStrategyCase {
             cycle.metrics,
             &self.runner.engine.strategy,
             &mut self.last_metrics,
+            &mut self.max_drawdown,
             &mut self.state_records,
         );
         // The engine has already resolved the marks, including any signal tail.
@@ -513,10 +572,17 @@ impl SimulationStrategyCase {
         fallback_timestamp: Timestamp,
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,
+        market_data: &MarketDataEngine,
     ) -> Result<()> {
         let cycles = self.poll_venue_with_context(context, fair_values, books)?;
         for cycle in cycles {
-            self.record_order_event_cycle(&cycle, fallback_timestamp, fair_values, books)?;
+            self.record_order_event_cycle(
+                &cycle,
+                fallback_timestamp,
+                fair_values,
+                books,
+                market_data,
+            )?;
         }
         Ok(())
     }
@@ -560,6 +626,7 @@ impl SimulationStrategyCase {
         fallback_timestamp: Timestamp,
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,
+        market_data: &MarketDataEngine,
     ) -> Result<()> {
         count_order_requests(
             &cycle.order_requests,
@@ -583,11 +650,23 @@ impl SimulationStrategyCase {
             .or(cycle.applied_order_event.as_ref())
             .map(OrderEvent::timestamp)
             .unwrap_or(fallback_timestamp);
+        if let Some(markouts) = &mut self.markouts
+            && let Some(OrderEvent::Filled { timestamp, .. }) = &cycle.applied_order_event
+        {
+            markouts.mark_before(*timestamp, market_data);
+            markouts.record_cycle_with_market_data(
+                cycle,
+                &self.runner.engine,
+                market_data,
+                *timestamp,
+            );
+        }
         record_latest_metrics_and_state(
             event_timestamp,
             cycle.metrics,
             &self.runner.engine.strategy,
             &mut self.last_metrics,
+            &mut self.max_drawdown,
             &mut self.state_records,
         );
         self.record_latest_pnl_marks_from(fair_values);
@@ -700,6 +779,7 @@ pub(crate) struct MultiSimulationReplayHandler {
     shared_fair_index: Option<usize>,
     last_wakeup_ns: Timestamp,
     pub(crate) settlements: Schedule,
+    has_markouts: bool,
     pub(crate) start_ns: Timestamp,
     pub(crate) packets_in_window: usize,
     #[cfg(feature = "profiling")]
@@ -772,6 +852,7 @@ impl MultiSimulationReplayHandler {
         let packet_filter = market_data
             .signal_graph
             .notification_filter(cases.iter().flat_map(valuations));
+        let has_markouts = cases.iter().any(|case| case.markouts.is_some());
         Self {
             market_data,
             next_case_deadline: Self::earliest_deadline(&cases),
@@ -792,6 +873,7 @@ impl MultiSimulationReplayHandler {
             pending_warmup_marks: None,
             next_venue_work: shares_cutoff.then_some(0),
             last_wakeup_ns: 0,
+            has_markouts,
             fair_value_signal_ids,
             actor_instruments,
             settlements: Schedule::new(),
@@ -799,6 +881,39 @@ impl MultiSimulationReplayHandler {
             packets_in_window: 0,
             #[cfg(feature = "profiling")]
             profile,
+        }
+    }
+
+    fn mark_markouts_before(&mut self, timestamp: Timestamp) {
+        if !self.has_markouts {
+            return;
+        }
+        for case in &mut self.cases {
+            if let Some(markouts) = &mut case.markouts {
+                markouts.mark_before(timestamp, &self.market_data);
+            }
+        }
+    }
+
+    fn mark_markouts_overdue(&mut self, timestamp: Timestamp) {
+        if !self.has_markouts {
+            return;
+        }
+        for case in &mut self.cases {
+            if let Some(markouts) = &mut case.markouts {
+                markouts.mark_overdue_after_update(timestamp, &self.market_data);
+            }
+        }
+    }
+
+    pub(crate) fn finish_markouts(&mut self, end_ns: Timestamp) {
+        if !self.has_markouts {
+            return;
+        }
+        for case in &mut self.cases {
+            if let Some(markouts) = &mut case.markouts {
+                markouts.finish_at(end_ns, &self.market_data);
+            }
         }
     }
 
@@ -883,7 +998,13 @@ impl MultiSimulationReplayHandler {
                 {
                     self.profile.order_event_cycles += 1;
                 }
-                case.record_order_event_cycle(cycle, fallback_timestamp, &fair_values, &books)?;
+                case.record_order_event_cycle(
+                    cycle,
+                    fallback_timestamp,
+                    &fair_values,
+                    &books,
+                    &self.market_data,
+                )?;
                 #[cfg(feature = "profiling")]
                 record_profile_counter(&mut self.profile.record_order_event_cycle, record_start);
             }
@@ -959,6 +1080,7 @@ impl MultiSimulationReplayHandler {
     /// shared deadline cycle just as each case would run alone.
     fn run_deadline_cycles(&mut self, timestamp: Timestamp) -> Result<()> {
         self.last_wakeup_ns = timestamp;
+        self.mark_markouts_before(timestamp);
         let settled = self.settlements.remove(&timestamp);
         let due = self
             .cases
@@ -1048,6 +1170,7 @@ impl MultiSimulationReplayHandler {
         }
         self.deferred.retain(|_, batch| batch.waiting > 0);
         self.next_case_deadline = Self::earliest_deadline(&self.cases);
+        self.mark_markouts_overdue(timestamp);
         Ok(())
     }
 
@@ -1310,6 +1433,7 @@ impl MultiSimulationReplayHandler {
     fn run_strategy_time_clock(&mut self, tick: &ClockTick) -> Result<()> {
         #[cfg(feature = "profiling")]
         let strategy_start = profile_start(self.profile.enabled());
+        self.mark_markouts_before(tick.timestamp_ns);
         self.valuation_batch.capture(&self.market_data);
         let signal_notifications = self
             .market_data
@@ -1404,6 +1528,7 @@ impl MultiSimulationReplayHandler {
 
         self.market_data.on_time_clock_cleanup();
         self.finish_packet_cleanup();
+        self.mark_markouts_overdue(tick.timestamp_ns);
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.strategy_time_clock, strategy_start);
         Ok(())
@@ -1418,6 +1543,7 @@ impl MultiSimulationReplayHandler {
     ) -> Result<()> {
         #[cfg(feature = "profiling")]
         let strategy_start = profile_start(self.profile.enabled());
+        self.mark_markouts_before(timestamp);
         let packet_trigger = ReplayTrigger::from_packet(&packet);
         // The engine appends updates. Retain capacity, but never carry
         // notifications into a later packet, including across warmup.
@@ -1529,6 +1655,7 @@ impl MultiSimulationReplayHandler {
         }
 
         self.finish_packet_cleanup();
+        self.mark_markouts_overdue(timestamp);
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.strategy_market_data, strategy_start);
         Ok(())

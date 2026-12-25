@@ -535,6 +535,19 @@ async fn interactive_okx_split_socket(
     url
 }
 
+/// Wait until the recorder has handled every frame sent on `ws` so far. It
+/// handles a lane's frames in order, so its pong follows them.
+async fn until_read(ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) {
+    ws.send(Message::Ping(b"read".to_vec().into())).await.unwrap();
+    loop {
+        match ws.next().await.expect("the recorder is connected").unwrap() {
+            Message::Pong(payload) if payload == b"read".as_slice() => return,
+            Message::Text(text) => assert_eq!(text.as_str(), "ping"),
+            _ => {}
+        }
+    }
+}
+
 async fn recv_client_json(
     ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
 ) -> JsonValue {
@@ -583,7 +596,7 @@ fn public_books_subscribes_to_bbo_tbt_and_arbitrates_touch_over_books() {
                     ))
                     .await
                     .unwrap();
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                until_read(&mut deep_ws).await;
 
                 // 10 ms `bbo-tbt` at seqId=105 + stale `bbo-tbt` at seqId=104 on fast lane
                 for msg in [
@@ -611,7 +624,7 @@ fn public_books_subscribes_to_bbo_tbt_and_arbitrates_touch_over_books() {
                         .await
                         .unwrap();
                 }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                until_read(&mut fast_ws).await;
 
                 // 100 ms `books` update at seqId=110 on deep lane reconciles:
                 // 100.0 removed, 99.0=4.0, 100.5 gone.
@@ -633,7 +646,7 @@ fn public_books_subscribes_to_bbo_tbt_and_arbitrates_touch_over_books() {
                     ))
                     .await
                     .unwrap();
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                until_read(&mut deep_ws).await;
 
                 deep_ws.send(Message::Close(None)).await.unwrap();
                 while deep_ws.next().await.is_some() {}
@@ -770,17 +783,17 @@ fn live_and_replay_parity_for_merged_books_and_bbo_tbt_swap() {
                     .send(Message::Text(snapshot.to_string().into()))
                     .await
                     .unwrap();
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                until_read(&mut deep_ws).await;
                 fast_ws
                     .send(Message::Text(bbo.to_string().into()))
                     .await
                     .unwrap();
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                until_read(&mut fast_ws).await;
                 deep_ws
                     .send(Message::Text(books_reconcile.to_string().into()))
                     .await
                     .unwrap();
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                until_read(&mut deep_ws).await;
                 deep_ws.send(Message::Close(None)).await.unwrap();
                 while deep_ws.next().await.is_some() {}
                 let _ = fast_ws.send(Message::Close(None)).await;
@@ -877,7 +890,7 @@ fn books_sequence_gap_emits_unseed_marker_and_resubscribes_books() {
                     ))
                     .await
                     .unwrap();
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                until_read(&mut deep_ws).await;
 
                 // bbo-tbt at seqId=102 on fast lane
                 fast_ws
@@ -896,7 +909,7 @@ fn books_sequence_gap_emits_unseed_marker_and_resubscribes_books() {
                     ))
                     .await
                     .unwrap();
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                until_read(&mut fast_ws).await;
 
                 // Gap on deep lane (prevSeqId=105 != 100)
                 deep_ws
@@ -953,7 +966,7 @@ fn books_sequence_gap_emits_unseed_marker_and_resubscribes_books() {
                         .await
                         .unwrap();
                 }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                until_read(&mut fast_ws).await;
 
                 // Send fresh snapshot at seqId=125 on deep lane
                 deep_ws
@@ -974,7 +987,7 @@ fn books_sequence_gap_emits_unseed_marker_and_resubscribes_books() {
                     ))
                     .await
                     .unwrap();
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                until_read(&mut deep_ws).await;
 
                 // Post-recovery bbo-tbt at seqId=126 on fast lane
                 fast_ws
@@ -993,7 +1006,7 @@ fn books_sequence_gap_emits_unseed_marker_and_resubscribes_books() {
                     ))
                     .await
                     .unwrap();
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                until_read(&mut fast_ws).await;
 
                 deep_ws.send(Message::Close(None)).await.unwrap();
                 // Drain any unexpected control frames on fast_ws until it closes.
@@ -1635,7 +1648,8 @@ fn closing_either_fast_or_deep_lane_ends_the_recorder_with_monotonic_timestamps(
                         ))
                         .await
                         .unwrap();
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    until_read(&mut deep_ws).await;
+                    until_read(&mut fast_ws).await;
                     if close_fast {
                         fast_ws.send(Message::Close(None)).await.unwrap();
                         while fast_ws.next().await.is_some() {}

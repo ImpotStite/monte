@@ -337,6 +337,7 @@ const config = withMermaid({
                 link: "/signals/price-for-resting-quantity",
               },
               { text: "BookField", link: "/signals/book-field" },
+              { text: "BookActivityImpulse", link: "/signals/book-activity-impulse" },
               { text: "PassiveOFIImpulse", link: "/signals/passive-ofi-impulse" },
             ],
           },
@@ -381,7 +382,9 @@ const config = withMermaid({
               { text: "EMA", link: "/signals/ema" },
               { text: "WeightedEMA", link: "/signals/weighted-ema" },
               { text: "VolumeClockedEMA", link: "/signals/volume-clocked-ema" },
+              { text: "EWCovariance", link: "/signals/ew-covariance" },
               { text: "BollingerBand", link: "/signals/bollinger-band" },
+              { text: "RollingRank", link: "/signals/rolling-rank" },
             ],
           },
           {

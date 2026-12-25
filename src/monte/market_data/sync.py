@@ -576,8 +576,6 @@ def execute_database_upload_plan(
             if failures:
                 for object_key, error in failures:
                     print(f"copy failed: {object_key}: {error}", file=sys.stderr)
-                    if getattr(error, "stderr", None):
-                        print(error.stderr, end="", file=sys.stderr)
                 print(f"{len(failures)} of {len(batch)} copies failed", file=sys.stderr)
                 raise failures[0][1]
     return results

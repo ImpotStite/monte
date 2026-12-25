@@ -478,3 +478,154 @@ fn venue_order_advances_depth_even_when_deltas_arrive_reversed() {
         vec![("bid".into(), 3.)]
     );
 }
+
+fn bid_behind_fifty(instrument: &str, model: LevelQueueModel) -> OrderBookExchangeSimulator {
+    let mut sim = OrderBookExchangeSimulator::new(
+        instrument,
+        OrderBookExchangeSimulatorConfig::new(0, 0).with_level_queue_model(model),
+    );
+    level_changes(
+        &mut sim,
+        MS,
+        &[(Side::Buy, 100., 50.), (Side::Sell, 101., 5.)],
+    );
+    sim.submit_order(2 * MS, GenericOrder::new("bid", Side::Buy, 100., 3.))
+        .unwrap();
+    sim.advance_to(2 * MS);
+    level_changes(&mut sim, 3 * MS, &[(Side::Buy, 100., 100.)]);
+    assert_eq!(ahead(&sim, "bid"), Some(50.));
+    sim.poll_events();
+    sim
+}
+
+#[test]
+fn power_still_restores_a_proportional_share_of_the_drop() {
+    let mut sim = bid_behind_fifty(COINBASE, LevelQueueModel::Power);
+    level_changes(&mut sim, 4 * MS, &[(Side::Buy, 100., 20.)]);
+    // The drop removed 30 ahead. A print explaining a quarter of it
+    // restores 7.5 before taking 20 from the front.
+    level_trade(&mut sim, 10 * MS, Side::Sell, 100., 20.);
+    assert_eq!(ahead(&sim, "bid"), Some(7.5));
+}
+
+#[test]
+fn risk_averse_partial_print_respects_depth_even_if_the_whole_group_would_fill() {
+    let mut sim = bid_behind_fifty(COINBASE, LevelQueueModel::RiskAverse);
+    // The first drop alone could consume all 50 ahead. Only 20 trade,
+    // so the later drop to 10 still limits the remaining 30 ahead.
+    level_changes(&mut sim, 4 * MS, &[(Side::Buy, 100., 50.)]);
+    level_changes(&mut sim, 5 * MS, &[(Side::Buy, 100., 10.)]);
+    level_trade(&mut sim, 10 * MS, Side::Sell, 100., 20.);
+    assert_eq!(ahead(&sim, "bid"), Some(10.));
+    level_trade(&mut sim, 11 * MS, Side::Sell, 100., 31.);
+    assert_eq!(
+        filled_quantities(&sim.poll_events()),
+        vec![("bid".into(), 1.)]
+    );
+}
+
+#[test]
+fn risk_averse_partial_prints_leave_the_unexplained_cancel_behind() {
+    for prints in [&[40.][..], &[10., 15., 15.]] {
+        let mut sim = bid_behind_fifty(COINBASE, LevelQueueModel::RiskAverse);
+        level_changes(&mut sim, 4 * MS, &[(Side::Buy, 100., 20.)]);
+        let mut public = 50.0_f64;
+        for &qty in prints {
+            level_trade(&mut sim, 10 * MS, Side::Sell, 100., qty);
+            public -= qty;
+            assert_eq!(ahead(&sim, "bid"), Some(public.min(20.)));
+        }
+        // After expiry this print consumes fresh depth, leaving five ahead.
+        level_trade(&mut sim, 200 * MS, Side::Sell, 100., 5.);
+        assert!(filled_quantities(&sim.poll_events()).is_empty());
+        assert_eq!(ahead(&sim, "bid"), Some(5.));
+    }
+}
+
+#[test]
+fn risk_averse_later_drop_absorbs_the_earlier_trade_before_fifo_fills() {
+    let mut sim = bid_behind_fifty(COINBASE, LevelQueueModel::RiskAverse);
+    sim.submit_order(4 * MS, GenericOrder::new("later", Side::Buy, 100., 3.))
+        .unwrap();
+    sim.advance_to(4 * MS);
+    level_changes(&mut sim, 5 * MS, &[(Side::Buy, 100., 80.)]);
+    level_changes(&mut sim, 6 * MS, &[(Side::Buy, 100., 20.)]);
+    level_trade(&mut sim, 10 * MS, Side::Sell, 100., 20.);
+    for id in ["bid", "later"] {
+        assert_eq!(ahead(&sim, id), Some(20.));
+    }
+    level_trade(&mut sim, 200 * MS, Side::Sell, 100., 24.);
+    assert_eq!(
+        filled_quantities(&sim.poll_events()),
+        vec![("bid".into(), 3.), ("later".into(), 1.)]
+    );
+}
+
+#[test]
+fn risk_averse_kraken_batches_reconcile_in_either_report_order() {
+    for reports in [[(4, 20.), (5, 15.)], [(5, 15.), (4, 20.)]] {
+        let mut sim = bid_behind_fifty("KRAKEN.BTCUSDP", LevelQueueModel::RiskAverse);
+        kraken_bid_level(&mut sim, 4, 4, 80.);
+        kraken_bid_level(&mut sim, 5, 5, 20.);
+        for (at, qty) in reports {
+            kraken_sell(&mut sim, 26, at, qty);
+        }
+        // Replay at venue time: 50 - 20 - 15, then clamp to 20.
+        assert_eq!(ahead(&sim, "bid"), Some(15.));
+        assert!(filled_quantities(&sim.poll_events()).is_empty());
+    }
+}
+
+#[test]
+fn risk_averse_partial_reports_match_chronological_replay() {
+    for seed in 1..=512 {
+        let mut rng = shuffled_trades::Rng(seed);
+        let mut sim = bid_behind_fifty("KRAKEN.BTCUSDP", LevelQueueModel::RiskAverse);
+        let mut history = Vec::new();
+        let mut reports = Vec::new();
+        let mut level = 100_u32;
+        for at in 4..14 {
+            let next = 1 + rng.below(100);
+            kraken_bid_level(&mut sim, at, at, next.into());
+            if next < level {
+                let qty = 1 + rng.below(level - next);
+                if qty > 1 {
+                    reports.push((at, qty / 2));
+                }
+                reports.push((at, qty - qty / 2));
+            }
+            history.push((next, 0_u32));
+            level = next;
+        }
+        rng.shuffle(&mut reports);
+        let mut filled = 0.;
+        for (at, qty) in reports {
+            kraken_sell(&mut sim, 26, at, qty.into());
+            filled += filled_quantities(&sim.poll_events())
+                .iter()
+                .map(|(_, q)| q)
+                .sum::<f64>();
+            history[(at - 4) as usize].1 += qty;
+            // Rebuild from the original queue after each report. Trades
+            // consume the front before each remaining cancellation.
+            let mut public = 50_u32;
+            let mut reached = 0;
+            for &(displayed, traded) in &history {
+                reached += traded.saturating_sub(public);
+                public = public.saturating_sub(traded).min(displayed);
+            }
+            assert_eq!(
+                filled,
+                f64::from(reached.min(3)),
+                "seed {seed}: {history:?}"
+            );
+            if reached < 3 {
+                assert_eq!(
+                    ahead(&sim, "bid"),
+                    Some(public.into()),
+                    "seed {seed}: {history:?}"
+                );
+            }
+        }
+    }
+}

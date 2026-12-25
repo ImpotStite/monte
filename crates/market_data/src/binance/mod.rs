@@ -516,8 +516,12 @@ impl CategoryApp {
 
     fn handle_text(&mut self, text: &str, received_timestamp_ns: i64) -> Result<Handled> {
         const HIGH_RATE_AUDIT_EVERY: u64 = 10_000;
-        let envelope: WsCombinedEnvelope = serde_json::from_str(text)
-            .with_context(|| format!("bad Binance websocket message {text}"))?;
+        let envelope = match serde_json::from_str::<WsCombinedEnvelope>(text) {
+            Err(_) if serde_json::from_str::<WsAck>(text).is_ok() => return Ok(Handled::Control),
+            envelope => {
+                envelope.with_context(|| format!("bad Binance websocket message {text}"))?
+            }
+        };
         let stream = envelope.stream.to_ascii_lowercase();
         if stream.ends_with("@bookticker") {
             let result = self.handle_book_ticker(envelope.data.get(), received_timestamp_ns);
@@ -1232,6 +1236,13 @@ struct WsCombinedEnvelope<'a> {
     /// Decoded once the stream says what it holds.
     #[serde(borrow)]
     data: &'a RawValue,
+}
+
+/// The reply to a hot-added market's SUBSCRIBE, `{"result":null,"id":1}`.
+#[derive(Deserialize)]
+struct WsAck {
+    #[serde(rename = "result")]
+    _result: (),
 }
 
 #[derive(Deserialize)]

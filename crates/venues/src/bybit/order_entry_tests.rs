@@ -43,6 +43,7 @@ struct FakeBybitState {
     /// Recorded calls.
     cancel_all_calls: usize,
     set_leverage_calls: Vec<String>,
+    balance_calls: usize,
     /// Scripted order history by `orderLinkId` for recovery.
     rest_orders: HashMap<String, Value>,
     /// Scripted executions for recovery `/v5/execution/list`.
@@ -85,6 +86,7 @@ impl FakeBybitState {
             set_leverage_code: 0,
             cancel_all_calls: 0,
             set_leverage_calls: Vec::new(),
+            balance_calls: 0,
             rest_orders: HashMap::new(),
             rest_executions: Vec::new(),
             next_create_error: None,
@@ -378,6 +380,7 @@ async fn handle_rest_conn(mut stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                 })
             }
             ("GET", "/v5/account/wallet-balance") => {
+                st.balance_calls += 1;
                 json!({
                     "retCode": 0,
                     "retMsg": "OK",
@@ -961,6 +964,44 @@ fn spot_buy_base_fee_and_reconnect_recovery_reconciles_balance() {
     server.push_trade(json!({ "retCode": 10019, "retMsg": "ws trade restarting" }));
     std::thread::sleep(Duration::from_millis(200));
     venue.check_health().expect("recovery should succeed");
+}
+
+#[test]
+fn reconnect_recovery_accepts_a_large_spot_balance() {
+    let mut state = FakeBybitState::spot();
+    state.spot_base_balance = "100000000".to_owned();
+    let server = FakeBybitServer::start(state);
+    let (mut venue, _) = spawn_live_venue_with(server.config(), fast_limits()).unwrap();
+    let balance_calls = || server.state.lock().unwrap().balance_calls;
+    let at_startup = balance_calls();
+
+    server.push_trade(json!({ "retCode": 10019, "retMsg": "ws trade restarting" }));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while balance_calls() == at_startup
+        && venue.check_health().is_ok()
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    venue.check_health().expect("recovery should succeed");
+    assert!(balance_calls() > at_startup, "recovery never read the balance");
+
+    // Orders are rejected until recovery has finished.
+    let accepted = (0..).take_while(|_| Instant::now() < deadline).any(|n| {
+        std::thread::sleep(Duration::from_millis(10));
+        venue.check_health().expect("recovery should succeed");
+        let _ = venue.submit(submit_req(
+            "BYBIT.BTCUSDT",
+            &format!("after-{n}"),
+            Side::Buy,
+            80_000.0,
+            0.01,
+            TimeInForce::Gtc,
+            true,
+        ));
+        matches!(wait_events(&mut venue, 1).as_slice(), [OrderEvent::Accepted { .. }])
+    });
+    assert!(accepted, "recovery should succeed");
 }
 
 #[test]

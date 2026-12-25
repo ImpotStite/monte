@@ -1,6 +1,5 @@
 {
   "closed_usd": -46.777545799999984,
-  "num_actions": 83,
   "instr_stats": {
     "KRAKEN.BTCUSDP": {
       "aggr_volume": 0.0,
@@ -19,5 +18,7 @@
       "volume": 0.017000000000000008
     }
   },
+  "max_drawdown": 0.16604579999998492,
+  "num_actions": 83,
   "pnl": -0.16504579999998015
 }

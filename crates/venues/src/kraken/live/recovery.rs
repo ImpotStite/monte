@@ -7,8 +7,9 @@
 //!    re-subscribes to `executions`.
 //! 3. Any open orders are cancelled by `cl_ord_id` / REST `OpenOrders` (and
 //!    retried in the settlement loop if `QueryOrders` still reports them open).
-//! 4. Every tracked order is settled from REST `QueryOrders` and
-//!    `TradesHistory`, retrying missing rows and stopping if still unresolved.
+//! 4. Every tracked order is settled from REST `QueryOrders` (or the order
+//!    lists, if Kraken never answered its placement) and `TradesHistory`,
+//!    retrying missing rows and stopping if still unresolved.
 //! 5. While waiting between polls, recovery keeps servicing the new socket
 //!    (detecting a second disconnect) and the command channel (detecting
 //!    graceful shutdown immediately).
@@ -171,12 +172,12 @@ impl Session {
                                 }
                                 Err(error) if past_deadline => {
                                     return Err(fatal(ExecutionError::new(format!(
-                                        "Kraken recovery QueryOrders({cl_ord_id}) failed: {error}"
+                                        "Kraken recovery order lookup ({cl_ord_id}) failed: {error}"
                                     ))));
                                 }
                                 Err(error) => {
                                     eprintln!(
-                                        "Kraken recovery QueryOrders({cl_ord_id}) failed ({error}); retrying"
+                                        "Kraken recovery order lookup ({cl_ord_id}) failed ({error}); retrying"
                                     );
                                     query_failed = true;
                                     break;

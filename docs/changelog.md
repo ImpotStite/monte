@@ -4,6 +4,46 @@ Daily changes to **monte**, grouped by merge date. Each day starts at midnight P
 
 ---
 
+## 2026-12-24
+
+### Venues & Order Entry
+- **[Default gas fee caps](operations/live-strategies.md)** on KURU2, Crystal, Uniswap v3, and Uniswap v4 now add 25% to `eth_gasPrice`, up to the existing ceiling. This keeps a small base fee increase from stopping the Strategy, and fixed caps are unchanged ([#1166](https://github.com/monad-xyz/monte/pull/1166)).
+- **[QFEX](venues/order-entry/qfex.md)** keeps a partially filled order open so its remainder can still be canceled. Previously, any fill report closed the order locally while the rest stayed live at the venue ([#1164](https://github.com/monad-xyz/monte/pull/1164)).
+- **[HelloTrade](venues/order-entry/hellotrade.md) taker fees** default to 4 bps instead of 2 in live trading and simulation, matching the current base tier ([#1148](https://github.com/monad-xyz/monte/pull/1148)).
+
+### Market Data & Signals
+- **[`PassiveOFIImpulse`](signals/passive-ofi-impulse.md)** now counts other tracked levels swept by a leading trade as passive cancellations even when the execution price is outside the tracked window ([#1184](https://github.com/monad-xyz/monte/pull/1184)).
+- **[XGBoost conversion](core-workflow/fitting-a-model.md)** now applies dropout weights from `dart` models, which were previously ignored or caused the model to be refused ([#1173](https://github.com/monad-xyz/monte/pull/1173)).
+- **[`BookActivityImpulse`](signals/book-activity-impulse.md)** measures liquidity added, canceled, and net within each packet across the best 1 to 20 levels, in total or per side. It excludes trades from cancellations by default ([#1184](https://github.com/monad-xyz/monte/pull/1184)).
+- **[`EWCovariance`](signals/ew-covariance.md)** tracks how two Signals move together, with exponentially weighted covariance, correlation, regression slope, residual, and R² ([#1183](https://github.com/monad-xyz/monte/pull/1183)).
+- **[`RollingRank`](signals/rolling-rank.md)** compares the latest value with a rolling window using percentile rank, quartiles, or distance from the median. Set `min_periods` to publish before the window fills ([#1182](https://github.com/monad-xyz/monte/pull/1182)).
+- **[`Expression`](signals/expression.md)** adds 15 math functions, including `tanh`, `log1p`, `asinh`, `sigmoid`, and `softplus` ([#1179](https://github.com/monad-xyz/monte/pull/1179)).
+- (perf) **Live Binance feeds** spend less time on large recorder book images they do not need. In a synthetic decoding benchmark with 5,000 levels per side, discarding an image and decoding the next update fell from 2.253 to 0.235 ms ([#1138](https://github.com/monad-xyz/monte/pull/1138)).
+
+### Replay & Simulation
+- **[Simulation summaries](core-workflow/build-a-strategy.md#fill-markouts-in-simulations)** now include `max_drawdown`. Set `include_markouts=True` to also measure how prices move from 0 to 16 seconds after each fill, before and after trading fees ([#1186](https://github.com/monad-xyz/monte/pull/1186)).
+- **[`level_queue_model`](concepts/simulator-fill-model/level-venues.md#cancels)** can be set to `"risk_averse"` to test passive fills under a conservative queue assumption. It attributes unexplained cancellations to orders behind yours first, while the default remains `"power"` ([#1098](https://github.com/monad-xyz/monte/pull/1098)).
+
+### Narrow fixes
+- **[Polymarket](venues/order-entry/polymarket.md)** now recovers fills missed during a disconnect. Previously, recovery skipped them and could report a filled order as expired ([#1165](https://github.com/monad-xyz/monte/pull/1165)).
+- **[Aftermath](venues/order-entry/aftermath-perps.md) and [EdgeX](venues/order-entry/edgex.md)** can start live trading in cases that previously failed. Aftermath accepts Sui account IDs without `RPC_URL`, and EdgeX reads the documented fill and position fields ([#1142](https://github.com/monad-xyz/monte/pull/1142), [#1143](https://github.com/monad-xyz/monte/pull/1143)).
+- **[Binance](venues/order-entry/binance.md) and [Based](venues/order-entry/based.md) recovery** assigns missed fills to the correct order when an in-place modify took effect during a disconnect. Binance recovery also no longer stalls when an order fills before its modify or Spot replacement is acknowledged ([#1187](https://github.com/monad-xyz/monte/pull/1187), [#1146](https://github.com/monad-xyz/monte/pull/1146), [#1188](https://github.com/monad-xyz/monte/pull/1188)).
+- **[Kalshi](venues/order-entry/kalshi.md)** limits reconciliation after a reconnect to 10 seconds. If time runs out or the connection drops again, it tries to cancel open orders and stops, so slow reads no longer leave orders resting for nearly a minute ([#1185](https://github.com/monad-xyz/monte/pull/1185)).
+- **[KURU2](venues/order-entry/kuru2.md)** can cancel resting orders at shutdown after a trading key grant or revocation stops the Strategy. This does not apply when the revoked key is the one signing the cancellation ([#1167](https://github.com/monad-xyz/monte/pull/1167)).
+- **[QFEX liquidations](venues/order-entry/qfex.md)** detected during recovery stop trading immediately, even if the connection goes silent. At startup, the adapter tries to cancel resting orders on the configured market before refusing to trade ([#1121](https://github.com/monad-xyz/monte/pull/1121)).
+- **[Kraken](venues/order-entry/kraken.md) and [OKX](venues/order-entry/okx.md)** can resolve more unanswered requests after a disconnect. Kraken finds placements by client order ID, and OKX uses the limit price to confirm amendments that leave the size unchanged ([#1145](https://github.com/monad-xyz/monte/pull/1145), [#1189](https://github.com/monad-xyz/monte/pull/1189)).
+- **Minimum order sizes** no longer block a Strategy from starting or quoting when floating-point rounding puts the venue minimum just above the configured quantity, as on OKX ([#1170](https://github.com/monad-xyz/monte/pull/1170)).
+- **[Binance recorders](venues/market-data/binance.md)** keep recording when you add a market to a running recorder. Previously, Binance’s subscription reply stopped the JSON feeds ([#1168](https://github.com/monad-xyz/monte/pull/1168)).
+- **Bybit** recovery no longer stops the Strategy when the account holds more than about 90 million base units ([#1132](https://github.com/monad-xyz/monte/pull/1132)).
+- **Signal sampling** keeps updates to time-based Signals such as `Now` and `TimeLag` when a packet starts with an external scalar ([#1151](https://github.com/monad-xyz/monte/pull/1151)).
+- **Dataset staging** from S3 reports missing days as needing a fallback instead of failing ([#1131](https://github.com/monad-xyz/monte/pull/1131)).
+- **[LiveViewer](core-workflow/live-viewer/README.md)** shows gas balances and explorer links for the Strategy’s own chain and lets you retry a failed mode change ([#1175](https://github.com/monad-xyz/monte/pull/1175), [#1172](https://github.com/monad-xyz/monte/pull/1172)).
+- **LiveViewer and the data dashboard** keep at least five significant digits for very low prices and no longer read markets such as `NVDAUSD` as quoted in AUSD ([#1154](https://github.com/monad-xyz/monte/pull/1154), [#1155](https://github.com/monad-xyz/monte/pull/1155)).
+- **Deployment tools** show the failed command’s own error instead of only its exit status ([#1158](https://github.com/monad-xyz/monte/pull/1158)).
+- **The local Docker sandbox** starts LiveViewer in read-only mode instead of exiting immediately ([#1171](https://github.com/monad-xyz/monte/pull/1171)).
+
+---
+
 ## 2026-12-23
 
 ### Venues & Order Entry

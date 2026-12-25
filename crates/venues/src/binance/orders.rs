@@ -27,8 +27,9 @@ pub(crate) use crate::binance_compat::{FillInput, RestOrderStatus, RestTrade};
 use super::Category;
 use super::signing::BinanceSigner;
 use super::units::OrderUnits;
+use crate::binance_compat::held::HeldModify;
 use crate::recovery::live::LiveOrder;
-use crate::worker::VenueEvent;
+use crate::worker::{Stamp, VenueEvent};
 use monte_core::{InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, Timestamp};
 use monte_execution::{
     CancelOrderRequest, ExecutionError, FillLiquidity, OrderEvent, RejectReason,
@@ -105,6 +106,8 @@ pub(crate) struct BinanceOrders {
     pub(crate) seen_trades: HashSet<u64>,
     /// Highest trade ID seen in this session, for `fromId` pagination on recovery.
     pub(crate) last_trade_id: Option<u64>,
+    /// Applied modifies whose missed trades recovery has yet to split.
+    held_modifies: Vec<HeldModify>,
     /// Expected position in steps (for Perp) or net base delta in steps (for Spot).
     pub(crate) expected_position_steps: i128,
     /// Starting base balance for Spot (in base units, `f64`).
@@ -146,6 +149,7 @@ impl BinanceOrders {
             inflight: HashMap::new(),
             seen_trades: HashSet::new(),
             last_trade_id: None,
+            held_modifies: Vec::new(),
             expected_position_steps: 0,
             spot_starting_base_balance: 0.0,
             spot_base_balance_delta: 0.0,
@@ -183,6 +187,11 @@ impl BinanceOrders {
     }
 
     pub(crate) fn last_trade_id(&self) -> Option<u64> {
+        // A held modify needs every missed trade, including any older than
+        // the newest one seen.
+        if !self.held_modifies.is_empty() {
+            return None;
+        }
         Order::replay_watermark(&self.orders, self.last_trade_id)
     }
 
@@ -210,6 +219,47 @@ impl BinanceOrders {
         self.orders.values().any(|order| !order.live.complete())
     }
 
+    /// USD-M shares the ended parent's ID. On Spot, STOP_ON_FAILURE rules
+    /// out a replacement only if the parent filled in full. A cancellation
+    /// may instead be the first half of a successful cancel-replace.
+    pub(crate) fn settle_orphaned_modify_children(&mut self, now_ns: Timestamp) -> Vec<VenueEvent> {
+        let orphaned: Vec<(InternalOrderId, InternalOrderId)> = self
+            .orders
+            .values()
+            .filter_map(|parent| {
+                let child_id = parent.pending_replace.as_ref()?;
+                let child = self.orders.get(child_id)?;
+                (!child.live.accepted()
+                    && !child.live.complete()
+                    && match self.category {
+                        Category::Perp => parent.live.complete(),
+                        Category::Spot => {
+                            parent.live.executed() == parent.live.quantity()
+                                || parent.live.reported() == parent.live.quantity()
+                        }
+                    })
+                    .then(|| (parent.live.id().clone(), child_id.clone()))
+            })
+            .collect();
+        let mut events = Vec::new();
+        for (parent_id, child_id) in orphaned {
+            if let Some(parent) = self.orders.get_mut(&parent_id) {
+                parent.pending_replace = None;
+            }
+            if let Some(child) = self.orders.get_mut(&child_id) {
+                child.placing = false;
+                if let Err(error) = child.live.reject(
+                    RejectReason::ReplacedOrderGone,
+                    Stamp::Local(now_ns),
+                    &mut events,
+                ) {
+                    self.needs_recovery = Some(error.to_string());
+                }
+            }
+        }
+        events
+    }
+
     pub(crate) fn open_order_client_ids(&self) -> Vec<(InternalOrderId, String, Option<u64>)> {
         // On USD-M, an in-flight `order.modify` shares the parent's
         // `clientOrderId`. Query only the parent during recovery so we never
@@ -226,9 +276,16 @@ impl BinanceOrders {
                     .then_some(child_id)
             })
             .collect();
-        self.orders
+        let mut open: Vec<_> = self.orders
             .values()
             .filter(|order| !order.live.complete() && !shadowed_children.contains(order.live.id()))
+            .collect();
+        if self.category == Category::Spot {
+            // A missing child aborts this sweep. Read its parent first so a
+            // full execution can rule out the child on the next sweep.
+            open.sort_unstable_by_key(|order| order.pending_replace.is_none());
+        }
+        open.into_iter()
             .map(|order| {
                 (
                     order.live.id().clone(),
@@ -318,6 +375,7 @@ impl BinanceOrders {
         }
         let price = request.price;
         let price_str = self.units.format_price(price).map_err(reject)?;
+        let price_ticks = self.units.price_from_str(&price_str).ok();
         let (qty_steps, qty_str) = self.units.format_quantity(request.quantity).map_err(reject)?;
         self.units
             .check_notional(price, request.quantity)
@@ -365,7 +423,7 @@ impl BinanceOrders {
             ),
             client_order_id: cloid.clone(),
             post_only: request.post_only,
-            price_ticks: None,
+            price_ticks,
             cancel_all_followup: false,
             order_id: None,
             placing: true,
@@ -476,6 +534,7 @@ impl BinanceOrders {
         }
         let price = request.submit.price;
         let price_str = self.units.format_price(price).map_err(reject_pair)?;
+        let price_ticks = self.units.price_from_str(&price_str).ok();
         let (qty_steps, qty_str) = self
             .units
             .format_quantity(request.submit.quantity)
@@ -531,7 +590,7 @@ impl BinanceOrders {
                     ),
                     client_order_id: child_cloid.clone(),
                     post_only: request.submit.post_only,
-                    price_ticks: None,
+                    price_ticks,
                     cancel_all_followup: false,
                     order_id: None,
                     placing: true,
@@ -583,7 +642,7 @@ impl BinanceOrders {
                     ),
                     client_order_id: parent_cloid,
                     post_only: request.submit.post_only,
-                    price_ticks: None,
+                    price_ticks,
                     cancel_all_followup: false,
                     order_id: parent_oid,
                     placing: true,

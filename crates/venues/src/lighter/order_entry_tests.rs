@@ -1262,6 +1262,10 @@ impl MockSocket {
             runtime.block_on(async move {
                 let listener = tokio::net::TcpListener::from_std(listener).unwrap();
                 while let Ok((stream, _)) = listener.accept().await {
+                    // Without this the kernel can hold a small frame back until
+                    // the client acknowledges the previous one, so a frame the
+                    // mock has sent could still arrive after a later REST reply.
+                    stream.set_nodelay(true).unwrap();
                     // The fourth connection is the replacement taker on split keys.
                     let taker_reconnect = shared.lock().unwrap().len() == 3;
                     if taker_reconnect && let Some(wait) = gate.take() {
@@ -4949,16 +4953,29 @@ fn direct_drop_wins_over_applied_sweep_regardless_of_reply_order() {
     }
 }
 
+/// Throttling stops the optional lookups after the first; any other failure
+/// lets them go on, up to the episode's limit. The order reads continue.
 #[test]
 fn optional_lookup_limit_and_throttling_preserve_order_reconciliation() {
-    for (reply, limit) in [
-        (json!("throttle"), 1),
-        (json!({"code":23000}), 1),
-        (json!({"code":404}), 50),
+    // A lookup is dropped at the next poll, so a throttled reply only counts if
+    // it arrives within one.
+    for (reply, limit, poll) in [
+        (json!("throttle"), 1, 250),
+        (json!({"code":23000}), 1, 250),
+        (json!({"code":404}), 50, 50),
     ] {
         let socket = MockSocket::start();
         let api = MockApi::start();
-        let mut venue = spawn(live_config(&socket, &api), Duration::from_secs(5)).unwrap();
+        let mut venue = spawn_live_venue_with(
+            live_config(&socket, &api),
+            LighterSigner::new(TEST_KEY).unwrap(),
+            RecoveryLimits {
+                reconnect: Duration::from_secs(2),
+                settle: Duration::from_secs(20),
+                poll: Duration::from_millis(poll),
+            },
+        )
+        .unwrap();
         socket.expect_subscription("account_tx");
         venue
             .submit(submit("maker", Side::Buy, 0.0098, 2500.))
@@ -4971,7 +4988,9 @@ fn optional_lookup_limit_and_throttling_preserve_order_reconciliation() {
         socket.close();
         let mut count = 0;
         let mut reads = 0;
-        let deadline = Instant::now() + Duration::from_secs(4);
+        // Dropped lookups count against the limit but may never reach the mock.
+        // So wait for the lookups to stop, not for the count to reach it.
+        let deadline = Instant::now() + Duration::from_secs(15);
         while reads < 3 {
             let request = api
                 .requests
@@ -4979,15 +4998,17 @@ fn optional_lookup_limit_and_throttling_preserve_order_reconciliation() {
                 .unwrap();
             if request.path == "tx" {
                 count += 1;
+                reads = 0;
                 assert!(
                     count <= limit,
                     "continued optional lookups after {limit} requests"
                 );
             }
-            if count == limit && request.path == "accountInactiveOrders" {
+            if count > 0 && request.path == "accountInactiveOrders" {
                 reads += 1;
             }
         }
+        assert!(limit == 1 || count > 1, "stopped after {count} lookups");
         let closed = order_json(index, 700, "canceled", "2500.0", "0.0");
         api.reply("accountInactiveOrders", json!({"orders":[closed]}));
         socket.wait_for_live_heartbeat();

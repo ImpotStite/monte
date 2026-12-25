@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use super::gas::InstrumentGas;
 use super::records::SimulationResponseRecord;
+use crate::markouts::MarkoutHorizonSummary;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -24,6 +25,8 @@ pub(crate) struct SimulationSummary {
     /// Number of action records across all instruments. A modify counts once.
     pub(crate) num_actions: usize,
     pub(crate) pnl: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) max_drawdown: Option<f64>,
     pub(crate) closed_usd: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) funding_quote: Option<f64>,
@@ -56,6 +59,8 @@ pub(crate) struct InstrumentStats {
     pub(crate) ending_mark_price: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) gas: Option<InstrumentGas>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) markouts: Option<Vec<MarkoutHorizonSummary>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -220,6 +225,7 @@ fn finish_summary(
                 max_position: builder.max_position,
                 ending_mark_price,
                 gas: None,
+                markouts: None,
             },
         );
     }
@@ -227,6 +233,7 @@ fn finish_summary(
     Ok(SimulationSummary {
         num_actions,
         pnl,
+        max_drawdown: None,
         closed_usd: pnl - ending_mark_value,
         funding_quote: None,
         yield_quote: None,

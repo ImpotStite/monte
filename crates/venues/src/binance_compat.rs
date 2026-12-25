@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, Ordering};
 
+pub(crate) mod held;
 pub(crate) mod order;
 pub(crate) mod sweep;
 

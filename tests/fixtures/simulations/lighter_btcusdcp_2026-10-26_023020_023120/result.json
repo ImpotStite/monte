@@ -1,6 +1,5 @@
 {
   "closed_usd": -129.77148679739997,
-  "num_actions": 605,
   "instr_stats": {
     "LIGHTER.BTCUSDCP": {
       "aggr_volume": 0.0,
@@ -19,5 +18,7 @@
       "volume": 0.010770000000000002
     }
   },
+  "max_drawdown": 0.04539576924000244,
+  "num_actions": 605,
   "pnl": -0.024138797399956502
 }

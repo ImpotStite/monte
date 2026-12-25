@@ -9,6 +9,23 @@ const NS_PER_MS: Timestamp = 1_000_000;
 /// of a level is a hundredth of the cancels, from the front half a quarter.
 pub const DEFAULT_LEVEL_CANCEL_AHEAD_EXPONENT: f64 = 2.0;
 
+/// How a level (L2) venue splits an unexplained cancellation between real
+/// quantity ahead of and behind a simulated resting order.
+///
+/// See `docs/concepts/simulator-fill-model/level-venues.md`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LevelQueueModel {
+    /// Share ahead is `(ahead / level) ^ level_cancel_ahead_exponent`.
+    /// Default exponent `2` puts cancels disproportionately toward the back of
+    /// the queue; `1` spreads them evenly.
+    #[default]
+    Power,
+    /// Conservative allocation: cancels come strictly from behind first,
+    /// advancing `ahead` only when the remaining displayed quantity drops
+    /// below it. Does not use `level_cancel_ahead_exponent`.
+    RiskAverse,
+}
+
 /// The clock a simulator matches on. See "Venue Time" in
 /// `docs/concepts/execution-and-simulator-semantics.md`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -102,9 +119,12 @@ pub struct OrderBookExchangeSimulatorConfig {
     pub submit_latency: SubmitLatency,
     pub cancel_latency_ms: u64,
     pub fill_delta_vs_md_ms: i64,
-    /// On a level venue, the share of a level's canceled quantity that was
-    /// ahead of an order of ours is `(ahead / level) ^ exponent`. 1 spreads
-    /// cancels evenly through the queue; above 1 puts them toward the back.
+    /// How a level venue splits unexplained cancellations between ahead and
+    /// behind a simulated resting order. Defaults to [`LevelQueueModel::Power`].
+    pub level_queue_model: LevelQueueModel,
+    /// On a level venue, the exponent `k` used by [`LevelQueueModel::Power`]
+    /// (`(ahead / level) ^ k`). 1 spreads cancels evenly through the queue;
+    /// above 1 puts them toward the back.
     /// See `docs/concepts/simulator-fill-model/level-venues.md`.
     pub level_cancel_ahead_exponent: f64,
     /// The fees each fill pays.
@@ -135,6 +155,7 @@ enum ConfigErrorKind {
         fill_delta_vs_md_ms: i64,
     },
     LevelCancelAheadExponent(f64),
+    ExponentOnRiskAverseModel(f64),
     FillDeltaOnVenueClock(i64),
     ResponseLatencyOnReceiveClock(u64),
     Fee {
@@ -160,6 +181,11 @@ impl fmt::Display for OrderBookExchangeSimulatorConfigError {
             ConfigErrorKind::LevelCancelAheadExponent(exponent) => write!(
                 f,
                 "level_cancel_ahead_exponent must be positive and finite; got {exponent}"
+            ),
+            ConfigErrorKind::ExponentOnRiskAverseModel(exponent) => write!(
+                f,
+                "level_cancel_ahead_exponent cannot be customized when level_queue_model is \
+                 RiskAverse; got {exponent}"
             ),
             ConfigErrorKind::FillDeltaOnVenueClock(delta) => write!(
                 f,
@@ -190,6 +216,7 @@ impl OrderBookExchangeSimulatorConfig {
             submit_latency,
             cancel_latency_ms,
             fill_delta_vs_md_ms: 0,
+            level_queue_model: LevelQueueModel::Power,
             level_cancel_ahead_exponent: DEFAULT_LEVEL_CANCEL_AHEAD_EXPONENT,
             fees: FeeBps::ZERO,
             clock: SimulatorClock::Receive,
@@ -210,6 +237,11 @@ impl OrderBookExchangeSimulatorConfig {
 
     pub fn with_fees(mut self, fees: FeeBps) -> Self {
         self.fees = fees;
+        self
+    }
+
+    pub fn with_level_queue_model(mut self, model: LevelQueueModel) -> Self {
+        self.level_queue_model = model;
         self
     }
 
@@ -243,6 +275,13 @@ impl OrderBookExchangeSimulatorConfig {
         if !(exponent.is_finite() && exponent > 0.0) {
             return Err(OrderBookExchangeSimulatorConfigError {
                 kind: ConfigErrorKind::LevelCancelAheadExponent(exponent),
+            });
+        }
+        if self.level_queue_model == LevelQueueModel::RiskAverse
+            && exponent != DEFAULT_LEVEL_CANCEL_AHEAD_EXPONENT
+        {
+            return Err(OrderBookExchangeSimulatorConfigError {
+                kind: ConfigErrorKind::ExponentOnRiskAverseModel(exponent),
             });
         }
         for (field, bps) in [

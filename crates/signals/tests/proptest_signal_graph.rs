@@ -82,6 +82,8 @@ proptest! {
                 update: Some(book_update),
                 is_trade_order: false,
                 is_synthetic: false,
+                changed_other_levels: false,
+                order_move: None,
             };
             graph.on_book_update(&event);
             graph.on_before_end_of_packet();

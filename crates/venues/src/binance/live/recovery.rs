@@ -106,6 +106,8 @@ impl SweepSession for Session {
     }
 
     fn open_orders(&mut self) -> Vec<(InternalOrderId, String, Option<u64>)> {
+        let events = self.orders.settle_orphaned_modify_children(now_timestamp_ns());
+        self.output.emit_all(events);
         self.orders.open_order_client_ids()
     }
 

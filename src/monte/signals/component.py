@@ -562,6 +562,151 @@ class WeightedEMA(Signal):
         )
 
 
+@dataclass(frozen=True)
+class EWCovariance(Signal):
+    """Online continuous-time exponentially-weighted covariance, correlation, beta, R^2, or residual."""
+
+    VALID_OUTPUTS = frozenset({"beta", "corr", "cov", "residual", "r2"})
+
+    def __init__(
+        self,
+        x: Signal,
+        y: Signal,
+        clock: Signal,
+        *,
+        output: str = "beta",
+        half_life_s: int | float = 300.0,
+        min_samples: int = 10,
+        min_var: int | float = 1e-12,
+        demean: bool = True,
+        min_w_sum: int | float = 0.0,
+    ) -> None:
+        _require_signal("x", x)
+        _require_signal("y", y)
+        _require_signal("clock", clock)
+        if not isinstance(output, str) or output not in self.VALID_OUTPUTS:
+            raise ValueError(f"output must be one of {sorted(self.VALID_OUTPUTS)}")
+        if isinstance(min_samples, bool) or not isinstance(min_samples, int) or min_samples < 2:
+            raise ValueError("min_samples must be an integer >= 2")
+        if not isinstance(demean, bool):
+            raise ValueError("demean must be a bool")
+        for field, value in (
+            ("half_life_s", half_life_s), ("min_var", min_var), ("min_w_sum", min_w_sum)
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                raise ValueError(f"{field} must be a finite non-negative number")
+        if half_life_s == 0:
+            raise ValueError("half_life_s must be positive")
+        super().__init__(
+            name="EWCovariance",
+            params={
+                "x": x,
+                "y": y,
+                "clock": clock,
+                "output": output,
+                "half_life_s": float(half_life_s),
+                "min_samples": min_samples,
+                "min_var": float(min_var) or 0.0,
+                "demean": demean,
+                "min_w_sum": float(min_w_sum) or 0.0,
+            },
+        )
+
+    @property
+    def x(self) -> Signal:
+        return self.params["x"]
+
+    @property
+    def y(self) -> Signal:
+        return self.params["y"]
+
+    @property
+    def clock(self) -> Signal:
+        return self.params["clock"]
+
+    @property
+    def output(self) -> str:
+        return self.params["output"]
+
+    @property
+    def half_life_s(self) -> float:
+        return self.params["half_life_s"]
+
+    @property
+    def min_samples(self) -> int:
+        return self.params["min_samples"]
+
+    @property
+    def min_var(self) -> float:
+        return self.params["min_var"]
+
+    @property
+    def demean(self) -> bool:
+        return self.params["demean"]
+
+    @property
+    def min_w_sum(self) -> float:
+        return self.params["min_w_sum"]
+
+
+@dataclass(frozen=True)
+class RollingRank(Signal):
+    """Rank or robust scale of the latest sample in a clocked window."""
+
+    def __init__(
+        self, input: Signal, clock: Signal, window: int, output: str = "rank",
+        *, min_periods: int | None = None,
+    ) -> None:
+        _require_signal("input", input)
+        _require_signal("clock", clock)
+        if isinstance(window, bool) or not isinstance(window, int) or window < 2:
+            raise ValueError("window must be an integer of at least 2")
+        if output not in ("rank", "q25", "median", "q75", "iqr", "scaled"):
+            raise ValueError("output must be rank, q25, median, q75, iqr, or scaled")
+        params = {"input": input, "clock": clock, "window": window, "output": output}
+        if min_periods is not None:
+            if (
+                isinstance(min_periods, bool)
+                or not isinstance(min_periods, int)
+                or not 2 <= min_periods <= window
+            ):
+                raise ValueError("min_periods must be an integer between 2 and window inclusive")
+            # Preserve existing IDs for all full-window configurations.
+            if min_periods != window:
+                params["min_periods"] = min_periods
+        super().__init__(name="RollingRank", params=params)
+
+    @property
+    def min_periods(self) -> int:
+        """Effective number of observations required before publishing."""
+        return self.params.get("min_periods", self.window)
+
+    @property
+    def input(self) -> Signal:
+        return self.params["input"]
+
+    @property
+    def clock(self) -> Signal:
+        return self.params["clock"]
+
+    @property
+    def window(self) -> int:
+        return self.params["window"]
+
+    @property
+    def output(self) -> str:
+        return self.params["output"]
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return self.input.required_instruments | self.clock.required_instruments
+
+
 _BOLLINGER_BAND_OUTPUTS = ("middle", "upper", "lower", "percent_b")
 
 
@@ -1049,9 +1194,11 @@ class TimeLag(Signal):
 __all__ = [
     "Accumulator",
     "BollingerBand",
+    "RollingRank",
     "Cond",
     "Constant",
     "EMA",
+    "EWCovariance",
     "Expression",
     "Hold",
     "Invalid",

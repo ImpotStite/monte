@@ -1,10 +1,11 @@
+use crate::{RuntimeBuildError, markout_mark};
 use monte_config::StrategyConfig;
 use monte_core::{InstrumentId, Side, SignalId, Timestamp};
+use monte_engine::MarketDataEngine;
 use monte_execution::OrderEvent;
-use crate::{RuntimeBuildError, markout_mark};
 use monte_strategy::{StrategyEngine, StrategyEngineOrderEventCycle};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// How long after a fill each markout marks it. The 0s horizon is the mark
 /// in effect when the fill is applied: how far on the wrong side of the mark
@@ -82,6 +83,8 @@ struct InstrumentMarkouts {
 struct MarkoutHorizon {
     /// Fills too recent to mark at this horizon, oldest first.
     pending: VecDeque<MarkoutFill>,
+    num_fills: u64,
+    notional_quote: f64,
     markout_quote: f64,
     /// The fees of the fills in `markout_quote`, and only those: a fill's fee
     /// is counted when this horizon marks it, so a horizon that has not
@@ -115,6 +118,18 @@ pub(crate) struct StrategyMarkoutSnapshot {
     pub(crate) fee_quote: f64,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct MarkoutHorizonSummary {
+    pub(crate) horizon_seconds: u64,
+    pub(crate) num_fills: u64,
+    pub(crate) num_unmarked: u64,
+    pub(crate) notional_quote: f64,
+    pub(crate) markout_quote: f64,
+    pub(crate) fee_quote: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) net_markout_bps: Option<f64>,
+}
+
 impl FillMarkouts {
     /// Markouts marked to `strategy`'s markout marks, the signals
     /// `build_strategy_engine_starting_at` gave its engine.
@@ -125,12 +140,26 @@ impl FillMarkouts {
         })
     }
 
+    pub(crate) fn mark_signals(&self) -> &BTreeMap<InstrumentId, SignalId> {
+        &self.mark_signals
+    }
+
     /// Take the fill an order event cycle applied, if any, as of `now_ns`: the
     /// wall clock the markouts are timed by, not the venue's fill timestamp.
     pub(crate) fn record_cycle(
         &mut self,
         cycle: &StrategyEngineOrderEventCycle,
         engine: &StrategyEngine,
+        now_ns: Timestamp,
+    ) {
+        self.record_cycle_with_market_data(cycle, engine, &engine.market_data, now_ns);
+    }
+
+    pub(crate) fn record_cycle_with_market_data(
+        &mut self,
+        cycle: &StrategyEngineOrderEventCycle,
+        engine: &StrategyEngine,
+        market_data: &MarketDataEngine,
         now_ns: Timestamp,
     ) {
         let Some(OrderEvent::Filled {
@@ -147,7 +176,7 @@ impl FillMarkouts {
         if let Some(order) = engine.order_manager.live_order(internal_order_id) {
             // One mark lookup per fill, so the 0s horizon is the mark the fill
             // was applied against rather than one up to a timer tick later.
-            let mark = self.markout_mark(engine, &order.instrument);
+            let mark = self.markout_mark_from(market_data, &order.instrument);
             self.record_fill(
                 now_ns,
                 order.instrument.clone(),
@@ -186,6 +215,8 @@ impl FillMarkouts {
         let (at_fill, later) = instrument.horizons.split_at_mut(1);
         let first_pending = match mark_at_fill {
             Some(mark) => {
+                at_fill[0].num_fills += 1;
+                at_fill[0].notional_quote += quantity * price;
                 at_fill[0].markout_quote += signed_quantity * (mark - price);
                 at_fill[0].fee_quote += fee_quote;
                 1
@@ -212,13 +243,212 @@ impl FillMarkouts {
         // Taken out for the walk, which borrows the rest mutably.
         let mark_signals = std::mem::take(&mut self.mark_signals);
         self.mark(now_ns, |instrument| {
-            markout_mark(engine, mark_signals.get(instrument)?)
+            markout_mark_from_market_data(&engine.market_data, mark_signals.get(instrument)?)
         });
         self.mark_signals = mark_signals;
     }
 
-    fn markout_mark(&self, engine: &StrategyEngine, instrument: &InstrumentId) -> Option<f64> {
-        markout_mark(engine, self.mark_signals.get(instrument)?)
+    /// Before processing an event at `event_ns` in replay, score every horizon
+    /// due strictly before `event_ns` using the mark currently in effect and
+    /// the horizon's own time as "now". If the mark is currently invalid, drop
+    /// fills whose tolerance already elapsed before `event_ns` and keep the
+    /// rest pending so an update at `event_ns` can still recover them.
+    pub(crate) fn mark_before(&mut self, event_ns: Timestamp, market_data: &MarketDataEngine) {
+        if event_ns <= self.next_due_ns {
+            return;
+        }
+        let mark_signals = std::mem::take(&mut self.mark_signals);
+        self.mark_before_with(event_ns, |instrument| {
+            markout_mark_from_market_data(market_data, mark_signals.get(instrument)?)
+        });
+        self.mark_signals = mark_signals;
+    }
+
+    fn mark_before_with(
+        &mut self,
+        event_ns: Timestamp,
+        markout_mark: impl Fn(&InstrumentId) -> Option<f64>,
+    ) {
+        if event_ns <= self.next_due_ns {
+            return;
+        }
+        let mut next_due_ns = Timestamp::MAX;
+        for (instrument, markouts) in &mut self.instruments {
+            let mut mark = None;
+            for (seconds, horizon) in MARKOUT_HORIZONS_SECONDS.iter().zip(&mut markouts.horizons) {
+                let horizon_ns = seconds * NANOS_PER_SECOND;
+                let tolerance_ns = mark_tolerance_ns(horizon_ns);
+                while let Some(fill) = horizon.pending.front() {
+                    let due_ns = fill.timestamp_ns.saturating_add(horizon_ns);
+                    if event_ns <= due_ns {
+                        break;
+                    }
+                    let current = *mark.get_or_insert_with(|| markout_mark(instrument));
+                    if let Some(mark) = current {
+                        horizon.num_fills += 1;
+                        horizon.notional_quote += fill.signed_quantity.abs() * fill.price;
+                        horizon.markout_quote += fill.signed_quantity * (mark - fill.price);
+                        horizon.fee_quote += fill.fee_quote;
+                        horizon.pending.pop_front();
+                    } else if event_ns > due_ns.saturating_add(tolerance_ns) {
+                        horizon.unmarked_fills += 1;
+                        horizon.pending.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(fill) = horizon.pending.front() {
+                    next_due_ns = next_due_ns.min(fill.timestamp_ns.saturating_add(horizon_ns));
+                }
+            }
+        }
+        self.next_due_ns = next_due_ns;
+    }
+
+    /// After an event at `now_ns` updates `market_data`, retry any fill whose
+    /// horizon was strictly before `now_ns` and was waiting on an invalid mark.
+    /// Fills due at exactly `now_ns` wait so any other event at `now_ns` is
+    /// included too.
+    pub(crate) fn mark_overdue_after_update(
+        &mut self,
+        now_ns: Timestamp,
+        market_data: &MarketDataEngine,
+    ) {
+        if now_ns <= self.next_due_ns {
+            return;
+        }
+        let mark_signals = std::mem::take(&mut self.mark_signals);
+        self.mark_overdue_with(now_ns, |instrument| {
+            markout_mark_from_market_data(market_data, mark_signals.get(instrument)?)
+        });
+        self.mark_signals = mark_signals;
+    }
+
+    fn mark_overdue_with(
+        &mut self,
+        now_ns: Timestamp,
+        markout_mark: impl Fn(&InstrumentId) -> Option<f64>,
+    ) {
+        if now_ns <= self.next_due_ns {
+            return;
+        }
+        let mut next_due_ns = Timestamp::MAX;
+        for (instrument, markouts) in &mut self.instruments {
+            let mut mark = None;
+            for (seconds, horizon) in MARKOUT_HORIZONS_SECONDS.iter().zip(&mut markouts.horizons) {
+                let horizon_ns = seconds * NANOS_PER_SECOND;
+                let tolerance_ns = mark_tolerance_ns(horizon_ns);
+                while let Some(fill) = horizon.pending.front() {
+                    let due_ns = fill.timestamp_ns.saturating_add(horizon_ns);
+                    if now_ns <= due_ns {
+                        break;
+                    }
+                    if now_ns > due_ns.saturating_add(tolerance_ns) {
+                        horizon.unmarked_fills += 1;
+                        horizon.pending.pop_front();
+                        continue;
+                    }
+                    let Some(mark) = *mark.get_or_insert_with(|| markout_mark(instrument)) else {
+                        break;
+                    };
+                    horizon.num_fills += 1;
+                    horizon.notional_quote += fill.signed_quantity.abs() * fill.price;
+                    horizon.markout_quote += fill.signed_quantity * (mark - fill.price);
+                    horizon.fee_quote += fill.fee_quote;
+                    horizon.pending.pop_front();
+                }
+                if let Some(fill) = horizon.pending.front() {
+                    next_due_ns = next_due_ns.min(fill.timestamp_ns.saturating_add(horizon_ns));
+                }
+            }
+        }
+        self.next_due_ns = next_due_ns;
+    }
+
+    /// At the end of a simulation (`end_ns`), score every horizon due at or
+    /// before `end_ns` against the final mark, and count any remaining pending
+    /// fills (past `end_ns` or still lacking a valid mark) as unmarked.
+    pub(crate) fn finish_at(&mut self, end_ns: Timestamp, market_data: &MarketDataEngine) {
+        let mark_signals = std::mem::take(&mut self.mark_signals);
+        self.finish_at_with(end_ns, |instrument| {
+            markout_mark_from_market_data(market_data, mark_signals.get(instrument)?)
+        });
+        self.mark_signals = mark_signals;
+    }
+
+    fn finish_at_with(
+        &mut self,
+        end_ns: Timestamp,
+        markout_mark: impl Fn(&InstrumentId) -> Option<f64>,
+    ) {
+        self.mark_before_with(end_ns, &markout_mark);
+        for (instrument, markouts) in &mut self.instruments {
+            let mut mark = None;
+            for (seconds, horizon) in MARKOUT_HORIZONS_SECONDS.iter().zip(&mut markouts.horizons) {
+                let horizon_ns = seconds * NANOS_PER_SECOND;
+                let tolerance_ns = mark_tolerance_ns(horizon_ns);
+                while let Some(fill) = horizon.pending.pop_front() {
+                    let due_ns = fill.timestamp_ns.saturating_add(horizon_ns);
+                    if due_ns <= end_ns
+                        && end_ns <= due_ns.saturating_add(tolerance_ns)
+                        && let Some(mark) = *mark.get_or_insert_with(|| markout_mark(instrument))
+                    {
+                        horizon.num_fills += 1;
+                        horizon.notional_quote += fill.signed_quantity.abs() * fill.price;
+                        horizon.markout_quote += fill.signed_quantity * (mark - fill.price);
+                        horizon.fee_quote += fill.fee_quote;
+                    } else {
+                        horizon.unmarked_fills += 1;
+                    }
+                }
+            }
+        }
+        self.next_due_ns = Timestamp::MAX;
+    }
+
+    fn markout_mark_from(
+        &self,
+        market_data: &MarketDataEngine,
+        instrument: &InstrumentId,
+    ) -> Option<f64> {
+        markout_mark_from_market_data(market_data, self.mark_signals.get(instrument)?)
+    }
+
+    pub(crate) fn per_instrument_summaries(
+        &self,
+    ) -> BTreeMap<InstrumentId, Vec<MarkoutHorizonSummary>> {
+        let instruments: BTreeSet<&InstrumentId> = self
+            .mark_signals
+            .keys()
+            .chain(self.instruments.keys())
+            .collect();
+        let mut out = BTreeMap::new();
+        for instrument in instruments {
+            let empty = InstrumentMarkouts::default();
+            let markouts = self.instruments.get(instrument).unwrap_or(&empty);
+            let horizons = MARKOUT_HORIZONS_SECONDS
+                .iter()
+                .zip(&markouts.horizons)
+                .map(|(&horizon_seconds, horizon)| {
+                    let net_markout_bps = (horizon.num_fills > 0 && horizon.notional_quote > 0.0)
+                        .then(|| {
+                            (horizon.markout_quote - horizon.fee_quote) / horizon.notional_quote
+                                * 10_000.0
+                        });
+                    MarkoutHorizonSummary {
+                        horizon_seconds,
+                        num_fills: horizon.num_fills,
+                        num_unmarked: horizon.unmarked_fills,
+                        notional_quote: horizon.notional_quote,
+                        markout_quote: horizon.markout_quote,
+                        fee_quote: horizon.fee_quote,
+                        net_markout_bps,
+                    }
+                })
+                .collect();
+            out.insert(instrument.clone(), horizons);
+        }
+        out
     }
 
     /// A fill whose mark is invalid waits, holding the fills behind it on the
@@ -252,6 +482,8 @@ impl FillMarkouts {
                     let Some(mark) = *mark.get_or_insert_with(|| markout_mark(instrument)) else {
                         break;
                     };
+                    horizon.num_fills += 1;
+                    horizon.notional_quote += fill.signed_quantity.abs() * fill.price;
                     horizon.markout_quote += fill.signed_quantity * (mark - fill.price);
                     horizon.fee_quote += fill.fee_quote;
                     horizon.pending.pop_front();
@@ -306,8 +538,11 @@ impl FillMarkouts {
 
 /// A markout mark's value, if valid: an instrument's microprice without our
 /// own orders, not its PnL mark signal; see [`markout_mark`].
-fn markout_mark(engine: &StrategyEngine, signal_id: &SignalId) -> Option<f64> {
-    let snapshot = engine.market_data.signal_snapshot(signal_id)?;
+fn markout_mark_from_market_data(
+    market_data: &MarketDataEngine,
+    signal_id: &SignalId,
+) -> Option<f64> {
+    let snapshot = market_data.signal_snapshot(signal_id)?;
     snapshot.is_valid.then(|| snapshot.value.as_f64()).flatten()
 }
 
@@ -580,5 +815,203 @@ mod tests {
         tick_through(&mut markouts, 3 * SECOND, 5 * SECOND, only_crystal_marks);
         assert_eq!(quotes(&markouts)[1], 10.0);
         assert_eq!(markouts.unmarked_fills()[1], 1, "no new fill was given up");
+    }
+
+    #[test]
+    fn quiet_market_scores_every_horizon_with_mark_before_gap() {
+        let instrument = InstrumentId::from("KURU2.MONUSDC");
+        let mut markouts = FillMarkouts::default();
+        markouts.record_fill(
+            10 * SECOND,
+            instrument.clone(),
+            Side::Buy,
+            2.0,
+            10.0,
+            0.01,
+            Some(2.1),
+        );
+        // No event for 30 seconds; next event arrives at 40s.
+        markouts.mark_before_with(40 * SECOND, |_| Some(2.1));
+        markouts.finish_at_with(40 * SECOND, |_| Some(2.5));
+
+        let summary = &markouts.per_instrument_summaries()[&instrument];
+        for h in summary {
+            assert_eq!(h.num_fills, 1, "horizon {}s", h.horizon_seconds);
+            assert_eq!(h.num_unmarked, 0, "horizon {}s", h.horizon_seconds);
+            assert!((h.markout_quote - 1.0).abs() < 1e-12);
+            assert!((h.fee_quote - 0.01).abs() < 1e-12);
+            assert!((h.notional_quote - 20.0).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn exact_tie_uses_update_at_horizon_while_one_ns_later_uses_prior_mark() {
+        let instrument = InstrumentId::from("KURU2.MONUSDC");
+
+        // Exact tie: update stamped at 11s is used for the 1s horizon.
+        let mut tie = FillMarkouts::default();
+        tie.record_fill(
+            10 * SECOND,
+            instrument.clone(),
+            Side::Buy,
+            2.0,
+            10.0,
+            0.0,
+            Some(2.0),
+        );
+        tie.mark_before_with(11 * SECOND, |_| Some(2.0));
+        // Update at 11s changes mark from 2.0 to 2.5.
+        tie.mark_overdue_with(11 * SECOND, |_| Some(2.5));
+        tie.mark_before_with(11 * SECOND + 1, |_| Some(2.5));
+        let tie_1s = &tie.per_instrument_summaries()[&instrument][1];
+        assert_eq!(tie_1s.num_fills, 1);
+        assert!((tie_1s.markout_quote - 5.0).abs() < 1e-12);
+
+        // 1 ns later: update stamped at 11s + 1ns is NOT used for the 1s horizon.
+        let mut late = FillMarkouts::default();
+        late.record_fill(
+            10 * SECOND,
+            instrument.clone(),
+            Side::Buy,
+            2.0,
+            10.0,
+            0.0,
+            Some(2.0),
+        );
+        late.mark_before_with(11 * SECOND + 1, |_| Some(2.0));
+        late.mark_overdue_with(11 * SECOND + 1, |_| Some(2.5));
+        let late_1s = &late.per_instrument_summaries()[&instrument][1];
+        assert_eq!(late_1s.num_fills, 1);
+        assert!((late_1s.markout_quote - 0.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn invalid_mark_recovers_within_tolerance_and_is_unmarked_after_tolerance() {
+        let instrument = InstrumentId::from("KURU2.MONUSDC");
+
+        // 1s horizon tolerance is 250ms (due 11s, deadline 11.25s).
+        // Recovers at 11.20s -> scored.
+        let mut recovered = FillMarkouts::default();
+        recovered.record_fill(
+            10 * SECOND,
+            instrument.clone(),
+            Side::Buy,
+            2.0,
+            10.0,
+            0.0,
+            Some(2.0),
+        );
+        let recover_ts = 11 * SECOND + 200_000_000;
+        recovered.mark_before_with(recover_ts, |_| None);
+        recovered.mark_overdue_with(recover_ts, |_| Some(2.4));
+        let h1 = &recovered.per_instrument_summaries()[&instrument][1];
+        assert_eq!(h1.num_fills, 1);
+        assert_eq!(h1.num_unmarked, 0);
+        assert!((h1.markout_quote - 4.0).abs() < 1e-12);
+
+        // Recovers at 11.30s (past 250ms tolerance) -> unmarked at 1s, still scored at 2s.
+        let mut expired = FillMarkouts::default();
+        expired.record_fill(
+            10 * SECOND,
+            instrument.clone(),
+            Side::Buy,
+            2.0,
+            10.0,
+            0.0,
+            Some(2.0),
+        );
+        let late_ts = 11 * SECOND + 300_000_000;
+        expired.mark_before_with(late_ts, |_| None);
+        expired.mark_overdue_with(late_ts, |_| Some(2.4));
+        expired.finish_at_with(12 * SECOND, |_| Some(2.4));
+        let summary = &expired.per_instrument_summaries()[&instrument];
+        assert_eq!(summary[1].num_fills, 0);
+        assert_eq!(summary[1].num_unmarked, 1);
+        assert_eq!(summary[1].net_markout_bps, None);
+        assert_eq!(summary[2].num_fills, 1);
+        assert_eq!(summary[2].num_unmarked, 0);
+        assert!((summary[2].markout_quote - 4.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn end_of_run_scores_exact_end_horizon_and_unmarks_past_end() {
+        let instrument = InstrumentId::from("KURU2.MONUSDC");
+        let mut markouts = FillMarkouts::default();
+        // Fill at 10s, end at 18s -> 0, 1, 2, 4, 8s (exactly at 18s) scored; 16s (26s > 18s) unmarked.
+        markouts.record_fill(
+            10 * SECOND,
+            instrument.clone(),
+            Side::Buy,
+            2.0,
+            10.0,
+            0.02,
+            Some(2.0),
+        );
+        markouts.finish_at_with(18 * SECOND, |_| Some(2.3));
+        let summary = &markouts.per_instrument_summaries()[&instrument];
+        for h in summary.iter().take(5) {
+            assert_eq!(h.num_fills, 1, "horizon {}s", h.horizon_seconds);
+            assert_eq!(h.num_unmarked, 0);
+        }
+        assert!(
+            (summary[4].markout_quote - 3.0).abs() < 1e-12,
+            "8s exact at end_ns"
+        );
+        assert_eq!(summary[5].num_fills, 0, "16s past end_ns");
+        assert_eq!(summary[5].num_unmarked, 1);
+        assert_eq!(summary[5].fee_quote, 0.0);
+        assert_eq!(summary[5].notional_quote, 0.0);
+        assert_eq!(summary[5].net_markout_bps, None);
+    }
+
+    #[test]
+    fn signs_for_buy_sell_fee_and_rebate_match_hand_calculation() {
+        let instrument = InstrumentId::from("KURU2.MONUSDC");
+        let mut markouts = FillMarkouts::default();
+        // Buy 100 @ 2.00 (notional 200), fee +0.10, mark @ 0s = 2.05 -> gross +5.00
+        markouts.record_fill(
+            0,
+            instrument.clone(),
+            Side::Buy,
+            2.0,
+            100.0,
+            0.10,
+            Some(2.05),
+        );
+        // Sell 50 @ 2.20 (notional 110), rebate -0.04, mark @ 0s = 2.05 -> gross +7.50
+        markouts.record_fill(
+            0,
+            instrument.clone(),
+            Side::Sell,
+            2.2,
+            50.0,
+            -0.04,
+            Some(2.05),
+        );
+        // At 1s, mark moves to 2.10:
+        //   Buy: +100 * (2.10 - 2.00) = +10.00
+        //   Sell: -50 * (2.10 - 2.20) = +5.00
+        //   Total gross = +15.00, fee = +0.06, net = +14.94, notional = 310.0
+        markouts.finish_at_with(SECOND, |_| Some(2.10));
+
+        let summary = &markouts.per_instrument_summaries()[&instrument];
+        let h0 = &summary[0];
+        assert_eq!((h0.num_fills, h0.num_unmarked), (2, 0));
+        assert!((h0.notional_quote - 310.0).abs() < 1e-12);
+        assert!((h0.markout_quote - 12.50).abs() < 1e-12);
+        assert!((h0.fee_quote - 0.06).abs() < 1e-12);
+        assert!((h0.net_markout_bps.unwrap() - (12.44 / 310.0 * 10_000.0)).abs() < 1e-9);
+
+        let h1 = &summary[1];
+        assert_eq!((h1.num_fills, h1.num_unmarked), (2, 0));
+        assert!((h1.notional_quote - 310.0).abs() < 1e-12);
+        assert!((h1.markout_quote - 15.00).abs() < 1e-12);
+        assert!((h1.fee_quote - 0.06).abs() < 1e-12);
+        assert!((h1.net_markout_bps.unwrap() - (14.94 / 310.0 * 10_000.0)).abs() < 1e-9);
+
+        // 2s is past end_ns=1s -> both unmarked, net_markout_bps omitted.
+        let h2 = &summary[2];
+        assert_eq!((h2.num_fills, h2.num_unmarked), (0, 2));
+        assert_eq!(h2.net_markout_bps, None);
     }
 }

@@ -1,6 +1,5 @@
 {
   "closed_usd": -410.38718031999997,
-  "num_actions": 1745,
   "instr_stats": {
     "BINANCE.BTCUSDTP": {
       "aggr_volume": 0.0,
@@ -19,5 +18,7 @@
       "volume": 0.023000000000000013
     }
   },
+  "max_drawdown": 1.1874303199999758,
+  "num_actions": 1745,
   "pnl": -1.1874303199999758
 }

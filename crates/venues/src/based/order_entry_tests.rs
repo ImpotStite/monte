@@ -1935,6 +1935,78 @@ fn final_trade_first_waits_for_the_missing_execution_and_accepts_once() {
     assert!(!orders.has_open_orders());
 }
 
+/// A fill at the old limit, then a modify to a lower buy limit and a fill
+/// there, all missed: each order gets the fill its own limit allows.
+#[test]
+fn recovery_splits_fills_around_a_modify_that_lowered_a_buy() {
+    use super::orders::{RestCallResult, RestOrderStatus, RestTrade};
+    let mut orders = test_based_orders();
+    let parent = InternalOrderId::from("p1");
+    orders
+        .submit(&submit_req("p1", Side::Buy, 48000.0, 0.010, true), 10)
+        .unwrap();
+    orders
+        .on_submit_reply(
+            &parent,
+            RestCallResult::Ok(json!({"orderId": 1001, "status": "NEW", "updateTime": 100})),
+            11,
+        )
+        .unwrap();
+    orders
+        .replace(
+            &ReplaceOrderRequest {
+                cancel: cancel_req("p1", Side::Buy),
+                submit: submit_req("c1", Side::Buy, 47000.0, 0.010, true),
+            },
+            12,
+        )
+        .unwrap();
+    let trade = |trade_id, price, qty: &str| RestTrade {
+        trade_id,
+        order_id: 1001,
+        price,
+        qty_str: qty.into(),
+        commission: 0.0,
+        commission_asset: Some("USDT".into()),
+        is_maker: true,
+        time_ms: 150,
+    };
+    let trades = [trade(301, 48000.0, "0.004"), trade(302, 47000.0, "0.006")];
+    let status = RestOrderStatus {
+        executed: 10,
+        order_id: 1001,
+        status: "FILLED".into(),
+        update_time_ms: Some(200),
+        orig_qty: Some("0.010".into()),
+        price: Some("47000".into()),
+    };
+    // An incomplete history settles nothing, and the next read starts over.
+    orders.resolve_rest_status(&parent, &status, 13).unwrap();
+    assert!(orders.settle_trades(&trades[1..], 14).unwrap().is_empty());
+    assert_eq!(orders.last_trade_id(), None);
+
+    let (owner, events) = orders.resolve_rest_status(&parent, &status, 15).unwrap();
+    assert_eq!(owner.as_str(), "c1");
+    assert!(events.is_empty());
+    let fills: Vec<_> = orders
+        .settle_trades(&trades, 16)
+        .unwrap()
+        .into_iter()
+        .filter_map(|event| match event.event {
+            OrderEvent::Filled {
+                internal_order_id,
+                price,
+                ..
+            } => Some((internal_order_id.to_string(), price)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills, [("p1".into(), 48000.0), ("c1".into(), 47000.0)]);
+    assert!(orders.settle_order(&owner, &status, 17).is_empty());
+    assert!(!orders.has_open_orders());
+    assert_eq!(orders.expected_perp_position_steps(), 10);
+}
+
 #[test]
 fn recovery_retains_exact_total_across_rest_queries() {
     let mut orders = test_based_orders();

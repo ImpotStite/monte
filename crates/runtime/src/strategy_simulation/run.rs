@@ -18,7 +18,9 @@ use super::{
         SimulationRunSummary, SimulationSummary, final_pnl_marks, final_pnl_marks_from_snapshots,
     },
 };
-use monte_config::{ArchiveSource, FeedSettings, SignalConfig};
+use crate::markout_mark;
+use crate::markouts::FillMarkouts;
+use monte_config::{ArchiveSource, FeedSettings, SignalConfig, StrategyConfig};
 use monte_core::{InstrumentId, SignalId, Timestamp};
 use monte_engine::{
     EventLoopClockConfig, FeedPolicyOverride, MarketDataEngine, MarketDataPacket,
@@ -38,7 +40,7 @@ use monte_simulator::{
 use monte_strategy::{
     RuntimeBuildOptions, StrategyEngine, StrategyRunner, cancel_identifier_for_instrument,
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 const DEFAULT_INIT_LOOKBACK_NS: Timestamp = 10 * 1_000_000_000;
@@ -93,10 +95,16 @@ fn run_single_simulation(
 
     let init_ns = init_ns(spec);
     let options = runtime_options(spec, case);
+    let strategy = strategy_for_run(&case.strategy, spec.include_markouts)?;
+    let markouts = spec
+        .include_markouts
+        .then(|| FillMarkouts::for_strategy(&strategy))
+        .transpose()
+        .map_err(|error| anyhow!("failed to build markouts: {error}"))?;
 
     #[cfg(feature = "profiling")]
     let strategy_build_start = profile_start(profile.enabled());
-    let engine = StrategyEngine::from_config(&case.strategy, &options, registry)?;
+    let engine = StrategyEngine::from_config(&strategy, &options, registry)?;
     #[cfg(feature = "profiling")]
     let engine = {
         let mut engine = engine;
@@ -129,9 +137,10 @@ fn run_single_simulation(
     let mut event_loop = VenueEventLoop::new(
         init_ns,
         spec.end_ns,
-        EventLoopClockConfig::from_signal_configs(&case.strategy.signals)?,
+        EventLoopClockConfig::from_signal_configs(&strategy.signals)?,
     )?;
-    let mut handler = SimulationReplayHandler::new(runner, spec.start_ns, profile_enabled);
+    let mut handler =
+        SimulationReplayHandler::new(runner, spec.start_ns, profile_enabled, markouts);
     handler.settlements = spec.settlements.clone();
     let run_summary = if timelines.only_receive_time_without_lookahead() {
         #[cfg(feature = "profiling")]
@@ -233,6 +242,7 @@ fn run_single_simulation(
         record_profile_counter(&mut profile.final_venue_poll, final_poll_start);
         run_summary
     };
+    handler.finish_markouts(spec.end_ns);
     replay.write_provenance_if_configured()?;
 
     if run_summary.packets_seen == 0 {
@@ -282,7 +292,13 @@ fn run_multi_simulation(
     let total_start = profile_start(profile.enabled());
 
     let init_ns = init_ns(spec);
-    let signal_configs = combined_signal_configs(&spec.strategy_cases)?;
+    let case_strategies: Vec<StrategyConfig> = spec
+        .strategy_cases
+        .iter()
+        .map(|case| strategy_for_run(&case.strategy, spec.include_markouts))
+        .collect::<Result<_>>()?;
+    let signal_configs =
+        combined_signal_configs_from_strategies(&spec.strategy_cases, &case_strategies)?;
     let feed_policy_overrides =
         combined_feed_policy_overrides(&spec.strategy_cases, &spec.instruments)?;
     let mut market_data = MarketDataEngine::from_signal_configs(
@@ -301,9 +317,19 @@ fn run_multi_simulation(
     market_data.set_profiling_enabled(profile.enabled());
 
     let mut cases = Vec::with_capacity(spec.strategy_cases.len());
-    for case in &spec.strategy_cases {
+    for (case, strategy) in spec.strategy_cases.iter().zip(&case_strategies) {
         let options = runtime_options(spec, case);
-        let engine = StrategyEngine::from_config(&case.strategy, &options, registry)
+        let markouts = spec
+            .include_markouts
+            .then(|| FillMarkouts::for_strategy(strategy))
+            .transpose()
+            .map_err(|error| {
+                anyhow!(
+                    "failed to build markouts for strategy case {}: {error}",
+                    case.name
+                )
+            })?;
+        let engine = StrategyEngine::from_config(strategy, &options, registry)
             .with_context(|| format!("failed to build strategy case {}", case.name))?;
         for instrument in engine.strategy.traded_instruments() {
             market_data.set_feed_seed_on_scalar(&instrument, false);
@@ -319,7 +345,11 @@ fn run_multi_simulation(
         let post_trade_sink = SimulationPostTradeSink::create(&case.output, &engine)
             .with_context(|| format!("failed to open post-trade CSV logs for {}", case.name))?;
         let runner = StrategyRunner::new(engine, simulator, post_trade_sink);
-        cases.push(SimulationStrategyCase::new(case.name.clone(), runner));
+        cases.push(SimulationStrategyCase::new(
+            case.name.clone(),
+            runner,
+            markouts,
+        ));
     }
 
     let timelines = simulator_timelines(spec);
@@ -377,6 +407,7 @@ fn run_multi_simulation(
                     spec.end_ns,
                     &final_fair_values,
                     &final_books,
+                    &handler.market_data,
                 )?;
             }
         }
@@ -456,6 +487,7 @@ fn run_multi_simulation(
         record_profile_counter(&mut profile.final_venue_poll, final_poll_start);
         run_summary
     };
+    handler.finish_markouts(spec.end_ns);
     replay.write_provenance_if_configured()?;
 
     if run_summary.packets_seen == 0 {
@@ -565,7 +597,7 @@ fn summarize_single_case(
 ) -> Result<SimulationSummary> {
     let last_pnl_marks = handler.last_pnl_marks.as_ref();
     let last_metrics = handler.last_metrics;
-    summarize_case(
+    let mut summary = summarize_case(
         "default",
         &mut handler.runner,
         &handler.state_records,
@@ -577,7 +609,10 @@ fn summarize_single_case(
         #[cfg(feature = "profiling")]
         profile,
         |engine| final_pnl_marks(engine, last_pnl_marks, last_metrics),
-    )
+    )?;
+    summary.max_drawdown = handler.max_drawdown;
+    attach_markouts(&mut summary, handler.markouts.as_ref());
+    Ok(summary)
 }
 
 fn summarize_multi_case(
@@ -589,7 +624,7 @@ fn summarize_multi_case(
 ) -> Result<SimulationSummary> {
     let last_pnl_marks = case.last_pnl_marks.as_ref();
     let last_metrics = case.last_metrics;
-    summarize_case(
+    let mut summary = summarize_case(
         &case.name,
         &mut case.runner,
         &case.state_records,
@@ -603,7 +638,30 @@ fn summarize_multi_case(
         |engine| {
             final_pnl_marks_from_snapshots(engine, final_fair_values, last_pnl_marks, last_metrics)
         },
-    )
+    )?;
+    summary.max_drawdown = case.max_drawdown;
+    attach_markouts(&mut summary, case.markouts.as_ref());
+    Ok(summary)
+}
+
+fn attach_markouts(summary: &mut SimulationSummary, markouts: Option<&FillMarkouts>) {
+    let Some(markouts) = markouts else {
+        return;
+    };
+    let by_instrument = markouts.per_instrument_summaries();
+    for (instrument, stats) in &mut summary.instr_stats {
+        if let Some(horizons) = by_instrument.get(instrument) {
+            stats.markouts = Some(horizons.clone());
+        }
+    }
+}
+
+fn strategy_for_run(strategy: &StrategyConfig, include_markouts: bool) -> Result<StrategyConfig> {
+    if !include_markouts {
+        return Ok(strategy.clone());
+    }
+    markout_mark::with_markout_mark_signals(strategy)
+        .map_err(|error| anyhow!("failed to configure markout mark signals: {error}"))
 }
 
 #[cfg(feature = "profiling")]
@@ -926,11 +984,14 @@ fn case_instruments(
     case_instruments
 }
 
-fn combined_signal_configs(cases: &[SimulationStrategyCaseSpec]) -> Result<Vec<SignalConfig>> {
+fn combined_signal_configs_from_strategies(
+    cases: &[SimulationStrategyCaseSpec],
+    strategies: &[StrategyConfig],
+) -> Result<Vec<SignalConfig>> {
     let mut keyed = BTreeMap::new();
     let mut unkeyed = Vec::new();
-    for case in cases {
-        for signal in &case.strategy.signals {
+    for (case, strategy) in cases.iter().zip(strategies) {
+        for signal in &strategy.signals {
             let Some(id) = &signal.id else {
                 unkeyed.push(signal.clone());
                 continue;

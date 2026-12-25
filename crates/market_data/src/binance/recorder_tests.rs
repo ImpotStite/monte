@@ -7,6 +7,7 @@ use crate::test_env::{
     Hangup, Pace, assert_gave_up, assert_idle_unhealthy, frames, reconnect_books, pinging_socket,
     reconnecting_socket, replay_recent, run_until_done, scripted_socket, segment_definition,
     segment_files, serve_json, silent_socket, whole_books, with_recorder_env,
+    write_recorded_instruments,
 };
 use std::sync::atomic::Ordering;
 
@@ -196,6 +197,50 @@ fn a_newly_listed_market_records_and_replays() {
                 )
                 .unwrap();
             assert_eq!(packets.len(), 1, "the one book");
+        },
+    );
+}
+
+/// Adding a market to the file subscribes it on the open connection. Binance
+/// answers the request before the market's first message.
+#[test]
+fn a_hot_added_market_records_on_the_open_connection() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let depth = json!({
+        "stream": "dogeusdt@depth20@100ms",
+        "data": {
+            "e": "depthUpdate", "E": now_ms, "T": now_ms, "s": "DOGEUSDT",
+            "U": 10, "u": 11, "pu": 9,
+            "b": [["0.2", "5"]], "a": [["0.2001", "6"]]
+        }
+    });
+    let messages = vec![json!({"result": null, "id": 1}), depth];
+    let usdm = runtime.block_on(scripted_socket(1, messages));
+    with_binance_vars(
+        &runtime,
+        "binance_hot_add",
+        &[("perp", "BTCUSDT")],
+        ("ws://unused", &usdm.url),
+        Some("perp"),
+        None,
+        &[("MARKET_DATA_CONFIG_REFRESH_SECONDS", Some("1"))],
+        |root| {
+            let (dir, connections) = (root.to_path_buf(), usdm.connections.clone());
+            runtime.spawn(async move {
+                while connections.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let both = entries(&[("perp", "BTCUSDT"), ("perp", "DOGEUSDT")]);
+                write_recorded_instruments(&dir, &both);
+            });
+            crate::test_env::assert_recorder_stops(
+                &runtime,
+                run_from_env,
+                "Binance usdm websocket closed by the venue",
+            );
+            let events = root.join("market_data/binance/usdm/events");
+            assert_eq!(segment_files(&events.join("DOGEUSDT")).len(), 1);
         },
     );
 }

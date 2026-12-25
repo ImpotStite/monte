@@ -16,7 +16,7 @@ Live trading on Kraken Spot pairs over authenticated WebSocket v2 (`wss://ws-aut
 | **Startup** | Cancels own pair; resting orders on another pair stop startup |
 | **Shutdown** | Per-order `cancel_order` by `cl_ord_id` (`shutdown_grace_secs`: `10` s) |
 | **Dead-man switch** | None |
-| **Reconnect & recovery** | Fresh WS token, reconnect, REST cancels, settles via `QueryOrders` + `TradesHistory`, verifies `Balance` |
+| **Reconnect & recovery** | Fresh WS token, reconnect, REST cancels, settles via `QueryOrders` (`OpenOrders` / `ClosedOrders` for an unanswered placement) + `TradesHistory`, verifies `Balance` |
 | **Market data** | [Kraken Market Data](../market-data/kraken.md) |
 
 ::: warning Watch out
@@ -78,7 +78,7 @@ Shutdown:
 | Condition | Severity | Behavior |
 | --- | --- | --- |
 | **REST nonce races** | Mitigated | Shared monotonic microsecond nonce counter across worker and 30 s telemetry thread; set a ~5000 ms nonce window on the Kraken API key |
-| **Lost or silent WS connection** | Recoverable | Rejects queued orders as `NotSent` and incoming requests during recovery as `Reconnecting`, fetches a fresh WS token, reconnects and resubscribes to `executions`, cancels tracked/resting orders over REST, settles tracked orders from `QueryOrders` + `TradesHistory` (`consolidate_taker: false`, cursor paginated), and verifies base balance via `Balance` |
+| **Lost or silent WS connection** | Recoverable | Rejects queued orders as `NotSent` and incoming requests during recovery as `Reconnecting`, fetches a fresh WS token, reconnects and resubscribes to `executions`, cancels tracked/resting orders over REST, settles tracked orders from `QueryOrders` + `TradesHistory` (`consolidate_taker: false`, cursor paginated), finds a placement Kraken never answered by `cl_ord_id` in `OpenOrders`, then `ClosedOrders`, and verifies base balance via `Balance` |
 | **Unknown order or fill** | Fatal | Socket `cancel_order` sweep (if connected) + REST `OpenOrders` sweep and stop |
 | **Liquidation event** | Fatal | Socket `cancel_order` sweep + REST `OpenOrders` sweep and stop |
 | **Non-quote fee** | Fatal | Socket `cancel_order` sweep + REST `OpenOrders` sweep and stop |
@@ -90,7 +90,7 @@ Shutdown:
 | Field | Source |
 | --- | --- |
 | `send_start_ts` / `send_done_ts` | Around WS frame write ([Latency Timestamps](../../core-workflow/post-trade-analysis.md#latency-timestamps)) |
-| `venue_ts` | `time_in` on WS `add_order` / `cancel_order` replies; `timestamp` on `executions` (`new`, `trade`, `canceled`, `expired`); `time` / `closetm` on REST recovery (`TradesHistory` / `QueryOrders`). Local refusals and untimed recovery entries carry none |
+| `venue_ts` | `time_in` on WS `add_order` / `cancel_order` replies; `timestamp` on `executions` (`new`, `trade`, `canceled`, `expired`); `time` / `closetm` on REST recovery (`TradesHistory` / `QueryOrders` / `ClosedOrders`). Local refusals and untimed recovery entries carry none |
 
 ## Configuration
 
@@ -124,7 +124,7 @@ Shutdown:
 
 ### API key permissions
 
-Grant *Query Funds*, *Query Open Orders & Trades*, *Query Closed Orders & Trades*, and *Create & Modify Orders* / *Cancel & Close Orders*.
+Grant *Query Funds*, *Query Open Orders & Trades*, *Query Closed Orders & Trades*, *Create & Modify Orders* / *Cancel & Close Orders*, and *Access WebSocket API* (for `GetWebSocketsToken`).
 
 ## Implementation Notes
 

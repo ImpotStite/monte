@@ -75,13 +75,23 @@ impl QfexSession {
                     &mut self.commands,
                     &self.output,
                     VENUE_NAME,
-                    async || open_authenticated_socket(&self.config, Some(frames)).await,
+                    async || {
+                        // Only transport errors should trigger another connection attempt.
+                        match open_authenticated_socket(&self.config, LiveFrames::Recovery(frames))
+                            .await
+                        {
+                            Ok(socket) => Ok(Ok(socket)),
+                            Err(SocketError::Retry(reason)) => Err(reason),
+                            Err(SocketError::Liquidation(reason)) => Ok(Err(reason)),
+                        }
+                    },
                 )
                 .await;
                 self.socket = Some(
                     result
                         .ok_or(Interrupt::Shutdown)?
-                        .map_err(Interrupt::Lost)?,
+                        .map_err(Interrupt::Lost)?
+                        .map_err(|reason| Interrupt::Failed(ExecutionError::new(reason)))?,
                 );
                 recovery
                     .episode
@@ -90,10 +100,19 @@ impl QfexSession {
             }
             Step::Read => {
                 let socket = self.socket.as_mut().expect("connected QFEX session");
-                let active =
-                    query_user_orders(socket, Some(&self.config.venue_symbol), Some(frames)).await;
+                let active = query_user_orders(
+                    socket,
+                    Some(&self.config.venue_symbol),
+                    LiveFrames::Recovery(frames),
+                )
+                .await;
                 let trades = if active.is_ok() {
-                    query_user_trades(socket, self.session_start_unix_ts, Some(frames)).await
+                    query_user_trades(
+                        socket,
+                        self.session_start_unix_ts,
+                        LiveFrames::Recovery(frames),
+                    )
+                    .await
                 } else {
                     Ok(vec![])
                 };
@@ -104,7 +123,13 @@ impl QfexSession {
                         }
                     }
                 }
-                let lost = active.as_ref().err().or(trades.as_ref().err()).cloned();
+                let lost = match active.as_ref().err().or(trades.as_ref().err()) {
+                    Some(SocketError::Liquidation(reason)) => {
+                        return Err(Interrupt::Failed(ExecutionError::new(*reason)));
+                    }
+                    Some(SocketError::Retry(reason)) => Some(reason.clone()),
+                    None => None,
+                };
                 let trades = if active.is_ok() { trades.ok() } else { None };
                 let events = recovery
                     .reconcile(
@@ -143,7 +168,9 @@ impl QfexSession {
                     let msg = serde_json::from_str(&text).map_err(|e| {
                         Interrupt::Failed(ExecutionError::new(format!("invalid QFEX frame: {e}")))
                     })?;
-                    maybe_buffer_live_frame(&msg, &mut Some(frames));
+                    LiveFrames::Recovery(frames)
+                        .observe(&msg)
+                        .map_err(|err| Interrupt::Failed(ExecutionError::new(err.message())))?;
                 }
                 if !frames.is_empty() {
                     recovery.episode.invalidate().map_err(Interrupt::Failed)?;

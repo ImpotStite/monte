@@ -47,6 +47,9 @@ def _fetch(spec, names, source, remote, catalog, rclone_bin):
                     continue
                 raise
             plan = build_fetch_partition_plan(**options)
+            # On S3, rclone exits 0 for a missing key and writes no file.
+            if plan.needs_remote_manifest:
+                continue
         plan = _filter_plan_to_window(plan, start_ns=start, end_ns=end)
         if not plan.actions:
             continue
@@ -126,7 +129,8 @@ def _publish(plan, catalog, store, rclone_bin):
         if destination not in previous:
             return run_checked([*argv, "--immutable", "--checksum"])
         try:
-            current = json.loads(run_checked([rclone_bin, "cat", destination]).stdout)
+            text = run_checked([rclone_bin, "cat", destination]).stdout
+            current = json.loads(text) if text else None
         except subprocess.CalledProcessError as exc:
             if exc.returncode not in (3, 4):
                 raise

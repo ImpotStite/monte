@@ -155,9 +155,21 @@ def staged_remote_upload(
     runner(raw_ssh_argv(with_cleanup(install, cleanup)))
 
 
-def run_checked(argv: list[str]) -> subprocess.CompletedProcess[str]:
-    """Run `argv` capturing text output; raise CalledProcessError on failure."""
-    return subprocess.run(argv, text=True, capture_output=True, check=True)
+class CommandError(subprocess.CalledProcessError):
+    """A failed command, shown with what it printed on stderr."""
+
+    def __str__(self) -> str:
+        return "\n".join(filter(None, (super().__str__(), (self.stderr or "").strip())))
+
+
+def run_checked(
+    argv: list[str], *, env: Mapping[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run `argv` capturing text output; raise CommandError on failure."""
+    result = subprocess.run(argv, text=True, capture_output=True, check=False, env=env)
+    if result.returncode:
+        raise CommandError(result.returncode, argv, result.stdout, result.stderr)
+    return result
 
 
 def run_labelled(

@@ -35,8 +35,24 @@ function initialListParam(name) {
   return raw.split(",").map(v => String(v || "").trim().toUpperCase()).filter(Boolean);
 }
 const LOG_LINE_LIMIT = 2000;
-// Every venue that reports a transaction hash is on Monad mainnet.
-const TX_EXPLORER_URL = "https://monadvision.com/tx/";
+// Gas token and explorers by EVM chain ID.
+const CHAINS = {
+  1: { gas: "ETH", address: "https://etherscan.io/address/", tx: "https://etherscan.io/tx/" },
+  137: { gas: "POL", address: "https://polygonscan.com/address/", tx: "https://polygonscan.com/tx/" },
+  143: { gas: "MON", address: "https://monadscan.com/address/", tx: "https://monadvision.com/tx/" },
+  999: { gas: "HYPE", address: "https://hyperevmscan.io/address/", tx: "https://hyperevmscan.io/tx/" },
+  8453: { gas: "ETH", address: "https://basescan.org/address/", tx: "https://basescan.org/tx/" },
+  42161: { gas: "ETH", address: "https://arbiscan.io/address/", tx: "https://arbiscan.io/tx/" },
+  99901: { gas: "HYPE" },
+};
+// Venues whose instrument IDs carry no chain ID.
+const VENUE_CHAINS = { KURU2: 143, CRYSTAL: 143, HELLOTRADE: 143, TRAVIX: 143, POLYMARKET: 137 };
+
+/// The chain an instrument such as UNIV3.8453.ETHUSDC_500 trades on.
+function instrumentChain(instrument) {
+  const [venue, chainId] = String(instrument ?? "").split(".");
+  return CHAINS[VENUE_CHAINS[venue] ?? chainId] ?? { gas: "Native" };
+}
 const books = new Map();
 const fairValueMidpointEmas = new Map();
 const FAIR_VALUE_MIDPOINT_HALF_LIFE_MS = 10000;
@@ -923,7 +939,7 @@ function renderStrategyRow(strategy) {
   const pnl = Number(strategy.pnl);
   const pnlClass = !Number.isFinite(pnl) || pnl === 0 ? "" : pnl > 0 ? " pnl-positive" : " pnl-negative";
   const fairValue = strategy.pnl_mark_valid
-    ? escapeHtml(formatMaybeNumber(strategy.fair_value))
+    ? escapeHtml(formatMaybePrice(strategy.fair_value))
     : `<span class="muted" title="PnL mark invalid">invalid</span>`;
   // Staleness and gaps always hold the strategy. Only required books
   // can hold it while crossed or unseeded. Older publishers require all books.
@@ -1040,10 +1056,11 @@ function renderWallet(wallet) {
   if (!wallet || !wallet.address) {
     return '<div class="wallet-risk muted">Wallet information unavailable</div>';
   }
+  const chain = instrumentChain(wallet.instrument);
   // Exchanges report an account label rather than an on-chain address.
   const address = escapeHtml(wallet.address);
-  const account = /^0x[0-9a-fA-F]{40}$/.test(wallet.address)
-    ? `<a class="wallet-address" href="https://monadscan.com/address/${address}" target="_blank" rel="noopener noreferrer">${address}</a>`
+  const account = chain.address && /^0x[0-9a-fA-F]{40}$/.test(wallet.address)
+    ? `<a class="wallet-address" href="${chain.address}${address}" target="_blank" rel="noopener noreferrer">${address}</a>`
     : `<span class="metric-value">${address}</span>`;
   const sampled = Number(wallet.updated_unix_ms);
   const stale = !sampled || currentViewerUnixMs() - sampled > 90000;
@@ -1062,7 +1079,7 @@ function renderWallet(wallet) {
       <span class="metric-value">${unavailable || !Number.isFinite(wallet.deposit_value.amount) ? "unavailable" : escapeHtml(formatMaybeNumber(wallet.deposit_value.amount))}</span>
     </div>` : ""}
     ${wallet.native_balance != null ? `<div class="metric">
-      <span class="metric-label">MON balance (gas)</span>
+      <span class="metric-label">${chain.gas} balance (gas)</span>
       <span class="metric-value">${unavailable ? "unavailable" : escapeHtml(formatMaybeNumber(wallet.native_balance))}</span>
     </div>` : ""}
     <span class="muted wallet-update">${unavailable ? (sampled ? "Balances unavailable · last update " + new Date(sampled).toISOString() : wallet.error ? "Balances unavailable" : "Waiting for balances")
@@ -1076,7 +1093,7 @@ function renderStrategyDetailRow(strategy, draft, telemetry, busy) {
     <td>${escapeHtml(actor.actor_id)}</td>
     <td>${escapeHtml(actor.instrument)}</td>
     <td>${escapeHtml(actor.valuation)}</td>
-    <td>${actor.fair_value_is_valid ? formatMaybeNumber(actor.fair_value_number) : "invalid"}</td>
+    <td>${actor.fair_value_is_valid ? formatMaybePrice(actor.fair_value_number) : "invalid"}</td>
   </tr>`).join("");
   return `<tr class="strategy-detail-row">
     <td colspan="${STRATEGY_GRID_COLUMNS}">
@@ -1466,13 +1483,14 @@ function renderLogLine(line) {
   ].filter(Boolean).join("\n");
   const classes = `log-line log-${escapeHtml(line.level)}${kindClass ? ` ${kindClass}` : ""}`;
   return `<div class="${classes}"${title ? ` title="${escapeHtml(title)}"` : ""}>
-    <span class="log-time">${escapeHtml(formatLogTime(line.timestamp_ns))}</span><span class="log-text">${escapeHtml(line.text)}</span>${renderLogTx(line.transaction_hash)}
+    <span class="log-time">${escapeHtml(formatLogTime(line.timestamp_ns))}</span><span class="log-text">${escapeHtml(line.text)}</span>${renderLogTx(line.transaction_hash, line.instrument)}
   </div>`;
 }
 
-function renderLogTx(hash) {
-  if (!/^0x[0-9a-fA-F]{64}$/.test(hash ?? "")) return `<span class="log-tx"></span>`;
-  return `<a class="log-tx" href="${TX_EXPLORER_URL}${hash}" target="_blank" rel="noopener noreferrer">${hash.slice(0, 10)}…</a>`;
+function renderLogTx(hash, instrument) {
+  const explorer = instrumentChain(instrument).tx;
+  if (!explorer || !/^0x[0-9a-fA-F]{64}$/.test(hash ?? "")) return `<span class="log-tx"></span>`;
+  return `<a class="log-tx" href="${explorer}${hash}" target="_blank" rel="noopener noreferrer">${hash.slice(0, 10)}…</a>`;
 }
 
 function formatLogTime(timestampNs) {
@@ -1591,6 +1609,7 @@ async function sendStrategyControl(strategyId, payload) {
   strategyControlBusy.add(strategyId);
   renderStrategyPanel();
   const appliedFields = strategyControlFieldsForPayload(payload);
+  let accepted = false;
   try {
     const headers = { "Content-Type": "application/json" };
     if (viewerControlToken) {
@@ -1606,7 +1625,8 @@ async function sendStrategyControl(strategyId, payload) {
       body.status.received_unix_ms = currentViewerUnixMs();
       strategies.set(body.status.strategy_id, body.status);
     }
-    if (!response.ok || !body.accepted) {
+    accepted = response.ok && body.accepted;
+    if (!accepted) {
       window.alert(body.message || "strategy control rejected");
     } else {
       clearStrategyDraftDirtyFields(strategyId, appliedFields);
@@ -1618,6 +1638,15 @@ async function sendStrategyControl(strategyId, payload) {
     window.alert(String(error));
   } finally {
     strategyControlBusy.delete(strategyId);
+    if (!accepted && payload.command === "set_mode") {
+      // The menu only sends when its value changes, so it has to go back to
+      // the strategy's own mode before the same one can be picked again.
+      clearStrategyDraftDirtyFields(strategyId, ["mode"]);
+      syncStrategyDraft(strategies.get(strategyId));
+      // In place, because a redraw waits while any input has the focus.
+      const menu = els.strategyPanel.querySelector(`select[data-strategy-id="${CSS.escape(strategyId)}"]`);
+      if (menu) menu.value = draftForStrategy(strategyId).mode;
+    }
     render();
   }
 }
@@ -2264,6 +2293,10 @@ function formatPrice(value) {
   return formatNumber(value, priceDecimals(value));
 }
 
+function formatMaybePrice(value) {
+  return value == null ? "" : formatPrice(value);
+}
+
 function formatQuantity(value) {
   return formatNumber(value, quantityDecimals(value));
 }
@@ -2321,7 +2354,8 @@ function priceDecimals(value) {
   const abs = Math.abs(Number(value));
   if (abs >= 1000) return 2;
   if (abs >= 1) return 5;
-  return 8;
+  // At least five significant digits, so neighbouring ticks stay apart.
+  return abs > 0 ? Math.min(20, Math.max(8, 4 - Math.floor(Math.log10(abs)))) : 8;
 }
 
 function quantityDecimals(value) {

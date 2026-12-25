@@ -246,9 +246,9 @@ function renderNotionalPriceChart(container, rows, start, end) {
       <rect class="hover-area" x="${left}" y="${top}" width="${plotWidth}" height="${plotHeight}" fill="transparent" tabindex="0" role="slider" aria-label="Notional and price ${bucketHours}-hour period; use arrow keys" aria-valuemin="0" aria-valuemax="${count - 1}" aria-valuenow="0"/>
     </svg></div><div class="chart-tooltip" role="tooltip" hidden></div>`;
   container.append(card);
-  const fmt = (value, decimals) => value == null ? 'No data' : new Intl.NumberFormat(undefined, { maximumFractionDigits: decimals }).format(value);
+  const fmt = (value, digits) => value == null ? 'No data' : new Intl.NumberFormat(undefined, digits).format(value);
   attachHourlyChartTooltip(card, count, x, left, plotWidth, hour => {
     const row = buckets[hour];
-    return `${label(hour)}\nNotional traded: ${fmt(row?.notional, 2)}\n${priceLabel}: ${fmt(row?.start_price, 8)}`;
+    return `${label(hour)}\nNotional traded: ${fmt(row?.notional, { maximumFractionDigits: 2 })}\n${priceLabel}: ${fmt(row?.start_price, { maximumSignificantDigits: 12 })}`;
   }, true);
 }

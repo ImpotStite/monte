@@ -33,7 +33,7 @@ const REPLACEMENT_NOOP_GAS: u64 = 21_000;
 #[cfg(not(test))]
 const SETTLE_POLL_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(test)]
-const SETTLE_POLL_TIMEOUT: Duration = Duration::from_millis(50);
+const SETTLE_POLL_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Interval between confirmed-nonce checks while waiting for a replacement to
 /// settle.

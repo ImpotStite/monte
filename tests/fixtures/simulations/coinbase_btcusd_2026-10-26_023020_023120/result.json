@@ -1,6 +1,5 @@
 {
   "closed_usd": -109.84186730599792,
-  "num_actions": 147,
   "instr_stats": {
     "COINBASE.BTCUSD": {
       "aggr_volume": 0.0,
@@ -19,5 +18,7 @@
       "volume": 0.013314610000000004
     }
   },
+  "max_drawdown": 5.307826744497945,
+  "num_actions": 147,
   "pnl": -5.30755724944791
 }

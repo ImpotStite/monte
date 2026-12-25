@@ -57,6 +57,7 @@ pub(crate) struct Kuru2Relay {
     chain_id: u64,
     account_id: u64,
     market: [u8; 20],
+    account_core: String,
     /// The account root's authorization epoch every intent binds. A signer
     /// grant or revocation advances it, after which intents revert with
     /// `StaleAuthorizationEpoch` until the venue restarts.
@@ -132,6 +133,7 @@ impl Kuru2Relay {
             chain_id: tx_client.chain_id,
             account_id: context.account_id,
             market: parse_evm_address("market", &context.market_address)?,
+            account_core: core.account_core,
             auth_nonce,
             last_nonce: u64::try_from(last_nonce).unwrap_or(u64::MAX),
             deadline,
@@ -148,14 +150,25 @@ impl Kuru2Relay {
     }
 
     /// This key's session for the shutdown sweep, on a gate of its own, with
-    /// nonces after `after_nonce`, the last the send workers signed.
-    pub(super) fn for_sweep(&self, after_nonce: u64) -> Self {
+    /// nonces after `after_nonce`, the last the send workers signed, and the
+    /// authorization epoch read again: a grant or revocation may be what
+    /// stopped the run.
+    pub(super) fn for_sweep(
+        &self,
+        rpc: &JsonRpc,
+        after_nonce: u64,
+    ) -> Result<Self, KuruClientError> {
+        let core = AccountCoreReader {
+            rpc,
+            account_core: self.account_core.clone(),
+        };
         let mut relay = self.clone();
+        relay.auth_nonce = core.authorization_epoch(relay.account_id)?;
         relay.gate = SigningGate::default();
         relay.last_nonce = relay.last_nonce.max(after_nonce);
         relay.signed = None;
         relay.superseded.clear();
-        relay
+        Ok(relay)
     }
 
     pub(crate) fn wallet(&self) -> String {
@@ -967,6 +980,7 @@ impl Kuru2Relay {
             // The KURU2 tests' market.
             market: parse_evm_address("market", "0xc9de998e272d59a19cea3783c8dd44f87a86405d")
                 .unwrap(),
+            account_core: "0x264123a9b96cc1193944cc25c188f1bd3dfa670e".to_owned(),
             auth_nonce,
             last_nonce,
             deadline: DEFAULT_DEADLINE,

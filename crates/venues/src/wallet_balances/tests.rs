@@ -151,6 +151,22 @@ fn lighter_reads_collateral_and_the_signed_position() {
 }
 
 #[test]
+fn an_aftermath_account_is_a_sui_object_not_an_evm_address() {
+    let account = format!("0x{}", "7a".repeat(32));
+    let source = || {
+        BalanceSource::AftermathPerps(crate::aftermath_perps::balances::AftermathBalanceSource {
+            api_url: "http://x".into(),
+            graphql_url: "http://x".into(),
+            account_object_id: account.clone(),
+            market_id: format!("0x{}", "11".repeat(32)),
+            instrument: "AFPERPS.BTCUSDCP".into(),
+        })
+    };
+    assert!(BalanceReader::new(source(), account.clone(), None).is_ok());
+    assert!(BalanceReader::new(source(), " ".into(), None).is_err());
+}
+
+#[test]
 fn crystal_deposits_include_locked_tokens_without_reading_wallet_balances() {
     let owner = "0x1111111111111111111111111111111111111111";
     let router = "0x2222222222222222222222222222222222222222";

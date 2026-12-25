@@ -1,6 +1,5 @@
 {
   "closed_usd": -149.0461273,
-  "num_actions": 31,
   "instr_stats": {
     "HYPERLIQUID.MONUSDCP": {
       "aggr_volume": 0.0,
@@ -35,5 +34,7 @@
       "volume": 22000.0
     }
   },
+  "max_drawdown": 0.0744073000000185,
+  "num_actions": 31,
   "pnl": -0.06612730000000511
 }

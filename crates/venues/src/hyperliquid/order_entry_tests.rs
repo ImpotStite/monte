@@ -3269,9 +3269,28 @@ fn spawn(
         RecoveryLimits {
             reconnect: Duration::from_secs(2),
             settle,
-            poll: Duration::from_millis(10),
+            // Also the timeout of each recovery request, so leave the mock
+            // time to answer on a busy machine.
+            poll: Duration::from_millis(100),
         },
     )
+}
+
+// Recovery also uses the poll interval as the timeout for each REST request.
+// Give the mock time to deliver its one nonempty snapshot and each cancel
+// before the next sweep, even when other tests are running.
+fn spawn_for_sweep_test(socket: &MockSocket, api: &MockApi) -> crate::worker::WorkerVenue {
+    let config = live_config(socket, api);
+    let signer = HyperliquidSigner::new(KEY, config.mainnet).unwrap();
+    spawn_live_venue_with(
+        config,
+        signer,
+        RecoveryLimits {
+            poll: Duration::from_millis(200),
+            ..TEST_RECOVERY_LIMITS
+        },
+    )
+    .unwrap()
 }
 
 fn wait_unhealthy(venue: &mut impl ExecutionVenue) -> String {
@@ -3293,6 +3312,11 @@ fn trading_with_a_partial_fill(
     settle: Duration,
 ) -> (crate::worker::WorkerVenue, Cloid) {
     let mut venue = spawn(live_config(socket, api), settle).unwrap();
+    let cloid = partially_fill_order(&mut venue, socket);
+    (venue, cloid)
+}
+
+fn partially_fill_order(venue: &mut crate::worker::WorkerVenue, socket: &MockSocket) -> Cloid {
     venue
         .submit(submit("o1", Side::Buy, 60_000.0, 0.003))
         .unwrap();
@@ -3301,12 +3325,12 @@ fn trading_with_a_partial_fill(
     let cloid = Cloid::from_str_radix(&cloid[2..], 16).unwrap();
     socket.send(reply(&post, json!([{"resting": {"oid": 77}}])));
     socket.send(fills(vec![fill_json(77, 1, "B", "0.001", false)]));
-    let events = wait_for_events(&mut venue, |events| events.len() >= 2);
+    let events = wait_for_events(venue, |events| events.len() >= 2);
     assert!(matches!(
         events.as_slice(),
         [OrderEvent::Accepted { .. }, OrderEvent::Filled { quantity, .. }] if *quantity == 0.001
     ));
-    (venue, cloid)
+    cloid
 }
 
 #[test]
@@ -3612,7 +3636,8 @@ fn slow_settlement_leaves_time_for_position_retry() {
 fn position_throttle_does_not_skip_a_pending_sweep() {
     let socket = MockSocket::start();
     let api = MockApi::start();
-    let (mut venue, o1) = trading_with_a_partial_fill(&socket, &api, Duration::from_secs(2));
+    let mut venue = spawn_for_sweep_test(&socket, &api);
+    let o1 = partially_fill_order(&mut venue, &socket);
     api.expect_action("scheduleCancel");
     let status = update(o1, 77, "canceled", "0.003", "0.002")["data"][0].clone();
     api.replies("orderStatus", vec![
@@ -3643,7 +3668,7 @@ fn canceled_untracked(oid: u64) -> Value {
 fn idle_reconnect_sweeps_untracked_orders_and_requires_a_fresh_empty_book() {
     let socket = MockSocket::start();
     let api = MockApi::start();
-    let mut venue = spawn(live_config(&socket, &api), Duration::from_secs(2)).unwrap();
+    let mut venue = spawn_for_sweep_test(&socket, &api);
     api.expect_action("scheduleCancel");
     let snapshots = api.route_count("openOrders");
     api.replies("openOrders", vec![json!([{"coin":"BTC", "oid":900}]), json!([])]);
@@ -3754,7 +3779,7 @@ fn accounted_partial_gtc_cancel_survives_late_opens_in_either_order() {
 fn pending_rest_cancel_retries_even_when_local_placement_never_resolves() {
     let socket = MockSocket::missing_order();
     let api = MockApi::start();
-    let mut venue = spawn(live_config(&socket, &api), Duration::from_millis(300)).unwrap();
+    let mut venue = spawn_for_sweep_test(&socket, &api);
     api.expect_action("scheduleCancel");
     venue
         .submit(submit("prior", Side::Buy, 60_000., 0.001))
@@ -6750,7 +6775,8 @@ fn stalled_status_and_position_reads_keep_sweeping() {
     for route in ["orderStatus", "clearinghouseState"] {
         let socket = MockSocket::start();
         let api = MockApi::start();
-        let (mut venue, o1) = trading_with_a_partial_fill(&socket, &api, Duration::from_secs(2));
+        let mut venue = spawn_for_sweep_test(&socket, &api);
+        let o1 = partially_fill_order(&mut venue, &socket);
         api.expect_action("scheduleCancel");
         let status = update(o1, 77, "canceled", "0.003", "0.002")["data"][0].clone();
         api.replies(

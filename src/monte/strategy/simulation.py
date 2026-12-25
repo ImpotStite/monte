@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import KW_ONLY, dataclass, field
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -28,8 +29,11 @@ class SimulatorConfig:
     # Reject old positional modify delays instead of shifting them into fill delta.
     _: KW_ONLY
     fill_delta_vs_md_ms: int = 0
-    # On a level venue, the share of a level's cancel that was ahead of an
-    # order is (ahead / level) ** exponent; None keeps the simulator's 2.
+    # Level venue queue cancellation allocation model: "power" (default) or
+    # "risk_averse". None keeps the simulator default ("power").
+    level_queue_model: Literal["power", "risk_averse"] | None = None
+    # On a level venue, the exponent k used by "power" ((ahead / level) ** k);
+    # None keeps the simulator default (2).
     level_cancel_ahead_exponent: float | None = None
     # "receive" matches on the recorder's receive time, as the strategy runs.
     # "venue" matches on the venue's own time on each update: request
@@ -72,6 +76,30 @@ class SimulatorConfig:
                 "(formerly submit_latency_to_md_ms) or both alo_submit_latency_ms and "
                 "non_alo_submit_latency_ms, without mixing the two forms"
             )
+        if self.level_queue_model is not None and self.level_queue_model not in (
+            "power",
+            "risk_averse",
+        ):
+            raise ValueError(
+                f"{self.instrument}: unknown level_queue_model {self.level_queue_model!r}; "
+                "expected 'power' or 'risk_averse'"
+            )
+        if self.level_cancel_ahead_exponent is not None:
+            if (
+                isinstance(self.level_cancel_ahead_exponent, bool)
+                or not isinstance(self.level_cancel_ahead_exponent, (int, float))
+                or not math.isfinite(self.level_cancel_ahead_exponent)
+                or self.level_cancel_ahead_exponent <= 0
+            ):
+                raise ValueError(
+                    f"{self.instrument}: level_cancel_ahead_exponent must be positive and finite; "
+                    f"got {self.level_cancel_ahead_exponent!r}"
+                )
+            if self.level_queue_model == "risk_averse":
+                raise ValueError(
+                    f"{self.instrument}: level_cancel_ahead_exponent cannot be set when "
+                    "level_queue_model is 'risk_averse'"
+                )
 
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
@@ -86,6 +114,8 @@ class SimulatorConfig:
             value = getattr(self, name)
             if value is not None:
                 payload[name] = value
+        if self.level_queue_model is not None:
+            payload["level_queue_model"] = self.level_queue_model
         if self.level_cancel_ahead_exponent is not None:
             payload["level_cancel_ahead_exponent"] = self.level_cancel_ahead_exponent
         if self.clock != "receive":
@@ -311,6 +341,7 @@ class StrategySimulationBatch:
     #: ``yield_fee_rate`` of the interest for Pendle (default 0.05).
     include_yield: bool = False
     yield_fee_rate: float | None = None
+    include_markouts: bool = False
 
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
@@ -334,6 +365,8 @@ class StrategySimulationBatch:
             payload["include_yield"] = True
             if self.yield_fee_rate is not None:
                 payload["yield_fee_rate"] = self.yield_fee_rate
+        if self.include_markouts:
+            payload["include_markouts"] = True
         _add_simulator_payload(payload, self.simulator)
         if self.init_ns is not None:
             payload["init_ns"] = self.init_ns
@@ -451,6 +484,7 @@ class StrategySimulation:
     #: ``yield_fee_rate`` of the interest for Pendle (default 0.05).
     include_yield: bool = False
     yield_fee_rate: float | None = None
+    include_markouts: bool = False
 
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
@@ -475,6 +509,8 @@ class StrategySimulation:
             payload["include_yield"] = True
             if self.yield_fee_rate is not None:
                 payload["yield_fee_rate"] = self.yield_fee_rate
+        if self.include_markouts:
+            payload["include_markouts"] = True
         _add_simulator_payload(payload, self.simulator)
         if self.init_ns is not None:
             payload["init_ns"] = self.init_ns

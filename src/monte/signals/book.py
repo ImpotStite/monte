@@ -375,6 +375,66 @@ class PriceForRestingQuantity(Signal):
 
 
 @dataclass(frozen=True)
+class BookActivityImpulse(Signal):
+    """Packet additions and cancellations with equal weight for each tracked price."""
+
+    _METRICS = frozenset({
+        "gross_add", "gross_cancel", "net_liquidity",
+        "bid_add", "ask_add", "bid_cancel", "ask_cancel",
+    })
+
+    def __init__(
+        self,
+        instrument: str,
+        *,
+        metric: str = "gross_cancel",
+        levels: int = 3,
+        unit: str = "normalized",
+        passive_only: bool = True,
+    ) -> None:
+        if not isinstance(instrument, str) or not instrument.strip():
+            raise ValueError("instrument must be a non-empty string")
+        if not isinstance(metric, str) or metric not in self._METRICS:
+            raise ValueError(f"metric must be one of {sorted(self._METRICS)}")
+        if isinstance(levels, bool) or not isinstance(levels, int) or not 1 <= levels <= 20:
+            raise ValueError("levels must be an integer between 1 and 20")
+        if unit not in ("normalized", "base", "notional"):
+            raise ValueError("unit must be normalized, base, or notional")
+        if not isinstance(passive_only, bool):
+            raise ValueError("passive_only must be a bool")
+        super().__init__(
+            name="BookActivityImpulse",
+            params={
+                "instrument": instrument.strip(),
+                "metric": metric,
+                "levels": levels,
+                "unit": unit,
+                "passive_only": passive_only,
+            },
+        )
+
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def metric(self) -> str:
+        return str(self.params["metric"])
+
+    @property
+    def levels(self) -> int:
+        return int(self.params["levels"])
+
+    @property
+    def unit(self) -> str:
+        return str(self.params["unit"])
+
+    @property
+    def passive_only(self) -> bool:
+        return bool(self.params["passive_only"])
+
+
+@dataclass(frozen=True)
 class PassiveOFIImpulse(Signal):
     """Packet-level impulse measuring passive (non-trade) order flow imbalance."""
 
@@ -494,6 +554,7 @@ class PassiveOFIImpulse(Signal):
 
 
 __all__ = [
+    "BookActivityImpulse",
     "BookField",
     "Microprice",
     "Midpoint",

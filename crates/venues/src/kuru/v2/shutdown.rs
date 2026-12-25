@@ -126,7 +126,7 @@ impl Kuru2Sweep {
         // has every block up to it: anchor the slot reads to a finalized block
         // stamped strictly after the latest signed deadline.
         let (anchor, _) = finalized_block_past(&self.client.rpc, latest_deadline, catch_up)?;
-        self.client.kuru2_relays = vec![self.relay.for_sweep(latest_nonce)];
+        self.client.kuru2_relays = vec![self.relay.for_sweep(&self.client.rpc, latest_nonce)?];
         cancel_kuru2_resting_slots(&mut self.client, context, "shutdown", Some(anchor))
     }
 }
@@ -220,10 +220,12 @@ mod tests {
     #[test]
     fn the_shutdown_sweep_pins_slot_reads_to_a_finalized_block_past_the_deadline() {
         let deadline = 1_000_000;
+        let epoch = ("eth_call", json!({"result": format!("0x{:064x}", 3)}));
         let mut script = vec![
             // Stamped at the deadline: an intent could still have run in it.
             finalized("0x74cc22a", deadline),
             finalized(ANCHOR, deadline + 1),
+            epoch,
         ];
         script.extend(empty_slot_reads());
         let (rpc_url, rpc_server) = mock_rpc(script);
@@ -237,7 +239,7 @@ mod tests {
         let params = rpc_server.join().unwrap();
         assert_eq!(params[0], json!(["finalized", false]));
         assert_eq!(params[1], json!(["finalized", false]));
-        for call in &params[2..] {
+        for call in &params[3..] {
             assert_eq!(call[1], ANCHOR);
         }
     }

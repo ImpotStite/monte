@@ -9,9 +9,8 @@
 //! - Recomputes whenever any dependency value or validity changes.
 //! - Supports numeric literals, variables, parentheses, `+`, `-`, `*`, `/`,
 //!   unary `-`, unary `!`, comparisons (`>`, `>=`, `<`, `<=`, `==`, `!=`), and
-//!   functions `min(...)`, `max(...)`, `exp(...)`, `abs(...)`, `clamp(...)`,
-//!   `ln(...)`, `sqrt(...)`, `pow(...)`, `sign(...)`, and
-//!   `if(condition, true_value, false_value)`.
+//!   scalar functions including lazy `if(condition, true_value, false_value)`.
+//!   See `docs/signals/expression.md` for the function list.
 //! - Comparisons emit `1.0` for true and `0.0` for false.
 //! - Unary `!` emits `1.0` when its input is `0.0`, otherwise `0.0`.
 //! - Is valid only when every referenced input signal needed for evaluation is
@@ -56,12 +55,27 @@ enum Function {
     Abs,
     Clamp,
     Ln,
+    Log1p,
+    Tanh,
     Sqrt,
     Pow,
     Sign,
     If,
     Floor,
     Mod,
+    Expm1,
+    Asinh,
+    Erf,
+    Erfc,
+    Sin,
+    Cos,
+    Atan,
+    Ceil,
+    Round,
+    Log2,
+    Sigmoid,
+    Softplus,
+    Hypot,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -228,6 +242,22 @@ impl Expr {
                     .map(|arg| arg.eval(ctx, dependencies))
                     .try_fold(f64::NEG_INFINITY, |best, value| Some(best.max(value?))),
                 Function::Exp => Some(libm::exp(args.first()?.eval(ctx, dependencies)?)),
+                Function::Expm1 => Some(libm::expm1(args.first()?.eval(ctx, dependencies)?)),
+                Function::Asinh => Some(libm::asinh(args.first()?.eval(ctx, dependencies)?)),
+                Function::Erf => Some(libm::erf(args.first()?.eval(ctx, dependencies)?)),
+                Function::Erfc => Some(libm::erfc(args.first()?.eval(ctx, dependencies)?)),
+                Function::Sin => Some(libm::sin(args.first()?.eval(ctx, dependencies)?)),
+                Function::Cos => Some(libm::cos(args.first()?.eval(ctx, dependencies)?)),
+                Function::Atan => Some(libm::atan(args.first()?.eval(ctx, dependencies)?)),
+                Function::Ceil => Some(libm::ceil(args.first()?.eval(ctx, dependencies)?)),
+                Function::Round => Some(libm::round(args.first()?.eval(ctx, dependencies)?)),
+                Function::Log2 => Some(libm::log2(args.first()?.eval(ctx, dependencies)?)),
+                Function::Sigmoid => Some(sigmoid(args.first()?.eval(ctx, dependencies)?)),
+                Function::Softplus => Some(softplus(args.first()?.eval(ctx, dependencies)?)),
+                Function::Hypot => Some(libm::hypot(
+                    args.first()?.eval(ctx, dependencies)?,
+                    args.get(1)?.eval(ctx, dependencies)?,
+                )),
                 Function::Abs => Some(args.first()?.eval(ctx, dependencies)?.abs()),
                 Function::Clamp => Some(clamp_value(
                     args.first()?.eval(ctx, dependencies)?,
@@ -235,6 +265,8 @@ impl Expr {
                     args.get(2)?.eval(ctx, dependencies)?,
                 )),
                 Function::Ln => Some(libm::log(args.first()?.eval(ctx, dependencies)?)),
+                Function::Log1p => Some(libm::log1p(args.first()?.eval(ctx, dependencies)?)),
+                Function::Tanh => Some(libm::tanh(args.first()?.eval(ctx, dependencies)?)),
                 Function::Sqrt => Some(args.first()?.eval(ctx, dependencies)?.sqrt()),
                 Function::Pow => Some(libm::pow(
                     args.first()?.eval(ctx, dependencies)?,
@@ -281,6 +313,20 @@ impl Expr {
             Self::Function { args, .. } => args.iter().filter_map(Self::max_var_index).max(),
         }
     }
+}
+
+// Keep the exponent nonpositive so both transforms stay finite for large inputs.
+fn sigmoid(x: f64) -> f64 {
+    let e = libm::exp(-x.abs());
+    if x >= 0.0 {
+        1.0 / (1.0 + e)
+    } else {
+        e / (1.0 + e)
+    }
+}
+
+fn softplus(x: f64) -> f64 {
+    x.max(0.0) + libm::log1p(libm::exp(-x.abs()))
 }
 
 fn clamp_value(value: f64, min: f64, max: f64) -> f64 {
@@ -615,12 +661,27 @@ impl Parser {
             "abs" => Function::Abs,
             "clamp" => Function::Clamp,
             "ln" => Function::Ln,
+            "log1p" => Function::Log1p,
+            "tanh" => Function::Tanh,
             "sqrt" => Function::Sqrt,
             "pow" => Function::Pow,
             "sign" => Function::Sign,
             "if" => Function::If,
             "floor" => Function::Floor,
             "mod" => Function::Mod,
+            "expm1" => Function::Expm1,
+            "asinh" => Function::Asinh,
+            "erf" => Function::Erf,
+            "erfc" => Function::Erfc,
+            "sin" => Function::Sin,
+            "cos" => Function::Cos,
+            "atan" => Function::Atan,
+            "ceil" => Function::Ceil,
+            "round" => Function::Round,
+            "log2" => Function::Log2,
+            "sigmoid" => Function::Sigmoid,
+            "softplus" => Function::Softplus,
+            "hypot" => Function::Hypot,
             _ => return Err(format!("unknown function {ident}")),
         };
         self.expect_lparen()?;
@@ -641,36 +702,20 @@ impl Parser {
             }
         }
 
-        match function {
-            Function::Min | Function::Max if args.is_empty() => {
-                Err(format!("{ident} requires at least one argument"))
+        let error = match function {
+            Function::Min | Function::Max => args.is_empty().then_some("at least one argument"),
+            Function::Clamp | Function::If => {
+                (args.len() != 3).then_some("exactly three arguments")
             }
-            Function::Exp if args.len() != 1 => Err("exp requires exactly one argument".to_owned()),
-            Function::Abs if args.len() != 1 => Err("abs requires exactly one argument".to_owned()),
-            Function::Clamp if args.len() != 3 => {
-                Err("clamp requires exactly three arguments".to_owned())
+            Function::Pow | Function::Mod | Function::Hypot => {
+                (args.len() != 2).then_some("exactly two arguments")
             }
-            Function::Ln if args.len() != 1 => Err("ln requires exactly one argument".to_owned()),
-            Function::Sqrt if args.len() != 1 => {
-                Err("sqrt requires exactly one argument".to_owned())
-            }
-            Function::Pow if args.len() != 2 => {
-                Err("pow requires exactly two arguments".to_owned())
-            }
-            Function::Sign if args.len() != 1 => {
-                Err("sign requires exactly one argument".to_owned())
-            }
-            Function::If if args.len() != 3 => {
-                Err("if requires exactly three arguments".to_owned())
-            }
-            Function::Floor if args.len() != 1 => {
-                Err("floor requires exactly one argument".to_owned())
-            }
-            Function::Mod if args.len() != 2 => {
-                Err("mod requires exactly two arguments".to_owned())
-            }
-            _ => Ok(Expr::Function { function, args }),
+            _ => (args.len() != 1).then_some("exactly one argument"),
+        };
+        if let Some(expected) = error {
+            return Err(format!("{ident} requires {expected}"));
         }
+        Ok(Expr::Function { function, args })
     }
 
     fn parse_compare_op(&mut self) -> Option<CompareOp> {

@@ -54,14 +54,13 @@ def _sample_xgb_json(
     if num_parallel_tree is not None:
         gbtree_model["gbtree_model_param"] = {"num_parallel_tree": str(num_parallel_tree)}
 
+    booster: dict = {"name": booster_name, "model": gbtree_model}
     if booster_name == "dart":
-        # Real XGBoost DART JSON nests GBTree as `model.gbtree = {"name": "gbtree", "model": {...}}`.
-        gb_model: dict = {
+        booster = {
+            "name": "dart",
             "gbtree": {"name": "gbtree", "model": gbtree_model},
             "weight_drop": weight_drop if weight_drop is not None else [1.0] * len(trees),
         }
-    else:
-        gb_model = gbtree_model
 
     learner: dict = {
         "feature_names": feature_names if feature_names is not None else ["f_a", "f_unused", "f_c"],
@@ -72,10 +71,7 @@ def _sample_xgb_json(
             "num_target": str(num_target),
         },
         "objective": {"name": objective},
-        "gradient_booster": {
-            "name": booster_name,
-            "model": gb_model,
-        },
+        "gradient_booster": booster,
     }
     if attributes is not None:
         learner["attributes"] = attributes
@@ -232,6 +228,20 @@ class XgboostFittingTests(unittest.TestCase):
         self.assertEqual(dart.trees[0]["split_conditions"], [0.1, -0.125, 1.5, 0.25, 0.625])
         # Tree 1 leaves scaled by 2.0.
         self.assertEqual(dart.trees[1]["split_conditions"], [0.0, -0.2, 0.4])
+
+    def test_dropout_weights_scale_leaves_in_gbtree_models(self) -> None:
+        features = {"f_a": Constant(1.0), "f_unused": Constant(2.0), "f_c": Constant(3.0)}
+        for version in ("3.3", "3.4"):
+            with self.subTest(xgboost=version):
+                payload = _sample_xgb_json()
+                booster = payload["learner"]["gradient_booster"]
+                weights_owner = booster if version == "3.3" else booster["model"]
+                weights_owner["weight_drop"] = [0.5, 2.0]
+                sig = xgboost_to_signal(payload, features)
+                self.assertEqual(
+                    [tree["split_conditions"] for tree in sig.trees],
+                    [[0.1, -0.125, 1.5, 0.25, 0.625], [0.0, -0.2, 0.4]],
+                )
 
     def test_early_stopping_best_iteration_and_iteration_range(self) -> None:
         features = {"f_a": Constant(1.0), "f_unused": Constant(2.0), "f_c": Constant(3.0)}

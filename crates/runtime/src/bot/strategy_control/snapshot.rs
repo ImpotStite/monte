@@ -8,7 +8,7 @@ use monte_strategy::{StrategyEngine, StrategyMetrics, StrategyMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-use super::markouts::{FillMarkouts, StrategyMarkoutSnapshot};
+use crate::markouts::{FillMarkouts, StrategyMarkoutSnapshot};
 
 #[derive(Clone, Debug)]
 pub(crate) struct StrategyStatusContext {

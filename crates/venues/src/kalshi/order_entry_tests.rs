@@ -59,6 +59,9 @@ struct FakeState {
     fill_pages: usize,
     /// Reads that answer 503 the next time they are asked for.
     failing_reads: Vec<&'static str>,
+    fill_read_delays: std::collections::VecDeque<Duration>,
+    close_ws_after_fills_status: Option<u16>,
+    on_nonempty_listing: Option<fn(&mut FakeState)>,
     paths: Vec<String>,
 }
 
@@ -88,6 +91,9 @@ impl FakeState {
             listing_hidden_until: None,
             fill_pages: 0,
             failing_reads: Vec::new(),
+            fill_read_delays: Default::default(),
+            close_ws_after_fills_status: None,
+            on_nonempty_listing: None,
             paths: Vec::new(),
         }
     }
@@ -252,7 +258,24 @@ async fn handle_http(stream: &mut tokio::net::TcpStream, state: Arc<Mutex<FakeSt
         state.lock().unwrap().signed_requests += 1;
     }
 
+    if path.ends_with("/fills") {
+        let delay = state.lock().unwrap().fill_read_delays.pop_front();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
+    }
     let (status, resp_body) = route_http(method, path, body_str, &state);
+    if resp_body["orders"]
+        .as_array()
+        .is_some_and(|orders| !orders.is_empty())
+    {
+        let hook = state.lock().unwrap().on_nonempty_listing.take();
+        if let Some(hook) = hook {
+            hook(&mut state.lock().unwrap());
+            // Let the WS task deliver the frame before the listing returns.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
     let body_bytes = resp_body.to_string();
     let reply = format!(
         "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -260,6 +283,12 @@ async fn handle_http(stream: &mut tokio::net::TcpStream, state: Arc<Mutex<FakeSt
         body_bytes
     );
     let _ = stream.write_all(reply.as_bytes()).await;
+    if path.ends_with("/fills") {
+        let mut st = state.lock().unwrap();
+        if st.close_ws_after_fills_status == Some(status) {
+            st.ws_tx.take().unwrap().send(Message::Close(None)).unwrap();
+        }
+    }
 }
 
 fn route_http(
@@ -1190,6 +1219,184 @@ fn reconnect_binds_a_fully_executed_create_from_order_details() {
     assert!(matches!(&events[..], [OrderEvent::Accepted { .. },
         OrderEvent::Filled { internal_order_id, left_book: true, .. }
     ] if internal_order_id.as_str() == "p1"));
+    venue.check_health().unwrap();
+}
+
+fn check_failed_recovery(
+    configure: impl FnOnce(&mut FakeState),
+    limit: Duration,
+    reason: &str,
+    expected_fill_reads: usize,
+) {
+    let ticker = "KXTEST-26DEC";
+    let server = FakeKalshiServer::start(FakeState::new(KalshiCategory::Event, ticker));
+    let cfg = test_config(&server, KalshiCategory::Event, ticker);
+    let (mut venue, _) = connect_kalshi_live_venue(cfg).unwrap();
+    venue
+        .submit(make_submit(
+            "o1",
+            "KALSHI.KXTEST-26DEC",
+            Side::Buy,
+            0.55,
+            1.0,
+            true,
+        ))
+        .unwrap();
+    drain_until(&mut venue, |events| {
+        events
+            .iter()
+            .any(|e| matches!(e, OrderEvent::Accepted { .. }))
+    });
+    {
+        let mut st = server.state.lock().unwrap();
+        st.paths.clear();
+        st.failing_reads.push("/fills");
+        configure(&mut st);
+    }
+    let deadline = Instant::now() + limit;
+    server.drop_ws();
+    loop {
+        if let Err(error) = venue.check_health() {
+            assert!(error.to_string().contains(reason), "{error}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "recovery did not stop in time");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Check before dropping the worker, which also cancels on shutdown.
+    let st = server.state.lock().unwrap();
+    assert!(st.failing_reads.is_empty());
+    assert!(st.fill_read_delays.is_empty());
+    assert_eq!(
+        st.paths
+            .iter()
+            .filter(|path| path.split('?').next().unwrap().ends_with("/fills"))
+            .count(),
+        expected_fill_reads
+    );
+    assert_eq!(st.orders["oid-1"].status, "canceled");
+}
+
+#[test]
+fn reconnect_bounds_in_flight_reads_across_attempts() {
+    // Each read fits the request timeout. The second would succeed after
+    // the shared settlement deadline if only checked between attempts.
+    check_failed_recovery(
+        |st| st.fill_read_delays = [Duration::from_secs(4), Duration::from_secs(9)].into(),
+        Duration::from_secs(12),
+        "reconciliation timed out",
+        2,
+    );
+}
+
+#[test]
+fn reconnect_stops_if_replacement_socket_closes_after_failed_read() {
+    check_failed_recovery(
+        |st| st.close_ws_after_fills_status = Some(503),
+        Duration::from_secs(5),
+        "WS closed during recovery",
+        1,
+    );
+}
+
+#[test]
+fn reconnect_stops_if_replacement_socket_closes_during_successful_retry() {
+    check_failed_recovery(
+        |st| st.close_ws_after_fills_status = Some(200),
+        Duration::from_secs(5),
+        "WS closed during recovery",
+        2,
+    );
+}
+
+#[test]
+fn reconnect_keeps_newly_listed_id_for_cleanup_on_second_disconnect() {
+    let ticker = "KXTEST-26DEC";
+    let server = FakeKalshiServer::start(FakeState::new(KalshiCategory::Event, ticker));
+    let cfg = test_config(&server, KalshiCategory::Event, ticker);
+    let (mut venue, _) = connect_kalshi_live_venue(cfg).unwrap();
+    {
+        let mut st = server.state.lock().unwrap();
+        st.lose_create_reply = true;
+        st.on_nonempty_listing = Some(|st| {
+            st.failing_reads = vec!["/orders"; 4];
+            st.ws_tx.take().unwrap().send(Message::Close(None)).unwrap();
+        });
+    }
+    venue
+        .submit(make_submit(
+            "o1",
+            "KALSHI.KXTEST-26DEC",
+            Side::Buy,
+            0.55,
+            1.0,
+            true,
+        ))
+        .unwrap();
+    let events = drain_until(&mut venue, |events| events.len() >= 2);
+    assert!(matches!(
+        &events[..],
+        [
+            OrderEvent::Accepted { .. },
+            OrderEvent::CancelAccepted { .. }
+        ]
+    ));
+    assert_eq!(server.state.lock().unwrap().canceled_ids, ["oid-1"]);
+}
+
+#[test]
+fn reconnect_rechecks_position_after_queued_fill_exposes_a_missed_fill() {
+    let ticker = "KXTEST-26DEC";
+    let server = FakeKalshiServer::start(FakeState::new(KalshiCategory::Event, ticker));
+    let cfg = test_config(&server, KalshiCategory::Event, ticker);
+    let (mut venue, _) = connect_kalshi_live_venue(cfg).unwrap();
+    for (id, side, price) in [("buy", Side::Buy, 0.55), ("sell", Side::Sell, 0.56)] {
+        venue
+            .submit(make_submit(
+                id,
+                "KALSHI.KXTEST-26DEC",
+                side,
+                price,
+                1.0,
+                true,
+            ))
+            .unwrap();
+        drain_until(&mut venue, |events| !events.is_empty());
+    }
+    // Both fills net to zero. Only the sell arrives on the replacement socket.
+    server.state.lock().unwrap().on_nonempty_listing = Some(|st| {
+        let ts = super::rest::now_unix_ms();
+        let sell = json!({
+            "trade_id":"queued", "order_id":"oid-2", "ticker":st.ticker,
+            "book_side":"ask", "yes_price_dollars":"0.5600", "count_fp":"1.00",
+            "fee_cost":"0.00", "ts_ms":ts
+        });
+        st.ws_tx
+            .as_ref()
+            .unwrap()
+            .send(Message::Text(
+                json!({"type":"fill","msg":sell}).to_string().into(),
+            ))
+            .unwrap();
+        st.fills.push(json!({
+            "trade_id":"missed", "order_id":"oid-1", "ticker":st.ticker,
+            "book_side":"bid", "yes_price_dollars":"0.5500", "count_fp":"1.00",
+            "fee_cost":"0.00", "ts_ms":ts
+        }));
+        st.fills.push(sell);
+        for order in st.orders.values_mut() {
+            order.status = "executed".into();
+        }
+    });
+    server.drop_ws();
+    let events = drain_until(&mut venue, |events| events.len() >= 2);
+    assert!(
+        matches!(&events[..], [
+            OrderEvent::Filled { fill_id: sell, .. },
+            OrderEvent::Filled { fill_id: buy, .. }
+        ] if sell == "queued" && buy == "missed"),
+        "{events:?}"
+    );
     venue.check_health().unwrap();
 }
 

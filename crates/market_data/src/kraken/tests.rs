@@ -57,7 +57,7 @@ fn test_app_for(root: &std::path::Path, markets: Vec<MarketConfig>) -> App {
         ws_url: "ws://127.0.0.1:1".to_string(),
         data_dir: root.join("kraken"),
         run_seconds: None,
-        segment_duration: Some(Duration::from_secs(900)),
+        segment_duration: crate::test_env::ONE_SEGMENT,
         avro_codec: AvroCodecChoice::Null,
         book_depth: 1000,
         markets,

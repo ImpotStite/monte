@@ -235,13 +235,13 @@ fn fake(scenario: Scenario) -> (rest::Rest, Arc<AtomicUsize>) {
                     } else if first.contains("getHistoryOrderFillTransactionPage") {
                         if state.filled && !(state.reported && scenario == Scenario::Stale) {
                             state.reported = true;
-                            json!({"dataList":[{"id":"4","orderId":"3","contractId":"30000001","side":"BUY","fillPrice":"45000","fillSize":"0.001","fillFee":"0.018","fillType":"MAKER","createdTime":"1700000000000"}]})
+                            json!({"dataList":[{"id":"4","orderId":"3","contractId":"30000001","orderSide":"BUY","fillPrice":"45000","fillSize":"0.001","fillFee":"0.018","direction":"MAKER","createdTime":"1700000000000"}]})
                         } else {
                             json!({"dataList":[]})
                         }
                     } else {
                         assert!(first.contains("getAccountAsset"));
-                        json!({"positionList":[{"contractId":"30000001","size":if state.filled{"0.001"}else{"0"}}],"collateralList":[]})
+                        json!({"positionList":[{"contractId":"30000001","openSize":if state.filled{"0.001"}else{"0"}}],"collateralList":[]})
                     };
                     if status.starts_with("504") {
                         json!({"code":"TIMEOUT"})

@@ -105,8 +105,9 @@ pub fn default_fee_bps(instrument: &str) -> Option<FeeBps> {
         // Priority taker fee (10 bps) applies only when `gas_price > epoch_RGP`.
         crate::aftermath_perps::definition::VENUE => bps(-0.5, 4.5),
         // Tier 0, charged on every fill at execution; higher tiers are
-        // rebated the next day.
-        hellotrade::market::VENUE => bps(0.0, 2.0),
+        // rebated the next day (docs.hello.trade/about/trading/trading-fees,
+        // 2026-12).
+        hellotrade::market::VENUE => bps(0.0, 4.0),
         // Uniswap v3 and v4 pools encode their LP fee in pips as the symbol
         // suffix (`<chain>.<BASE><QUOTE>_<pips>`). Swappers pay the fee; LPs
         // earn it as a negative maker fee (rebate), before any protocol cut.
@@ -228,7 +229,7 @@ mod tests {
             ("KURU2.MONUSDC", (1.0, 2.0)),
             ("CRYSTAL.MONUSDC", (-0.5, 3.5)),
             ("AFPERPS.BTCUSDCP", (-0.5, 4.5)),
-            ("HELLOTRADE.BTCUSDCP", (0.0, 2.0)),
+            ("HELLOTRADE.BTCUSDCP", (0.0, 4.0)),
             ("QFEX.AAPLUSDP", (5.0, 10.0)),
             ("UNIV3.143.MONUSDC_3000", (-30.0, 30.0)),
             ("UNIV4.143.MONUSDC_500", (-5.0, 5.0)),

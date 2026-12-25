@@ -1,6 +1,5 @@
 {
   "closed_usd": -18.151045419999996,
-  "num_actions": 499,
   "instr_stats": {
     "BINANCE.ETHUSDTP": {
       "aggr_volume": 0.0,
@@ -19,5 +18,7 @@
       "volume": 0.15
     }
   },
+  "max_drawdown": 0.10193519999999978,
+  "num_actions": 499,
   "pnl": -0.09859542000000232
 }

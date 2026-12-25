@@ -313,6 +313,11 @@ async fn serve_websocket(stream: TcpStream, state: Arc<Mutex<State>>) {
             Some(push) = pushes.recv() => vec![push],
             Some(Ok(frame)) = socket.next() => match frame {
                 Message::Text(text) => state.lock().unwrap().websocket(conn, &text),
+                Message::Close(_) => {
+                    let close = (conn, "close".to_owned(), Value::Null);
+                    state.lock().unwrap().frames.push(close);
+                    Vec::new()
+                }
                 _ => Vec::new(),
             },
             else => return,
@@ -738,7 +743,9 @@ fn rotation_keeps_trading_and_retries_a_stalled_connection() {
     live.place("b");
     fake.wait_conns(2);
     live.cancel(&["a"]);
-    fake.wait("the third connection", |state| state.sent(3, "ping") > 0);
+    // A connection standing by is pinged too. Orders have moved to the third
+    // once the first is closed.
+    fake.wait("the switch", |state| state.sent(1, "close") > 0);
     live.cancel(&["b"]);
     assert_eq!(fake.state().sent(1, "cancel-order"), 1);
     live.healthy();

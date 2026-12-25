@@ -127,7 +127,7 @@ proptest! {
                             side_map.remove(&price_ticks);
                         }
                     }
-                    feed.apply_multi_level_book_update(&MultiLevelBookUpdate::new(ts, batch));
+                    feed.apply_multi_level_book_update(&mut MultiLevelBookUpdate::new(ts, batch));
                 }
             }
 

@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from monte.signal_sampling import (
+    BookSampler,
     EOPSignalSampler,
     SignalSampling,
     SignalSamplingSpec,
@@ -107,6 +108,40 @@ def trade_cancel_components_spec(output_path: Path) -> SignalSamplingSpec:
 
 
 class PassiveOFISignalSamplingTests(unittest.TestCase):
+    def test_top_three_directional_flow(self) -> None:
+        instrument = "COINBASE.BTCUSD"
+        net, add, cancel = (
+            PassiveOFIImpulse(instrument, levels=3, unit="normalized", component=component)
+            for component in ("net", "add", "cancel")
+        )
+        fields = [*book_level_fields(instrument), *trade_fields(instrument), net, add, cancel]
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / "samples.csv"
+            spec = SignalSamplingSpec(
+                signals=fields,
+                output_signals=fields,
+                samplers=[BookSampler(instrument, bbo_price_only=True), TradeSampler(instrument)],
+                start_ts="2026-10-22T13:56:40 GMT",
+                end_ts="2026-10-22T13:57:10 GMT",
+                output_path=str(output),
+                output_format="csv",
+            )
+            SignalSampling.run(
+                spec,
+                binary_path=os.environ.get("MONTE_SIGNAL_SAMPLING_BINARY"),
+                env={"MARKET_DATA_ROOT": FIXTURES / "market_data"},
+            )
+            produced = output.read_text()
+        rows = list(csv.DictReader(produced.splitlines()))
+        self.assertGreaterEqual(len(rows), 200)
+        for row in rows:
+            self.assertAlmostEqual(
+                float(row[net.id]), float(row[add.id]) + float(row[cancel.id]), places=12
+            )
+        assert_matches_fixture(
+            self, produced, FIXTURES / "coinbase_btcusd_top_three_ofi.csv", min_rows=200
+        )
+
     def test_kuru2_trade_attribution(self) -> None:
         instrument = "KURU2.MONUSDC"
         fields = [

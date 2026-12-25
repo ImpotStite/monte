@@ -425,7 +425,7 @@ fn record_session(
                 Some(instruments.as_str()),
             ),
             ("AVRO_CODEC", Some("null")),
-            ("SEGMENT_SECONDS", Some("900")),
+            ("SEGMENT_SECONDS", Some("86400")),
             ("HELLOTRADE_LEVELS", None),
             ("HELLOTRADE_ORDERBOOK_INTERVAL_MS", None),
         ],

@@ -75,6 +75,8 @@ Shutdown:
 
 After the User WebSocket resubscribes, the worker waits 500 ms before reading REST state. Fills, positions, and resting orders can briefly agree on the state before a missed fill. The delay reduces this risk but cannot guarantee that REST has caught up. The worker rejects new requests during recovery and retries failed or inconsistent reads at 150 ms intervals.
 
+The worker makes up to five attempts within 10 seconds of resubscribing. This includes the initial wait, retry delays, and all reads, even those already in progress. If time runs out or the worker detects another disconnect during reconciliation, it tries to cancel open orders and stops. Cancellation can take additional time.
+
 | Condition | Severity | Behavior |
 | --- | --- | --- |
 | **HTTP `429` / `too_many_requests`** | Backoff | `RejectReason::RateLimited` → strategy rate-limit backoff |

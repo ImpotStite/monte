@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, VecDeque};
 const LOG_CAPACITY: usize = 2000;
 /// Longest suffix first, so `AUSD` is not read as `A` + `USD`.
 const QUOTE_SYMBOLS: &[&str] = &["AUSD", "USDC", "USDT", "USD"];
+/// The venues that can quote in AUSD. On any other, `NVDAUSD` is NVDA in USD.
+const AUSD_VENUES: &[&str] = &["CRYSTAL", "KURU", "KURU1", "KURU2", "PERPL"];
 
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct StrategyLogBatch {
@@ -43,6 +45,8 @@ pub(crate) struct ViewerLogLine {
     pub(crate) level: &'static str,
     pub(crate) kind: String,
     pub(crate) text: String,
+    /// Carried through so the client can link a transaction on its own chain.
+    pub(crate) instrument: Option<String>,
     /// Carried through so the client can colour a line by side without
     /// re-parsing `text`.
     pub(crate) side: Option<String>,
@@ -92,6 +96,7 @@ impl StrategyLogs {
                 level,
                 kind: "note".to_owned(),
                 text,
+                instrument: None,
                 side: None,
                 internal_order_id: None,
                 transaction_hash: None,
@@ -105,6 +110,7 @@ impl StrategyLogs {
                 level: entry_level(&entry.kind),
                 text: format_entry(&entry),
                 kind: entry.kind,
+                instrument: entry.instrument,
                 side: entry.side,
                 internal_order_id: entry.internal_order_id,
                 transaction_hash: entry.transaction_hash,
@@ -213,10 +219,12 @@ pub(crate) fn format_entry(entry: &StrategyLogEntry) -> String {
 /// `KURU1.MONUSDC` -> (`MON`, `USDC`); perpetuals drop their trailing `P`.
 pub(crate) fn split_symbol(instrument: &str) -> (String, String) {
     let symbol = instrument.rsplit('.').next().unwrap_or(instrument);
+    let venue = instrument.split('.').next().unwrap_or_default();
     for candidate in [symbol, symbol.strip_suffix('P').unwrap_or(symbol)] {
         for quote in QUOTE_SYMBOLS {
             if let Some(base) = candidate.strip_suffix(quote)
                 && !base.is_empty()
+                && (*quote != "AUSD" || AUSD_VENUES.contains(&venue))
             {
                 return (base.to_owned(), (*quote).to_owned());
             }
@@ -229,7 +237,12 @@ fn format_number(value: Option<f64>) -> String {
     let Some(value) = value.filter(|value| value.is_finite()) else {
         return "?".to_owned();
     };
-    let text = format!("{value:.8}");
+    // At least five significant digits, so neighbouring ticks stay apart.
+    let decimals = match value.abs() {
+        0.0 => 8,
+        abs => (4 - abs.log10().floor() as i32).clamp(8, 20) as usize,
+    };
+    let text = format!("{value:.decimals$}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
     if text == "-0" { "0" } else { text }.to_owned()
 }
@@ -351,6 +364,14 @@ mod tests {
     }
 
     #[test]
+    fn a_very_low_price_keeps_its_digits() {
+        assert_eq!(format_number(Some(0.0000039201)), "0.0000039201");
+        assert_eq!(format_number(Some(0.00012345)), "0.00012345");
+        assert_eq!(format_number(Some(1500.25)), "1500.25");
+        assert_eq!(format_number(Some(-0.0)), "0");
+    }
+
+    #[test]
     fn splits_spot_and_perp_symbols() {
         let split = |instrument| split_symbol(instrument);
         assert_eq!(split("KURU1.MONUSDC"), ("MON".into(), "USDC".into()));
@@ -359,6 +380,9 @@ mod tests {
         assert_eq!(split("HYPERLIQUID.BTCUSDCP"), ("BTC".into(), "USDC".into()));
         assert_eq!(split("BINANCE.ETHUSDTP"), ("ETH".into(), "USDT".into()));
         assert_eq!(split("COINBASE.BTCUSD"), ("BTC".into(), "USD".into()));
+        assert_eq!(split("QFEX.NVDAUSDP"), ("NVDA".into(), "USD".into()));
+        assert_eq!(split("COINBASE.ADAUSD"), ("ADA".into(), "USD".into()));
+        assert_eq!(split("KURU2.MONAUSD"), ("MON".into(), "AUSD".into()));
         assert_eq!(split("DB.EQUSM.SPY"), ("SPY".into(), String::new()));
     }
 
@@ -416,6 +440,15 @@ mod tests {
             "order_already_filled"
         );
         assert_eq!(lines[1].reject_reason, None);
+    }
+
+    #[test]
+    fn lines_carry_the_instrument_the_client_links_by() {
+        let mut order = entry("submit", "buy", 1.0, 1.0);
+        order.instrument = Some("UNIV3.8453.ETHUSDC_500".to_owned());
+        let lines = StrategyLogs::default().apply(batch("s1", 1, vec![order]));
+        let json = serde_json::to_value(&lines[0]).unwrap();
+        assert_eq!(json["instrument"], "UNIV3.8453.ETHUSDC_500");
     }
 
     #[test]

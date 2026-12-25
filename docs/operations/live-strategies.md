@@ -289,7 +289,7 @@ are uniform across venues:
 | `KALSHI_API_KEY_ID`, `KALSHI_PRIVATE_KEY_PEM` | Kalshi | Yes, or `*_env` | Ed25519 or RSA PEM private key |
 | `RPC_URL` (or `<CHAIN>_RPC_URL`) | Kuru2, Crystal, Univ3, Univ4 | Yes (`https://` required; `RPC_URL` on Monad, or `ETHEREUM_RPC_URL` / `HYPEREVM_RPC_URL` / `BASE_RPC_URL` / `ARBITRUM_RPC_URL` / `ELYSIUM_RPC_URL` for non-Monad Univ3/Univ4) | |
 | `RECONCILE_RPC_URL` | Kuru2 | Yes (`https://`, independent host from `RPC_URL`; optional with `--disable-kuru2-reconcile`) | |
-| `MAX_FEE_PER_GAS_WEI` | Kuru2, Crystal, Univ3, Univ4 | No | `eth_gasPrice`, capped at 500 gwei |
+| `MAX_FEE_PER_GAS_WEI` | Kuru2, Crystal, Univ3, Univ4 | No | `eth_gasPrice` plus 25%, capped at 500 gwei |
 | `MAX_PRIORITY_FEE_PER_GAS_WEI` | Kuru2, Crystal, Univ3, Univ4 | No | 2 gwei (capped at `max_fee_per_gas`) |
 
 - On-chain strategies need `STRATEGY_PRIVATE_KEY` and an `https://` RPC URL
@@ -308,12 +308,14 @@ are uniform across venues:
   instead of `STRATEGY_PRIVATE_KEY`.
 - **Monad gas fees** (`gas_limit * min(max_fee, base_fee + priority_fee)`):
   - Neither gas variable set: `max_fee` follows `eth_gasPrice` (refreshed every
-    second), capped at a 500 gwei default ceiling, and `priority_fee` defaults
-    to 2 gwei (never above `max_fee`).
-  - `MAX_FEE_PER_GAS_WEI` alone: `max_fee` follows `eth_gasPrice` up to the
-    configured cap, with the 2 gwei default priority fee (never above `max_fee`).
+    second) plus 25%, so a base fee that rises before the transaction lands
+    stays under it. It is capped at a 500 gwei default ceiling, and
+    `priority_fee` defaults to 2 gwei (never above `max_fee`).
+  - `MAX_FEE_PER_GAS_WEI` alone: `max_fee` follows `eth_gasPrice` plus 25% up to
+    the configured cap, with the 2 gwei default priority fee (never above
+    `max_fee`).
   - `MAX_PRIORITY_FEE_PER_GAS_WEI` alone: `max_fee` follows `eth_gasPrice`
-    between the configured tip and the 500 gwei default ceiling (startup
+    plus 25%, between the configured tip and the 500 gwei default ceiling (startup
     rejects a tip above 500 gwei unless `MAX_FEE_PER_GAS_WEI` is also set).
   - Both set: fixed fees (startup rejects priority fee above max fee).
 - Optional venue-specific tuning variables are listed in

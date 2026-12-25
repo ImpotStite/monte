@@ -3,7 +3,7 @@
 //!
 //! Normal order entry runs on the authenticated WebSocket v2 session; REST is
 //! only used for `AssetPairs`, `GetWebSocketsToken`, `OpenOrders`,
-//! `CancelOrder`, `QueryOrders`, `TradesHistory`, and `Balance`.
+//! `ClosedOrders`, `CancelOrder`, `QueryOrders`, `TradesHistory`, and `Balance`.
 
 use super::signing::{KrakenCredentials, next_nonce};
 use super::units::OrderUnits;
@@ -23,7 +23,7 @@ pub(crate) struct OpenOrder {
     pub(crate) cl_ord_id: Option<String>,
 }
 
-/// Order status reported by REST `QueryOrders`.
+/// Order status reported by REST `QueryOrders` and the order lists.
 #[derive(Clone, Debug)]
 pub(crate) struct RestOrderInfo {
     pub(crate) status: String,
@@ -279,26 +279,31 @@ impl Rest {
         Ok(out)
     }
 
-    /// Query one order by `cl_ord_id`. Returns `None` if Kraken does not know it.
+    /// Look one order up by `cl_ord_id`. Returns `None` if Kraken does not know it.
+    /// `QueryOrders` needs a `txid`; only the order lists take a client ID.
     pub(crate) async fn query_order_by_cl_ord_id(
         &self,
         cl_ord_id: &str,
     ) -> Result<Option<(String, RestOrderInfo)>, String> {
-        let mut body = Map::new();
-        body.insert("cl_ord_id".to_owned(), json!(cl_ord_id));
-        body.insert("trades".to_owned(), json!(false));
-        let result = match self.post_private("/0/private/QueryOrders", body).await {
-            Ok(result) => result,
-            Err(error) if is_unknown_order(&error) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let Some(map) = result.as_object() else {
-            return Ok(None);
-        };
-        let Some((txid, entry)) = map.iter().next() else {
-            return Ok(None);
-        };
-        Ok(Some((txid.clone(), parse_rest_order(entry)?)))
+        for (path, list) in [
+            ("/0/private/OpenOrders", "open"),
+            ("/0/private/ClosedOrders", "closed"),
+        ] {
+            let mut body = Map::new();
+            body.insert("cl_ord_id".to_owned(), json!(cl_ord_id));
+            let result = self.post_private(path, body).await?;
+            let found = result[list].as_object().and_then(|orders| {
+                orders.iter().find(|(_, entry)| {
+                    entry["cl_ord_id"]
+                        .as_str()
+                        .is_some_and(|id| same_client_id(id, cl_ord_id))
+                })
+            });
+            if let Some((txid, entry)) = found {
+                return Ok(Some((txid.clone(), parse_rest_order(entry)?)));
+            }
+        }
+        Ok(None)
     }
 
     /// Fetch fills for `pair` from `start_secs` (Unix seconds), following
@@ -564,6 +569,13 @@ fn parse_json_f64(value: &Value, field: &str) -> Result<f64, String> {
             .map_err(|error| format!("Kraken field {field} {text:?}: {error}"));
     }
     Err(format!("Kraken field {field} missing or invalid: {value}"))
+}
+
+/// Whether two spellings name the same client ID. Kraken stores it as a 128-bit
+/// integer, so it may not echo the dashes and case we sent.
+fn same_client_id(a: &str, b: &str) -> bool {
+    let digits = |id: &str| id.replace('-', "").to_ascii_lowercase();
+    digits(a) == digits(b)
 }
 
 fn is_unknown_order(error: &str) -> bool {

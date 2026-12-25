@@ -17,16 +17,19 @@ use crate::live_session::{
     SessionEnd, disconnected, drain_commands_during_recovery, fatal, read_frame,
     reject_command_during_recovery, retry_until_or_shutdown,
 };
-use crate::recovery::native::{Book, Recovery};
+use crate::recovery::{
+    driver::units,
+    native::{Book, Recovery},
+};
 use crate::worker::now_timestamp_ns;
 use futures_util::StreamExt;
 use monte_execution::ExecutionError;
 use std::time::Duration;
 use tokio::time::{Instant, sleep_until};
 
-/// Fixed-point scale for comparing positions / balances during recovery
-/// (1e8 = 8 decimal places).
-const POSITION_SCALE: f64 = 1e8;
+/// Base tolerance for spot base balance reconciliation (scaled with balance
+/// magnitude for large-unit spot tokens).
+const SPOT_BALANCE_TOLERANCE: f64 = 1e-8;
 
 impl Session {
     pub(super) async fn recover(&mut self, reason: String) -> Result<(), SessionEnd> {
@@ -192,8 +195,7 @@ impl Session {
         let base = self.orders.units().base.clone();
         let category = self.category;
         // 2. Confirm account position (linear) or base balance (spot) matches fills.
-        let expected = to_scaled(self.orders.expected_position())
-            .map_err(|e| fatal(ExecutionError::new(e)))?;
+        let expected = self.orders.expected_position();
         self.reject_pending_commands()?;
         let book = Book::after_sweep(
             "Bybit",
@@ -202,17 +204,37 @@ impl Session {
             async |_| self.rest.cancel_all(category, &symbol).await,
         )
         .await;
-        let read = match category {
-            Category::Linear => self.rest.linear_position(&symbol).await,
-            Category::Spot => self.rest.spot_base_balance(&base).await,
+        match category {
+            Category::Linear => {
+                let step = self.orders.units().qty_step.value();
+                let expected = units(expected, step).map_err(fatal)?;
+                let read = self
+                    .rest
+                    .linear_position(&symbol)
+                    .await
+                    .and_then(|size| units(size, step).map_err(|error| error.to_string()));
+                recovery.position(
+                    book,
+                    read,
+                    expected,
+                    Instant::now() >= deadline,
+                    |steps| format!("{:.8}", steps as f64 * step),
+                )
+            }
+            Category::Spot => {
+                let tolerance = SPOT_BALANCE_TOLERANCE.max(expected.abs() * 1e-9);
+                let read = self.rest.spot_base_balance(&base).await;
+                recovery.balance(
+                    book,
+                    &base,
+                    read,
+                    expected,
+                    tolerance,
+                    Instant::now() >= deadline,
+                )
+            }
         }
-        .and_then(to_scaled);
-        let past_deadline = Instant::now() >= deadline;
-        recovery
-            .position(book, read, expected, past_deadline, |scaled| {
-                format!("{:.8}", scaled as f64 / POSITION_SCALE)
-            })
-            .map_err(fatal)
+        .map_err(fatal)
     }
 
     /// Wait up to `delay` while keeping the reconnected websockets drained
@@ -263,12 +285,4 @@ impl Session {
         }
         Ok(())
     }
-}
-
-fn to_scaled(value: f64) -> Result<i128, String> {
-    let scaled = value * POSITION_SCALE;
-    if !scaled.is_finite() || scaled.abs() >= (1_u64 << 53) as f64 {
-        return Err(format!("invalid Bybit account quantity {value}"));
-    }
-    Ok(scaled.round() as i128)
 }

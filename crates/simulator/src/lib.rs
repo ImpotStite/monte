@@ -17,7 +17,7 @@ mod util;
 mod venue_time;
 
 pub use config::{
-    DEFAULT_LEVEL_CANCEL_AHEAD_EXPONENT, KrakenFuturesRules, LighterAccountType,
+    DEFAULT_LEVEL_CANCEL_AHEAD_EXPONENT, KrakenFuturesRules, LevelQueueModel, LighterAccountType,
     OrderBookExchangeSimulatorConfig, OrderBookExchangeSimulatorConfigError, SimulatorClock,
     SimulatorTimeline, SubmitLatency,
 };
