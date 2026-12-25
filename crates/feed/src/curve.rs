@@ -310,7 +310,7 @@ mod tests {
         use crate::{BookUpdate, Feed, MultiLevelBookUpdate};
         let range = CurveRange::new(100.0, 101.0);
         let mut feed = Feed::new("UNIV4.143.TEST_500");
-        feed.apply_multi_level_book_update(&MultiLevelBookUpdate::new(
+        feed.apply_multi_level_book_update(&mut MultiLevelBookUpdate::new(
             1,
             vec![
                 BookUpdate::new(1, Side::Sell, 101.3, 0.0, 5.0).with_curve(Some(range)),

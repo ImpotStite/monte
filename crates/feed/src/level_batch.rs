@@ -73,7 +73,7 @@ pub(crate) fn listed_orders(updates: &[BookUpdate]) -> [ListedOrder; 2] {
 pub(crate) fn set_in_book_order<'a>(
     levels: &mut VecDeque<FeedBookLevel>,
     side: Side,
-    changes: impl Iterator<Item = &'a BookUpdate>,
+    changes: impl Iterator<Item = &'a mut BookUpdate>,
 ) {
     let mut cursor = 0;
     for change in changes {
@@ -81,7 +81,7 @@ pub(crate) fn set_in_book_order<'a>(
         cursor = match found {
             Ok(index) | Err(index) => index,
         };
-        set_found_level_quantity(levels, found, change.price, change.qty_after);
+        change.qty_before = set_found_level_quantity(levels, found, change.price, change.qty_after);
     }
 }
 
@@ -242,6 +242,11 @@ mod tests {
         update: &MultiLevelBookUpdate,
     ) -> Vec<StaleOrderRemoval> {
         for change in &update.updates {
+            let before = match change.side {
+                Side::Buy => feed.buy_book().quantity_at(change.price),
+                Side::Sell => feed.sell_book().quantity_at(change.price),
+            };
+            assert_eq!(change.qty_before, before);
             feed.apply_book_update_untrimmed(change);
         }
         feed.trim_to_depth();
@@ -332,8 +337,8 @@ mod tests {
                 let mut feed = seeded_feed(&mut rng, max_book_depth_bps);
                 let mut expected = feed.clone();
                 for timestamp in 1..=20 {
-                    let update = random_batch(&mut rng, timestamp);
-                    let removals = feed.apply_multi_level_book_update_uncrossed(&update);
+                    let mut update = random_batch(&mut rng, timestamp);
+                    let removals = feed.apply_multi_level_book_update_uncrossed(&mut update);
                     let expected_removals = apply_change_by_change(&mut expected, &update);
                     assert_eq!(removals, expected_removals, "batch {update:?}");
                     assert_eq!(feed, expected, "batch {update:?}");

@@ -346,6 +346,7 @@ impl SignalRegistry {
         registry.register("PreviousPacket", build_previous_packet_signal);
         registry.register("BookField", build_book_field_signal);
         registry.register("CandleField", build_candle_field_signal);
+        registry.register_factory::<signals::BookActivityFactory>("BookActivityImpulse");
         registry.register_factory::<PassiveOfiFactory>("PassiveOFIImpulse");
         registry.register("BlockchainAttr", build_blockchain_attr_signal);
         registry.register("ExternalScalar", build_external_scalar_signal);

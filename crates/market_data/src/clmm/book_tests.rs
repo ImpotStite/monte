@@ -1,6 +1,6 @@
 use super::*;
 use crate::clmm::{ClmmMarket, Fees};
-use monte_engine::MarketDataUpdatePayload;
+use monte_engine::{LevelUpdate, MarketDataUpdatePayload};
 use monte_feed::CurveRange;
 use num_bigint::BigUint;
 
@@ -286,8 +286,11 @@ fn changes_take_one_snapshot_to_the_next() {
     .enumerate()
     {
         for update in book.apply(event, &ctx(block as u64 + 1, 0)).unwrap() {
-            if let MarketDataUpdatePayload::Level(_) = &update.payload {
-                feed.apply_multi_level_book_update(update.as_multi_level_book_update().unwrap());
+            if let MarketDataUpdatePayload::Level(level) = update.payload {
+                let LevelUpdate::MultiLevelBookUpdate(mut batch) = level else {
+                    panic!("expected a multi-level update");
+                };
+                feed.apply_multi_level_book_update(&mut batch);
             }
         }
         // Price, quantity, and curve range: a feed holds the same levels the
@@ -525,8 +528,11 @@ fn inverted_changes_take_one_snapshot_to_the_next() {
         assert!(bids.windows(2).all(|w| w[0] > w[1]), "bids {bids:?}");
         assert!(asks.windows(2).all(|w| w[0] < w[1]), "asks {asks:?}");
         for update in updates {
-            if let MarketDataUpdatePayload::Level(_) = &update.payload {
-                feed.apply_multi_level_book_update(update.as_multi_level_book_update().unwrap());
+            if let MarketDataUpdatePayload::Level(level) = update.payload {
+                let LevelUpdate::MultiLevelBookUpdate(mut batch) = level else {
+                    panic!("expected a multi-level update");
+                };
+                feed.apply_multi_level_book_update(&mut batch);
             }
         }
         let snapshot = book.book_snapshot(0);

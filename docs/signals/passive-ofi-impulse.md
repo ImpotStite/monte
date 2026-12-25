@@ -66,7 +66,8 @@ the resulting contributions within the packet.
   contribution using the observed queue reduction or level wipe, its original
   weight and depth, and only the remaining passive quantity. For example, two
   buys of 2 and 3 followed by a 5-unit ask wipe leave both cancel components at
-  zero. Other levels swept by a leading trade remain passive cancellations.
+  zero. Other tracked levels swept by a leading trade remain passive
+  cancellations even when the execution price is outside the tracked window.
 - Apply `power` to each transition's signed residual after weighting and
   normalization. The queue and reprice components sum to `cancel` for linear
   output (`power=1`). Nonlinear compression need not preserve that identity.
@@ -113,6 +114,8 @@ fitting metadata and a stable feature name.
 
 ## Related Signals
 
+- [`BookActivityImpulse`](book-activity-impulse.md) measures gross and side-specific
+  changes in liquidity with equal weights across tracked price levels.
 - [`BookField`](book-field.md): exposes individual aggregate book level prices
   and quantities.
 - [`TradePacketAccumulatorImpulse`](trade-packet-accumulator-impulse.md):

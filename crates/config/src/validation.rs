@@ -109,6 +109,7 @@ impl Default for ValidationRegistry {
             "PreviousPacket",
             "BookField",
             "CandleField",
+            "BookActivityImpulse",
             "PassiveOFIImpulse",
             "BlockchainAttr",
             "ExternalScalar",

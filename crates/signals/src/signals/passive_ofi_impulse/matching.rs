@@ -1,31 +1,7 @@
-//! Same-packet trade matching for PassiveOFIImpulse. Both arrival orders
+//! Directional projection of same-packet matches. Both arrival orders
 //! publish immediately and revise only the affected transitions on a match.
-use super::{OfiComponent, OfiDelta, Side, apply_power};
-use rustc_hash::FxHashMap;
-use std::collections::hash_map::Entry;
-
-// Feed levels are compared by exact price. Valid prices are finite and positive.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(super) struct Level {
-    bid: bool,
-    price: u64,
-}
-
-impl Level {
-    pub(super) fn new(resting: Side, price: f64) -> Self {
-        Self {
-            bid: resting == Side::Buy,
-            price: price.to_bits(),
-        }
-    }
-
-    pub(super) fn execution(taker: Side, price: f64) -> Self {
-        Self {
-            bid: taker == Side::Sell,
-            price: price.to_bits(),
-        }
-    }
-}
+use super::super::passive_flow::PendingLevels;
+use super::{Level, OfiComponent, OfiDelta, apply_power};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Removal {
@@ -66,155 +42,44 @@ impl Transition {
     }
 }
 
-#[derive(Clone, Debug)]
-struct Pending {
-    level: Level,
-    linked: bool,
-    next: usize,
-    before: f64,
-    transition: usize,
-    qty: f64,
-    signed: f64,
-}
-
 #[derive(Clone, Debug, Default)]
 pub(super) struct Packet {
     transitions: Vec<Transition>,
-    books: PendingLevels,
-    trades: PendingLevels,
+    books: PendingLevels<Contribution>,
+    trades: PendingLevels<Contribution>,
 }
 
-// Append in callback order. Most packets have only one kind of update, so
-// build price queues only when an opposite update actually needs a match.
-// Indices into one reusable buffer avoid allocating a deque per price.
 #[derive(Clone, Debug, Default)]
-struct PendingLevels {
-    parts: Vec<Pending>,
-    indexed: usize,
-    queues: FxHashMap<Level, Queue>,
+struct Contribution {
+    transition: usize,
+    signed: f64,
 }
 
-#[derive(Clone, Debug)]
-struct Queue {
-    head: usize,
-    tail: usize,
-}
-
-const END: usize = usize::MAX;
-
-impl PendingLevels {
-    fn clear(&mut self) {
-        self.parts.clear();
-        self.indexed = 0;
-        self.queues.clear();
-    }
-
-    fn index_new(&mut self) {
-        for i in self.indexed..self.parts.len() {
-            match self.queues.entry(self.parts[i].level) {
-                Entry::Vacant(slot) => {
-                    slot.insert(Queue { head: i, tail: i });
-                }
-                Entry::Occupied(mut slot) => {
-                    let q = slot.get_mut();
-                    if self.parts[i].linked {
-                        self.parts[i].next = q.head;
-                        q.head = i;
-                    } else {
-                        self.parts[q.tail].next = i;
-                        q.tail = i;
-                    }
-                }
-            }
-        }
-        self.indexed = self.parts.len();
-    }
-
-    fn consume(
-        &mut self,
-        level: Level,
-        transitions: &mut [Transition],
-        qty: &mut f64,
-        before: f64,
-        power: f64,
-    ) -> f64 {
-        if self.parts.is_empty() || *qty == 0. {
-            return 0.;
-        }
-        let mut correction = 0.;
-        // A TradeOrder delivers its print immediately after its reduction.
-        // Handle that pair directly, keeping any dust at the front of its queue.
-        if self.indexed < self.parts.len()
-            && let Some(last) = self.parts.last_mut()
-            && last.linked
-            && last.level == level
-        {
-            correction = last.consume(transitions, qty, before, power);
-            if last.qty == 0. {
-                self.parts.pop();
-            }
-            if *qty == 0. {
-                return correction;
-            }
-        }
-        self.index_new();
-        if let Some(q) = self.queues.get_mut(&level) {
-            while *qty > 0. {
-                let part = &mut self.parts[q.head];
-                correction += part.consume(transitions, qty, before, power);
-                if part.qty > 0. {
-                    break;
-                }
-                if part.next == END {
-                    self.queues.remove(&level);
-                    break;
-                }
-                q.head = part.next;
-            }
-        }
-        correction
-    }
-}
-
-// Subtracting two displayed quantities can lose precision at the scale of
-// the original level. Avoid amplifying those few ulps with power=0 or 0.5.
-pub(super) fn consume_quantity(a: &mut f64, b: &mut f64, before: f64) {
-    if (*a - *b).abs() <= 4. * f64::EPSILON * before {
-        *a = 0.;
-        *b = 0.;
-    } else {
-        let matched = a.min(*b);
-        *a -= matched;
-        *b -= matched;
-    }
-}
-
-impl Pending {
-    // Recompute the original transition's signed power on the residual.
-    fn consume(
-        &mut self,
-        transitions: &mut [Transition],
-        qty: &mut f64,
-        before_qty: f64,
-        power: f64,
-    ) -> f64 {
-        let event = &mut transitions[self.transition];
+fn match_levels(
+    pending: &mut PendingLevels<Contribution>,
+    level: Level,
+    transitions: &mut [Transition],
+    qty: &mut f64,
+    before_qty: f64,
+    power: f64,
+) -> f64 {
+    let mut correction = 0.;
+    pending.consume(level, qty, before_qty, |part, original, remaining| {
+        let event = &mut transitions[part.transition];
         let before = event.value(power);
-        let original = self.qty;
-        consume_quantity(&mut self.qty, qty, self.before.max(before_qty));
-        let amount = self.signed * ((original - self.qty) / original);
+        let amount = part.signed * ((original - remaining) / original);
         event.raw -= amount;
-        self.signed -= amount;
-        if self.qty == 0. && amount != 0. {
+        part.signed -= amount;
+        if remaining == 0. && amount != 0. {
             event.outstanding -= 1;
             if event.outstanding == 0 {
                 // Even a rounding residue counts as an event at power=0.
                 event.raw = event.fixed;
             }
         }
-
-        event.value(power) - before
-    }
+        correction += event.value(power) - before;
+    });
+    correction
 }
 
 impl Packet {
@@ -249,8 +114,9 @@ impl Packet {
             let mut qty = removal.qty;
             let linked = Some(removal.level) == paired;
             let mut signed = removal.selected(component);
-            if !linked && !self.trades.parts.is_empty() {
-                correction += self.trades.consume(
+            if !linked && !self.trades.is_empty() {
+                correction += match_levels(
+                    &mut self.trades,
                     removal.level,
                     &mut self.transitions,
                     &mut qty,
@@ -265,15 +131,16 @@ impl Packet {
                 continue;
             }
             event.outstanding += usize::from(signed != 0.);
-            self.books.parts.push(Pending {
-                level: removal.level,
+            self.books.push(
+                removal.level,
                 linked,
-                next: END,
-                before: removal.before,
-                transition: self.transitions.len(),
+                removal.before,
                 qty,
-                signed,
-            });
+                Contribution {
+                    transition: self.transitions.len(),
+                    signed,
+                },
+            );
         }
         if event.outstanding == 0 {
             event.raw = fixed;
@@ -284,8 +151,14 @@ impl Packet {
     }
 
     pub(super) fn match_book(&mut self, level: Level, qty: &mut f64, power: f64) -> f64 {
-        self.books
-            .consume(level, &mut self.transitions, qty, 0., power)
+        match_levels(
+            &mut self.books,
+            level,
+            &mut self.transitions,
+            qty,
+            0.,
+            power,
+        )
     }
 
     pub(super) fn provisional(
@@ -303,15 +176,16 @@ impl Packet {
             outstanding: usize::from(signed != 0.),
         };
         let value = event.value(power);
-        self.trades.parts.push(Pending {
+        self.trades.push(
             level,
-            linked: false,
-            next: END,
-            before: qty,
-            transition: self.transitions.len(),
+            false,
             qty,
-            signed,
-        });
+            qty,
+            Contribution {
+                transition: self.transitions.len(),
+                signed,
+            },
+        );
         self.transitions.push(event);
         value
     }
@@ -320,7 +194,9 @@ impl Packet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use monte_core::Side;
     use proptest::prelude::*;
+    use rustc_hash::FxHashMap;
     use std::collections::VecDeque;
 
     proptest! {
@@ -352,9 +228,7 @@ mod tests {
                     // A distinct weight makes the order of consumption observable.
                     let signed = qty * (index + 1) as f64;
                     events.push(Transition { raw: signed, fixed: 0., denom: 1., outstanding: 1 });
-                    pending.parts.push(Pending {
-                        level, linked, next: END, before: qty, transition: index, qty, signed,
-                    });
+                    pending.push(level, linked, qty, qty, Contribution { transition: index, signed });
                 } else {
                     let mut remaining = qty;
                     let mut correction = 0.;
@@ -367,7 +241,7 @@ mod tests {
                         *available -= matched;
                         if *available == 0. { queue.pop_front(); }
                     }
-                    let actual = pending.consume(level, &mut events, &mut qty, 0., 1.);
+                    let actual = match_levels(&mut pending, level, &mut events, &mut qty, 0., 1.);
                     prop_assert_eq!(qty, remaining);
                     prop_assert!((actual - correction).abs() < 1e-9);
                 }

@@ -1,6 +1,7 @@
 """Signal specification builders grouped by market-data domain."""
 
 from .book import (
+    BookActivityImpulse,
     BookField,
     Microprice,
     Midpoint,
@@ -54,6 +55,7 @@ __all__ = [
     "BlockchainAttr",
     "BollingerBand",
     "RollingRank",
+    "BookActivityImpulse",
     "BookField",
     "CandleField",
     "Cond",
