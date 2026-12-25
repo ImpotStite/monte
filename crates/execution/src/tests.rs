@@ -3142,6 +3142,35 @@ fn revert_unsent_replace_does_not_revert_parent_if_child_already_advanced() {
     assert_eq!(parent.replaced_by.as_ref(), Some(&child_id));
 }
 
+/// A resting `PENDLELOB` order keeps its rate, whose price rises with time for
+/// `PT` and falls for `YT`. Only a `PT` bid and a `YT` ask can fill past their
+/// submitted price, and only while resting.
+#[test]
+fn pendle_lob_passive_fill_can_pass_the_limit_only_as_its_rate_drifts() {
+    use crate::transitions::apply_fill;
+    let accepts = |token: &str, side, liquidity| {
+        let id = InternalOrderId::from("Strategy:test|Quoter:q1|buy|1");
+        let mut order = manager_with_live_bid().live_order(&id).unwrap().clone();
+        order.instrument = InstrumentId::from(token);
+        order.side = side;
+        order.price = 0.5;
+        let worse = if side == Side::Buy { 0.51 } else { 0.49 };
+        apply_fill(&mut order, 120, "f1", liquidity, side, worse, 1.0, 0.0).is_ok()
+    };
+    let pt = "PENDLELOB.143.PT_USDAT_14JAN2027_88C5D8";
+    let yt = "PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8";
+    assert!(accepts(pt, Side::Buy, FillLiquidity::Passive));
+    assert!(accepts(yt, Side::Sell, FillLiquidity::Passive));
+    assert!(!accepts(pt, Side::Sell, FillLiquidity::Passive));
+    assert!(!accepts(yt, Side::Buy, FillLiquidity::Passive));
+    for liquidity in [FillLiquidity::Aggressive, FillLiquidity::Unknown] {
+        assert!(!accepts(pt, Side::Buy, liquidity));
+        assert!(!accepts(yt, Side::Sell, liquidity));
+    }
+    let amm = "PENDLE.143.PT_USDAT_14JAN2027_88C5D8";
+    assert!(!accepts(amm, Side::Buy, FillLiquidity::Passive));
+}
+
 #[test]
 fn passive_fill_worse_than_limit_is_rejected_for_open_canceled_and_expired_orders() {
     let mut manager = manager_with_live_bid();

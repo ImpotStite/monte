@@ -16,5 +16,8 @@ monte-execution.workspace = true
 monte-feed.workspace = true
 libm.workspace = true
 
+[dev-dependencies]
+monte-actors.workspace = true
+
 [lints]
 workspace = true

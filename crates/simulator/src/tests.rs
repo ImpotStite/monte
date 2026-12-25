@@ -6909,6 +6909,7 @@ mod pendle_lob_priority {
     use super::*;
 
     const PT: &str = "PENDLELOB.143.PT_USDAT_14JAN2027_88C5D8";
+    const YT: &str = "PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8";
     const EXPIRY: Timestamp = 1_799_884_800_000_000_000;
     const T: Timestamp = 1_797_428_124_904_301_372;
     const SEC: Timestamp = 1_000_000_000;
@@ -7247,6 +7248,81 @@ mod pendle_lob_priority {
             panic!("{events:?}")
         };
         assert!((price - price_at(0.071, later)).abs() < 1e-9, "{price}");
+    }
+
+    /// The order manager checks each fill against the submitted price, and an
+    /// error there stops the backtest.
+    #[test]
+    fn the_order_manager_accepts_the_fill_of_an_order_that_waited() {
+        let t = EXPIRY - 22 * 86400 * SEC;
+        for (instrument, side) in [
+            (PT, Side::Buy),
+            (PT, Side::Sell),
+            (YT, Side::Buy),
+            (YT, Side::Sell),
+        ] {
+            let price = |apy, at| {
+                let pt = price_at(apy, at);
+                if instrument == PT { pt } else { 1.0 - pt }
+            };
+            let levels = |apys: [f64; 3]| {
+                apys.map(|apy| monte_core::BookLevel::new(price(apy, t), 100.0).into())
+                    .to_vec()
+            };
+            // Makers who buy PT want the higher rates, and so do YT sellers.
+            let high = levels([0.071, 0.072, 0.073]);
+            let low = levels([0.07, 0.069, 0.068]);
+            let (bids, asks) = if instrument == PT {
+                (high, low)
+            } else {
+                (low, high)
+            };
+            let mut sim = OrderBookExchangeSimulator::new(
+                instrument,
+                OrderBookExchangeSimulatorConfig::new(0, 0)
+                    .with_fees(monte_execution::FeeBps::new(0.0, 5.0).unwrap()),
+            );
+            sim.on_book_snapshot(&BookSnapshot {
+                instrument: InstrumentId::from(instrument),
+                timestamp: t,
+                bids,
+                asks,
+                curves: None,
+            });
+            let apy = if (instrument == PT) == (side == Side::Buy) {
+                0.071
+            } else {
+                0.07
+            };
+            let mut manager = monte_execution::OrderManager::new("Strategy:test");
+            let intent = monte_actors::OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from(instrument),
+                side,
+                price: price(apy, t),
+                quantity: 50.0,
+                post_only: true,
+            };
+            for request in manager.apply_intents([intent], t + 1).unwrap() {
+                let OrderRequest::Submit(request) = request else {
+                    panic!("{request:?}")
+                };
+                sim.submit(request).unwrap();
+            }
+            sim.advance_to(t + 1);
+            let later = t + 3 * 3600 * SEC;
+            sim.on_trade_update(
+                &InstrumentId::from(instrument),
+                &TradeUpdate::new(later, opposite_side(side), price(apy, later), 150.0),
+            );
+            let events = sim.poll_order_events();
+            assert!(matches!(events.last(), Some(OrderEvent::Filled { .. })));
+            for event in events {
+                manager
+                    .apply_order_event(event)
+                    .unwrap_or_else(|error| panic!("{instrument} {side:?}: {error}"));
+            }
+        }
     }
 
     #[test]
