@@ -1,0 +1,24 @@
+{
+  "closed_usd": 239.59534559906382,
+  "instr_stats": {
+    "SLIPSTREAM.99901.HYPEUSDC_100": {
+      "aggr_volume": 14.0,
+      "ending_mark_price": 60.06084393388627,
+      "ending_position": -4.0,
+      "max_position": 5.0,
+      "min_position": -4.0,
+      "num_cancel_attempts": 28,
+      "num_cancel_rejects": 0,
+      "num_cancel_successes": 28,
+      "num_fills": 15,
+      "num_submit_attempts": 44,
+      "num_submit_rejects": 0,
+      "num_submit_successes": 44,
+      "pass_volume": 0.0,
+      "volume": 14.0
+    }
+  },
+  "max_drawdown": 0.6480301364812533,
+  "num_actions": 45,
+  "pnl": -0.6480301364812533
+}

@@ -1,5 +1,5 @@
 //! Reading a Slipstream pool's whole state from the chain via
-//! [`crate::univ3::chain::read_pool_storage`] (with chain-specific storage
+//! [`crate::univ3::chain::read_pool_storage`] (with factory-specific storage
 //! layout) plus instantaneous `fee()` and `unstakedFee()`.
 use super::SlipstreamMarket;
 use crate::clmm::pool::PoolState;
@@ -99,13 +99,12 @@ pub(crate) async fn read_pool(
     half_width: Option<i32>,
 ) -> Result<PoolState> {
     let pool = market.pool_address.as_str();
-    let layout = monte_venues::slipstream::storage(market.chain_id).map_err(|err| anyhow!(err))?;
     let (state_res, fees_res) = tokio::join!(
         crate::univ3::chain::read_pool_storage(
             rpc,
             "SLIPSTREAM",
             pool,
-            layout,
+            market.storage,
             market.tick_spacing,
             block,
             half_width,

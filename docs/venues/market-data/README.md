@@ -14,7 +14,7 @@ recorder.
 | [Kuru (KURU2)](kuru2.md) | Monad | N/A | Order by order | Atomic | Yes (RPC / ClickHouse) | Yes (OrderByOrder) | [Yes](../order-entry/kuru2.md) |
 | [HelloTrade](hellotrade.md) | Off-chain (Monad) | Tokyo | Levels (images) | Trades lead | Live-only | Yes (Levels) | [Yes](../order-entry/hellotrade.md) |
 | [Crystal](crystal.md) | Monad | N/A | Order by order | Atomic | Yes (RPC) | Yes (OrderByOrder) | [Yes](../order-entry/crystal.md) |
-| [Aero Slipstream](slipstream.md) | Base, Elysium | N/A | Levels (AMM curve) | Atomic | Yes (RPC) | Signals only | No |
+| [Aero Slipstream](slipstream.md) | Base, Elysium | N/A | Levels (AMM curve) | Atomic | Yes (RPC) | Yes (Clmm) | No |
 | [Aftermath Perps](aftermath-perps.md) | Sui | N/A | Order by order | Atomic | Yes (gRPC / GraphQL) | Yes (OrderByOrder) | [Yes](../order-entry/aftermath-perps.md) |
 | [Aster](aster.md) | Off-chain | Unknown | Levels (diffs) | No local cleaning | Live-only | Signals only | No |
 | [ATLAS](atlas.md) | Off-chain (Zero) | Tokyo | Levels (diffs + BBO) | Sequence-gated | Live-only | Yes (Levels) | [Yes](../order-entry/atlas.md) |

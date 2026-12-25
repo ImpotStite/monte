@@ -3564,6 +3564,42 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertAlmostEqual(stats["aggr_volume"], 1000.0)
         self.assertEqual(stats["num_submit_rejects"], 16)
 
+    def test_slipstream_hypeusdc_100_simulation_matches_fixtures(self) -> None:
+        """SLIPSTREAM.99901.HYPEUSDC_100, whose fee moves with its price,
+        over 11:15:10-11:30:00 UTC on 2026-12-12 with 400 ms block latency.
+
+        An Aggressor pays the pool's fee as of the last swap. The post-only
+        Quoter rests on the pool's 100-tick (1%) range edges, which this
+        window's price never reaches.
+        """
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        expected_dir = (
+            self.FIXTURES / "simulations" / "slipstream_hypeusdc_100_2026-12-12_111510_113000"
+        )
+        config = json.loads((expected_dir / "simulation.json").read_text())
+        self.assertNotIn("fees_bps", config)
+        with self.run_simulation_fixture(expected_dir, config, cargo) as (tmp_path, result):
+            self.assert_simulation_csvs(tmp_path, expected_dir)
+            responses = self.read_responses_and_fills(tmp_path)
+        stats = result["instr_stats"]["SLIPSTREAM.99901.HYPEUSDC_100"]
+        fills = [row for row in responses if row["response_type"] == "fill"]
+        self.assertEqual({fill["actor_type"] for fill in fills}, {"Aggressor"})
+        pips = set()
+        for fill in fills:
+            fee = float(fill["fee_quote"])
+            notional = float(fill["price"]) * float(fill["quantity"])
+            gross = notional + fee if fill["side"] == "buy" else notional
+            pips.add(round(fee / gross * 1e6, 3))
+        # Known at each fill: the swap at 11:19:18 paid 505 pips and those
+        # until 11:22:29 paid 529, against 549 in every snapshot of this window.
+        self.assertEqual(pips, {505.0, 529.0})
+        self.assertEqual(stats["num_fills"], 15)
+        self.assertAlmostEqual(stats["aggr_volume"], 14.0)
+        self.assertEqual(stats["pass_volume"], 0.0)
+        self.assertEqual(stats["num_submit_rejects"], 0)
+
     def test_pendle_lob_monad_pt_and_yt_simulation(self) -> None:
         """PENDLELOB PT (6 decimals, USDat) and YT (18 decimals, sUSDe) over
         live 2026-12-16 Monad Socket.IO snapshots: requires explicit fees_bps,

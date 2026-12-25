@@ -86,7 +86,7 @@ pub fn resolve(
     pool_address: &str,
     chain: &ChainPool,
 ) -> Result<MarketDefinition, String> {
-    crate::slipstream::storage(chain_id)?;
+    crate::slipstream::storage(chain_id, factory)?;
     let parsed_factory = parse_contract_address(factory)
         .map_err(|error| format!("SLIPSTREAM factory address {factory:?}: {error}"))?;
     let factory_hex = address_hex(&parsed_factory);
@@ -224,7 +224,7 @@ pub async fn fetch_definition(
     factory: &str,
     pool_address: &str,
 ) -> Result<MarketDefinition, String> {
-    crate::slipstream::storage(chain_id)?;
+    crate::slipstream::storage(chain_id, factory)?;
     resolve(
         chain_id,
         factory,

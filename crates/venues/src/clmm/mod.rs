@@ -253,15 +253,19 @@ mod registry_tests {
             "0x5e7bb104d84c7cb9b682aac2f3d509f5f406809a"
         );
         assert_eq!(
-            crate::slipstream::storage(BASE_CHAIN_ID).unwrap(),
+            crate::slipstream::storage(BASE_CHAIN_ID, crate::slipstream::BASE_FACTORY).unwrap(),
             crate::slipstream::BASE_SLIPSTREAM_STORAGE
+        );
+        assert_eq!(
+            crate::slipstream::storage(BASE_CHAIN_ID, crate::slipstream::BASE_AERO_FACTORY).unwrap(),
+            crate::slipstream::ELYSIUM_SLIPSTREAM_STORAGE
         );
         assert_eq!(
             crate::slipstream::factory(ELYSIUM_CHAIN_ID).unwrap(),
             crate::slipstream::ELYSIUM_FACTORY
         );
         assert_eq!(
-            crate::slipstream::storage(ELYSIUM_CHAIN_ID).unwrap(),
+            crate::slipstream::storage(ELYSIUM_CHAIN_ID, crate::slipstream::ELYSIUM_FACTORY).unwrap(),
             crate::slipstream::ELYSIUM_SLIPSTREAM_STORAGE
         );
         for non_slipstream in [
@@ -272,7 +276,12 @@ mod registry_tests {
             999_999,
         ] {
             assert!(crate::slipstream::factory(non_slipstream).is_err(), "{non_slipstream}");
-            assert!(crate::slipstream::storage(non_slipstream).is_err(), "{non_slipstream}");
+            for factory in [crate::slipstream::BASE_FACTORY, crate::slipstream::BASE_AERO_FACTORY] {
+                assert!(
+                    crate::slipstream::storage(non_slipstream, factory).is_err(),
+                    "{non_slipstream}"
+                );
+            }
         }
     }
 

@@ -140,7 +140,8 @@ out to 501 levels a side, each level carrying the curve range it covers;
 PENDLE draws coupled `PT` and `YT` books on a 2-tier implied-APY grid (up to
 200 levels a side) quoted in `accountingAsset`. Each `Swap` is a public trade
 (on PENDLE, attributed exclusively to `PT` or `YT`) followed by a level batch
-of the levels it moved; liquidity and parameter changes are level batches. The
+of the levels it moved (every level, when it changes a SLIPSTREAM pool's fee);
+liquidity and parameter changes are level batches. The
 minute snapshot is the drawn book as a recorder book snapshot. See
 [Uniswap v4 market data](../venues/market-data/univ4.md),
 [Slipstream market data](../venues/market-data/slipstream.md), and

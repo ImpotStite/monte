@@ -4,10 +4,11 @@
 //! point, and the liquidity active over it is constant. Its level holds the
 //! base (`currency0`) the pool would trade moving its price across that range:
 //!
-//! Uniswap shows the far edge before fees. Bid size includes the seller's
-//! input fee. Slipstream embeds fees in prices too. Levels are keyed by tick, so a
+//! Levels show the far edge before fees. Bid size includes the seller's
+//! input fee. Levels are keyed by tick, so a
 //! swap within a tick changes only the two levels of the tick it ends in, and
-//! one that crosses `k` ticks changes about `k + 1` on each side. Ticks further
+//! one that crosses `k` ticks changes about `k + 1` on each side. A Slipstream swap
+//! that paid a new fee changes every level, as each carries it. Ticks further
 //! than [`DEPTH_TICKS`] from the pool's tick are left out.
 use super::math::{MAX_TICK, MIN_TICK, amount0, sqrt_price, sqrt_price_x96_at_tick};
 use super::pool::PoolState;
@@ -20,10 +21,15 @@ use monte_feed::{
 };
 use monte_venues::clmm::math::{raw_price_scale, token0_price};
 use anyhow::Result;
+use num_bigint::BigUint;
 use std::collections::{BTreeMap, HashMap};
 
 /// How many ticks either side of the pool's tick the book shows: about 5%.
 pub(crate) const DEPTH_TICKS: i32 = 500;
+
+/// How often a recorder reads a pool's `fee()`: as each 15-minute file window
+/// opens.
+const FEE_READ_INTERVAL_NS: u64 = 900 * 1_000_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Level {
@@ -46,6 +52,8 @@ pub(crate) struct PoolBook {
     drawn: Drawn,
     /// Square-root prices of tick boundaries, computed exactly once each.
     sqrt_prices: HashMap<i32, f64>,
+    /// Block time of the last swap applied, zero before any.
+    last_swap_ns: u64,
 }
 
 #[derive(Clone, Default)]
@@ -85,6 +93,7 @@ impl PoolBook {
             asks: Levels::new(),
             drawn: Drawn::default(),
             sqrt_prices: HashMap::new(),
+            last_swap_ns: 0,
         };
         book.drawn = book.plan()?;
         (book.bids, book.asks) = book.draw();
@@ -126,13 +135,20 @@ impl PoolBook {
                 liquidity,
                 tick,
             } => {
-                if let Some(trade) = self.trade(*amount0, *amount1, *fee_pips, ctx.timestamp_ns) {
+                let charged = self.charged_fee_pips(*amount0, *amount1, sqrt_price_x96, *liquidity, *tick);
+                if let Some(trade) =
+                    self.trade(*amount0, *amount1, fee_pips.or(charged), ctx.timestamp_ns)
+                {
                     updates.push(MarketDataUpdate::trade_update(
                         self.market.instrument.as_str(),
                         trade,
                     ));
                 }
                 self.pool.swap(sqrt_price_x96.clone(), *liquidity, *tick);
+                self.last_swap_ns = ctx.timestamp_ns;
+                if charged.is_some() {
+                    self.pool.dynamic_fee_pips = charged;
+                }
             }
             PoolChange::Liquidity {
                 lower,
@@ -209,6 +225,17 @@ impl PoolBook {
         }
     }
 
+    /// Whether the fee in a snapshot taken at `snapshot_ns` is news to this
+    /// book, which has every swap before it.
+    ///
+    /// A recorder reads `fee()` as each 15-minute window opens. Recordings made
+    /// before books followed each swap's fee repeat that reading in every
+    /// minute's snapshot, so a swap since the window opened knows better.
+    /// Later recordings store the fee this book already has.
+    pub(crate) fn takes_snapshot_fee(&self, snapshot_ns: u64) -> bool {
+        self.last_swap_ns < snapshot_ns - snapshot_ns % FEE_READ_INTERVAL_NS
+    }
+
     /// Update the live pool's Slipstream unstaked LP fee skim (`unstakedFee()`).
     pub(crate) fn set_unstaked_fee_pips(&mut self, fee: Option<u32>) {
         self.pool.unstaked_fee_pips = fee;
@@ -232,6 +259,30 @@ impl PoolBook {
             bids: self.bids.values().rev().map(curve).collect(),
             asks: self.asks.values().map(curve).collect(),
         })
+    }
+
+    /// The fee a swap paid on a pool whose fee moves between swaps, from the
+    /// pool before it: no log reports the fee, but what the swapper put in
+    /// beyond what the curve took is it. `None` on a fixed-fee pool.
+    fn charged_fee_pips(
+        &self,
+        amount0: i128,
+        amount1: i128,
+        end_price: &BigUint,
+        end_liquidity: u128,
+        end_tick: i32,
+    ) -> Option<u32> {
+        let super::Fees::Slipstream { default_fee } = self.market.fees else {
+            return None;
+        };
+        let known = self.pool.dynamic_fee_pips.unwrap_or(default_fee);
+        let input = match (amount0, amount1) {
+            (sold, bought) if sold < 0 && bought >= 0 => sold,
+            (bought, sold) if sold < 0 && bought >= 0 => sold,
+            _ => return Some(known),
+        };
+        let input = input.unsigned_abs();
+        Some(self.pool.charged_fee_pips(input, end_price, end_liquidity, end_tick, known))
     }
 
     /// A swap's trade, from the swapper's side: a swapper who got the named
@@ -260,14 +311,14 @@ impl PoolBook {
         };
         let side = if base > 0.0 { Side::Buy } else { Side::Sell };
         let gross = (quote / base).abs();
-        let price = if matches!(self.market.fees, super::Fees::Slipstream { .. }) {
-            gross
-        } else {
-            let (sell0, sell1) = self.market.fees.swap_fees(self.pool.protocol_fee, None);
-            let fee = fee_pips.unwrap_or(if amount0 < 0 { sell0 } else { sell1 });
-            let input = if amount0 < 0 { amount0 } else { amount1 };
-            monte_venues::clmm::math::pre_fee_swap_price(side, gross, input.unsigned_abs(), fee)?
-        };
+        let (sell0, sell1) = self
+            .market
+            .fees
+            .swap_fees(self.pool.protocol_fee, self.pool.dynamic_fee_pips);
+        let fee = fee_pips.unwrap_or(if amount0 < 0 { sell0 } else { sell1 });
+        let input = if amount0 < 0 { amount0 } else { amount1 };
+        let price =
+            monte_venues::clmm::math::pre_fee_swap_price(side, gross, input.unsigned_abs(), fee)?;
         Some(TradeUpdate::new(timestamp_ns, side, price, base.abs()))
     }
 
@@ -322,7 +373,7 @@ impl PoolBook {
             .into_iter()
             .chain(asks.values_mut().next())
         {
-            level.curve.grid = grid;
+            level.curve.grid = Some(grid);
         }
         (bids, asks)
     }
@@ -401,28 +452,24 @@ impl PoolBook {
         } else {
             (bid, ask, bid_fee, ask_fee)
         };
-        if !matches!(self.market.fees, super::Fees::Slipstream { .. }) {
-            for (level, fee) in [(&mut bid, sell), (&mut ask, buy)] {
-                if let Some(level) = level {
-                    level.price = level.curve.far_price;
-                    level.curve.swap_fee_pips = Some(fee);
-                }
+        for (level, fee) in [(&mut bid, sell), (&mut ask, buy)] {
+            if let Some(level) = level {
+                level.price = level.curve.far_price;
+                level.curve.swap_fee_pips = Some(fee);
             }
         }
         (bid, ask)
     }
 
     /// What the best level of each side carries to describe the pool's ticks.
-    fn grid(&self) -> Option<monte_feed::ClmmGrid> {
-        (!matches!(self.market.fees, super::Fees::Slipstream { .. })).then_some(
-            monte_feed::ClmmGrid {
-                tick: self.drawn.center,
-                tick_spacing: self.market.tick_spacing,
-                token0_decimals: self.market.base_decimals,
-                token1_decimals: self.market.quote_decimals,
-                inverted: self.market.inverted,
-            },
-        )
+    fn grid(&self) -> monte_feed::ClmmGrid {
+        monte_feed::ClmmGrid {
+            tick: self.drawn.center,
+            tick_spacing: self.market.tick_spacing,
+            token0_decimals: self.market.base_decimals,
+            token1_decimals: self.market.quote_decimals,
+            inverted: self.market.inverted,
+        }
     }
 
     /// Redraw the book, returning each level that changed, in book order.
@@ -504,11 +551,11 @@ impl SideEdit {
 
     /// Move the grid to the best level. Returns the side, then only its edited
     /// levels as they were and as they are.
-    fn finish(mut self, grid: Option<monte_feed::ClmmGrid>) -> (Levels, Levels, Levels) {
+    fn finish(mut self, grid: monte_feed::ClmmGrid) -> (Levels, Levels, Levels) {
         let best = best_key(&self.levels, self.side);
         for key in [self.old_best, best].into_iter().flatten() {
             if let Some(mut level) = self.levels.get(&key).copied() {
-                level.curve.grid = grid.filter(|_| Some(key) == best);
+                level.curve.grid = (Some(key) == best).then_some(grid);
                 self.set(key, Some(level));
             }
         }

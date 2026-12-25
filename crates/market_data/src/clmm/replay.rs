@@ -147,8 +147,10 @@ impl<P: ClmmProtocol> OnchainReplay for PoolReplay<P> {
         if snap_state.unstaked_fee_pips != book.pool().unstaked_fee_pips {
             book.set_unstaked_fee_pips(snap_state.unstaked_fee_pips);
         }
-        if snap_state.dynamic_fee_pips != book.pool().dynamic_fee_pips {
-            let snap_ts = P::snapshot_timestamp_ns(&snapshot);
+        let snap_ts = P::snapshot_timestamp_ns(&snapshot);
+        if snap_state.dynamic_fee_pips != book.pool().dynamic_fee_pips
+            && book.takes_snapshot_fee(u64::try_from(snap_ts)?)
+        {
             let emit_ts = u64::try_from(snap_ts.max(start_ns))?;
             if let Some(update) =
                 book.set_dynamic_fee_pips(snap_state.dynamic_fee_pips, emit_ts, snap_block)?

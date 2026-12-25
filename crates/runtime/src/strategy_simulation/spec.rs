@@ -546,8 +546,8 @@ impl SimulationSpec {
         let prefix = case_name.map_or_else(String::new, |name| format!("strategy case {name}: "));
         // The simulator queues behind venue order ids on an order-by-order
         // venue, and behind a level's quantity on a level venue that has a
-        // fill model. A venue without one, including a dynamic-fee pool such as
-        // SLIPSTREAM, is refused: an order there would join an empty queue.
+        // fill model. A venue without one is refused: an order there would join
+        // an empty queue.
         if let Some(simulator) = simulators
             .iter()
             .find(|simulator| !OrderBookExchangeSimulator::simulates(&simulator.instrument))
@@ -1833,6 +1833,7 @@ mod tests {
             "ONDO.BTCUSDP",
             "UNIV3.143.MONUSDC_3000",
             "UNIV4.143.MONUSDC_500",
+            "SLIPSTREAM.8453.ETHUSDC_100",
             "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
             "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
         ] {

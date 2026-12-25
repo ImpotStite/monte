@@ -639,7 +639,7 @@ fn a_fee_that_takes_the_whole_input_empties_its_side() {
 }
 
 #[test]
-fn slipstream_dynamic_fee_reprices_book_when_updated() {
+fn a_slipstream_fee_changes_costs_without_moving_prices() {
     let market = ClmmMarket {
         instrument: "SLIPSTREAM.99901.KNTQHYPE_200".to_owned(),
         fees: Fees::Slipstream { default_fee: 2168 },
@@ -649,18 +649,23 @@ fn slipstream_dynamic_fee_reprices_book_when_updated() {
     let mut pool = pool_at(TICK, L);
     pool.dynamic_fee_pips = Some(2168);
     let mut book = PoolBook::new(market, pool).unwrap();
-    let wide_ask = book.asks().values().next().unwrap().price;
-    let wide_bid = book.bids().values().next_back().unwrap().price;
-    assert!(wide_bid < wide_ask);
+    let touch = |book: &PoolBook| (best(book.bids(), Side::Buy), best(book.asks(), Side::Sell));
+    let (bid_before, ask_before) = touch(&book);
+    assert!(bid_before.price < ask_before.price);
+    assert_eq!(ask_before.curve.swap_fee_pips, Some(2168));
 
-    // Tightening dynamic fee narrows the spread (higher bid, lower ask) and emits a diff update.
+    // A new fee leaves prices alone and emits every level's new cost.
     let update = book
         .set_dynamic_fee_pips(Some(500), 123_456, 77)
         .unwrap()
         .expect("changing fee must emit MultiLevelBookUpdate");
-    let tight_ask = book.asks().values().next().unwrap().price;
-    let tight_bid = book.bids().values().next_back().unwrap().price;
-    assert!(tight_bid > wide_bid && tight_ask < wide_ask);
+    let (bid, ask) = touch(&book);
+    assert_eq!((bid.price, ask.price), (bid_before.price, ask_before.price));
+    assert_eq!((bid.curve.swap_fee_pips, ask.curve.swap_fee_pips), (Some(500), Some(500)));
+    // A seller's fee comes out of the base sold, so it sizes the bid.
+    let sold = bid.quantity / bid_before.quantity;
+    assert!((sold / ((1.0 - 2168e-6) / (1.0 - 500e-6)) - 1.0).abs() < 1e-12, "{sold}");
+    assert_eq!(ask.quantity, ask_before.quantity);
     let diff_count = match &update.payload {
         monte_engine::MarketDataUpdatePayload::Level(monte_engine::LevelUpdate::MultiLevelBookUpdate(multi)) => {
             assert_eq!(multi.timestamp, 123_456);
@@ -678,7 +683,7 @@ fn slipstream_dynamic_fee_reprices_book_when_updated() {
     // Repeating the same fee produces no diff update.
     assert!(book.set_dynamic_fee_pips(Some(500), 123_999, 78).unwrap().is_none());
 
-    // Straight pool level price matches exact far edge * (1 - fee) and / (1 - fee).
+    // A pool that is not inverted shows its far edges before the fee too.
     let straight_market = ClmmMarket {
         instrument: "SLIPSTREAM.8453.ETHUSDC_100".to_owned(),
         fees: Fees::Slipstream { default_fee: 100 },
@@ -688,11 +693,9 @@ fn slipstream_dynamic_fee_reprices_book_when_updated() {
     let mut straight_pool = pool_at(TICK, L);
     straight_pool.dynamic_fee_pips = Some(1_000);
     let mut straight = PoolBook::new(straight_market, straight_pool).unwrap();
-    let keep = 1.0 - 1_000.0 / 1_000_000.0;
     let bid = straight.bids().values().next_back().unwrap();
     let ask = straight.asks().values().next().unwrap();
-    assert!((bid.price / (bid.curve.far_price * keep) - 1.0).abs() < 1e-12);
-    assert!((ask.price / (ask.curve.far_price / keep) - 1.0).abs() < 1e-12);
+    assert_eq!((bid.price, ask.price), (bid.curve.far_price, ask.curve.far_price));
 
     // Fee >= 1_000_000 empties both sides without failing.
     assert!(straight.set_dynamic_fee_pips(Some(1_000_000), 200, 10).unwrap().is_some());
@@ -704,6 +707,42 @@ fn slipstream_dynamic_fee_reprices_book_when_updated() {
     straight.pool.net.insert(corrupt_tick, -(L as i128) * 10);
     assert!(straight.set_dynamic_fee_pips(Some(2_000), 202, 12).is_err());
     assert_eq!(straight.pool.dynamic_fee_pips, Some(500));
+}
+
+/// A Slipstream swap that pays another fee than the last one known: the print
+/// is what the curve traded at, and the fee it paid is the book's from then on.
+#[test]
+fn a_slipstream_swap_shows_the_fee_it_paid() {
+    let market = ClmmMarket {
+        instrument: "SLIPSTREAM.8453.ETHUSDC_100".to_owned(),
+        fees: Fees::Slipstream { default_fee: 100 },
+        ..mon_usdc()
+    };
+    for inverted in [false, true] {
+        let mut pool = pool_at(TICK, L);
+        pool.dynamic_fee_pips = Some(500);
+        let start = sqrt_price(&pool.sqrt_price_x96);
+        let end = start * 1.0002;
+        let mut book = PoolBook::new(ClmmMarket { inverted, ..market.clone() }, pool).unwrap();
+        // A buy of token0 that paid 2,625 pips on the token1 it put in.
+        let bought = L as f64 * (1.0 / start - 1.0 / end);
+        let net = L as f64 * (end - start);
+        let swap = PoolChange::Swap {
+            fee_pips: None,
+            amount0: bought as i128,
+            amount1: -((net / (1.0 - 2_625e-6)) as i128),
+            sqrt_price_x96: BigUint::from((end * monte_venues::clmm::math::Q96) as u128),
+            liquidity: L,
+            tick: TICK + 4,
+        };
+        let updates = book.apply(&swap, &ctx(1, 0)).unwrap();
+        assert_eq!(book.pool().dynamic_fee_pips, Some(2_625));
+        assert_eq!(best(book.asks(), Side::Sell).curve.swap_fee_pips, Some(2_625));
+        let average = net / bought * 1e12;
+        let average = if inverted { 1.0 / average } else { average };
+        let print = updates[0].as_trade_update().unwrap().price;
+        assert!((print / average - 1.0).abs() < 1e-6, "{print} {average}");
+    }
 }
 
 /// An order fills at its range's edge as soon as the pool enters the tick

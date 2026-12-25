@@ -1,12 +1,12 @@
 //! A level drawn from an AMM curve rather than from resting orders.
 //!
-//! A concentrated-liquidity pool (Uniswap v3 and v4) holds constant liquidity
+//! A concentrated-liquidity pool (Uniswap v3 and v4, Slipstream) holds constant liquidity
 //! between two prices, and over that range trades along `x * y = L^2`. A venue
 //! that draws such a pool as a book of levels gives each level the range it
 //! covers as a [`CurveRange`]: the price a taker starts at (`near_price`) and
 //! the one it ends at having taken the whole level (`far_price`), both before
-//! the pool's fee. Uniswap displays the far price and carries the input
-//! fee separately. Slipstream includes the fee in the level price.
+//! the pool's fee. A level displays its far price and carries the input
+//! fee separately.
 //!
 //! A feed keeps each side's ranges in a [`CurveTable`] beside its levels, a
 //! level update carries its level's range, and a book snapshot lists them in
@@ -41,7 +41,7 @@ pub struct CurveRange {
     pub near_price: f64,
     /// Where a taker who took the whole level ends.
     pub far_price: f64,
-    /// Input fee in millionths for this direction on pre-fee Uniswap books.
+    /// Input fee in millionths for this direction on pre-fee books.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swap_fee_pips: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

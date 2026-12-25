@@ -107,10 +107,10 @@ What replay and live consumers receive (`SourceExchange::Univ4`, a level venue):
 
 ### Using pre-fee prices
 
-On both Uniswap v3 and v4, a buy immediate-or-cancel (IOC) limit of 100 lets the
+On Uniswap v3, Uniswap v4 and Slipstream, a buy immediate-or-cancel (IOC) limit of 100 lets the
 pool price reach 100. The same price on a maker order selects a liquidity range
 subject to tick spacing. The book, trades, order limits and fills all use prices
-before fees. Slipstream still includes fees in its displayed prices.
+before fees.
 
 For a liquidity provider (LP) fee of 3,000 millionths and a protocol fee of 500
 millionths in the input direction, v4 charges

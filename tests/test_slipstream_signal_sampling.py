@@ -70,28 +70,31 @@ class SlipstreamSignalSamplingTests(unittest.TestCase):
             )
             assert_matches_fixture(self, output.read_text(), FIXTURES / f"{STEM}.csv")
 
-    def test_the_touch_is_the_pool_price_either_side_of_its_dynamic_fee(self):
-        # Dynamic fee was 549 pips (~5.49 bp each way) across the window plus
-        # the 1 bp touch tick width (~12.0 bp spread).
+    def test_the_touch_spans_one_or_two_ticks_before_fees(self):
         rows = read_rows()
         self.assertGreaterEqual(len(rows), 200)
         for row in rows:
             bid, ask = float(row["best_bid_price_0"]), float(row["best_ask_price_0"])
             spread_bps = (ask / bid - 1) * 1e4
-            self.assertTrue(11.5 < spread_bps < 12.5, (row["timestamp"], spread_bps))
+            self.assertTrue(0.9999 < spread_bps < 2.0002, (row["timestamp"], spread_bps))
 
-    def test_trades_print_within_the_touch_around_them(self):
+    def test_last_trade_average_respects_the_final_pool_price(self):
+        # A second can batch opposing swaps, so the previous sample need not
+        # show where the final swap started. Its average before the fee cannot
+        # be worse than its last marginal price, allowing one raw USDC of
+        # rounding. A fee read off the wrong swap would move it by up to 0.5
+        # bps, or $0.003.
         rows = read_rows()
         trades = 0
-        for before, row in zip(rows, rows[1:]):
+        for row in rows:
             quantity = float(row["trade_signed_quantity"])
             if quantity == 0:
                 continue
             trades += 1
-            low = min(float(before["best_bid_price_0"]), float(row["best_bid_price_0"]))
-            high = max(float(before["best_ask_price_0"]), float(row["best_ask_price_0"]))
+            end = float(row["best_bid_near_price_0"])
             price = float(row["trade_price"])
-            self.assertTrue(low <= price <= high, (row["timestamp"], price, low, high))
+            self.assertLessEqual((price - end) * quantity, 2e-6, row["timestamp"])
+            self.assertLess(abs(price / end - 1), 5e-4, row["timestamp"])
         self.assertGreaterEqual(trades, 30)
         signed = [float(row["trade_signed_quantity"]) for row in rows]
         self.assertTrue(any(quantity > 0 for quantity in signed))
@@ -108,6 +111,7 @@ class SlipstreamCurveRangeTests(unittest.TestCase):
             self.assertLess(float(row["best_bid_price_0"]), bid_near)
             self.assertLess(ask_near, float(row["best_ask_price_0"]))
             far = float(row["best_ask_far_price_0"])
+            self.assertEqual(float(row["best_ask_price_0"]), far)
             self.assertTrue(0 <= far / ask_near - 1 <= 1.0001e-4, row["timestamp"])
 
 

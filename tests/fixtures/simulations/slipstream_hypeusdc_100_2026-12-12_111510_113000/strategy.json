@@ -1,0 +1,65 @@
+{
+  "actors": [
+    {
+      "id": "Quoter:slipstream",
+      "type": "Quoter",
+      "valuation": "Midpoint:slipstream",
+      "instrument": "SLIPSTREAM.99901.HYPEUSDC_100",
+      "quantity": 1.0,
+      "iterations_widen": 5,
+      "iterations_max": 5,
+      "baseline_edge_bps": 1.0,
+      "prop_skew_entry": 0,
+      "prop_skew_exit": 0,
+      "prop_maintain": 0.5,
+      "price_change_mode": "modify",
+      "post_only": true
+    },
+    {
+      "id": "Aggressor:slipstream",
+      "type": "Aggressor",
+      "valuation": "EMA:slipstream",
+      "instrument": "SLIPSTREAM.99901.HYPEUSDC_100",
+      "quantity": 1.0,
+      "iterations_max": 5,
+      "baseline_edge_bps": 1.0,
+      "prop_skew_entry": 0,
+      "prop_skew_exit": 0
+    }
+  ],
+  "signals": [
+    {
+      "id": "Midpoint:slipstream",
+      "type": "Midpoint",
+      "instrument": "SLIPSTREAM.99901.HYPEUSDC_100"
+    },
+    {
+      "id": "TimeClock:slipstream",
+      "type": "TimeClock",
+      "interval_seconds": 1.0
+    },
+    {
+      "id": "Constant:slipstream",
+      "type": "Constant",
+      "value": 120.0
+    },
+    {
+      "id": "EMA:slipstream",
+      "type": "EMA",
+      "input": "Midpoint:slipstream",
+      "clock": "TimeClock:slipstream",
+      "length": "Constant:slipstream"
+    }
+  ],
+  "feeds": [
+    {
+      "instrument": "SLIPSTREAM.99901.HYPEUSDC_100"
+    }
+  ],
+  "pnl_monitor_params": {
+    "drawdown_reduce": 50,
+    "drawdown_shutdown": 100,
+    "pnl_mark_resume_delay_seconds": 0
+  },
+  "max_short_position": 5.0
+}

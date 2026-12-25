@@ -105,6 +105,7 @@ fn whype_kntq() -> SlipstreamMarket {
         instrument: "SLIPSTREAM.99901.KNTQHYPE_200".to_owned(),
         symbol: "99901.KNTQHYPE_200".to_owned(),
         pool_address: WHYPE_KNTQ_POOL.to_owned(),
+        storage: monte_venues::slipstream::ELYSIUM_SLIPSTREAM_STORAGE,
         base_decimals: 18,
         quote_decimals: 18,
         fee: 2168,
@@ -214,6 +215,7 @@ fn base_eth_usdc() -> SlipstreamMarket {
         instrument: "SLIPSTREAM.8453.ETHUSDC_100".to_owned(),
         symbol: "8453.ETHUSDC_100".to_owned(),
         pool_address: "0xb2cc224c1c9fee385f8ad6a55b4d94e92359dc59".to_owned(),
+        storage: monte_venues::slipstream::BASE_SLIPSTREAM_STORAGE,
         base_decimals: 18,
         quote_decimals: 6,
         fee: 131,
@@ -413,7 +415,7 @@ fn from_definition_errors_log_filters_and_snapshot_fee_requirement() {
 }
 
 #[tokio::test]
-async fn read_pool_uses_chain_specific_slots_and_reads_fees_in_parallel() {
+async fn read_pool_uses_factory_specific_slots_and_reads_fees_in_parallel() {
     use monte_venues::slipstream::{BASE_SLIPSTREAM_STORAGE, ELYSIUM_SLIPSTREAM_STORAGE, slot};
     use std::sync::{Arc, Mutex};
 
@@ -457,6 +459,22 @@ async fn read_pool_uses_chain_specific_slots_and_reads_fees_in_parallel() {
         let slots = seen_slots.lock().unwrap();
         assert!(slots.contains(&monte_venues::evm::hex::hex_data(slot(BASE_SLIPSTREAM_STORAGE.liquidity))));
         assert!(!slots.contains(&monte_venues::evm::hex::hex_data(slot(ELYSIUM_SLIPSTREAM_STORAGE.liquidity))));
+    }
+
+    // Aero's factory on Base deploys pools with Elysium's layout.
+    seen_slots.lock().unwrap().clear();
+    let aero = SlipstreamMarket {
+        storage: monte_venues::slipstream::storage(8453, monte_venues::slipstream::BASE_AERO_FACTORY)
+            .unwrap(),
+        ..base_eth_usdc()
+    };
+    crate::slipstream::chain::read_pool(&rpc, &aero, &block, Some(200))
+        .await
+        .unwrap();
+    {
+        let slots = seen_slots.lock().unwrap();
+        assert!(slots.contains(&monte_venues::evm::hex::hex_data(slot(ELYSIUM_SLIPSTREAM_STORAGE.liquidity))));
+        assert!(!slots.contains(&monte_venues::evm::hex::hex_data(slot(BASE_SLIPSTREAM_STORAGE.liquidity))));
     }
 
     seen_slots.lock().unwrap().clear();
@@ -1165,4 +1183,248 @@ async fn read_pool_rejects_storage_layout_mismatch_against_views() {
         "{err:#}"
     );
     server.abort();
+}
+
+/// Every swap of a recorded WHYPE/USDC window, sent as an IOC of ours just
+/// before it, costs what the real swapper paid before the fee, and the fee of
+/// the swap before.
+#[test]
+fn simulated_iocs_cost_what_recorded_swaps_paid() {
+    use monte_engine::{LevelUpdate, MarketDataUpdatePayload};
+    use monte_core::{ActorId, InstrumentId, InternalOrderId, OrderType, Side, TimeInForce};
+    use monte_execution::{ExecutionVenue, Gateway, OrderEvent, SubmitOrderRequest};
+    use monte_simulator::{OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig};
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/market_data");
+    let instrument = InstrumentId::from("SLIPSTREAM.99901.HYPEUSDC_100");
+    let (start, end) = (1_797_074_100_000_000_000, 1_797_075_000_000_000_000);
+    let packets = crate::clmm::replay::load_pool_packets::<Slipstream>(
+        &root, &instrument, start, end, false, None,
+        #[cfg(feature = "profiling")]
+        None,
+    )
+    .unwrap();
+    let fees = monte_venues::fees::default_fee_bps(instrument.as_str()).unwrap();
+    let shown_fee = |update: &MarketDataUpdate| match &update.payload {
+        MarketDataUpdatePayload::Level(LevelUpdate::MultiLevelBookUpdate(levels)) => {
+            levels.updates.iter().find_map(|level| level.curve?.swap_fee_pips)
+        }
+        _ => update.as_book_snapshot()?.curves.as_ref()?.bids[0].curve.swap_fee_pips,
+    };
+    let (mut swaps, mut before) = (0, None);
+    let updates: Vec<_> = packets.iter().flat_map(|packet| packet.updates()).collect();
+    for (index, update) in updates.iter().enumerate() {
+        before = shown_fee(update).or(before);
+        let Some(trade) = update.as_trade_update() else {
+            continue;
+        };
+        // A swap's own fee is on the levels that follow its trade.
+        let known = before;
+        let paid = updates.get(index + 1).and_then(|update| shown_fee(update)).or(known);
+        let mut simulator = OrderBookExchangeSimulator::new(
+            instrument.clone(),
+            OrderBookExchangeSimulatorConfig::new(0, 0).with_fees(fees),
+        );
+        for update in &updates[..index] {
+            simulator.on_market_data_update(update);
+        }
+        let _ = simulator.submit(SubmitOrderRequest {
+            timestamp: trade.timestamp,
+            internal_order_id: InternalOrderId::from("ioc"),
+            actor_id: ActorId::from("Aggressor:a"),
+            instrument: instrument.clone(),
+            side: trade.side,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price: trade.price * if trade.side == Side::Buy { 1.05 } else { 0.95 },
+            quantity: trade.size,
+            post_only: false,
+            reference_price: None,
+        });
+        simulator.advance_to(trade.timestamp);
+        let (mut quantity, mut notional, mut fee) = (0.0, 0.0, 0.0);
+        for event in simulator.poll_order_events() {
+            if let OrderEvent::Filled { price, quantity: filled, fee_quote, .. } = event {
+                quantity += filled;
+                notional += price * filled;
+                fee += fee_quote;
+            }
+        }
+        assert!((quantity / trade.size - 1.0).abs() < 1e-9, "{trade:?}: {quantity}");
+        // The price before the fee: the curve's average over the swap.
+        let sign = if trade.side == Side::Buy { 1.0 } else { -1.0 };
+        let worse_bps = sign * (notional / quantity / trade.price - 1.0) * 1e4;
+        assert!(worse_bps.abs() < 0.02, "{trade:?}: {worse_bps} bps");
+        // The fee: the last one known, a step or two from the one paid.
+        let rate = |pips: Option<u32>| f64::from(pips.unwrap()) / 1e6;
+        let charged = match trade.side {
+            Side::Buy => fee / (notional + fee),
+            Side::Sell => fee / notional,
+        };
+        assert!((charged - rate(known)).abs() < 1e-12, "{charged} {known:?}");
+        if swaps > 0 {
+            assert!((charged - rate(paid)).abs() <= 24e-6, "{charged} {paid:?}");
+        }
+        swaps += 1;
+    }
+    assert_eq!(swaps, 40);
+}
+
+/// Simulations and signal samples replay an archive in one-minute windows. The
+/// fee a swap paid outlasts them: recordings made before books followed that
+/// fee repeat, in every minute's snapshot, the one read at the quarter hour.
+#[test]
+fn replay_in_minute_windows_keeps_the_last_swaps_fee() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/market_data");
+    let replay = |window_ns: u64| {
+        crate::replay::HistoricalReplayRun::new(
+            crate::replay::HistoricalMarketDataReader::new(Some(root.clone())).unwrap(),
+            vec![monte_core::InstrumentId::from("SLIPSTREAM.99901.HYPEUSDC_100")],
+            1_797_074_110_000_000_000,
+            1_797_075_000_000_000_000,
+        )
+        .unwrap()
+        .load_continuous_packet_stream(window_ns)
+        .unwrap()
+        .flat_map(|packet| packet.updates().iter().map(|update| format!("{update:?}")).collect::<Vec<_>>())
+        .collect::<Vec<_>>()
+    };
+    let whole = replay(900_000_000_000);
+    let minutes = replay(crate::replay::CONTINUOUS_REPLAY_WINDOW_NS);
+    assert!(whole.len() > 40, "{}", whole.len());
+    assert_eq!(whole.len(), minutes.len());
+    for (whole, minutes) in whole.iter().zip(&minutes) {
+        assert_eq!(whole, minutes);
+    }
+}
+
+/// Three 15-minute windows of a quiet pool. Its `fee()` read 100 pips as the
+/// first two opened and 300 as the third did, and three swaps paid their own.
+/// Older recordings repeat a window's reading in every minute's snapshot, newer
+/// ones store the last swap's fee. Replay must show the same fee from both,
+/// whether or not its one-minute windows line up with the snapshots.
+#[test]
+fn replay_shows_the_newest_of_a_swaps_fee_and_a_fee_reading() {
+    use crate::onchain::files::{WindowFile, publish};
+    use monte_engine::{LevelUpdate, MarketDataUpdatePayload};
+    const SECOND: i64 = 1_000_000_000;
+    let start = 1_797_073_200 * SECOND;
+    let block = |second: i64| (1_000 + second) as u64;
+    let swaps = [(65, 900), (900 + 125, 700), (1_800 + 5, 610)];
+    let readings = [100, 100, 300];
+    // The fee known at a second: the last swap's, or a newer reading.
+    let known = |second: i64| {
+        let opened = second / 900 * 900;
+        let swap = swaps.iter().rfind(|(at, _)| (opened..=second).contains(at));
+        swap.map_or(readings[(opened / 900) as usize], |(_, fee)| *fee)
+    };
+    let pool = whype_kntq();
+    let meta = [(
+        "market_definition",
+        serde_json::json!({
+            "schema_version": 1, "instrument": pool.instrument, "chain_id": 99901,
+            "factory": monte_venues::slipstream::ELYSIUM_FACTORY, "pool_address": pool.pool_address,
+            "kind": "spot", "base": "KNTQ", "base_token": monte_venues::clmm::ELYSIUM_WRAPPED_NATIVE,
+            "quote": "HYPE", "quote_token": "0xe45a355d9e9cad2ad85f2d03e3ee3102a036acf0",
+            "base_decimals": 18, "quote_decimals": 18, "fee": 2168, "unstaked_fee": 0,
+            "tick_spacing": 200, "inverted": true
+        })
+        .to_string(),
+    )];
+    let mid = |tick: i32| {
+        let lower = sqrt_price_x96_at_tick(tick);
+        &lower + (sqrt_price_x96_at_tick(tick + 1) - &lower) / 2u32
+    };
+    let mut state = PoolState::empty();
+    state.sqrt_price_x96 = mid(TICK);
+    state.tick = TICK;
+    state.unstaked_fee_pips = Some(0);
+    state.modify(51_200, 65_000, L).unwrap();
+
+    for old_recording in [true, false] {
+        let dir = std::env::temp_dir().join(format!(
+            "slipstream_fee_readings_{}_{old_recording}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("slipstream/99901");
+        let file = |kind: &str, window: i64, rows: &[apache_avro::types::Value], schema| {
+            publish(
+                &WindowFile {
+                    market_dir: root.join(kind).join(&pool.pool_address),
+                    start_ns: start + window * 900 * SECOND,
+                    end_ns: start + (window + 1) * 900 * SECOND,
+                    schema,
+                    rows,
+                    metadata: &meta,
+                },
+                apache_avro::Codec::Null,
+                None,
+            )
+            .unwrap();
+        };
+        for window in 0..3 {
+            let snapshots: Vec<_> = (0..15)
+                .map(|minute| {
+                    let second = window * 900 + minute * 60;
+                    let fee = if old_recording { readings[window as usize] } else { known(second) };
+                    state.dynamic_fee_pips = Some(fee);
+                    let at = start + second * SECOND;
+                    apache_avro::to_value(
+                        crate::slipstream::store::to_stored_snapshot(&state, at, block(second - 1), "0xaa")
+                            .unwrap(),
+                    )
+                    .unwrap()
+                })
+                .collect();
+            file("snapshot", window, &snapshots, Slipstream::snapshot_schema());
+            let (second, fee) = swaps[window as usize];
+            let tick = TICK + window as i32;
+            let net = (num_bigint::BigUint::from(L as u128) * (mid(tick + 1) - mid(tick))) >> 96_u32;
+            let input = i128::try_from(net * 1_000_000_u32 / (1_000_000 - fee)).unwrap() + 1;
+            let event = Slipstream::decode(&swap_log(tick + 1, -1_000_000_000, input, 1)).unwrap().unwrap();
+            let ctx = crate::clmm::EventContext {
+                timestamp_ns: (start + second * SECOND) as u64,
+                block_number: block(second),
+                transaction_index: 0,
+                log_index: 1,
+                transaction_hash: format!("0x{:064x}", 1),
+            };
+            let row = apache_avro::to_value(Slipstream::to_row(&event, &ctx)).unwrap();
+            file("incremental", window, &[row], Slipstream::incremental_schema());
+        }
+        for offset in [0, 10] {
+            let replay = crate::replay::HistoricalReplayRun::new(
+                crate::replay::HistoricalMarketDataReader::new(Some(dir.clone())).unwrap(),
+                vec![monte_core::InstrumentId::from(pool.instrument.as_str())],
+                (start + offset * SECOND) as u64,
+                (start + 2_700 * SECOND) as u64,
+            )
+            .unwrap();
+            let mut shown = Vec::new();
+            for packet in replay
+                .load_continuous_packet_stream(crate::replay::CONTINUOUS_REPLAY_WINDOW_NS)
+                .unwrap()
+            {
+                for update in packet.updates() {
+                    let fee = match &update.payload {
+                        MarketDataUpdatePayload::Level(LevelUpdate::MultiLevelBookUpdate(levels)) => {
+                            levels.updates.iter().find_map(|level| level.curve?.swap_fee_pips)
+                        }
+                        _ => update
+                            .as_book_snapshot()
+                            .and_then(|book| book.curves.as_ref()?.bids[0].curve.swap_fee_pips),
+                    };
+                    shown.extend(fee.map(|fee| (packet.timestamp() as i64, fee)));
+                }
+            }
+            // From when an unaligned window has caught up with the snapshots.
+            for second in (30..2_700).step_by(60) {
+                let at = start + second * SECOND;
+                let fee = shown.iter().rfind(|(time, _)| *time <= at).unwrap().1;
+                assert_eq!(fee, known(second), "old {old_recording}, offset {offset}, second {second}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

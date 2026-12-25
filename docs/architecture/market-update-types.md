@@ -114,7 +114,7 @@ multi-level source update produces one callback, not one per level.
 | Kuru trade | Apply a combined order and trade update. |
 | Crystal `OrdersUpdated` entry | Apply an order place, cancel, or decrease. |
 | Crystal `Fill` | Apply a combined order and trade update. |
-| UNIV3, UNIV4, or SLIPSTREAM `Swap` | Apply a public trade, then a level batch of the levels the swap moved. Each level carries the curve range it covers. |
+| UNIV3, UNIV4, or SLIPSTREAM `Swap` | Apply a public trade, then a level batch of the levels the swap moved, or of every level when it changed a SLIPSTREAM pool's fee. Each level carries the curve range it covers. |
 | UNIV4 `ModifyLiquidity` or `ProtocolFeeUpdated`, UNIV3 or SLIPSTREAM `Mint` or `Burn` | Apply a level batch of the levels it moved. |
 | PENDLE `Swap` | Apply a public trade on the attributed instrument (`PT` or `YT`, never both), then a level batch of the redrawn levels on both instruments. |
 | PENDLE `Mint`, `Burn`, `UpdateImpliedRate`, or `NewInterestIndex` | Apply a level batch of the redrawn levels. |

@@ -2,7 +2,7 @@
 //!
 //! Each pool is its own contract (sharing `Swap`/`Mint`/`Burn` logs and bit-level
 //! `slot0`/`liquidity`/`ticks` packing with Uniswap v3, while storing state at
-//! chain-specific slots `(6, 16, 17, 18)` on Base / `(6, 13, 14, 15)` on Elysium
+//! slots that depend on the pool's factory, see [`monte_venues::slipstream::storage`],
 //! and updating `fee()`/`unstakedFee()` dynamically via `swapFeeManager`).
 //! Book drawing, recording, backfill, and replay reuse [`crate::clmm`] and
 //! [`crate::univ3`] primitives.
@@ -18,8 +18,8 @@ pub async fn run_from_env() -> anyhow::Result<()> {
 }
 
 use crate::clmm::{ClmmMarket, Fees};
-use anyhow::{Result, ensure};
-use monte_venues::slipstream::definition::MarketDefinition;
+use anyhow::{Result, anyhow, ensure};
+use monte_venues::slipstream::{PoolStorageLayout, definition::MarketDefinition, storage};
 
 /// One Slipstream pool, as recording and replay read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +28,8 @@ pub(crate) struct SlipstreamMarket {
     pub instrument: String,
     pub symbol: String,
     pub pool_address: String,
+    /// Where the pool contract keeps its state, by the factory that deployed it.
+    pub storage: PoolStorageLayout,
     pub base_decimals: u32,
     pub quote_decimals: u32,
     pub fee: u32,
@@ -54,6 +56,7 @@ impl SlipstreamMarket {
             instrument: definition.instrument.clone(),
             symbol: definition.symbol().to_owned(),
             pool_address: definition.pool_address.to_ascii_lowercase(),
+            storage: storage(definition.chain_id, &definition.factory).map_err(|err| anyhow!(err))?,
             base_decimals: definition.base_decimals,
             quote_decimals: definition.quote_decimals,
             fee: definition.fee,

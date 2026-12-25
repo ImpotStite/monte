@@ -30,7 +30,7 @@ pub(super) enum QueueModel {
     /// Behind the level's quantity, which shrinks by trades and by a share of
     /// each cancel.
     Levels(LevelFeed),
-    /// Concentrated-liquidity AMM pool (Uniswap v3 / v4): IOC swaps walk the
+    /// Concentrated-liquidity AMM pool (Uniswap v3 / v4, Slipstream): IOC swaps walk the
     /// pre-fee tick levels, and resting range orders fill on crossing
     /// with no FIFO queue ahead of them.
     Clmm,
@@ -156,7 +156,9 @@ impl QueueModel {
                 is_kraken_futures: false,
                 crossing_spares_canceling: true,
             })),
-            SourceExchange::Univ3 | SourceExchange::Univ4 => Some(Self::Clmm),
+            SourceExchange::Univ3 | SourceExchange::Univ4 | SourceExchange::Slipstream => {
+                Some(Self::Clmm)
+            }
             SourceExchange::Pendle => {
                 super::pendle_amm::PendleAmmModel::from_instrument(instrument).map(Self::PendleAmm)
             }
@@ -184,10 +186,7 @@ impl QueueModel {
             // Gum's image leads the print it shows by a few milliseconds. The
             // lead needs a longer recording before a queue model relies on it.
             SourceExchange::Gum => None,
-            // Slipstream has dynamic fees, while Clmm assumes a static rate.
-            SourceExchange::Slipstream
-            | SourceExchange::DatabentoMbo(_)
-            | SourceExchange::Other(_) => None,
+            SourceExchange::DatabentoMbo(_) | SourceExchange::Other(_) => None,
         }
     }
 }

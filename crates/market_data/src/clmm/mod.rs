@@ -40,9 +40,8 @@ pub(crate) enum Fees {
     /// Uniswap v3: the pool's fee. The protocol takes its cut out of that
     /// fee, so a swapper pays the same whatever the cut is.
     Univ3 { fee: u32 },
-    /// Aero Slipstream: dynamic swap fee read from `pool.fee()` at snapshot/verify
-    /// time, carried in [`pool::PoolState::dynamic_fee_pips`] and falling back
-    /// to `default_fee`.
+    /// Slipstream: a swap fee that moves with the pool's price, carried in
+    /// [`pool::PoolState::dynamic_fee_pips`] and falling back to `default_fee`.
     Slipstream { default_fee: u32 },
 }
 

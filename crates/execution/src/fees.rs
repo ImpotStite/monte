@@ -51,7 +51,7 @@ impl FeeBps {
         }
     }
 
-    /// Use the recorded directional input fee for Uniswap takers. Explicit
+    /// Use the recorded directional input fee for takers on a CLMM pool. Explicit
     /// overrides remain flat basis points of pre-fee quote notional.
     pub fn with_pool_input_fee(mut self) -> Self {
         self.pool_input_fee = true;

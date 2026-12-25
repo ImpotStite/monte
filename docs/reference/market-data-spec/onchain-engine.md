@@ -142,7 +142,7 @@ How each venue rebuilds its book:
 | PENDLE | The chain: `market.readState(router)` and `yt.pyIndexCurrent()`, once per pool even though each pool has a `PT` and a `YT` instrument | Each pool's newest snapshot block. For a backfill, `START_BLOCK - 1`. With nothing recorded, the finalized head. |
 | UNIV3 | The chain: each pool's storage | As PENDLE |
 | UNIV4 | The chain: the pool manager's storage | As PENDLE |
-| SLIPSTREAM | The chain: each pool's storage, whose layout differs by chain (slots 6, 16, 17, 18 on Base; 6, 13, 14, 15 on Elysium), plus its current `fee()` and `unstakedFee()` | As UNIV3 |
+| SLIPSTREAM | The chain: each pool's storage, whose layout differs by factory (slots 6, 16, 17, 18 for Aerodrome's on Base; 6, 13, 14, 15 for Aero's on Base and Elysium), plus its current `fee()` and `unstakedFee()` | As UNIV3 |
 
 **Markets can be at different blocks.** Recording resumes from the oldest one. A
 market that is already ahead is **held**: its events are skipped until recording

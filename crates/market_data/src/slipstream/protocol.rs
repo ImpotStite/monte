@@ -1,5 +1,5 @@
 //! Slipstream as a [`ClmmProtocol`]: factory `getPool(token0, token1, int24)`
-//! resolution, chain-specific storage slots (6/16/17/18 on Base, 6/13/14/15 on
+//! resolution, storage slots by factory (6/16/17/18 or 6/13/14/15 on Base, 6/13/14/15 on
 //! Elysium) + `fee()` / `unstakedFee()`, and inverted-book support, sharing
 //! `Swap`/`Mint`/`Burn` event decoding with [`crate::univ3`].
 use super::SlipstreamMarket;
@@ -15,7 +15,7 @@ use crate::evm_rpc::{EvmRpcClient, RpcLog};
 use crate::onchain::resolve::ResolveAt;
 use crate::univ3::events::{PoolEvent, decode};
 use crate::univ3::store::StoredEvent;
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use apache_avro::Schema;
 use monte_venues::slipstream::definition::{self, MarketDefinition};
 use crate::clmm::address_pool::{self, RecordedPool};
@@ -74,7 +74,6 @@ impl ClmmProtocol for Slipstream {
         chain_id: u64,
         entries: Vec<RecordedPool>,
     ) -> Result<Vec<MarketDefinition>> {
-        monte_venues::slipstream::storage(chain_id).map_err(|err| anyhow!(err))?;
         let default_factory = monte_venues::slipstream::factory(chain_id);
         let addresses = RecordedPool::addresses(Self::VENUE, &entries)?;
         let mut definitions = Vec::with_capacity(addresses.len());
