@@ -203,7 +203,7 @@ impl Quoter {
             let mut levels = Vec::with_capacity(self.num_levels);
             for level in 0..self.num_levels {
                 let price = grid_index_to_price(inner_index + outward * level as f64, spacing);
-                if !(price > 0.0) {
+                if !self.can_rest_at(price) {
                     break;
                 }
                 let remaining = (total_reducible - placed).max(0.0);
@@ -223,7 +223,7 @@ impl Quoter {
         (0..self.num_levels)
             .map_while(|level| {
                 let price = grid_index_to_price(inner_index + outward * level as f64, spacing);
-                (price > 0.0).then_some(Level {
+                self.can_rest_at(price).then_some(Level {
                     price,
                     quantity: base_quantity,
                 })
