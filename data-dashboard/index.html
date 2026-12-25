@@ -292,6 +292,8 @@
 
     #expandExchanges { align-self: center; }
     .filters { align-self: center; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .colo-picker { display: flex; align-items: center; gap: 6px; }
+    .colo-picker select { height: 36px; padding: 0 8px; border: 1px solid var(--line-strong); font-size: 14px; cursor: pointer; }
     .filter { position: relative; }
     .filter-trigger { display: flex; align-items: center; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--panel); }
     .filter-trigger button { border: 0; background: transparent; }
@@ -510,6 +512,11 @@
   <main>
     <form class="toolbar" id="rangeForm">
       <div class="filters" aria-label="Availability filters">
+        <label class="colo-picker">Colo
+          <select id="colo">
+            <option value="" disabled>Default</option>
+          </select>
+        </label>
         <div class="filter" data-filter="exchange"></div>
         <div class="filter" data-filter="family"></div>
         <button type="button" id="resetFilters">Reset filters</button>
@@ -540,6 +547,7 @@
   <script src="/instrument-family.js"></script>
   <script>
     const els = {
+      colo: document.getElementById("colo"),
       form: document.getElementById("rangeForm"),
       start: document.getElementById("startInput"),
       end: document.getElementById("endInput"),
@@ -564,8 +572,33 @@
     const filterState = { exchange: null, family: null };
     const filterNames = { exchange: "exchanges", family: "families" };
 
+    function addColo(colo) {
+      if (![...els.colo.options].some(option => option.value === colo)) {
+        els.colo.add(new Option(colo, colo));
+      }
+    }
+
+    function showColo(colo) {
+      // Keep valid links and server defaults usable even if discovery fails.
+      if (!/^[a-z][a-z0-9]{1,15}$/.test(colo || "")) colo = "";
+      if (colo) addColo(colo);
+      els.colo.value = colo;
+    }
+
+    async function loadColos() {
+      try {
+        const response = await fetch("/api/coverage?colos=1");
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        // A late list must never override a more recent selection.
+        for (const colo of (await response.json()).colos) addColo(colo);
+      } catch (error) {
+        console.warn("Could not list recording locations", error);
+      }
+    }
+
     function readFilters() {
       const params = new URLSearchParams(window.location.search);
+      showColo(params.get("colo") || "");
       for (const key of Object.keys(filterState)) {
         filterState[key] = params.has(key) ? new Set(params.getAll(key).filter(Boolean)) : null;
       }
@@ -820,6 +853,17 @@
         els.end.reportValidity();
         return;
       }
+      els.empty.style.display = "none";
+      els.warnings.style.display = "none";
+      if (coverageData && coverageData.colo !== els.colo.value) {
+        // Don't show the previous location's coverage under the new label.
+        coverageData = null;
+        loadedFilterKey = undefined;
+        els.summary.replaceChildren();
+        els.exchanges.replaceChildren();
+        updateExpandButton();
+        renderFilters();
+      }
       const request = ++coverageRequest;
       coverageAbort?.abort();
       coverageAbort = new AbortController();
@@ -851,6 +895,7 @@
           throw error;
         }
         if (request !== coverageRequest) return;
+        showColo(payload.colo);
         loadedFilterKey = filterKey;
         coverageData = payload;
         renderFilters();
@@ -1107,6 +1152,12 @@
     dates.addEventListener("keydown", event => {
       if (event.key === "Escape") { pendingStart = hoverDate = null; paintDateSquares(); }
     });
+    els.colo.addEventListener("change", () => {
+      const url = new URL(window.location.href);
+      url.searchParams.set("colo", els.colo.value);
+      window.history.pushState(null, "", url);
+      loadCoverage();
+    });
     els.form.addEventListener("submit", event => {
       event.preventDefault();
       pendingStart = hoverDate = null;
@@ -1184,6 +1235,7 @@
     if (initialParams.has("start") || initialParams.has("end")) {
       commitDateRange(initialParams.get("start") || els.start.value, initialParams.get("end") || els.end.value, "range");
     }
+    loadColos();
     loadCoverage();
   </script>
   <script src="/theme-toggle.js?v=1"></script>

@@ -84,6 +84,10 @@ async function handleCoverageRequest(req, res) {
   }
 
   const requestUrl = new URL(req.url || "/", `https://${req.headers.host || "localhost"}`);
+  if (requestUrl.searchParams.get("colos") === "1") {
+    const { databaseUrl, tableName } = buildSegmentDbConfigFromEnv(process.env);
+    return sendColos(res, await createNeonQuery(databaseUrl), tableName);
+  }
   const hasStart = requestUrl.searchParams.has("start");
   const hasEnd = requestUrl.searchParams.has("end");
   const todayStartNs = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`) * 1_000_000;
@@ -332,6 +336,25 @@ async function loadCoverageFromBucket(config, startNs, endNs, fetchImpl, { excha
   return coverage;
 }
 
+// The segment time index starts with colo. Seek past each name instead of
+// scanning every recorded segment for DISTINCT, independent of the date range.
+async function sendColos(res, query, tableName) {
+  const rows = await query(`
+    WITH RECURSIVE locations(colo) AS (
+      (SELECT colo FROM ${tableName} ORDER BY colo LIMIT 1)
+      UNION ALL
+      SELECT next_location.colo FROM locations
+      CROSS JOIN LATERAL (
+        SELECT colo FROM ${tableName}
+        WHERE colo > locations.colo
+        ORDER BY colo LIMIT 1
+      ) next_location
+    )
+    SELECT colo FROM locations ORDER BY colo`);
+  const colos = rows.map(row => row.colo).filter(name => typeof name === "string" && COLO_NAME.test(name));
+  sendJson(res, 200, { colos }, { "Cache-Control": "public, max-age=600, s-maxage=600" });
+}
+
 async function createNeonQuery(databaseUrl) {
   const { neon } = await import("@neondatabase/serverless");
   const sql = neon(databaseUrl, { fullResults: true });
@@ -443,6 +466,7 @@ async function loadCoverageFromDatabase({
     endNs,
     generatedAtNs: Date.now() * 1_000_000,
   });
+  coverage.colo = colo;
   // Unfiltered, the rows already name every market, each period with all
   // its venue symbols; filtered, the other exchanges' markets need a query.
   const available = exchanges === null ? availableInstruments(rows) : await options();
@@ -931,6 +955,7 @@ module.exports = {
   buildCatalogConfigFromEnv,
   buildSegmentDbConfigFromEnv,
   coverageHandler,
+  sendColos,
   loadCoverageFromDatabase,
   loadCoverageFromBucket,
   manifestKeyOverlapsRange,

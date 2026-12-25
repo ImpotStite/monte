@@ -9,6 +9,13 @@ Both dashboard APIs always use Postgres/Neon through one required variable:
 reads `hourly_market_stats`. There is no object-storage or alternate-URL fallback.
 The connection URL stays on the server and is never sent to the browser.
 
+The Availability page shows one recording location (colo) at a time. Use
+the **Colo** selector to switch locations while keeping the date range and
+market filters. It lists all locations in the segment index, including those
+without data for the selected dates. A link such as `/?colo=tok` overrides
+the deployment default. Both valid links and the default work even when
+the list is unavailable or a new location has yet to appear in it.
+
 Both pages have a light/dark toggle (the moon in the top right). The choice
 is saved in the browser's `localStorage` and shared by both pages.
 
@@ -60,7 +67,12 @@ without file lists, stream details, or interval arrays. Repeated `family`
 parameters filter summary markets on the server and recompute coverage from the
 union of their intervals. Requests without `summary=1` retain full details.
 
-Each API request queries Postgres. Normal responses allow a 60-second CDN cache
+The page requests `/api/coverage?colos=1` separately so coverage can load
+without waiting for the selector. Browsers and the CDN can cache this list for
+10 minutes. The query uses the index starting with `colo` to skip from one
+location to the next.
+
+Each uncached coverage request queries Postgres. Normal responses allow a 60-second CDN cache
 with 300 seconds of stale-while-revalidate. Refresh sends `refresh=1` and returns
 `Cache-Control: no-store`.
 

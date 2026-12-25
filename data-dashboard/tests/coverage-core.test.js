@@ -10,6 +10,8 @@ const {
   buildCatalogConfigFromEnv,
   buildSegmentDbConfigFromEnv,
   coverageHandler,
+  sendColos,
+  summarizeCoverage,
   loadCoverageFromDatabase,
   manifestKeyOverlapsRange,
   parseListObjectsXml,
@@ -225,6 +227,8 @@ test("loads coverage from database with bounded time predicate", async () => {
   assert.doesNotMatch(capturedQuery, /object_key/);
   assert.match(capturedQuery, /LIMIT 100001$/);
   assert.deepEqual(capturedParams, ["250", "50", "tok"]);
+  assert.equal(coverage.colo, "tok");
+  assert.equal(summarizeCoverage(coverage, []).colo, "tok");
   assert.equal(coverage.file_count, 1);
 });
 
@@ -325,6 +329,25 @@ function fakeResponse() {
     end(body) { this.body = JSON.parse(body); },
   };
 }
+
+test("lists valid colos across the whole configured table with ten-minute caching", async () => {
+  const res = fakeResponse();
+  await sendColos(res, async sql => {
+    assert.equal(sql.match(/FROM "custom"\."segments"/g).length, 2);
+    assert.match(sql, /WHERE colo > locations\.colo\s+ORDER BY colo LIMIT 1/);
+    assert.doesNotMatch(sql, /segment_start_ns|segment_end_ns|DISTINCT/);
+    return ["fra2", "invalid-name", null, "nyc"].map(colo => ({ colo }));
+  }, '"custom"."segments"');
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, { colos: ["fra2", "nyc"] });
+  assert.equal(res.headers["Cache-Control"], "public, max-age=600, s-maxage=600");
+});
+
+test("an empty segment index supplies no placeholder locations", async () => {
+  const res = fakeResponse();
+  await sendColos(res, async () => [], '"segments"');
+  assert.deepEqual(res.body, { colos: [] });
+});
 
 async function requestCoverage(url) {
   const res = fakeResponse();
