@@ -210,19 +210,25 @@ impl BinanceOrders {
         self.orders.values().any(|order| !order.live.complete())
     }
 
-    /// Reject an in-flight modify whose parent already ended. Both share one
-    /// `clientOrderId`, so a query for the child would describe the parent.
+    /// USD-M shares the ended parent's ID. On Spot, STOP_ON_FAILURE rules
+    /// out a replacement only if the parent filled in full. A cancellation
+    /// may instead be the first half of a successful cancel-replace.
     pub(crate) fn settle_orphaned_modify_children(&mut self, now_ns: Timestamp) -> Vec<VenueEvent> {
         let orphaned: Vec<(InternalOrderId, InternalOrderId)> = self
             .orders
             .values()
-            .filter(|parent| parent.live.complete())
             .filter_map(|parent| {
                 let child_id = parent.pending_replace.as_ref()?;
                 let child = self.orders.get(child_id)?;
                 (!child.live.accepted()
                     && !child.live.complete()
-                    && child.client_order_id == parent.client_order_id)
+                    && match self.category {
+                        Category::Perp => parent.live.complete(),
+                        Category::Spot => {
+                            parent.live.executed() == parent.live.quantity()
+                                || parent.live.reported() == parent.live.quantity()
+                        }
+                    })
                     .then(|| (parent.live.id().clone(), child_id.clone()))
             })
             .collect();
@@ -261,9 +267,16 @@ impl BinanceOrders {
                     .then_some(child_id)
             })
             .collect();
-        self.orders
+        let mut open: Vec<_> = self.orders
             .values()
             .filter(|order| !order.live.complete() && !shadowed_children.contains(order.live.id()))
+            .collect();
+        if self.category == Category::Spot {
+            // A missing child aborts this sweep. Read its parent first so a
+            // full execution can rule out the child on the next sweep.
+            open.sort_unstable_by_key(|order| order.pending_replace.is_none());
+        }
+        open.into_iter()
             .map(|order| {
                 (
                     order.live.id().clone(),

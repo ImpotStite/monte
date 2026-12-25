@@ -2178,6 +2178,58 @@ fn spot_orders_machine() -> super::orders::BinanceOrders {
 }
 
 #[test]
+fn spot_recovery_rules_out_a_replacement_only_after_a_full_fill() {
+    for outcome in ["stream", "FILLED", "CANCELED"] {
+        let mut orders = spot_orders_machine();
+        let instrument = "BINANCE.BTCUSDT";
+        let place = orders.prepare_submit(
+            &submit("p1", instrument, Side::Buy, 80000., 0.010, false),
+            1000, 1_700_000_000_000,
+        ).unwrap();
+        let place: Value = serde_json::from_str(&place.payload).unwrap();
+        let ack = json!({"id":place["id"],"status":200,"result":{"orderId":500}});
+        orders.on_ws_reply(&ack, 2000).unwrap();
+        orders.prepare_replace(
+            &ReplaceOrderRequest {
+                cancel: cancel("p1", instrument, Side::Buy),
+                submit: submit("p2", instrument, Side::Buy, 80010., 0.010, false),
+            },
+            3000, 1_700_000_000_001,
+        ).unwrap();
+        if outcome == "stream" {
+            let trade = json!({
+                "e":"executionReport","s":"BTCUSDT","c":place["params"]["newClientOrderId"],
+                "i":500,"x":"TRADE","X":"FILLED","l":"0.010","L":"80000.0",
+                "z":"0.010","n":"0","N":"USDT","m":true,"t":101,"T":1_700_000_000_010u64
+            });
+            orders.on_spot_stream_event(&trade, 4000).unwrap();
+        }
+        orders.clear_inflight();
+        if outcome != "stream" {
+            let open = orders.open_order_client_ids();
+            assert_eq!(open[0].0.as_str(), "p1");
+            let executed = if outcome == "FILLED" { 10 } else { 0 };
+            let status = rest_status(outcome, "0.010", executed);
+            orders.resolve_rest_status(&open[0].0, &status, 5000).unwrap();
+            if outcome == "CANCELED" {
+                orders.settle_order(&open[0].0, &status, 5500);
+                assert!(orders.settle_orphaned_modify_children(6000).is_empty());
+                assert_eq!(orders.open_order_client_ids()[0].0.as_str(), "p2");
+                continue;
+            }
+        }
+        let events = orders.settle_orphaned_modify_children(6000);
+        assert_eq!(summary(&events), ["Rejected p2 ReplacedOrderGone"]);
+        if outcome == "FILLED" {
+            let mut fill = rest_trade(101, "0.010");
+            fill.price = 80000.;
+            orders.settle_trades(&[fill], 7000).unwrap();
+        }
+        assert!(!orders.has_open_orders());
+    }
+}
+
+#[test]
 fn ambiguous_place_reply_keeps_order_open_and_triggers_recovery() {
     for (idx, reply_body) in [
         json!({"status": 503, "error": {"code": -1001, "msg": "Internal error"}}),
