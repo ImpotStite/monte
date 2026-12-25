@@ -381,6 +381,7 @@ const config = withMermaid({
               { text: "EMA", link: "/signals/ema" },
               { text: "WeightedEMA", link: "/signals/weighted-ema" },
               { text: "VolumeClockedEMA", link: "/signals/volume-clocked-ema" },
+              { text: "EWCovariance", link: "/signals/ew-covariance" },
               { text: "BollingerBand", link: "/signals/bollinger-band" },
               { text: "RollingRank", link: "/signals/rolling-rank" },
             ],

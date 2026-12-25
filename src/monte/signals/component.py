@@ -563,6 +563,98 @@ class WeightedEMA(Signal):
 
 
 @dataclass(frozen=True)
+class EWCovariance(Signal):
+    """Online continuous-time exponentially-weighted covariance, correlation, beta, R^2, or residual."""
+
+    VALID_OUTPUTS = frozenset({"beta", "corr", "cov", "residual", "r2"})
+
+    def __init__(
+        self,
+        x: Signal,
+        y: Signal,
+        clock: Signal,
+        *,
+        output: str = "beta",
+        half_life_s: int | float = 300.0,
+        min_samples: int = 10,
+        min_var: int | float = 1e-12,
+        demean: bool = True,
+        min_w_sum: int | float = 0.0,
+    ) -> None:
+        _require_signal("x", x)
+        _require_signal("y", y)
+        _require_signal("clock", clock)
+        if not isinstance(output, str) or output not in self.VALID_OUTPUTS:
+            raise ValueError(f"output must be one of {sorted(self.VALID_OUTPUTS)}")
+        if isinstance(min_samples, bool) or not isinstance(min_samples, int) or min_samples < 2:
+            raise ValueError("min_samples must be an integer >= 2")
+        if not isinstance(demean, bool):
+            raise ValueError("demean must be a bool")
+        for field, value in (
+            ("half_life_s", half_life_s), ("min_var", min_var), ("min_w_sum", min_w_sum)
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                raise ValueError(f"{field} must be a finite non-negative number")
+        if half_life_s == 0:
+            raise ValueError("half_life_s must be positive")
+        super().__init__(
+            name="EWCovariance",
+            params={
+                "x": x,
+                "y": y,
+                "clock": clock,
+                "output": output,
+                "half_life_s": float(half_life_s),
+                "min_samples": min_samples,
+                "min_var": float(min_var) or 0.0,
+                "demean": demean,
+                "min_w_sum": float(min_w_sum) or 0.0,
+            },
+        )
+
+    @property
+    def x(self) -> Signal:
+        return self.params["x"]
+
+    @property
+    def y(self) -> Signal:
+        return self.params["y"]
+
+    @property
+    def clock(self) -> Signal:
+        return self.params["clock"]
+
+    @property
+    def output(self) -> str:
+        return self.params["output"]
+
+    @property
+    def half_life_s(self) -> float:
+        return self.params["half_life_s"]
+
+    @property
+    def min_samples(self) -> int:
+        return self.params["min_samples"]
+
+    @property
+    def min_var(self) -> float:
+        return self.params["min_var"]
+
+    @property
+    def demean(self) -> bool:
+        return self.params["demean"]
+
+    @property
+    def min_w_sum(self) -> float:
+        return self.params["min_w_sum"]
+
+
+@dataclass(frozen=True)
 class RollingRank(Signal):
     """Rank or robust scale of the latest sample in a clocked window."""
 
@@ -1106,6 +1198,7 @@ __all__ = [
     "Cond",
     "Constant",
     "EMA",
+    "EWCovariance",
     "Expression",
     "Hold",
     "Invalid",
