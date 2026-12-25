@@ -1024,6 +1024,26 @@ mod tests {
         assert_eq!(quantities, vec![1000.0, 1000.0]);
     }
 
+    /// OKX's AAVE swap takes 0.1 contracts of 0.1 AAVE, which floating point
+    /// multiplies to a hair above 0.01.
+    #[test]
+    fn quoter_quotes_the_venues_own_minimum_quantity() {
+        let mut params = sample_actor_params("Quoter:q1");
+        params.quantity = 0.01;
+        let quoter = Quoter::with_price_change_mode_prop_improve_and_post_only(
+            params,
+            0.5,
+            0.5,
+            QuoterPriceChangeMode::CancelAndSubmit,
+            false,
+        );
+        let mut context = ctx(0.0, StrategyMode::Normal, true, vec![]);
+        context.order_rules.min_quantity = 0.1 * 0.1;
+        assert_eq!(quoter.on_signal_update(&context).len(), 2);
+        context.order_rules.min_quantity = 0.0101;
+        assert_eq!(quoter.on_signal_update(&context), Vec::new());
+    }
+
     #[test]
     fn aggressor_reducing_sends_no_ioc_worth_less_than_the_minimum() {
         let mut context = ctx(-0.05, StrategyMode::ReducePosition, true, vec![]);

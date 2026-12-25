@@ -1364,7 +1364,7 @@ fn build_actor_slot(
     let tick_size = options.tick_size_for(&instrument)?;
     let order_rules = options.order_rules_for(&instrument);
     // A configured size is sent as it is, so it must be one the venue takes.
-    if params.quantity < order_rules.min_quantity {
+    if !order_rules.meets_min_quantity(params.quantity) {
         return Err(StrategyBuildError::InvalidField {
             owner,
             field: "quantity",

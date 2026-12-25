@@ -3996,6 +3996,24 @@ fn a_non_finite_starting_position_is_rejected() {
     ));
 }
 
+/// OKX's AAVE swap takes 0.1 contracts of 0.1 AAVE, which floating point
+/// multiplies to a hair above 0.01.
+#[test]
+fn the_venues_own_minimum_quantity_is_accepted() {
+    let quoter = quoter_config_json("Quoter:kuru", "KURU1.MONUSDC")
+        .replace("\"quantity\": 1000", "\"quantity\": 0.01");
+    let minimum = 0.1 * 0.1;
+    let options = RuntimeBuildOptions::new(0.01).with_order_rules(
+        "KURU1.MONUSDC",
+        monte_actors::OrderSizeRules {
+            size_units: Some(1.0 / minimum),
+            min_notional: 0.0,
+            min_quantity: minimum,
+        },
+    );
+    StrategyRuntime::from_config(&starting_position_config(&[quoter]), &options).unwrap();
+}
+
 /// A configured order size is sent as it is, never rounded, so one off the
 /// venue's size grid fails the build instead of every order.
 #[test]

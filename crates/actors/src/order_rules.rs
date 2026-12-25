@@ -54,10 +54,17 @@ impl OrderSizeRules {
         if whole < 1.0 { 0.0 } else { whole / size_units }
     }
 
+    /// Whether `quantity` is at least the venue's minimum quantity. That may
+    /// be a product, such as OKX's 0.1 contracts of 0.1 AAVE, which floating
+    /// point puts a hair above 0.01.
+    pub fn meets_min_quantity(&self, quantity: f64) -> bool {
+        quantity >= self.min_quantity * (1.0 - 1e-9)
+    }
+
     /// Whether `quantity` at `price` is at least the venue's minimum
     /// quantity and worth at least its minimum value.
     pub fn meets_minimum(&self, quantity: f64, price: f64) -> bool {
-        quantity >= self.min_quantity && quantity * price >= self.min_notional
+        self.meets_min_quantity(quantity) && quantity * price >= self.min_notional
     }
 
     /// Whether `quantity`, as configured, is a whole number of size units,
