@@ -56,6 +56,7 @@
       "include-component-in-tag": false,
       "initial-version": "0.1.0",
       "versioning": "manual-major",
+      "changelog-type": "one-per-commit",
       "draft": true,
       "force-tag-creation": true,
       "skip-changelog": true,

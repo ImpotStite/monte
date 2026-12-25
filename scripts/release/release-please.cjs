@@ -1,8 +1,9 @@
 'use strict';
 
 // Runs release-please with the "manual-major" versioning strategy from
-// versioning.cjs, which release-please-action cannot load, in two steps so
-// that only the approved release job can create a release:
+// versioning.cjs and the "one-per-commit" notes from changelog-notes.cjs,
+// which release-please-action cannot load, in two steps so that only the
+// approved release job can create a release:
 //
 //   prepare  Updates the Release PR. When this push is the merge of a Release
 //            PR, writes the release it makes (tag_name, sha, notes) to
@@ -15,9 +16,11 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const {GitHub, Manifest, VERSION} = require('release-please');
+const {registerOnePerCommit} = require('./changelog-notes.cjs');
 const {registerManualMajor} = require('./versioning.cjs');
 
 registerManualMajor();
+registerOnePerCommit();
 
 const CONFIG_FILE = 'release-please-config.json';
 const MANIFEST_FILE = '.release-please-manifest.json';

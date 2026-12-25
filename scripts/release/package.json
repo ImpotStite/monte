@@ -3,7 +3,7 @@
   "private": true,
   "description": "Runs release-please for monte's releases; see release-please.cjs.",
   "scripts": {
-    "test": "node --test versioning.test.cjs"
+    "test": "node --test versioning.test.cjs changelog-notes.test.cjs"
   },
   "dependencies": {
     "release-please": "17.12.0"
