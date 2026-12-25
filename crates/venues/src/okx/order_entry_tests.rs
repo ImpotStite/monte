@@ -1974,11 +1974,18 @@ fn a_terminal_total_bounds_the_fill_on_the_same_push() {
 #[test]
 fn filling_the_old_size_cannot_resolve_a_sent_amendment() {
     for accepted in [true, false] {
-        check_amend_race(accepted);
+        check_amend_race(accepted, false);
     }
 }
 
-fn check_amend_race(accepted: bool) {
+#[test]
+fn recovery_resolves_price_only_amends_from_the_terminal_limit() {
+    for accepted in [true, false] {
+        check_amend_race(accepted, true);
+    }
+}
+
+fn check_amend_race(accepted: bool, price_only: bool) {
     let (mut orders, client) = sent_spot();
     let mut events = vec![];
     orders
@@ -1998,8 +2005,8 @@ fn check_amend_race(accepted: bool) {
                     "OKX.BTCUSDT",
                     "child",
                     Side::Buy,
-                    94000.,
-                    0.004,
+                    if price_only { 96000. } else { 94000. },
+                    if price_only { 0.003 } else { 0.004 },
                     true,
                     TimeInForce::Gtc,
                 ),
@@ -2026,11 +2033,20 @@ fn check_amend_race(accepted: bool) {
         .unwrap();
     assert!(events.is_empty());
     assert!(!orders.ledger.settled());
-    status["sz"] = if accepted {
+    status["sz"] = if accepted && !price_only {
         json!("0.004")
     } else {
         json!("0.003")
     };
+    if price_only {
+        for price in ["", "94500"] {
+            status["px"] = json!(price);
+            orders.apply_status(&client, &status, Source::Snapshot, 4, &mut events).unwrap();
+            assert!(orders.awaiting_amend(&client));
+            assert!(events.is_empty());
+        }
+        status["px"] = if accepted { json!("96000.00") } else { json!("95000.0") };
+    }
     orders
         .apply_status(&client, &status, Source::Snapshot, 5, &mut events)
         .unwrap();
@@ -2039,9 +2055,11 @@ fn check_amend_race(accepted: bool) {
         .unwrap();
     if accepted {
         assert!(
-            matches!(&events[2].event, OrderEvent::Filled { internal_order_id, left_book: false, .. } if internal_order_id.as_str() == "child")
+            matches!(&events[2].event, OrderEvent::Filled { internal_order_id, left_book, .. } if internal_order_id.as_str() == "child" && *left_book == price_only)
         );
-        assert!(matches!(&events[3].event, OrderEvent::Expired { .. }));
+        if !price_only {
+            assert!(matches!(&events[3].event, OrderEvent::Expired { .. }));
+        }
     } else {
         assert!(
             matches!(&events[0].event, OrderEvent::Rejected { internal_order_id, .. } if internal_order_id.as_str() == "child")

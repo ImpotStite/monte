@@ -154,7 +154,7 @@ impl Session {
             };
             let mut order_events = Vec::new();
             if let Some(ref item) = status {
-                // Reconcile `Accepted` and any accepted amend (`sz`) BEFORE
+                // Reconcile `Accepted` and any accepted amend (`sz` or `px`) BEFORE
                 // applying missed fills.
                 self.orders
                     .apply_status(

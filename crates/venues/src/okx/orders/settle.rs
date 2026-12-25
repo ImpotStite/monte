@@ -71,8 +71,8 @@ impl OkxOrders {
         order.live.bind(item["ordId"].as_str().unwrap_or(""))?;
         order.placing = false;
 
-        // After reconnect the status can omit the request ID. Only a
-        // distinct size matching the transmitted amendment proves success.
+        // REST order details can omit the request ID. A price-only amend
+        // keeps the total, so compare the limit on the same tick grid.
         if let Some(amend) = &order.pending_amend
             && let Some(total) = order.live.amend_total()
         {
@@ -85,6 +85,17 @@ impl OkxOrders {
                 .transpose()
                 .map_err(|e| fatal(format!("OKX invalid sz: {e}")))?;
             let changed = size == Some(total) && total != order.live.quantity();
+            let price_only = total == order.live.quantity() && amend.new_price != order.price;
+            let price = if price_only && source == Source::Snapshot && request.is_none() {
+                item["px"]
+                    .as_str()
+                    .and_then(|px| px.parse().ok())
+                    .and_then(|px| self.units.format_price(px).ok())
+            } else {
+                None
+            };
+            let new_limit = size == Some(total) && price.as_ref() == Some(&amend.new_price);
+            let old_limit = price.as_ref() == Some(&order.price);
             match (ours, item["amendResult"].as_str()) {
                 (true, Some("-1")) => {
                     if changed {
@@ -108,14 +119,14 @@ impl OkxOrders {
                     self.accept_amend(cl_ord_id, at, events)?;
                 }
                 // An old push can describe a previous amendment of the same size.
-                _ if changed && source == Source::Snapshot && request.is_none() => {
+                _ if (changed || new_limit) && source == Source::Snapshot && request.is_none() => {
                     self.accept_amend(cl_ord_id, at, events)?;
                 }
                 _ if terminal
                     && source == Source::Snapshot
                     && request.is_none()
                     && size == Some(order.live.quantity())
-                    && total != order.live.quantity() =>
+                    && (total != order.live.quantity() || old_limit) =>
                 {
                     let req = amend.req_id.clone();
                     self.reject_amend(cl_ord_id, &req, RejectReason::ReplacedOrderGone, at, events);
