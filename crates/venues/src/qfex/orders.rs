@@ -62,6 +62,16 @@ impl TrackedOrder {
 }
 
 impl QfexOrderResponse {
+    /// QFEX reports every execution as `FILLED`, even one that leaves part of
+    /// the order resting.
+    pub(super) fn status(&self, rules: &QfexMarketRules) -> &str {
+        let open = |left| rules.signed_position_to_lots(left) != Ok(0);
+        match self.status.as_str() {
+            "FILLED" if self.quantity_remaining.is_some_and(open) => "PARTIAL_FILL",
+            status => status,
+        }
+    }
+
     pub(super) fn reduce_only_conversion(&self) -> Option<bool> {
         (self.status == "MODIFIED" && self.order_origin.as_deref() == Some("SET_REDUCE_ONLY_ALL"))
             .then_some(self.reduce_only.unwrap_or(true))
@@ -94,7 +104,7 @@ impl QfexOrderResponse {
         rules: &QfexMarketRules,
         quantity: u64,
     ) -> Result<Option<u64>, String> {
-        if self.status == "FILLED" {
+        if self.status(rules) == "FILLED" {
             return Ok(Some(quantity));
         }
         let executed = self
@@ -108,7 +118,7 @@ impl QfexOrderResponse {
             })
             .transpose()?;
         if matches!(
-            self.status.as_str(),
+            self.status(rules),
             "PARTIAL_FILL" | "PARTIALLY_FILLED" | "IOC_PARTIALLY_FILLED"
         ) && executed.is_none_or(|n| n == 0 || n >= quantity)
         {
@@ -491,7 +501,7 @@ impl QfexOrderTracker {
         local_ts: Timestamp,
     ) -> Result<Vec<VenueEvent>, ExecutionError> {
         let venue_ts = unix_secs_to_ns(resp.update_time);
-        let status = resp.status.as_str();
+        let status = resp.status(&self.rules);
 
         // 1. Exchange-initiated soft-liquidation reduce-only conversion:
         //    preserves order_id and price/time priority; update local reduce_only.

@@ -90,7 +90,7 @@ impl Recovery {
         row: QfexOrderResponse,
         current: bool,
     ) -> Result<(), ExecutionError> {
-        let status = row.status.as_str();
+        let status = row.status(&tracker.rules);
         if status == "USER_IN_LIQUIDATION"
             || row
                 .symbol

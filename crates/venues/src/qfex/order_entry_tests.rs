@@ -2640,3 +2640,77 @@ fn expiration_during_cancel_has_the_same_outcome_live_and_after_disconnect() {
         assert!(!tracker.has_open_orders());
     }
 }
+
+#[test]
+fn a_filled_report_with_quantity_remaining_keeps_the_order_open() {
+    for cancelled in [true, false] {
+        let (mut tracker, cid) = recovery_order();
+        let mut row = order_resp("V", &cid, "ACK", "BUY", 200., 2., false, None, 100.);
+        tracker.on_order_response(&row, 2).unwrap();
+        row.status = "FILLED".into();
+        row.quantity_remaining = Some(1.5);
+        assert!(tracker.on_order_response(&row, 3).unwrap().is_empty());
+        let fill = QfexFillResponse::from(&history_fill("BUY"));
+        assert!(matches!(
+            only_event(tracker.on_fill(&fill, 4).unwrap()),
+            OrderEvent::Filled {
+                left_book: false,
+                ..
+            }
+        ));
+        assert!(tracker.has_open_orders());
+        if cancelled {
+            tracker.prepare_cancel(&cancel_req("pending"), 5).unwrap();
+        }
+        row.status = "CANCELLED".into();
+        let event = only_event(tracker.on_order_response(&row, 6).unwrap());
+        assert!(match event {
+            OrderEvent::CancelAccepted { .. } => cancelled,
+            OrderEvent::Expired { .. } => !cancelled,
+            _ => false,
+        });
+        assert!(!tracker.has_open_orders());
+    }
+}
+
+#[test]
+fn a_filled_report_with_nothing_remaining_closes_the_order() {
+    for left in [0., 1e-17] {
+        let (mut tracker, cid) = recovery_order();
+        let mut row = order_resp("V", &cid, "FILLED", "BUY", 200., 2., false, None, 100.);
+        row.quantity_remaining = Some(left);
+        tracker.on_order_response(&row, 2).unwrap();
+        assert!(!tracker.has_open_orders());
+    }
+}
+
+#[test]
+fn a_filled_report_with_an_unreadable_remainder_is_an_error() {
+    let (mut tracker, cid) = recovery_order();
+    let mut row = order_resp("V", &cid, "FILLED", "BUY", 200., 2., false, None, 100.);
+    row.quantity_remaining = Some(0.500_000_000_1);
+    assert!(tracker.on_order_response(&row, 2).is_err());
+    assert!(tracker.has_open_orders());
+}
+
+#[test]
+fn recovery_keeps_an_order_whose_filled_report_was_partial() {
+    let (mut tracker, cid) = recovery_order();
+    let mut recovery = Recovery::start(&tracker, RecoveryLimits::default()).unwrap();
+    recovery.episode.reply(Reply::Connected).unwrap();
+    let mut active = order_resp("V", &cid, "FILLED", "BUY", 200., 2., false, None, 100.);
+    active.quantity_remaining = Some(1.5);
+    let frame = json!({"order_response":{"order_id":"V","client_order_id":cid,"status":"FILLED","quantity":2.0,"quantity_remaining":1.5}});
+    let events = recovery
+        .reconcile(
+            &mut tracker,
+            Some(vec![active]),
+            Some(vec![history_fill("BUY")]),
+            vec![frame.to_string()],
+            2,
+        )
+        .unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(recovery.episode.step, Some(Step::Position));
+    assert!(tracker.has_open_orders());
+}
