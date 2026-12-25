@@ -100,6 +100,7 @@ impl Default for ValidationRegistry {
             "WeightedEMA",
             "VolumeClockedEMA",
             "BollingerBand",
+            "RollingRank",
             "Expression",
             "Accumulator",
             "Aggregate",
