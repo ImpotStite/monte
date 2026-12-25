@@ -301,6 +301,11 @@ fn handle_http(req: &str, state: &Arc<Mutex<FakeState>>) -> (&'static str, Strin
             })
             .to_string(),
         ),
+        // Not filtered, so a lookup has to check the client ID itself.
+        "/0/private/ClosedOrders" => (
+            "200 OK",
+            json!({"error": [], "result": {"closed": st.queried_orders}}).to_string(),
+        ),
         "/0/private/CancelOrder" => {
             let parsed: Value = serde_json::from_str(body).unwrap_or_default();
             if let Some(txid) = parsed["txid"].as_str() {
@@ -329,12 +334,12 @@ fn handle_http(req: &str, state: &Arc<Mutex<FakeState>>) -> (&'static str, Strin
                         result.insert(txid.to_owned(), info.clone());
                     }
                 }
-            } else if let Some(cid) = parsed["cl_ord_id"].as_str() {
-                for (txid, info) in &st.queried_orders {
-                    if info["cl_ord_id"].as_str() == Some(cid) {
-                        result.insert(txid.clone(), info.clone());
-                    }
-                }
+            } else {
+                // Kraken needs a txid here; a client ID only filters.
+                return (
+                    "200 OK",
+                    json!({"error": ["EGeneral:Invalid arguments"]}).to_string(),
+                );
             }
             ("200 OK", json!({"error": [], "result": result}).to_string())
         }
@@ -778,6 +783,57 @@ fn reconnect_recovery_settles_missed_fill_and_confirms_balance() {
     // Reconnect fetched a second WS token and venue stayed healthy.
     assert!(fake.state.lock().unwrap().ws_tokens_issued >= 2);
     assert!(venue.check_health().is_ok());
+}
+
+#[test]
+fn a_placement_lost_before_its_reply_settles_by_client_id() {
+    let fake = FakeKraken::start();
+    let mut venue = fake.connect().unwrap();
+    venue
+        .submit(submit_req("lost-1", Side::Buy, 65_000.0, 0.01, false))
+        .unwrap();
+    let sent = wait_for_ws_method(&fake.state, "add_order");
+    let cl_ord_id = sent["params"]["cl_ord_id"].as_str().unwrap().to_owned();
+    // The reply never arrives, but Kraken accepted and filled the order.
+    {
+        let mut st = fake.state.lock().unwrap();
+        st.queried_orders.insert(
+            "O-LOST-1".to_owned(),
+            json!({"status": "closed", "vol_exec": "0.01000000", "cl_ord_id": cl_ord_id}),
+        );
+        st.queried_orders.insert(
+            "O-ANOTHER".to_owned(),
+            json!({"status": "canceled", "vol_exec": "0.0", "cl_ord_id": "another"}),
+        );
+        st.trades.insert(
+            "T-LOST-1".to_owned(),
+            json!({"ordertxid": "O-LOST-1", "type": "buy", "price": "65000.0",
+                "vol": "0.01000000", "fee": "0.65", "maker": true, "time": 1765022405.0}),
+        );
+        st.base_balance = "1.01".to_owned();
+    }
+    fake.close_ws();
+
+    let events = poll_events_until(&mut venue, 2);
+    assert!(matches!(events[0].event, OrderEvent::Accepted { .. }));
+    assert!(matches!(
+        &events[1].event,
+        OrderEvent::Filled { quantity, .. } if (*quantity - 0.01).abs() < 1e-12
+    ));
+
+    // Orders are refused until recovery has finished.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let resumed = (0..).take_while(|_| Instant::now() < deadline).any(|n| {
+        venue.check_health().expect("recovery should succeed");
+        venue
+            .submit(submit_req(&format!("after-{n}"), Side::Buy, 65_000.0, 0.01, false))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+        let _ = venue.poll_with_timing();
+        let st = fake.state.lock().unwrap();
+        st.ws_received.iter().filter(|m| m["method"] == "add_order").count() > 1
+    });
+    assert!(resumed, "recovery should finish");
 }
 
 #[test]
