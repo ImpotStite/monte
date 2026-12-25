@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, VecDeque};
 const LOG_CAPACITY: usize = 2000;
 /// Longest suffix first, so `AUSD` is not read as `A` + `USD`.
 const QUOTE_SYMBOLS: &[&str] = &["AUSD", "USDC", "USDT", "USD"];
+/// The venues that can quote in AUSD. On any other, `NVDAUSD` is NVDA in USD.
+const AUSD_VENUES: &[&str] = &["CRYSTAL", "KURU", "KURU1", "KURU2", "PERPL"];
 
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct StrategyLogBatch {
@@ -217,10 +219,12 @@ pub(crate) fn format_entry(entry: &StrategyLogEntry) -> String {
 /// `KURU1.MONUSDC` -> (`MON`, `USDC`); perpetuals drop their trailing `P`.
 pub(crate) fn split_symbol(instrument: &str) -> (String, String) {
     let symbol = instrument.rsplit('.').next().unwrap_or(instrument);
+    let venue = instrument.split('.').next().unwrap_or_default();
     for candidate in [symbol, symbol.strip_suffix('P').unwrap_or(symbol)] {
         for quote in QUOTE_SYMBOLS {
             if let Some(base) = candidate.strip_suffix(quote)
                 && !base.is_empty()
+                && (*quote != "AUSD" || AUSD_VENUES.contains(&venue))
             {
                 return (base.to_owned(), (*quote).to_owned());
             }
@@ -363,6 +367,9 @@ mod tests {
         assert_eq!(split("HYPERLIQUID.BTCUSDCP"), ("BTC".into(), "USDC".into()));
         assert_eq!(split("BINANCE.ETHUSDTP"), ("ETH".into(), "USDT".into()));
         assert_eq!(split("COINBASE.BTCUSD"), ("BTC".into(), "USD".into()));
+        assert_eq!(split("QFEX.NVDAUSDP"), ("NVDA".into(), "USD".into()));
+        assert_eq!(split("COINBASE.ADAUSD"), ("ADA".into(), "USD".into()));
+        assert_eq!(split("KURU2.MONAUSD"), ("MON".into(), "AUSD".into()));
         assert_eq!(split("DB.EQUSM.SPY"), ("SPY".into(), String::new()));
     }
 

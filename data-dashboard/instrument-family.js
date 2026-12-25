@@ -16,7 +16,11 @@ function instrumentFamily(rawId, exchange) {
     const pair = market.replace(/_\d+$/, "");
     base = pair.replace(/(?:USDT0|USDT|USDC|USDE|USDH|AUSD|USD|WETH|ETH|MON|HYPE)$/, "");
   } else {
-    base = market.replace(/(?:AUSD|USDT|USDC|USD)P?$/, "").replace(/[-/]$/, "");
+    // These venues can quote in AUSD. On any other, NVDAUSD is NVDA in USD.
+    // An old product link names no venue, and AUSD was the quote in those.
+    const quote = !exchange || ["CRYSTAL", "KURU", "KURU1", "KURU2", "PERPL"].includes(exchange)
+      ? /(?:AUSD|USDT|USDC|USD)P?$/ : /(?:USDT|USDC|USD)P?$/;
+    base = market.replace(quote, "").replace(/[-/]$/, "");
   }
   return ({ WETH: "ETH", CBBTC: "BTC", WBTC: "BTC", XAUT0: "XAUT" })[base] || base;
 }
