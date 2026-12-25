@@ -933,9 +933,13 @@ impl OrderBookExchangeSimulator {
             if venue_timestamp.is_none() {
                 error += model.drift(update.price, pricing_ts, pendle_lob::PRINT_DELAY_NS);
             }
-            let Some(print) =
-                self.match_pendle_print(model, resting_side, update.price, pricing_ts, error)
-            else {
+            let Some(print) = self.match_pendle_print(
+                model,
+                resting_side,
+                (update.price, update.size),
+                pricing_ts,
+                error,
+            ) else {
                 return;
             };
             self.fill_level_trade(
@@ -1281,6 +1285,22 @@ impl OrderBookExchangeSimulator {
                 model.implied_price_at(rate.price, rate.clock, timestamp)
             }
             _ => order.price,
+        }
+    }
+
+    /// The price at which a print of block time `timestamp` fills our order.
+    ///
+    /// Time only improves the price of a `PT` ask or a `YT` bid. A block older
+    /// than the image we priced the order on, or an image whose clock we do not
+    /// know, can still project it a little past the submitted price.
+    fn pendle_fill_price_at(&self, order: &SimulatedOrder, timestamp: Timestamp) -> f64 {
+        let price = self.pendle_price_at(order, timestamp);
+        match (self.queue_model, order.side) {
+            (QueueModel::PendleLob(model), side) if !model.buys_pt(side) => match side {
+                Side::Buy => price.min(order.price),
+                Side::Sell => price.max(order.price),
+            },
+            _ => price,
         }
     }
 
@@ -1938,7 +1958,7 @@ impl OrderBookExchangeSimulator {
         &self,
         model: pendle_lob::PendleLobModel,
         side: Side,
-        price: f64,
+        (price, size): (f64, f64),
         timestamp: Timestamp,
         error: f64,
     ) -> Option<pendle_lob::PendlePrint> {
@@ -1949,7 +1969,7 @@ impl OrderBookExchangeSimulator {
             slice: None,
             error,
         };
-        let public = self.pendle_lob.match_print(model, side, unmatched);
+        let public = self.pendle_lob.match_print(model, side, unmatched, size);
         let own = self
             .live_orders
             .values()

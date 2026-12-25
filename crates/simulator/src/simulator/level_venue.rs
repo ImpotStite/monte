@@ -2,7 +2,7 @@
 //! See `docs/concepts/simulator-fill-model/level-venues.md`.
 
 use super::pendle_amm::CurveChange;
-use super::pendle_lob::PendleLobKind;
+use super::pendle_lob::{PendleLobKind, PendleLobState};
 use super::{LevelKey, LevelQueuePosition, OrderBookExchangeSimulator, QueueModel};
 use crate::util::{QTY_EPSILON, limit_price_crosses_resting};
 use monte_core::{InternalOrderId, Side, Timestamp};
@@ -258,7 +258,7 @@ impl OrderBookExchangeSimulator {
                     // so it only helps while our own clock is uncertain.
                     if order
                         .pendle_rate
-                        .is_some_and(|rate| rate.slack > 0 && rest.slack <= rate.slack)
+                        .is_some_and(|rate| PendleLobState::refines(model, rate, rest))
                     {
                         order.pendle_rate = Some(rest);
                     }
@@ -396,7 +396,7 @@ impl OrderBookExchangeSimulator {
             let Some(order_price) = self
                 .live_orders
                 .get(&local_order_id)
-                .map(|order| self.pendle_price_at(order, fill_ts))
+                .map(|order| self.pendle_fill_price_at(order, fill_ts))
             else {
                 continue;
             };
@@ -467,7 +467,8 @@ impl OrderBookExchangeSimulator {
                     }
                     _ => price,
                 };
-                (order.sequence, id.clone(), 0.0, limit, projected)
+                let fill_price = self.pendle_fill_price_at(order, fill_ts);
+                (order.sequence, id.clone(), 0.0, limit, fill_price)
             })
             .collect::<Vec<_>>();
         at_price.sort_by(|a, b| {
@@ -504,7 +505,7 @@ impl OrderBookExchangeSimulator {
                 fill_ts,
             );
             let mut max_prior_fills = 0.0_f64;
-            for (sequence, id, prior_fills, limit_price, projected) in &mut at_price {
+            for (sequence, id, prior_fills, limit_price, fill_price) in &mut at_price {
                 if cutoff.is_some_and(|limit| *sequence >= limit) {
                     continue;
                 }
@@ -539,14 +540,14 @@ impl OrderBookExchangeSimulator {
                 max_prior_fills = effective_prior;
                 let available = reached.min(part) - (effective_prior + filled);
                 *prior_fills = (-available).max(0.0);
-                let fill_price = match self.queue_model {
-                    QueueModel::PendleLob(_) => *projected,
+                let paid = match self.queue_model {
+                    QueueModel::PendleLob(_) => *fill_price,
                     _ => price,
                 };
                 filled += self.fill_simulated_order(
                     timestamp,
                     id,
-                    fill_price,
+                    paid,
                     available.max(0.0),
                     FillLiquidity::Passive,
                 );

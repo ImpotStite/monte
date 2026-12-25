@@ -345,8 +345,10 @@ to the shared level-image queue engine:
   second at which the prices land on round APYs, on each side of the book. If
   none stands out, it keeps the receive time and allows for a clock up to
   200 s older. The clock holds while the prices repeat, and a level Pendle
-  reprices alone gets its own clock.
-- **Trade pricing and priority:** Replay schedules trades on receive time. The simulator uses the recorded block time to recover trade APY, falling back to receive time for older rows. Within a bucket, it projects resting limits to the trade clock. A print belongs to the level nearest its price once both are at the same time, allowing for the contract's rounding to a token unit on small trades. Only marketable orders fill, best price first and FIFO at equal prices.
+  reprices alone gets its own clock. With 6 decimals, a small level is rounded
+  by more than a refresh moves it, so only larger levels or equal prices show
+  that an image repeats.
+- **Trade pricing and priority:** Replay schedules trades on receive time. The simulator uses the recorded block time to recover trade APY, falling back to receive time for older rows. Within a bucket, it projects resting limits to the trade clock. A print belongs to the level nearest its price once both are at the same time, allowing for the contract's rounding to a token unit on small trades. A level smaller than the print gets no wider margin than the print itself. Only marketable orders fill, best price first and FIFO at equal prices.
 - **Queue depth and refreshes:** Each snapshot replaces the full book, including
   omitted levels beyond the deepest displayed price. Orders join behind public
   quantity at their exact price. A print clears better depth and consumes up to
@@ -366,7 +368,7 @@ to the shared level-image queue engine:
   order fixes an implied rate, so it fills at the price of that rate at the trade's
   block time, not at the submitted `order.price`. As maturity nears, that carries
   a `PT` bid and a `YT` ask past their submitted price, and the order manager
-  accepts it. Its price must be strictly between 0 and 1, also in a replacement.
+  accepts it. A `PT` ask and a `YT` bid never fill past theirs. Its price must be strictly between 0 and 1, also in a replacement.
   An IOC fills slice by slice, at each slice's exact `accountingAsset` price.
 - **Expiry:** as soon as simulated time reaches or passes `expiry_ns` (`T <= 0`,
   parsed from the instrument ID), snapshots, trades, and pending submissions or

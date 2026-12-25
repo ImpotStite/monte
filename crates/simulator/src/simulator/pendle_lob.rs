@@ -111,7 +111,7 @@ impl PendleLobModel {
     }
 
     /// Whether makers on `side` buy PT, and so are filled as rates rise.
-    fn buys_pt(self, side: Side) -> bool {
+    pub(super) fn buys_pt(self, side: Side) -> bool {
         (self.kind == PendleLobKind::Pt) == (side == Side::Buy)
     }
 
@@ -311,6 +311,22 @@ impl RealPriceSlice {
                 && off <= model.drift(self.price, self.clock, REFRESH_NS / 3))
     }
 
+    /// Whether `level` shows that this price was not computed again. With 6
+    /// decimals, a small quantity rounds its price by more than a refresh moves
+    /// it. It then also fits other levels of a refreshed image, and tells
+    /// nothing unless its price is the same.
+    fn proves_repeat(&self, level: &FeedBookLevel, model: PendleLobModel) -> bool {
+        (level.price - self.price).abs() <= f64::EPSILON
+            || (self.still_shown_by(level, model) && !self.rounding_hides_refresh(level, model))
+    }
+
+    fn rounding_hides_refresh(&self, level: &FeedBookLevel, model: PendleLobModel) -> bool {
+        let rounding = model.unit_error(self.price, self.quantity)
+            + model.unit_error(level.price, level.quantity());
+        model.six_decimals == Some(true)
+            && rounding > model.drift(self.price, self.clock, REFRESH_NS / 3)
+    }
+
     /// Whether an order resting at `rest` has the rate this level shows. With 6
     /// decimals the shown price is rounded.
     fn shows_rate_of(&self, rest: PendleRest, model: PendleLobModel) -> bool {
@@ -391,13 +407,19 @@ impl PendleLobState {
             })
     }
 
-    /// Whether one side of `snapshot` repeats cached prices. A quantity change
-    /// can replace most of the depth without a new price.
-    fn repeats_prices(&self, model: PendleLobModel, side: Side, levels: &[FeedBookLevel]) -> bool {
+    /// Whether one side of an image repeats cached prices, as `repeats` tells
+    /// for two levels. A quantity change can replace most of the depth without
+    /// a new price.
+    fn repeats_prices(
+        &self,
+        side: Side,
+        levels: &[FeedBookLevel],
+        repeats: impl Fn(&RealPriceSlice, &FeedBookLevel) -> bool,
+    ) -> bool {
         let shown = |slice: &RealPriceSlice| {
             levels
                 .iter()
-                .any(|l| l.quantity() > QTY_EPSILON && slice.still_shown_by(l, model))
+                .any(|l| l.quantity() > QTY_EPSILON && repeats(slice, l))
         };
         let old = || {
             self.buckets
@@ -410,7 +432,7 @@ impl PendleLobState {
         let new_total: f64 = levels.iter().map(FeedBookLevel::quantity).sum();
         let new_kept: f64 = levels
             .iter()
-            .filter(|l| l.quantity() > QTY_EPSILON && old().any(|s| s.still_shown_by(l, model)))
+            .filter(|l| l.quantity() > QTY_EPSILON && old().any(|s| repeats(s, l)))
             .map(FeedBookLevel::quantity)
             .sum();
         (old_total > QTY_EPSILON && old_kept >= 0.05 * old_total)
@@ -418,20 +440,30 @@ impl PendleLobState {
     }
 
     /// Advance each side's pricing clock only when its raw prices shift rather
-    /// than repeat cached values. Returns whether the whole image was repriced.
+    /// than repeat cached values. Returns which sides, bids then asks, repeat.
     fn update_clocks(
         &mut self,
         model: PendleLobModel,
         snapshot: &BookSnapshot,
         slack: Timestamp,
-    ) -> bool {
+    ) -> [bool; 2] {
         let received = snapshot.timestamp;
         let sides = [&snapshot.bids, &snapshot.asks];
         let cached = [Side::Buy, Side::Sell].map(|side| {
             let i = side_rank(side) as usize;
-            self.clocks[i].filter(|_| self.repeats_prices(model, side, sides[i]))
+            self.clocks[i].filter(|_| {
+                self.repeats_prices(side, sides[i], |old, new| old.proves_repeat(new, model))
+            })
         });
-        let infer = |levels: &[&[FeedBookLevel]], cached: Option<PricingClock>| {
+        // Small levels can hide whether an image is refreshed. It can then be
+        // older than the last one we received.
+        let slacks = [Side::Buy, Side::Sell].map(|side| {
+            let i = side_rank(side) as usize;
+            let hidden = cached[i].is_none()
+                && self.repeats_prices(side, sides[i], |old, new| old.still_shown_by(new, model));
+            if hidden { MAX_PRICE_AGE_NS } else { slack }
+        });
+        let infer = |levels: &[&[FeedBookLevel]], slack, cached: Option<PricingClock>| {
             infer_clock(model, levels, received, slack, cached.map(|c| c.timestamp)).map(
                 |timestamp| PricingClock {
                     timestamp,
@@ -442,12 +474,13 @@ impl PendleLobState {
         let mut own = [None; 2];
         for i in 0..2 {
             if cached[i].is_none() {
-                own[i] = infer(&[sides[i].as_slice()], cached[1 - i]);
+                own[i] = infer(&[sides[i].as_slice()], slacks[i], cached[1 - i]);
             }
         }
+        let slack = slacks[0].max(slacks[1]);
         let shared = own[0]
             .or(own[1])
-            .or_else(|| infer(&sides.map(Vec::as_slice), None))
+            .or_else(|| infer(&sides.map(Vec::as_slice), slack, None))
             .unwrap_or(PricingClock {
                 timestamp: received,
                 slack,
@@ -455,7 +488,7 @@ impl PendleLobState {
         for i in 0..2 {
             self.clocks[i] = Some(cached[i].or(own[i]).unwrap_or(shared));
         }
-        cached == [None; 2]
+        cached.map(|clock| clock.is_some())
     }
 
     /// Project a raw `accountingAsset` snapshot into APY-keyed levels, keeping
@@ -469,7 +502,7 @@ impl PendleLobState {
         let slack = self.last_image_ts.map_or(MAX_PRICE_AGE_NS, |last| {
             (snapshot.timestamp.saturating_sub(last) + IMAGE_DELAY_NS).min(MAX_PRICE_AGE_NS)
         });
-        let clock_advanced = self.update_clocks(model, snapshot, slack);
+        let repeats = self.update_clocks(model, snapshot, slack);
         self.last_image_ts = Some(snapshot.timestamp);
         let prev_buckets = std::mem::take(&mut self.buckets);
         // Reserve unchanged prices first, including unconsumed ones. A surviving
@@ -494,6 +527,7 @@ impl PendleLobState {
                 side,
                 levels,
                 clocks[side_rank(side) as usize],
+                repeats[side_rank(side) as usize],
                 (snapshot.timestamp, slack),
                 &mut previous,
                 &mut new_buckets,
@@ -530,7 +564,7 @@ impl PendleLobState {
                 }
             }
         }
-        if clock_advanced {
+        if repeats == [false; 2] {
             for (&key, bucket) in &mut new_buckets {
                 // Constant-rate projection preserves rank when the remaining
                 // counts agree.
@@ -638,6 +672,17 @@ impl PendleLobState {
             .unwrap_or(rate)
     }
 
+    /// Whether `level` can stand for the uncertain `rate` of an order: not when
+    /// the two differ by more than the age of our price explains. A small
+    /// level's price is rounded by far more.
+    pub(super) fn refines(model: PendleLobModel, rate: PendleRest, level: PendleRest) -> bool {
+        let ours = model.implied_price_at(rate.price, rate.clock, level.clock);
+        rate.slack > 0
+            && level.slack <= rate.slack
+            && (level.price - ours).abs()
+                <= model.drift(ours, level.clock, rate.slack) + f64::EPSILON
+    }
+
     /// Follow an order's level across an image: repriced, unchanged, or newly
     /// shown at the rate where our order already rests.
     pub(super) fn follow(
@@ -683,11 +728,16 @@ impl PendleLobState {
     /// the unknown age of a displayed price keep the two from being equal, and
     /// a level can average several makers of its bucket. Returns how far the
     /// displayed price was from the print.
+    ///
+    /// The maker held at least the `size` it filled. A smaller level does not
+    /// show that maker, so the wide rounding of its own price does not count:
+    /// a level of 0.01 token would otherwise claim any print near it.
     pub(super) fn match_print(
         &self,
         model: PendleLobModel,
         side: Side,
         print: PendlePrint,
+        size: f64,
     ) -> Option<(f64, PendlePrint)> {
         self.buckets
             .iter()
@@ -695,7 +745,7 @@ impl PendleLobState {
             .flat_map(|(key, bucket)| bucket.slices.iter().map(move |slice| (key, slice)))
             .filter_map(|(key, slice)| {
                 let price = model.implied_price_at(slice.price, slice.clock, print.timestamp);
-                let error = print.error + model.unit_error(slice.price, slice.quantity);
+                let error = print.error + model.unit_error(slice.price, slice.quantity.max(size));
                 let off = print.price - price;
                 let same_rate = off.abs() <= error
                     || (off.abs() <= error + model.drift(price, print.timestamp, slice.slack)
@@ -848,13 +898,11 @@ fn map_side(
     side: Side,
     levels: &[FeedBookLevel],
     pricing: PricingClock,
+    repeats: bool,
     (received, slack): (Timestamp, Timestamp),
     previous: &mut PreviousSlices,
     buckets: &mut BTreeMap<LevelKey, PendleLobBucket>,
 ) -> Vec<FeedBookLevel> {
-    let repeats = levels
-        .iter()
-        .any(|l| previous.contains_key(&(side == Side::Sell, l.price.to_bits())));
     let mut by_key: BTreeMap<LevelKey, BTreeMap<u64, RealPriceSlice>> = BTreeMap::new();
     for level in levels {
         let qty = level.quantity();
@@ -862,7 +910,7 @@ fn map_side(
             continue;
         }
         let id = (side == Side::Sell, level.price.to_bits());
-        let repeated = previous.get(&id).or_else(|| {
+        let shown_before = || {
             previous
                 .range((id.0, 0)..=(id.0, u64::MAX))
                 .map(|(_, entry)| entry)
@@ -871,7 +919,13 @@ fn map_side(
                     let off = |old: &RealPriceSlice| (old.price - level.price).abs();
                     off(a).total_cmp(&off(b))
                 })
-        });
+        };
+        // In a refreshed image, rounding can bring a small level back to its
+        // old price, or near the old price of another one.
+        let repeated = previous
+            .get(&id)
+            .or_else(shown_before)
+            .filter(|(_, old)| repeats || !old.rounding_hides_refresh(level, model));
         let (clock, slack) = match repeated {
             // A repeated price was not computed again.
             Some((_, old)) => (old.clock, old.slack),
@@ -1126,6 +1180,139 @@ mod tests {
             infer_clock(model, &[&bids], received, MAX_PRICE_AGE_NS, None),
             Some(1_798_075_263 * SEC)
         );
+    }
+
+    /// A market with 6 decimals or 18, 20 days before its maturity, and the
+    /// level of a `YT` maker at `apy` as Pendle priced it at `clock` seconds.
+    fn yt_market(
+        decimals_quantity: f64,
+    ) -> (PendleLobModel, impl Fn(f64, u64, f64) -> FeedBookLevel) {
+        const SEC: Timestamp = 1_000_000_000;
+        let mut model = PendleLobModel::from_instrument(
+            &InstrumentId::from("PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8"),
+            LevelFeed::default(),
+        )
+        .unwrap();
+        model.observe_quantities(std::iter::once(decimals_quantity));
+        let level = move |apy: f64, clock: u64, quantity: f64| {
+            let years = (model.expiry_ns - clock * SEC) as f64 / YEAR_NS;
+            let pt = libm::pow(1.0 + apy, -years);
+            let pt = if model.six_decimals == Some(true) {
+                (pt * quantity * 1e6).round() / 1e6 / quantity
+            } else {
+                pt
+            };
+            BookLevel::new(1.0 - pt, quantity).into()
+        };
+        (model, level)
+    }
+
+    fn image(received: u64, bids: Vec<FeedBookLevel>) -> BookSnapshot {
+        BookSnapshot {
+            instrument: InstrumentId::from("PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8"),
+            timestamp: received * 1_000_000_000,
+            bids,
+            asks: Vec::new(),
+            curves: None,
+        }
+    }
+
+    #[test]
+    fn a_price_repeated_in_a_refreshed_image_keeps_its_clock() {
+        const SEC: Timestamp = 1_000_000_000;
+        let (model, level) = yt_market(50.107_227_046_711_88);
+        let start = model.expiry_ns / SEC - 20 * 86_400;
+        let mut state = PendleLobState::default();
+        let kept = level(0.0612, start, 100.0);
+        let bids = vec![
+            level(0.07, start, 9_000.0),
+            level(0.065, start, 8_000.0),
+            kept.clone(),
+        ];
+        state.map_snapshot(model, &image(start + 3, bids));
+        let next = start + 180;
+        let bids = vec![
+            level(0.07, next, 9_000.0),
+            level(0.065, next, 8_000.0),
+            kept.clone(),
+        ];
+        state.map_snapshot(model, &image(next + 3, bids));
+        let clock = |price: f64| {
+            state
+                .find_slice(Side::Buy, |_, s| s.price == price)
+                .unwrap()
+                .clock
+        };
+        assert_eq!(clock(level(0.07, next, 9_000.0).price), next * SEC);
+        assert_eq!(clock(kept.price), start * SEC);
+    }
+
+    #[test]
+    fn a_lone_small_level_partly_filled_does_not_get_a_wrong_clock() {
+        const SEC: Timestamp = 1_000_000_000;
+        let (model, level) = yt_market(1.234_567);
+        let start = model.expiry_ns / SEC - 20 * 86_400;
+        let mut state = PendleLobState::default();
+        state.map_snapshot(
+            model,
+            &image(start + 3, vec![level(0.07, start, 900.123_457)]),
+        );
+        for received in [start + 10, start + 120] {
+            state.map_snapshot(
+                model,
+                &image(received, vec![level(0.07, start, 900.123_457)]),
+            );
+        }
+        let part = level(0.07, start, 411.7);
+        state.map_snapshot(model, &image(start + 125, vec![part.clone()]));
+        let rest = state
+            .find_slice(Side::Buy, |_, s| s.price == part.price)
+            .unwrap();
+        assert!(rest.clock - rest.slack <= start * SEC, "{rest:?} {start}");
+    }
+
+    /// Rounding brought a small level back near its old price. The image is
+    /// still refreshed, and so is that level.
+    #[test]
+    fn a_small_level_takes_the_clock_of_a_refreshed_image() {
+        const SEC: Timestamp = 1_000_000_000;
+        let (model, level) = yt_market(1.234_567);
+        let start = model.expiry_ns / SEC - 20 * 86_400;
+        let next = start + 180;
+        let small = level(0.0612, start, 1.0);
+        let mut state = PendleLobState::default();
+        for clock in [start, next] {
+            let bids = vec![level(0.07, clock, 900_000.0), small.clone()];
+            state.map_snapshot(model, &image(clock + 3, bids));
+        }
+        let rest = state.find_slice(Side::Buy, |_, s| s.price == small.price);
+        assert_eq!(rest.unwrap().clock, next * SEC);
+    }
+
+    #[test]
+    fn a_level_refines_a_rate_only_within_the_age_of_its_price() {
+        const SEC: Timestamp = 1_000_000_000;
+        let (model, level) = yt_market(1.234_567);
+        let clock = model.expiry_ns / SEC - 20 * 86_400;
+        let at = |price: f64, second: u64, slack: u64| PendleRest {
+            price,
+            clock: second * SEC,
+            slack: slack * SEC,
+            key: 0.065,
+        };
+        // We took the price of a level that Pendle had priced 100 s earlier.
+        let ours = at(level(0.07, clock - 100, 900_000.0).price, clock, 200);
+        let known = at(level(0.07, clock, 900_000.0).price, clock, 0);
+        assert!(PendleLobState::refines(model, ours, known));
+        // A level of 0.1 token in the same bucket shows a price far from ours.
+        let tiny = at(known.price + 5e-6, clock, 0);
+        assert!(!PendleLobState::refines(model, ours, tiny));
+        // Nothing refines a rate we know.
+        assert!(!PendleLobState::refines(
+            model,
+            at(ours.price, clock, 0),
+            known
+        ));
     }
 
     #[test]

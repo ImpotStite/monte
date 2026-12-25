@@ -5853,6 +5853,193 @@ fn pendle_lob_same_bucket_orders_fill_better_exact_price_first() {
     );
 }
 
+const PENDLE_YT: &str = "PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8";
+const PENDLE_EXPIRY: u64 = 1_799_884_800;
+const SEC: u64 = 1_000_000_000;
+
+/// The price of a `YT` at `apy`, `at` seconds.
+fn pendle_yt_price(apy: f64, at: u64) -> f64 {
+    let years = (PENDLE_EXPIRY - at) as f64 / (365.0 * 86_400.0);
+    1.0 - libm::pow(1.0 + apy, -years)
+}
+
+/// A level of a market with 6 decimals, as Pendle shows it: `quantity` priced
+/// at `clock`, its proceeds rounded to a whole unit.
+fn pendle_yt_level(apy: f64, clock: u64, quantity: f64) -> monte_feed::FeedBookLevel {
+    let pt = ((1.0 - pendle_yt_price(apy, clock)) * quantity * 1e6).round() / 1e6;
+    monte_core::BookLevel::new(1.0 - pt / quantity, quantity).into()
+}
+
+fn pendle_simulator(instrument: &str) -> OrderBookExchangeSimulator {
+    let config = OrderBookExchangeSimulatorConfig::new(0, 0)
+        .with_fees(monte_execution::FeeBps::new(0.0, 5.0).unwrap());
+    OrderBookExchangeSimulator::new(instrument, config)
+}
+
+fn pendle_image(
+    sim: &mut OrderBookExchangeSimulator,
+    received: u64,
+    bids: Vec<monte_feed::FeedBookLevel>,
+    asks: Vec<monte_feed::FeedBookLevel>,
+) {
+    sim.on_book_snapshot(&BookSnapshot {
+        instrument: sim.instrument().clone(),
+        timestamp: received * SEC,
+        bids,
+        asks,
+        curves: None,
+    });
+}
+
+fn pendle_rest(sim: &mut OrderBookExchangeSimulator, at: u64, side: Side, price: f64) {
+    sim.submit(SubmitOrderRequest {
+        timestamp: at * SEC,
+        internal_order_id: InternalOrderId::from("ours"),
+        actor_id: ActorId::from("Quoter:q1"),
+        instrument: sim.instrument().clone(),
+        side,
+        order_type: OrderType::Limit,
+        time_in_force: TimeInForce::Gtc,
+        price,
+        quantity: 1_000.0,
+        post_only: false,
+        reference_price: None,
+    })
+    .unwrap();
+    sim.advance_to(at * SEC);
+    let _ = sim.poll_order_events();
+}
+
+/// The price and quantity of our fills from a print of block time `block`.
+fn pendle_print(
+    sim: &mut OrderBookExchangeSimulator,
+    (block, received): (u64, u64),
+    side: Side,
+    price: f64,
+    quantity: f64,
+) -> Vec<(f64, f64)> {
+    let print = TradeUpdate::new(received * SEC, side, price, quantity);
+    let mut print = MarketDataUpdate::trade_update(sim.instrument().clone(), print);
+    print.header.venue_timestamp_ns = Some(block * SEC);
+    sim.on_market_data_update(&print);
+    let fills = sim
+        .poll_order_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            OrderEvent::Filled {
+                price, quantity, ..
+            } => Some((price, quantity)),
+            _ => None,
+        });
+    fills.collect()
+}
+
+/// With 6 decimals, small levels are rounded by more than a refresh moves
+/// them, so each refreshed image seemed to repeat the last one. The clock then
+/// stayed at the first image, and our order got a rate from long ago.
+#[test]
+fn pendle_lob_small_levels_do_not_hold_the_clock_across_refreshes() {
+    let mut sim = pendle_simulator(PENDLE_YT);
+    let start = PENDLE_EXPIRY - 86_400;
+    let mut clock = start;
+    for refresh in 0..8 {
+        clock = start + refresh * 180;
+        // Each level is one refresh of drift, 0.2 %, below the one before.
+        let apy = |i: i32| 0.07 * libm::pow(0.998, f64::from(i));
+        let bids = (0..12)
+            .map(|i| pendle_yt_level(apy(i), clock, 30.123_457 + f64::from(i) * 7.3))
+            .collect();
+        pendle_image(
+            &mut sim,
+            clock + 3,
+            bids,
+            vec![pendle_yt_level(0.09, clock, 5_000.0)],
+        );
+    }
+    let bid = pendle_yt_price(0.071, clock);
+    pendle_rest(&mut sim, clock + 4, Side::Buy, bid);
+    let block = clock + 60;
+    let expected = pendle_yt_price(0.071, block);
+    let fills = pendle_print(&mut sim, (block, block + 1), Side::Sell, expected, 1_000.0);
+    assert_eq!(fills.len(), 1, "{fills:?}");
+    // One token unit of settlement on 1000 YT, and at most one refresh.
+    let slack = 1e-9 + expected * 200.0 / (PENDLE_EXPIRY - block) as f64;
+    assert!(
+        (fills[0].0 - expected).abs() <= slack,
+        "{fills:?} {expected}"
+    );
+}
+
+/// The price of a tiny level is rounded so much that any print fitted it. A
+/// taker who bought from a hidden, cheaper maker then filled our ask.
+#[test]
+fn pendle_lob_a_tiny_level_does_not_claim_a_larger_print() {
+    let mut sim = pendle_simulator(PENDLE_YT);
+    let clock = PENDLE_EXPIRY - 20 * 86_400;
+    let asks = vec![
+        pendle_yt_level(0.0730, clock, 0.02),
+        pendle_yt_level(0.0750, clock, 5_000.123_456),
+    ];
+    pendle_image(
+        &mut sim,
+        clock + 3,
+        vec![pendle_yt_level(0.06, clock, 5_000.0)],
+        asks,
+    );
+    pendle_rest(
+        &mut sim,
+        clock + 4,
+        Side::Sell,
+        pendle_yt_price(0.0710, clock),
+    );
+    let block = clock + 10;
+    let hidden = pendle_yt_price(0.0702, block);
+    let fills = pendle_print(&mut sim, (block, block + 2), Side::Buy, hidden, 186.08);
+    assert_eq!(fills, [], "our ask is worse than the print");
+    let reached = pendle_yt_price(0.0711, block);
+    let fills = pendle_print(&mut sim, (block, block + 3), Side::Buy, reached, 186.08);
+    assert_eq!(fills.len(), 1, "{fills:?}");
+}
+
+/// The block of a print can be older than the image we priced our order on.
+/// A `YT` bid or a `PT` ask then filled past its limit, which stopped the
+/// backtest in the last hours before maturity.
+#[test]
+fn pendle_lob_an_older_block_does_not_fill_past_the_limit_of_an_improving_order() {
+    let clock = PENDLE_EXPIRY - 3_600;
+    let block = clock - 3;
+    let bid = pendle_yt_price(0.08, clock);
+    // A print at our rate, then one that trades through it.
+    for apy in [0.08, 0.075] {
+        let print = pendle_yt_price(apy, block);
+        let levels = |apy| vec![pendle_yt_level(apy, clock, 50_000.0)];
+
+        let mut yt = pendle_simulator(PENDLE_YT);
+        pendle_image(&mut yt, clock, levels(0.07), levels(0.09));
+        pendle_rest(&mut yt, clock, Side::Buy, bid);
+        let fills = pendle_print(&mut yt, (block, clock + 1), Side::Sell, print, 1_000.0);
+        assert_eq!(fills.len(), 1, "{apy} {fills:?}");
+        // At most a token unit of settlement past the limit.
+        assert!(fills[0].0 <= bid + 1.000_001e-9, "{apy} {fills:?} {bid}");
+
+        // The same orders on PT, whose price is what is left of 1.
+        let pt_levels = |apy| {
+            let mut levels = levels(apy);
+            levels[0].price = 1.0 - levels[0].price;
+            levels
+        };
+        let mut pt = pendle_simulator(&PENDLE_YT.replace("YT_", "PT_"));
+        pendle_image(&mut pt, clock, pt_levels(0.09), pt_levels(0.07));
+        pendle_rest(&mut pt, clock, Side::Sell, 1.0 - bid);
+        let fills = pendle_print(&mut pt, (block, clock + 1), Side::Buy, 1.0 - print, 1_000.0);
+        assert_eq!(fills.len(), 1, "{apy} {fills:?}");
+        assert!(
+            fills[0].0 >= 1.0 - bid - 1.000_001e-9,
+            "{apy} {fills:?} {bid}"
+        );
+    }
+}
+
 #[test]
 fn only_shared_latency_adds_lighter_speed_bumps() {
     let premium = Some(LighterAccountType::Premium);
