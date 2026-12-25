@@ -664,7 +664,8 @@ impl PolymarketOrderTracker {
         tx_hash: Option<&str>,
         venue_ts: Option<Timestamp>,
     ) -> Result<Vec<VenueEvent>, ExecutionError> {
-        let status = status.to_ascii_uppercase();
+        // REST prefixes the statuses that the user stream sends bare.
+        let status = status.to_ascii_uppercase().replace("TRADE_STATUS_", "");
         // Mint/Merge trades can name the complementary token at the top
         // level. Check every owned leg, even when another leg is tracked.
         if matches!(

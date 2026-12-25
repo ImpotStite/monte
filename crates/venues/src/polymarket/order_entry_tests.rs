@@ -358,6 +358,12 @@ fn route_http(
                         .zip(st.trades_after)
                         .is_none_or(|(time, after)| time > after)
                 })
+                .cloned()
+                .map(|mut trade| {
+                    let status = trade["status"].as_str().unwrap();
+                    trade["status"] = json!(format!("TRADE_STATUS_{status}"));
+                    trade
+                })
                 .collect();
             (
                 200,
