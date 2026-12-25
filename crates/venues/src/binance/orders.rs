@@ -28,7 +28,7 @@ use super::Category;
 use super::signing::BinanceSigner;
 use super::units::OrderUnits;
 use crate::recovery::live::LiveOrder;
-use crate::worker::VenueEvent;
+use crate::worker::{Stamp, VenueEvent};
 use monte_core::{InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, Timestamp};
 use monte_execution::{
     CancelOrderRequest, ExecutionError, FillLiquidity, OrderEvent, RejectReason,
@@ -208,6 +208,41 @@ impl BinanceOrders {
 
     pub(crate) fn has_open_orders(&self) -> bool {
         self.orders.values().any(|order| !order.live.complete())
+    }
+
+    /// Reject an in-flight modify whose parent already ended. Both share one
+    /// `clientOrderId`, so a query for the child would describe the parent.
+    pub(crate) fn settle_orphaned_modify_children(&mut self, now_ns: Timestamp) -> Vec<VenueEvent> {
+        let orphaned: Vec<(InternalOrderId, InternalOrderId)> = self
+            .orders
+            .values()
+            .filter(|parent| parent.live.complete())
+            .filter_map(|parent| {
+                let child_id = parent.pending_replace.as_ref()?;
+                let child = self.orders.get(child_id)?;
+                (!child.live.accepted()
+                    && !child.live.complete()
+                    && child.client_order_id == parent.client_order_id)
+                    .then(|| (parent.live.id().clone(), child_id.clone()))
+            })
+            .collect();
+        let mut events = Vec::new();
+        for (parent_id, child_id) in orphaned {
+            if let Some(parent) = self.orders.get_mut(&parent_id) {
+                parent.pending_replace = None;
+            }
+            if let Some(child) = self.orders.get_mut(&child_id) {
+                child.placing = false;
+                if let Err(error) = child.live.reject(
+                    RejectReason::ReplacedOrderGone,
+                    Stamp::Local(now_ns),
+                    &mut events,
+                ) {
+                    self.needs_recovery = Some(error.to_string());
+                }
+            }
+        }
+        events
     }
 
     pub(crate) fn open_order_client_ids(&self) -> Vec<(InternalOrderId, String, Option<u64>)> {

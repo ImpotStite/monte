@@ -2106,6 +2106,21 @@ fn recovery_ends_an_order_a_hidden_modify_shrank_and_filled() {
     assert!(!orders.has_open_orders());
 }
 
+/// The order filled while its modify was unanswered. Both share one client ID,
+/// so looking the modify up would only find the filled order again.
+#[test]
+fn recovery_rejects_a_modify_whose_order_already_filled() {
+    let (mut orders, cloid, _) = perp_orders_with_modify_in_flight(0.010, 0.010);
+    let update = perp_update(&cloid, "TRADE", "FILLED", "0.010", "0.010", "0.010", 401);
+    let filled = orders.on_perp_stream_event(&update, 4_000).unwrap();
+    assert_eq!(summary(&filled), ["Filled p1 0.010 left_book=true"]);
+    orders.clear_inflight();
+    let events = orders.settle_orphaned_modify_children(5_000);
+    assert_eq!(summary(&events), ["Rejected p2 ReplacedOrderGone"]);
+    assert!(orders.open_order_client_ids().is_empty());
+    assert!(!orders.has_open_orders());
+}
+
 /// A modify that grew the order went through during a disconnect. The order
 /// query shows a total only the modify could set, so the order is the child's
 /// before trade settlement, and fills past the parent's size land on it.
