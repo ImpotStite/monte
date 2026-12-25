@@ -745,6 +745,34 @@ impl KalshiOrderTracker {
             .map(|o| (o.core.id.clone(), o.client_order_id.clone()))
     }
 
+    /// Bind a confirmed create or amend before the next await so cleanup can
+    /// cancel it even if the socket closes and subsequent listings fail.
+    pub(super) fn bind_resting_write(
+        &mut self,
+        (id, client_id): &(InternalOrderId, String),
+        resting: &[KalshiRestOrder],
+        now: Timestamp,
+    ) -> Result<Vec<VenueEvent>, ExecutionError> {
+        let Some(row) = resting.iter().find(|row| {
+            row.client_order_id.as_deref() == Some(client_id.as_str())
+        }) else {
+            return Ok(Vec::new());
+        };
+        let stamp = Stamp::Local(now);
+        if let Some(pending) = self.pending_amend.clone() {
+            return self.promote_amend(&pending, &row.order_id, None, stamp, now);
+        }
+        let Some(order) = self.orders.get_mut(id) else {
+            return Ok(Vec::new());
+        };
+        if order.terminal_at.is_some() || order.core.venue().is_some() {
+            return Ok(Vec::new());
+        }
+        let events = order.report(&row.order_id, None, false, stamp, now)?;
+        self.by_venue_id.insert(row.order_id.clone(), id.clone());
+        Ok(events)
+    }
+
     pub(super) fn write_confirmed(
         &self,
         (id, client_id): &(InternalOrderId, String),

@@ -365,7 +365,11 @@ async fn run_loop(
     output: &mut WorkerOutput,
 ) {
     let mut untimed = UntimedRequests::default();
-    let limits = RecoveryLimits::default();
+    // Bound time to cleanup after reconnect to one REST request timeout.
+    let limits = RecoveryLimits {
+        settle: super::rest::HTTP_TIMEOUT,
+        ..RecoveryLimits::default()
+    };
 
     loop {
         let end = run_connected_session(&mut state, socket, &mut commands, output, &mut untimed)
@@ -858,6 +862,55 @@ async fn recover_session(
     let mut recovery =
         crate::recovery::native::Recovery::new(VENUE_NAME, Instant::now() + limits.settle, false)?;
     recovery.watch(output, state.tracker.exposure()?);
+    tokio::time::timeout_at(
+        recovery.deadline(),
+        reconcile_session(state, socket, commands, output, recovery),
+    )
+    .await
+    .map_err(|_| ExecutionError::new("Kalshi reconciliation timed out, stopping for cleanup"))?
+}
+
+async fn drain_recovery_frames(
+    state: &mut SessionState,
+    socket: &mut Socket,
+    output: &mut WorkerOutput,
+) -> Result<(), ExecutionError> {
+    // Only Pending means the stream is idle. EOF is a second disconnect.
+    while let Some(frame) = socket.next().now_or_never() {
+        match frame {
+            Some(Ok(Message::Text(text))) => {
+                if let Some(fatal) = handle_ws_text(state, &text, output, false).await {
+                    return Err(fatal);
+                }
+            }
+            Some(Ok(Message::Ping(payload))) => {
+                futures_util::SinkExt::send(socket, Message::Pong(payload))
+                    .await
+                    .map_err(|e| {
+                        ExecutionError::new(format!("Kalshi recovery pong failed: {e}"))
+                    })?;
+            }
+            Some(Ok(Message::Close(_))) | None => {
+                return Err(ExecutionError::new("Kalshi User WS closed during recovery"));
+            }
+            Some(Err(e)) => {
+                return Err(ExecutionError::new(format!(
+                    "Kalshi User WS failed during recovery: {e}"
+                )));
+            }
+            Some(Ok(_)) => {}
+        }
+    }
+    Ok(())
+}
+
+async fn reconcile_session(
+    state: &mut SessionState,
+    socket: &mut Socket,
+    commands: &mut mpsc::Receiver<WorkerCommand>,
+    output: &mut WorkerOutput,
+    mut recovery: crate::recovery::native::Recovery,
+) -> Result<bool, ExecutionError> {
     let mut last_venue_pos = 0.0_f64;
     let mut last_expected_pos = 0.0_f64;
     let uncertain = state.tracker.uncertain_write();
@@ -885,20 +938,7 @@ async fn recover_session(
         }
         // Drain any immediately-ready WS frames before polling REST so fills
         // already pushed on the new socket are folded into tracker state.
-        while let Some(frame) = socket.next().now_or_never().flatten() {
-            match frame {
-                Ok(Message::Text(text)) => {
-                    if let Some(fatal) = handle_ws_text(state, &text, output, false).await {
-                        return Err(fatal);
-                    }
-                }
-                Ok(Message::Ping(payload)) => {
-                    let _ = futures_util::SinkExt::send(socket, Message::Pong(payload)).await;
-                }
-                Ok(Message::Close(_)) | Err(_) => break,
-                Ok(_) => {}
-            }
-        }
+        drain_recovery_frames(state, socket, output).await?;
 
         let now = now_timestamp_ns();
         // 1. Reconcile fills since the session lookback watermark.
@@ -985,6 +1025,17 @@ async fn recover_session(
                     continue;
                 }
             };
+            // Keep newly discovered cancellation IDs across retries and timeouts.
+            if let Some(write) = &uncertain {
+                let events = state.tracker.bind_resting_write(write, &resting, now_timestamp_ns())?;
+                output.emit_all(events);
+            }
+            // Frames queued during REST can close the socket or change position.
+            drain_recovery_frames(state, socket, output).await?;
+            last_expected_pos = signed_lots_to_contracts(state.tracker.position_lots());
+            if (venue_pos - last_expected_pos).abs() > POSITION_TOLERANCE {
+                continue;
+            }
             let mut book = state.tracker.recovery_book(&resting)?;
             if uncertain
                 .as_ref()
@@ -996,7 +1047,7 @@ async fn recover_session(
                 book,
                 "contracts",
                 Ok(venue_pos),
-                expected_pos,
+                last_expected_pos,
                 POSITION_TOLERANCE,
                 false,
             )? {
