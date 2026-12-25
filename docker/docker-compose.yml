@@ -125,6 +125,7 @@ services:
     environment:
       NATS_URL: nats://nats:4222
       LIVE_VIEWER_BIND: 0.0.0.0:8787
+      LIVE_VIEWER_READ_ONLY: "true"
       LIVE_VIEWER_DEFAULT_QUERY: "strategies=collapsed&markets=COINBASE.MONUSD,HYPERLIQUID.MONUSDCP,KRAKEN.MONUSD,KURU2.MONUSDC,LIGHTER.MONUSDCP"
     ports:
       - "127.0.0.1:8787:8787"
