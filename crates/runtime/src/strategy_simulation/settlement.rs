@@ -191,6 +191,21 @@ mod tests {
         cases: &[(f64, f64)],
         rows: &[(Timestamp, &str, Settlement)],
     ) -> Vec<SimulationSummary> {
+        hold_marking(name, cases, rows, &[PT, YT])
+    }
+
+    /// [`hold`], with PnL marks and positions only on `marked`.
+    fn hold_marking(
+        name: &str,
+        cases: &[(f64, f64)],
+        rows: &[(Timestamp, &str, Settlement)],
+        marked: &[&str],
+    ) -> Vec<SimulationSummary> {
+        let on_marked = |mut map: serde_json::Value| {
+            let map = map.as_object_mut().unwrap();
+            map.retain(|id, _| marked.contains(&id.as_str()));
+            serde_json::Value::Object(map.clone())
+        };
         let dir =
             std::env::temp_dir().join(format!("monte-settlement-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -206,7 +221,7 @@ mod tests {
                 {"id": "Midpoint:yt", "type": "Midpoint", "instrument": YT}
             ],
             "feeds": [{"instrument": PT}, {"instrument": YT}],
-            "pnl_mark_signal": {PT: "Midpoint:pt", YT: "Midpoint:yt"},
+            "pnl_mark_signal": on_marked(json!({PT: "Midpoint:pt", YT: "Midpoint:yt"})),
             "pnl_monitor_params": {"drawdown_reduce": 0.0, "drawdown_shutdown": 0.0}
         });
         std::fs::write(dir.join("strategy.json"), strategy.to_string()).unwrap();
@@ -224,7 +239,7 @@ mod tests {
             "strategy_cases": cases.iter().enumerate().map(|(i, (pt, yt))| json!({
                 "name": format!("case{i}"),
                 "strategy_path": "strategy.json",
-                "starting_positions": {PT: pt, YT: yt}
+                "starting_positions": on_marked(json!({PT: pt, YT: yt}))
             })).collect::<Vec<_>>()
         });
         let path = dir.join("simulation.json");
@@ -293,6 +308,27 @@ mod tests {
         assert!(batch[2].pnl.abs() < 1e-3, "{}", batch[2].pnl);
         for (case, summary) in cases.iter().zip(&batch) {
             assert_eq!(&hold(NAME, &[*case], &rows)[0], summary);
+        }
+    }
+
+    /// A batch whose only mark is the matured token's skips quiet packets on
+    /// that mark. It must still end as each case does alone.
+    #[test]
+    fn a_batch_marked_only_by_the_matured_token_ends_as_each_case_alone() {
+        const NAME: &str = "single-mark";
+        for (price, sign) in [(1.0, 1.0), (0.0, -1.0)] {
+            let rows = [(START + 60 * SECOND, PT, Settlement::Redemption { price })];
+            let cases = [(1000.0, 0.0), (-500.0, 0.0), (0.0, 0.0)];
+            let batch = hold_marking(NAME, &cases, &rows, &[PT]);
+            for (case, summary) in cases.iter().zip(&batch) {
+                assert_eq!(summary.instr_stats[&PT.into()].ending_mark_price, price);
+                assert_eq!(&hold_marking(NAME, &[*case], &rows, &[PT])[0], summary);
+            }
+            assert!(batch[0].pnl * sign > 1.0, "{}", batch[0].pnl);
+            assert_close(batch[0].pnl, -2.0 * batch[1].pnl);
+            // The loss at maturity is a drawdown like any other.
+            let loser = if sign > 0.0 { &batch[1] } else { &batch[0] };
+            assert!(loser.max_drawdown.unwrap() >= -loser.pnl, "{loser:?}");
         }
     }
 
