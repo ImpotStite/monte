@@ -1589,7 +1589,8 @@ impl MarketDataEngine {
         let feed_update = FeedScalarUpdate::new(self.feeds.at(instrument), update);
         #[cfg(feature = "profiling")]
         let signal_graph_start = self.profile.enabled().then(Instant::now);
-        let signal_notifications = self.signal_graph.on_scalar_update(&feed_update);
+        let mut signal_notifications = out.take_lead_notifications().unwrap_or_default();
+        signal_notifications.extend(self.signal_graph.on_scalar_update(&feed_update));
         #[cfg(feature = "profiling")]
         if let Some(signal_graph_start) = signal_graph_start {
             self.profile
@@ -2580,6 +2581,37 @@ mod scalar_feed_tests {
         )));
         assert!(engine.feed_is_valid(&instrument));
         assert!(!engine.signal_snapshot(&signal_id).unwrap().is_valid);
+    }
+
+    /// A scalar update's cycle leads with what the new time changed, as a
+    /// book or trade update's does.
+    #[test]
+    fn a_scalar_cycle_carries_the_lead_notifications() {
+        let instrument = InstrumentId::from("EXT_MODEL.MONUSDC");
+        let configs: Vec<SignalConfig> = serde_json::from_value(json!([
+            {"id": "Now", "type": "Now"},
+            {"id": "ExternalScalar:fair", "type": "ExternalScalar",
+             "instrument": "EXT_MODEL.MONUSDC", "key": "fair"},
+        ]))
+        .unwrap();
+        let engine = || {
+            MarketDataEngine::from_signal_configs(
+                &configs,
+                vec![instrument.clone()],
+                &SignalRegistry::with_builtins(),
+            )
+            .unwrap()
+        };
+        let packet = MarketDataPacket::scalar_update(ScalarUpdate::new(
+            1_000,
+            instrument.clone(),
+            "fair",
+            Some(0.025),
+        ));
+        let by_cycles = flatten_signal_notifications(engine().on_packet(packet.clone()));
+        let ids: Vec<&str> = by_cycles.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["Now", "ExternalScalar:fair"]);
+        assert_eq!(by_cycles, engine().on_packet_signal_notifications(packet));
     }
 
     #[test]
