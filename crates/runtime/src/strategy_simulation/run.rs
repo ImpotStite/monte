@@ -95,7 +95,7 @@ fn run_single_simulation(
 
     let init_ns = init_ns(spec);
     let options = runtime_options(spec, case);
-    let strategy = strategy_for_run(&case.strategy, spec.include_markouts)?;
+    let strategy = strategy_for_run(case, spec.include_markouts)?;
     let markouts = spec
         .include_markouts
         .then(|| FillMarkouts::for_strategy(&strategy))
@@ -296,7 +296,7 @@ fn run_multi_simulation(
     let case_strategies: Vec<StrategyConfig> = spec
         .strategy_cases
         .iter()
-        .map(|case| strategy_for_run(&case.strategy, spec.include_markouts))
+        .map(|case| strategy_for_run(case, spec.include_markouts))
         .collect::<Result<_>>()?;
     let signal_configs =
         combined_signal_configs_from_strategies(&spec.strategy_cases, &case_strategies)?;
@@ -658,11 +658,21 @@ fn attach_markouts(summary: &mut SimulationSummary, markouts: Option<&FillMarkou
     }
 }
 
-fn strategy_for_run(strategy: &StrategyConfig, include_markouts: bool) -> Result<StrategyConfig> {
+/// The case's strategy with every mark signal the run reads, so a batch's
+/// shared engine computes them too.
+fn strategy_for_run(
+    case: &SimulationStrategyCaseSpec,
+    include_markouts: bool,
+) -> Result<StrategyConfig> {
+    let strategy = markout_mark::with_default_pnl_mark_signals(
+        &case.strategy,
+        case.starting_positions.keys(),
+    )
+    .map_err(|error| anyhow!("strategy case {}: {error}", case.name))?;
     if !include_markouts {
-        return Ok(strategy.clone());
+        return Ok(strategy);
     }
-    markout_mark::with_markout_mark_signals(strategy)
+    markout_mark::with_markout_mark_signals(&strategy)
         .map_err(|error| anyhow!("failed to configure markout mark signals: {error}"))
 }
 
@@ -1179,6 +1189,23 @@ mod tests {
             output: OutputSpec::default(),
             starting_positions: BTreeMap::new(),
         }
+    }
+
+    /// The simulator fills in the default mark before the engine sees the
+    /// config, so it has to refuse a missing book itself.
+    #[test]
+    fn a_default_pnl_mark_without_its_book_is_refused() {
+        let mut case = make_case("no_book", &["COINBASE.MONUSD"], json!({}));
+        assert_eq!(strategy_for_run(&case, false).unwrap(), case.strategy);
+        case.strategy.pnl_mark_signal = None;
+        let error = strategy_for_run(&case, false).unwrap_err().to_string();
+        assert!(error.contains("no_book"), "{error}");
+        assert!(error.contains("KURU2.MONUSDC"), "{error}");
+
+        let mut case = make_case("booked", &["KURU2.MONUSDC"], json!({}));
+        case.strategy.pnl_mark_signal = None;
+        let strategy = strategy_for_run(&case, false).unwrap();
+        assert_eq!(strategy.signals.len(), case.strategy.signals.len() + 1);
     }
 
     #[test]

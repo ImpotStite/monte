@@ -5,6 +5,7 @@ pub mod engine;
 mod feed_indices;
 mod flat;
 mod hold;
+pub mod markout_mark;
 pub use hold::{TradingHold, TradingHoldError};
 mod order_minimum;
 mod price_collar;

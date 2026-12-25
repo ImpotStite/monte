@@ -24,8 +24,14 @@ class FundingTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.config = json.loads((FIXTURE / "simulation.json").read_text())
+        strategy = json.loads((FIXTURE / "strategy.json").read_text())
+        # Some tests hold a hedge without a feed, which the default PnL mark
+        # needs, so mark every position to the traded midpoint.
+        strategy["pnl_mark_signal"] = strategy["actors"][0]["valuation"]
+        strategy_path = self.root / "strategy.json"
+        strategy_path.write_text(json.dumps(strategy))
         self.config.update(
-            strategy_path=str(FIXTURE / "strategy.json"),
+            strategy_path=str(strategy_path),
             include_funding=True,
             funding_root=str(self.root / "univ"),
             output={"states_csv": str(self.root / "states.csv")},

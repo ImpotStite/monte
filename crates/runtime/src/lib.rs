@@ -33,7 +33,7 @@ pub mod hyperliquid;
 pub mod kraken;
 pub mod lighter;
 pub(crate) mod live_feed_health;
-pub mod markout_mark;
+pub use monte_strategy::markout_mark;
 pub(crate) mod markouts;
 pub mod okx;
 mod onchain;
@@ -336,6 +336,15 @@ pub fn kuru2_unmatched_own_fills(
             }
         })
         .collect()
+}
+
+impl From<markout_mark::MarkSignalIdTaken> for RuntimeBuildError {
+    fn from(error: markout_mark::MarkSignalIdTaken) -> Self {
+        Self::InvalidField {
+            field: "strategy.signals",
+            message: error.to_string(),
+        }
+    }
 }
 
 impl fmt::Display for RuntimeBuildError {

@@ -3,7 +3,7 @@
   "instr_stats": {
     "LIGHTER.BTCUSDCP": {
       "aggr_volume": 0.0,
-      "ending_mark_price": 79599.6,
+      "ending_mark_price": 79599.71847318643,
       "ending_position": 0.0016300000000000002,
       "max_position": 0.00184,
       "min_position": -0.00059,
@@ -18,7 +18,7 @@
       "volume": 0.010770000000000002
     }
   },
-  "max_drawdown": 0.04539576924000244,
+  "max_drawdown": 0.045661214600130506,
   "num_actions": 605,
-  "pnl": -0.024138797399956502
+  "pnl": -0.023945686106088715
 }

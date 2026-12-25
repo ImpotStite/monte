@@ -3,7 +3,7 @@
   "instr_stats": {
     "BINANCE.BTCUSDT": {
       "aggr_volume": 0.0,
-      "ending_mark_price": 80471.39499999999,
+      "ending_mark_price": 80471.3923328916,
       "ending_position": 0.0030000000000000005,
       "max_position": 0.0030000000000000005,
       "min_position": 0.0,
@@ -18,7 +18,7 @@
       "volume": 0.0030000000000000005
     }
   },
-  "max_drawdown": 0.2759934300000566,
+  "max_drawdown": 0.2772263454858148,
   "num_actions": 526,
-  "pnl": -0.27569343000007507
+  "pnl": -0.2757014313252455
 }

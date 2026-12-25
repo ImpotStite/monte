@@ -3,7 +3,7 @@
   "instr_stats": {
     "ONDO.BTCUSDP": {
       "aggr_volume": 0.0,
-      "ending_mark_price": 45525.0,
+      "ending_mark_price": 45527.65387666787,
       "ending_position": -0.0023999999999999994,
       "max_position": 0.002,
       "min_position": -0.0048,
@@ -18,7 +18,7 @@
       "volume": 0.018800000000000004
     }
   },
-  "max_drawdown": 0.6224225599999897,
+  "max_drawdown": 0.6281183649677757,
   "num_actions": 412,
-  "pnl": -0.5358721199999792
+  "pnl": -0.5422414240028672
 }

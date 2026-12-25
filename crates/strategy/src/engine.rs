@@ -1,5 +1,6 @@
 use crate::ValuationBatch;
 use crate::feed_indices::FeedIndices;
+use crate::markout_mark::{DefaultPnlMarkError, with_default_pnl_mark_signals};
 #[cfg(feature = "profiling")]
 use crate::profile::{StrategyEngineProfile, profile_start, record_profile_counter};
 use crate::{
@@ -314,6 +315,7 @@ pub enum StrategyEngineBuildError {
     SignalGraph(SignalGraphBuildError),
     MissingPnlMarkSignal,
     MissingPnlMarkSignalForInstrument(InstrumentId),
+    DefaultPnlMark(DefaultPnlMarkError),
     UnknownPnlMarkSignal(SignalId),
 }
 
@@ -324,8 +326,9 @@ impl fmt::Display for StrategyEngineBuildError {
             Self::SignalGraph(error) => error.fmt(f),
             Self::MissingPnlMarkSignal => write!(
                 f,
-                "missing PnL mark: set strategy.pnl_mark_signal or configure at least one Actor valuation"
+                "missing PnL mark: set strategy.pnl_mark_signal or configure at least one Actor"
             ),
+            Self::DefaultPnlMark(error) => error.fmt(f),
             Self::MissingPnlMarkSignalForInstrument(instrument) => {
                 write!(f, "missing PnL mark for instrument {instrument}")
             }
@@ -356,6 +359,8 @@ impl StrategyEngine {
         options: &RuntimeBuildOptions,
         signal_registry: &SignalRegistry,
     ) -> Result<Self, StrategyEngineBuildError> {
+        let config = &with_default_pnl_mark_signals(config, options.starting_positions.keys())
+            .map_err(StrategyEngineBuildError::DefaultPnlMark)?;
         let mut market_data = MarketDataEngine::from_signal_configs_and_feeds(
             &config.signals,
             &config.feeds,
@@ -2252,20 +2257,12 @@ fn pnl_mark_signals_for_config(
     config: &StrategyConfig,
     options: &RuntimeBuildOptions,
 ) -> Result<BTreeMap<InstrumentId, SignalId>, StrategyEngineBuildError> {
-    if let Some(pnl_mark_signal) = &config.pnl_mark_signal {
-        return normalize_pnl_mark_signal(pnl_mark_signal, config, options);
-    }
-
-    let mut valuations = BTreeMap::new();
-    for actor in &config.actors {
-        valuations
-            .entry(actor.instrument().clone())
-            .or_insert_with(|| actor.valuation().clone());
-    }
-    if valuations.is_empty() {
-        return Err(StrategyEngineBuildError::MissingPnlMarkSignal);
-    }
-    Ok(valuations)
+    // `with_default_pnl_mark_signals` has filled in an unset one.
+    let pnl_mark_signal = config
+        .pnl_mark_signal
+        .as_ref()
+        .ok_or(StrategyEngineBuildError::MissingPnlMarkSignal)?;
+    normalize_pnl_mark_signal(pnl_mark_signal, config, options)
 }
 
 fn normalize_pnl_mark_signal(

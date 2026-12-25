@@ -1,6 +1,7 @@
 use super::*;
 #[path = "hold_tests.rs"]
 mod hold_tests;
+use crate::markout_mark::DefaultPnlMarkError;
 use crate::feed_indices::FeedIndices;
 use monte_actors::{
     Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, ActorParams,
@@ -4735,6 +4736,80 @@ fn engine_uses_strategy_pnl_mark_signal() {
     );
 }
 
+/// With no `pnl_mark_signal`, a Quoter priced off a reference still marks its
+/// position to the book it trades.
+#[test]
+fn an_unset_pnl_mark_reads_the_traded_book_not_the_valuation() {
+    let mut config = quoter_with_reference_feed_config("");
+    config.pnl_mark_signal = None;
+    let build = |config: &StrategyConfig| {
+        StrategyEngine::from_config(
+            config,
+            &RuntimeBuildOptions::new(0.01),
+            &SignalRegistry::with_builtins(),
+        )
+    };
+    let traded = InstrumentId::from("KURU1.MONUSDC");
+    let mut engine = build(&config).unwrap();
+    for (instrument, bid, ask) in [("REF.MONUSDC", 199.0, 201.0), ("KURU1.MONUSDC", 99.0, 101.0)] {
+        engine
+            .on_market_data_packet(MarketDataPacket::new(vec![MarketDataUpdate::book_snapshot(
+                BookSnapshot::new(
+                    1,
+                    instrument,
+                    [FeedBookLevel::aggregate(bid, 10.0)],
+                    [FeedBookLevel::aggregate(ask, 10.0)],
+                ),
+            )]))
+            .unwrap();
+    }
+    assert_eq!(
+        engine.pnl_mark_values(),
+        Some(BTreeMap::from([(traded.clone(), 100.0)]))
+    );
+
+    // Without a book it can count on, that mark would leave the strategy
+    // paused, so the build is refused.
+    let refused = Some(StrategyEngineBuildError::DefaultPnlMark(
+        DefaultPnlMarkError::NeedsBook(traded.clone()),
+    ));
+    let mut no_feed = config.clone();
+    no_feed
+        .feeds
+        .retain(|feed| feed.params["instrument"] != "KURU1.MONUSDC");
+    assert_eq!(build(&no_feed).err(), refused);
+    let mut book_not_needed = config;
+    book_not_needed.feed_settings.insert(
+        traded,
+        FeedSettings {
+            requires_book: false,
+            ..FeedSettings::default()
+        },
+    );
+    assert_eq!(build(&book_not_needed).err(), refused);
+}
+
+/// A feed still named by a renamed venue's old prefix is the traded book.
+#[test]
+fn an_unset_pnl_mark_accepts_a_feed_under_its_old_venue_name() {
+    let mut config = quoter_on_with_reference_feed_config("KURU.MONUSDC", "");
+    config.pnl_mark_signal = None;
+    assert_eq!(config.feeds[0].params["instrument"], "KURU.MONUSDC");
+    let engine = StrategyEngine::from_config(
+        &config,
+        &RuntimeBuildOptions::new(0.01),
+        &SignalRegistry::with_builtins(),
+    )
+    .unwrap();
+    assert_eq!(
+        engine.pnl_mark_signals,
+        BTreeMap::from([(
+            InstrumentId::from("KURU1.MONUSDC"),
+            SignalId::from("Microprice:markout_mark_KURU1_MONUSDC"),
+        )])
+    );
+}
+
 #[test]
 fn engine_accepts_instrument_pnl_mark_signal_map() {
     let config = StrategyConfig::from_json(
@@ -4842,6 +4917,7 @@ fn quoter_config(actor_id: &str) -> StrategyConfig {
         }],
         "signals": [{"id": "Midpoint:fair", "type": "Midpoint", "instrument": "REF.MONUSDC"}],
         "feeds": [{"instrument": "KURU1.MONUSDC"}, {"instrument": "REF.MONUSDC"}],
+        "pnl_mark_signal": "Midpoint:fair",
         "pnl_monitor_params": {
             "drawdown_reduce": 500,
             "drawdown_shutdown": 1500,
@@ -7445,6 +7521,7 @@ fn quoter_on_with_reference_feed_config(instrument: &str, quoter_fields: &str) -
               "instrument": "REF.MONUSDC"
             }}
           ],
+          "pnl_mark_signal": "Midpoint:fair",
           "pnl_monitor_params": {{
             "drawdown_reduce": 500,
             "drawdown_shutdown": 1500,
@@ -8215,6 +8292,10 @@ fn pnl_mark_values_from_rejects_non_finite_marks() {
               "instrument": "CRYSTAL.MONUSDC"
             }
           ],
+          "pnl_mark_signal": {
+            "KURU1.MONUSDC": "Midpoint:kuru",
+            "CRYSTAL.MONUSDC": "Midpoint:crystal"
+          },
           "pnl_monitor_params": {
             "drawdown_reduce": 500,
             "drawdown_shutdown": 1500,

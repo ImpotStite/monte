@@ -12,22 +12,82 @@
 //! `exclude_own_orders` is the mark; without one, the strategy process adds
 //! `Microprice:markout_mark_<instrument>` (`.` as `_`). So a strategy that already prices
 //! with that signal does not compute it twice.
+//!
+//! The same signal is the PnL mark of a strategy that sets no
+//! `pnl_mark_signal`; see [`with_default_pnl_mark_signals`].
 
-use crate::RuntimeBuildError;
-use monte_config::{SignalConfig, StrategyConfig};
+use monte_config::{PnlMarkSignalConfig, SignalConfig, StrategyConfig};
 use monte_core::{InstrumentId, SignalId};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt,
+};
 
 const SIGNAL_TYPE: &str = "Microprice";
+
+/// The config already uses the id of the mark to add for `instrument`, for a
+/// signal that is not that mark.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarkSignalIdTaken {
+    pub id: SignalId,
+    pub instrument: InstrumentId,
+}
+
+impl fmt::Display for MarkSignalIdTaken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { id, instrument } = self;
+        write!(
+            f,
+            "{id} is the markout mark the strategy process adds for {instrument}; \
+             configure it as a Microprice on {instrument} with \
+             exclude_own_orders true, or rename it"
+        )
+    }
+}
+
+impl Error for MarkSignalIdTaken {}
+
+/// Why a strategy without a `pnl_mark_signal` cannot take the default one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DefaultPnlMarkError {
+    SignalIdTaken(MarkSignalIdTaken),
+    /// The default reads the instrument's own book. The strategy has no feed
+    /// for it, or says it may be empty (`requires_book: false`), and an
+    /// invalid mark would pause it.
+    NeedsBook(InstrumentId),
+}
+
+impl fmt::Display for DefaultPnlMarkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SignalIdTaken(error) => error.fmt(f),
+            Self::NeedsBook(instrument) => write!(
+                f,
+                "without pnl_mark_signal, {instrument} is marked to its own Microprice, \
+                 but its book is not in feeds or has requires_book false: \
+                 set pnl_mark_signal, or require the book"
+            ),
+        }
+    }
+}
+
+impl Error for DefaultPnlMarkError {}
+
+impl From<MarkSignalIdTaken> for DefaultPnlMarkError {
+    fn from(error: MarkSignalIdTaken) -> Self {
+        Self::SignalIdTaken(error)
+    }
+}
 
 /// The markout mark signal of every instrument `strategy`'s Actors trade,
 /// which is every instrument a fill can be on: the first configured signal
 /// that is one, or else the one [`with_markout_mark_signals`] adds.
 pub fn signal_ids(
     strategy: &StrategyConfig,
-) -> Result<BTreeMap<InstrumentId, SignalId>, RuntimeBuildError> {
-    Ok(resolve(strategy)?
+) -> Result<BTreeMap<InstrumentId, SignalId>, MarkSignalIdTaken> {
+    Ok(resolve(strategy, actor_instruments(strategy))?
         .into_iter()
         .map(|(instrument, mark)| (instrument, mark.id().clone()))
         .collect())
@@ -37,17 +97,68 @@ pub fn signal_ids(
 /// whose config has none.
 pub fn with_markout_mark_signals(
     strategy: &StrategyConfig,
-) -> Result<StrategyConfig, RuntimeBuildError> {
-    let added: Vec<SignalConfig> = resolve(strategy)?
-        .into_values()
-        .filter_map(|mark| match mark {
+) -> Result<StrategyConfig, MarkSignalIdTaken> {
+    let mut strategy = strategy.clone();
+    let marks = resolve(&strategy, actor_instruments(&strategy))?;
+    add_missing(&mut strategy, marks);
+    Ok(strategy)
+}
+
+/// `strategy` with its PnL marks spelled out. One that sets `pnl_mark_signal`
+/// is unchanged. Otherwise each instrument its Actors trade, and each of
+/// `starting_positions`, is marked to its own markout mark, added if the
+/// config has none. Not to an Actor's valuation: a position marked to the
+/// model that opened it hides that model's losses.
+pub fn with_default_pnl_mark_signals<'a>(
+    strategy: &'a StrategyConfig,
+    starting_positions: impl IntoIterator<Item = &'a InstrumentId>,
+) -> Result<StrategyConfig, DefaultPnlMarkError> {
+    let mut with_marks = strategy.clone();
+    if strategy.pnl_mark_signal.is_some() {
+        return Ok(with_marks);
+    }
+    let instruments = actor_instruments(strategy).chain(starting_positions);
+    let marks = resolve(strategy, instruments)?;
+    if let Some(instrument) = marks
+        .keys()
+        .find(|&instrument| !has_required_book(strategy, instrument))
+    {
+        return Err(DefaultPnlMarkError::NeedsBook(instrument.clone()));
+    }
+    with_marks.pnl_mark_signal = Some(PnlMarkSignalConfig::ByInstrument(
+        marks
+            .iter()
+            .map(|(instrument, mark)| (instrument.clone(), mark.id().clone()))
+            .collect(),
+    ));
+    add_missing(&mut with_marks, marks);
+    Ok(with_marks)
+}
+
+fn actor_instruments(strategy: &StrategyConfig) -> impl Iterator<Item = &InstrumentId> {
+    strategy.actors.iter().map(|actor| actor.instrument())
+}
+
+fn has_required_book(strategy: &StrategyConfig, instrument: &InstrumentId) -> bool {
+    strategy.feed_requires_book(instrument)
+        && (strategy.feeds.iter()).any(|feed| names_instrument(&feed.params, instrument))
+}
+
+/// Whether `params` name `instrument`, by its current venue name or an old one.
+fn names_instrument(params: &Map<String, Value>, instrument: &InstrumentId) -> bool {
+    params
+        .get("instrument")
+        .and_then(Value::as_str)
+        .is_some_and(|configured| &InstrumentId::from(configured) == instrument)
+}
+
+fn add_missing(strategy: &mut StrategyConfig, marks: BTreeMap<InstrumentId, Mark>) {
+    strategy
+        .signals
+        .extend(marks.into_values().filter_map(|mark| match mark {
             Mark::Added(config) => Some(config),
             Mark::Configured(_) => None,
-        })
-        .collect();
-    let mut strategy = strategy.clone();
-    strategy.signals.extend(added);
-    Ok(strategy)
+        }));
 }
 
 enum Mark {
@@ -64,12 +175,11 @@ impl Mark {
     }
 }
 
-fn resolve(strategy: &StrategyConfig) -> Result<BTreeMap<InstrumentId, Mark>, RuntimeBuildError> {
-    let instruments: BTreeSet<&InstrumentId> = strategy
-        .actors
-        .iter()
-        .map(|actor| actor.instrument())
-        .collect();
+fn resolve<'a>(
+    strategy: &StrategyConfig,
+    instruments: impl Iterator<Item = &'a InstrumentId>,
+) -> Result<BTreeMap<InstrumentId, Mark>, MarkSignalIdTaken> {
+    let instruments: BTreeSet<&InstrumentId> = instruments.collect();
     instruments
         .into_iter()
         .map(|instrument| {
@@ -83,14 +193,9 @@ fn resolve(strategy: &StrategyConfig) -> Result<BTreeMap<InstrumentId, Mark>, Ru
             }
             let added = added_signal_config(instrument);
             if strategy.signals.iter().any(|signal| signal.id == added.id) {
-                return Err(RuntimeBuildError::InvalidField {
-                    field: "strategy.signals",
-                    message: format!(
-                        "{} is the markout mark the strategy process adds for {instrument}; \
-                         configure it as a Microprice on {instrument} with \
-                         exclude_own_orders true, or rename it",
-                        added.id.as_ref().expect("added signals have ids"),
-                    ),
+                return Err(MarkSignalIdTaken {
+                    id: added.id.expect("added signals have ids"),
+                    instrument: instrument.clone(),
                 });
             }
             Ok((instrument.clone(), Mark::Added(added)))
@@ -101,11 +206,7 @@ fn resolve(strategy: &StrategyConfig) -> Result<BTreeMap<InstrumentId, Mark>, Ru
 fn is_markout_mark(signal: &SignalConfig, instrument: &InstrumentId) -> bool {
     signal.id.is_some()
         && signal.signal_type.as_deref() == Some(SIGNAL_TYPE)
-        && signal
-            .params
-            .get("instrument")
-            .and_then(Value::as_str)
-            .is_some_and(|configured| &InstrumentId::from(configured) == instrument)
+        && names_instrument(&signal.params, instrument)
         && signal.params.get("exclude_own_orders") == Some(&Value::Bool(true))
 }
 
@@ -266,5 +367,45 @@ mod tests {
             "{error}"
         );
         assert!(signal_ids(&as_something_else).is_err());
+    }
+
+    /// Without a `pnl_mark_signal`, the mark is the traded instrument's own
+    /// microprice and never the Actor's valuation.
+    #[test]
+    fn an_unset_pnl_mark_is_each_instruments_own_microprice() {
+        let mut strategy = strategy("");
+        assert_eq!(
+            with_default_pnl_mark_signals(&strategy, []).unwrap(),
+            strategy,
+            "a configured PnL mark is left alone"
+        );
+
+        strategy.pnl_mark_signal = None;
+        let held = InstrumentId::from("OKX.XAUUSDTP");
+        assert_eq!(
+            with_default_pnl_mark_signals(&strategy, [&held]),
+            Err(DefaultPnlMarkError::NeedsBook(held)),
+            "a held instrument needs a book too"
+        );
+        let held = InstrumentId::from("OKX.XAUUSDTP");
+        let mut feed = strategy.feeds[0].clone();
+        feed.params.insert("instrument".to_owned(), Value::from(held.as_str()));
+        strategy.feeds.push(feed);
+        let with = with_default_pnl_mark_signals(&strategy, [&held]).unwrap();
+        let kuru = SignalId::from("Microprice:markout_mark_KURU2_XAUT0USDC");
+        let okx = SignalId::from("Microprice:markout_mark_OKX_XAUUSDTP");
+        assert_eq!(
+            with.pnl_mark_signal,
+            Some(PnlMarkSignalConfig::ByInstrument(BTreeMap::from([
+                (InstrumentId::from("KURU2.XAUT0USDC"), kuru.clone()),
+                (held, okx.clone()),
+            ])))
+        );
+        assert_eq!(
+            ids(&with.signals),
+            ["Midpoint:fair", kuru.as_str(), okx.as_str()]
+        );
+        // Markouts then read the same signal rather than adding another.
+        assert_eq!(with_markout_mark_signals(&with).unwrap(), with);
     }
 }

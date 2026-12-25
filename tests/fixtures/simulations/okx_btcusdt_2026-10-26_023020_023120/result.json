@@ -3,7 +3,7 @@
   "instr_stats": {
     "OKX.BTCUSDT": {
       "aggr_volume": 0.0,
-      "ending_mark_price": 79633.35,
+      "ending_mark_price": 79633.38793936875,
       "ending_position": -0.001,
       "max_position": 0.0,
       "min_position": -0.004,
@@ -18,7 +18,7 @@
       "volume": 0.013000000000000001
     }
   },
-  "max_drawdown": 0.9744725600000095,
+  "max_drawdown": 0.9745120807293972,
   "num_actions": 120,
-  "pnl": -0.9669725600000021
+  "pnl": -0.9670104993687545
 }
