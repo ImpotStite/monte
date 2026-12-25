@@ -424,9 +424,9 @@ titles merged to `main`.
     --source-ref refs/heads/main \
     --deny-self-hosted-runners
   ```
-- The same build runs on PRs that change the release workflows, the release
-  config, `build-release.sh`, or `rust-toolchain.toml`; weekly on `main`; and
-  by hand from the Release Build workflow.
+- The same build runs on PRs that change the release workflows,
+  `build-release.sh`, or `rust-toolchain.toml`; weekly on `main`; and by hand
+  from the Release Build workflow.
 
 ## Reference
 
