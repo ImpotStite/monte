@@ -14,6 +14,8 @@ from urllib.parse import parse_qsl
 from urllib.parse import unquote
 from urllib.parse import urlsplit
 
+from monte._subprocess import run_checked
+
 _T = TypeVar("_T")
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 PsqlRunner = Callable[..., subprocess.CompletedProcess[str]]
@@ -84,7 +86,7 @@ def run_psql_checked(
     *,
     env: dict[str, str],
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, text=True, capture_output=True, check=True, env=env)
+    return run_checked(argv, env=env)
 
 
 def require_database_url(parser: argparse.ArgumentParser, env_name: str) -> str:
