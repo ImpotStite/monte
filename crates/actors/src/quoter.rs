@@ -104,6 +104,12 @@ impl Quoter {
         )
     }
 
+    /// Whether a limit order can rest at `price`. A `PENDLELOB` order rests at
+    /// an implied rate, which only a price below 1 has.
+    fn can_rest_at(&self, price: f64) -> bool {
+        price > 0.0 && (price < 1.0 || !self.params.instrument.as_str().starts_with("PENDLELOB."))
+    }
+
     fn price_grid(&self, ctx: &ActorContext) -> f64 {
         self.level_spacing.unwrap_or(ctx.tick_size)
     }
@@ -184,7 +190,7 @@ impl Actor for Quoter {
                 };
                 let current = edge_bps(side, price, value);
                 let (outward, inward) = self.maintain_band_bps(edge);
-                desired > 0.0
+                self.can_rest_at(desired)
                     && desired.is_finite()
                     && tradable(self.params.quantity, desired, &rules) > 0.0
                     && current >= outward
@@ -332,7 +338,7 @@ impl Quoter {
             Side::Buy => round_down_to_tick(raw_price, self.price_grid(ctx)),
             Side::Sell => round_up_to_tick(raw_price, self.price_grid(ctx)),
         };
-        if !(price > 0.0) {
+        if !self.can_rest_at(price) {
             self.cancel_side(ctx, side, intents);
             return;
         }
