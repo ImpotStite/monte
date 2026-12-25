@@ -281,11 +281,12 @@ pub(crate) fn final_pnl_marks(
     last_pnl_marks: Option<&BTreeMap<InstrumentId, f64>>,
     last_metrics: Option<StrategyMetrics>,
 ) -> Result<BTreeMap<InstrumentId, f64>> {
-    engine
-        .pnl_mark_values()
-        .or_else(|| last_pnl_marks.cloned())
-        .or_else(|| last_metrics.map(|metrics| fallback_valuations(engine, metrics.fair_value)))
-        .ok_or_else(|| anyhow!("strategy produced no valid PnL mark during simulation"))
+    or_last_marks(
+        engine.pnl_mark_values(),
+        engine,
+        last_pnl_marks,
+        last_metrics,
+    )
 }
 
 pub(crate) fn final_pnl_marks_from_snapshots(
@@ -294,11 +295,29 @@ pub(crate) fn final_pnl_marks_from_snapshots(
     last_pnl_marks: Option<&BTreeMap<InstrumentId, f64>>,
     last_metrics: Option<StrategyMetrics>,
 ) -> Result<BTreeMap<InstrumentId, f64>> {
-    engine
-        .pnl_mark_values_from(fair_values)
+    or_last_marks(
+        engine.pnl_mark_values_from(fair_values),
+        engine,
+        last_pnl_marks,
+        last_metrics,
+    )
+}
+
+/// `marks`, or the last ones the run had if any instrument's is invalid now.
+/// Those can predate a maturity, so what matured is still marked at what it
+/// redeems for.
+fn or_last_marks(
+    marks: Option<BTreeMap<InstrumentId, f64>>,
+    engine: &StrategyEngine,
+    last_pnl_marks: Option<&BTreeMap<InstrumentId, f64>>,
+    last_metrics: Option<StrategyMetrics>,
+) -> Result<BTreeMap<InstrumentId, f64>> {
+    let mut marks = marks
         .or_else(|| last_pnl_marks.cloned())
         .or_else(|| last_metrics.map(|metrics| fallback_valuations(engine, metrics.fair_value)))
-        .ok_or_else(|| anyhow!("strategy produced no valid PnL mark during simulation"))
+        .ok_or_else(|| anyhow!("strategy produced no valid PnL mark during simulation"))?;
+    marks.extend(engine.redemption_prices.clone());
+    Ok(marks)
 }
 
 pub(crate) fn ending_positions(engine: &StrategyEngine) -> BTreeMap<InstrumentId, f64> {
