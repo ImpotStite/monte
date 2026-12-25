@@ -52,7 +52,7 @@ fn test_config(root: &std::path::Path, market: MarketConfig) -> Config {
         data_dir: root.join("polymarket"),
         ws_url: "ws://127.0.0.1:1".to_string(),
         run_seconds: None,
-        segment_duration: Some(Duration::from_secs(900)),
+        segment_duration: crate::test_env::ONE_SEGMENT,
         initial_lookback: Duration::from_secs(5),
         avro_codec: AvroCodecChoice::Null,
         markets: vec![market],

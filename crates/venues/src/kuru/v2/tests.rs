@@ -1371,10 +1371,10 @@ fn relay_worker_renews_token_and_socket_between_orders() {
     use crate::mock_rpc::mock_rpc;
     use serde_json::json;
 
-    // 350 ms above TOKEN_RENEW_MARGIN (120 s): fresh for orders 1..4 (sent in
-    // the first ~250 ms), then due for renewal once order 4 settles past the
-    // 500 ms test IDLE_CHECK.
-    let expires_soon = chrono::Utc::now() + chrono::Duration::milliseconds(120_350);
+    // 1.5 s above TOKEN_RENEW_MARGIN (120 s): fresh for orders 1..4 (sent in
+    // the first ~250 ms, or later on a busy machine), then due for renewal
+    // once order 4 settles.
+    let expires_soon = chrono::Utc::now() + chrono::Duration::milliseconds(121_500);
     let mut relay_script = login_script_with(&expires_soon.to_rfc3339(), "jwt-1");
     for byte in ["b1", "b2", "b3", "b4"] {
         relay_script.push(broadcast(&hash(byte)));
@@ -1394,12 +1394,12 @@ fn relay_worker_renews_token_and_socket_between_orders() {
             json!({"result": {"timestamp": "0x1"}}),
         ));
     }
-    // Order 4 stays pending across the 500 ms test IDLE_CHECK boundary (~360 ms:
-    // 24 fast polls at 15 ms) while never letting the worker hit
+    // Order 4 stays pending past both the 500 ms test IDLE_CHECK and the 1.5 s
+    // above (100 polls at least 15 ms apart) while never letting the worker hit
     // pop_timeout(IDLE_CHECK).
     rpc_script.extend(std::iter::repeat_n(
         ("eth_getTransactionReceipt", json!({"result": null})),
-        24,
+        100,
     ));
     rpc_script.push((
         "eth_getTransactionReceipt",
@@ -1450,10 +1450,10 @@ fn relay_worker_renews_token_and_socket_between_orders() {
     std::thread::sleep(std::time::Duration::from_millis(50));
     send_and_wait(&mut client, "o4", 0.0203);
 
-    // Order 4 settled past IDLE_CHECK. Pause briefly (far below IDLE_CHECK)
+    // Order 4 settled past IDLE_CHECK. Pause briefly (below IDLE_CHECK)
     // so run_worker's between-orders check finishes login + socket reopen
     // before order 5 is even submitted.
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    std::thread::sleep(std::time::Duration::from_millis(300));
     let before_fifth = std::time::Instant::now();
     send_and_wait(&mut client, "o5", 0.0202);
 

@@ -832,8 +832,11 @@ mod tests {
                 let mut payload = vec![0; length + 2];
                 reader.read_exact(&mut payload).unwrap();
                 let envelope: JsonValue = serde_json::from_slice(&payload[..length]).unwrap();
-                assert!(envelope["publisher_sequence"].as_i64().unwrap() >= next);
-                break;
+                // An instrument list, which has no sequence, or an envelope from
+                // the loop above can come first.
+                if envelope["publisher_sequence"].as_i64() >= Some(next) {
+                    break;
+                }
             }
         }
     }

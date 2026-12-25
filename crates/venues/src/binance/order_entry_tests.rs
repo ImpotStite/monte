@@ -1145,12 +1145,25 @@ fn reconnect_recovery_settles_fills_and_confirms_position() {
     ));
     assert!(venue.check_health().is_ok());
 
-    // Can still trade after recovery
-    venue
-        .submit(submit("r2", "BINANCE.BTCUSDTP", Side::Sell, 81000.0, 0.01, false))
-        .unwrap();
-    let evs2 = wait_for_events(&mut venue, 1);
-    assert!(matches!(&evs2[0], OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "r2"));
+    // Can still trade after recovery. The fill is reported before recovery has
+    // checked the position, and submits are refused until it has.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for attempt in 2.. {
+        let id = format!("r{attempt}");
+        venue
+            .submit(submit(&id, "BINANCE.BTCUSDTP", Side::Sell, 81000.0, 0.01, false))
+            .unwrap();
+        let events = wait_for_events(&mut venue, 1);
+        match events.as_slice() {
+            [OrderEvent::Accepted { internal_order_id, .. }] => {
+                assert_eq!(internal_order_id.as_str(), id);
+                break;
+            }
+            [OrderEvent::Rejected { reason: RejectReason::Reconnecting(_), .. }]
+                if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => panic!("{events:?}"),
+        }
+    }
 }
 
 #[test]

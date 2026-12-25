@@ -665,10 +665,15 @@ enum Seen {
     Handshake(Value),
     Write(Value),
     Subscribe(Value),
+    Pong,
 }
+
+/// The payload of the ping behind [`MockSockets::wait_until_read`].
+const READ_PROBE: &[u8] = b"read";
 
 enum ToClient {
     Text(Value),
+    Ping,
     Close,
 }
 
@@ -912,6 +917,15 @@ impl MockSockets {
         account.last().unwrap().send(ToClient::Text(frame)).unwrap();
     }
 
+    /// Wait until the venue has handled every frame pushed so far: it reads
+    /// the account socket in order, and answers a ping sent after them.
+    fn wait_until_read(&self) {
+        let account = self.account.lock().unwrap();
+        account.last().unwrap().send(ToClient::Ping).unwrap();
+        drop(account);
+        while !matches!(self.next(), Seen::Pong) {}
+    }
+
     fn push_fill(&self, fill: Value) {
         let params = self.stream.lock().unwrap().fill(fill);
         self.push(params);
@@ -965,6 +979,10 @@ async fn serve(
                 let text = match frame {
                     Some(Ok(Message::Text(text))) => text,
                     None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
+                    Some(Ok(Message::Pong(payload))) if payload == READ_PROBE => {
+                        let _ = seen.send(Seen::Pong);
+                        continue;
+                    }
                     Some(Ok(_)) => continue,
                 };
                 let message: Value = serde_json::from_str(&text).unwrap();
@@ -983,6 +1001,9 @@ async fn serve(
             action = from_test.recv() => match action {
                 Some(ToClient::Text(message)) => {
                     let _ = socket.send(Message::Text(message.to_string().into())).await;
+                }
+                Some(ToClient::Ping) => {
+                    let _ = socket.send(Message::Ping(READ_PROBE.into())).await;
                 }
                 Some(ToClient::Close) | None => {
                     let _ = socket.close(None).await;
@@ -1318,6 +1339,9 @@ fn a_lost_answer_is_settled_from_the_record_not_resent() {
     sockets.push(sockets.stream.lock().unwrap().frame(
         json!({"type": "heartbeat", "watermark": "1", "logTime": 1, "scannedThrough": "100"}),
     ));
+    // The trading socket closes below. Without this the venue could see that
+    // first and resubscribe from the start.
+    sockets.wait_until_read();
     venue.submit(ioc("o1", Side::Buy, 70_300.0, 0.5)).unwrap();
     let write = sockets.expect_write();
     let order = placed(&write);
