@@ -65,7 +65,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 | 23 h session age (before Based's 24 h WS limit) | Proactive rotation: refresh dead-man switch, re-sync time, open new `listenKey` WS, close & drain old WS |
 | Fill for an unknown order, fill on another symbol, liquidation or ADL (Auto-Deleveraging, forced position reduction when a liquidated counterparty leaves a deficit; `CALCULATED` / `autoclose-*` / `adl_autoclose`), auth error (`-2014` / `-2015` / `-1022`), or unexplained position/balance mismatch | Fatal (sweeps open orders and stops) |
 
-- Recovery aborts in-flight REST tasks, drains untimed records, rejects queued commands, re-syncs server time, opens a fresh `listenKey` stream, sweeps open orders (`DELETE /fapi/v1/allOpenOrders`), settles orphaned in-flight modify children, polls `GET /fapi/v1/order` + paginated `GET /fapi/v1/userTrades` (waiting for `userTrades` to succeed before finalizing orders), confirms position/balance, and re-arms `countdownCancelAll`.
+- Recovery aborts in-flight REST tasks, drains untimed records, rejects queued commands, re-syncs server time, opens a fresh `listenKey` stream, sweeps open orders (`DELETE /fapi/v1/allOpenOrders`), settles orphaned in-flight modify children, polls `GET /fapi/v1/order` + paginated `GET /fapi/v1/userTrades` (waiting for `userTrades` to succeed before finalizing orders; if a missed modify lowered a buy or raised a sell, fills up to the last one worse than the new limit stay with the parent), confirms position/balance, and re-arms `countdownCancelAll`.
 
 ## Timestamps
 

@@ -17,8 +17,9 @@ pub(crate) struct Order<C> {
     pub cancel: C,
     pub cancel_early: bool,
     pub pending_replace: Option<InternalOrderId>,
-    // Based checks price-only amendments and tracks targeted cancel-all retries.
+    // The submitted limit, to recognize a price-only amendment.
     pub price_ticks: Option<u64>,
+    // Based tracks targeted cancel-all retries.
     pub cancel_all_followup: bool,
 }
 

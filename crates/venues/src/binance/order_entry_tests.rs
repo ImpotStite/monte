@@ -1647,11 +1647,7 @@ fn rotation_applies_a_fill_sent_on_the_old_connection() {
     }
 }
 
-fn perp_orders_with_submit_in_flight(
-    qty: f64,
-    post_only: bool,
-    run_id_seed: u64,
-) -> (super::orders::BinanceOrders, Value) {
+fn empty_perp_orders(run_id_seed: u64) -> super::orders::BinanceOrders {
     use super::MarketDefinition;
     use super::orders::BinanceOrders;
     use super::signing::BinanceSigner;
@@ -1669,7 +1665,7 @@ fn perp_orders_with_submit_in_flight(
         min_qty: Some("0.001".into()),
         min_notional: Some("100".into()),
     };
-    let mut orders = BinanceOrders::new(
+    BinanceOrders::new(
         InstrumentId::from("BINANCE.BTCUSDTP"),
         Category::Perp,
         "BTCUSDT".into(),
@@ -1678,7 +1674,15 @@ fn perp_orders_with_submit_in_flight(
         OrderUnits::from_definition(&def).unwrap(),
         BinanceSigner::new("k".into(), "s".into()).unwrap(),
         run_id_seed,
-    );
+    )
+}
+
+fn perp_orders_with_submit_in_flight(
+    qty: f64,
+    post_only: bool,
+    run_id_seed: u64,
+) -> (super::orders::BinanceOrders, Value) {
+    let mut orders = empty_perp_orders(run_id_seed);
     let place = orders
         .prepare_submit(
             &submit("p1", "BINANCE.BTCUSDTP", Side::Buy, 80000.0, qty, post_only),
@@ -2088,35 +2092,190 @@ fn rest_status(status: &str, orig_qty: &str, executed: u64) -> super::orders::Re
     }
 }
 
-/// A modify that shrank the order went through during a disconnect and the
-/// smaller order filled. Recovery books the fills on the parent, which no fill
-/// shows complete, so the `FILLED` status ends it rather than leaving the
-/// strategy thinking it rests.
 #[test]
-fn recovery_ends_an_order_a_hidden_modify_shrank_and_filled() {
-    let (mut orders, _, _) = perp_orders_with_modify_in_flight(0.010, 0.004);
-    let (settle_as, events) = orders
-        .resolve_rest_status(
-            &InternalOrderId::from("p1"),
-            &rest_status("FILLED", "0.004", 4),
-            4_000,
-        )
+fn recovery_books_hidden_price_changes_and_shrinks_on_the_modify_child() {
+    for (qty, total, price, steps) in [
+        (0.010, "0.010", Some("81000.00"), 10),
+        (0.004, "0.004", None, 4),
+    ] {
+        let (mut orders, _, _) = perp_modify_at_price(0.010, qty, 81000.);
+        let mut status = rest_status("FILLED", total, steps);
+        status.price = price.map(str::to_owned);
+        let (owner, events) = orders
+            .resolve_rest_status(&InternalOrderId::from("p1"), &status, 4_000)
+            .unwrap();
+        assert_eq!(owner.as_str(), "p2");
+        assert_eq!(summary(&events), ["CancelAccepted p1", "Accepted p2"]);
+        // Above the old buy limit by more than the execution price tolerance.
+        let mut trade = rest_trade(301, total);
+        trade.price = 81000.;
+        let fills = orders.settle_trades(&[trade], 5_000).unwrap();
+        assert_eq!(summary(&fills), [format!("Filled p2 {qty:.3} left_book=true")]);
+        assert!(orders.settle_order(&owner, &status, 6_000).is_empty());
+        assert!(!orders.has_open_orders());
+    }
+}
+
+/// A modify tightened the limit during a disconnect, after a fill at the old
+/// limit. Drives recovery through the order manager, which refuses a fill
+/// worse than its order's limit.
+#[test]
+fn recovery_splits_fills_around_a_modify_that_tightened_the_limit() {
+    use monte_actors::OrderIntent;
+    use monte_execution::{OrderManager, OrderStatus};
+
+    let instrument = InstrumentId::from("BINANCE.BTCUSDTP");
+    for (side, new_price) in [(Side::Buy, 79_000.0), (Side::Sell, 81_000.0)] {
+        // (missed fills as (trade ID, price, quantity), final status, new total,
+        // steps booked on the parent and the child)
+        let at_old = 80_000.0;
+        for (missed, status, total, on_parent, on_child) in [
+            (vec![(301, at_old, "0.004")], "CANCELED", "0.010", 4, 0),
+            (
+                vec![(301, at_old, "0.004"), (302, new_price, "0.006")],
+                "FILLED",
+                "0.010",
+                4,
+                6,
+            ),
+            (vec![(301, new_price, "0.003")], "CANCELED", "0.010", 0, 3),
+            // A price improvement before a fill at the old limit is also old.
+            (
+                vec![(301, new_price, "0.001"), (302, at_old, "0.002")],
+                "CANCELED",
+                "0.010",
+                3,
+                0,
+            ),
+            // The fills used up the smaller total, so no child ever rested.
+            (vec![(301, at_old, "0.004")], "CANCELED", "0.004", 4, 0),
+        ] {
+            let case = format!("{side:?} {missed:?} {total}");
+            let mut manager = OrderManager::new("s");
+            let mut orders = empty_perp_orders(42);
+            let OrderRequest::Submit(place) = manager
+                .apply_intents(
+                    [OrderIntent::SubmitLimit {
+                        actor_id: "quoter".into(),
+                        instrument: instrument.clone(),
+                        side,
+                        price: at_old,
+                        quantity: 0.010,
+                        post_only: true,
+                    }],
+                    1_000,
+                )
+                .unwrap()
+                .remove(0)
+            else {
+                panic!("expected a submit")
+            };
+            let sent = orders.prepare_submit(&place, 1_000, 1_700_000_000_000).unwrap();
+            let sent: Value = serde_json::from_str(&sent.payload).unwrap();
+            let reply = json!({"id": sent["id"], "status": 200, "result": {"orderId": 500}});
+            for event in orders.on_ws_reply(&reply, 2_000).unwrap() {
+                manager.apply_order_event(event.event).unwrap();
+            }
+            let child_qty = total.parse().unwrap();
+            let OrderRequest::Replace(modify) = manager
+                .apply_intents(
+                    [OrderIntent::ModifyLimit {
+                        actor_id: "quoter".into(),
+                        instrument: instrument.clone(),
+                        side,
+                        price: new_price,
+                        quantity: child_qty,
+                    }],
+                    3_000,
+                )
+                .unwrap()
+                .remove(0)
+            else {
+                panic!("expected a replace")
+            };
+            orders.prepare_replace(&modify, 3_000, 1_700_000_000_010).unwrap();
+            orders.clear_inflight();
+            let parent = place.internal_order_id.clone();
+            let child = modify.submit.internal_order_id.clone();
+
+            let trades: Vec<_> = missed
+                .iter()
+                .map(|&(id, price, qty)| {
+                    let mut trade = rest_trade(id, qty);
+                    trade.price = price;
+                    trade
+                })
+                .collect();
+            let mut report = rest_status(status, total, on_parent + on_child);
+            report.price = Some(new_price.to_string());
+
+            // The first read lacks the oldest trade, so it settles nothing and
+            // the next one starts from the beginning of the session.
+            let mut settled = false;
+            for page in [&trades[1..], &trades[..], &trades[..]] {
+                let mut events = orders.settle_orphaned_modify_children(4_000);
+                let mut reports = Vec::new();
+                for (id, _, _) in orders.open_order_client_ids() {
+                    let (owner, resolved) =
+                        orders.resolve_rest_status(&id, &report, 4_000).unwrap();
+                    events.extend(resolved);
+                    reports.push(owner);
+                }
+                if !settled {
+                    assert_eq!(orders.last_trade_id(), None, "{case}");
+                }
+                events.extend(orders.settle_trades(page, 5_000).unwrap());
+                for owner in reports {
+                    events.extend(orders.settle_order(&owner, &report, 6_000));
+                }
+                if page.len() < trades.len() {
+                    assert!(events.is_empty(), "{case}: {:?}", summary(&events));
+                } else {
+                    settled = true;
+                }
+                for event in events {
+                    manager
+                        .apply_order_event(event.event)
+                        .unwrap_or_else(|error| panic!("{case}: {error}"));
+                }
+            }
+            assert!(!orders.has_open_orders(), "{case}");
+            for (id, steps) in [(&parent, on_parent), (&child, on_child)] {
+                let order = manager.live_order(id).unwrap();
+                let filled = (order.filled_quantity * 1_000.0).round() as u64;
+                assert_eq!(filled, steps, "{case} {id}");
+                assert!(
+                    matches!(
+                        order.status,
+                        OrderStatus::Filled
+                            | OrderStatus::Canceled
+                            | OrderStatus::Expired
+                            | OrderStatus::Rejected
+                    ),
+                    "{case} {id} {:?}",
+                    order.status
+                );
+            }
+            let sign = if side == Side::Buy { 1 } else { -1 };
+            assert_eq!(
+                orders.expected_perp_position_steps(),
+                sign * i128::from(on_parent + on_child),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn recovery_keeps_an_unchanged_limit_on_the_parent() {
+    let (mut orders, _, _) = perp_orders_with_modify_in_flight(0.010, 0.010);
+    let mut status = rest_status("FILLED", "0.010", 10);
+    status.price = Some("80000.000".into());
+    let (owner, events) = orders
+        .resolve_rest_status(&InternalOrderId::from("p1"), &status, 4_000)
         .unwrap();
-    assert_eq!(settle_as.as_str(), "p1");
+    assert_eq!(owner.as_str(), "p1");
     assert!(events.is_empty());
-    let fills = orders
-        .settle_trades(&[rest_trade(301, "0.004")], 5_000)
-        .unwrap();
-    assert_eq!(summary(&fills), ["Filled p1 0.004 left_book=false"]);
-    let settled = orders.settle_order(&settle_as, &rest_status("FILLED", "0.004", 4), 6_000);
-    assert_eq!(
-        summary(&settled),
-        [
-            "CancelAccepted p1",
-            "Rejected p2 NotSent(\"modify interrupted by reconnect\")"
-        ]
-    );
-    assert!(!orders.has_open_orders());
 }
 
 /// The order filled while its modify was unanswered. Both share one client ID,

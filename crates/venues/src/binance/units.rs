@@ -127,7 +127,12 @@ impl OrderUnits {
         if !value.is_finite() || value < 0.0 {
             return Err(format!("invalid price {text:?}"));
         }
-        Ok((value / self.price_step.value()).round() as u64)
+        Ok(self.price_to_ticks(value))
+    }
+
+    /// The nearest tick to a price.
+    pub(crate) fn price_to_ticks(&self, price: f64) -> u64 {
+        (price / self.price_step.value()).round() as u64
     }
 
     /// Convert a decimal quantity string from Binance into integer steps.
