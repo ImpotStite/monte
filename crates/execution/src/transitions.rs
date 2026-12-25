@@ -173,7 +173,8 @@ fn validate_fill_price(
     // than order.price) and aggressive fills must not execute worse than the
     // order's limit price. Untrusted KURU2 market-data passive fills enforce
     // an additional two-sided match against order.price at the runtime boundary.
-    if liquidity == FillLiquidity::Passive && price_drifts_past_limit(order) {
+    // The price of a Pendle rate never leaves `(0, 1)`, however long it drifts.
+    if liquidity == FillLiquidity::Passive && price < 1.0 && price_drifts_past_limit(order) {
         return Ok(());
     }
     let slack = match liquidity {

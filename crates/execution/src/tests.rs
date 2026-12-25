@@ -3148,14 +3148,17 @@ fn revert_unsent_replace_does_not_revert_parent_if_child_already_advanced() {
 #[test]
 fn pendle_lob_passive_fill_can_pass_the_limit_only_as_its_rate_drifts() {
     use crate::transitions::apply_fill;
-    let accepts = |token: &str, side, liquidity| {
+    let accepts_at = |token: &str, side, liquidity, price| {
         let id = InternalOrderId::from("Strategy:test|Quoter:q1|buy|1");
         let mut order = manager_with_live_bid().live_order(&id).unwrap().clone();
         order.instrument = InstrumentId::from(token);
         order.side = side;
         order.price = 0.5;
+        apply_fill(&mut order, 120, "f1", liquidity, side, price, 1.0, 0.0).is_ok()
+    };
+    let accepts = |token, side, liquidity| {
         let worse = if side == Side::Buy { 0.51 } else { 0.49 };
-        apply_fill(&mut order, 120, "f1", liquidity, side, worse, 1.0, 0.0).is_ok()
+        accepts_at(token, side, liquidity, worse)
     };
     let pt = "PENDLELOB.143.PT_USDAT_14JAN2027_88C5D8";
     let yt = "PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8";
@@ -3169,6 +3172,11 @@ fn pendle_lob_passive_fill_can_pass_the_limit_only_as_its_rate_drifts() {
     }
     let amm = "PENDLE.143.PT_USDAT_14JAN2027_88C5D8";
     assert!(!accepts(amm, Side::Buy, FillLiquidity::Passive));
+    // No rate is worth a full unit before maturity.
+    assert!(accepts_at(pt, Side::Buy, FillLiquidity::Passive, 0.999));
+    for price in [1.0, 50.0] {
+        assert!(!accepts_at(pt, Side::Buy, FillLiquidity::Passive, price));
+    }
 }
 
 #[test]
