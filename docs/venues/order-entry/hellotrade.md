@@ -11,7 +11,7 @@ Live trading on HelloTrade cross-margin perpetuals on Monad (chain 143) using EI
 | **Client order IDs** | Yes (trader order ID, centiseconds since 2026; pre-ack cancels supported) |
 | **Native modify** | No (`price_change_mode: modify` refused at startup) |
 | **Fills** | Execution reports (`Executed`) |
-| **Fees** | Not reported by venue (`fills_report_fees: false`; configured `maker_fee_bps` / `taker_fee_bps`, defaults `0` / `2`) |
+| **Fees** | Not reported by venue (`fills_report_fees: false`; configured `maker_fee_bps` / `taker_fee_bps`, defaults `0` / `4`) |
 | **Position & margin** | Cross margin, `leverage` required (caps order margin reservation); starting position read from account |
 | **Startup** | `cancelAll` own instrument; resting orders on another instrument stop startup |
 | **Shutdown** | One signed `cancelAll` for the instrument (`shutdown_grace_secs`: `10` s) |
@@ -22,7 +22,7 @@ Live trading on HelloTrade cross-margin perpetuals on Monad (chain 143) using EI
 ::: warning Watch out
 - **A reconnect cancels every order:** after a lost or silent connection the worker cancels all orders on the instrument and settles them before taking new submits. It stops if it cannot reconnect within 60 s or the account's position does not match the fills.
 - **Invite code and region restrictions:** fund the wallet in HelloTrade and apply an invite code first, or auth fails with `4015`. Some regions are refused (`region_restricted`).
-- **Execution reports carry no fee:** fills are charged configured (or tier-0 default `0` / `2` bps) fees; higher-tier next-day rebates never appear in post-trade.
+- **Execution reports carry no fee:** fills are charged configured (or tier-0 default `0` / `4` bps) fees; higher-tier next-day rebates never appear in post-trade.
 - **Effective rate limit is tighter than docs:** ~20 req / 2 s in production (errors `4029` / `4035`), with no local pacing; rejections trigger strategy backoff via `rate_limited`.
 :::
 
@@ -43,7 +43,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 ## Fills and Fees
 
 - **Execution reports:** `Add` (or first fill) accepts the order; `Executed` reports fills; `Cancelled` ends it (unrequested cancels such as STP — self-trade prevention — map to `Expired`).
-- **Fees:** execution reports carry no fee (`fills_report_fees: false`). Each fill's `fee_quote` is computed from `maker_fee_bps` (default `0`) and `taker_fee_bps` (default `2`), matching tier 0 (`default_fee_bps` in `crates/venues/src/fees.rs`). Higher-tier next-day rebates do not show in post-trade.
+- **Fees:** execution reports carry no fee (`fills_report_fees: false`). Each fill's `fee_quote` is computed from `maker_fee_bps` (default `0`) and `taker_fee_bps` (default `4`), matching tier 0 (`default_fee_bps` in `crates/venues/src/fees.rs`). Higher-tier next-day rebates do not show in post-trade.
 - **Legacy keys refused:** `maker_fee_rate` and `taker_fee_rate` are rejected (rename to `*_bps` and multiply by 10,000).
 
 ## Position and Margin
@@ -109,7 +109,7 @@ Shutdown:
 | `leverage` | Yes | — | Whole number ≤ `maxLeverage` |
 | `network` | No | `"mainnet"` | `"mainnet"` or `"testnet"` (staging) |
 | `maker_fee_bps` | No | `0` | Tier-0 default; old `maker_fee_rate` refused |
-| `taker_fee_bps` | No | `2` | Tier-0 default; old `taker_fee_rate` refused |
+| `taker_fee_bps` | No | `4` | Tier-0 default; old `taker_fee_rate` refused |
 | `private_key_env` | No | `STRATEGY_PRIVATE_KEY` | Wallet key in `--secrets-env` (cannot be shared with another venue) |
 | `shutdown_grace_secs` | No | `10` | Seconds to wait for shutdown cancels |
 | `max_order_quantity` | No | *(none)* | Optional per-order base size cap |
