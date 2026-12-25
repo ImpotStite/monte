@@ -27,7 +27,7 @@ pub(super) struct Assets {
 #[serde(rename_all = "camelCase")]
 struct Position {
     contract_id: String,
-    size: String,
+    open_size: String,
     #[serde(default)]
     is_liquidating: bool,
 }
@@ -46,7 +46,7 @@ impl Assets {
         if p.is_liquidating {
             return Err("EdgeX liquidation".into());
         }
-        p.size
+        p.open_size
             .parse::<f64>()
             .ok()
             .filter(|s| s.is_finite())

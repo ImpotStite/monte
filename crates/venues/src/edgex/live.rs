@@ -64,11 +64,11 @@ struct Fill {
     id: String,
     order_id: String,
     contract_id: String,
-    side: String,
+    order_side: String,
     fill_price: String,
     fill_size: String,
     fill_fee: String,
-    fill_type: String,
+    direction: String,
     created_time: String,
     #[serde(default)]
     is_liquidate: bool,
@@ -649,7 +649,7 @@ impl Session {
         if f.is_liquidate
             || f.is_deleverage
             || f.contract_id != self.rest.contract
-            || f.side
+            || f.order_side
                 != if order.side == Side::Buy {
                     "BUY"
                 } else {
@@ -673,7 +673,7 @@ impl Session {
             timestamp: time(&f.created_time)?,
             internal_order_id: order.internal.clone(),
             fill_id: f.id,
-            liquidity: match f.fill_type.as_str() {
+            liquidity: match f.direction.as_str() {
                 "MAKER" => FillLiquidity::Passive,
                 "TAKER" => FillLiquidity::Aggressive,
                 _ => FillLiquidity::Unknown,
