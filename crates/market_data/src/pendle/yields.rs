@@ -32,6 +32,9 @@ struct Reading {
     /// When the chain had it. A snapshot holds the last block before `at`.
     block: i64,
     index: u128,
+    /// Whether a transaction updated the index, rather than a snapshot asking
+    /// what it would be.
+    call: bool,
 }
 
 /// The token kind and maturity of a `PENDLE` or `PENDLELOB` instrument, from
@@ -142,6 +145,7 @@ fn read_index(
                 at: snapshot_timestamp_ns,
                 block: snapshot_timestamp_ns - 1,
                 index: py_index.parse()?,
+                call: false,
             });
         }
     }
@@ -152,6 +156,7 @@ fn read_index(
                     at: row.received_timestamp_ns.unwrap_or(row.timestamp_ns),
                     block: row.timestamp_ns,
                     index: index.parse()?,
+                    call: true,
                 });
             }
             Ok(())
@@ -163,11 +168,12 @@ fn read_index(
 }
 
 /// End `readings` (oldest first) at `maturity`: keep those of earlier blocks,
-/// then the first higher index of a later one.
+/// then the index of the first later call, on which the contract settles.
+/// It may not have moved, and later rises are then not earned.
 ///
-/// The contract settles on the first call from maturity on. The archive only
-/// holds calls that moved the index, so an unchanged reading does not show
-/// that the call has happened.
+/// A snapshot shows an index that no call has settled yet. Without any call,
+/// the first higher one is the best estimate. Older archives lack the calls
+/// that left the index unchanged, so there a later rise can count.
 fn settle_at_maturity(readings: Vec<Reading>, maturity: i64) -> Vec<Reading> {
     let (mut settled, after): (Vec<_>, Vec<_>) = readings
         .into_iter()
@@ -177,8 +183,8 @@ fn settle_at_maturity(readings: Vec<Reading>, maturity: i64) -> Vec<Reading> {
     // holds later rises.
     let first = after
         .into_iter()
-        .filter(|reading| Some(reading.index) > index)
-        .min_by_key(|reading| (reading.block, reading.index));
+        .filter(|reading| reading.call || Some(reading.index) > index)
+        .min_by_key(|reading| (!reading.call, reading.block, reading.index));
     settled.extend(first);
     for reading in &mut settled {
         reading.at = reading.at.min(maturity);
@@ -239,6 +245,7 @@ mod tests {
             at,
             block: at - 1,
             index,
+            call: false,
         };
         readings.iter().map(snapshot).collect()
     }
@@ -281,8 +288,13 @@ mod tests {
     }
 
     #[test]
-    fn accrual_ends_on_the_first_higher_index_after_maturity() {
-        let event = |at, block, index| Reading { at, block, index };
+    fn accrual_ends_on_the_first_call_after_maturity() {
+        let event = |at, block, index| Reading {
+            at,
+            block,
+            index,
+            call: true,
+        };
         let settle = |readings: &[Reading]| {
             let settled = settle_at_maturity(readings.to_vec(), 100);
             settled.iter().map(|r| (r.at, r.index)).collect::<Vec<_>>()
@@ -301,6 +313,14 @@ mod tests {
         let mut readings = snapshots(&[(100, 11), (160, 13)]);
         readings.extend([event(161, 110, 12), event(162, 150, 13)]);
         assert_eq!(settle(&readings), [(100, 11), (100, 12)]);
+        // The first call did not move the index: a later rise is not earned.
+        let mut readings = snapshots(&[(100, 11), (160, 11)]);
+        readings.extend([event(151, 150, 11), event(171, 170, 12)]);
+        assert_eq!(settle(&readings), [(100, 11), (100, 11)]);
+        // An index that rises on its own keeps rising until the first call.
+        let mut readings = snapshots(&[(100, 11), (160, 12), (220, 14)]);
+        readings.push(event(201, 200, 13));
+        assert_eq!(settle(&readings), [(100, 11), (100, 13)]);
         // An archive that stops before maturity keeps what it has.
         assert_eq!(settle(&snapshots(&[(90, 10)])), [(90, 10)]);
     }

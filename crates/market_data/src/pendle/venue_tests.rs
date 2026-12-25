@@ -422,6 +422,48 @@ fn paired_pt_yt_venue_matches_archive_replay_and_attributes_trades_exclusively()
     );
 }
 
+/// The first index call from maturity on settles YT interest, moved or not.
+#[test]
+fn unchanged_index_calls_are_archived_from_maturity_on() {
+    let definition = sample_definition(PendleTokenKind::Yt);
+    let market = PendleMarket::from_definition(&definition).unwrap();
+    let rpc = EvmRpcClient::new("http://127.0.0.1:1".to_owned(), None, 1).unwrap();
+    let definitions = vec![serde_json::to_string(&definition).unwrap()];
+    let mut venue = PendleVenue::new(
+        MONAD_CHAIN_ID,
+        vec![market.clone()],
+        definitions,
+        rpc,
+        false,
+    );
+    let index_log = |index: u128, log_idx| {
+        let topics = vec![
+            yt_new_interest_index_topic().to_owned(),
+            format!("0x{}", hex::encode(uint_word(index))),
+        ];
+        make_log(YT, topics, "0x".to_owned(), 0, log_idx)
+    };
+    let py_index = sample_state().py_index;
+    let logs = [
+        index_log(py_index, 0),
+        index_log(py_index, 1),
+        index_log(py_index + 5, 2),
+    ];
+    for (timestamp_s, expected) in [(EXPIRY - 1, 1), (EXPIRY, 2), (EXPIRY + 551, 2)] {
+        let book = PendlePoolBook::new(market.book_market(), sample_state(), timestamp_s * 1_000_000_000);
+        let mut state = PendleStates::new(vec![book]);
+        let at = BlockRef {
+            number: 1,
+            timestamp_ns: (timestamp_s * 1_000_000_000) as i64,
+            hash: "0x0".to_owned(),
+        };
+        let applied = venue
+            .apply_block(&mut state, &at, &logs, &HeldMarkets::default())
+            .unwrap();
+        assert_eq!(applied.rows.len(), expected, "{timestamp_s}");
+    }
+}
+
 #[tokio::test]
 async fn fake_chain_records_backfill_and_replays_continuous_windows() {
     let initial = sample_state();
