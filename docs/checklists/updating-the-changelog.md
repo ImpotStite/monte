@@ -27,18 +27,23 @@ The [changelog](../changelog.md) summarizes what changed for monte users each da
 
 Use one `## YYYY-MM-DD` heading per day, newest first. Separate days with
 `---`. Use only these `###` headings, in this order, and omit empty sections.
+Apart from **Narrow fixes**, they match the topics in the
+[release notes](../operations/deployment.md#releases). Days before 2026-12-25
+use older headings; leave those as they are.
 
 | Heading | What belongs here |
 | --- | --- |
-| Venues & Order Entry | New trading venues, supported products, order handling, risk checks, and reconciliation |
-| Market Data & Signals | Data-only sources, recorders, feeds, Signals, and signal sampling |
-| Replay & Simulation | Historical replay, strategy simulation, fill models, and simulated latency |
-| Runtime & Tools | Strategy configuration, live operations, dashboards, CLI tools, and deployment |
+| Strategy & Runtime | Strategy configuration, actors, risk checks, and live trading behavior shared by all venues |
+| Signals | Signals, the signal graph, signal sampling, and model fitting |
+| Simulator | Historical replay, strategy simulation, fill models, and simulated latency |
+| Venues | Trading venues and data-only sources: supported products, order handling, reconciliation, recorders, and feeds |
+| Tools | LiveViewer, dashboards, CLI tools, and deployment |
 | Narrow fixes | Fixes limited to specific configurations, uncommon conditions, or minor display and diagnostic issues |
 
 Place each change where users would look for it. For example, put a new
-trading venue with both market data and order entry under **Venues & Order
-Entry**. Put a recorder fix that affects all feeds under **Market Data & Signals**. Group
+trading venue under **Venues**, along with a recorder fix that affects all
+feeds. Put a Quoter change that applies to every venue under **Strategy &
+Runtime**. Group
 related changes on the same day and split unrelated changes into separate
 bullets. Put each performance improvement in the section for the feature it
 affects.

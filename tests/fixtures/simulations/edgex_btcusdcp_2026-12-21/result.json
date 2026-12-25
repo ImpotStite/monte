@@ -3,7 +3,7 @@
   "instr_stats": {
     "EDGEX.BTCUSDCP": {
       "aggr_volume": 0.0,
-      "ending_mark_price": 45730.85,
+      "ending_mark_price": 45730.83102291783,
       "ending_position": 0.001,
       "max_position": 0.001,
       "min_position": -0.002,
@@ -18,7 +18,7 @@
       "volume": 0.005
     }
   },
-  "max_drawdown": 0.14918528000000464,
+  "max_drawdown": 0.14907257751087144,
   "num_actions": 72,
-  "pnl": -0.12878528000000955
+  "pnl": -0.12880425708217302
 }

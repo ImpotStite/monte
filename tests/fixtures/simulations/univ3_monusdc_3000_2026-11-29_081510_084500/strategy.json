@@ -44,6 +44,5 @@
     "drawdown_shutdown": 100,
     "pnl_mark_resume_delay_seconds": 0
   },
-  "max_short_position": 500.0,
-  "pnl_mark_signal": "Midpoint:univ3"
+  "max_short_position": 500.0
 }

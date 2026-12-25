@@ -33,6 +33,7 @@ fn engine() -> StrategyEngine {
             {{ "id": "Midpoint:fair", "type": "Midpoint", "instrument": "REF.BTCUSD" }}
           ],
           "feeds": [{{ "instrument": "{INSTRUMENT}" }}, {{ "instrument": "REF.BTCUSD" }}],
+          "pnl_mark_signal": "Midpoint:fair",
           "pnl_monitor_params": {{ "drawdown_reduce": 500, "drawdown_shutdown": 1500 }}
         }}
         "#

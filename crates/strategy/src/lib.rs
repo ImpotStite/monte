@@ -7,6 +7,7 @@ mod flat;
 mod hold;
 pub use hold::{TradingHold, TradingHoldError};
 mod order_minimum;
+pub mod pnl_mark;
 mod price_collar;
 #[cfg(feature = "profiling")]
 mod profile;

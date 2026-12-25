@@ -3,7 +3,7 @@
   "instr_stats": {
     "BYBIT.BTCUSDTP": {
       "aggr_volume": 0.0,
-      "ending_mark_price": 79594.65,
+      "ending_mark_price": 79594.60859735237,
       "ending_position": -0.002,
       "max_position": 0.005,
       "min_position": -0.003,
@@ -18,7 +18,7 @@
       "volume": 0.02000000000000001
     }
   },
-  "max_drawdown": 0.4335153800001592,
+  "max_drawdown": 0.4334968678894029,
   "num_actions": 496,
-  "pnl": -0.4189153800001577
+  "pnl": -0.41883257470490776
 }

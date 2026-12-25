@@ -513,6 +513,10 @@ pub(crate) struct ViewerStrategy {
     pub(crate) gas_spent_mon: Option<f64>,
     #[serde(default)]
     pub(crate) markouts: Vec<ViewerStrategyMarkout>,
+    /// Instrument to the signal its positions and markouts are marked to.
+    /// Empty from a bot that predates reporting it.
+    #[serde(default)]
+    pub(crate) pnl_mark_signals: BTreeMap<String, String>,
     /// A publisher that predates feed validity reports nothing here, and a
     /// strategy it runs is not being held back, so the default is valid.
     #[serde(default = "feeds_valid_default")]

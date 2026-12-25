@@ -188,17 +188,13 @@ In the strategy table:
 
 #### Markout Scoring Details
 
-- **Why `Microprice` (not midpoint) is used as the mark:** every markout uses
-  the instrument's `Microprice` (a size-weighted midpoint) with
-  `exclude_own_orders: true`, regardless of the strategy's `pnl_mark_signal`. A
-  plain midpoint reads a fill on the book's thin side as a loss before the
-  market moves, and leaving our own resting orders in the book skews the mark
-  toward whichever side was just filled. The strategy config does not need to
-  declare it: for each instrument its Actors trade, a configured `Microprice` on
-  that instrument with `exclude_own_orders: true` is used; otherwise the
-  strategy process adds `Microprice:markout_mark_<instrument>` (replacing `.`
-  with `_`). A configured signal with that id that is anything else stops the
-  strategy at startup.
+- **What fills are marked to:** the strategy's PnL mark. That is its
+  `pnl_mark_signal`, or when unset, each traded instrument's own `Microprice`
+  (a size-weighted midpoint) with `exclude_own_orders: true`. The **Chart**
+  panel names the Signal beside the markout chart. Only compare markouts that
+  use the same mark. See
+  [Fill Edge vs. Markouts](../post-trade-analysis.md#fill-edge-vs-markouts)
+  for how the choice changes the numbers.
 - **Scoring timer and outages:** a timer scores pending fills every 100 ms on
   the wall clock, running only when no market-data packet is waiting so packets
   never pay for scoring and a quiet feed does not hold it up. Each fill is

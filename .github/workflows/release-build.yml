@@ -2,8 +2,9 @@ name: Release Build
 
 # The release binaries' build, run by Release Please for a release and also on
 # its own, so a release is never the first run of the macOS build or of
-# build-release.sh --stage: on a PR that changes the release path, weekly
-# against main, and by hand.
+# build-release.sh --stage: on a PR that changes how the binaries are built,
+# weekly against main, and by hand. Not on release-please's config or manifest:
+# the Release PR edits the manifest, so each of its updates would start a build.
 on:
   workflow_call:
     inputs:
@@ -20,8 +21,6 @@ on:
     paths:
       - .github/workflows/release-build.yml
       - .github/workflows/release-please.yml
-      - release-please-config.json
-      - .release-please-manifest.json
       - scripts/deployment/build-release.sh
       - rust-toolchain.toml
   schedule:

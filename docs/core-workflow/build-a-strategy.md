@@ -317,9 +317,10 @@ every run. To stage funding alongside book quality checks, use
 
 Fill markouts are off by default so existing configs and run times stay
 unchanged. Set `include_markouts=True` on `StrategySimulation` or
-`StrategySimulationBatch` to score every fill against the canonical markout
-mark (`Microprice` with `exclude_own_orders: true`) at `0`, `1`, `2`, `4`,
-`8`, and `16` seconds after fill receipt:
+`StrategySimulationBatch` to score every fill against the Strategy's PnL mark
+at `0`, `1`, `2`, `4`, `8`, and `16` seconds after fill receipt. The PnL mark
+is `pnl_mark_signal`, or when unset, each traded instrument's own `Microprice`
+with `exclude_own_orders: true`:
 
 ```python
 simulation = StrategySimulation(
@@ -328,7 +329,9 @@ simulation = StrategySimulation(
 )
 result = simulation.run(repo)
 print(result.summary["max_drawdown"])
-for row in result.summary["instr_stats"]["KURU2.MONUSDC"]["markouts"]:
+stats = result.summary["instr_stats"]["KURU2.MONUSDC"]
+print(stats["pnl_mark_signal"])
+for row in stats["markouts"]:
     print(row["horizon_seconds"], row["num_fills"], row.get("net_markout_bps"))
 ```
 
@@ -339,6 +342,11 @@ fees), `fee_quote` (covering only the fills scored at that horizon), and
 omitted when `num_fills == 0`). Both `max_drawdown` and `markouts` are before
 gas, like `pnl` and unlike `pnl_after_gas`. Enabling `include_markouts` never
 changes strategy decisions, fills, or CSV outputs.
+
+`instr_stats.<instrument>.pnl_mark_signal` names the Signal the fills were
+marked to. When comparing Strategies by markout, check that it matches: a
+different mark changes the numbers even for identical fills. See
+[Fill Edge vs. Markouts](post-trade-analysis.md#fill-edge-vs-markouts).
 
 ## Compare Parameterizations
 

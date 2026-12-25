@@ -934,6 +934,7 @@ impl ShadowRuntime {
         let mut runner = StrategyRunner::new(engine, ShadowExecutionVenue::default(), sink);
         runner.enable_wall_clock_lifecycle_timestamps();
         runner.engine.market_data.record_stale_order_removals();
+        let fill_markouts = strategy_control::FillMarkouts::for_engine(&runner.engine);
         Ok(Self {
             runner,
             event_loop,
@@ -942,7 +943,7 @@ impl ShadowRuntime {
             last_status_publish: None,
             status_dirty: false,
             action_diagnostics: strategy_control::StrategyActionDiagnostics::default(),
-            fill_markouts: strategy_control::FillMarkouts::for_strategy(&config.strategy)?,
+            fill_markouts,
             strategy_log: strategy_control::StrategyLog::disabled(),
             feed_sequences: FeedSequences::default(),
             feed_silence: FeedSilence::from_config(config),

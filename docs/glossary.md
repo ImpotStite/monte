@@ -237,7 +237,8 @@ commit messages. Use these terms; do not introduce synonyms.
   model that produces it is also a valuation. Use the word for nothing else.
   - Replaces: fair value signal (as a name for the signal itself).
 - **PnL mark signal**: the signal used to mark positions for PnL: a strategy's
-  `pnl_mark_signal`.
+  `pnl_mark_signal`, or by default each traded instrument's `Microprice` with
+  `exclude_own_orders`. Markouts are marked to it too.
   - Replaces: `pnl_valuation` and `pnl_valuation_resume_delay_seconds`, still
     read from older strategy files.
 - **Clock**: time-driven callbacks and signals (`TimeClock`, `ClockSampler`).
@@ -420,14 +421,14 @@ telemetry, and accepting control commands, but not trading.
     receipt polling keep the name.
 - **Fill**: an execution of one of our orders. **Trade**: a market trade print,
   ours or anyone's.
-- **Markout**: a fill marked to its instrument's markout mark a fixed time
+- **Markout**: a fill marked to its instrument's PnL mark signal a fixed time
   (the horizon) after it, in the quote currency: `signed quantity × (mark − fill
   price)`, positive when the market moved our way. The 0s horizon marks it to
-  the mark in effect when the fill is applied. **Markout mark**: the
-  instrument's `Microprice` with `exclude_own_orders`, not its PnL mark signal
-  or a midpoint (a midpoint misreads a fill on the thin side of an imbalanced
-  book as a loss before the market moves, and including own orders lets our own
-  resting orders distort the mark).
+  the mark in effect when the fill is applied. Markouts on different marks are
+  not comparable. The default mark, the instrument's own `Microprice` with
+  `exclude_own_orders`, avoids two distortions: a midpoint misreads a fill on
+  the thin side of an imbalanced book as a loss before the market moves, and
+  including own orders lets our own resting orders move the mark.
 - **Quote**: the quote currency only (`quote_pnl`, `fee_quote`). Resting orders
   are orders.
 - **Wallet**: the on-chain account a strategy trades from. **Private key**: the

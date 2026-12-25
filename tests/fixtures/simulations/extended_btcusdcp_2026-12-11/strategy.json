@@ -33,6 +33,5 @@
     "drawdown_shutdown": 100,
     "pnl_mark_resume_delay_seconds": 0
   },
-  "max_short_position": 0.005,
-  "pnl_mark_signal": "Midpoint:extended_btc"
+  "max_short_position": 0.005
 }

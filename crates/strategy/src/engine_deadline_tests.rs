@@ -40,6 +40,7 @@ fn engine_with_trading_hours(trading_hours: Option<&str>) -> StrategyEngine {
             {"id": "Midpoint:fair", "type": "Midpoint", "instrument": "REF.MONUSDC"}
           ],
           "feeds": [{"instrument": "KURU1.MONUSDC"}, {"instrument": "REF.MONUSDC"}],
+          "pnl_mark_signal": "Midpoint:fair",
           "pnl_monitor_params": {
             "drawdown_reduce": 500,
             "drawdown_shutdown": 1500,

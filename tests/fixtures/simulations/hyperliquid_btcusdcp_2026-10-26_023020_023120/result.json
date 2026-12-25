@@ -3,7 +3,7 @@
   "instr_stats": {
     "HYPERLIQUID.BTCUSDCP": {
       "aggr_volume": 0.0,
-      "ending_mark_price": 79587.5,
+      "ending_mark_price": 79587.10024476559,
       "ending_position": -0.001,
       "max_position": 0.0,
       "min_position": -0.005,
@@ -18,7 +18,7 @@
       "volume": 0.011000000000000001
     }
   },
-  "max_drawdown": 0.24378645000001598,
+  "max_drawdown": 0.24528632097168668,
   "num_actions": 101,
-  "pnl": -0.2397864500000253
+  "pnl": -0.23938669476561358
 }

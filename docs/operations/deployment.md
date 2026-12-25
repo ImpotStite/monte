@@ -397,9 +397,12 @@ titles merged to `main`.
 - Version: a breaking change (`!` or `BREAKING CHANGE`) or a `feat` bumps the
   minor version; any other type bumps the patch. The major version changes only
   by hand: put `Release-As: X.0.0` in a squash commit's body.
-- Release notes list `feat`, `fix`, `perf`, and `revert` changes. They are on
-  the GitHub Release only; [the changelog](../changelog.md) stays curated by
-  hand.
+- Release notes list `feat`, `fix`, `perf`, and `revert` changes, one entry per
+  commit on `main`, worded as the PR title. They are on the GitHub Release only;
+  [the changelog](../changelog.md) stays curated by hand.
+- Release notes are grouped by topic, then by type of change. The first scope in
+  the PR title picks the topic: `fix(binance): …` goes under Venues. Scopes
+  missing from `scripts/release/changelog-notes.cjs` go under Other.
 - The release commit is built without caches for `x86_64-unknown-linux-gnu`
   (on Ubuntu 24.04, so glibc 2.39 or newer) and `aarch64-apple-darwin`, with
   `build-release.sh --stage`.
@@ -424,9 +427,9 @@ titles merged to `main`.
     --source-ref refs/heads/main \
     --deny-self-hosted-runners
   ```
-- The same build runs on PRs that change the release workflows, the release
-  config, `build-release.sh`, or `rust-toolchain.toml`; weekly on `main`; and
-  by hand from the Release Build workflow.
+- The same build runs on PRs that change the release workflows,
+  `build-release.sh`, or `rust-toolchain.toml`; weekly on `main`; and by hand
+  from the Release Build workflow.
 
 ## Reference
 

@@ -33,7 +33,6 @@ pub mod hyperliquid;
 pub mod kraken;
 pub mod lighter;
 pub(crate) mod live_feed_health;
-pub mod markout_mark;
 pub(crate) mod markouts;
 pub mod okx;
 mod onchain;
@@ -560,8 +559,8 @@ pub fn build_strategy_engine_with_prod_strategy_id(
 /// instruments start flat), with each venue's `order_rules` for its
 /// instrument (unlisted instruments have none). Live, both come from the
 /// venues at startup; see [`venue_position`] and [`order_rules`]. Its
-/// signals include each traded instrument's markout mark; see
-/// [`markout_mark`].
+/// signals include the default PnL mark of a strategy that sets none; see
+/// [`monte_strategy::pnl_mark`].
 pub fn build_strategy_engine_starting_at(
     config: &RuntimeConfig,
     signal_registry: &SignalRegistry,
@@ -602,26 +601,13 @@ pub(crate) fn build_live_sim_strategy_engine(
 /// Only for runners that consume final Actor valuations and do not expose
 /// intermediate Signal notifications. PnL marks must remain eager.
 fn configure_packet_valuations(engine: &mut StrategyEngine) {
-    configure_packet_valuations_with_eager(engine, std::iter::empty());
-}
-
-fn configure_packet_valuations_with_eager<'a>(
-    engine: &mut StrategyEngine,
-    extra_eager: impl Iterator<Item = &'a monte_core::SignalId>,
-) {
-    let eager: Vec<monte_core::SignalId> = engine
-        .pnl_mark_signals
-        .values()
-        .cloned()
-        .chain(extra_eager.cloned())
-        .collect();
     engine.market_data.signal_graph.configure_packet_valuations(
         engine
             .strategy
             .actors()
             .iter()
             .flat_map(|actor| actor.valuations()),
-        eager.iter(),
+        engine.pnl_mark_signals.values(),
     );
 }
 
@@ -648,7 +634,7 @@ fn build_strategy_engine_inner(
         options = options.with_order_rules(instrument, rules);
     }
     let mut engine = StrategyEngine::from_config(
-        &markout_mark::with_markout_mark_signals(&config.strategy)?,
+        &config.strategy,
         &options,
         signal_registry,
     )?;

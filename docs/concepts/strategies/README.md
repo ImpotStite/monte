@@ -118,7 +118,8 @@ base inventory.
   Only strategy simulation counts it, with
   [`include_yield=True`](../../venues/market-data/pendle.md#yield-and-maturity).
 - **Positions are marked** to each instrument's PnL mark: `pnl_mark_signal` if
-  set, else the first Actor valuation for that instrument.
+  set, else the instrument's own `Microprice`. See
+  [Default PnL mark](#default-pnl-mark).
 - **Starting positions** are valued at the first valid marks (launch marks),
   so PnL is zero at launch and later mark changes still count.
 
@@ -143,6 +144,34 @@ Examples:
 The high-water mark is the maximum PnL since launch or since the operator last
 reset it from the UI. A reset accepts the current PnL as the new reference for
 drawdown.
+
+### Default PnL mark
+
+Leave `pnl_mark_signal` unset and each traded instrument is marked to its own
+[`Microprice`](../../signals/microprice.md), the size-weighted price between
+its best bid and ask, with `exclude_own_orders: true`.
+[Markouts](../../core-workflow/post-trade-analysis.md#fill-edge-vs-markouts)
+always use the PnL mark, whether it is this default or your own. An Actor's
+valuation is never the default: a position marked to the model that opened it
+hides that model's losses.
+
+The default needs another trader's quote on both sides of the book. Without
+one the mark is invalid, which pauses the Strategy and cancels its orders. Set
+`pnl_mark_signal` to a reference price, such as the midpoint on a more liquid
+venue, when you trade a thin or new market where you may be the only quote on
+a side.
+
+On a thin book this can also happen briefly while another trader is quoting.
+The mark subtracts your order once the venue acknowledges it, which can be
+before the feed's book shows it. If your order joins the only bid at 99.98,
+with the same or a larger quantity, the mark removes that whole level and sees
+no bid until the book catches up. If the Strategy evaluates its mark in that
+gap, it pauses, cancels its orders, and resumes only after the mark has been
+valid for `pnl_mark_resume_delay_seconds`.
+
+The Strategy refuses to start with the default mark if an instrument it trades
+or starts with a position in is missing from `feeds` or has
+[`requires_book: false`](config.md#requires_book).
 
 ### Drawdown thresholds
 

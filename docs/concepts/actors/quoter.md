@@ -252,8 +252,8 @@ value.
   price, and the edge its resting order is maintained by. Edge, skew,
   widening, rounding, and levels work as before, measured from it.
 - **`valuation` is still the Actor's fair value.** Post-trade records and
-  fill edge are measured against it, and it is the PnL mark fallback. While it
-  is invalid the Quoter cancels everything, whatever the side valuations say.
+  fill edge are measured against it. While it is invalid the Quoter cancels
+  everything, whatever the side valuations say.
 - **A side valuation that is invalid cancels its side only;** the other side
   keeps quoting.
 - **A change to a side valuation wakes the Quoter** just as a change to

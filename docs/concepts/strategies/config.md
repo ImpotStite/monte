@@ -39,7 +39,7 @@ The generated Strategy JSON fully specifies the Strategy. Top-level keys:
 | `max_order_price_deviation_bps` | Optional per-instrument price collar around the order reference price, in basis points. |
 | `order_reference_price` | Optional Signal ID or instrument-to-Signal-ID map for the price collar and maximum order notional. |
 | `global_position_projectors` | Optional position conversion definitions. |
-| `pnl_mark_signal` | Optional Signal ID, or instrument-to-Signal-ID map. Without it, the runtime uses the first Actor valuation for each instrument. |
+| `pnl_mark_signal` | Optional Signal ID, or instrument-to-Signal-ID map. Without it, each traded instrument is marked to its own `Microprice` with `exclude_own_orders: true`. See [Default PnL mark](README.md#default-pnl-mark). |
 | `pnl_monitor_params` | [PnL monitor](README.md#pnl-monitor) parameters. |
 | `trading_hours` | Optional daily window in which the Strategy may place orders; see [Trading hours](#trading-hours). |
 
@@ -280,6 +280,10 @@ Set `false` for a book the Strategy can quote without:
   "KURU2.MONUSDC": { "requires_book": false }
 }
 ```
+
+When an Actor trades that instrument, also set `pnl_mark_signal`. The
+[default PnL mark](README.md#default-pnl-mark) reads the same book, so the
+Strategy refuses to start without one.
 
 Such a book never holds the Strategy back or cancels its orders for being
 unseeded or crossed. An Actor quoting its instrument runs while it has no

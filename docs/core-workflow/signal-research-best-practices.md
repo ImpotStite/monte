@@ -52,8 +52,8 @@ as `BBO`, `Microprice`, `bps`, and `markout`), see the
 
 ## 5. Choose an Uncontaminated Target Baseline
 
-- For fair-value modeling, predict the forward markout mark relative to the
-  **current midpoint**:
+- For fair-value modeling, predict the forward `Microprice` (the default PnL
+  and markout mark) relative to the **current midpoint**:
   `10000 * (Microprice(t + h, exclude_own_orders=True) - Midpoint(t)) / Midpoint(t)`
   (or `Midpoint(t + h) - Midpoint(t)`).
 - Avoid regressing book or BBO flow signals against
