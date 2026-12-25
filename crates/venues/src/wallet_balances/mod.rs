@@ -166,7 +166,8 @@ impl BalanceReader {
             BalanceSource::Based(_)
             | BalanceSource::Binance { .. }
             | BalanceSource::Bybit { .. } => {}
-            BalanceSource::EdgeX(_)
+            BalanceSource::AftermathPerps(_)
+            | BalanceSource::EdgeX(_)
             | BalanceSource::Extended(_)
             | BalanceSource::Bitget { .. }
             | BalanceSource::Coinbase { .. }

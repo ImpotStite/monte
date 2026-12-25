@@ -539,10 +539,9 @@ pub(crate) fn balance_reader(
 fn balance_rpc_url(source: &BalanceSource) -> Result<Option<String>, String> {
     let url = match source {
         BalanceSource::Clmm(clmm) => fees::rpc_url_for_chain_from_env(clmm.chain_id()),
+        BalanceSource::Kuru2 { .. } | BalanceSource::Crystal { .. } => fees::rpc_url_from_env(),
         BalanceSource::AftermathPerps(_)
-        | BalanceSource::Kuru2 { .. }
-        | BalanceSource::Crystal { .. } => fees::rpc_url_from_env(),
-        BalanceSource::Atlas { .. }
+        | BalanceSource::Atlas { .. }
         | BalanceSource::HelloTrade { .. }
         | BalanceSource::Hyperliquid { .. }
         | BalanceSource::EdgeX(_)
@@ -679,6 +678,21 @@ mod tests {
             symbol: "ETHUSDT".to_owned(),
             credentials: monte_venues::bitget::BitgetCredentials::default(),
         };
+        assert_eq!(balance_rpc_url(&source), Ok(None));
+    }
+
+    /// Aftermath balances come from its API and Sui GraphQL.
+    #[test]
+    fn an_aftermath_account_is_read_without_an_rpc_endpoint() {
+        let source = BalanceSource::AftermathPerps(
+            monte_venues::aftermath_perps::balances::AftermathBalanceSource {
+                api_url: String::new(),
+                graphql_url: String::new(),
+                account_object_id: String::new(),
+                market_id: String::new(),
+                instrument: "AFPERPS.BTCUSDCP".to_owned(),
+            },
+        );
         assert_eq!(balance_rpc_url(&source), Ok(None));
     }
 }
