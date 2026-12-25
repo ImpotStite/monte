@@ -364,9 +364,10 @@ to the shared level-image queue engine:
   slice. An IOC takes only the slices its exact price reaches, even within one
   APY bucket, and never consumes worse-priced slices at a better price. A resting
   order fixes an implied rate, so it fills at the price of that rate at the trade's
-  block time, not at the submitted `order.price`. Its price must be strictly
-  between 0 and 1, also in a replacement. An IOC fills slice by slice, at each
-  slice's exact `accountingAsset` price.
+  block time, not at the submitted `order.price`. As maturity nears, that carries
+  a `PT` bid and a `YT` ask past their submitted price, and the order manager
+  accepts it. Its price must be strictly between 0 and 1, also in a replacement.
+  An IOC fills slice by slice, at each slice's exact `accountingAsset` price.
 - **Expiry:** as soon as simulated time reaches or passes `expiry_ns` (`T <= 0`,
   parsed from the instrument ID), snapshots, trades, and pending submissions or
   replacements invalidate the book and clear simulated liquidity even without a

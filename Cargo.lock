@@ -1856,6 +1856,7 @@ name = "monte-simulator"
 version = "0.4.0"
 dependencies = [
  "libm",
+ "monte-actors",
  "monte-core",
  "monte-engine",
  "monte-execution",
