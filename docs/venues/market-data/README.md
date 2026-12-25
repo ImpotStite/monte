@@ -27,6 +27,7 @@ recorder.
 | [EdgeX](edgex.md) | Off-chain | Unknown | Levels (depth 200) | Trades lead | Live-only | Yes (Levels) | [Yes](../order-entry/edgex.md) |
 | [Extended](extended.md) | Off-chain (Arc) | Tokyo (AWS `ap-northeast-1`) | Levels (diffs + BBO) | No local cleaning | Live-only | Yes (Levels) | [Yes](../order-entry/extended.md) |
 | [Gate](gate.md) | CEX | Tokyo (AWS `ap-northeast-1`) | Levels (diffs) | Book leads | Yes ([Tardis](tardis.md)) | Yes (Levels) | No |
+| [Gum Perps](gum.md) | Jupnet | Unknown | Levels (images, 100 per side) | Book leads | Live-only | Signals only | No |
 | [Hyperliquid](hyperliquid.md) | Hyperliquid | Tokyo (AWS `ap-northeast-1`, validators) | Levels (`l2` + `bbo`) | Book leads | Yes ([Tardis](tardis.md)) | Yes (Levels) | [Yes](../order-entry/hyperliquid.md) |
 | [Kalshi](kalshi.md) | Off-chain | US East | Levels (diffs + 1m snapshots) | Unmeasured | Live-only | Yes (Levels, provisional) | [Yes](../order-entry/kalshi.md) |
 | [Kraken](kraken.md) | CEX | London (Equinix) | Levels (diffs) | Trades lead | Yes ([Tardis](tardis.md)) | Yes (Levels) | [Yes](../order-entry/kraken.md) |

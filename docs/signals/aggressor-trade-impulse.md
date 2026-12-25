@@ -49,6 +49,9 @@ that do not, it falls back to grouping consecutive prints that share
 `(venue_timestamp_ns, side)`:
 
 - **Coinbase**: `(taker_order_id, side)` (fallback: `(venue_timestamp_ns, side)`)
+- **Gum** groups consecutive fills by transaction signature, aggressor account
+  (buyer for a buy, seller for a sell) and side. Several transactions can
+  share the same whole-second chain timestamp.
 - **Hyperliquid**: `(tx_hash, taker_user, side)` when `tx_hash` is non-zero
   (fallback: `(venue_timestamp_ns, side)`)
 - **Lighter**: `(taker_order_id, side)` (fallback: `(tx_hash, side)` using the

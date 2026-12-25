@@ -45,6 +45,7 @@ NATIVE_ID_RECORDERS: dict[str, dict[str, type]] = {
     "bybit_recorder": {"category": str, "symbol": str},
     "gate_recorder": {"category": str, "symbol": str},
     "ondo_recorder": {"market": str},
+    "gum_recorder": {"symbol": str},
     "kucoin_recorder": {"category": str, "symbol": str},
     "okx_recorder": {"inst_id": str},
     "cdc_recorder": {"instrument_name": str},

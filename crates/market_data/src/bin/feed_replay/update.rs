@@ -139,6 +139,11 @@ fn update_type(update: &MarketDataUpdate) -> &'static str {
 
 fn append_source_leaf_fields(fields: &mut Vec<(&'static str, String)>, update: &MarketDataUpdate) {
     match &update.payload {
+        MarketDataUpdatePayload::PublicTrade(monte_feed::PublicTradeUpdate::Gum(fill)) => {
+            fields.push(("trade_id", fill.trade_id.clone()));
+            fields.push(("buyer", fill.buyer.clone()));
+            fields.push(("seller", fill.seller.clone()));
+        }
         MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::Kuru(update))) => {
             fields.push(("owner", update.owner.clone()));
             fields.push(("price_raw", update.price_raw.to_string()));

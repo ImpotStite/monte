@@ -195,6 +195,7 @@ fn recorded(market_data_root: &Path, instrument: &str) -> Result<Option<Recorded
         "BYBIT" => ("bybit/spot/events", bybit_rules),
         "COINBASE" => ("coinbase/events", coinbase_rules),
         "ONDO" => ("ondo/perp/events", quantity_step_rules),
+        "GUM" => ("gum/perp/events", quantity_step_rules),
         "PHOENIX" => ("phoenix/events", phoenix_rules),
         "QFEX" => ("qfex/events", quantity_step_rules),
         "TRAVIX" => ("travix/events", quantity_step_rules),
@@ -321,7 +322,7 @@ fn phoenix_rules(definition: &Value) -> Result<RecordedSizeRules> {
     })
 }
 /// Whole steps of `quantity_step`, `min_notional`, and `min_quantity`, all
-/// decimal text in Ondo, QFEX and Travix's `MarketDefinition`.
+/// decimal text in Gum, Ondo, QFEX and Travix's `MarketDefinition`.
 fn quantity_step_rules(definition: &Value) -> Result<RecordedSizeRules> {
     step_and_min_rules(definition, "quantity_step", "min_quantity", "min_notional")
 }

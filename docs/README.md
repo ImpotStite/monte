@@ -70,6 +70,7 @@ and process layout.
 | EdgeX | [✓](venues/market-data/edgex.md) | [✓](venues/order-entry/edgex.md) | Off-chain | Perpetual | Levels |
 | Extended | [✓](venues/market-data/extended.md) | [✓](venues/order-entry/extended.md) | Off-chain (Arc) | Spot, perpetual | Levels |
 | Gate | [✓](venues/market-data/gate.md) |  | CEX | Spot, perpetual | Levels |
+| Gum Perps | [✓](venues/market-data/gum.md) |  | Jupnet | Perpetual | Levels (images) |
 | Hyperliquid | [✓](venues/market-data/hyperliquid.md) | [✓](venues/order-entry/hyperliquid.md) | Hyperliquid | Perpetual, spot, prediction market | Levels |
 | Kalshi | [✓](venues/market-data/kalshi.md) | [✓](venues/order-entry/kalshi.md) | Off-chain | Binary event, perpetual | Levels |
 | Kraken | [✓](venues/market-data/kraken.md) | [✓](venues/order-entry/kraken.md) | CEX | Spot | Levels |

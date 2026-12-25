@@ -1,7 +1,8 @@
 //! Shared sequenced-OBU category recorder for venues whose public venue
 //! streams pair a sequenced order-book channel (full images or incremental diffs
 //! with first/last sequence bounds) with a public trades channel on one
-//! WebSocket per market category (EdgeX, Gate, KuCoin and Ondo).
+//! WebSocket per market category (EdgeX, Gate, KuCoin and Ondo). Gum, whose full
+//! images carry no sequence, shares it too.
 //!
 //! Each venue implements [`SequencedObuVenue`] to supply its config loader,
 //! wire parser, subscribe/resubscribe frames, and heartbeat ping frame. This
@@ -200,6 +201,8 @@ pub(crate) enum ParsedMessage<E = ()> {
     Error(String),
     /// An OBU book snapshot (`full == true`) or incremental diff (`full == false`).
     Obu(ObuUpdate),
+    /// Full image with the venue's cache age at send time, when supplied.
+    CachedImage(ObuUpdate, Option<i64>),
     /// One or more public trades.
     Trades(Vec<ParsedTrade<E>>),
 }
@@ -273,6 +276,13 @@ pub(crate) trait SequencedObuVenue: Send + Sync + 'static {
     const DEFAULT_HEARTBEAT_PERIOD: Duration;
     /// Some feeds timestamp only trades. Use receive time on untimed books.
     const BOOK_HAS_TIMESTAMP: bool = true;
+    /// Whether book messages carry a sequence number to archive. Only a venue
+    /// with [`Self::IMAGES_ONLY`] can do without one: diffs need it to chain.
+    const BOOK_HAS_SEQUENCE: bool = true;
+    /// Change-only streams may legitimately go quiet. Alert once per quiet spell.
+    const BOOK_SILENCE_WARNING: Option<Duration> = None;
+    /// Only apply the initial lookback to venues that can send historical prints.
+    const FILTER_SUBSCRIPTION_HISTORY: bool = true;
     const RECONNECT: bool = true;
     const FIRST_SEQ_LABEL: &'static str;
     const LAST_SEQ_LABEL: &'static str;
@@ -471,6 +481,14 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
                             self.category,
                             last_message.elapsed()
                         );
+                    }
+                    if let Some(limit) = V::BOOK_SILENCE_WARNING {
+                        let now = Instant::now();
+                        for market in self.markets.values_mut() {
+                            if market.silence.check(now, limit) {
+                                eprintln!("{} no book image for {limit:?}", market.config.instrument);
+                            }
+                        }
                     }
                     self.close_expired_writers(now_timestamp_ns()?)?;
                 }
@@ -684,7 +702,11 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
                 if !V::BOOK_HAS_TIMESTAMP {
                     obu.timestamp_ns = received_timestamp_ns;
                 }
-                self.handle_obu(obu, received_timestamp_ns)?;
+                self.handle_obu(obu, received_timestamp_ns, None)?;
+                Ok(Handled::MarketData)
+            }
+            ParsedMessage::CachedImage(obu, age_ms) => {
+                self.handle_obu(obu, received_timestamp_ns, age_ms)?;
                 Ok(Handled::MarketData)
             }
             ParsedMessage::Trades(trades) => {
@@ -695,7 +717,12 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
         }
     }
 
-    fn handle_obu(&mut self, obu: ObuUpdate, received_timestamp_ns: i64) -> Result<()> {
+    fn handle_obu(
+        &mut self,
+        obu: ObuUpdate,
+        received_timestamp_ns: i64,
+        age_ms: Option<i64>,
+    ) -> Result<()> {
         if !self.depth_specs.iter().any(|spec| spec.depth == obu.depth) {
             return Ok(());
         }
@@ -703,11 +730,17 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
             return Ok(());
         };
         if V::IMAGES_ONLY {
-            return market.append_event(
+            if V::BOOK_SILENCE_WARNING.is_some() {
+                market.silence = BookSilence::new(Instant::now());
+            }
+            return market.append_event_with_live_time(
                 obu.timestamp_ns,
                 obu.event_timestamp_ns,
                 received_timestamp_ns,
-                Some(obu.last_seq),
+                obu.timestamp_ns,
+                received_timestamp_ns,
+                age_ms,
+                V::BOOK_HAS_SEQUENCE.then_some(obu.last_seq),
                 None,
                 ObuPayload::Snapshot {
                     bids: obu.bids,
@@ -870,7 +903,7 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
             }
         }
         for trade in trades {
-            if trade.timestamp_ns < self.min_event_timestamp_ns {
+            if V::FILTER_SUBSCRIPTION_HISTORY && trade.timestamp_ns < self.min_event_timestamp_ns {
                 continue;
             }
             let Some(market) = self.markets.get_mut(&trade.pair) else {
@@ -979,7 +1012,28 @@ fn minute_image_waits_for_depth_after_a_leading_print() {
     assert_eq!(gate.image_time(), Some(59_900));
 }
 
+struct BookSilence {
+    since: Instant,
+    warned: bool,
+}
+
+impl BookSilence {
+    fn new(since: Instant) -> Self {
+        Self { since, warned: false }
+    }
+
+    fn check(&mut self, now: Instant, limit: Duration) -> bool {
+        if self.warned || now.duration_since(self.since) < limit {
+            return false;
+        }
+        self.warned = true;
+        true
+    }
+}
+
 struct MarketRuntime {
+    silence: BookSilence,
+    record_cache_age: bool,
     record_first_update_id: bool,
     images_only: bool,
     config: MarketConfig,
@@ -1040,6 +1094,8 @@ impl MarketRuntime {
             },
         )?;
         Ok(Self {
+            silence: BookSilence::new(Instant::now()),
+            record_cache_age: matches!(schema, Schema::Record(r) if r.lookup.contains_key("lastUpdatedMs")),
             record_first_update_id: V::RECORD_FIRST_UPDATE_ID,
             images_only: V::IMAGES_ONLY,
             config,
@@ -1117,6 +1173,7 @@ impl MarketRuntime {
             received_timestamp_ns,
             timestamp_ns,
             received_timestamp_ns,
+            None,
             source_sequence,
             source,
             payload,
@@ -1136,6 +1193,7 @@ impl MarketRuntime {
             now_ns,
             live_received_ns,
             live_received_ns,
+            None,
             source_sequence,
             None,
             payload,
@@ -1150,6 +1208,7 @@ impl MarketRuntime {
         received_timestamp_ns: i64,
         live_timestamp_ns: i64,
         live_received_timestamp_ns: i64,
+        cache_age_ms: Option<i64>,
         source_sequence: Option<i64>,
         source: Option<BookSource>,
         payload: LevelPayload<E>,
@@ -1179,6 +1238,7 @@ impl MarketRuntime {
             updates,
             source,
         );
+        let record_cache_age = self.record_cache_age;
         let record_first_update_id = self.record_first_update_id;
         let category = self.config.category.to_string();
         let pair = self.config.pair.clone();
@@ -1194,6 +1254,9 @@ impl MarketRuntime {
                     optional_long_value(source_sequence),
                 ),
             ];
+            if record_cache_age {
+                fields.push(("lastUpdatedMs".into(), optional_long_value(cache_age_ms)));
+            }
             if record_first_update_id {
                 fields.push((
                     "firstUpdateId".to_string(),
@@ -1262,5 +1325,22 @@ fn ondo_live_prints_preserve_common_venue_time_across_receipts() {
         };
         assert_eq!(update.header.venue_timestamp_ns, Some(100));
         assert_eq!(update.header.timestamp_ns, received as u64);
+    }
+}
+
+#[test]
+fn a_quiet_gum_market_warns_once_even_as_another_keeps_updating() {
+    let start = Instant::now();
+    let limit = Duration::from_secs(30);
+    let mut quiet = BookSilence::new(start);
+    let mut active = BookSilence::new(start);
+    for second in 1..=65 {
+        let now = start + Duration::from_secs(second);
+        assert!(!active.check(now, limit));
+        active = BookSilence::new(now);
+        assert_eq!(quiet.check(now, limit), second == 30 || second == 61);
+        if second == 31 {
+            quiet = BookSilence::new(now);
+        }
     }
 }

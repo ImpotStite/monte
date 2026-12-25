@@ -17,6 +17,7 @@ pub mod extended;
 pub mod fees;
 pub mod edgex;
 pub mod gate;
+pub mod gum;
 pub mod hellotrade;
 pub mod hyperliquid;
 pub mod kalshi;

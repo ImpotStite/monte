@@ -80,9 +80,9 @@ running. The strategy waits for both.
 | Condition | Applies to | What went wrong | What clears this condition |
 | --- | --- | --- | --- |
 | [Not yet seeded](#not-yet-seeded) | Live and replay | No starting book, or the recorder signaled that it lost the book | A nonempty venue or book snapshot, or 30 level updates on supported venues |
-| [Stale](#stale) | Live only | Data arrives over 30 s old, or the [silence timer](#silent-feeds) expires (30 s off-chain, 90 s on-chain) | A qualifying update less than 2 s old. Aster and Kalshi book feeds require a book update |
+| [Stale](#stale) | Live only | Data arrives over 30 s old, or the [silence timer](#silent-feeds) expires (30 s off-chain, 90 s on-chain) | A qualifying update less than 2 s old. Aster, Gum and Kalshi book feeds require a book update |
 | [Crossed](#crossed) | Live and replay | The best bid exceeds the best ask | An update removes the crossing |
-| [Gapped](#gapped) | Live only | The recorder's message sequence skips a number | At least 10 s **and** a qualifying book update. Aster and Kalshi require a nonempty full book. Scalar-only feeds need only the timer |
+| [Gapped](#gapped) | Live only | The recorder's message sequence skips a number | At least 10 s **and** a qualifying book update. Aster, Gum and Kalshi require a nonempty full book. Scalar-only feeds need only the timer |
 
 The live checks also run in shadow live. The runtime continues to process
 updates during a hold so the book can catch up.
@@ -109,7 +109,7 @@ A book feed can seed in two ways.
   Coinbase, OKX, Lighter, and Bybit. The first four send a venue snapshot
   only on subscription. Older Bybit recordings lack the periodic book
   snapshots introduced on 2026-10-29.
-  - Aster, Kalshi, and other venues where
+  - Aster, Gum, Kalshi, and other venues where
     `SourceExchange::feed_waits_for_a_snapshot` is true wait for a full
     book even if many levels have changed.
   - A level update gives the quantity at one price. Counting updates
@@ -179,7 +179,7 @@ Recovery:
   soon as one is under 30: a recorder working through a backlog crosses 30
   seconds on its way down, and quoting then would price against data still
   most of 30 seconds behind.
-- On Aster and Kalshi book feeds, a late trade can make the feed stale.
+- On Aster, Gum and Kalshi book feeds, a late trade can make the feed stale.
   Only a fresh book update can clear that hold. A
   [scalar-only feed](../signals/external-scalar.md#behavior-and-validity)
   on the same instrument ID can recover on a fresh scalar update.
@@ -216,11 +216,11 @@ coming; the silent-feed tests replay both.
   of the last venue book update it applied. Within a publisher session,
   off-chain packets with a repeated or older timestamp cannot reset
   silence or refresh feed age.
-- **Aster and Kalshi book feeds** track depth independently of trades.
+- **Aster, Gum and Kalshi book feeds** track depth independently of trades.
   The first envelope starts the timer. After that, only a book update with a newer
   timestamp resets it. Trades, scalar updates and empty envelopes cannot extend the
   deadline or advance the book timestamp. A scalar-only subscription on
-  either venue follows the default rule.
+  any of these venues follows the default rule.
 - On these book feeds, the first depth packet in a session and any
   recorder book snapshot with a newer timestamp start the timer from the depth receipt time,
   capped at the current time. This applies both on joining and after a
@@ -346,7 +346,7 @@ Recovery:
   each scalar key until the publisher updates or invalidates it.
 - All other feeds also need an accepted book update. The envelope that
   detected the gap qualifies only if it carries a non-empty full book
-  snapshot. Aster and Kalshi keep this requirement until a nonempty venue
+  snapshot. Aster, Gum and Kalshi keep this requirement until a nonempty venue
   snapshot or recorder minute image restores the full book. A delta at one
   price cannot repair a lost deletion at another. Other venues generally accept a book
   update on a subsequent consecutive sequence or on sequence zero of a
@@ -366,7 +366,7 @@ Recovery:
 
 For example, suppose message 42 removed the last order at $99. Message
 43 updates $101. Even if message 44 updates $102, the local book still
-shows an order at $99 that no longer exists. On Aster and Kalshi the
+shows an order at $99 that no longer exists. On Aster, Gum and Kalshi the
 strategy waits for a full replacement book. On venues that accept a
 later delta, the error can survive the hold undetected if the book stays
 fresh and uncrossed.

@@ -231,6 +231,7 @@ pub enum PublicTradeUpdate {
     Okx(OkxTradeUpdate),
     Coinbase(CoinbaseTradeUpdate),
     Hyperliquid(HyperliquidTradeUpdate),
+    Gum(GumTradeUpdate),
     Lighter(LighterTradeUpdate),
     /// A negotiated print visible to signals but outside the resting book.
     KalshiBlock(TradeUpdate),
@@ -256,6 +257,7 @@ impl PublicTradeUpdate {
             Self::Okx(update) => &update.trade_update,
             Self::Coinbase(update) => &update.trade_update,
             Self::Hyperliquid(update) => &update.trade_update,
+            Self::Gum(update) => &update.trade_update,
             Self::Lighter(update) => &update.trade_update,
         }
     }
@@ -269,6 +271,7 @@ impl PublicTradeUpdate {
             Self::Okx(update) => &mut update.trade_update,
             Self::Coinbase(update) => &mut update.trade_update,
             Self::Hyperliquid(update) => &mut update.trade_update,
+            Self::Gum(update) => &mut update.trade_update,
             Self::Lighter(update) => &mut update.trade_update,
         }
     }
@@ -282,6 +285,7 @@ impl PublicTradeUpdate {
             Self::Okx(update) => update.trade_update,
             Self::Coinbase(update) => update.trade_update,
             Self::Hyperliquid(update) => update.trade_update,
+            Self::Gum(update) => update.trade_update,
             Self::Lighter(update) => update.trade_update,
         }
     }
@@ -348,6 +352,15 @@ pub struct HyperliquidTradeUpdate {
         with = "crate::hex_bytes::option"
     )]
     pub seller: Option<[u8; 20]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GumTradeUpdate {
+    pub trade_update: TradeUpdate,
+    /// Transaction signature shared by all fills in the transaction.
+    pub trade_id: String,
+    pub buyer: String,
+    pub seller: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1464,6 +1477,19 @@ mod tests {
         assert!(aster.feed_waits_for_a_snapshot());
         assert!(!aster.trades_lead_the_book());
         assert!(!aster.trades_lead_the_book_by_sequence());
+    }
+
+    #[test]
+    fn gum_waits_for_an_image_and_never_applies_a_trade_to_it() {
+        let gum = exchange("GUM.BTCUSDCP");
+        assert_eq!(gum, SourceExchange::Gum);
+        assert!(!gum.is_onchain());
+        assert!(!gum.is_order_by_order());
+        assert!(!gum.caps_book_depth());
+        assert!(gum.feed_waits_for_a_snapshot());
+        // The image arrives first, so it already shows what the trade took.
+        assert!(!gum.trades_lead_the_book());
+        assert!(!gum.trades_lead_the_book_by_sequence());
     }
 
     #[test]

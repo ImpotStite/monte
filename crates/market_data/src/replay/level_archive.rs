@@ -267,6 +267,7 @@ pub(crate) struct LevelEvent {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LevelTradeExtra {
+    gum: Option<Box<GumFill>>,
     batch_start: bool,
     trade_type: Option<ArchivedTradeType>,
     pub(crate) taker_order_id: Option<u128>,
@@ -280,6 +281,26 @@ pub(crate) struct LevelTradeExtra {
     pub(crate) bid_account_id: Option<u64>,
     pub(crate) ask_order_id: Option<u64>,
     pub(crate) bid_order_id: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+struct GumFill {
+    trade_id: String,
+    buyer: String,
+    seller: String,
+}
+
+impl LevelTradeExtra {
+    pub(crate) fn gum(trade_id: &str, buyer: &str, seller: &str) -> Self {
+        Self {
+            gum: Some(Box::new(GumFill {
+                trade_id: trade_id.into(),
+                buyer: buyer.into(),
+                seller: seller.into(),
+            })),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -435,6 +456,15 @@ impl LevelEvent {
                         trade_update,
                         count: extra.count,
                     }),
+                    SourceExchange::Gum => {
+                        let fill = extra.gum.context("missing Gum fill metadata")?;
+                        PublicTradeUpdate::Gum(monte_feed::GumTradeUpdate {
+                            trade_update,
+                            trade_id: fill.trade_id,
+                            buyer: fill.buyer,
+                            seller: fill.seller,
+                        })
+                    }
                     SourceExchange::Lighter => PublicTradeUpdate::Lighter(LighterTradeUpdate {
                         trade_id: self.source_sequence,
                         trade_type: extra.trade_type.map(ArchivedTradeType::into_string),
@@ -493,7 +523,13 @@ pub(super) enum ArchivedPayload {
         price: f64,
         size: f64,
         #[serde(rename = "tradeId", default)]
-        trade_id_core_seq: Option<ArchivedAtlasCoreSeq>,
+        trade_id: Option<Box<str>>,
+        #[serde(skip)]
+        trade_id_core_seq: Option<u64>,
+        #[serde(default)]
+        buyer: Option<Box<str>>,
+        #[serde(default)]
+        seller: Option<Box<str>>,
         #[serde(rename = "batchStart", default)]
         batch_start: bool,
         /// The venue's own trade type, which only
@@ -523,35 +559,6 @@ pub(super) enum ArchivedPayload {
         #[serde(rename = "bidOrderId", default)]
         bid_order_id: Option<i64>,
     },
-}
-
-/// An ATLAS `tradeId` (`core:<seq>:<idx>`), parsed inline without allocating a
-/// `String`. Non-matching trade IDs from other venues return `None` after a
-/// prefix check.
-#[derive(Clone, Copy)]
-pub(super) struct ArchivedAtlasCoreSeq(pub(super) Option<u64>);
-
-impl ArchivedAtlasCoreSeq {
-    #[inline]
-    pub(super) fn from_str_inline(value: &str) -> Self {
-        Self(crate::atlas::parse_trade_core_seq(value))
-    }
-}
-
-impl<'de> Deserialize<'de> for ArchivedAtlasCoreSeq {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct CoreSeqVisitor;
-        impl serde::de::Visitor<'_> for CoreSeqVisitor {
-            type Value = ArchivedAtlasCoreSeq;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("an archived tradeId string")
-            }
-            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                Ok(ArchivedAtlasCoreSeq::from_str_inline(value))
-            }
-        }
-        deserializer.deserialize_str(CoreSeqVisitor)
-    }
 }
 
 const TRADE_TYPE_BYTES: usize = 24;
@@ -718,8 +725,10 @@ fn read_events(
             .and_then(|seq| u64::try_from(seq).ok())
             .or_else(|| match &record.payload {
                 ArchivedPayload::Trade {
-                    trade_id_core_seq, ..
-                } => trade_id_core_seq.and_then(|seq| seq.0),
+                    trade_id_core_seq, trade_id, ..
+                } => trade_id_core_seq.or_else(|| {
+                    trade_id.as_deref().and_then(crate::atlas::parse_trade_core_seq)
+                }),
                 _ => None,
             });
         let mut kind = event_kind(archive, &record.payload);
@@ -757,6 +766,9 @@ fn event_kind(archive: &LevelArchive, payload: &ArchivedPayload) -> LevelEventKi
             price,
             size,
             trade_id_core_seq: _,
+            trade_id,
+            buyer,
+            seller,
             batch_start,
             trade_type,
             taker_order_id,
@@ -781,6 +793,14 @@ fn event_kind(archive: &LevelArchive, payload: &ArchivedPayload) -> LevelEventKi
                 None => true,
             },
             extra: LevelTradeExtra {
+                gum: match (trade_id, buyer, seller) {
+                    (Some(id), Some(buyer), Some(seller)) => Some(Box::new(GumFill {
+                        trade_id: id.to_string(),
+                        buyer: buyer.to_string(),
+                        seller: seller.to_string(),
+                    })),
+                    _ => None,
+                },
                 batch_start: *batch_start,
                 trade_type: trade_type.clone(),
                 taker_order_id: taker_order_id.and_then(|v| v.0),

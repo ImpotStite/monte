@@ -27,7 +27,7 @@ pub(crate) struct LevelChange {
 /// Normalize aggregate depth and already-filtered aggressor trades without
 /// venue-specific trade fields. Preserve each row's venue time even when
 /// multiple rows share one live envelope.
-pub(crate) fn full_level_updates<E>(
+pub(crate) fn full_level_updates<E: TradeExtra>(
     instrument: &monte_core::InstrumentId,
     payload: &LevelPayload<E>,
     venue_ns: i64,
@@ -41,13 +41,13 @@ pub(crate) fn full_level_updates<E>(
             asks: asks.clone(),
         },
         LevelPayload::Trade {
-            side, price, size, ..
+            side, price, size, trade_id, extra,
         } => LevelEventKind::Trade {
             side: *side,
             price: *price,
             size: *size,
             book_trade: true,
-            extra: Default::default(),
+            extra: extra.level_trade_extra(trade_id),
         },
         LevelPayload::L2Update { changes } => LevelEventKind::L2Update {
             changes: changes.clone(),
@@ -145,6 +145,11 @@ pub(crate) fn is_book_trade_type(trade_type: Option<&str>) -> bool {
 /// A venue's trade fields beyond side, price, size and trade id.
 pub(crate) trait TradeExtra {
     fn avro_fields(self) -> Vec<(String, Value)>;
+
+    /// Metadata passed to the shared normalizer for full-image venues.
+    fn level_trade_extra(&self, _trade_id: &str) -> crate::replay::level_archive::LevelTradeExtra {
+        Default::default()
+    }
 
     /// Whether the trade printed on the order book. Only a venue that sends
     /// trades which are not order-book trades overrides this.

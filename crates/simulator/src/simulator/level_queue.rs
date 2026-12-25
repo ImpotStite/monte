@@ -173,6 +173,9 @@ impl QueueModel {
             .map(Self::PendleLob),
             // Aggregate trades may already be reflected in Aster depth.
             SourceExchange::Aster => None,
+            // Gum's image leads the print it shows by a few milliseconds. The
+            // lead needs a longer recording before a queue model relies on it.
+            SourceExchange::Gum => None,
             // Slipstream has dynamic fees, while Clmm assumes a static rate.
             SourceExchange::Slipstream
             | SourceExchange::DatabentoMbo(_)

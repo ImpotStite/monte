@@ -439,6 +439,7 @@ const config = withMermaid({
               { text: "EdgeX", link: "/venues/market-data/edgex" },
               { text: "Extended", link: "/venues/market-data/extended" },
               { text: "Gate", link: "/venues/market-data/gate" },
+              { text: "Gum Perps", link: "/venues/market-data/gum" },
               { text: "Hyperliquid", link: "/venues/market-data/hyperliquid" },
               { text: "Kalshi", link: "/venues/market-data/kalshi" },
               { text: "Kraken", link: "/venues/market-data/kraken" },

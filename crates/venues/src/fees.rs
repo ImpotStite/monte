@@ -69,6 +69,9 @@ pub fn default_fee_bps(instrument: &str) -> Option<FeeBps> {
         gate::VENUE => bps(10.0, 10.0),
         // Ondo /v1/markets makerFee and takerFee, 2026-12-21.
         crate::ondo::VENUE => bps(2.0, 5.0),
+        // Gum GET /markets makerFeeBps and takerFeeBps, the same on all 13
+        // markets, 2026-12-23. Its published docs do not list either field.
+        crate::gum::VENUE => bps(0.5, 3.5),
         // KuCoin's VIP 0 Class A spot and futures rates (kucoin.com/vip/privilege), 2026-12.
         kucoin::VENUE if perp => bps(2.0, 6.0),
         kucoin::VENUE => bps(10.0, 10.0),
@@ -213,6 +216,7 @@ mod tests {
             ("EXTENDED.BTCUSDCP", (0.0, 3.5)),
             ("GATE.BTCUSDT", (10.0, 10.0)),
             ("GATE.BTCUSDTP", (2.0, 5.0)),
+            ("GUM.BTCUSDCP", (0.5, 3.5)),
             ("KUCOIN.BTCUSDT", (10.0, 10.0)),
             ("KUCOIN.BTCUSDTP", (2.0, 6.0)),
             ("OKX.BTCUSDT", (8.0, 10.0)),

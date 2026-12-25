@@ -69,6 +69,7 @@ const BASE_UNIT_VENUES: &[&str] = &[
     monte_venues::pyth::VENUE,
     monte_venues::qfex::VENUE,
     monte_venues::ondo::VENUE,
+    monte_venues::gum::VENUE,
     monte_venues::travix::VENUE,
 ];
 

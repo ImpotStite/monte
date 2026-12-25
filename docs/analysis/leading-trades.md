@@ -39,6 +39,7 @@ refresh immediately from the cleaned `Feed`.
   `COINBASE`, `EXTENDED` (see
   [Extended](../venues/market-data/extended.md#trades-and-book-alignment)),
   `GATE` (see [Gate](../venues/market-data/gate.md#trades-and-book-alignment)),
+  `GUM` (see [Gum Perps](../venues/market-data/gum.md#trades-and-book-alignment)),
   `HYPERLIQUID`, `KUCOIN` (see
   [KuCoin](../venues/market-data/kucoin.md#trades-and-book-alignment)),
   `PENDLELOB` (see

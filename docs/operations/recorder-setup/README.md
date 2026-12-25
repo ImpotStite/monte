@@ -62,8 +62,8 @@ Related docs:
 
 ### Config refresh
 
-The 17 recorders with hot-reload support (Based, Binance, Bitget, Bybit, CDC,
-Coinbase, EdgeX, Gate, Hyperliquid, Kraken, KuCoin, Lighter, OKX, Polymarket, QFEX,
+The 18 recorders with hot-reload support (Based, Binance, Bitget, Bybit, CDC,
+Coinbase, EdgeX, Gate, Gum, Hyperliquid, Kraken, KuCoin, Lighter, OKX, Polymarket, QFEX,
 Travix, and Upbit — also marked *Hot-reloads* in
 [Exact entry shape by venue](../deployment.md#exact-entry-shape-by-venue)) poll
 the mtime of `MARKET_DATA_RECORDED_INSTRUMENTS` every 60 seconds
@@ -78,7 +78,7 @@ disables):
 
 ### Reconnects
 
-Binance, Bitget, Gate, Hyperliquid, and KuCoin recover a lost connection
+Binance, Bitget, Gate, Gum, Hyperliquid, and KuCoin recover a lost connection
 (closed, reset, or silent past the recorder's limit) in process:
 
 - **No stale book:** each market gets an empty book record at the loss; only
@@ -140,6 +140,7 @@ segments fall back to `legacy-market.json`; see
 | [EdgeX](../../venues/market-data/edgex.md) | `edgex_recorder` | `contract_id` |
 | [Extended](../../venues/market-data/extended.md) | `extended_recorder` | `market` |
 | [Gate](../../venues/market-data/gate.md) | `gate_recorder` | `category`, `symbol` |
+| [Gum Perps](../../venues/market-data/gum.md) | `gum_recorder` | `symbol` |
 | [Hyperliquid](../../venues/market-data/hyperliquid.md) | `hyperliquid_recorder` | `coin` |
 | [Kraken](../../venues/market-data/kraken.md) | `kraken_recorder` | `pair` |
 | [KuCoin](../../venues/market-data/kucoin.md) | `kucoin_recorder` | `category`, `symbol` |

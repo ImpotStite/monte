@@ -947,6 +947,19 @@ mod tests {
         };
         let mut cases = typed_cases();
         cases.push((
+            "gum",
+            "BTCUSDCP",
+            MarketDataUpdate::public_trade_update(
+                "GUM.BTCUSDCP",
+                monte_feed::PublicTradeUpdate::Gum(monte_feed::GumTradeUpdate {
+                    trade_update: trade(Side::Buy, 47001.0, 0.01),
+                    trade_id: "tx".into(),
+                    buyer: "buyer".into(),
+                    seller: "seller".into(),
+                }),
+            ),
+        ));
+        cases.push((
             "lighter",
             "MONUSDCP",
             MarketDataUpdate::public_trade_update(

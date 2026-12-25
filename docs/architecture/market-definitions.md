@@ -124,6 +124,7 @@ Venues that resolve their own markets, and the entry each lists:
 | CDC | `{"instrument_name": "BTC_USD"}` or `{"instrument_name": "BTCUSD-PERP"}` |
 | Extended | `{"market": "BTC-USD"}` (perp) or `{"market": "BTCSPOT-USD"}` (spot) |
 | Gate | `{"category": "spot" \| "perp", "symbol": "BTC_USDT"}` |
+| Gum Perps | `{"symbol": "BTC"}` |
 | Hyperliquid | `{"coin": "xyz:ANT"}` |
 | Kraken | `{"pair": "BTC/USD"}` |
 | KuCoin | `{"category": "spot", "symbol": "BTC-USDT"}` / `{"category": "perp", "symbol": "XBTUSDTM"}` |

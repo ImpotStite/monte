@@ -124,7 +124,11 @@ across the transition. Read [Recording](../architecture/recording.md) first.
   earlier segment where that run stopped and starts a new one where the restart
   began, so the gap shows in the names. Recorders finalize their open segments on SIGINT and
   SIGTERM, and on start finalize any segment a crashed run left open.
-- A live-only recorder must exit with an error when any required connection
+- For a live-only recorder using the shared [in-process reconnect policy](../operations/recorder-setup/README.md#reconnects),
+  test that each loss invalidates every affected book in the archive and live
+  stream, a new image seeds it again, and exhausting the retry limit stops
+  the recorder. Document how to identify gaps within a segment.
+- Other live-only recorders must exit with an error when any required connection
   closes (including a WebSocket Close frame), fails or times out. Multiple
   sockets may share a process if each has independent liveness checks and any
   failure stops the whole recorder. Test that closing one socket while another

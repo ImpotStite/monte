@@ -100,6 +100,9 @@ fn empty_archived_trade(
         side,
         price: 101.0,
         size: 3.0,
+        trade_id: None,
+        buyer: None,
+        seller: None,
         trade_id_core_seq: None,
         batch_start: false,
         trade_type,
@@ -320,6 +323,9 @@ fn archived_coinbase_and_lighter_trade_metadata_decode_into_venue_variants() {
         side: ArchivedSide::Buy,
         price: 0.04,
         size: 100.0,
+        trade_id: None,
+        buyer: None,
+        seller: None,
         trade_id_core_seq: None,
         batch_start: false,
         trade_type: None,
@@ -370,6 +376,9 @@ fn archived_coinbase_and_lighter_trade_metadata_decode_into_venue_variants() {
         side: ArchivedSide::Sell,
         price: 0.04,
         size: 50.0,
+        trade_id: None,
+        buyer: None,
+        seller: None,
         trade_id_core_seq: None,
         batch_start: false,
         trade_type: Some(archived_trade_type("long-unrecognized-liquidation-type")),
@@ -423,6 +432,9 @@ fn archived_bybit_and_okx_trade_metadata_decode_into_venue_variants() {
         side: ArchivedSide::Buy,
         price: 0.04,
         size: 120.0,
+        trade_id: None,
+        buyer: None,
+        seller: None,
         trade_id_core_seq: None,
         batch_start: false,
         trade_type: None,
@@ -462,6 +474,9 @@ fn archived_bybit_and_okx_trade_metadata_decode_into_venue_variants() {
         side: ArchivedSide::Sell,
         price: 0.04,
         size: 80.0,
+        trade_id: None,
+        buyer: None,
+        seller: None,
         trade_id_core_seq: None,
         batch_start: false,
         trade_type: None,
@@ -748,4 +763,36 @@ fn atlas_source_sequence_and_legacy_trade_id_fallback_match_between_fast_and_ser
         .unwrap();
     assert!(non_atlas.iter().all(|u| u.header.source_sequence.is_none()));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn gum_recording_before_cache_age_keeps_every_fill_in_both_decoders() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/market_data/gum/perp/events/ZEC");
+    let segment = root.join("2026/12/23/1798056307253879000_1798056377258239000.avro");
+    let instrument = InstrumentId::from("GUM.ZECUSDCP");
+    let archive = archive_without_a_book_trade_type();
+    let expected = replay_archive_file(&archive, &segment, &instrument).unwrap();
+    let packets = load_level_packets(
+        &archive,
+        &root,
+        &instrument,
+        1_798_056_307_253_879_000,
+        1_798_056_377_258_239_000,
+        true,
+        None,
+        #[cfg(feature = "profiling")]
+        None,
+    )
+    .unwrap();
+    let actual: Vec<_> = packets.into_iter().flat_map(|p| p.into_updates()).collect();
+    assert_eq!(actual.len(), 708);
+    assert_eq!(actual, expected);
+    let fills: Vec<_> = actual.iter().filter_map(|update| match &update.payload {
+        monte_feed::MarketDataUpdatePayload::PublicTrade(PublicTradeUpdate::Gum(t)) => Some(t),
+        _ => None,
+    }).collect();
+    assert_eq!(fills.len(), 13);
+    assert!(fills.iter().all(|t| !t.trade_id.is_empty() && !t.buyer.is_empty() && !t.seller.is_empty()));
+    assert!(fills.windows(2).any(|pair| pair[0].trade_id == pair[1].trade_id));
 }

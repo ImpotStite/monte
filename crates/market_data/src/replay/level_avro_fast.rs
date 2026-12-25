@@ -376,6 +376,9 @@ enum LevelTradeFieldOp {
     Price,
     Size,
     TradeId(NullableKind),
+    GumTransaction,
+    Buyer,
+    Seller,
     BatchStart,
     TradeType(NullableKind),
     TakerOrderId(NullableKind),
@@ -532,6 +535,9 @@ impl LevelArchivePlan {
                 let mut side = ArchivedSide::Buy;
                 let mut price = 0.0;
                 let mut size = 0.0;
+                let mut trade_id = None;
+                let mut buyer = None;
+                let mut seller = None;
                 let mut trade_id_core_seq = None;
                 let mut batch_start = false;
                 let mut trade_type = None;
@@ -554,13 +560,12 @@ impl LevelArchivePlan {
                         LevelTradeFieldOp::BatchStart => batch_start = read_bool(input)?,
                         LevelTradeFieldOp::TradeId(kind) => {
                             trade_id_core_seq = read_nullable(*kind, input, |i| {
-                                Ok(
-                                    super::level_archive::ArchivedAtlasCoreSeq::from_str_inline(
-                                        read_str(i)?,
-                                    ),
-                                )
-                            })?;
+                                Ok(crate::atlas::parse_trade_core_seq(read_str(i)?))
+                            })?.flatten();
                         }
+                        LevelTradeFieldOp::GumTransaction => trade_id = Some(read_str(input)?.into()),
+                        LevelTradeFieldOp::Buyer => buyer = Some(read_str(input)?.into()),
+                        LevelTradeFieldOp::Seller => seller = Some(read_str(input)?.into()),
                         LevelTradeFieldOp::TradeType(kind) => {
                             trade_type = read_nullable(*kind, input, |i| {
                                 Ok(ArchivedTradeType::from_str_inline(read_str(i)?))
@@ -612,7 +617,10 @@ impl LevelArchivePlan {
                     side,
                     price,
                     size,
+                    trade_id,
                     trade_id_core_seq,
+                    buyer,
+                    seller,
                     batch_start,
                     trade_type,
                     taker_order_id,
@@ -640,6 +648,11 @@ fn compile_level_trade_fields(plan: &[Node], node: usize) -> Option<Vec<LevelTra
     let mut has_side = false;
     let mut has_price = false;
     let mut has_size = false;
+    // Only Gum needs the full transaction string. Other level archives
+    // continue parsing ATLAS sequence IDs in place without allocating.
+    let gum = ["buyer", "seller"].iter().all(|key| {
+        fields.iter().any(|(name, node)| name == *key && matches!(plan[*node], Node::String))
+    });
     let mut ops = Vec::with_capacity(fields.len());
     for (name, field_node) in fields {
         match name.as_str() {
@@ -664,6 +677,11 @@ fn compile_level_trade_fields(plan: &[Node], node: usize) -> Option<Vec<LevelTra
             "batchStart" if matches!(plan[*field_node], Node::Boolean) => {
                 ops.push(LevelTradeFieldOp::BatchStart)
             }
+            "tradeId" if gum && matches!(plan[*field_node], Node::String) => {
+                ops.push(LevelTradeFieldOp::GumTransaction)
+            }
+            "buyer" if gum => ops.push(LevelTradeFieldOp::Buyer),
+            "seller" if gum => ops.push(LevelTradeFieldOp::Seller),
             "tradeId" => ops.push(LevelTradeFieldOp::TradeId(compile_nullable(
                 plan,
                 *field_node,

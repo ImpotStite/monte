@@ -47,7 +47,7 @@ and OKX, and one per Databento `(dataset, schema)` subscription).
 
 | Kind | Venues | Writer | Can re-fetch the past |
 | --- | --- | --- | --- |
-| Websocket, level-based | Binance, Bitget, Bybit, CDC, Coinbase, Gate, Hyperliquid, Kraken, KuCoin, Lighter, OKX, PENDLELOB, Polymarket, QFEX, Travix, Upbit | `RotatingAvroWriter` | No: a stopped recorder leaves a gap |
+| Websocket, level-based | Binance, Bitget, Bybit, CDC, Coinbase, Gate, Gum, Hyperliquid, Kraken, KuCoin, Lighter, OKX, PENDLELOB, Polymarket, QFEX, Travix, Upbit | `RotatingAvroWriter` | No: a stopped recorder leaves a gap |
 | Websocket, level-based | HelloTrade | Its own archive writer | No |
 | Market-data API | Databento | `RotatingAvroWriter`; `databento_backfill` for history | Yes, through the historical API |
 | Market-data API, quotes only | [Pyth Pro](../venues/market-data/pyth.md) | `RotatingAvroWriter`; `pyth_backfill` for history | Yes, through the REST history API |
@@ -149,7 +149,7 @@ book.
 - **Binance (diff stream), Bitget, Bybit, CDC, Gate, Kraken, KuCoin, and
   Polymarket** recorders keep the book and write an image of it every minute
   into the event stream.
-- **Hyperliquid, non-MBO Databento (`MBP-1`, `CMBP-1`, `MBP-10`), HelloTrade,
+- **Gum, Hyperliquid, non-MBO Databento (`MBP-1`, `CMBP-1`, `MBP-10`), HelloTrade,
   PENDLELOB, QFEX, and Upbit** receive a full book snapshot on every book
   message, so every message is an image.
 - **Pyth Pro** sends one quote (best bid and ask) per feed per channel tick;
@@ -183,7 +183,13 @@ stop recorders with SIGINT and allow 60 seconds before killing them.
 
 ## Connections
 
-For live-only feeds, the recorder must exit with an error if any required
+For live-only feeds, a dropped connection can lose trades. Recorders that
+[reconnect in process](../operations/recorder-setup/README.md#reconnects)
+keep the segment open and publish and archive empty book snapshots at
+disconnect. Look for these markers when checking a segment for gaps.
+A new image restores the book. Trades lost during the gap stay missing.
+
+Other live-only recorders must exit with an error if any required
 WebSocket ends, sends a Close frame, or exceeds its silence deadline. Finalize
 the open segments so the gap is visible in their names. The service manager
 restarts the recorder.

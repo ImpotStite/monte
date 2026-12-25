@@ -97,12 +97,13 @@ pub(crate) enum FeedAgeChange {
     },
 }
 
-// These feeds publish independent trades and incremental depth. Only depth
-// establishes book freshness, and only a full image repairs a missed level.
+// These feeds publish trades independently of depth. Only depth establishes
+// book freshness, and only a full image repairs a missed level. Gum sends
+// nothing but full images, so any of its book messages does.
 fn independent_depth(instrument: &InstrumentId) -> bool {
     matches!(
         SourceExchange::from_instrument(instrument),
-        SourceExchange::Kalshi | SourceExchange::Aster
+        SourceExchange::Kalshi | SourceExchange::Aster | SourceExchange::Gum
     )
 }
 

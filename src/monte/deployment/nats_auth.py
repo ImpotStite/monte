@@ -67,6 +67,7 @@ RECORDER_NATS_VENUES: dict[str, str] = {
     "coinbase_recorder": "coinbase",
     "crystal_recorder": "crystal",
     "gate_recorder": "gate",
+    "gum_recorder": "gum",
     "hellotrade_recorder": "hellotrade",
     "hyperliquid_recorder": "hyperliquid",
     "kraken_futures_recorder": "kraken",

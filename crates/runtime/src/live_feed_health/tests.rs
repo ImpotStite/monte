@@ -932,7 +932,7 @@ fn kraken_futures_restart_gap_outlives_the_timer_until_a_snapshot() {
 
 #[test]
 fn trades_cannot_refresh_silent_depth_or_mask_an_old_join_image() {
-    for symbol in ["ASTER.BTCUSDTP", "KALSHI.TEST"] {
+    for symbol in ["ASTER.BTCUSDTP", "KALSHI.TEST", "GUM.BTCUSDCP"] {
         let id = InstrumentId::from(symbol);
         let setup = || {
             (
@@ -1150,7 +1150,7 @@ fn recorder_image_silence_deadline_uses_depth_time_on_join_and_gap_recovery() {
 
 #[test]
 fn overdue_trades_can_trip_the_stale_hold_but_only_depth_can_clear_it() {
-    for symbol in ["ASTER.BTCUSDTP", "KALSHI.TEST", "KALSHI.PERP.XRPUSDP"] {
+    for symbol in ["ASTER.BTCUSDTP", "KALSHI.TEST", "KALSHI.PERP.XRPUSDP", "GUM.BTCUSDCP"] {
         let id = InstrumentId::from(symbol);
         let mut md = MarketDataEngine::from_signal_configs(
             &[],
@@ -1234,4 +1234,30 @@ fn scalar_only_channels_on_depth_venues_refresh_and_recover_after_silence() {
             assert_eq!(health.next_silence_check_ns(), Some(ts + 30 * SECOND + 1));
         }
     }
+}
+
+#[test]
+fn gum_markets_on_one_connection_have_independent_silence_deadlines() {
+    let btc = "GUM.BTCUSDCP";
+    let eth = "GUM.ETHUSDCP";
+    let ids = [btc, eth].map(InstrumentId::from);
+    let mut md = MarketDataEngine::from_signal_configs(
+        &[], ids.clone(), &SignalRegistry::with_builtins(),
+    ).unwrap();
+    let mut health = LiveFeedHealth::new(Default::default(), &BTreeMap::new(), 10 * SECOND);
+    for (symbol, seq, at) in [(btc, 0, 1), (eth, 0, 1), (eth, 1, 25)] {
+        let ts = at * SECOND;
+        deliver_envelope(
+            &mut health, &mut md, make_meta(symbol, ts, seq, "shared"),
+            Some(snapshot_packet(symbol, ts, 0.50, 0.60)), ts,
+        );
+    }
+    health.hold_silent_feeds(&mut md, 32 * SECOND);
+    assert!(md.feed_is_stale(&ids[0]));
+    assert!(md.feed_is_valid(&ids[1]));
+    deliver_envelope(
+        &mut health, &mut md, make_meta(btc, 33 * SECOND, 1, "shared"),
+        Some(snapshot_packet(btc, 33 * SECOND, 0.51, 0.61)), 33 * SECOND,
+    );
+    assert!(ids.iter().all(|id| md.feed_is_valid(id)));
 }

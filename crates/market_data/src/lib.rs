@@ -34,6 +34,7 @@ pub mod edgex;
 pub mod funding;
 pub mod gate;
 pub mod generic_archive;
+pub mod gum;
 pub mod hellotrade;
 pub mod hyperliquid;
 pub mod instrument_list;
