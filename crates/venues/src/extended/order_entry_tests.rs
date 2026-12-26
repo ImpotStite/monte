@@ -348,7 +348,12 @@ fn handle_http(method: &str, path: &str, body: &str, state: &Arc<Mutex<FakeState
         if st.account.as_mut().is_some_and(|a| a.hide_history()) {
             return (200, json!({"status": "OK", "data": []}).to_string());
         }
-        return (200, json!({"status": "OK", "data": st.order_history}).to_string());
+        // Extended lists the newest order ID first unless asked to sort.
+        let key = if path.contains("sort=UPDATED_AT") { "updatedTime" } else { "id" };
+        let mut rows = st.order_history.clone();
+        rows.sort_by_key(|row| std::cmp::Reverse(row[key].as_u64()));
+        rows.truncate(100);
+        return (200, json!({"status": "OK", "data": rows}).to_string());
     }
     if method == "GET" && path.starts_with("/api/v1/user/orders") {
         if let Some(account) = &mut st.account {
@@ -1354,6 +1359,43 @@ fn reconnect_ignores_prior_history_recovers_missed_fill_and_reconciles_position(
         OrderEvent::Filled { timestamp: 1_700_000_001_000_000_000, internal_order_id, .. }
     ] if internal_order_id == &id1), "{evs:?}");
     assert!(venue.check_health().is_ok());
+}
+
+#[test]
+fn reconnect_finds_a_cancel_of_an_order_older_than_the_last_hundred() {
+    let server = FakeServer::start(FakeState::default());
+    let (mut venue, _) = super::live::connect_with_reconnect_limit(
+        server.config(), Duration::from_secs(3),
+    ).unwrap();
+    let id = InternalOrderId::from("old-quote");
+    venue.submit(submit_req("old-quote", Side::Buy, 46700.0, 0.001, true)).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while server.state.lock().unwrap().placed_bodies.is_empty() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ext = server.state.lock().unwrap().placed_bodies[0]["id"].clone();
+    server.push_ws(json!({"type": "ORDER", "data": {"orders": [{
+        "id": 1, "externalId": ext, "market": "BTC-USD", "status": "NEW"
+    }]}}));
+    assert!(matches!(poll_events(&mut venue, 1).as_slice(), [OrderEvent::Accepted { .. }]));
+
+    // Disconnected, the oldest order ends last.
+    server.state.lock().unwrap().order_history = (1..=101u64)
+        .map(|order| json!({
+            "id": order, "market": "BTC-USD", "status": "CANCELLED", "filledQty": "0",
+            "externalId": if order == 1 { ext.clone() } else { json!(format!("newer-{order}")) },
+            "updatedTime": 1700000000000u64 + if order == 1 { 1000 } else { order }
+        }))
+        .collect();
+    server.close_ws();
+    while server.state.lock().unwrap().dms_countdowns.len() < 2 {
+        venue.check_health().unwrap();
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(matches!(poll_events(&mut venue, 1).as_slice(),
+        [OrderEvent::Expired { internal_order_id, .. }] if internal_order_id == &id));
 }
 
 #[test]

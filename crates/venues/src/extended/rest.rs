@@ -181,9 +181,12 @@ impl RestClient {
         resp.into_data("user/orders")
     }
 
+    /// The 100 orders that ended last. By default Extended sorts by order ID.
     pub(super) async fn fetch_order_history(&self, market: &str) -> Result<Vec<WsOrder>, String> {
         let resp: ApiEnvelope<Vec<WsOrder>> = self
-            .get_json(&format!("/api/v1/user/orders/history?market={market}&limit=100"))
+            .get_json(&format!(
+                "/api/v1/user/orders/history?market={market}&sort=UPDATED_AT&limit=100"
+            ))
             .await?;
         resp.into_data("user/orders/history")
     }
