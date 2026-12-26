@@ -236,7 +236,10 @@ jobs:
         name: Check contract-related changes
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            CHANGED=$(git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD" -- contracts/ crates/venues/src/clmm/ .github/workflows/tests.yml)
+            # HEAD is GitHub's test merge of the PR into main. base.sha can be
+            # older than the main commit it merged, which would count other
+            # PRs' changes as this one's.
+            CHANGED=$(git diff --name-only HEAD^1 HEAD -- contracts/ crates/venues/src/clmm/ .github/workflows/tests.yml)
           else
             CHANGED=$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}" -- contracts/ crates/venues/src/clmm/ .github/workflows/tests.yml 2>/dev/null || echo "run")
           fi
@@ -248,6 +251,8 @@ jobs:
       - name: Install Foundry
         if: steps.changes.outputs.run == 'true'
         uses: foundry-rs/foundry-toolchain@v1
+        # Normally takes seconds; fail fast when a download hangs.
+        timeout-minutes: 2
       - name: Foundry unit, fuzz, and invariant tests
         if: steps.changes.outputs.run == 'true'
         run: forge test --root contracts --fuzz-seed 42045
