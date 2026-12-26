@@ -220,11 +220,14 @@ impl RotatingAvroWriter {
         {
             return current.segment_start_ns;
         }
-        live_segment_start_for(
+        let start_ns = live_segment_start_for(
             timestamp_ns,
             self.spec.recording_start_ns,
             self.segment_duration_ns,
-        )
+        );
+        // A finalized segment cannot be reopened, so a late row goes in the next.
+        self.last_finalized_end_ns
+            .map_or(start_ns, |end_ns| start_ns.max(end_ns))
     }
 }
 

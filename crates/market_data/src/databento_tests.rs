@@ -495,6 +495,46 @@ fn a_live_nasdaq_basic_market_publishes_only_nasdaqs_prints() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn a_record_late_for_its_window_goes_in_the_next_segment() {
+    with_symbols(
+        "databento_late_record",
+        &[json!({"raw_symbol": "SPY"})],
+        &[("SEGMENT_SECONDS", Some("60"))],
+        |root| {
+            let minute = 60_000_000_000;
+            let boundary = (now_timestamp_ns().unwrap() / minute + 2) * minute;
+            let config = Config::from_env().unwrap();
+            let mut app = App::new(config, parse_event_schema().unwrap(), None).unwrap();
+            let trade = |ts_recv_ns| DatabentoEvent {
+                ts_event_ns: ts_recv_ns,
+                ts_recv_ns,
+                ts_in_delta: None,
+                publisher_id: 95,
+                instrument_id: 7,
+                raw_symbol: "SPY".to_owned(),
+                source_sequence: None,
+                payload: DatabentoPayload::Trade {
+                    side: None,
+                    price: 500.0,
+                    size: 10.0,
+                },
+            };
+
+            app.append("SPY", trade(boundary - 2_000_000)).unwrap();
+            app.close_expired_writers(boundary).unwrap();
+            app.append("SPY", trade(boundary - 1_000_000)).unwrap();
+            app.append("SPY", trade(boundary + 1_000_000)).unwrap();
+            app.flush_live().unwrap();
+            app.close_writers().unwrap();
+
+            let files = segment_files(&root.join("market_data/db/equsm/events/SPY"));
+            let rows: Vec<usize> = files.iter().map(|f| segment_rows(f)).collect();
+            assert_eq!(rows, vec![1, 2], "{files:?}");
+        },
+    );
+}
+
 /// Nasdaq TotalView-ITCH (`XNAS.ITCH`) at `mbp-10` depth records up to 10
 /// levels per side into `xnas/dbmbp10/events`, replays the full depth snapshot,
 /// and infers unknown trade sides from the top of book.
