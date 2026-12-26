@@ -256,8 +256,8 @@ fn decode_yt_log(topics: &[String], data: &str) -> Result<Option<RawPoolLog>> {
 /// Correlate all raw logs for one Pendle pool within a single block into
 /// ordered `(PendleEvent, EventContext)` pairs.
 ///
-/// `current_py_index` deduplicates repeated identical `NewInterestIndex` logs
-/// emitted within a single transaction.
+/// `current_py_index` drops the `NewInterestIndex` logs that repeat it. At 0,
+/// the block's first one is always kept.
 pub(crate) fn correlate_pool_block_logs(
     market_address: &str,
     yt_address: &str,

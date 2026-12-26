@@ -135,7 +135,10 @@ impl OnchainReplay for PendleReplay {
     }
 }
 
-fn resolve_archived_market(root: &Path, instrument: &InstrumentId) -> Result<PendleMarket> {
+pub(super) fn resolve_archived_market(
+    root: &Path,
+    instrument: &InstrumentId,
+) -> Result<PendleMarket> {
     let chain = instrument_chain_segment(instrument).with_context(|| {
         format!("{VENUE} instrument {instrument} must have format {VENUE}.<chain_id>.<symbol>")
     })?;

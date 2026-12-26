@@ -30,6 +30,8 @@ pub(crate) struct SimulationSummary {
     pub(crate) closed_usd: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) funding_quote: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) yield_quote: Option<f64>,
     /// Gas, in quote, of the instruments the spec's `gas` lists; with it,
     /// the PnL net of it. Neither is written when the spec lists none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -239,6 +241,7 @@ fn finish_summary(
         max_drawdown: None,
         closed_usd: pnl - ending_mark_value,
         funding_quote: None,
+        yield_quote: None,
         gas_quote: None,
         pnl_after_gas: None,
         instr_stats,
@@ -278,11 +281,12 @@ pub(crate) fn final_pnl_marks(
     last_pnl_marks: Option<&BTreeMap<InstrumentId, f64>>,
     last_metrics: Option<StrategyMetrics>,
 ) -> Result<BTreeMap<InstrumentId, f64>> {
-    engine
-        .pnl_mark_values()
-        .or_else(|| last_pnl_marks.cloned())
-        .or_else(|| last_metrics.map(|metrics| fallback_valuations(engine, metrics.fair_value)))
-        .ok_or_else(|| anyhow!("strategy produced no valid PnL mark during simulation"))
+    or_last_marks(
+        engine.pnl_mark_values(),
+        engine,
+        last_pnl_marks,
+        last_metrics,
+    )
 }
 
 pub(crate) fn final_pnl_marks_from_snapshots(
@@ -291,11 +295,29 @@ pub(crate) fn final_pnl_marks_from_snapshots(
     last_pnl_marks: Option<&BTreeMap<InstrumentId, f64>>,
     last_metrics: Option<StrategyMetrics>,
 ) -> Result<BTreeMap<InstrumentId, f64>> {
-    engine
-        .pnl_mark_values_from(fair_values)
+    or_last_marks(
+        engine.pnl_mark_values_from(fair_values),
+        engine,
+        last_pnl_marks,
+        last_metrics,
+    )
+}
+
+/// `marks`, or the last ones the run had if any instrument's is invalid now.
+/// Those can predate a maturity, so what matured is still marked at what it
+/// redeems for.
+fn or_last_marks(
+    marks: Option<BTreeMap<InstrumentId, f64>>,
+    engine: &StrategyEngine,
+    last_pnl_marks: Option<&BTreeMap<InstrumentId, f64>>,
+    last_metrics: Option<StrategyMetrics>,
+) -> Result<BTreeMap<InstrumentId, f64>> {
+    let mut marks = marks
         .or_else(|| last_pnl_marks.cloned())
         .or_else(|| last_metrics.map(|metrics| fallback_valuations(engine, metrics.fair_value)))
-        .ok_or_else(|| anyhow!("strategy produced no valid PnL mark during simulation"))
+        .ok_or_else(|| anyhow!("strategy produced no valid PnL mark during simulation"))?;
+    marks.extend(engine.redemption_prices.clone());
+    Ok(marks)
 }
 
 pub(crate) fn ending_positions(engine: &StrategyEngine) -> BTreeMap<InstrumentId, f64> {

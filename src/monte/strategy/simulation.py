@@ -347,6 +347,10 @@ class StrategySimulationBatch:
     config_json: Path | None = None
     include_funding: bool = False
     funding_root: Path | None = None
+    #: Settle Pendle YT interest and PT/YT maturities, keeping
+    #: ``yield_fee_rate`` of the interest for Pendle (default 0.05).
+    include_yield: bool = False
+    yield_fee_rate: float | None = None
     include_markouts: bool = False
 
     def to_dict(self) -> JsonObject:
@@ -367,6 +371,10 @@ class StrategySimulationBatch:
             payload["include_funding"] = True
             if self.funding_root is not None:
                 payload["funding_root"] = str(self.funding_root)
+        if self.include_yield:
+            payload["include_yield"] = True
+            if self.yield_fee_rate is not None:
+                payload["yield_fee_rate"] = self.yield_fee_rate
         if self.include_markouts:
             payload["include_markouts"] = True
         _add_simulator_payload(payload, self.simulator)
@@ -487,6 +495,10 @@ class StrategySimulation:
     strategy_json: Path | None = None
     include_funding: bool = False
     funding_root: Path | None = None
+    #: Settle Pendle YT interest and PT/YT maturities, keeping
+    #: ``yield_fee_rate`` of the interest for Pendle (default 0.05).
+    include_yield: bool = False
+    yield_fee_rate: float | None = None
     include_markouts: bool = False
 
     def to_dict(self) -> JsonObject:
@@ -508,6 +520,10 @@ class StrategySimulation:
             payload["include_funding"] = True
             if self.funding_root is not None:
                 payload["funding_root"] = str(self.funding_root)
+        if self.include_yield:
+            payload["include_yield"] = True
+            if self.yield_fee_rate is not None:
+                payload["yield_fee_rate"] = self.yield_fee_rate
         if self.include_markouts:
             payload["include_markouts"] = True
         _add_simulator_payload(payload, self.simulator)

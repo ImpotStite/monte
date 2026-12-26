@@ -8,7 +8,7 @@ On-chain yield-tokenization AMM feed for Pendle V2 markets (`PendleMarketV7` and
 | **Chain & finality** | Ethereum (`1`), BNB Smart Chain (`56`), Monad (`143`), X Layer (`196`), HyperEVM (`999`), Robinhood Chain (`4663`), Base (`8453`), Plasma (`9745`), Arbitrum One (`42161`) · `default` records **finalized** blocks. With the default endpoints, only Monad can publish earlier updates on `.proposed`. |
 | **Book** | **Level** book drawn from `MarketMathCore` on a 2-tier implied-APY grid (100 × `0.5 bp` near touch + 100 × `5.0 bp` deep, ≤ 200 levels/side) with marginal telescoping prices in `accountingAsset` (`caps_book_depth: false`); two streams (`incremental` events + 1-minute `snapshot`s) |
 | **Trades vs. book** | Each instrument has its own packet. Only the packet for the traded instrument includes a `TradeUpdate` before the book update. |
-| **Per-event updates** | Yes for pool-state-moving logs: correlated `Swap`, `Mint`, `Burn`, standalone `UpdateImpliedRate`, and deduplicated `YT.NewInterestIndex` rows archive and redraw the book; minute snapshots capture `timeToExpiry` drift and dynamic `pyIndex` / router fee overrides |
+| **Per-event updates** | Yes for pool-state-moving logs: correlated `Swap`, `Mint`, `Burn`, standalone `UpdateImpliedRate`, and deduplicated `YT.NewInterestIndex` rows (every one from maturity on) archive and redraw the book; minute snapshots capture `timeToExpiry` drift and dynamic `pyIndex` / router fee overrides |
 | **Same-event correlation** | Yes in Avro and on book updates via `(blockNumber, transactionIndex)` / `transactionHash` and `logIndex` (`BlockchainAttrs`); a `Swap`'s `TradeUpdate` is paired positionally right before its `MultiLevelBookUpdate` |
 | **Venue time ⇒ distinct event** | Yes on archived block `timestampNs` (`venue_timestamp_ns` is `None` downstream) |
 | **Clock** | Following runs on `receivedTimestampNs`; backfills run on whole-second block time (`timestampNs`); `supports_venue_time`: **no** |
@@ -156,6 +156,56 @@ Each instrument has its own simulator instance, so simultaneous fills on paired
 `PT` and `YT` books in the same block do not deduct from each other's pool
 liquidity.
 
+### Yield and maturity
+
+A Yield Token (`YT`) pays its holder the interest its asset earns until
+maturity, then is worth nothing. A Principal Token (`PT`) pays no interest and
+redeems for 1 `accountingAsset` at maturity. By default a simulation counts
+neither, so a strategy that holds `YT` looks worse than it was. Set
+`include_yield=True` on a `StrategySimulation` or `StrategySimulationBatch` to
+settle both, on `PENDLE` and `PENDLELOB` instruments alike.
+
+For example, `pyIndex` goes from 1.200 to 1.206 while a strategy holds 1,000
+`YT`. The interest is `1000 * (1.206 / 1.200 - 1) = 5`, Pendle keeps 5% of
+it, and the strategy receives 4.75 in the `accountingAsset`.
+
+- **Interest.** Each archived rise of `pyIndex` in `[start_ns, end_ns)` pays
+  `position * (new / old - 1)` on the position held at that moment. The
+  summary's `yield_quote` is the total, already included in `pnl`.
+- **Pendle's fee.** A holder receives the interest minus `yield_fee_rate`,
+  default `0.05`. That is `interestFeeRate()` on the current yield contract
+  factories. Older ones charge `0.03`. A short position pays the interest in
+  full: Pendle's fee comes out of the holder's share.
+- **Maturity.** From the maturity in the instrument ID, the PnL mark is 1 for
+  `PT` and 0 for `YT`, in place of the mark signal, whose book is gone. The
+  position stays open at that mark. The contract settles `YT` on the first
+  call after maturity, so the last interest is the `pyIndex` of the first call
+  archived in the hour that follows, or the first higher one in the snapshots
+  if there is no call. `end_ns` must be later than maturity to include it.
+  The run fails if the archive holds no such call and stops before the end of
+  that hour, because the last interest is then unknown. A remote run fetches
+  data only up to `end_ns`, so set `end_ns` at least an hour after maturity.
+  Archives recorded before the recorder kept calls that leave `pyIndex`
+  unchanged can count one rise too many when it moves in steps, such as once a
+  day. Backfill the hour after maturity again to fix it.
+- **Data.** Interest is read from the market's `PENDLE` archive under
+  `market_data_root`, from its `YT` or else its `PT` directory. A `PENDLELOB`
+  archive does not store `pyIndex`, so record or
+  [backfill](../../operations/data-backfill/README.md) the same market on
+  `PENDLE`. For a remote run, also list that `PENDLE` instrument in
+  `instruments` so that it is fetched. The run fails if more than an hour
+  passes without a reading.
+
+Reward tokens and points are not counted. Interest is booked as cash when the
+index rises, so it does not itself earn interest before being claimed. On
+chain, a claim also uses the index at the exact purchase block, while a
+simulation uses the last archived one, at most 15 minutes old while the
+recorder follows the chain.
+
+Simulate with a submit latency above zero. At zero, an order sent on the same
+snapshot that shows a rise can fill before the interest is paid, and so earn
+interest it did not hold the `YT` for.
+
 ## Recording and Development
 
 Shared on-chain recorder setup: [On-chain Venue Recording](../../operations/recorder-setup/onchain.md).
@@ -204,7 +254,7 @@ Shared on-chain recorder setup: [On-chain Venue Recording](../../operations/reco
   Public endpoints that prune historical state ahead of `finalized` (such as Ethereum or Robinhood Chain) require pointing `<CHAIN>_RPC_URL` at an archive RPC for `pendle_recorder` seeding, verification, and backfills.
 
 ::: details Avro schemas
-- **`crates/market_data/schemas/pendle_pool_event.avsc` (`PendlePoolEvent`):** correlated `Swap`, `Mint`, `Burn`, standalone `UpdateImpliedRate`, and deduplicated `NewInterestIndex` rows carrying `timestampNs`, `blockNumber`, `transactionIndex`, `logIndex`, `transactionHash`, `eventType`, addresses (`caller`, `receiver`), raw integer amounts as decimal strings (`netPtAmount`, `netSyAmount`, `netLpAmount`, `netSyFee`, `netSyToReserve`), `lastLnImpliedRate`, `pyIndex`, `isYtTrade`, and `receivedTimestampNs`.
+- **`crates/market_data/schemas/pendle_pool_event.avsc` (`PendlePoolEvent`):** correlated `Swap`, `Mint`, `Burn`, standalone `UpdateImpliedRate`, and `NewInterestIndex` rows (only when the index moves before maturity) carrying `timestampNs`, `blockNumber`, `transactionIndex`, `logIndex`, `transactionHash`, `eventType`, addresses (`caller`, `receiver`), raw integer amounts as decimal strings (`netPtAmount`, `netSyAmount`, `netLpAmount`, `netSyFee`, `netSyToReserve`), `lastLnImpliedRate`, `pyIndex`, `isYtTrade`, and `receivedTimestampNs`.
 - **`crates/market_data/schemas/pendle_pool_snapshot.avsc` (`PendlePoolSnapshot`):** `snapshotTimestampNs`, `blockNumber`, `blockHash`, `totalPt`, `totalSy`, `totalLp`, `scalarRoot`, `lnFeeRateRoot`, `lastLnImpliedRate`, `pyIndex`, `expiry`, and `reserveFeePercent`.
 :::
 

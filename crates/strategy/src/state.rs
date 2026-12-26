@@ -65,6 +65,9 @@ pub struct StrategyState {
     /// received, negative when paid. Kept apart from `quote_pnl` so fill
     /// quote still reconciles with the fills; PnL counts both.
     pub funding_quote: f64,
+    /// Interest settled on Pendle yield tokens (`YT`), in quote: positive when
+    /// received, negative when paid. PnL counts it, as it does funding.
+    pub yield_quote: f64,
     pub starting_position_fair_value: f64,
     pub starting_position_value: f64,
     pub launch_fair_value_initialized: bool,
@@ -126,6 +129,7 @@ impl StrategyState {
         Self {
             quote_pnl: 0.0,
             funding_quote: 0.0,
+            yield_quote: 0.0,
             starting_position_fair_value: initial_fair_value,
             starting_position_value,
             launch_fair_value_initialized: true,
@@ -143,6 +147,7 @@ impl StrategyState {
         Self {
             quote_pnl: 0.0,
             funding_quote: 0.0,
+            yield_quote: 0.0,
             starting_position_fair_value: 0.0,
             starting_position_value: 0.0,
             launch_fair_value_initialized: false,
@@ -170,7 +175,8 @@ impl StrategyState {
         if !self.launch_fair_value_initialized {
             return 0.0;
         }
-        self.quote_pnl + self.funding_quote + position_value - self.starting_position_value
+        self.quote_pnl + self.funding_quote + self.yield_quote + position_value
+            - self.starting_position_value
     }
 
     pub fn mark_to_position_value_at(
@@ -185,7 +191,8 @@ impl StrategyState {
         } else {
             starting_position_value
         };
-        let pnl = self.quote_pnl + self.funding_quote + position_value - candidate_starting_value;
+        let pnl = self.quote_pnl + self.funding_quote + self.yield_quote + position_value
+            - candidate_starting_value;
         if !representative_fair_value.is_finite()
             || !position_value.is_finite()
             || !starting_position_value.is_finite()
@@ -299,6 +306,12 @@ impl StrategyState {
     /// counts in PnL, and so in the drawdown modes, from the next mark.
     pub fn apply_funding(&mut self, funding_quote: f64) {
         self.funding_quote += funding_quote;
+    }
+
+    /// Apply interest settled on a yield token, in quote, as
+    /// [`Self::apply_funding`] does a funding payment.
+    pub fn apply_yield(&mut self, yield_quote: f64) {
+        self.yield_quote += yield_quote;
     }
 
     pub fn reset_to_normal(&mut self) {
