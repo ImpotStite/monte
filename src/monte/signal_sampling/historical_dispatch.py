@@ -14,6 +14,7 @@ from typing import Any
 from monte.market_data.colo import colo_root, require_colo
 from monte.market_data.venue_names import canonical_instrument_id, persisted_venue
 from monte._config import optional_str as _optional_str
+from monte._hashing import canonical_json_digest
 from monte._subprocess import DEFAULT_SERVICE_USER, as_service_user, validate_service_user
 
 JsonObject = dict[str, Any]
@@ -192,7 +193,17 @@ def build_signal_sampling_plan(
         parse_timestamp_ns(spec["init_ts"]) if spec.get("init_ts") is not None else None
     )
     lookback_ns = init_lookback_seconds * NS_PER_SECOND
-    job_id = job_id or _default_job_id("signal-sampling", instrument, start_ns, end_ns)
+    job_id = job_id or _default_job_id(
+        "signal-sampling",
+        instrument,
+        start_ns,
+        end_ns,
+        {
+            "spec": spec,
+            "init_lookback_seconds": init_lookback_seconds,
+            "colo": config.colo,
+        },
+    )
 
     counts_by_server = {server.name: 0 for server in config.servers}
     shards: list[DispatchShard] = []
@@ -725,9 +736,13 @@ def _signal_sampling_argv(
     ]
 
 
-def _default_job_id(kind: str, instrument: str, start_ns: int, end_ns: int) -> str:
+def _default_job_id(
+    kind: str, instrument: str, start_ns: int, end_ns: int, inputs: JsonObject
+) -> str:
+    """Name the job's output folder, which a job with the same name overwrites."""
     safe_instrument = re.sub(r"[^A-Za-z0-9_.-]+", "_", instrument).lower()
-    return f"{kind}-{safe_instrument}-{start_ns}-{end_ns}"
+    digest = canonical_json_digest(inputs, 15)
+    return f"{kind}-{safe_instrument}-{start_ns}-{end_ns}-{digest}"
 
 
 if __name__ == "__main__":
