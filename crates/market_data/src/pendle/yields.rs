@@ -24,6 +24,10 @@ use std::path::Path;
 /// covered. The recorder and its backfills store one every minute.
 const MAX_INDEX_GAP_NS: i64 = 3_600_000_000_000;
 
+/// How close to the end of the hour after maturity the readings must come to
+/// show that no call settled in it. Snapshots are a minute apart.
+const SETTLEMENT_END_SLACK_NS: i64 = 300_000_000_000;
+
 /// One archived `pyIndex`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Reading {
@@ -119,6 +123,7 @@ fn interest_between(
         end_ns.min(maturity.saturating_add(MAX_INDEX_GAP_NS)),
     )?;
     if maturity < end_ns {
+        ensure_settlement_known(&readings, maturity)?;
         readings = settle_at_maturity(readings, maturity);
     }
     index_rises(readings, start_ns)
@@ -222,6 +227,25 @@ fn ensure_covered(readings: &[Reading], start_ns: i64, end_ns: i64) -> Result<()
         covered = reading.at;
     }
     ensure_no_gap(covered, end_ns)
+}
+
+/// Check that `readings` (oldest first) hold the call that settled the last
+/// interest, or cover the hour after `maturity` it was looked for in. An
+/// archive fetched for a run that ends sooner can stop before that call.
+fn ensure_settlement_known(readings: &[Reading], maturity: i64) -> Result<()> {
+    let settled = readings
+        .iter()
+        .any(|reading| reading.call && reading.block >= maturity);
+    let until = maturity.saturating_add(MAX_INDEX_GAP_NS);
+    ensure!(
+        settled
+            || readings
+                .last()
+                .is_some_and(|last| last.at >= until - SETTLEMENT_END_SLACK_NS),
+        "no index call after maturity {maturity}, and the readings stop before {until}. \
+         The last interest is unknown: fetch the archive up to there, or end the run at maturity"
+    );
+    Ok(())
 }
 
 fn ensure_no_gap(from: i64, to: i64) -> Result<()> {
@@ -380,6 +404,7 @@ mod tests {
             // The first higher index after maturity is the last YT earns.
             (maturity + 180 * second, ONE * 1206 / 1000),
             (maturity + 360 * second, ONE * 13 / 10),
+            (maturity + 3540 * second, ONE * 13 / 10),
         ] {
             let pool = PendlePoolState {
                 py_index,
@@ -423,7 +448,40 @@ mod tests {
         let minute = HOUR / 60;
         let readings = at(&[0, 10 * minute, 115 * minute]);
         assert!(interest_between(readings, 0, 2 * HOUR, HOUR).is_err());
-        let readings = at(&[0, 10 * minute, 65 * minute]);
+        let readings = at(&[0, 10 * minute, 65 * minute, 119 * minute]);
         assert!(interest_between(readings, 0, 2 * HOUR, HOUR).is_ok());
+    }
+
+    /// A run that ends just after maturity can be given an archive that stops
+    /// before the call that settles the last interest.
+    #[test]
+    fn an_archive_that_stops_before_the_settling_call_is_an_error() {
+        let minute = HOUR / 60;
+        let end = HOUR + minute;
+        let until = |last: i64| {
+            let times = (0..=last).map(|i| (i * minute, ONE));
+            snapshots(&times.collect::<Vec<_>>())
+        };
+        for last in [59, 61, 75, 114] {
+            for end in [end, 24 * HOUR] {
+                let result = interest_between(until(last), 0, end, HOUR);
+                assert!(result.is_err(), "stops at minute {last}");
+            }
+        }
+        // The whole hour without a call: nothing more was earned.
+        assert!(interest_between(until(119), 0, end, HOUR).unwrap().is_empty());
+        // With the call, the rest of the hour does not matter.
+        let mut readings = until(75);
+        readings.push(Reading {
+            at: 75 * minute + 1,
+            block: 75 * minute,
+            index: ONE * 1005 / 1000,
+            call: true,
+        });
+        let rises = interest_between(readings, 0, end, HOUR).unwrap();
+        assert_eq!(rises.len(), 1);
+        assert_eq!(rises[0].0, HOUR as u64);
+        // A run that ends by maturity does not settle.
+        assert!(interest_between(until(59), 0, HOUR, HOUR).is_ok());
     }
 }

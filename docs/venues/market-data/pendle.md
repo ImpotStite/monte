@@ -182,6 +182,9 @@ it, and the strategy receives 4.75 in the `accountingAsset`.
   call after maturity, so the last interest is the `pyIndex` of the first call
   archived in the hour that follows, or the first higher one in the snapshots
   if there is no call. `end_ns` must be later than maturity to include it.
+  The run fails if the archive holds no such call and stops before the end of
+  that hour, because the last interest is then unknown. A remote run fetches
+  data only up to `end_ns`, so set `end_ns` at least an hour after maturity.
   Archives recorded before the recorder kept calls that leave `pyIndex`
   unchanged can count one rise too many when it moves in steps, such as once a
   day. Backfill the hour after maturity again to fix it.
