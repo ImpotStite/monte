@@ -1,7 +1,7 @@
 //! In-place replacements keep one exchange order and cumulative fill history.
 //! During the round trip both strategy IDs block recovery. The exchange's
 //! decision determines which ID owns subsequent executions.
-use super::{Id, LiveLedger, LiveOrder, OrderState};
+use super::{Execution, Id, LiveLedger, LiveOrder, OrderState};
 use crate::worker::{Stamp, VenueEvent};
 use monte_execution::{ExecutionError, OrderEvent, RejectReason};
 
@@ -23,6 +23,20 @@ impl Amend {
 // Some adapters retain both strategy records after a replacement. Move
 // cumulative exchange evidence only when ownership has been established.
 impl LiveOrder {
+    /// Apply a trade on the order as it was before an amendment still in
+    /// flight. It belongs to this order whatever the answer.
+    pub(crate) fn execute_before_amend(
+        &mut self,
+        client: &str,
+        fill: Execution,
+        events: &mut Vec<VenueEvent>,
+    ) -> Result<(), ExecutionError> {
+        let total = self.amend_total.take();
+        let applied = self.execute(client, fill, events);
+        self.amend_total = total;
+        applied
+    }
+
     pub(crate) fn supersede(
         &mut self,
         child: &mut Self,

@@ -4,9 +4,9 @@
 //! 2. Reconnect, log in, and resubscribe to `orders`, retrying with backoff up
 //!    to `limits.reconnect` while rejecting any incoming commands as `Reconnecting`.
 //! 3. Cancel every open order via REST `cancel-batch-orders`.
-//! 4. Poll `GET /api/v5/trade/order` (reconciling `Accepted` and any accepted
-//!    amend *before* applying fills) and `GET /api/v5/trade/fills` for each
-//!    open order until all are settled.
+//! 4. Poll `GET /api/v5/trade/order` and `GET /api/v5/trade/fills` for each
+//!    open order until all are settled, reconciling `Accepted` and any accepted
+//!    amend before the fills that follow it.
 //! 5. Confirm the account's position (perps) or base balance (spot) matches
 //!    what the counted fills add up to; any mismatch is fatal.
 //! 6. Re-arm OKX's `cancel-all-after` dead-man switch before resuming trading.
@@ -154,13 +154,21 @@ impl Session {
             };
             let mut order_events = Vec::new();
             if let Some(ref item) = status {
-                // Reconcile `Accepted` and any accepted amend (`sz` or `px`) BEFORE
-                // applying missed fills.
+                let fills = match item["ordId"].as_str().filter(|s| !s.is_empty()) {
+                    Some(ord_id) => match self.rest.fills_for_order(inst_id, ord_id).await {
+                        Ok(fills) => Some(fills),
+                        Err(error) => {
+                            eprintln!("OKX recovery fills {ord_id}: {error}");
+                            None
+                        }
+                    },
+                    None => None,
+                };
                 self.orders
-                    .apply_status(
+                    .settle_order(
                         &cl_ord_id,
                         item,
-                        crate::okx::orders::Source::Snapshot,
+                        fills.as_deref(),
                         now_timestamp_ns(),
                         &mut order_events,
                     )
@@ -168,28 +176,6 @@ impl Session {
                         error: e,
                         connected: true,
                     })?;
-                if self.orders.awaiting_amend(&cl_ord_id) {
-                    self.output.emit_all(order_events);
-                    continue;
-                }
-                if let Some(ord_id) = item["ordId"].as_str().filter(|s| !s.is_empty()) {
-                    let fills = match self.rest.fills_for_order(inst_id, ord_id).await {
-                        Ok(fills) => fills,
-                        Err(error) => {
-                            if !order_events.is_empty() {
-                                self.output.emit_all(order_events);
-                            }
-                            eprintln!("OKX recovery fills {ord_id}: {error}");
-                            continue;
-                        }
-                    };
-                    self.orders
-                        .settle_fills(&cl_ord_id, &fills, now_timestamp_ns(), &mut order_events)
-                        .map_err(|e| SessionEnd::Fatal {
-                            error: e,
-                            connected: true,
-                        })?;
-                }
             }
             if !order_events.is_empty() {
                 self.output.emit_all(order_events);

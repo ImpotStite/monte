@@ -794,7 +794,7 @@ impl OkxOrders {
             "T" => FillLiquidity::Aggressive,
             _ => FillLiquidity::Unknown,
         };
-        order.live.execute(
+        order.live.execute_before_amend(
             cl_ord_id,
             Execution {
                 id: trade_id.to_owned(),

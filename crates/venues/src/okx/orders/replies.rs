@@ -358,6 +358,16 @@ impl OkxOrders {
     ) -> Result<(), ExecutionError> {
         let order = self.orders.get_mut(cl_ord_id).unwrap();
         let amend = order.pending_amend.as_ref().unwrap();
+        // Amended to no more than its filled size, the order ended.
+        if order
+            .live
+            .amend_total()
+            .is_some_and(|total| total <= order.live.executed())
+        {
+            let req_id = amend.req_id.clone();
+            self.reject_amend(cl_ord_id, &req_id, RejectReason::ReplacedOrderGone, at, events);
+            return Ok(());
+        }
         let parent_id = order.live.id().clone();
         self.ledger
             .accept_amend(&mut order.live, &amend.change, cl_ord_id, at, events)?;
@@ -422,11 +432,13 @@ impl OkxOrders {
         }
 
         let cl_ord_id = item["clOrdId"].as_str().unwrap_or("");
+        let before_amend = self.before_amend(cl_ord_id, item);
         self.apply_status(cl_ord_id, item, super::Source::Push, now, events)?;
-        if self.awaiting_amend(cl_ord_id) {
+        if !self.awaiting_amend(cl_ord_id) {
+            self.retry_deferred_cancel(cl_ord_id);
+        } else if !before_amend {
             return Ok(());
         }
-        self.retry_deferred_cancel(cl_ord_id);
 
         // Apply any incremental fill carried on this push.
         let trade_id = item["tradeId"].as_str().unwrap_or("");
@@ -448,6 +460,15 @@ impl OkxOrders {
                 cl_ord_id, trade_id, side, fill_px, fill_sz, fill_fee, fee_ccy, exec_type, fill_at,
                 events,
             )?;
+        }
+        // Recovery finds a fill this push leaves out in the trade history.
+        if before_amend
+            && self
+                .orders
+                .get(cl_ord_id)
+                .is_some_and(|order| order.live.reported() > order.live.executed())
+        {
+            self.needs_recovery = Some(format!("OKX unresolved amendment {cl_ord_id}"));
         }
 
         Ok(())

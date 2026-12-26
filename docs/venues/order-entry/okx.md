@@ -46,7 +46,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 ## Fills and Fees
 
 - **Acceptance:** plain `limit` accepts on `batch-orders` reply (`sCode: "0"`) or first `orders` push (recording `ordId`). `post_only` and `ioc` wait for the `orders` push so crossing `post_only` orders reject cleanly without a spurious `Accepted`.
-- **Fills:** from `orders` WS channel (and `GET /api/v5/trade/fills` on recovery), deduplicated by `tradeId`. `execType` `"M"` → `Passive`, `"T"` → `Aggressive`.
+- **Fills:** from `orders` WS channel (and `GET /api/v5/trade/fills` on recovery), deduplicated by `tradeId`. While an amend is in flight, a fill reported at the old price is the parent's. `execType` `"M"` → `Passive`, `"T"` → `Aggressive`.
 - **Fees:** negated from `fillFee` / `fee` (OKX reports paid fees as negative, rebates as positive). Spot buy fees charged in base currency (`fillFeeCcy == base`) convert via `-raw_fee * fill_price`. `maker_fee_bps` and `taker_fee_bps` are refused.
 
 ## Position and Margin
