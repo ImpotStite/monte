@@ -34,7 +34,7 @@ recorder.
 | [Kraken](kraken.md) | CEX | London (Equinix) | Levels (diffs) | Trades lead | Yes ([Tardis](tardis.md)) | Yes (Levels) | [Yes](../order-entry/kraken.md) |
 | [Kraken Futures](kraken-futures.md) | CEX | Unverified | Levels (diffs) | Mixed | No | Yes (Levels) | [Yes](../order-entry/kraken-futures.md) |
 | [KuCoin](kucoin.md) | CEX | Tokyo (AWS `ap-northeast-1`) | Levels (diffs) | No local cleaning | Yes ([Tardis](tardis.md)) | Yes (Levels) | No |
-| [Lighter](lighter.md) | Lighter | Tokyo | Levels (diffs) | Trades lead | Yes ([Tardis](tardis.md)) | Yes (Levels) | [Yes](../order-entry/lighter.md) |
+| [Lighter](lighter.md) | Lighter | Tokyo | Levels (diffs + BBO) | Book leads | Yes ([Tardis](tardis.md)) | Yes (Levels) | [Yes](../order-entry/lighter.md) |
 | [OKX](okx.md) | CEX | Tokyo (AWS `ap-northeast-1`) | Levels (diffs) | Trades lead | Yes ([Tardis](tardis.md)) | Yes (Levels) | [Yes](../order-entry/okx.md) |
 | [Pendle V2 AMM (PENDLE)](pendle.md) | many | N/A | Levels (AMM curve) | Atomic | Yes (RPC) | Yes (PendleAmm, IOC only) | No |
 | [Pendle LOB](pendle-lob.md) | Off-chain (many) | N/A | Levels (images) | No local cleaning | Live-only | Yes (PendleLob) | No |

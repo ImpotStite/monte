@@ -6,13 +6,13 @@ Live-only full-book delta and trade feed for Lighter perpetual and spot markets.
 | --- | --- |
 | **Products & IDs** | Perpetuals (`LIGHTER.MONUSDCP`) and spot (`LIGHTER.WEETHUSDC`), addressed by numeric `market_index` |
 | **Book** | One full venue snapshot on subscribe (`subscribed/order_book`), then changed aggregate levels (`update/order_book`) arbitrated with per-nonce `ticker/{market_index}` BBO updates; capped at `max_book_depth_bps` (200 bps default) |
-| **Trades vs. book** | **Trades lead** (within ~143 ms on BTC) — the Engine applies each trade to the book on arrival |
+| **Trades vs. book** | **Book leads** (`ticker` showed 84% of 1,390 trades first on 2026-12-26, by at most 13.7 ms in that sample) — the Engine does not subtract trades from the book |
 | **Per-event updates** | **Yes for BBO and trades; no for deeper book** — `ticker` fires per matching-engine `nonce` on every BBO change, `trade` emits one row per fill, and `order_book` batches full-depth deltas every ~50 ms across `[begin_nonce, nonce]`. |
-| **Same-event correlation** | **Yes for trade vs. trade and book vs. book; no for book vs. trade** — trades archive `askOrderId`, `bidOrderId`, `askAccountId`, `bidAccountId`, and `txHash` (linking fills from the same aggressive taker order); `ticker` and `order_book` share `nonce` in `sourceSequence` (with `beginNonce` archived on `order_book`); trades do not carry book `nonce`. |
+| **Same-event correlation** | **Yes for trade vs. trade and book vs. book; no for book vs. trade** — trades archive `askOrderId`, `bidOrderId`, `askAccountId`, `bidAccountId`, and `txHash` (linking fills from the same aggressive taker order); `ticker` and `order_book` share `nonce` in `sourceSequence` (with `beginNonce` archived on `order_book`); Lighter also sends the `nonce` on each trade message, but the recorder does not archive it yet. |
 | **Venue time ⇒ distinct event** | **No** — 50 ms `order_book` deltas (`last_updated_at`) lag trades (`transaction_time`), both can fall back to message/receive time, and some trades carry timestamps seconds before arrival. |
 | **Clock** | Replay on receive time; venue timestamps and `nonce`/trade ID preserved (`supports_venue_time`: **yes**) |
 | **Seeding & backfill** | No minute book snapshots — late joiners seed after 30 level updates; **live-only** (no backfill) |
-| **Simulation & trading** | `Levels` queue model (level changes, trades first, 0 book lead) · [Lighter Order Entry](../order-entry/lighter.md) *(perps only)* |
+| **Simulation & trading** | `Levels` queue model (level changes, 15 ms book lead) · [Lighter Order Entry](../order-entry/lighter.md) *(perps only)* |
 | **Units** | Base units (markets with size `multiplier != 1` are refused; no `instrument-metadata.json` entry needed) |
 | **Config hot-reload** | Yes — editing `MARKET_DATA_RECORDED_INSTRUMENTS` adds new markets without a restart |
 | **Tardis support** | [Yes](tardis.md) |
@@ -48,8 +48,7 @@ Live-only full-book delta and trade feed for Lighter perpetual and spot markets.
 - **Trade order.** Lighter can send trades newest first. Avro and NATS keep the exchange order, with the regular trade array followed by the liquidation array. The live and replay parsers combine both arrays from one message and apply trades by increasing numeric trade ID. For example, regular trades 14 and 12 with liquidation 13 reach the Engine as 12, 13, 14. The last trade price then reflects trade 14.
 - **Message boundaries.** One socket read can contain several messages. Avro marks the first retained trade of each message with `batchStart`. NATS separates adjacent messages with `RowBoundary`. A packet still triggers one strategy cycle. For older captures without markers, the parsers order consecutive identified trades within one receive time, which can include several messages. Book updates and trades without IDs stay in place and end the group.
 - **Deleveraging records:** forced off-book position unwinds during insolvencies arrive at a zero price. They are archived, but the normalizer drops any trade without a positive price and size so replay and the live stream agree; see [Trades](../../architecture/venue-book-messages.md#trades).
-- **Trades lead the book:** 2,589 of 2,592 matched BTC trades arrived before the book change that showed them (the change within 143 ms). On MON, the change often arrives in the same packet or within a few milliseconds; see [Handling Leading Trades](../../analysis/leading-trades.md).
-- **Engine adjustment:** the Engine applies each trade to the book as it arrives; see [Adjusting Books for Trades](../../concepts/market-data.md#adjusting-books-for-trades).
+- **The book leads:** `ticker` shows most trades before they arrive, so the Engine does not subtract them again. Monte's own recordings from before 2026-12-13 have no `ticker`, and trades led by up to 143 ms on BTC. Set `trades_lead_the_book: true` in `feed_settings` to replay them. This changes only the Engine's book: the simulator keeps its 15 ms book lead. The setting covers a whole run, so split a date range that spans 2026-12-13 into two runs. [Tardis](tardis.md) recordings can include `ticker` before that date. See [Handling Leading Trades](../../analysis/leading-trades.md#lighter-exact-batch-examples).
 
 ### Clock and latency
 
@@ -70,9 +69,10 @@ Live-only full-book delta and trade feed for Lighter perpetual and spot markets.
 The simulator can match on receive time and on [venue time](../../concepts/execution-and-simulator-semantics.md#venue-time).
 
 The [`Levels`](../../concepts/simulator-fill-model/level-venues.md) queue model uses
-a book lead of 0 ms. A resting order joins behind displayed size. Trades at its
-price consume that estimate first. The model expects trades first and treats
-unexplained book reductions as cancels, estimating how much canceled size was ahead.
+a book lead of 15 ms. A resting order joins behind displayed size. Trades at its
+price consume that estimate first. The model treats unexplained book reductions as
+cancels, estimating how much canceled size was ahead. A trade within the lead that
+explains the reduction replaces that estimate.
 
 A crossing book update alone cannot fill an order with a pending cancel or modify. A
 trade still can. The first batch may include prints older than the initial snapshot.

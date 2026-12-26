@@ -23,7 +23,7 @@ refresh immediately from the cleaned `Feed`.
 - **Enable** local leading-trade handling for `BINANCE`, `BITGET` (see
   [Bitget](../venues/market-data/bitget.md#trades-and-book-alignment)),
   `BULLET` (see [Bullet](#bullet)), `BYBIT`,
-  `LIGHTER`, and `OKX`, where trades often lead the next matching book
+  and `OKX`, where trades often lead the next matching book
   reduction, and for `HELLOTRADE`, measured separately on BTC (see
   [HelloTrade](#hellotrade)), `KRAKEN`, measured on each of USDC/USD,
   BTC/USD and ETH/USD (see [Kraken](#kraken)), `CDC`, measured on BTC spot
@@ -43,7 +43,8 @@ refresh immediately from the cleaned `Feed`.
   `GUM` (see [Gum Perps](../venues/market-data/gum.md#trades-and-book-alignment)),
   `HYPERLIQUID`, `KUCOIN` (see
   [KuCoin](../venues/market-data/kucoin.md#trades-and-book-alignment)),
-  `PENDLELOB` (see
+  `LIGHTER` since its `ticker` stream shows most trades first (see
+  [Lighter](#lighter-exact-batch-examples)), `PENDLELOB` (see
   [Pendle Limit Order Book](../venues/market-data/pendle-lob.md#trades-and-book-alignment)),
   `PHOENIX` (live `trades` arrive ~378–428 ms before the ~500 ms `l2Book` image
   that reflects them across 8,690 measured trades on 2026-12-22; see
@@ -197,8 +198,17 @@ Current replay multiplies MON swap quantities by 10 to obtain MON units.
 
 ### Lighter Exact-Batch Examples
 
-`LIGHTER.MONUSDCP` examples from 2026-06-23. Lighter often emits the relevant
-book update in the same timestamped packet or within a few milliseconds.
+Recordings since 2026-12-13 merge the `ticker` stream, which usually shows a
+fill before its trade arrives. In two to four minutes of each of seven
+perpetuals on 2026-12-26, 1,164 of 1,390 trades came after the drop of their
+level (723 in the same socket read, p90 3.3 ms, at most 13.7 ms). Another 167
+came just before it in the same read. Subtracting a trade again left the wrong
+best bid or ask until that level next changed, up to 20 s in a quiet market, so
+`SourceExchange::trades_lead_the_book` is `false` for `LIGHTER`.
+
+The examples below, from `LIGHTER.MONUSDCP` on 2026-06-23, predate `ticker`.
+Lighter often emitted the relevant book update in the same timestamped packet or
+within a few milliseconds.
 
 ```text
 1) asks 0.020110, book 15:32:36.203, 192756.5 -> 192756.4

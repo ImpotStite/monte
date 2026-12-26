@@ -76,7 +76,7 @@ fn main() -> Result<()> {
         })
     });
     // Keep in sync with monte.market_data.quality.VERSION.
-    result["version"] = json!(7);
+    result["version"] = json!(8);
     println!("{result}");
     Ok(())
 }

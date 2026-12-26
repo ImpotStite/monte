@@ -2184,7 +2184,7 @@ fn level_trade(
 
 /// A bid for 2 at 100 behind 5, on a book of a bid at 100 and an ask at 101.
 fn bid_behind_five(instrument: &str) -> OrderBookExchangeSimulator {
-    let mut simulator = level_simulator(instrument);
+    let mut simulator = OrderBookExchangeSimulator::new(instrument, explicit_latencies(0, 0, 0));
     level_changes(
         &mut simulator,
         MS,
@@ -2201,7 +2201,12 @@ fn bid_behind_five(instrument: &str) -> OrderBookExchangeSimulator {
 
 #[test]
 fn level_deltas_count_each_trade_once_in_either_arrival_order() {
-    for instrument in ["ATLAS.BTCUSDTP", "ATLAS.ZROUSDT", "KUCOIN.BTCUSDTP"] {
+    for instrument in [
+        "ATLAS.BTCUSDTP",
+        "ATLAS.ZROUSDT",
+        "KUCOIN.BTCUSDTP",
+        "LIGHTER.BTCUSDCP",
+    ] {
         let mut simulator = bid_behind_five(instrument);
         // BBO shows two gone before the print.
         level_changes(&mut simulator, 3 * MS, &[(Side::Buy, 100.0, 3.0)]);
@@ -7408,6 +7413,7 @@ fn special_queue_models_and_book_leading_feeds_keep_private_depth() {
         "KALSHI.TEST",
         "COINBASE.BTCUSD",
         "GATE.BTCUSDT",
+        "LIGHTER.BTCUSDCP",
         "UNIV3.WETHUSDC",
         "KURU2.MONUSDC",
     ] {
@@ -7419,7 +7425,6 @@ fn special_queue_models_and_book_leading_feeds_keep_private_depth() {
 #[test]
 fn shared_level_books_match_independent_replay() {
     for instrument in [
-        "LIGHTER.BTCUSDCP",
         "TRAVIX.BTCUSDCP",
         "EDGEX.BTCUSDCP",
         "KUCOIN.BTCUSDT",

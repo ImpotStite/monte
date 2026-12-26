@@ -28,6 +28,11 @@
       "instrument": "LIGHTER.BTCUSDCP"
     }
   ],
+  "feed_settings": {
+    "LIGHTER.BTCUSDCP": {
+      "trades_lead_the_book": true
+    }
+  },
   "pnl_monitor_params": {
     "drawdown_reduce": 50,
     "drawdown_shutdown": 100,

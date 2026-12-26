@@ -526,7 +526,7 @@ depth as positive book OFI, double-counting `TradePacketAccumulatorImpulse`.
 Venues also deliver trades and book updates in different orders (see
 [Handling Leading Trades](../analysis/leading-trades.md)):
 
-1. **Leading-trade venues (`BINANCE`, `BYBIT`, `OKX`, `LIGHTER`, `KRAKEN`):**
+1. **Leading-trade venues (`BINANCE`, `BYBIT`, `OKX`, `KRAKEN`):**
    `MarketDataEngine` runs `Feed::apply_trade_impact` before
    `on_trade_update`, fires a synthetic book callback (`is_synthetic = true`),
    and 5–80 ms later the venue sends the real book update showing the same
@@ -534,8 +534,8 @@ Venues also deliver trades and book updates in different orders (see
 2. **Order-by-order venues (`KURU2`, `CRYSTAL`):** a
    `TradeOrderUpdate` runs `on_book_update` (removing the filled order) and
    `on_trade_update` in the same packet.
-3. **Non-leading-trade aggregate venues (`COINBASE`):** `apply_trade_impact`
-   is off; book updates and trade prints arrive independently.
+3. **Non-leading-trade aggregate venues (`COINBASE`, `LIGHTER`):**
+   `apply_trade_impact` is off; book updates and trade prints arrive independently.
 
 Blindly subtracting `trade_ofi` in `on_trade_update` while ignoring synthetic
 book callbacks double-subtracts trades on leading-trade venues. Instead,

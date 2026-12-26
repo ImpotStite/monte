@@ -38,7 +38,7 @@ than deeper prices. See `QueueModel::for_instrument` in
 | [Kalshi](../../venues/market-data/kalshi.md) (Event, Perp) | Changes | Unmeasured | 5 ms provisional |
 | Kraken (spot) | Changes | Trades first | none |
 | Kraken Futures | Changes | Mixed, book leads by up to 52.314 ms | 53 ms |
-| Lighter | Changes | Trades first | none |
+| Lighter | Changes (50 ms full + per-nonce BBO) | Book usually first | 15 ms |
 | OKX (spot, swap) | Changes every 100 ms | Trades first | none |
 | Pendle LOB | Full APY-keyed limit-order images (~5 s) | Unmeasured | none (provisional) |
 | Polymarket (prediction market) | Changes (`price_change`) + post-match `book` | Book first (90–95% of trades, p50 21.6 ms, p90 39.5 ms) | 50 ms |
@@ -215,8 +215,11 @@ cancel risk came from the busiest hour, 14:00 UTC.
 
 ### Lighter
 
-- **Trades first.** 2,589 of 2,592 matched BTC trades came first, their
-  changes within 143 ms.
+- **Book first since 2026-12-13,** when the recorder began merging `ticker`.
+  In two to four minutes of each of seven perpetuals on 2026-12-26, 1,164 of
+  1,390 trades came after the drop of their level, by up to 13.7 ms.
+- **Trades first before that.** 2,589 of 2,592 matched BTC trades came first,
+  their changes within 143 ms.
 
 ### Extended
 

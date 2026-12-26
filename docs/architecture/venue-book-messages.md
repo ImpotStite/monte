@@ -103,7 +103,7 @@ Details the table has no room for:
 
   [Binance Market Data](../venues/market-data/binance.md) lists every Binance field
   and what the recorder does with it.
-- On Binance, Bybit, HelloTrade, Kraken, Lighter, and OKX, a trade often
+- On Binance, Bybit, HelloTrade, Kraken, and OKX, a trade often
   reaches replay in the same packet as, or just before, the book update it
   causes, so the feed applies the trade to its own book; see
   [Adjusting Books for Trades](../concepts/market-data.md#adjusting-books-for-trades).

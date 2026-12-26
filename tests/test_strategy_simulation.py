@@ -2679,7 +2679,7 @@ class StrategySimulationTests(unittest.TestCase):
 
 
     def test_lighter_btcusdcp_simulation_matches_fixtures(self) -> None:
-        """LIGHTER.BTCUSDCP, a level venue that sends changes after its
+        """LIGHTER.BTCUSDCP before `ticker`, when it sent changes after its
         trades. Its trades are often 0.0002 BTC, so a taker sweeping levels
         fills our quotes in parts: 22 fills, 0.01077 BTC, including four
         partial fills on a bid at 79565.9. On Lighter a change that crosses

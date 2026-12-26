@@ -76,6 +76,7 @@ class SignalSamplingSpecTests(unittest.TestCase):
         start_ts: str,
         end_ts: str,
         lookaheads: Sequence[Lookahead] = (),
+        feed_settings: dict | None = None,
     ) -> str:
         with TemporaryDirectory() as tmpdir:
             output_path = Path(tmpdir) / "samples.csv"
@@ -88,6 +89,7 @@ class SignalSamplingSpecTests(unittest.TestCase):
                 end_ts=end_ts,
                 output_path=str(output_path),
                 output_format="csv",
+                feed_settings=feed_settings,
             )
             SignalSampling.run(spec, env={"MARKET_DATA_ROOT": self.FIXTURES / "market_data"})
             return output_path.read_text(encoding="utf-8")
@@ -1508,7 +1510,12 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             self.assertEqual(row[mid.id], row[mid1.id])
 
     def _check_bbo_sampling(
-        self, instrument: str, start_ts: str, end_ts: str, fixture_stem: str
+        self,
+        instrument: str,
+        start_ts: str,
+        end_ts: str,
+        fixture_stem: str,
+        feed_settings: dict | None = None,
     ) -> str:
         fields = [
             BookField(instrument, "bid", "price", 0),
@@ -1533,6 +1540,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             ],
             start_ts=start_ts,
             end_ts=end_ts,
+            feed_settings=feed_settings,
         )
         self.assert_matches_fixture(produced, fixture_stem)
         return produced
@@ -1559,6 +1567,8 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             "2026-06-23T14:36:16 GMT",
             "2026-06-23T14:36:18 GMT",
             "lighter_mon_bbo_2026-06-23_143616_143618",
+            # Recorded before `ticker`, when trades led the book.
+            feed_settings={"LIGHTER.MONUSDCP": {"trades_lead_the_book": True}},
         )
         # The receive time of the L2Update whose exchange time is
         # 1782225376789117000, 74ms earlier. Live and replay both stamp

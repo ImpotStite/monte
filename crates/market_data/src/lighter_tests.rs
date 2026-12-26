@@ -1204,6 +1204,81 @@ fn ticker_bbo_arbitrates_ahead_of_order_book_and_reconciles() {
     );
 }
 
+/// `ticker` shows a fill before its trade arrives, so the trade must not come
+/// off the book again.
+#[test]
+fn a_trade_the_ticker_already_showed_leaves_the_book_alone() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let traded_at = now_ms * 1_000 + 5_000;
+    let bid = |size| json!({"price": "4012.50", "size": size});
+    let snapshot = json!({
+        "channel": "order_book:4510",
+        "type": "subscribed/order_book",
+        "timestamp": now_ms,
+        "order_book": {
+            "bids": [bid("1.2500"), {"price": "4012.00", "size": "5.0000"}],
+            "asks": [{"price": "4013.00", "size": "0.7500"}],
+            "nonce": 100
+        }
+    });
+    let ticker = json!({
+        "channel": "ticker:4510",
+        "type": "update/ticker",
+        "timestamp": now_ms + 5,
+        "nonce": 105,
+        "ticker": {
+            "b": bid("0.5000"),
+            "a": {"price": "4013.00", "size": "0.7500"},
+            "last_updated_at": traded_at
+        }
+    });
+    let trade = json!({
+        "channel": "trade:4510",
+        "type": "update/trade",
+        "trades": [{
+            "trade_id": 1,
+            "tx_hash": "0x01",
+            "type": "trade",
+            "price": "4012.50",
+            "size": "0.7500",
+            "is_maker_ask": false,
+            "timestamp": now_ms + 5,
+            "transaction_time": traded_at
+        }]
+    });
+    let batch = json!({
+        "channel": "order_book:4510",
+        "type": "update/order_book",
+        "timestamp": now_ms + 40,
+        "order_book": {"bids": [bid("0.5000")], "asks": [], "begin_nonce": 100, "nonce": 105}
+    });
+    let socket = runtime.block_on(scripted_socket(3, vec![snapshot, ticker, trade, batch]));
+    with_recorder_env(
+        &runtime,
+        "lighter_ticker_before_trade",
+        &[4510],
+        &[("LIGHTER_WS_URL", Some(socket.url.as_str()))],
+        |root| {
+            assert_recorder_stops(&runtime, run_from_env, "closed by the venue");
+
+            let instrument = monte_core::InstrumentId::from("LIGHTER.WEETHUSDC");
+            let mut engine = monte_engine::MarketDataEngine::from_signal_configs(
+                &[],
+                vec![instrument.clone()],
+                &monte_signals::SignalRegistry::new(),
+            )
+            .unwrap();
+            let packets = replay_recent(&root.join("market_data"), "LIGHTER.WEETHUSDC").unwrap();
+            for update in packets.into_iter().flat_map(|packet| packet.into_updates()) {
+                engine.on_update(update);
+            }
+            let best_bid = engine.feeds[&instrument].best_bid().unwrap();
+            assert_eq!((best_bid.price, best_bid.quantity), (4012.5, 0.5));
+        },
+    );
+}
+
 /// When `LIGHTER_WS_AUTH_TOKEN` is set, the recorder sends `{"type":"auth",...}`
 /// before subscribing to market channels and ignores the `authenticated` ack.
 #[test]

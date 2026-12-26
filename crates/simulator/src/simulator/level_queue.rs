@@ -145,11 +145,12 @@ impl QueueModel {
             | SourceExchange::Kucoin
             | SourceExchange::Kraken
             | SourceExchange::Okx => levels(false, 0),
+            // `ticker` shows most trades first, by up to 13.7 ms on 2026-12-26.
             SourceExchange::Lighter => Some(Self::Levels(LevelFeed {
                 images: false,
                 is_kalshi: false,
-                book_lead_ns: 0,
-                drop_merge_ns: 0,
+                book_lead_ns: 15 * NS_PER_MS,
+                drop_merge_ns: 15 * NS_PER_MS,
                 matching: Matching::ReceiveTime,
                 is_kraken_futures: false,
                 crossing_spares_canceling: true,
