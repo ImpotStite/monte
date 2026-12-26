@@ -165,6 +165,12 @@ def main() -> int:
         )
     )
 
+    _, timing = run_phase(
+        "remote_cleanup",
+        remote_sampling._ssh_argv(f"rm -rf -- {remote_dir!r}"),
+    )
+    timings.append(timing)
+
     print("\nphase,seconds,stdout_bytes,stderr_bytes")
     for timing in timings:
         print(

@@ -501,9 +501,9 @@ class RemoteHistoricalResearchClient:
         if start is None or end is None:
             raise ValueError("remote sampling spec requires start_ts and end_ts")
 
-        # scp cannot take the directory lock while opening multiple files.
-        # Give this run a private source through the end of the transfer.
-        job_id = f"npy-{secrets.token_hex(16)}" if npy else _remote_sampling_job_id(payload)
+        # Give this run a private folder through the end of the transfer, so an
+        # overlapping run can neither replace its output nor delete it.
+        job_id = _remote_sampling_job_id(payload)
         remote_dir = _posix_join(str(self.config.remote_output_root), job_id)
         remote_spec_path = _posix_join(remote_dir, "spec.json")
         remote_output_path = _posix_join(remote_dir, "samples" if npy else "samples.csv")
@@ -574,8 +574,7 @@ class RemoteHistoricalResearchClient:
                     local_manifest,
                 )
             )
-        if npy:
-            runner(self._ssh_argv(f"rm -rf -- {shlex.quote(remote_dir)}"))
+        runner(self._ssh_argv(f"rm -rf -- {shlex.quote(remote_dir)}"))
         copy_elapsed = time.perf_counter() - copy_start
         print(
             f"remote sampling copied back to {local_output_path} "
@@ -1590,11 +1589,18 @@ def _concatenate_csv_shards(
 
 
 def _remote_sampling_job_id(spec: JsonObject) -> str:
+    """Name a new folder on the host for one run.
+
+    The random token keeps overlapping runs apart, even of the same spec. The
+    spec's name only makes the folder recognizable, so it is cut to fit the
+    usual 255-byte limit on a folder name.
+    """
+    token = secrets.token_hex(16)
     name = spec.get("name")
     if isinstance(name, str) and name:
-        return _safe_remote_name(name)
-    digest = canonical_json_digest(spec, 15)
-    return digest
+        prefix = _safe_remote_name(name).encode()[:200].decode(errors="ignore")
+        return f"{prefix}_{token}"
+    return token
 
 
 def _remote_simulation_job_id(
@@ -1632,7 +1638,7 @@ def _remote_simulation_job_id(
 
 def _safe_remote_name(value: str) -> str:
     safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in value)
-    return safe.strip("._-") or _remote_sampling_job_id({"name": None, "value": value})
+    return safe.strip("._-") or canonical_json_digest({"name": None, "value": value}, 15)
 
 
 def _posix_join(*parts: str) -> str:
