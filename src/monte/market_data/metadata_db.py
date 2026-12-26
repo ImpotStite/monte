@@ -336,6 +336,7 @@ COMMIT;
 
 
 def build_upsert_update_assignments(table: str) -> str:
+    same_content = f"{table}.sha256 = EXCLUDED.sha256 AND {table}.byte_size = EXCLUDED.byte_size"
     assignments: list[str] = []
     for column in SEGMENT_COLUMNS:
         if column == "object_key":
@@ -343,16 +344,23 @@ def build_upsert_update_assignments(table: str) -> str:
         if column == "status":
             assignments.append(
                 f"""status = CASE
-            WHEN {table}.status IN ('uploaded', 'verified')
+            WHEN {same_content}
+             AND {table}.status IN ('uploaded', 'verified')
              AND EXCLUDED.status IN ('closed_local', 'upload_pending')
             THEN {table}.status
             ELSE EXCLUDED.status
         END"""
             )
         elif column in {"uploaded_at", "verified_at"}:
-            assignments.append(f"{column} = COALESCE(EXCLUDED.{column}, {table}.{column})")
+            assignments.append(
+                f"{column} = CASE WHEN {same_content} "
+                f"THEN COALESCE(EXCLUDED.{column}, {table}.{column}) ELSE EXCLUDED.{column} END"
+            )
         elif column == "closed_at":
-            assignments.append(f"{column} = COALESCE({table}.{column}, EXCLUDED.{column})")
+            assignments.append(
+                f"{column} = CASE WHEN {same_content} "
+                f"THEN COALESCE({table}.{column}, EXCLUDED.{column}) ELSE EXCLUDED.{column} END"
+            )
         else:
             assignments.append(f"{column} = EXCLUDED.{column}")
     return ",\n        ".join(assignments)

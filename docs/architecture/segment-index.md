@@ -13,8 +13,11 @@
 - **Every row names its colo.** Each colo records its own copy of a market,
   so upload, manifest export, upload waits, and the Data Dashboard read one
   colo's rows at a time and never mix two copies.
-- **Reconciliation is manual.** A replaced segment file must be fixed across
-  the index and object storage by hand, and nothing alerts on drift yet.
+- **A replaced segment file is uploaded again.** When ingestion sees new
+  contents for an indexed file, its row goes back to the upload queue. Files
+  replaced before this was automatic need a
+  [manual repair](../operations/segment-pipeline.md#segments-replaced-before-automatic-re-upload),
+  and nothing alerts on drift yet.
 
 Operation and repair: [Segment Pipeline & Troubleshooting](../operations/segment-pipeline.md).
 
@@ -96,8 +99,9 @@ every market it records, kept in its own trees:
 
 Each row stores the segment's paths, object key, instrument identity, time
 bounds, file size, hash, codec, status, and timestamps. Status moves from
-`closed_local` through `upload_pending` to `uploaded` and `verified`, and
-never moves back from the last two. The exact schema and transitions are in
+`closed_local` through `upload_pending` to `uploaded` and `verified`. It moves
+back from the last two only when ingestion sees a new hash or size for the
+file. The exact schema and transitions are in
 [metadata_db.py](../../src/monte/market_data/metadata_db.py).
 
 ## Coverage Rules
@@ -112,8 +116,12 @@ never moves back from the last two. The exact schema and transitions are in
 
 - Operators must watch four things: the spool, the ingest timer, the upload
   timer, and the database.
-- A replaced segment file must be reconciled across the index and object
-  storage by hand.
+- After a replaced segment file is uploaded, export its day's manifest again
+  if that day was already exported. Until then, downloading the file fails its
+  checksum. An export that runs before the upload finishes leaves the segment
+  out of the manifest without an error.
+- Files replaced before re-upload was automatic do not repair themselves; see
+  [the manual repair](../operations/segment-pipeline.md#segments-replaced-before-automatic-re-upload).
 - Automated reconciliation and alerting are not built yet.
 
 ## Design Choices

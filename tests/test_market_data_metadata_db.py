@@ -5,6 +5,7 @@ import csv
 import json
 from pathlib import Path
 import subprocess
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -13,6 +14,7 @@ from monte.market_data.metadata_db import (
     build_manifest_export_query_script,
     build_schema_sql,
     build_upsert_script,
+    build_upsert_update_assignments,
     upsert_manifest_segments,
     write_local_segments_csv,
     write_manifest_segments_csv,
@@ -48,7 +50,44 @@ class MarketDataMetadataDbTests(unittest.TestCase):
         self.assertIn("SELECT DISTINCT ON (object_key)", script)
         self.assertIn("ORDER BY object_key, segment_end_ns DESC", script)
         self.assertIn('"market_data_segments".status IN', script)
-        self.assertIn("uploaded_at = COALESCE(EXCLUDED.uploaded_at", script)
+        self.assertIn("THEN COALESCE(EXCLUDED.uploaded_at", script)
+
+    def test_replaced_segment_requeues_and_unchanged_segment_keeps_upload_state(self) -> None:
+        assignments = build_upsert_update_assignments('"market_data_segments"')
+        columns = ", ".join(f"{name} TEXT" for name in SEGMENT_COLUMNS if name != "object_key")
+        insert_columns = ", ".join(SEGMENT_COLUMNS)
+        placeholders = ", ".join("?" for _ in SEGMENT_COLUMNS)
+        with sqlite3.connect(":memory:") as db:
+            db.execute(f"CREATE TABLE market_data_segments (object_key TEXT PRIMARY KEY, {columns})")
+            upsert = (
+                f"INSERT INTO market_data_segments ({insert_columns}) VALUES ({placeholders}) "
+                f"ON CONFLICT(object_key) DO UPDATE SET {assignments}"
+            )
+            def row(
+                hash_value: str, size: int, status: str,
+                uploaded: str | None = None, verified: str | None = None,
+                closed: str | None = None,
+            ) -> tuple[object, ...]:
+                values = dict.fromkeys(SEGMENT_COLUMNS)
+                values.update(
+                    object_key="fal/segment.avro", sha256=hash_value, byte_size=size,
+                    status=status, uploaded_at=uploaded, verified_at=verified, closed_at=closed,
+                )
+                return tuple(values[column] for column in SEGMENT_COLUMNS)
+
+            def state() -> tuple[str, str | None, str | None, str | None]:
+                return db.execute(
+                    "SELECT status, uploaded_at, verified_at, closed_at FROM market_data_segments"
+                ).fetchone()
+
+            db.execute(upsert, row("old", 3, "verified", "upload-time", "verify-time", "old-close"))
+            db.execute(upsert, row("old", 3, "closed_local", closed="new-close"))
+            self.assertEqual(state(), ("verified", "upload-time", "verify-time", "old-close"))
+            db.execute(upsert, row("new", 3, "upload_pending", closed="replacement-close"))
+            self.assertEqual(state(), ("upload_pending", None, None, "replacement-close"))
+            db.execute(upsert, row("new", 3, "uploaded", "new-upload"))
+            db.execute(upsert, row("new", 4, "closed_local"))
+            self.assertEqual(state(), ("closed_local", None, None, None))
 
     def test_schema_quotes_table_and_indexes(self) -> None:
         schema = build_schema_sql(table_name="analytics.market_data_segments")

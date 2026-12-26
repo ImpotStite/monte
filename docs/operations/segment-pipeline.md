@@ -99,6 +99,33 @@ range it covers.
   their retry reports). Do not delete a retry event until the missing data has
   been investigated.
 
+## Segments replaced before automatic re-upload
+
+When a recorded segment file is replaced, ingestion now queues it for upload
+again. Earlier versions updated the file's hash in the segment index but left
+its row `uploaded`, so object storage kept the old file. Ingesting the file
+again does not fix such a row: its hash already matches, so it looks unchanged.
+
+The symptom is `downloaded checksum mismatch` when fetching the file, even
+after its day's manifest is exported again. To repair it, on the host that
+recorded the segment:
+
+1. Check that the local file is the one to keep, and that its SHA-256 matches
+   the row's `sha256`. The upload skips a file that does not match.
+2. Put the row back in the upload queue:
+
+   ```sql
+   UPDATE market_data_segments
+   SET status = 'upload_pending', uploaded_at = NULL, verified_at = NULL,
+       updated_at = now()
+   WHERE object_key = '<object key>' AND status IN ('uploaded', 'verified');
+   ```
+
+3. Wait for the next `monte-catalog-upload.timer` run to mark the row
+   `uploaded`.
+4. Export and upload that day's manifest again if it does not already list the
+   new hash.
+
 ## Unresolved markets
 
 - A segment's market is resolved from the `market_definition` header it carries,
