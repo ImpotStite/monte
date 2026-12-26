@@ -20,9 +20,9 @@ use monte_core::{
     ActionLifecycleTimestamps, InternalOrderId, ResponseLifecycleTimestamps, Timestamp,
 };
 use monte_execution::{
-    BatchSendError, CancelOrderRequest, ExecutionError, ExecutionVenue, OrderEvent, RejectReason,
-    ReplaceOrderRequest, SubmitOrderRequest, TimedActionLifecycle, TimedOrderEvent, VenueTime,
-    live_wake,
+    BatchSendError, CancelOrderRequest, ExecutionError, ExecutionVenue, FundingPayment, OrderEvent,
+    RejectReason, ReplaceOrderRequest, SubmitOrderRequest, TimedActionLifecycle, TimedOrderEvent,
+    VenueTime, live_wake,
 };
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
@@ -243,6 +243,7 @@ pub(crate) struct WorkerOutput {
     events: Sender<TimedOrderEvent>,
     timings: Sender<TimedActionLifecycle>,
     venue_times: Sender<VenueTime>,
+    funding: Sender<FundingPayment>,
     fatal: Sender<ExecutionError>,
     stopped: bool,
 }
@@ -256,6 +257,7 @@ impl WorkerOutput {
             events,
             timings: mpsc::channel().0,
             venue_times: mpsc::channel().0,
+            funding: mpsc::channel().0,
             fatal: mpsc::channel().0,
             stopped: false,
         };
@@ -313,6 +315,12 @@ impl WorkerOutput {
             internal_order_id,
             venue_ts,
         });
+        live_wake::wake();
+    }
+
+    /// Report funding the venue settled, each payment once.
+    pub(crate) fn funding(&self, payment: FundingPayment) {
+        let _ = self.funding.send(payment);
         live_wake::wake();
     }
 
@@ -466,6 +474,7 @@ pub struct WorkerVenue {
     events: Receiver<TimedOrderEvent>,
     timings: Receiver<TimedActionLifecycle>,
     venue_times: Receiver<VenueTime>,
+    funding: Receiver<FundingPayment>,
     fatal: Receiver<ExecutionError>,
     health: Option<ExecutionError>,
     verify_shutdown: bool,
@@ -486,12 +495,14 @@ impl WorkerVenue {
         let (event_tx, events) = mpsc::channel();
         let (timing_tx, timings) = mpsc::channel();
         let (venue_time_tx, venue_times) = mpsc::channel();
+        let (funding_tx, funding) = mpsc::channel();
         let (fatal_tx, fatal) = mpsc::channel();
         let output = WorkerOutput {
             recovery: Default::default(),
             events: event_tx.clone(),
             timings: timing_tx.clone(),
             venue_times: venue_time_tx,
+            funding: funding_tx,
             fatal: fatal_tx,
             stopped: false,
         };
@@ -508,6 +519,7 @@ impl WorkerVenue {
             events,
             timings,
             venue_times,
+            funding,
             fatal,
             health: None,
             verify_shutdown: false,
@@ -684,6 +696,10 @@ impl ExecutionVenue for WorkerVenue {
 
     fn poll_venue_times(&mut self) -> Vec<VenueTime> {
         self.venue_times.try_iter().collect()
+    }
+
+    fn poll_funding(&mut self) -> Vec<FundingPayment> {
+        self.funding.try_iter().collect()
     }
 
     fn check_health(&mut self) -> Result<(), ExecutionError> {

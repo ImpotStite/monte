@@ -6,7 +6,7 @@ use crate::bybit::Category;
 use crate::recovery::live::Execution;
 use crate::worker::{Stamp, VenueEvent};
 use monte_core::{InternalOrderId, Side, Timestamp};
-use monte_execution::{ExecutionError, FillLiquidity, RejectReason};
+use monte_execution::{ExecutionError, FillLiquidity, FundingPayment, RejectReason};
 use serde_json::Value;
 
 impl BybitOrders {
@@ -153,7 +153,10 @@ impl BybitOrders {
         }
         let exec_type = item["execType"].as_str().unwrap_or("Trade");
         match exec_type {
-            "Funding" => return Ok(()),
+            "Funding" => {
+                self.apply_funding(item, now);
+                return Ok(());
+            }
             "BustTrade" | "AdlTrade" | "Delivery" | "Settle" => {
                 return Err(ExecutionError::new(format!(
                     "Bybit reported non-strategy execution {exec_type} on {}",
@@ -234,6 +237,25 @@ impl BybitOrders {
         }
         self.after_update(&internal_order_id);
         Ok(())
+    }
+
+    /// Funding settled on our position. `execFee` is the amount, positive
+    /// when we pay it.
+    fn apply_funding(&mut self, item: &Value, now: Timestamp) {
+        let paid = non_empty_str(&item["execFee"])
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite());
+        let (Some(exec_id), Some(paid)) = (non_empty_str(&item["execId"]), paid) else {
+            eprintln!("Bybit funding without a valid execId and execFee, not counted: {item}");
+            return;
+        };
+        if self.record_exec_id(exec_id) {
+            self.funding.push(FundingPayment {
+                instrument: self.instrument.clone(),
+                quote: -paid,
+                timestamp: Stamp::from_ms(parse_u64_field(&item["execTime"]), now).timestamp(),
+            });
+        }
     }
 
     fn compute_fee_quote(

@@ -5,7 +5,8 @@ use monte_core::{
 };
 use monte_engine::MarketDataEngine;
 use monte_execution::{
-    ExecutionError, ExecutionVenue, OrderEvent, OrderManagerError, OrderRequest, TimedOrderEvent,
+    ExecutionError, ExecutionVenue, FundingPayment, OrderEvent, OrderManagerError, OrderRequest,
+    TimedOrderEvent,
 };
 use monte_feed::{BookUpdate, TradeUpdate};
 use monte_post_trade::{ActionRecord, ActionTriggerType, BboRecord, PostTradeSink};
@@ -131,6 +132,8 @@ pub enum StrategyRunnerError<SinkError> {
 #[must_use]
 pub struct VenuePoll<SinkError> {
     pub cycles: Vec<StrategyEngineOrderEventCycle>,
+    /// Funding counted by this poll.
+    pub funding: Vec<FundingPayment>,
     pub errors: Vec<StrategyRunnerError<SinkError>>,
 }
 
@@ -138,6 +141,7 @@ impl<E> VenuePoll<E> {
     fn new() -> Self {
         Self {
             cycles: Vec::new(),
+            funding: Vec::new(),
             errors: Vec::new(),
         }
     }
@@ -611,6 +615,7 @@ where
             poll.errors.push(error);
             return poll;
         }
+        poll.funding = self.count_funding();
         let timed_events = self.venue.poll_with_timing();
         // With no events there is nothing to write records ahead of and nothing
         // sent, so the read above covers this poll.
@@ -632,11 +637,21 @@ where
         poll
     }
 
+    /// Count the funding the venue settled. It reaches PnL at the next mark.
+    fn count_funding(&mut self) -> Vec<FundingPayment> {
+        let payments = self.venue.poll_funding();
+        for payment in &payments {
+            self.engine.strategy.state.apply_funding(payment.quote);
+        }
+        payments
+    }
+
     /// Account for all delivered events, even after a worker latches failure.
     /// Shutdown may send explicit cancels but must never run Actors on a fill.
     pub fn drain_for_shutdown(
         &mut self,
     ) -> Result<Vec<StrategyEngineOrderEventCycle>, StrategyRunnerError<S::Error>> {
+        self.count_funding();
         let events = self.venue.poll_with_timing();
         // A broken sink or a bad event must not suppress later fills.
         let mut result = self.write_ready_deferred_action_records();

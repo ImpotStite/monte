@@ -112,8 +112,9 @@ base inventory.
 - **Funding** (`FundingQuote`) is funding settled on perpetual positions, in
   quote: received adds, paid subtracts. It is kept apart from fill cash flow
   (`StrategyState::apply_funding`). [Strategy simulation](../../operations/data-backfill/README.md#perpetual-funding)
-  can replay settlements with `include_funding=True`. Live trading does not yet
-  report funding to the strategy.
+  can replay settlements with `include_funding=True`. Live, only
+  [Bybit](../../venues/order-entry/bybit.md#fills-and-fees) reports funding to
+  the strategy so far.
 - **Positions are marked** to each instrument's PnL mark: `pnl_mark_signal` if
   set, else the instrument's own `Microprice`. See
   [Default PnL mark](#default-pnl-mark).

@@ -50,6 +50,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 - **Fees:**
   - **Linear:** `execFee` in settlement/quote currency (negative for maker rebates), recorded directly as `fee_quote`.
   - **Spot:** Buy fees are charged in base currency, Sell fees in quote. Base-coin fees convert via `fee_quote = execFee * execPrice` and are accounted for in recovery balance reconciliation.
+- **Funding (linear):** an `execType: Funding` execution counts in the strategy's PnL (`execFee`, positive when we pay) and is logged. One that settles while disconnected is read from `/v5/execution/list` on recovery.
 - **No fee overrides:** `maker_fee_bps` and `taker_fee_bps` are refused (`fills_report_fees: true`).
 
 ## Position and Margin

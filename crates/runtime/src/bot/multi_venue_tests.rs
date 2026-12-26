@@ -1,5 +1,6 @@
 use super::*;
 use super::live::{between_messages, tests::quoting_strategy_runtime};
+use monte_execution::{ExecutionLimits, FundingPayment, GuardedExecutionVenue};
 use std::sync::{Arc, Mutex};
 
 const KURU2: &str = "KURU2.CBBTCUSDC";
@@ -17,6 +18,7 @@ struct FakeVenueState {
     submitted: Vec<InternalOrderId>,
     canceled: Vec<InternalOrderId>,
     events: Vec<OrderEvent>,
+    funding: Vec<FundingPayment>,
     failure: Option<ExecutionError>,
     /// Refuse every batch, having sent nothing.
     refuse_batches: bool,
@@ -106,6 +108,10 @@ impl ExecutionVenue for FakeVenue {
         std::mem::take(&mut self.state().events)
     }
 
+    fn poll_funding(&mut self) -> Vec<FundingPayment> {
+        std::mem::take(&mut self.state().funding)
+    }
+
     fn defers_action_records_until_timing(&self) -> bool {
         self.state().defers
     }
@@ -166,6 +172,31 @@ fn a_batch_reaches_each_venue_as_its_own_batch_in_order() {
         vec![ids(&["p1", "p2"]), ids(&["p3"])]
     );
     assert_eq!(venue.venue_label(), "kuru+crystal");
+}
+
+/// Funding settles on each venue's own account, and all of it reaches the
+/// strategy through the wrappers.
+#[test]
+fn funding_is_polled_from_every_venue() {
+    let (kuru2, crystal) = (FakeVenue::default(), FakeVenue::default());
+    let payment = |instrument, quote| FundingPayment {
+        instrument: InstrumentId::from(instrument),
+        quote,
+        timestamp: 1,
+    };
+    kuru2.state().funding.push(payment(KURU2, -0.5));
+    crystal.state().funding.push(payment(CRYSTAL, 0.25));
+    let mut venue = GuardedExecutionVenue::new(
+        two_venues(&kuru2, &crystal),
+        "Test",
+        ExecutionLimits::default(),
+    );
+
+    assert_eq!(
+        venue.poll_funding(),
+        vec![payment(KURU2, -0.5), payment(CRYSTAL, 0.25)]
+    );
+    assert!(venue.poll_funding().is_empty());
 }
 
 /// One venue refusing its batch does not keep the other's from going out,

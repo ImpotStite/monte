@@ -175,6 +175,10 @@ impl<V: ExecutionVenue> ExecutionVenue for GuardedExecutionVenue<V> {
         self.inner.poll_venue_times()
     }
 
+    fn poll_funding(&mut self) -> Vec<crate::FundingPayment> {
+        self.inner.poll_funding()
+    }
+
     fn check_health(&mut self) -> Result<(), ExecutionError> {
         self.inner.check_health()
     }

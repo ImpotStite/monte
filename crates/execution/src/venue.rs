@@ -28,6 +28,16 @@ pub struct VenueTime {
     pub venue_ts: Option<Timestamp>,
 }
 
+/// Funding a venue settled on our perpetual position. It belongs to no order,
+/// so it is not an [`OrderEvent`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FundingPayment {
+    pub instrument: InstrumentId,
+    /// Positive when we receive it, negative when we pay it.
+    pub quote: f64,
+    pub timestamp: Timestamp,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimedActionLifecycle {
     pub internal_order_id: InternalOrderId,
@@ -92,6 +102,10 @@ pub trait ExecutionVenue {
     }
     /// Venue times for responses reported with `venue_ts_follows`.
     fn poll_venue_times(&mut self) -> Vec<VenueTime> {
+        Vec::new()
+    }
+    /// Funding settled since the last poll, each payment once.
+    fn poll_funding(&mut self) -> Vec<FundingPayment> {
         Vec::new()
     }
     fn check_health(&mut self) -> Result<(), ExecutionError> {

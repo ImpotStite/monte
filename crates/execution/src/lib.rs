@@ -31,8 +31,8 @@ pub use request::{
 };
 pub use transitions::fill_slack;
 pub use venue::{
-    ExecutionVenue, Gateway, RecordingExecutionVenue, TimedActionLifecycle, TimedOrderEvent,
-    VenueTime,
+    ExecutionVenue, FundingPayment, Gateway, RecordingExecutionVenue, TimedActionLifecycle,
+    TimedOrderEvent, VenueTime,
 };
 
 #[cfg(test)]

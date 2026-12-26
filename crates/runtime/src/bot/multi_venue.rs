@@ -285,6 +285,12 @@ impl ExecutionVenue for MultiLiveVenue {
             .collect()
     }
 
+    fn poll_funding(&mut self) -> Vec<monte_execution::FundingPayment> {
+        self.venues_mut()
+            .flat_map(|slot| slot.venue().poll_funding())
+            .collect()
+    }
+
     /// Every venue's health, naming the one that failed. During shutdown a
     /// failed venue is set aside instead, so the others can still be drained.
     fn check_health(&mut self) -> Result<(), ExecutionError> {

@@ -83,6 +83,8 @@
   requests; test it as `every_request_is_timed_sent_or_not` does, and add
   the venue to the table in `docs/core-workflow/post-trade-analysis.md`
   ("What each venue sets").
+- On a perpetual, report each funding payment the account settles once with
+  `WorkerOutput::funding`, including one that settles while disconnected.
 - When a venue offers multiple order-entry mechanisms or transport options
   (such as websocket vs. REST, batch vs. single-order endpoints, or direct
   vs. relayed/forwarded submission), benchmark them to see which is faster

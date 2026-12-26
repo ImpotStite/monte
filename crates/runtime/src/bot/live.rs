@@ -1238,6 +1238,17 @@ impl<V: LiveVenue> LiveRuntime<V> {
         // A worker failure can coincide with late fills for pruned orders.
         // Their reconciliation details are only available in this poll.
         let poll = self.runner.poll_venue_all();
+        for payment in &poll.funding {
+            let action = if payment.quote < 0.0 { "paid" } else { "received" };
+            self.strategy_log.info(
+                payment.timestamp,
+                format!(
+                    "{action} {} funding on {}",
+                    payment.quote.abs(),
+                    payment.instrument
+                ),
+            );
+        }
         match poll.errors.as_slice() {
             [] => {
                 self.record_order_event_cycles(&poll.cycles);

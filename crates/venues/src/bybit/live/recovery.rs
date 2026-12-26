@@ -34,6 +34,9 @@ const SPOT_BALANCE_TOLERANCE: f64 = 1e-8;
 impl Session {
     pub(super) async fn recover(&mut self, reason: String) -> Result<(), SessionEnd> {
         eprintln!("Bybit connection lost ({reason}); recovering");
+        let quiet_ms = self.last_private_frame.elapsed().as_millis() as u64;
+        self.stream_lost_ms
+            .get_or_insert_with(|| now_unix_ms().saturating_sub(quiet_ms));
         let now = now_timestamp_ns();
         let rejected = self.orders.reject_queued(&reason, now);
         self.emit(rejected);
@@ -97,6 +100,7 @@ impl Session {
         })?;
 
         let recovery = self.settle_orders_and_position(cancel_deadline).await?;
+        self.read_missed_funding(recovery.deadline()).await?;
         // Refuse anything queued during the final position/balance read so
         // stale pre-recovery orders never enter `trade()`.
         self.reject_pending_commands()?;
@@ -187,6 +191,46 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// Funding settles whether or not an order is open, but `read_orders`
+    /// runs only with one open. A read still failing at `deadline` is left to
+    /// the next recovery.
+    async fn read_missed_funding(&mut self, deadline: Instant) -> Result<(), SessionEnd> {
+        let Some(lost_ms) = self
+            .stream_lost_ms
+            .filter(|_| self.category == Category::Linear)
+        else {
+            return Ok(());
+        };
+        let start_ms = lost_ms.saturating_sub(5_000).max(self.started_ms);
+        let symbol = self.orders.units().symbol.clone();
+        loop {
+            match self
+                .rest
+                .executions_since(self.category, &symbol, start_ms)
+                .await
+            {
+                Ok(executions) => {
+                    let mut events = Vec::new();
+                    for item in executions.iter().rev() {
+                        if item["execType"] == "Funding" {
+                            self.orders
+                                .apply_execution(item, now_timestamp_ns(), &mut events)
+                                .map_err(fatal)?;
+                        }
+                    }
+                    self.emit(events);
+                    self.stream_lost_ms = None;
+                    return Ok(());
+                }
+                Err(error) => eprintln!("Bybit recovery funding history: {error}"),
+            }
+            if Instant::now() + self.limits.poll >= deadline {
+                return Ok(());
+            }
+            self.recover_wait(self.limits.poll).await?;
+        }
     }
 
     async fn read_account(&mut self, recovery: &mut Recovery) -> Result<bool, SessionEnd> {

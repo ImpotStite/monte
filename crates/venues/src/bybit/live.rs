@@ -198,6 +198,7 @@ fn start(
         last_private_frame: Instant::now(),
         last_trade_frame: Instant::now(),
         started_ms: server_time_ms.unwrap_or_else(now_unix_ms),
+        stream_lost_ms: None,
     };
     Ok((info, session))
 }
@@ -218,6 +219,9 @@ struct Session {
     last_private_frame: Instant,
     last_trade_frame: Instant,
     started_ms: u64,
+    /// When the private stream last sent a message before it was lost, until
+    /// the funding settled since is read.
+    stream_lost_ms: Option<u64>,
 }
 
 impl Session {
@@ -238,6 +242,8 @@ impl Session {
             }
             SessionEnd::Fatal { error, .. } => {
                 eprintln!("Bybit venue stopping: {error}");
+                // Funding in the message that failed still counts.
+                self.emit(Vec::new());
                 self.output.stop(error);
                 self.untimed.drain(&self.output);
                 self.cancel_all_sweep().await;
@@ -442,7 +448,10 @@ impl Session {
         }
     }
 
-    fn emit(&self, events: Vec<VenueEvent>) {
+    fn emit(&mut self, events: Vec<VenueEvent>) {
+        for payment in self.orders.take_funding() {
+            self.output.funding(payment);
+        }
         if !events.is_empty() {
             self.output.emit_all(events);
         }

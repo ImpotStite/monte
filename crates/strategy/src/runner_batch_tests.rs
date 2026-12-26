@@ -318,6 +318,47 @@ fn a_poll_with_no_events_reads_timings_once() {
     assert_eq!(runner.venue.timing_reads, 2);
 }
 
+/// A venue with funding to report.
+struct FundingVenue(Vec<FundingPayment>);
+
+impl ExecutionVenue for FundingVenue {
+    fn submit(&mut self, _: SubmitOrderRequest) -> Result<(), ExecutionError> {
+        unreachable!()
+    }
+    fn cancel(&mut self, _: CancelOrderRequest) -> Result<(), ExecutionError> {
+        unreachable!()
+    }
+    fn poll(&mut self) -> Vec<OrderEvent> {
+        Vec::new()
+    }
+    fn poll_funding(&mut self) -> Vec<FundingPayment> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+#[test]
+fn venue_funding_is_counted_once_and_while_shutting_down() {
+    let payment = |quote| FundingPayment {
+        instrument: InstrumentId::from("BYBIT.BTCUSDTP"),
+        quote,
+        timestamp: 1,
+    };
+    let paid_and_received = vec![payment(-0.5), payment(0.25)];
+    let mut runner = StrategyRunner::new(
+        engine(),
+        FundingVenue(paid_and_received.clone()),
+        InMemoryPostTradeSink::new(),
+    );
+
+    assert_eq!(runner.poll_venue_all().funding, paid_and_received);
+    assert!(runner.poll_venue_all().funding.is_empty());
+    assert_eq!(runner.engine.strategy.state.funding_quote, -0.25);
+
+    runner.venue.0.push(payment(-1.0));
+    runner.drain_for_shutdown().unwrap();
+    assert_eq!(runner.engine.strategy.state.funding_quote, -1.25);
+}
+
 /// A venue that reports accepts' venue times after the accepts.
 #[derive(Default)]
 struct VenueTimesVenue {
@@ -1017,7 +1058,7 @@ fn poll_returns_valid_cycles_and_errors_within_and_across_groups() {
                 transaction_hash: None,
             }));
         let mut runner = StrategyRunner::new(engine, venue, InMemoryPostTradeSink::new());
-        let VenuePoll { cycles, errors } = runner.poll_venue_all();
+        let VenuePoll { cycles, errors, .. } = runner.poll_venue_all();
         assert_eq!(cycles.len(), 3);
         assert!(matches!(
             cycles[0].applied_order_event,
