@@ -137,7 +137,8 @@ class DeploymentHostsTests(unittest.TestCase):
         self.assertIn("postgresql-client", bootstrap)
         self.assertIn("/data/hourly-market-stats", bootstrap)
         self.assertIn("/data/historical_outputs", bootstrap)
-        self.assertIn("chown -R monte:monte", bootstrap)
+        for command in ("install -d -m 0755", "chown -R monte:monte"):
+            self.assertRegex(bootstrap, rf"{command} [^&]*/data/monte-stats-catalog\b")
         # The service user owns the checkout, even when root deploys, and the
         # toolchain lives in that user's home, which older users may lack.
         self.assertIn("chown -R monte:monte /srv/monte", bootstrap)

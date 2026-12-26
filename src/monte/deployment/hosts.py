@@ -696,19 +696,12 @@ def _bootstrap_dirs(
     services_config: DeploymentConfig,
     repo_path: str,
 ) -> set[str]:
-    dirs = {
+    return {
         "/etc/monte",
         "/opt/monte/bin",
-        services_config.market_data_root,
-        services_config.catalog_root,
-        services_config.segment_spool_root,
-        services_config.diagnostic_spool_root,
-        DEFAULT_HISTORICAL_OUTPUT_ROOT,
         repo_path,
+        *_service_writable_dirs(services_config),
     }
-    if services_config.market_stats_job.enabled:
-        dirs.add(services_config.market_stats_job.output_root)
-    return dirs
 
 
 def _service_writable_dirs(services_config: DeploymentConfig) -> set[str]:
@@ -719,8 +712,9 @@ def _service_writable_dirs(services_config: DeploymentConfig) -> set[str]:
         services_config.diagnostic_spool_root,
         DEFAULT_HISTORICAL_OUTPUT_ROOT,
     }
-    if services_config.market_stats_job.enabled:
-        dirs.add(services_config.market_stats_job.output_root)
+    job = services_config.market_stats_job
+    if job.enabled:
+        dirs.update((job.output_root, job.catalog_root))
     return dirs
 
 
