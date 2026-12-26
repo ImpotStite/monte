@@ -69,6 +69,10 @@ pub fn default_fee_bps(instrument: &str) -> Option<FeeBps> {
         gate::VENUE => bps(10.0, 10.0),
         // Ondo /v1/markets makerFee and takerFee, 2026-12-21.
         crate::ondo::VENUE => bps(2.0, 5.0),
+        // Bullet GET /fapi/v1/exchangeInfo makerFeeBps/takerFeeBps (all 0) and
+        // docs.bullet.xyz/exchange/trading/fees.md, 2026-12-26.
+        // Hourly funding carries a separate 5% funding spread per side.
+        crate::bullet::VENUE => bps(0.0, 0.0),
         // Gum GET /markets makerFeeBps and takerFeeBps, the same on all 13
         // markets, 2026-12-23. Its published docs do not list either field.
         crate::gum::VENUE => bps(0.5, 3.5),
@@ -207,6 +211,7 @@ mod tests {
             ("BINANCE.BTCGBP", (10.0, 10.0)),
             ("BITGET.BTCUSDT", (10.0, 10.0)),
             ("BITGET.BTCUSDTP", (2.0, 6.0)),
+            ("BULLET.BTCUSDCP", (0.0, 0.0)),
             ("BYBIT.BTCUSDT", (10.0, 10.0)),
             ("CDC.BTCUSD", (25.0, 50.0)),
             ("CDC.BTCUSDP", (2.0, 4.0)),

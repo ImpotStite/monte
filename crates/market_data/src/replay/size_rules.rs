@@ -195,6 +195,7 @@ fn recorded(market_data_root: &Path, instrument: &str) -> Result<Option<Recorded
         "BYBIT" => ("bybit/spot/events", bybit_rules),
         "COINBASE" => ("coinbase/events", coinbase_rules),
         "ONDO" => ("ondo/perp/events", quantity_step_rules),
+        "BULLET" => ("bullet/perp/events", quantity_step_rules),
         "GUM" => ("gum/perp/events", quantity_step_rules),
         "PHOENIX" => ("phoenix/events", phoenix_rules),
         "QFEX" => ("qfex/events", quantity_step_rules),

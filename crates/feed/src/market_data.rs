@@ -1488,6 +1488,18 @@ mod tests {
     }
 
     #[test]
+    fn bullet_waits_for_a_snapshot_and_does_not_trim_top_100_depth() {
+        let bullet = exchange("BULLET.BTCUSDCP");
+        assert_eq!(bullet, SourceExchange::Bullet);
+        assert!(!bullet.is_onchain());
+        assert!(!bullet.is_order_by_order());
+        assert!(!bullet.caps_book_depth());
+        assert!(bullet.feed_waits_for_a_snapshot());
+        assert!(bullet.trades_lead_the_book());
+        assert!(!bullet.trades_lead_the_book_by_sequence());
+    }
+
+    #[test]
     fn gum_waits_for_an_image_and_never_applies_a_trade_to_it() {
         let gum = exchange("GUM.BTCUSDCP");
         assert_eq!(gum, SourceExchange::Gum);

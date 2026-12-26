@@ -173,6 +173,8 @@ impl QueueModel {
             .map(Self::PendleLob),
             // Aggregate trades may already be reflected in Aster depth.
             SourceExchange::Aster => None,
+            // Bullet simulation is not enabled in this integration.
+            SourceExchange::Bullet => None,
             // Gum's image leads the print it shows by a few milliseconds. The
             // lead needs a longer recording before a queue model relies on it.
             SourceExchange::Gum => None,

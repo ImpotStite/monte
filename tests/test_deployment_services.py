@@ -640,10 +640,10 @@ class DeploymentServicesTests(unittest.TestCase):
             })
             return validate_deployment(config, repo_root=".")
 
-        for venue in ("aster", "gum"):
+        for venue, limit in (("aster", 100), ("bullet", 500), ("gum", 100)):
             with self.subTest(venue=venue):
-                self.assertEqual(validate(venue, 100), [])
-                self.assertIn("100 markets", " ".join(validate(venue, 101)))
+                self.assertEqual(validate(venue, limit), [])
+                self.assertIn(f"{limit} markets", " ".join(validate(venue, limit + 1)))
 
     def test_gum_markets_must_share_one_unit(self) -> None:
         config = DeploymentConfig.from_dict({
@@ -672,6 +672,7 @@ class DeploymentServicesTests(unittest.TestCase):
             ("extended_recorder", {"market": "BTC-USD"}, {"market": ""}),
             ("ondo_recorder", {"market": "BTC-USD.P"}, {"market": ""}),
             ("aster_recorder", {"symbol": "BTCUSDT"}, {"symbol": ""}),
+            ("bullet_recorder", {"symbol": "BTC-USD"}, {"symbol": ""}),
             ("gum_recorder", {"symbol": "BTC"}, {"symbol": ""}),
             ("qfex_recorder", {"symbol": "AAPL-USD"}, {"symbol": ""}),
             ("phoenix_recorder", {"symbol": "SOL"}, {"symbol": ""}),

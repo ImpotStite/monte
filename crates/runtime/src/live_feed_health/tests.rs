@@ -1002,7 +1002,7 @@ fn kraken_futures_restart_gap_outlives_the_timer_until_a_snapshot() {
 
 #[test]
 fn trades_cannot_refresh_silent_depth_or_mask_an_old_join_image() {
-    for symbol in ["ASTER.BTCUSDTP", "KALSHI.TEST", "GUM.BTCUSDCP"] {
+    for symbol in ["ASTER.BTCUSDTP", "BULLET.BTCUSDCP", "KALSHI.TEST", "GUM.BTCUSDCP"] {
         let id = InstrumentId::from(symbol);
         let setup = || {
             (
@@ -1163,7 +1163,7 @@ fn aster_keeps_unchanged_depth_when_the_midpoint_moves() {
 
 #[test]
 fn recorder_image_silence_deadline_uses_depth_time_on_join_and_gap_recovery() {
-    for symbol in ["ASTER.BTCUSDTP", "KALSHI.TEST", "KALSHI.PERP.XRPUSDP"] {
+    for symbol in ["ASTER.BTCUSDTP", "BULLET.BTCUSDCP", "KALSHI.TEST", "KALSHI.PERP.XRPUSDP"] {
         let id = InstrumentId::from(symbol);
         for (trade_first, recovering) in [(false, false), (true, false), (true, true)] {
             let mut md = MarketDataEngine::from_signal_configs(
@@ -1202,11 +1202,17 @@ fn recorder_image_silence_deadline_uses_depth_time_on_join_and_gap_recovery() {
             assert_eq!(md.feed_is_gapped(&id), recovering);
             // The image has only one second of freshness left on arrival.
             let depth = 31 * SECOND;
+            // Bullet's recorder publishes its images as plain book snapshots.
+            let image = if symbol.starts_with("BULLET") {
+                snapshot_packet(symbol, depth, 0.50, 0.60)
+            } else {
+                recorder_snapshot_packet(symbol, depth, 0.50, 0.60)
+            };
             deliver_envelope(
                 &mut health,
                 &mut md,
                 make_meta(symbol, depth, 102, "s"),
-                Some(recorder_snapshot_packet(symbol, depth, 0.50, 0.60)),
+                Some(image),
                 60 * SECOND,
             );
             health.release_expired_holds(&mut md, 60 * SECOND);
@@ -1220,7 +1226,7 @@ fn recorder_image_silence_deadline_uses_depth_time_on_join_and_gap_recovery() {
 
 #[test]
 fn overdue_trades_can_trip_the_stale_hold_but_only_depth_can_clear_it() {
-    for symbol in ["ASTER.BTCUSDTP", "KALSHI.TEST", "KALSHI.PERP.XRPUSDP", "GUM.BTCUSDCP"] {
+    for symbol in ["ASTER.BTCUSDTP", "BULLET.BTCUSDCP", "KALSHI.TEST", "KALSHI.PERP.XRPUSDP", "GUM.BTCUSDCP"] {
         let id = InstrumentId::from(symbol);
         let mut md = MarketDataEngine::from_signal_configs(
             &[],

@@ -1,0 +1,189 @@
+{
+  "type": "record",
+  "name": "MarketEvent",
+  "namespace": "xyz.bullet.marketdata.v1",
+  "doc": "Bullet perpetual futures public websocket market data event row stored in an Avro Object Container File.",
+  "fields": [
+    {
+      "name": "eventType",
+      "type": {
+        "type": "enum",
+        "name": "EventType",
+        "symbols": [
+          "Reserved0",
+          "Snapshot",
+          "L2Update",
+          "Trade"
+        ]
+      }
+    },
+    {
+      "name": "sequenceNumber",
+      "type": "long"
+    },
+    {
+      "name": "sourceSequence",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null,
+      "doc": "Venue depth update ID (u) for book events; null for trades and invalidation markers."
+    },
+    {
+      "name": "eventTimestampNs",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null,
+      "doc": "Venue publish time (E, converted from microseconds to nanoseconds); null for synthetic minute images and disconnect markers."
+    },
+    {
+      "name": "timestampNs",
+      "type": "long",
+      "doc": "Venue chain/execution time (T, converted from microseconds to nanoseconds); write time for synthetic minute images."
+    },
+    {
+      "name": "receivedTimestampNs",
+      "type": "long"
+    },
+    {
+      "name": "category",
+      "type": "string"
+    },
+    {
+      "name": "pair",
+      "type": "string"
+    },
+    {
+      "name": "symbol",
+      "type": "string"
+    },
+    {
+      "name": "payload",
+      "type": [
+        {
+          "type": "record",
+          "name": "SnapshotPayload",
+          "fields": [
+            {
+              "name": "bids",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotBidLevel",
+                  "fields": [
+                    {
+                      "name": "price",
+                      "type": "double"
+                    },
+                    {
+                      "name": "size",
+                      "type": "double"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "asks",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotAskLevel",
+                  "fields": [
+                    {
+                      "name": "price",
+                      "type": "double"
+                    },
+                    {
+                      "name": "size",
+                      "type": "double"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "L2UpdatePayload",
+          "fields": [
+            {
+              "name": "changes",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "LevelChange",
+                  "fields": [
+                    {
+                      "name": "side",
+                      "type": {
+                        "type": "enum",
+                        "name": "BookSide",
+                        "symbols": [
+                          "Reserved0",
+                          "Buy",
+                          "Sell"
+                        ]
+                      }
+                    },
+                    {
+                      "name": "price",
+                      "type": "double"
+                    },
+                    {
+                      "name": "size",
+                      "type": "double"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "TradePayload",
+          "fields": [
+            {
+              "name": "side",
+              "type": {
+                "type": "enum",
+                "name": "TradeSide",
+                "symbols": [
+                  "Reserved0",
+                  "Buy",
+                  "Sell"
+                ]
+              }
+            },
+            {
+              "name": "price",
+              "type": "double"
+            },
+            {
+              "name": "size",
+              "type": "double"
+            },
+            {
+              "name": "tradeId",
+              "type": "string",
+              "doc": "Bullet aggregate trade ID (a), numbered across markets."
+            },
+            {
+              "name": "txHash",
+              "type": "string",
+              "doc": "Bullet rollup transaction hash (th)."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

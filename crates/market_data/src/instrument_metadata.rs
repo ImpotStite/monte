@@ -45,6 +45,7 @@ const BASE_UNIT_VENUES: &[&str] = &[
     monte_venues::based::VENUE,
     monte_venues::binance::VENUE,
     monte_venues::bitget::VENUE,
+    monte_venues::bullet::VENUE,
     monte_venues::bybit::VENUE,
     monte_venues::cdc::VENUE,
     monte_venues::coinbase::VENUE,

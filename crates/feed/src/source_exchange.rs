@@ -10,6 +10,8 @@ pub enum SourceExchange {
     Based,
     Binance,
     Bitget,
+    /// Bullet perpetual futures: top-100 sequenced depth updates (`@depth100`) and trades (`@aggTrade`).
+    Bullet,
     Bybit,
     Cdc,
     Coinbase,
@@ -85,6 +87,7 @@ impl SourceExchange {
             Some(("BASED", _)) => Self::Based,
             Some(("BINANCE", _)) => Self::Binance,
             Some(("BITGET", _)) => Self::Bitget,
+            Some(("BULLET", _)) => Self::Bullet,
             Some(("BYBIT", _)) => Self::Bybit,
             Some(("CDC", _)) => Self::Cdc,
             Some(("COINBASE", _)) => Self::Coinbase,
@@ -141,6 +144,7 @@ impl SourceExchange {
             | Self::Based
             | Self::Binance
             | Self::Bitget
+            | Self::Bullet
             | Self::Bybit
             | Self::Cdc
             | Self::Coinbase
@@ -184,6 +188,7 @@ impl SourceExchange {
             | Self::Based
             | Self::Binance
             | Self::Bitget
+            | Self::Bullet
             | Self::Bybit
             | Self::Cdc
             | Self::Coinbase
@@ -250,6 +255,7 @@ impl SourceExchange {
             // move back inside the cap without receiving another delta.
             Self::Aster
             | Self::AftermathPerps
+            | Self::Bullet
             | Self::Gum
             | Self::Hyperliquid
             | Self::Kalshi
@@ -308,6 +314,7 @@ impl SourceExchange {
             | Self::Based
             | Self::Binance
             | Self::Bitget
+            | Self::Bullet
             | Self::Cdc
             | Self::Extended
             | Self::EdgeX
@@ -351,6 +358,7 @@ impl SourceExchange {
         match self {
             Self::Binance
             | Self::Bitget
+            | Self::Bullet
             | Self::Bybit
             | Self::EdgeX
             | Self::Cdc

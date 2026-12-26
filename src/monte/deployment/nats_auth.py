@@ -62,6 +62,7 @@ RECORDER_NATS_VENUES: dict[str, str] = {
     "based_recorder": "based",
     "binance_recorder": "binance",
     "bitget_recorder": "bitget",
+    "bullet_recorder": "bullet",
     "bybit_recorder": "bybit",
     "cdc_recorder": "cdc",
     "coinbase_recorder": "coinbase",

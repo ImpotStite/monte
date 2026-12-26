@@ -119,6 +119,7 @@ Venues that resolve their own markets, and the entry each lists:
 | Based (Atlas) | `{"category": "spot" \| "perp", "symbol": "BTCUSDT"}` |
 | Binance | `{"category": "spot" \| "perp", "symbol": "BTCUSDT"}` |
 | Bitget | `{"category": "spot" \| "perp", "symbol": "BTCUSDT"}` |
+| Bullet | `{"symbol": "BTC-USD"}` |
 | Bybit | `{"category": "spot" \| "linear", "symbol": "BTCUSDT"}` |
 | Coinbase | `{"product_id": "MON-USD"}` |
 | CDC | `{"instrument_name": "BTC_USD"}` or `{"instrument_name": "BTCUSD-PERP"}` |

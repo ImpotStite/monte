@@ -21,7 +21,8 @@ refresh immediately from the cleaned `Feed`.
 ### Per-Venue Decisions
 
 - **Enable** local leading-trade handling for `BINANCE`, `BITGET` (see
-  [Bitget](../venues/market-data/bitget.md#trades-and-book-alignment)), `BYBIT`,
+  [Bitget](../venues/market-data/bitget.md#trades-and-book-alignment)),
+  `BULLET` (see [Bullet](#bullet)), `BYBIT`,
   `LIGHTER`, and `OKX`, where trades often lead the next matching book
   reduction, and for `HELLOTRADE`, measured separately on BTC (see
   [HelloTrade](#hellotrade)), `KRAKEN`, measured on each of USDC/USD,
@@ -431,3 +432,42 @@ each trade's price times base size matched its reported value.
 Enable trade cleaning on the 100-level feed. In the 2026-12-21 capture
 35 exactly matched trades led the next applicable reduction and one tied.
 See [Ondo Perps measurements](../concepts/simulator-fill-model/level-venue-measurements.md#ondo-perps).
+
+### Bullet
+
+Bullet streams real-time `@aggTrade` prints alongside 100 ms conflated
+`@depth100` updates. We measured a 31-minute live recording of `BTC-USD`,
+`SOL-USD`, and `ZEC-USD` on 2026-12-26 (07:06–07:37 UTC, 1,210 trades total),
+matching each trade to a unique exact-size passive-side level reduction at the
+trade price with `book_T >= trade_T` within ±200 ms:
+
+| Sample | Trades | Exact matches | Trade leads | Book leads | Ties | `book_rx - trade_rx` p10 / p50 / p90 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `BULLET.BTCUSDCP` | 536 | 159 | 159 | 0 | 0 | 6.3 / 57.4 / 99.0 |
+| `BULLET.SOLUSDCP` | 535 | 198 | 197 | 0 | 1 | 7.5 / 52.8 / 97.4 |
+| `BULLET.ZECUSDCP` | 139 | 38 | 38 | 0 | 0 | 2.4 / 60.8 / 100.5 |
+
+Trades led the matching 100 ms book update in 394 of 395 exact matches (99.7%,
+0 book-leads, 1 tie) with a ~53–61 ms median delay, consistent with a uniform
+100 ms conflation tick.
+
+A direct chain-time `T` check across all 666 trades in a 10-minute live capture
+on 2026-12-26 (17:42–17:52 UTC: 264 `BTC-USD`, 134 `ETH-USD`, 178 `SOL-USD`,
+90 `ZEC-USD`), comparing the latest already-received book update's chain time
+`book_T` against each trade's `trade_T` with no filtering, found **666 of 666
+trades (100.0%)** with `book_T < trade_T` (`0` with `book_T > trade_T`, `0`
+with `book_T == trade_T`). Mean absolute midpoint error against the next book
+update by market:
+
+| Sample | Trades | `book_T >= trade_T` | Mean mid error without cleaning (bps) | Mean mid error with cleaning (bps) |
+| --- | ---: | ---: | ---: | ---: |
+| `BULLET.BTCUSDCP` | 264 | 0 | 0.1315 | 0.1193 |
+| `BULLET.ETHUSDCP` | 134 | 0 | 0.1348 | 0.1419 |
+| `BULLET.SOLUSDCP` | 178 | 0 | 0.1203 | 0.0969 |
+| `BULLET.ZECUSDCP` | 90 | 0 | 0.2456 | 0.1384 |
+| **Combined** | **666** | **0** | **0.1446** | **0.1204** |
+
+Applying trades to the local book reduced combined mean absolute midpoint error
+(`0.1446` to `0.1204 bps`) and improved BTC, SOL, and ZEC; `ETH-USD` was
+slightly worse in this 134-trade sample (`0.1348` to `0.1419 bps`). Accordingly,
+`SourceExchange::trades_lead_the_book` is enabled (`true`) for `BULLET`.

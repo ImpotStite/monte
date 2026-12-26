@@ -231,6 +231,7 @@ MARKET_DIR_LAYOUTS: dict[str, tuple[frozenset[str], int, int]] = {
     "xnys": (frozenset({"events", "snapshots"}), 2, 4),
     "bybit": (frozenset({"events", "funding"}), 2, 4),
     "gate": (frozenset({"events", "funding"}), 2, 4),
+    "bullet": (frozenset({"events"}), 2, 4),
     "kucoin": (frozenset({"events", "funding"}), 2, 4),
     "ondo": (frozenset({"events"}), 2, 4),
     "gum": (frozenset({"events"}), 2, 4),

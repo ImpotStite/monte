@@ -842,6 +842,7 @@ impl HistoricalMarketDataReader {
             match exchange {
                 "KURU1" => load!(KuruHistoricalSource),
                 "ASTER" => load!(SequencedSource::single("aster", exchange)),
+                "BULLET" => load!(SequencedSource::perps("bullet", exchange)),
                 "EDGEX" => load!(SequencedSource::perps("edgex", exchange)),
                 "ONDO" => load!(SequencedSource::perps("ondo", exchange)),
                 "GUM" => load!(SequencedSource::perps("gum", exchange)),
