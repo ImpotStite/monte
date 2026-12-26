@@ -7,6 +7,8 @@ pub enum RejectReason {
     MaximumOrderNotional,
     InvalidTick,
     InvalidAmendQuantity,
+    /// A modify of a partially filled order on a venue that refuses one.
+    ModifyOfPartialFill,
     PostOnlyWouldCrossSimulatedLiquidity,
     PostOnlyWouldCrossRestingLiquidity,
     UnknownSimulatedOrder,
@@ -26,6 +28,7 @@ impl RejectReason {
             Self::MaximumOrderNotional => "maximum_order_notional",
             Self::InvalidTick => "invalid_tick",
             Self::InvalidAmendQuantity => "invalid_amend_quantity_for_order",
+            Self::ModifyOfPartialFill => "cannot_modify_partial_fill",
             Self::PostOnlyWouldCrossSimulatedLiquidity => {
                 "post_only_would_cross_simulated_liquidity"
             }
@@ -49,6 +52,7 @@ impl RejectReason {
                 Execution::InvalidOrder(id)
             }
             Self::MaximumOrderNotional | Self::InvalidAmendQuantity => Execution::InvalidSize(id),
+            Self::ModifyOfPartialFill => Execution::VenueError(id),
             Self::InvalidTick => Execution::InvalidPrice(id),
             Self::PostOnlyWouldCrossSimulatedLiquidity
             | Self::PostOnlyWouldCrossRestingLiquidity => Execution::PostOnlyWouldCross(id),

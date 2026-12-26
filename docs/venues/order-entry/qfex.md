@@ -136,7 +136,7 @@ Shutdown cleanup also uses the shared client ID while the modify is pending.
 
 ### Operational caveats
 
-- **Partially filled orders in `modify` mode:** QFEX rejects `modify_order` on partially filled orders (`CANNOT_MODIFY_PARTIAL_FILL`). The adapter rejects such modifies locally while keeping the parent resting; strategies running `Quoter` in `price_change_mode: "modify"` on partially fillable sizes should be aware that repricing a partially filled order will be rejected until it is cancelled or filled (use `cancel_and_submit` or `cancel_then_submit` if frequent partial fills are expected; see [Price change modes](../../concepts/actors/quoter.md#price-change-modes)).
+- **Partially filled orders in `modify` mode:** QFEX rejects `modify_order` on partially filled orders (`CANNOT_MODIFY_PARTIAL_FILL`). The adapter rejects such modifies locally while keeping the parent resting; strategies running `Quoter` in `price_change_mode: "modify"` on partially fillable sizes should be aware that repricing a partially filled order will be rejected until it is cancelled or filled (use `cancel_and_submit` or `cancel_then_submit` if frequent partial fills are expected; see [Price change modes](../../concepts/actors/quoter.md#price-change-modes)). Strategy simulation rejects these modifies too.
 - **Cross-process account locking:** when `account_id` is set, the runtime locks both the API key fingerprint and the `account_id` UUID across processes. When `account_id` is omitted (primary account), only the API key fingerprint is locked; use dedicated subaccounts (`account_id`) if multiple API keys exist under one login.
 
 ## Implementation Notes
