@@ -2,7 +2,8 @@
 //! `DELETE /fapi/v1/order`, `PUT /fapi/v1/order`, `DELETE /fapi/v1/allOpenOrders`).
 
 use super::{
-    BasedOrders, CancelState, EventResult, classify_reject, is_ambiguous_reply, is_fatal_auth_error,
+    BasedOrders, CancelState, EventResult, cancel_found_no_order, classify_reject,
+    is_ambiguous_reply, is_fatal_auth_error,
 };
 use crate::worker::{Stamp, VenueEvent};
 use monte_core::{InternalOrderId, Timestamp};
@@ -169,13 +170,27 @@ impl BasedOrders {
                     order.cancel_all_followup = false;
                     return Ok(Vec::new());
                 }
+                // An accepted order the venue no longer has usually just
+                // filled. Wait for the stream to say how it ended. A cancel
+                // sent before placement was acknowledged may have arrived
+                // first, so that order can be live.
+                let reason = match classify_reject(code, &msg, true) {
+                    RejectReason::OrderNotLive(_)
+                        if order.live.accepted()
+                            && !order.cancel_early
+                            && cancel_found_no_order(code, &msg) =>
+                    {
+                        RejectReason::OrderAlreadyFilled
+                    }
+                    reason => reason,
+                };
                 order.cancel = CancelState::None;
                 order.cancel_early = false;
                 order.cancel_all_followup = false;
                 Ok(vec![VenueEvent::local(OrderEvent::CancelRejected {
                     timestamp: now_ns,
                     internal_order_id: internal_order_id.clone(),
-                    reason: classify_reject(code, &msg, true),
+                    reason,
                     transaction_hash: None,
                 })])
             }

@@ -866,6 +866,13 @@ pub(crate) fn binance_side(side: Side) -> &'static str {
     }
 }
 
+/// Whether a refused cancel says the venue no longer has the order. `-2011`
+/// covers every refused cancel, so only its "Unknown order" message counts:
+/// after any other, such as "Market is closed.", the order may still rest.
+pub(crate) fn cancel_found_no_order(code: i64, msg: &str) -> bool {
+    code == -2013 || (code == -2011 && msg.to_ascii_lowercase().contains("unknown order"))
+}
+
 /// Map a Binance API error code and message to a specific [`RejectReason`].
 pub(crate) fn classify_reject(code: i64, msg: &str, is_cancel: bool) -> RejectReason {
     let detail = format!("binance {code}: {msg}");

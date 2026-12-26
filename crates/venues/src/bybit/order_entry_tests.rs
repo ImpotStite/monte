@@ -1381,6 +1381,59 @@ fn cancel_all_retry_not_found_waits_for_private_cancel_report() {
     }
 }
 
+/// Fills arrive on another socket, so the refusal can come first. The order
+/// must wait for its fill: three `OrderNotLive` stop the strategy.
+#[test]
+fn a_cancel_refused_after_a_fill_waits_for_the_fill() {
+    use super::orders::TradeReplyOutcome;
+    let mut orders = linear_orders();
+    let instrument = "BYBIT.BTCUSDTP";
+    let submit = submit_req(
+        instrument,
+        "c1",
+        Side::Buy,
+        80_000.0,
+        0.001,
+        TimeInForce::Gtc,
+        true,
+    );
+    assert!(orders.queue_submit(submit, 10).is_empty());
+    orders.next_outbound_frame(1_795_000_000_000).unwrap();
+    let (_, link, _) = orders.open_order_link_ids().into_iter().next().unwrap();
+    let mut events = Vec::new();
+    let update = json!({
+        "category": "linear", "symbol": "BTCUSDT", "orderId": "oid-1", "orderLinkId": link,
+        "orderStatus": "New", "rejectReason": "EC_NoError", "cumExecQty": "0",
+        "updatedTime": "1795000000001"
+    });
+    orders.apply_order_update(&update, 11, &mut events).unwrap();
+    assert!(
+        orders
+            .queue_cancel(cancel_req(instrument, "c1", Side::Buy), 12)
+            .is_empty()
+    );
+    let sent = orders.next_outbound_frame(1_795_000_000_002).unwrap();
+    let sent: Value = serde_json::from_str(&sent.text).unwrap();
+    let missing = json!({
+        "reqId": sent["reqId"], "op": "order.cancel",
+        "retCode": 110001, "retMsg": "order not exists or too late to cancel"
+    });
+    let TradeReplyOutcome::Events(events) = orders.on_trade_message(&missing, 13).unwrap() else {
+        panic!("expected a refused cancel");
+    };
+    assert!(
+        matches!(
+            &events[0].event,
+            OrderEvent::CancelRejected {
+                reason: RejectReason::OrderAlreadyFilled,
+                ..
+            }
+        ),
+        "{:?}",
+        events[0].event
+    );
+}
+
 #[test]
 fn shutdown_does_not_acknowledge_cancels_for_iocs() {
     let mut orders = linear_orders();

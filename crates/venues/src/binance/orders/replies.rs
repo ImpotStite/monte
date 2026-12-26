@@ -1,7 +1,10 @@
 //! Handling Binance WebSocket API replies (`order.place`, `order.cancel`,
 //! `order.cancelReplace`, `order.modify`, `openOrders.cancelAll`).
 
-use super::{BinanceOrders, CancelState, EventResult, InflightRequest, classify_reject};
+use super::{
+    BinanceOrders, CancelState, EventResult, InflightRequest, cancel_found_no_order,
+    classify_reject,
+};
 use crate::worker::{Stamp, VenueEvent};
 use monte_core::{InternalOrderId, Timestamp};
 use monte_execution::{OrderEvent, RejectReason};
@@ -145,12 +148,25 @@ impl BinanceOrders {
             order.cancel_early = false;
             return Vec::new();
         }
+        // An accepted order the venue no longer has usually just filled. Wait
+        // for the stream to say how it ended. A cancel sent before placement
+        // was acknowledged may have arrived first, so that order can be live.
+        let reason = match classify_reject(code, &err_msg, true) {
+            RejectReason::OrderNotLive(_)
+                if order.live.accepted()
+                    && !order.cancel_early
+                    && cancel_found_no_order(code, &err_msg) =>
+            {
+                RejectReason::OrderAlreadyFilled
+            }
+            reason => reason,
+        };
         order.cancel = CancelState::None;
         order.cancel_early = false;
         vec![VenueEvent::local(OrderEvent::CancelRejected {
             timestamp: now_ns,
             internal_order_id: internal_order_id.clone(),
-            reason: classify_reject(code, &err_msg, true),
+            reason,
             transaction_hash: None,
         })]
     }
