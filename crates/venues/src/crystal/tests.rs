@@ -483,6 +483,67 @@ fn ioc_partial_fill_expires_unfilled_remainder() {
 }
 
 #[test]
+fn a_full_ioc_fill_ends_the_order_whatever_its_float_size() {
+    // raw / 1e18 comes back above 19,000 and below 12,500.
+    for (quantity, raw, paid) in [
+        (19_000.0, 19_000_000_000_000_000_000_000, 380_000_000),
+        (12_500.0, 12_500_000_000_000_000_000_000, 250_000_000),
+    ] {
+        let mut v = venue();
+        let mut r = submit(Side::Buy);
+        r.order_type = OrderType::Ioc;
+        r.time_in_force = TimeInForce::Ioc;
+        r.post_only = false;
+        r.quantity = quantity;
+        v.submit(r).unwrap();
+        let data = [
+            uint(1),
+            uint(paid),
+            uint(raw),
+            uint(PRICE),
+            uint(PRICE),
+        ]
+        .concat();
+        v.transport_mut()
+            .receipts
+            .push_back(receipt(1, vec![log(TRADE, data, 0)]));
+        let events = v.poll();
+        assert!(
+            matches!(events.as_slice(),
+                [OrderEvent::Accepted { .. }, OrderEvent::Filled { quantity: filled, .. }]
+                    if *filled == quantity),
+            "{quantity}: {events:?} {:?}",
+            v.check_health()
+        );
+        assert!(v.check_health().is_ok());
+    }
+}
+
+#[test]
+fn a_trade_after_a_full_ioc_fill_stops_the_venue() {
+    let mut v = venue();
+    let mut r = submit(Side::Buy);
+    r.order_type = OrderType::Ioc;
+    r.time_in_force = TimeInForce::Ioc;
+    r.post_only = false;
+    r.quantity = 150.0;
+    v.submit(r).unwrap();
+    let trade = |paid: u128, raw: u128, index| {
+        let data = [uint(1), uint(paid), uint(raw), uint(PRICE), uint(PRICE)].concat();
+        log(TRADE, data, index)
+    };
+    // As a float, one raw unit less than 150 is already all of it.
+    let raw = 150_000_000_000_000_000_000;
+    v.transport_mut().receipts.push_back(receipt(
+        1,
+        vec![trade(3_000_000, raw - 1, 0), trade(1, 1, 1)],
+    ));
+    let events = v.poll();
+    assert!(events.is_empty(), "{events:?}");
+    assert!(v.check_health().is_err());
+}
+
+#[test]
 fn malformed_receipt_and_poll_failure_stop_the_venue() {
     let mut v = venue();
     v.submit(submit(Side::Buy)).unwrap();

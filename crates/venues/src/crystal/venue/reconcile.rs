@@ -229,10 +229,20 @@ pub(super) fn apply(
                 } else {
                     (amount_in, amount_out)
                 };
-                let quantity = params.base(base);
-                if quantity > order.remaining {
+                // Compare raw sizes: as a float, a raw size can land just
+                // above or below the size requested.
+                let Some(left) = order.raw_size.checked_sub(base) else {
+                    return Err(error("Crystal IOC overfill"));
+                };
+                let quantity = if left == 0 {
+                    order.remaining
+                } else {
+                    params.base(base).min(order.remaining)
+                };
+                if quantity <= 0.0 {
                     return Err(error("Crystal IOC overfill"));
                 }
+                order.raw_size = left;
                 order.remaining -= quantity;
                 events.push(OrderEvent::Filled {
                     timestamp,
