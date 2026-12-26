@@ -31,6 +31,9 @@ use std::time::{Duration, Instant};
 const DEFAULT_RECONCILE_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_RECONCILE_POLL: Duration = Duration::from_millis(500);
 const DEFAULT_EPOCH_REFRESH: Duration = Duration::from_secs(60);
+/// Longest a request short of gas waits for the balance to be read again. The
+/// worker does nothing else meanwhile, and the order's price is getting older.
+const BALANCE_READ_TIMEOUT: Duration = Duration::from_secs(1);
 const SEEN_MAKER_FILLS_CAPACITY: usize = 10_000;
 
 /// Bounded FIFO deduplication set for passive maker fill IDs.
@@ -633,7 +636,16 @@ async fn process_chunk<T: Transport, S: Signer>(
         return;
     };
 
-    let mut lease = match gas.reserve(settings.gas_budget_mist) {
+    let mut reserved = gas.reserve(settings.gas_budget_mist);
+    // The wallet may have been topped up since the balance was read.
+    if reserved.is_err()
+        && let Ok(Ok(balance)) =
+            tokio::time::timeout(BALANCE_READ_TIMEOUT, executor.sui_address_balance(sender)).await
+    {
+        gas.set_balance(balance);
+        reserved = gas.reserve(settings.gas_budget_mist);
+    }
+    let mut lease = match reserved {
         Ok(lease) => lease,
         Err(err) => {
             time_batch_not_sent(&batch, untimed, output);
@@ -825,6 +837,7 @@ mod tests {
         execute_replies: Arc<Mutex<VecDeque<Result<ExecuteTransactionResponse, Status>>>>,
         lookup_replies: Arc<Mutex<VecDeque<Result<Option<ExecutedTransaction>, Status>>>>,
         execute_calls: Arc<Mutex<usize>>,
+        balance_read_hangs: bool,
     }
 
     impl FakeTransport {
@@ -833,6 +846,7 @@ mod tests {
                 execute_replies: Arc::new(Mutex::new(VecDeque::new())),
                 lookup_replies: Arc::new(Mutex::new(VecDeque::new())),
                 execute_calls: Arc::new(Mutex::new(0)),
+                balance_read_hangs: false,
             }
         }
 
@@ -890,6 +904,9 @@ mod tests {
         }
 
         async fn sui_address_balance(&mut self, _owner: Address) -> Result<u64, Status> {
+            if self.balance_read_hangs {
+                std::future::pending::<()>().await;
+            }
             Ok(1_000_000_000)
         }
 
@@ -1200,6 +1217,61 @@ mod tests {
         }
         assert_eq!(*execute_calls.lock().unwrap(), 3, "the sweep was not sent");
         assert!(venue.check_health().is_err());
+    }
+
+    #[test]
+    fn an_order_goes_out_after_the_wallet_is_topped_up() {
+        let signer = Ed25519Signer::from_secret_key([0x77; 32]);
+        let transport = FakeTransport::new();
+        let oid = order_id(Side::Buy, 1_350_000_000, 7);
+        let market = fixtures::market().clearing_house.id.into_inner();
+        let posted = proto_event(
+            Deployment::mainnet().event_type("PostedOrder"),
+            posted_order(market, 7, oid, Some(100), 10_000_000_000),
+        );
+        let mut resp = ExecuteTransactionResponse::default();
+        resp.transaction = Some(executed_tx("post-tx", vec![posted]));
+        transport.push_execute(Ok(resp));
+
+        let mut settings = AftermathPerpsWorkerSettings::default();
+        settings.submit_policy = SubmitPolicy::Enabled;
+        let mut context = test_context();
+        context.initial_sui_balance_mist = settings.gas_budget_mist - 1;
+        let mut venue =
+            spawn_aftermath_perps_worker(test_adapter(), transport, signer, context, settings)
+                .unwrap();
+        venue.submit(submit_req("o1", 1.35, 10.0)).unwrap();
+        let evs = wait_events(&mut venue, 1);
+        assert!(matches!(evs.as_slice(), [OrderEvent::Accepted { .. }]), "{evs:?}");
+    }
+
+    #[test]
+    fn an_order_short_of_gas_is_refused_when_the_balance_read_never_answers() {
+        let signer = Ed25519Signer::from_secret_key([0x77; 32]);
+        let mut transport = FakeTransport::new();
+        transport.balance_read_hangs = true;
+        let execute_calls = transport.execute_calls.clone();
+
+        let mut settings = AftermathPerpsWorkerSettings::default();
+        settings.submit_policy = SubmitPolicy::Enabled;
+        let mut context = test_context();
+        context.initial_sui_balance_mist = settings.gas_budget_mist - 1;
+        let mut venue =
+            spawn_aftermath_perps_worker(test_adapter(), transport, signer, context, settings)
+                .unwrap();
+        venue.submit(submit_req("o1", 1.35, 10.0)).unwrap();
+        let evs = wait_events(&mut venue, 1);
+        assert!(
+            matches!(
+                evs.as_slice(),
+                [OrderEvent::Rejected {
+                    reason: RejectReason::NotSent(_),
+                    ..
+                }]
+            ),
+            "{evs:?}"
+        );
+        assert_eq!(*execute_calls.lock().unwrap(), 0);
     }
 
     /// Aftermath emits nothing when a resting order expires.
