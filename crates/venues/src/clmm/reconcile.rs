@@ -5,11 +5,11 @@ use super::abi::{
     ExecutorEvent, REJECT_ORDER_NOT_LIVE, REJECT_POST_ONLY_WOULD_CROSS, decode_log,
     encode_cancel_limit,
 };
-use super::math::raw_to_human;
+use super::math::{human_to_raw, raw_to_human};
 use super::venue::{CANCEL_LIMIT_GAS_LIMIT, ClmmExecutionVenue, PendingAction, QTY_EPSILON};
 use crate::evm::transport::{ChainReceipt, ChainTransport};
 use monte_core::{InternalOrderId, Side, VenueOrderId};
-use monte_execution::{ExecutionError, FillLiquidity, OrderEvent, RejectReason};
+use monte_execution::{ExecutionError, FillLiquidity, OrderEvent, RejectReason, fill_slack};
 use std::collections::HashSet;
 
 impl<T: ChainTransport> ClmmExecutionVenue<T> {
@@ -206,6 +206,14 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
                     )
                 };
                 if base > QTY_EPSILON && quote > QTY_EPSILON {
+                    let raw_base = if self.params.inverted { a1 } else { a0 }.unsigned_abs();
+                    let raw_order = human_to_raw(order_qty, self.params.named_base_decimals())
+                        .map_err(ExecutionError::new)?;
+                    // One part in a billion is rounding, not a partial fill. Neither is
+                    // anything within OrderManager's own fill slack, which is wider for
+                    // tiny orders: it cannot expire an order it already counts as filled.
+                    let fully_filled = raw_base >= raw_order - raw_order / 1_000_000_000
+                        || order_qty - base <= fill_slack(order_qty);
                     let reported_base = base.min(order_qty);
                     let fee_rate = f64::from(self.params.fee_pips)
                         / f64::from(crate::univ4::PIPS_DENOMINATOR);
@@ -218,16 +226,23 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
                     let fill_id = self.next_fill_id(&tx_hash);
                     out.push(OrderEvent::Filled {
                         timestamp: ts,
-                        internal_order_id: id,
+                        internal_order_id: id.clone(),
                         fill_id,
                         liquidity: FillLiquidity::Aggressive,
                         side,
                         price: pre_fee_price,
                         quantity: reported_base,
                         fee_quote,
-                        transaction_hash: Some(tx_hash),
-                        left_book: true,
+                        transaction_hash: Some(tx_hash.clone()),
+                        left_book: fully_filled,
                     });
+                    if !fully_filled {
+                        out.push(OrderEvent::Expired {
+                            timestamp: ts,
+                            internal_order_id: id,
+                            transaction_hash: Some(tx_hash),
+                        });
+                    }
                 } else {
                     out.push(OrderEvent::Expired {
                         timestamp: ts,

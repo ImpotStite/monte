@@ -11,10 +11,11 @@ use crate::evm::abi::{Word, event_topic_hex, int_word, uint_word};
 use crate::evm::hex::{address_hex, hex_data};
 use crate::evm::transport::{ChainLog, ChainReceipt, ChainTransport};
 use crate::univ4::PoolKey;
+use monte_actors::OrderIntent;
 use monte_core::{ActorId, InstrumentId, InternalOrderId, OrderType, Side, TimeInForce};
 use monte_execution::{
-    CancelOrderRequest, ExecutionError, ExecutionVenue, FillLiquidity, OrderEvent, RejectReason,
-    ReplaceOrderRequest, SubmitOrderRequest,
+    CancelOrderRequest, ExecutionError, ExecutionVenue, FillLiquidity, LiveOrder, OrderEvent,
+    OrderManager, OrderRequest, OrderStatus, RejectReason, ReplaceOrderRequest, SubmitOrderRequest,
 };
 
 const POOL: [u8; 20] = [0x11; 20];
@@ -258,6 +259,140 @@ fn ioc_swap_whose_limit_had_passed_expires() {
             ),
             "{instrument}: {events:?}"
         );
+    }
+}
+
+/// Send an IOC for `quantity`, settle it with `amounts`, and return the adapter's
+/// events with the order as `OrderManager` leaves it.
+fn settle_ioc(
+    params: ClmmPoolParams,
+    side: Side,
+    limit_price: f64,
+    quantity: f64,
+    amounts: [i128; 2],
+) -> (Vec<OrderEvent>, LiveOrder) {
+    let pool_hash_hex = params.target.pool_key_hash_hex();
+    let instrument = params.instrument.clone();
+    let actor_id = ActorId::from("Aggressor:a1");
+    let mut manager = OrderManager::new("Strategy:test");
+    let request = manager
+        .apply_intents(
+            [OrderIntent::SubmitIoc {
+                actor_id: actor_id.clone(),
+                instrument: instrument.clone(),
+                side,
+                limit_price,
+                quantity,
+            }],
+            1_000,
+        )
+        .unwrap()
+        .remove(0);
+    let OrderRequest::Submit(request) = request else {
+        panic!("expected a submit, got {request:?}");
+    };
+    let id = request.internal_order_id.clone();
+    let mut venue = ClmmExecutionVenue::new(FakeTransport::default(), params).unwrap();
+    venue.submit(request).unwrap();
+    let transaction_hash = venue.transport().sent[0].0.clone();
+    venue.transport_mut().push_receipt(ChainReceipt {
+        transaction_hash,
+        timestamp: 2_000,
+        success: true,
+        logs: vec![ChainLog {
+            address: address_hex(&EXECUTOR),
+            topics: vec![
+                event_topic_hex(SWAP_EXECUTED_SIG),
+                pool_hash_hex,
+                topic_u64(1),
+            ],
+            data: words_hex(&[
+                int_word(amounts[0]),
+                int_word(amounts[1]),
+                uint_word(1),
+                int_word(0),
+            ]),
+            log_index: "0x0".to_owned(),
+            removed: false,
+        }],
+    });
+    let events = venue.poll();
+    for event in &events {
+        manager.apply_order_event(event.clone()).unwrap();
+    }
+    let in_flight = manager.in_flight_ioc_for(&actor_id, &instrument);
+    assert_eq!((in_flight.buy, in_flight.sell), (0.0, 0.0));
+    let order = manager.live_order(&id).unwrap().clone();
+    (events, order)
+}
+
+#[test]
+fn ioc_swap_that_partly_fills_expires_its_remainder() {
+    const MON: i128 = 1_000_000_000_000_000_000;
+    // 40 of 100 on straight v3 and v4 pools, then on an inverted one whose
+    // base is token1.
+    for (params, side, limit_price, amounts) in [
+        (v3_params(), Side::Sell, 0.024, [-40 * MON, 1_000_000]),
+        (v4_params(), Side::Buy, 0.026, [40 * MON, -1_000_000]),
+        (
+            inverted_v4_params(),
+            Side::Buy,
+            101_000.0,
+            [-4_000_000_000_000, 4_000_000_000],
+        ),
+    ] {
+        let instrument = params.instrument.clone();
+        let (events, order) = settle_ioc(params, side, limit_price, 100.0, amounts);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    OrderEvent::Accepted { .. },
+                    OrderEvent::Filled { quantity, left_book: false, .. },
+                    OrderEvent::Expired { .. },
+                ] if (*quantity - 40.0).abs() < 1e-9
+            ),
+            "{instrument}: {events:?}"
+        );
+        assert_eq!(order.status, OrderStatus::Expired, "{instrument}");
+        assert!((order.filled_quantity - 40.0).abs() < 1e-9, "{instrument}");
+    }
+}
+
+#[test]
+fn ioc_swap_short_only_by_rounding_is_filled() {
+    const ORDER: i128 = 100_000_000_000_000_000_000;
+    // Exact, short by one raw unit, and short by exactly the tolerance.
+    for short in [0, 1, ORDER / 1_000_000_000] {
+        let (events, order) =
+            settle_ioc(v4_params(), Side::Buy, 0.026, 100.0, [ORDER - short, -2_500_000]);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    OrderEvent::Accepted { .. },
+                    OrderEvent::Filled { left_book: true, .. },
+                ]
+            ),
+            "short by {short}: {events:?}"
+        );
+        assert_eq!(order.status, OrderStatus::Filled, "short by {short}");
+    }
+    // One raw unit past the tolerance is a partial fill.
+    let short = ORDER / 1_000_000_000 + 1;
+    let (_, order) = settle_ioc(v4_params(), Side::Buy, 0.026, 100.0, [ORDER - short, -2_500_000]);
+    assert_eq!(order.status, OrderStatus::Expired);
+}
+
+/// For a tiny order, `OrderManager`'s absolute fill slack is wider than one
+/// part in a billion, and it refuses to expire an order it counts as filled.
+#[test]
+fn tiny_ioc_swap_within_the_managers_fill_slack_is_filled() {
+    // 1e-8 base is 1e10 raw units, and the slack is about 222 of them.
+    const ORDER: i128 = 10_000_000_000;
+    for (short, status) in [(100, OrderStatus::Filled), (1_000, OrderStatus::Expired)] {
+        let (_, order) = settle_ioc(v4_params(), Side::Sell, 0.024, 1e-8, [short - ORDER, 1]);
+        assert_eq!(order.status, status, "short by {short}");
     }
 }
 
