@@ -10,6 +10,7 @@ profiling = ["monte-engine/profiling", "monte-signals/profiling"]
 mip16-backfill = []
 
 [dependencies]
+monte-config.workspace = true
 monte-core.workspace = true
 monte-engine.workspace = true
 monte-feed.workspace = true
@@ -41,7 +42,6 @@ tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", 
 tokio-tungstenite.workspace = true
 
 [dev-dependencies]
-monte-config.workspace = true
 monte-execution.workspace = true
 monte-post-trade.workspace = true
 monte-simulator.workspace = true

@@ -54,6 +54,19 @@ impl Default for SignalValue {
     }
 }
 
+impl TryFrom<&SignalValue> for monte_core::signal_envelope::SignalOutputValue {
+    type Error = &'static str;
+
+    fn try_from(value: &SignalValue) -> Result<Self, Self::Error> {
+        match value {
+            SignalValue::Number(v) if v.is_finite() => Ok(Self::Number(*v)),
+            SignalValue::Number(_) => Err("non-finite floating-point signal value"),
+            SignalValue::Integer(v) => Ok(Self::Integer(*v)),
+            SignalValue::Text(v) => Ok(Self::Text(v.clone())),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SignalUpdate {
     /// Marks the signal's value path dirty for downstream consumers.

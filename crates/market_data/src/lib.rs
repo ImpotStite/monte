@@ -53,7 +53,7 @@ pub mod live_publish;
 mod local_book;
 mod merged_book;
 pub mod monad_blocks;
-pub mod nats_auth;
+pub use monte_core::nats_auth;
 pub mod okx;
 pub mod ondo;
 mod okx_book_merger;

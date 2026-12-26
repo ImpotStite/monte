@@ -42,7 +42,7 @@ pub use feed_overrides::{FeedRuntimeOverride, FeedSeedingMode};
 pub use signal_runner::{
     DEFAULT_SIGNAL_NATS_PREFIX, DEFAULT_STALE_FEED_AGE_SECONDS, MAX_STALE_FEED_AGE_SECONDS,
     SignalOutputConfig, SignalRunnerConfig, SignalRunnerFeedOverride, SignalSinkConfig,
-    is_valid_subject_token,
+    is_valid_channel_name, is_valid_concrete_subject, is_valid_subject_token,
 };
 pub use trading_hours::{TradingHours, TradingHoursError, TradingHoursStatus};
 pub use venues::*;

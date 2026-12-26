@@ -66,7 +66,12 @@ impl FeedHealth {
         now_ns: u64,
     ) -> EnvelopeObservation {
         let mut observation = EnvelopeObservation::default();
-        if let Some(event) = self.inner.observe_envelope(market_data, envelope, now_ns) {
+        if let Some(event) = self.inner.observe_envelope(
+            market_data,
+            envelope.as_feed_health_ref(),
+            envelope.packet.as_ref(),
+            now_ns,
+        ) {
             match event {
                 SequenceEvent::SessionChanged {
                     instrument,
@@ -118,10 +123,12 @@ impl FeedHealth {
         now_ns: u64,
     ) -> PreparedPacket {
         let mut logs = Vec::new();
-        match self
-            .inner
-            .prepare_packet(market_data, packet, envelope, now_ns)
-        {
+        match self.inner.prepare_packet(
+            market_data,
+            packet,
+            envelope.map(EnvelopeMeta::as_feed_health_ref),
+            now_ns,
+        ) {
             PreparePacketOutcome::DroppedOutOfOrder(report) => {
                 if let Some(drop) = report {
                     logs.push(format!(

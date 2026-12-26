@@ -1,6 +1,6 @@
 use monte_core::{InstrumentId, SignalId, Timestamp};
 pub(crate) use monte_core::strategy_telemetry::{
-    StrategyFeedSnapshot, StrategyOrderSnapshot, StrategyPositionSnapshot,
+    StrategyActorSnapshot, StrategyFeedSnapshot, StrategyOrderSnapshot, StrategyPositionSnapshot,
 };
 use monte_execution::{LiveOrder, OrderStatus};
 use monte_signals::{SignalSnapshot, SignalValue};
@@ -90,17 +90,6 @@ pub(crate) struct StrategyStatusSnapshot {
     pub(crate) active_orders: Vec<StrategyOrderSnapshot>,
     #[serde(default)]
     pub(crate) recently_filled_orders: Vec<StrategyOrderSnapshot>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct StrategyActorSnapshot {
-    pub(crate) actor_id: String,
-    pub(crate) actor_type: String,
-    pub(crate) instrument: String,
-    pub(crate) valuation: String,
-    pub(crate) fair_value: Option<JsonValue>,
-    pub(crate) fair_value_number: Option<f64>,
-    pub(crate) fair_value_is_valid: bool,
 }
 
 pub(crate) fn build_status_snapshot(

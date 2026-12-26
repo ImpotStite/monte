@@ -1,4 +1,4 @@
-//! NATS URLs and credentials for the clients in this repo.
+//! NATS URLs and credentials for clients connecting to a Core NATS broker.
 //!
 //! A URL names its credentials the standard way: `nats://user:pass@host:port`
 //! for a user and password, `nats://token@host:port` for a token. They go to
@@ -254,7 +254,7 @@ fn redact_unparsed(value: &str) -> String {
 }
 
 /// The `CONNECT` line, without its terminator, carrying `auth` if any.
-pub(crate) fn connect_line(client_name: &str, auth: Option<&NatsAuth>) -> String {
+pub fn connect_line(client_name: &str, auth: Option<&NatsAuth>) -> String {
     let mut line = format!(
         r#"CONNECT {{"verbose":false,"pedantic":false,"name":{}"#,
         json_string(client_name)
@@ -279,16 +279,16 @@ pub(crate) fn connect_line(client_name: &str, auth: Option<&NatsAuth>) -> String
 
 /// What a client needs from the server's `INFO` line before `CONNECT`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ServerInfo {
+pub struct ServerInfo {
     /// The client waits for the server's answer to `CONNECT` when set. It
     /// never refuses on it: a server with a `no_auth_user` advertises it
     /// and still accepts a client without credentials.
-    pub(crate) auth_required: bool,
+    pub auth_required: bool,
 }
 
 /// Read the server's `INFO` line. A server that requires TLS is refused
 /// before `CONNECT`, so credentials never go to it in cleartext.
-pub(crate) fn read_server_info(info_line: &str) -> Result<ServerInfo, String> {
+pub fn read_server_info(info_line: &str) -> Result<ServerInfo, String> {
     #[derive(Deserialize)]
     struct Info {
         #[serde(default)]
@@ -325,7 +325,7 @@ pub(crate) fn read_server_info(info_line: &str) -> Result<ServerInfo, String> {
 /// pings: a server that refuses the client answers `-ERR` instead and closes
 /// the connection. Runs once per connection, never per message; the caller
 /// bounds it with a read timeout.
-pub(crate) fn await_connect_accepted<R: Read>(
+pub fn await_connect_accepted<R: Read>(
     reader: &mut BufReader<R>,
     writer: &mut impl Write,
 ) -> Result<(), String> {
@@ -591,115 +591,5 @@ mod tests {
             server_error_message("-ERR 'Stale Connection'"),
             "NATS server error: -ERR 'Stale Connection'"
         );
-    }
-
-    /// A fake server that sends `info`. It accepts `bot`/`pw`, and a client
-    /// without credentials only if `no_auth_user` is set, as a server rolling
-    /// auth out gradually does; anything else gets
-    /// `-ERR 'Authorization Violation'`. Returns what the client sent first,
-    /// empty if it sent nothing.
-    fn auth_server(
-        listener: std::net::TcpListener,
-        info: &'static str,
-        no_auth_user: bool,
-    ) -> std::thread::JoinHandle<String> {
-        std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut writer = stream.try_clone().unwrap();
-            let mut reader = BufReader::new(stream);
-            writer.write_all(info.as_bytes()).unwrap();
-            let mut connect = String::new();
-            if reader.read_line(&mut connect).unwrap_or(0) == 0 {
-                return connect;
-            }
-            let anonymous = !connect.contains(r#""user""#) && !connect.contains("auth_token");
-            if connect.contains(r#""user":"bot","pass":"pw""#) || (anonymous && no_auth_user) {
-                writer.write_all(b"PONG\r\n").unwrap();
-            } else {
-                writer
-                    .write_all(b"-ERR 'Authorization Violation'\r\n")
-                    .unwrap();
-            }
-            // Hold the connection until the client closes it, so its writes
-            // after the handshake never meet a closed socket.
-            let mut rest = String::new();
-            while reader.read_line(&mut rest).is_ok_and(|read| read > 0) {}
-            connect
-        })
-    }
-
-    const AUTH_INFO: &str = "INFO {\"auth_required\":true}\r\n";
-
-    fn fake_server(
-        info: &'static str,
-        no_auth_user: bool,
-    ) -> (String, std::thread::JoinHandle<String>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let host = listener.local_addr().unwrap().to_string();
-        (host, auth_server(listener, info, no_auth_user))
-    }
-
-    #[test]
-    fn a_client_authenticates_with_the_credentials_in_its_url() {
-        let (host, server) = fake_server(AUTH_INFO, false);
-        let addr =
-            crate::live_publish::nats_addr_from_url(&format!("nats://bot:pw@{host}")).unwrap();
-        crate::live_consume::NatsClient::connect(&addr, "test", &[]).unwrap();
-        let connect = server.join().unwrap();
-        assert!(connect.contains(r#""user":"bot","pass":"pw""#), "{connect}");
-    }
-
-    #[test]
-    fn wrong_credentials_fail_to_connect_without_printing_them() {
-        let (host, server) = fake_server(AUTH_INFO, false);
-        let error =
-            crate::live_consume::NatsClient::connect(&format!("bot:wrong-secret@{host}"), "t", &[])
-                .err()
-                .expect("rejected credentials fail the connect");
-        let message = format!("{error:#}");
-        assert!(
-            message.contains("rejected this client's authentication"),
-            "{message}"
-        );
-        assert!(!message.contains("wrong-secret"), "{message}");
-        server.join().unwrap();
-    }
-
-    /// A server that requires auth refuses a client without credentials at
-    /// connect, with the error saying credentials are needed.
-    #[test]
-    fn a_server_that_requires_auth_fails_a_client_without_credentials() {
-        let (host, server) = fake_server(AUTH_INFO, false);
-        let error = crate::live_consume::NatsClient::connect(&host, "t", &[])
-            .err()
-            .expect("no credentials fail the connect");
-        assert!(format!("{error:#}").contains("requires credentials"));
-        drop(error);
-        assert!(server.join().unwrap().starts_with("CONNECT "));
-    }
-
-    /// A server with a `no_auth_user` advertises `auth_required` yet accepts
-    /// a client with no credentials, so the client must not refuse first.
-    #[test]
-    fn a_no_auth_user_server_accepts_a_client_without_credentials() {
-        let (host, server) = fake_server(AUTH_INFO, true);
-        crate::live_consume::NatsClient::connect(&host, "t", &[]).unwrap();
-        let connect = server.join().unwrap();
-        assert!(!connect.contains("pass"), "{connect}");
-    }
-
-    /// A server that requires TLS gets no `CONNECT` at all, so credentials
-    /// never cross the wire in cleartext.
-    #[test]
-    fn a_server_that_requires_tls_gets_no_credentials() {
-        let (host, server) = fake_server("INFO {\"tls_required\":true}\r\n", false);
-        let error =
-            crate::live_consume::NatsClient::connect(&format!("bot:pw-secret@{host}"), "t", &[])
-                .err()
-                .expect("a TLS server is refused");
-        let message = format!("{error:#}");
-        assert!(message.contains("requires TLS"), "{message}");
-        drop(error);
-        assert_eq!(server.join().unwrap(), "", "the client sent nothing");
     }
 }

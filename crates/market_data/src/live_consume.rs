@@ -20,8 +20,13 @@ mod one_pass_tests;
 #[cfg(test)]
 mod parse_bench;
 mod permissions;
+pub mod subjects;
 mod wire;
 pub use permissions::{PermissionDenials, PermissionsViolation};
+pub use subjects::{
+    FeedSubjectOverride, ResolvedSubjects, SubjectCheckPolicy, check_configured_subjects,
+    default_subject_for_instrument, resolve_subjects,
+};
 use wire::{FlatLevel, FlatUpdate, OnePassUpdate, WireEnvelope, WireUpdate};
 
 /// How long the rest of a message may take once its `MSG` line has been read.
@@ -47,6 +52,12 @@ pub struct ParsedEnvelope {
     pub packet: Option<MarketDataPacket>,
 }
 
+impl ParsedEnvelope {
+    pub fn as_feed_health_ref(&self) -> monte_engine::live_feed_health::FeedEnvelopeRef<'_> {
+        self.meta.as_feed_health_ref()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct EnvelopeMeta {
     pub feed_id: String,
@@ -65,6 +76,15 @@ pub struct EnvelopeMeta {
 }
 
 impl EnvelopeMeta {
+    pub fn as_feed_health_ref(&self) -> monte_engine::live_feed_health::FeedEnvelopeRef<'_> {
+        monte_engine::live_feed_health::FeedEnvelopeRef {
+            instrument: &self.instrument,
+            publisher_sequence: self.publisher_sequence,
+            publisher_session_id: self.publisher_session_id.as_deref(),
+            event_ts_ns: self.event_ts_ns,
+        }
+    }
+
     /// Use the canonical instrument prefix for both live triggers and archive
     /// partitions. The wire exchange can still carry an older venue name.
     pub(crate) fn canonical_exchange_and_symbol(&self) -> (String, &str) {
@@ -2272,5 +2292,100 @@ mod tests {
             .as_scalar_update()
             .expect("expected scalar update");
         assert_eq!(scalar.value, None);
+    }
+
+    fn auth_server(
+        listener: std::net::TcpListener,
+        info: &'static str,
+        no_auth_user: bool,
+    ) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = BufReader::new(stream);
+            writer.write_all(info.as_bytes()).unwrap();
+            let mut connect = String::new();
+            if reader.read_line(&mut connect).unwrap_or(0) == 0 {
+                return connect;
+            }
+            let anonymous = !connect.contains(r#""user""#) && !connect.contains("auth_token");
+            if connect.contains(r#""user":"bot","pass":"pw""#) || (anonymous && no_auth_user) {
+                writer.write_all(b"PONG\r\n").unwrap();
+            } else {
+                writer
+                    .write_all(b"-ERR 'Authorization Violation'\r\n")
+                    .unwrap();
+            }
+            let mut rest = String::new();
+            while reader.read_line(&mut rest).is_ok_and(|read| read > 0) {}
+            connect
+        })
+    }
+
+    const AUTH_INFO: &str = "INFO {\"auth_required\":true}\r\n";
+
+    fn fake_auth_server(
+        info: &'static str,
+        no_auth_user: bool,
+    ) -> (String, std::thread::JoinHandle<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        (host, auth_server(listener, info, no_auth_user))
+    }
+
+    #[test]
+    fn a_client_authenticates_with_the_credentials_in_its_url() {
+        let (host, server) = fake_auth_server(AUTH_INFO, false);
+        let addr =
+            crate::live_publish::nats_addr_from_url(&format!("nats://bot:pw@{host}")).unwrap();
+        NatsClient::connect(&addr, "test", &[]).unwrap();
+        let connect = server.join().unwrap();
+        assert!(connect.contains(r#""user":"bot","pass":"pw""#), "{connect}");
+    }
+
+    #[test]
+    fn wrong_credentials_fail_to_connect_without_printing_them() {
+        let (host, server) = fake_auth_server(AUTH_INFO, false);
+        let error = NatsClient::connect(&format!("bot:wrong-secret@{host}"), "t", &[])
+            .err()
+            .expect("rejected credentials fail the connect");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("rejected this client's authentication"),
+            "{message}"
+        );
+        assert!(!message.contains("wrong-secret"), "{message}");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_server_that_requires_auth_fails_a_client_without_credentials() {
+        let (host, server) = fake_auth_server(AUTH_INFO, false);
+        let error = NatsClient::connect(&host, "t", &[])
+            .err()
+            .expect("no credentials fail the connect");
+        assert!(format!("{error:#}").contains("requires credentials"));
+        drop(error);
+        assert!(server.join().unwrap().starts_with("CONNECT "));
+    }
+
+    #[test]
+    fn a_no_auth_user_server_accepts_a_client_without_credentials() {
+        let (host, server) = fake_auth_server(AUTH_INFO, true);
+        NatsClient::connect(&host, "t", &[]).unwrap();
+        let connect = server.join().unwrap();
+        assert!(!connect.contains("pass"), "{connect}");
+    }
+
+    #[test]
+    fn a_server_that_requires_tls_gets_no_credentials() {
+        let (host, server) = fake_auth_server("INFO {\"tls_required\":true}\r\n", false);
+        let error = NatsClient::connect(&format!("bot:pw-secret@{host}"), "t", &[])
+            .err()
+            .expect("a TLS server is refused");
+        let message = format!("{error:#}");
+        assert!(message.contains("requires TLS"), "{message}");
+        drop(error);
+        assert_eq!(server.join().unwrap(), "", "the client sent nothing");
     }
 }

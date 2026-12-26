@@ -2,6 +2,7 @@ pub mod candles;
 pub mod event_loop;
 pub mod feed_policy;
 pub mod feeds;
+pub mod live_feed_health;
 pub mod market_data_engine;
 
 pub use event_loop::*;

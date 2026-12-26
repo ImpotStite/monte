@@ -190,7 +190,7 @@ Recovery:
 - Logs `live feed <instrument> fresh again: data arrived <age>s old (under
   2s)`, written as info to the strategy log.
 
-See `FeedAgePolicy` in `crates/runtime/src/live_feed_health/mod.rs`.
+See `FeedAgePolicy` in `crates/engine/src/live_feed_health/mod.rs`.
 
 #### Silent feeds
 

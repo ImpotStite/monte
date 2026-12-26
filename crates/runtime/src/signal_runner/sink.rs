@@ -1,10 +1,10 @@
 //! Output envelope schema and non-blocking sinks for `monte_signal_runner`.
 
 use monte_config::{DEFAULT_SIGNAL_NATS_PREFIX, SignalSinkConfig};
-use monte_core::SignalId;
+pub use monte_core::signal_envelope::{
+    SIGNAL_ENVELOPE_SCHEMA_VERSION, SignalEnvelope, SignalOutputValue,
+};
 use monte_market_data::live_consume::{NatsClient, PermissionDenials};
-use monte_signals::SignalValue;
-use serde::{Serialize, Serializer};
 use std::collections::BTreeMap;
 use std::io::{self, BufWriter, ErrorKind, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -20,9 +20,6 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::SignalRunnerError;
-
-/// Current wire schema version emitted by `monte_signal_runner`.
-pub const SIGNAL_ENVELOPE_SCHEMA_VERSION: u32 = 1;
 
 const SINK_QUEUE_CAPACITY: usize = 16_384;
 const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -46,60 +43,6 @@ const STREAM_LIVENESS_INTERVAL: Duration = Duration::from_millis(250);
 const STREAM_LIVENESS_INTERVAL: Duration = Duration::from_millis(50);
 
 type OutputKey = (String, String);
-
-/// Serialized signal value inside [`SignalEnvelope`].
-#[derive(Clone, Debug, PartialEq)]
-pub enum SignalOutputValue {
-    Number(f64),
-    Integer(i128),
-    Text(String),
-}
-
-impl SignalOutputValue {
-    /// Convert from `SignalValue`, rejecting non-finite floating-point values.
-    pub fn from_signal_value(value: &SignalValue) -> Option<Self> {
-        match value {
-            SignalValue::Number(v) if v.is_finite() => Some(Self::Number(*v)),
-            SignalValue::Number(_) => None,
-            SignalValue::Integer(v) => Some(Self::Integer(*v)),
-            SignalValue::Text(v) => Some(Self::Text(v.clone())),
-        }
-    }
-
-    pub fn as_f64(&self) -> Option<f64> {
-        match self {
-            Self::Number(v) => Some(*v),
-            Self::Integer(v) => Some(*v as f64),
-            Self::Text(_) => None,
-        }
-    }
-}
-
-impl Serialize for SignalOutputValue {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::Number(v) => serializer.serialize_f64(*v),
-            Self::Integer(v) => serializer.serialize_i128(*v),
-            Self::Text(v) => serializer.serialize_str(v),
-        }
-    }
-}
-
-/// JSON output envelope emitted for each named signal output.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct SignalEnvelope {
-    pub schema_version: u32,
-    pub session_id: String,
-    pub sequence: u64,
-    pub group: String,
-    pub name: String,
-    pub signal_id: SignalId,
-    pub value: Option<SignalOutputValue>,
-    pub valid: bool,
-    pub event_ts_ns: u64,
-    pub received_ts_ns: u64,
-    pub published_ts_ns: u64,
-}
 
 /// Destination receiving [`SignalEnvelope`] values from [`super::SignalRunner`].
 pub trait SignalSink {

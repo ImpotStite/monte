@@ -3,6 +3,7 @@
 
 use crate::Timestamp;
 use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StrategyFeedSnapshot {
@@ -32,7 +33,26 @@ fn requires_book_by_default() -> bool {
 pub struct StrategyPositionSnapshot {
     pub instrument: String,
     pub position: f64,
+    #[serde(default)]
     pub starting_position: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StrategyActorSnapshot {
+    #[serde(default)]
+    pub actor_id: String,
+    #[serde(default)]
+    pub actor_type: String,
+    #[serde(default)]
+    pub instrument: String,
+    #[serde(default)]
+    pub valuation: String,
+    #[serde(default)]
+    pub fair_value: Option<JsonValue>,
+    #[serde(default)]
+    pub fair_value_number: Option<f64>,
+    #[serde(default)]
+    pub fair_value_is_valid: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -125,6 +145,21 @@ mod tests {
             serde_json::from_str::<StrategyOrderSnapshot>(&serde_json::to_string(&order).unwrap())
                 .unwrap(),
             order
+        );
+
+        let actor = StrategyActorSnapshot {
+            actor_id: "Quoter:q".to_owned(),
+            actor_type: "Quoter".to_owned(),
+            instrument: "BINANCE.BTCUSDT".to_owned(),
+            valuation: "fair_btc".to_owned(),
+            fair_value: Some(serde_json::json!(100_000.5)),
+            fair_value_number: Some(100_000.5),
+            fair_value_is_valid: true,
+        };
+        assert_eq!(
+            serde_json::from_str::<StrategyActorSnapshot>(&serde_json::to_string(&actor).unwrap())
+                .unwrap(),
+            actor
         );
     }
 }

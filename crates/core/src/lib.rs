@@ -2,6 +2,8 @@ pub mod build_info;
 pub mod clock;
 pub mod endpoint_url;
 pub mod fees;
+pub mod nats_auth;
+pub mod signal_envelope;
 pub mod strategy_subjects;
 pub mod strategy_telemetry;
 pub mod venue_capabilities;

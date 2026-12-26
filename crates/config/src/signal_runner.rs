@@ -557,7 +557,7 @@ pub fn is_valid_subject_token(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
-fn is_valid_channel_name(value: &str) -> bool {
+pub fn is_valid_channel_name(value: &str) -> bool {
     !value.is_empty()
         && !value.starts_with('_')
         && !value.ends_with('_')
@@ -566,7 +566,7 @@ fn is_valid_channel_name(value: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-fn is_valid_concrete_subject(value: &str) -> bool {
+pub fn is_valid_concrete_subject(value: &str) -> bool {
     !value.is_empty()
         && !value
             .chars()
