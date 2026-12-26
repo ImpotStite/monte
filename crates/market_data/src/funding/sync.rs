@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, env, fs, time::Duration};
 
 const MS: u64 = 1_000_000;
+// How long after a regular Binance settlement a stock's dividend may settle.
+// A closer or later row is more likely a repeated settlement.
+const BINANCE_DIVIDEND_DELAY: std::ops::RangeInclusive<u64> = 250 * MS..=10 * SECOND;
 
 #[derive(Debug, Deserialize)]
 struct Market {
@@ -603,7 +606,16 @@ impl Job {
             if day == 0 {
                 day = first / DAY * DAY;
             }
-            let mut gaps = uncovered_days(fixed_hours, &rows, day, until)?;
+            let mut scheduled = rows.clone();
+            if market.venue == "BINANCE" {
+                // A stock's dividend is a second settlement about a second
+                // after a regular one. It is not part of the schedule.
+                scheduled.dedup_by(|next, kept| {
+                    let delay = next.timestamp_ns.saturating_sub(kept.timestamp_ns);
+                    BINANCE_DIVIDEND_DELAY.contains(&delay)
+                });
+            }
+            let mut gaps = uncovered_days(fixed_hours, &scheduled, day, until)?;
             if market.venue == "QFEX" {
                 withhold_forward_fills(&rows, &mut gaps);
             }
@@ -925,6 +937,77 @@ mod tests {
                     "{ticker} at {now}h, day {day}"
                 );
             }
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn binance_dividends_are_archived_beside_the_regular_rate() -> Result<()> {
+        let root = env::temp_dir().join(format!(
+            "monte-funding-{}",
+            crate::avro_files::spool_event_id()?
+        ));
+        let job = Job {
+            root: root.clone(),
+            http: Client::new(),
+            now: 3 * DAY + HOUR,
+            range: None,
+            spool: None,
+        };
+        // AAPLUSDT paid $0.27 a share this way on 2026-08-10.
+        let rows = [
+            (DAY, 0.0),
+            (DAY + 8 * HOUR, 0.0),
+            (DAY + 16 * HOUR, 0.0),
+            (2 * DAY + 2 * MS, 0.0),
+            (2 * DAY + 1001 * MS, -0.00086386),
+            (2 * DAY + 8 * HOUR, 0.0),
+            (2 * DAY + 16 * HOUR, 0.0),
+            (3 * DAY, 0.0),
+        ]
+        .map(|(timestamp_ns, funding_rate)| Settlement {
+            timestamp_ns,
+            funding_rate,
+            reference_price: Some(312.55),
+        });
+        let sync = |native: &str, rows: Vec<Settlement>| {
+            let market = Market {
+                venue: "BINANCE".into(),
+                native: native.into(),
+            };
+            let definition = json!({"instrument": "BINANCE.AAPLUSDTP"});
+            let job = &job;
+            async move {
+                job.sync_history(&market, &definition, None, |_, _| {
+                    std::future::ready(Ok(rows.clone()))
+                })
+                .await
+            }
+        };
+        sync("AAPLUSDT", rows.to_vec()).await?;
+        let day = path(&root.join("binance/usdm/funding/AAPLUSDT"), 2 * DAY, true);
+        assert_eq!(
+            read(&day, "BINANCE.AAPLUSDTP", 2 * DAY, 3 * DAY)?,
+            rows[3..7]
+        );
+        // Only a row 250 ms to 10 s after the regular one can be a dividend.
+        // Any other second row is still an error.
+        for (delay_ms, accepted) in [
+            (0, false),
+            (2, false),
+            (249, false),
+            (250, true),
+            (10_000, true),
+            (10_001, false),
+            (20 * 60 * 1000, false),
+        ] {
+            let mut repeated = rows.to_vec();
+            let mut second = rows[0].clone();
+            second.timestamp_ns += delay_ms * MS;
+            repeated.insert(1, second);
+            let result = sync(&format!("DELAY{delay_ms}"), repeated).await;
+            assert_eq!(result.is_ok(), accepted, "{delay_ms} ms: {result:?}");
         }
         fs::remove_dir_all(root)?;
         Ok(())
