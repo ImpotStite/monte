@@ -7,13 +7,17 @@
 //
 //   prepare  Updates the Release PR. When this push is the merge of a Release
 //            PR, writes the release it makes (tag_name, sha, notes) to
-//            GITHUB_OUTPUT without creating anything.
+//            GITHUB_OUTPUT without creating anything. Run by hand, it does so
+//            for the merged but unpublished release, and only for the person
+//            who merged its Release PR.
 //   publish  Creates that release's tag and draft (draft: true in the config),
 //            which must match EXPECTED_TAG and EXPECTED_SHA.
 //   refresh  Opens the next Release PR once a release is published, for the
 //            changes merged while it waited for approval.
 //
-// Needs RELEASE_PLEASE_TOKEN and GITHUB_REPOSITORY, and GITHUB_SHA for prepare.
+// Needs RELEASE_PLEASE_TOKEN and GITHUB_REPOSITORY, and for prepare GITHUB_SHA,
+// or GITHUB_ACTOR and GITHUB_TRIGGERING_ACTOR when GITHUB_EVENT_NAME is
+// workflow_dispatch.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -53,12 +57,46 @@ async function loadManifest() {
 
 const isRoot = release => (release.path || '.') === '.';
 
+// The release environment stops whoever started a run from approving it. Letting
+// only the merger start one by hand keeps them from approving their own merge.
+// In a re-run the triggering actor is whoever re-ran it, so check both.
+async function requireMerger(release) {
+  const actors = [requireEnv('GITHUB_ACTOR'), requireEnv('GITHUB_TRIGGERING_ACTOR')];
+  const {number} = release.pullRequest;
+  const api = process.env.GITHUB_API_URL || 'https://api.github.com';
+  const response = await fetch(`${api}/repos/${requireEnv('GITHUB_REPOSITORY')}/pulls/${number}`, {
+    headers: {
+      accept: 'application/vnd.github+json',
+      authorization: `Bearer ${requireEnv('RELEASE_PLEASE_TOKEN')}`,
+    },
+  });
+  if (!response.ok) {
+    throw new Error(`reading Release PR #${number} failed: HTTP ${response.status}`);
+  }
+  const merger = (await response.json()).merged_by?.login;
+  const other = actors.find(actor => actor !== merger);
+  if (other) {
+    throw new Error(`only ${merger || 'its merger'}, who merged Release PR #${number}, can start or re-run its release by hand, not ${other}`);
+  }
+}
+
+async function releaseToStart(candidates) {
+  if (process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch') {
+    // Only the push that merged the Release PR starts a release, so later
+    // pushes do not queue more while it waits for approval.
+    const pushed = requireEnv('GITHUB_SHA');
+    return candidates.find(candidate => candidate.sha === pushed);
+  }
+  if (candidates.length !== 1) {
+    throw new Error(`expected one merged but unpublished release, found ${candidates.length}`);
+  }
+  await requireMerger(candidates[0]);
+  return candidates[0];
+}
+
 async function prepare() {
-  const pushed = requireEnv('GITHUB_SHA');
   const candidates = (await (await loadManifest()).buildReleases()).filter(isRoot);
-  // Only the push that merged the Release PR starts a release, so later
-  // pushes do not queue more while it waits for approval.
-  const release = candidates.find(candidate => candidate.sha === pushed);
+  const release = await releaseToStart(candidates);
   setOutput('release_pending', release ? 'true' : 'false');
   if (release) {
     const tagName = release.tag.toString();
@@ -71,7 +109,7 @@ async function prepare() {
     const waiting = candidates.map(c => `${c.tag} (${c.sha.slice(0, 8)})`).join(', ');
     console.log(
       `::warning title=No Release PR opened::${waiting} is merged but not published. ` +
-        "No new Release PR opens until its Release Please run is approved, or re-run if it failed or was rejected.",
+        "No new Release PR opens until its Release Please run is approved, or re-run or started by hand if it failed or was rejected.",
     );
   }
 

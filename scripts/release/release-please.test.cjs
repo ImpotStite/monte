@@ -10,8 +10,9 @@ const test = require('node:test');
 const SHA = 'f284554fc9d2972cf8244bdc7dae43b8cbbc663c';
 
 // Runs the script with GitHub replaced by a manifest that has `releases`
-// merged but untagged, and opens a Release PR only when there are none.
-function run(mode, {releases = [], env = {}} = {}) {
+// merged but untagged, each by `merger`, and opens a Release PR only when there
+// are none.
+function run(mode, {releases = [], env = {}, status = 0} = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-please-'));
   try {
     const output = path.join(dir, 'output');
@@ -20,6 +21,10 @@ function run(mode, {releases = [], env = {}} = {}) {
     fs.writeFileSync(stub, `
       const {GitHub, Manifest} = require(${JSON.stringify(require.resolve('release-please'))});
       const releases = ${JSON.stringify(releases)}.map(r => ({...r, tag: {toString: () => r.tag}}));
+      globalThis.fetch = async url => {
+        if (url !== 'https://api.github.com/repos/monad-xyz/monte/pulls/7') throw new Error(url);
+        return {ok: true, json: async () => ({merged_by: {login: 'merger'}})};
+      };
       GitHub.create = async () => ({repository: {defaultBranch: 'main'}});
       Manifest.fromManifest = async () => ({
         buildReleases: async () => releases,
@@ -42,8 +47,8 @@ function run(mode, {releases = [], env = {}} = {}) {
         },
       },
     );
-    assert.equal(result.status, 0, result.stderr);
-    return {stdout: result.stdout, output: fs.readFileSync(output, 'utf8')};
+    assert.equal(result.status, status, result.stderr);
+    return {stdout: result.stdout, stderr: result.stderr, output: fs.readFileSync(output, 'utf8')};
   } finally {
     fs.rmSync(dir, {recursive: true});
   }
@@ -67,6 +72,35 @@ test('a push with nothing unpublished updates the Release PR without a warning',
   const {stdout} = run('prepare', {env: {GITHUB_SHA: SHA}});
   assert.doesNotMatch(stdout, /::warning/);
   assert.match(stdout, /Release PR #8/);
+});
+
+const byHand = (actor, rerunBy = actor) => ({
+  GITHUB_EVENT_NAME: 'workflow_dispatch',
+  GITHUB_SHA: 'other',
+  GITHUB_ACTOR: actor,
+  GITHUB_TRIGGERING_ACTOR: rerunBy,
+});
+
+test('the merger can start the unpublished release by hand, at its own commit', () => {
+  const {stdout, output} = run('prepare', {releases: [merged], env: byHand('merger')});
+  assert.doesNotMatch(stdout, /::warning/);
+  assert.match(output, new RegExp(`^release_pending=true\\ntag_name=v0\\.6\\.0\\nsha=${SHA}\\n`));
+});
+
+test('nobody else can start or re-run a release by hand', () => {
+  for (const env of [byHand('other'), byHand('other', 'merger'), byHand('merger', 'other')]) {
+    const {stderr, output} = run('prepare', {releases: [merged], env, status: 1});
+    assert.match(stderr, /only merger, who merged Release PR #7, can start or re-run its release by hand, not other/);
+    assert.equal(output, '');
+  }
+});
+
+test('starting by hand fails unless exactly one release is unpublished', () => {
+  for (const releases of [[], [merged, {...merged, tag: 'v0.7.0'}]]) {
+    const {stderr, output} = run('prepare', {releases, env: byHand('merger'), status: 1});
+    assert.match(stderr, new RegExp(`expected one merged but unpublished release, found ${releases.length}`));
+    assert.equal(output, '');
+  }
 });
 
 test('refresh only updates the Release PR', () => {

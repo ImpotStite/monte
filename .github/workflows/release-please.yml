@@ -3,6 +3,10 @@ name: Release Please
 on:
   push:
     branches: [main]
+  # Starts the merged but unpublished release with main's current workflow, for
+  # when a re-run, which keeps the original one, cannot succeed. Takes no
+  # inputs: the merged Release PR decides the commit and tag.
+  workflow_dispatch:
 
 permissions: {}
 
