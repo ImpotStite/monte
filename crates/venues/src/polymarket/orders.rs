@@ -747,7 +747,7 @@ impl PolymarketOrderTracker {
             if legs.iter().any(|other| other.key == key) {
                 return Err(ExecutionError::new("duplicate Polymarket trade leg"));
             }
-            let px = price.parse::<f64>().unwrap_or(0.);
+            let mut px = price.parse::<f64>().unwrap_or(0.);
             let qty = size.parse::<f64>().unwrap_or(0.);
             if !(px.is_finite() && px > 0. && qty.is_finite() && qty > 0.) {
                 incomplete.push(key);
@@ -767,11 +767,18 @@ impl PolymarketOrderTracker {
                     0.,
                 )
             } else {
-                let fee = self.taker_fee.fee_quote(price, size).ok_or_else(|| {
-                    ExecutionError::new(format!(
-                        "invalid Polymarket taker fee for trade {trade_id}"
-                    ))
-                })?;
+                let fee;
+                (px, fee) = match self.taker_price_and_fee(px, qty, maker_orders) {
+                    Some(fill) => fill,
+                    None => {
+                        let fee = self.taker_fee.fee_quote(price, size).ok_or_else(|| {
+                            ExecutionError::new(format!(
+                                "invalid Polymarket taker fee for trade {trade_id}"
+                            ))
+                        })?;
+                        (px, fee)
+                    }
+                };
                 (format!("{trade_id}:taker"), FillLiquidity::Aggressive, fee)
             };
             legs.push(TradeLeg {
@@ -826,6 +833,38 @@ impl PolymarketOrderTracker {
             events.extend(self.record_fill(leg, tx.clone(), event_ts, venue_ts));
         }
         Ok(events)
+    }
+
+    /// Average price and total fee of a taker fill from the maker orders it
+    /// matched, since the trade itself has one price for all of them. `None`
+    /// unless their prices are valid and they add up to `quantity`.
+    fn taker_price_and_fee(
+        &self,
+        trade_price: f64,
+        quantity: f64,
+        maker_orders: &[MakerOrderRecord],
+    ) -> Option<(f64, f64)> {
+        let mut matched = 0.0;
+        let mut improvement = 0.0;
+        let mut fee = 0.0;
+        for maker in maker_orders {
+            let mut price = maker.price.parse::<f64>().ok()?;
+            let size = maker.matched_amount.parse::<f64>().ok()?;
+            if !(price > 0.0 && price < 1.0 && size > 0.0) {
+                return None;
+            }
+            // A Mint/Merge leg is priced in the other outcome.
+            if !maker.asset_id.is_empty() && maker.asset_id != self.token_id {
+                price = 1.0 - price;
+            }
+            matched += size;
+            improvement += (price - trade_price) * size;
+            fee += self
+                .taker_fee
+                .fee_quote(&maker.price, &maker.matched_amount)?;
+        }
+        ((matched - quantity).abs() < SHARE_ATOM / 2.0)
+            .then_some((trade_price + improvement / quantity, fee))
     }
 
     fn check_unknown_fill(
@@ -1103,6 +1142,60 @@ mod tests {
                 if (*fee_quote - 0.08).abs() < 1e-9
         ));
         assert_eq!(tracker.session_net_fill_qty(), 0.0);
+    }
+
+    #[test]
+    fn a_taker_fill_over_several_prices_is_booked_at_their_average() {
+        let mut tracker = PolymarketOrderTracker::new(TOK.to_owned(), COND.to_owned())
+            .with_taker_fee(TakerFeeCurve {
+                rate: 0.05,
+                exponent: 1.0,
+            });
+        let request = submit_req("b1", Side::Buy, OrderType::Ioc, TimeInForce::Ioc, 10.0);
+        accept_order(&mut tracker, request, "0xbuy", "live");
+        let mut msg = trade("t1", "0xbuy", "MATCHED");
+        msg["size"] = Value::from("10");
+        msg["price"] = Value::from("0.60");
+        // The second maker bought the other outcome at 0.40, so 0.60 here.
+        msg["maker_orders"] = serde_json::json!([
+            {"order_id": "m1", "asset_id": TOK, "matched_amount": "4", "price": "0.30"},
+            {"order_id": "m2", "asset_id": "other", "matched_amount": "6", "price": "0.40"}
+        ]);
+        let events = tracker
+            .on_ws_trade(&serde_json::from_value(msg).unwrap())
+            .unwrap();
+        let [VenueEvent { event: OrderEvent::Filled { price, quantity, fee_quote, .. }, .. }] =
+            &events[..]
+        else {
+            panic!("expected one fill, got {events:?}");
+        };
+        assert_eq!(*quantity, 10.0);
+        assert!((*price - 0.48).abs() < 1e-12, "{price}");
+        // 4 * 0.05 * 0.30 * 0.70 + 6 * 0.05 * 0.60 * 0.40
+        assert!((*fee_quote - 0.114).abs() < 1e-12, "{fee_quote}");
+    }
+
+    #[test]
+    fn a_taker_fill_ignores_an_invalid_maker_price() {
+        for bad in ["NaN", "inf", "-0.30", "0", "1.5"] {
+            // Without a fee, nothing else reads the maker's price.
+            let mut tracker = PolymarketOrderTracker::new(TOK.to_owned(), COND.to_owned());
+            let request = submit_req("b1", Side::Buy, OrderType::Ioc, TimeInForce::Ioc, 10.0);
+            accept_order(&mut tracker, request, "0xbuy", "live");
+            let mut msg = trade("t1", "0xbuy", "MATCHED");
+            msg["size"] = Value::from("10");
+            msg["price"] = Value::from("0.60");
+            msg["maker_orders"] = serde_json::json!([
+                {"order_id": "m1", "asset_id": TOK, "matched_amount": "10", "price": bad}
+            ]);
+            let events = tracker
+                .on_ws_trade(&serde_json::from_value(msg).unwrap())
+                .unwrap();
+            let [VenueEvent { event: OrderEvent::Filled { price, .. }, .. }] = &events[..] else {
+                panic!("expected one fill, got {events:?}");
+            };
+            assert_eq!(*price, 0.60, "{bad}");
+        }
     }
 
     #[test]
