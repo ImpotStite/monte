@@ -23,7 +23,15 @@ from . import funding, quality
 from .backfill import BackfillRequest, build_backfill_plan, execute_backfill_plan, promote_closed_segments
 from .catalog import TARDIS_EXCHANGE_VENUES, build_catalog
 from .segment_paths import parse_avro_window
-from .sync import ObjectStore, build_fetch_partition_plan, build_upload_plan, execute_fetch_plan, execute_upload_plan
+from .sync import (
+    ObjectStore,
+    build_fetch_partition_plan,
+    build_upload_plan,
+    execute_fetch_plan,
+    execute_upload_plan,
+    merge_manifest,
+    read_remote_manifest,
+)
 
 
 def _fetch(spec, names, source, remote, catalog, rclone_bin):
@@ -88,31 +96,6 @@ def _mapping(spec, name):
     return {"exchange": parts[1], "symbol": parts[3]}
 
 
-def _merge_day(previous, added):
-    """Retain all published segments including those outside this request."""
-    if previous is None:
-        return added
-    if previous["instrument_id"] != added["instrument_id"]:
-        raise ValueError("remote manifest instrument mismatch")
-    old = previous["segments"]
-    for segment in added["segments"]:
-        for other in old:
-            if other["path"] == segment["path"] or (
-                other["start_ns"] < segment["end_ns"]
-                and (other.get("end_ns") is None or other["end_ns"] > segment["start_ns"])
-            ):
-                raise ValueError(f"overlapping remote segment: {other['path']}")
-    segments = sorted(old + added["segments"], key=lambda row: row["start_ns"])
-    closed = sum(bool(row.get("closed")) for row in segments)
-    return previous | dict(
-        segments=segments,
-        segment_count=len(segments),
-        closed_segment_count=closed,
-        active_segment_count=len(segments) - closed,
-        generated_at=added["generated_at"],
-    )
-
-
 def _publish(plan, catalog, store, rclone_bin):
     # Upload only new immutable objects. Check the fetched catalog again just
     # before publishing each merged day. As with sync, use one writer per day.
@@ -122,19 +105,13 @@ def _publish(plan, catalog, store, rclone_bin):
         old = json.loads(path.read_text()) if path.exists() else None
         previous[store.catalog_path(partition)] = old
         added.pop("market_data_root", None)
-        plan.manifest_payloads[partition] = _merge_day(old, added)
+        plan.manifest_payloads[partition] = merge_manifest(old, added)
 
     def publish(argv):
         destination = argv[-1]
         if destination not in previous:
             return run_checked([*argv, "--immutable", "--checksum"])
-        try:
-            text = run_checked([rclone_bin, "cat", destination]).stdout
-            current = json.loads(text) if text else None
-        except subprocess.CalledProcessError as exc:
-            if exc.returncode not in (3, 4):
-                raise
-            current = None
+        current = read_remote_manifest(destination, rclone_bin=rclone_bin, runner=run_checked)
         if current != previous[destination]:
             raise RuntimeError("remote manifest changed during staging; retry with a fresh catalog")
         return run_checked(argv)

@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from tests.fixtures.market_data.external import generate_synthetic as avro
 from monte.market_data.backfill import (
     BackfillRequest,
     RpcClient,
@@ -569,6 +570,86 @@ class MarketDataBackfillTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b"closed")
             self.assertEqual(result.promotion.copied, (str(target),))
             self.assertEqual(result.finalizer.returncode, 0)
+
+    def test_an_upload_keeps_the_segments_the_store_lists(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            remote = root / "remote"
+            hour = 3_600_000_000_000
+            midnight = 1_796_083_200_000_000_000
+            during_the_next_copy = []
+            calls = []
+
+            def rclone(argv: list[str]) -> subprocess.CompletedProcess[str]:
+                source = Path(argv[2])
+                calls.append(argv)
+                if source.suffix == ".avro" and during_the_next_copy:
+                    during_the_next_copy.pop()()
+                if argv[1] == "cat":
+                    if not source.exists():
+                        raise subprocess.CalledProcessError(4, argv)
+                    return subprocess.CompletedProcess(argv, 0, source.read_text(), "")
+                Path(argv[3]).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, argv[3])
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            def backfill(host: str, start: float, end: float, symbol: str = "BTCUSDT") -> None:
+                start_ns, end_ns = (midnight + int(at * hour) for at in (start, end))
+                plan = build_backfill_plan(
+                    BackfillRequest(
+                        exchange="tardis",
+                        write_start_ns=start_ns,
+                        write_end_ns=end_ns,
+                        market_data_root=root / host / "market_data",
+                        staging_root=root / host / "staging",
+                        repo_root=Path("."),
+                        catalog_root=root / host / "catalog",
+                        remote=str(remote),
+                        colo="trds",
+                    )
+                )
+
+                def writer(argv: list[str]) -> subprocess.CompletedProcess[str]:
+                    avro._write_avro_ocf(
+                        plan.staging_market_data_root
+                        / f"tardis/binance/events/{symbol}/2026/12/01/{start_ns}_{end_ns}.avro",
+                        {"market_definition": json.dumps({"instrument": f"BINANCE.{symbol}"}).encode()},
+                        [],
+                    )
+                    return subprocess.CompletedProcess(argv, 0, "", "")
+
+                execute_backfill_plan(plan, runner=writer)
+
+            def listed_hours() -> list[tuple[float, float]]:
+                (manifest,) = remote.rglob("BTCUSDT/**/manifest.json")
+                return [
+                    tuple((row[key] - midnight) / hour for key in ("start_ns", "end_ns"))
+                    for row in json.loads(manifest.read_text())["segments"]
+                ]
+
+            with patch("monte.market_data.sync._run_checked", rclone):
+                backfill("first", 0, 1)
+                backfill("second", 1, 2)
+                self.assertEqual(listed_hours(), [(0, 1), (1, 2)])
+                # The same tree again: only the new segment is uploaded.
+                calls.clear()
+                backfill("second", 2, 3)
+                self.assertEqual([argv[1] for argv in calls], ["cat", "copyto", "cat", "copyto"])
+                self.assertEqual(listed_hours(), [(0, 1), (1, 2), (2, 3)])
+
+                with self.assertRaisesRegex(ValueError, "overlapping remote segment"):
+                    backfill("third", 0.5, 1.5)
+                self.assertEqual(listed_hours(), [(0, 1), (1, 2), (2, 3)])
+                self.assertEqual(len(list(remote.rglob("*.avro"))), 3)
+                # Nothing was promoted, so the same host can still upload.
+                self.assertEqual(list((root / "third/market_data").rglob("*.avro")), [])
+                backfill("third", 0, 1, symbol="ETHUSDT")
+                backfill("third", 5, 6)
+                self.assertEqual(listed_hours(), [(0, 1), (1, 2), (2, 3), (5, 6)])
+
+                during_the_next_copy.append(lambda: backfill("fourth", 4, 5))
+                backfill("second", 3, 4)
+                self.assertEqual(listed_hours(), [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6)])
 
     def test_tardis_cli_plan_outputs_json(self) -> None:
         with TemporaryDirectory() as tmp:

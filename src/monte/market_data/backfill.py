@@ -18,7 +18,14 @@ from typing import Any, Callable
 from monte.signal_sampling.historical_dispatch import parse_timestamp_ns
 from monte.market_data.catalog import CatalogBuildSummary, build_catalog
 from monte.market_data.segment_paths import parse_avro_window
-from monte.market_data.sync import ObjectStore, build_upload_plan, execute_upload_plan
+from monte.market_data.sync import (
+    ObjectStore,
+    UploadPlan,
+    build_upload_plan,
+    execute_upload_plan,
+    merge_manifest,
+    read_remote_manifest,
+)
 from monte._subprocess import run_checked as _run_checked
 
 JsonObject = dict[str, Any]
@@ -499,6 +506,16 @@ def execute_backfill_plan(
             cwd=plan.request.repo_root,
         )
 
+    # Refuse an overlap before promoting: a promoted segment stays in the archive.
+    upload = None
+    if (
+        plan.request.remote is not None
+        and not plan.request.skip_promote
+        and not plan.request.skip_catalog
+        and not plan.request.skip_upload
+    ):
+        upload = _build_staged_upload(plan)
+
     promotion = None
     if not plan.request.skip_promote:
         promotion = promote_closed_segments(
@@ -516,14 +533,10 @@ def execute_backfill_plan(
             catalog_root=plan.request.catalog_root,
             closed_only=True,
         )
-        if not plan.request.skip_upload and plan.request.remote is not None:
-            upload_plan = build_upload_plan(
-                market_data_root=plan.request.market_data_root,
-                catalog_root=plan.request.catalog_root,
-                store=ObjectStore.for_colo(plan.request.remote, _upload_colo(plan.request)),
-            )
-            execute_upload_plan(upload_plan, rclone_bin=plan.request.rclone_bin)
-            uploaded_actions = len(upload_plan.actions)
+        if upload is not None:
+            # The store can list more of a day than this run wrote.
+            execute_upload_plan(upload, rclone_bin=plan.request.rclone_bin, keep_published=True)
+            uploaded_actions = len(upload.actions)
 
     return BackfillResult(
         plan=plan,
@@ -533,6 +546,34 @@ def execute_backfill_plan(
         catalog=catalog,
         uploaded_actions=uploaded_actions,
     )
+
+
+def _build_staged_upload(plan: BackfillPlan) -> UploadPlan:
+    """The upload of the segments this run staged, and no others in the archive.
+    Raise if the store lists a segment that overlaps one of them."""
+    request = plan.request
+    store = ObjectStore.for_colo(request.remote, _upload_colo(request))
+    with tempfile.TemporaryDirectory(prefix="monte-backfill-catalog-") as catalog_root:
+        summary = build_catalog(
+            market_data_root=plan.staging_market_data_root,
+            catalog_root=catalog_root,
+            closed_only=True,
+        )
+        if summary.skipped_files:
+            raise ValueError(
+                f"cannot catalog {summary.skipped_files} staged segments for upload "
+                f"in {plan.staging_market_data_root}"
+            )
+        upload = build_upload_plan(
+            market_data_root=plan.staging_market_data_root,
+            catalog_root=catalog_root,
+            store=store,
+        )
+    for partition, manifest in upload.manifest_payloads.items():
+        manifest["market_data_root"] = str(request.market_data_root)
+        remote = read_remote_manifest(store.catalog_path(partition), rclone_bin=request.rclone_bin)
+        merge_manifest(remote, manifest)
+    return upload
 
 
 def promote_closed_segments(

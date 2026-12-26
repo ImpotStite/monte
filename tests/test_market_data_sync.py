@@ -29,6 +29,7 @@ from monte.market_data.sync import (
     execute_upload_plan,
     execute_fetch_plan,
     main,
+    merge_manifest,
 )
 from tests.market_data_fixture import segment_entry, write_file, write_manifest
 
@@ -532,6 +533,28 @@ class MarketDataSyncTests(unittest.TestCase):
                 state.write(target_dir)
             leftover = [p.name for p in root.iterdir() if p.name.endswith(".tmp")]
             self.assertEqual(leftover, [])
+
+    def test_merged_manifests_compare_segments_of_one_stream(self) -> None:
+        def manifest(*rows: tuple[str, int, int]) -> dict[str, object]:
+            return {
+                "instrument_id": "KURU1.MONUSDC",
+                "generated_at": "now",
+                "segments": [
+                    {
+                        "path": f"kuru/{stream}/0xabc/2026/06/28/{start}_{end}.avro",
+                        "start_ns": start,
+                        "end_ns": end,
+                        "closed": True,
+                    }
+                    for stream, start, end in rows
+                ],
+            }
+
+        remote = manifest(("incremental", 0, 15), ("incremental", 15, 30), ("snapshot", 0, 30))
+        merged = merge_manifest(remote, manifest(("incremental", 0, 15), ("snapshot", 0, 30)))
+        self.assertEqual(merged["segment_count"], 3)
+        with self.assertRaisesRegex(ValueError, "incremental/0xabc/2026/06/28/15_30.avro"):
+            merge_manifest(remote, manifest(("incremental", 20, 40)))
 
     def test_database_upload_plan_uses_object_keys_and_skips_bad_local_files(self) -> None:
         with TemporaryDirectory() as tmp:
