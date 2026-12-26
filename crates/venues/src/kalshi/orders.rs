@@ -1005,6 +1005,14 @@ impl KalshiOrderTracker {
                     .last_update_reason
                     .is_some_and(|r| r.ends_with("Cancel"))
                 && msg.remaining_count.and_then(|s| parse_qty_lots(s).ok()) == Some(0));
+        // The order is already rejected, so a cancel without fills adds nothing.
+        // Kalshi sends one after refusing a post-only order that would cross.
+        if canceled
+            && reported.unwrap_or(0) == 0
+            && matches!(order.core.state, OrderState::Rejected)
+        {
+            return Ok(events);
+        }
         let executed = msg
             .status
             .is_some_and(|s| s.eq_ignore_ascii_case("executed"));
