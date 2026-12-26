@@ -18,20 +18,6 @@ from monte.market_data.colo import (
 )
 from monte.signal_sampling import EndSampler, SignalSamplingSpec
 from monte.signal_sampling.historical_research import HistoricalResearchClient, HistoricalResearchConfig
-from monte.market_stats.hourly_volume import (
-    DAY_HOURS,
-    DEFAULT_CHANNEL,
-    HOUR_NS,
-    Runner,
-    day_start_ns,
-    default_catalog_root,
-    default_market_data_root,
-    discover_instruments,
-    float_to_text,
-    normalize_instrument,
-    parse_date_arg,
-    safe_name,
-)
 from monte.signals import (
     Aggregate,
     BookField,
@@ -43,11 +29,23 @@ from monte.signals import (
     TradePacketAccumulatorImpulse,
 )
 from monte.market_stats._common import (
+    DAY_HOURS,
+    DEFAULT_CHANNEL,
+    HOUR_NS,
+    Runner,
     add_remote_args,
     build_remote_stats_command,
+    day_start_ns,
+    default_catalog_root,
+    default_market_data_root,
+    discover_instruments,
+    float_to_text,
+    normalize_instrument,
     optional_number_to_text,
+    parse_date_arg,
     rounded_optional,
     run_remote_command,
+    safe_name,
 )
 
 JsonObject = dict[str, Any]

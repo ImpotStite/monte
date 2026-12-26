@@ -4,13 +4,12 @@ import shlex
 import unittest
 from unittest import mock
 
-from monte.market_stats import hourly_market_stats, hourly_spread, hourly_volume
+from monte.market_stats import hourly_market_stats, hourly_spread
 
 
 DAY = date(2026, 6, 21)
 BASE_ARGS = ["--remote-host", "hetzner", "--colo", "fal", "--date", DAY.isoformat()]
 COMMANDS = (
-    ("hourly_volume", hourly_volume.arg_parser, hourly_volume.remote_hourly_volume_command),
     ("hourly_spread", hourly_spread.arg_parser, hourly_spread.remote_hourly_spread_command),
     (
         "hourly_market_stats",
@@ -52,9 +51,7 @@ class HourlyRemoteCommandTests(unittest.TestCase):
                 self.assertIn("--signal-sampling-binary target/release/signal_sampling", remote)
                 self.assertIn("--instrument CRYSTAL.MONUSDC", remote)
                 self.assertIn("--format csv", remote)
-                if script == "hourly_volume":
-                    self.assertIn("--volume-decimals 0", remote)
-                elif script == "hourly_spread":
+                if script == "hourly_spread":
                     self.assertIn("--lot-size 10000", remote)
                     self.assertIn("--sample-interval-ms 60000", remote)
                     self.assertIn("--spread-decimals 8", remote)

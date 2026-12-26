@@ -32,7 +32,6 @@ Keep these direct entrypoints working:
 - `scripts/market_data/hourly_market_stats.py`
 - `scripts/market_data/hourly_market_stats_db.py`
 - `scripts/market_data/hourly_spread.py`
-- `scripts/market_data/hourly_volume.py`
 - `scripts/notebooks/start_notebook_server.sh`
 - `scripts/research/kuru_xaut0usdc/fit_kuru_xaut0usdc_valuation.py`
 - `scripts/research/kuru_xaut0usdc/run_kuru_xaut0usdc_sims.py`

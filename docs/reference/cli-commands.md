@@ -381,10 +381,10 @@ PYTHONPATH=src python3 scripts/market_data/hourly_market_stats.py \
   --format csv
 ```
 
-Volume-only and spread-only jobs take the same shape:
+To report only the average spread for a fixed quantity, use the spread-only job,
+which takes the same shape:
 
 ```sh
-PYTHONPATH=src python3 scripts/market_data/hourly_volume.py --help
 PYTHONPATH=src python3 scripts/market_data/hourly_spread.py --help
 ```
 

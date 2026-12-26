@@ -1,17 +1,30 @@
-"""Shared remote-execution CLI, SSH command building, and number formatting helpers
-for `monte.market_stats` jobs."""
+"""Shared helpers for `monte.market_stats` jobs: UTC-day and instrument handling,
+remote-execution CLI, SSH command building, and number formatting."""
 
 from __future__ import annotations
 
 import argparse
-from datetime import date
+from datetime import date, datetime, time, timedelta, timezone
+import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
 import sys
-from typing import Sequence
+from typing import Callable, Sequence
 
 from monte._subprocess import DEFAULT_SERVICE_USER, as_service_user, ssh_argv
+from monte.market_data.colo import (
+    DEFAULT_CATALOG_BASE,
+    DEFAULT_MARKET_DATA_BASE,
+    colo_root,
+)
+
+Runner = Callable[[list[str]], object]
+UTC = timezone.utc
+HOUR_NS = 60 * 60 * 1_000_000_000
+DAY_HOURS = 24
+DEFAULT_CHANNEL = "default"
 
 
 def add_remote_args(parser: argparse.ArgumentParser, *, job_label: str) -> None:
@@ -181,3 +194,71 @@ def optional_number_to_text(value: float | None, *, decimals: int | None) -> str
     if value is None:
         return ""
     return number_to_formatted_text(value, decimals=decimals)
+
+
+def discover_instruments(
+    catalog_root: Path | None,
+    day: date,
+    *,
+    channel: str,
+) -> list[str]:
+    if catalog_root is None:
+        return []
+    date_text = day.isoformat()
+    instruments: list[str] = []
+    for manifest_path in sorted(catalog_root.glob(f"*/*/{channel}/{date_text}/manifest.json")):
+        try:
+            with manifest_path.open(encoding="utf-8") as handle:
+                manifest = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            continue
+        instrument_id = manifest.get("instrument_id")
+        if isinstance(instrument_id, str) and instrument_id:
+            instruments.append(normalize_instrument(instrument_id))
+            continue
+        parts = manifest_path.parts
+        if len(parts) >= 5:
+            instruments.append(normalize_instrument(f"{parts[-5]}.{parts[-4]}"))
+    return sorted(dict.fromkeys(instruments))
+
+
+def parse_date_arg(value: str | None) -> date:
+    if value is None:
+        return datetime.now(UTC).date() - timedelta(days=1)
+    return date.fromisoformat(value)
+
+
+def day_start_ns(day: date) -> int:
+    return int(datetime.combine(day, time.min, tzinfo=UTC).timestamp() * 1_000_000_000)
+
+
+def ns_to_iso(timestamp_ns: int) -> str:
+    dt = datetime.fromtimestamp(timestamp_ns / 1_000_000_000, UTC)
+    return dt.isoformat().replace("+00:00", "Z")
+
+
+def hour_start_iso(day: date, hour: int) -> str:
+    return ns_to_iso(day_start_ns(day) + hour * HOUR_NS)
+
+
+def normalize_instrument(value: str) -> str:
+    value = value.strip().upper()
+    if "." not in value:
+        raise ValueError(f"instrument must include exchange prefix: {value}")
+    return value
+
+
+def safe_name(value: str) -> str:
+    return "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in value)
+
+
+def float_to_text(value: float, *, volume_decimals: int | None) -> str:
+    return number_to_formatted_text(value, decimals=volume_decimals)
+
+
+def default_market_data_root(colo: str) -> str:
+    return os.environ.get("MARKET_DATA_ROOT") or str(colo_root(DEFAULT_MARKET_DATA_BASE, colo))
+
+
+def default_catalog_root(colo: str) -> str:
+    return os.environ.get("CATALOG_ROOT") or str(colo_root(DEFAULT_CATALOG_BASE, colo))

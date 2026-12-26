@@ -47,7 +47,6 @@ class ScriptEntrypointTests(unittest.TestCase):
 
     def test_help_entrypoints_prefer_src_module(self) -> None:
         for script in (
-            "scripts/market_data/hourly_volume.py",
             "scripts/market_data/hourly_spread.py",
             "scripts/market_data/hourly_market_stats.py",
             "scripts/market_data/hourly_market_stats_db.py",
