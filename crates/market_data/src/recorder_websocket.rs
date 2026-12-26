@@ -260,6 +260,10 @@ fn set_busy_poll(fd: RawFd) {
 #[cfg(not(target_os = "linux"))]
 fn set_busy_poll(_fd: RawFd) {}
 
+/// How long a venue may take to answer a recorder's handshake. Longer than the
+/// limits some recorders set themselves.
+const HANDSHAKE_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 60 });
+
 /// Connect a recorder's websocket, with a [`WEBSOCKET_READ_BUFFER_BYTES`]
 /// read buffer, and return the clock its messages are stamped with. Every
 /// recorder connects through this.
@@ -296,7 +300,10 @@ where
         unacked: false,
     };
     let config = WebSocketConfig::default().read_buffer_size(WEBSOCKET_READ_BUFFER_BYTES);
-    let (ws, _) = client_async_tls_with_config(request, stream, Some(config), None).await?;
+    let handshake = client_async_tls_with_config(request, stream, Some(config), None);
+    let (ws, _) = tokio::time::timeout(HANDSHAKE_LIMIT, handshake)
+        .await
+        .map_err(|_| WsError::Io(io::ErrorKind::TimedOut.into()))??;
     Ok((
         ws,
         ReceiveClock {
@@ -605,6 +612,19 @@ mod tests {
     use futures_util::{SinkExt, StreamExt};
     use std::time::Duration;
     use tokio_tungstenite::tungstenite::Message;
+
+    /// A venue that accepts the connection but never answers must not hold the
+    /// recorder.
+    #[tokio::test]
+    async fn an_unanswered_handshake_times_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let connected = tokio::time::timeout(Duration::from_secs(10), connect_websocket(&url)).await;
+        assert!(matches!(
+            connected,
+            Ok(Err(WsError::Io(error))) if error.kind() == io::ErrorKind::TimedOut
+        ));
+    }
 
     /// After a frame it waited for, a recorder takes the rest of that read
     /// without waiting, stamped alike, and stops once it is used up, even
