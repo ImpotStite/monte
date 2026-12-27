@@ -1,5 +1,5 @@
-//! Random PENDLELOB histories, checked against a first-in, first-out queue at
-//! each implied rate.
+//! Random PENDLELOB histories, checked against a queue at each implied rate: our
+//! order behind the makers already there, or in front of them.
 
 use super::shuffled_trades::Rng;
 use super::*;
@@ -30,7 +30,7 @@ struct History {
 }
 
 impl History {
-    fn new(random: &mut Rng, yt: bool, on_grid: bool) -> Self {
+    fn new(random: &mut Rng, yt: bool, on_grid: bool, model: LevelQueueModel) -> Self {
         let kind = if yt { "YT" } else { "PT" };
         let instrument = format!("PENDLELOB.143.{kind}_SUSDE_28JAN2027_9BF15C");
         let now =
@@ -60,7 +60,8 @@ impl History {
             priced: now - lag,
         });
         let config = OrderBookExchangeSimulatorConfig::new(0, 0)
-            .with_fees(monte_execution::FeeBps::new(0.0, 5.0).unwrap());
+            .with_fees(monte_execution::FeeBps::new(0.0, 5.0).unwrap())
+            .with_level_queue_model(model);
         let mut history = Self {
             yt,
             sim: OrderBookExchangeSimulator::new(instrument.as_str(), config),
@@ -188,9 +189,9 @@ impl History {
 
 /// Plays one history and returns the first fill that is not the queue's, and
 /// the number of fills.
-fn play(seed: u64, on_grid: bool) -> (Option<String>, u32) {
+fn play(seed: u64, on_grid: bool, model: LevelQueueModel) -> (Option<String>, u32) {
     let mut random = Rng(seed);
-    let mut history = History::new(&mut random, seed.is_multiple_of(2), on_grid);
+    let mut history = History::new(&mut random, seed.is_multiple_of(2), on_grid, model);
     let own = random.below(2) as usize;
     if random.below(3) == 0 {
         // The order joins between a trade and the image that shows it.
@@ -211,7 +212,11 @@ fn play(seed: u64, on_grid: bool) -> (Option<String>, u32) {
     } else {
         public.0 + better
     };
-    let mut ahead = if better == 0 { public.1 } else { 0.0 };
+    let mut ahead = if better == 0 && model != LevelQueueModel::PendleFront {
+        public.1
+    } else {
+        0.0
+    };
     let mut left = quantity(&mut random);
     let mut fills = 0;
     history.now += SEC;
@@ -293,13 +298,20 @@ fn play(seed: u64, on_grid: bool) -> (Option<String>, u32) {
 }
 
 #[test]
-fn one_order_fills_as_in_a_fifo_queue_at_its_rate() {
+fn one_order_fills_from_its_place_in_the_queue_at_its_rate() {
     // Off the 0.001% grid, nothing tells when Pendle priced the book, so some
-    // of those histories go wrong.
-    for (on_grid, allowed) in [(true, 0), (false, 18)] {
-        let (wrong, fills): (Vec<_>, Vec<u32>) = (1..=150).map(|seed| play(seed, on_grid)).unzip();
+    // of those histories go wrong. In front, a print at our own level that is
+    // taken as worse than our limit costs a fill that the queue would hide.
+    for (model, on_grid, allowed) in [
+        (LevelQueueModel::default(), true, 0),
+        (LevelQueueModel::default(), false, 18),
+        (LevelQueueModel::PendleFront, true, 0),
+        (LevelQueueModel::PendleFront, false, 42),
+    ] {
+        let (wrong, fills): (Vec<_>, Vec<u32>) =
+            (1..=150).map(|seed| play(seed, on_grid, model)).unzip();
         let wrong: Vec<_> = wrong.into_iter().flatten().collect();
-        assert!(wrong.len() <= allowed, "{wrong:#?}");
+        assert!(wrong.len() <= allowed, "{model:?} {on_grid}: {wrong:#?}");
         assert!(fills.iter().sum::<u32>() > 100, "{fills:?}");
     }
 }

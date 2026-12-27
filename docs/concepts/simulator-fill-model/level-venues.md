@@ -424,7 +424,10 @@ to the shared level-image queue engine:
   simulator compares our rate with that average. An order in the same step at a
   slightly different rate can fill the same in both runs, even though its real
   place is unknown. Levels at better rates outside that step and our own older
-  orders go first either way.
+  orders go first either way. When no makers quote round APYs, the simulator
+  cannot tell when Pendle priced the book. It can then take a trade at our level
+  as worse than our limit and miss the fill, most often for `PT` bids and `YT`
+  asks. `PendleFrontQueue` shows this more, so it can understate fills there.
 - **Monotonic canonical key:** the bucket maps to `1 / (1 + apy_q)` on `PT`
   and `apy_q / (1 + apy_q)` on `YT`, strictly preserving price ordering in
   `(0, 1)` on both sides while keeping `LevelBook` invariant across clock
