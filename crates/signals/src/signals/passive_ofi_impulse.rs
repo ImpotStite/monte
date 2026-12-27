@@ -261,7 +261,9 @@ impl Signal for PassiveOfiImpulseSignal {
     }
 
     fn on_trade_update(&mut self, ctx: &SignalContext, event: &FeedTradeUpdate) -> SignalUpdate {
-        if !self.passive_only {
+        // An off-book trade took nothing from the visible book, so there is no
+        // decrease to deduct it from.
+        if !self.passive_only || !event.book_trade {
             return SignalUpdate::none();
         }
 

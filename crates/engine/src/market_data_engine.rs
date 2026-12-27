@@ -1130,6 +1130,7 @@ impl MarketDataEngine {
         let timestamp = update.timestamp;
         let mut feed_update = FeedTradeUpdate::new(self.feeds.at(instrument), update);
         feed_update.book_reduction = book_reduction;
+        feed_update.book_trade = book_trade;
         #[cfg(feature = "profiling")]
         let signal_graph_start = self.profile.enabled().then(Instant::now);
         match out {
@@ -2087,7 +2088,9 @@ mod aggregate_books_for_tests {
             {"id":"add", "type":"BookActivityImpulse", "instrument":instrument,
              "metric":"gross_add", "levels":1, "unit":"base"},
             {"id":"normalized", "type":"BookActivityImpulse", "instrument":instrument,
-             "levels":1, "unit":"normalized"}
+             "levels":1, "unit":"normalized"},
+            {"id":"ofi", "type":"PassiveOFIImpulse", "instrument":instrument,
+             "levels":1, "unit":"base"}
         ]))
         .unwrap();
         let feeds: Vec<FeedConfig> =
@@ -2229,6 +2232,64 @@ mod aggregate_books_for_tests {
                 remaining
             );
         }
+    }
+
+    #[test]
+    fn off_book_trades_leave_passive_flow_to_the_book() {
+        use monte_core::Side;
+        use monte_feed::{BybitTradeUpdate, OkxTradeUpdate, PublicTradeUpdate};
+        let trade = |price| TradeUpdate::new(2, Side::Buy, price, 5.);
+        let okx = |price, rpi| {
+            PublicTradeUpdate::Okx(OkxTradeUpdate {
+                trade_update: trade(price),
+                count: None,
+                rpi,
+            })
+        };
+        let bybit = |price, block_trade, rpi| {
+            PublicTradeUpdate::Bybit(BybitTradeUpdate {
+                trade_update: trade(price),
+                block_trade,
+                rpi,
+            })
+        };
+        // At the best ask, inside the spread, and through the best bid.
+        for price in [101., 100.5, 99.5] {
+            for (instrument, print) in [
+                ("OKX.BTCUSDT", okx(price, Some(true))),
+                ("BYBIT.BTCUSDTP", bybit(price, None, Some(true))),
+                ("BYBIT.BTCUSDTP", bybit(price, Some(true), None)),
+                (
+                    "KALSHI.KXTEST",
+                    PublicTradeUpdate::KalshiBlock(trade(price)),
+                ),
+            ] {
+                for print_first in [true, false] {
+                    let mut engine = activity_engine(instrument);
+                    let print = MarketDataUpdate::public_trade_update(instrument, print.clone());
+                    let cancel = BookUpdate::new(3, Side::Sell, 101., 10., 5.);
+                    if print_first {
+                        engine.on_update(print);
+                        assert_eq!(activity(&engine, "ofi"), 0., "{instrument} {price}");
+                        assert_eq!(activity(&engine, "cancel"), 0., "{instrument} {price}");
+                        engine.on_book_update(instrument, cancel);
+                    } else {
+                        engine.on_book_update(instrument, cancel);
+                        engine.on_update(print);
+                    }
+                    assert_eq!(activity(&engine, "ofi"), 5., "{instrument} {price}");
+                    assert_eq!(activity(&engine, "cancel"), 5., "{instrument} {price}");
+                }
+            }
+        }
+        // An unflagged trade still accounts for the reduction it caused.
+        let mut engine = activity_engine("OKX.BTCUSDT");
+        engine.on_update(MarketDataUpdate::public_trade_update(
+            "OKX.BTCUSDT",
+            okx(101., Some(false)),
+        ));
+        assert_eq!(activity(&engine, "ofi"), 0.);
+        assert_eq!(activity(&engine, "cancel"), 0.);
     }
 
     /// Only the named instruments with book data, each once, matching what

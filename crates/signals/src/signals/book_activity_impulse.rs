@@ -520,6 +520,11 @@ impl Signal for Output {
     }
 
     fn on_trade_update(&mut self, ctx: &SignalContext, event: &FeedTradeUpdate) -> SignalUpdate {
+        // An off-book trade took nothing from the visible book. Holding it
+        // for a match would hide a real cancellation at its price.
+        if !event.book_trade {
+            return SignalUpdate::none();
+        }
         self.apply(ctx, |b| {
             if b.seeded {
                 let mut execution = Execution::new(&event.update);
