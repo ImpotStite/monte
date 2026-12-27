@@ -17,6 +17,7 @@ use crate::live_session::{
     reject_command_during_recovery, retry_until_or_shutdown,
 };
 use crate::okx::MarketKind;
+use crate::okx::orders::OkxOrders;
 use crate::recovery::native::{Book, Recovery};
 use crate::worker::now_timestamp_ns;
 use futures_util::StreamExt;
@@ -129,8 +130,15 @@ impl Session {
                 }
                 frame = self.socket.next() => {
                     match read_frame(&mut self.socket, frame, VENUE).await {
-                        Ok(Some(_)) | Ok(None) => {
+                        Ok(text) => {
                             self.last_frame = Instant::now();
+                            // REST settles the orders, but only this message
+                            // says that the new subscription has ended.
+                            if let Some(Ok(message)) = text.map(|text| serde_json::from_str(&text)) {
+                                OkxOrders::check_event(&message).map_err(|error| {
+                                    SessionEnd::Fatal { error, connected: true }
+                                })?;
+                            }
                         }
                         Err(reason) => return Err(disconnected(reason)),
                     }

@@ -80,13 +80,26 @@ impl OkxOrders {
             }
             return Ok(events);
         }
-        // Error frame with an `event: "error"`.
-        if message["event"].as_str() == Some("error") {
-            let code = message["code"].as_str().unwrap_or("");
-            let msg = message["msg"].as_str().unwrap_or("");
-            return Err(fatal(format!("OKX websocket error {code}: {msg}")));
-        }
+        Self::check_event(message)?;
         Ok(events)
+    }
+
+    /// Fails if OKX refused a request or ended our subscription.
+    pub(crate) fn check_event(message: &Value) -> Result<(), ExecutionError> {
+        match message["event"].as_str() {
+            Some("error") => {
+                let code = message["code"].as_str().unwrap_or("");
+                let msg = message["msg"].as_str().unwrap_or("");
+                Err(fatal(format!("OKX websocket error {code}: {msg}")))
+            }
+            // Sent when the subscription ends, so no more fills would arrive.
+            Some("channel-conn-count-error") => Err(fatal(format!(
+                "OKX ended the {} subscription: too many connections ({})",
+                message["channel"].as_str().unwrap_or("orders"),
+                message["connCount"]
+            ))),
+            _ => Ok(()),
+        }
     }
 
     fn on_op_reply(

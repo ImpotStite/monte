@@ -551,6 +551,21 @@ fn liquidation_and_unknown_order_are_fatal() {
     assert!(err2.message().contains("did not place"), "{err2}");
 }
 
+#[test]
+fn an_orders_subscription_ended_by_the_connection_limit_is_fatal() {
+    let mut orders = OkxOrders::new(InstrumentId::from("OKX.BTCUSDTP"), btc_perp_units(), 15);
+    let notice = |event| json!({"event": event, "channel": "orders", "connCount": "30", "connId": "abcd1234"});
+    // OKX sends the plain count with every subscription.
+    let events = orders
+        .on_message(&notice("channel-conn-count"), 1_000)
+        .unwrap();
+    assert!(events.is_empty());
+    let err = orders
+        .on_message(&notice("channel-conn-count-error"), 1_000)
+        .unwrap_err();
+    assert!(err.message().contains("too many connections"), "{err}");
+}
+
 // ---------------------------------------------------------------------------
 // Fake OKX HTTP + WebSocket server for end-to-end live session tests
 // ---------------------------------------------------------------------------
@@ -569,6 +584,9 @@ struct FakeOkxState {
     order_fills: BTreeMap<String, Vec<Value>>,
     /// If true, drop the first WS connection right after the first order reply.
     drop_after_first_order: bool,
+    /// If true, end every later connection's `orders` subscription, as OKX
+    /// does past its connection limit.
+    end_resubscriptions: bool,
     ws_connections: usize,
     ws_cancels_received: Vec<String>,
     /// Recorded `timeOut` values sent to `POST /api/v5/trade/cancel-all-after`.
@@ -842,6 +860,13 @@ async fn handle_fake_ws(stream: tokio::net::TcpStream, state: Arc<Mutex<FakeOkxS
                             .into(),
                     ))
                     .await;
+                if conn_idx > 1 && state.lock().unwrap().end_resubscriptions {
+                    let notice = json!({
+                        "event": "channel-conn-count-error", "channel": "orders",
+                        "connCount": "30", "connId": "abcd1234"
+                    });
+                    let _ = ws.send(Message::Text(notice.to_string().into())).await;
+                }
             }
             Some("batch-orders") => {
                 let msg_id = v["id"].as_str().unwrap_or("").to_owned();
@@ -1212,6 +1237,43 @@ fn reconnect_recovery_settles_missed_fill_and_confirms_position() {
     )));
     assert!(venue.check_health().is_ok());
     assert!(server.state.lock().unwrap().ws_connections >= 2);
+}
+
+#[test]
+fn a_subscription_ended_while_recovering_is_fatal() {
+    let server = FakeOkxServer::start(FakeOkxState {
+        drop_after_first_order: true,
+        end_resubscriptions: true,
+        ..Default::default()
+    });
+    let (mut venue, _) = spawn_live_venue_with(
+        swap_config(&server),
+        RecoveryLimits {
+            reconnect: Duration::from_secs(5),
+            settle: Duration::from_secs(5),
+            poll: Duration::from_millis(50),
+        },
+    )
+    .unwrap();
+    // Recovery's first look at the open orders fails, so it waits and reads
+    // the notice. The second look works, so it would otherwise resume.
+    let seen = {
+        let mut state = server.state.lock().unwrap();
+        state.fail_pending_orders = true;
+        state.pending_orders_calls
+    };
+    venue.submit(post_only_bid("OKX.BTCUSDTP", "rec1")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.state.lock().unwrap().pending_orders_calls == seen && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    server.state.lock().unwrap().fail_pending_orders = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while venue.check_health().is_ok() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let error = venue.check_health().expect_err("quoting without fills");
+    assert!(error.message().contains("too many connections"), "{error}");
 }
 
 #[test]
