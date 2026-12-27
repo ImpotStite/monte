@@ -2175,6 +2175,9 @@ fn level_deltas_count_each_trade_once_in_either_arrival_order() {
     for instrument in [
         "ATLAS.BTCUSDTP",
         "ATLAS.ZROUSDT",
+        "BINANCE.BTCUSDT",
+        "BINANCE.BTCUSDTP",
+        "BITGET.BTCUSDTP",
         "KUCOIN.BTCUSDTP",
         "LIGHTER.BTCUSDCP",
     ] {
@@ -8274,6 +8277,8 @@ mod pendle_lob_priority {
 #[test]
 fn special_queue_models_and_book_leading_feeds_keep_private_depth() {
     for pair in [
+        "BINANCE.BTCUSDT",
+        "BITGET.BTCUSDT",
         "KRAKEN.BTCUSDP",
         "KUCOIN.BTCUSDTP",
         "HYPERLIQUID.BTCUSDCP",
@@ -8297,12 +8302,10 @@ fn shared_level_books_match_independent_replay() {
         "KUCOIN.BTCUSDT",
         "KRAKEN.BTCUSD",
         "OKX.BTCUSDT",
-        "BITGET.BTCUSDT",
         BYBIT,
         "CDC.BTCUSDP",
         "BASED.BTCUSDTP",
         HELLOTRADE,
-        "BINANCE.BTCUSDT",
         "ONDO.BTCUSDP",
         "QFEX.AAPLUSDP",
         "HYPERLIQUID.OUTCOME.53892_YES",

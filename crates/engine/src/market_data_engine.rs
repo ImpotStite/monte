@@ -2193,7 +2193,7 @@ mod aggregate_books_for_tests {
     #[test]
     fn print_beyond_window_does_not_absorb_a_later_cancel() {
         use monte_core::Side;
-        let instrument = "BINANCE.MONUSDTP";
+        let instrument = "BYBIT.MONUSDTP";
         let mut engine = activity_engine(instrument);
         // Clears 10 at 101 and takes 3 of the 10 at 102, outside the window.
         engine.on_trade_update(instrument, TradeUpdate::new(2, Side::Buy, 102., 3.));

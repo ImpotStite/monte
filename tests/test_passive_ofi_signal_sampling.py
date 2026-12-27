@@ -24,7 +24,7 @@ from monte.signals import (
     PassiveOFIImpulse,
     deserialize_signal,
 )
-from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.signal_sampling_fixture import assert_matches_fixture, trades_lead
 from tests.venue_sampling import book_level_fields, trade_fields
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,6 +73,7 @@ def sampling_spec(output_path: Path) -> SignalSamplingSpec:
         ],
         start_ts="2026-10-28T12:59:00 GMT",
         end_ts="2026-10-28T13:01:45 GMT",
+        feed_settings=trades_lead(INSTRUMENT),
         output_path=str(output_path),
         output_format="csv",
     )
@@ -102,6 +103,7 @@ def trade_cancel_components_spec(output_path: Path) -> SignalSamplingSpec:
         samplers=[TradeSampler(INSTRUMENT)],
         start_ts="2026-10-28T12:59:00 GMT",
         end_ts="2026-10-28T13:00:00 GMT",
+        feed_settings=trades_lead(INSTRUMENT),
         output_path=str(output_path),
         output_format="csv",
     )

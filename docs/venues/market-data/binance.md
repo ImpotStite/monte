@@ -6,13 +6,13 @@ Live-only level-book and trade feed for Binance spot and USD-M perpetuals.
 | --- | --- |
 | **Products & IDs** | Spot (`BINANCE.BTCUSDT`) and USD-M perpetuals (`BINANCE.BTCUSDTP`) |
 | **Book** | Level diffs (`@depth@100ms`, or Spot SBE `@depth` at 20 ms → 10 ms) seeded from a 1,000-level REST snapshot + 1-minute full book images, overlaid with real-time `@bookTicker` / SBE `@bestBidAsk` and (on USD-M) arbitrated `@depth@0ms`; capped at `max_book_depth_bps` (200 bps default) |
-| **Trades vs. book** | **Trades lead** — the Engine applies each trade to the book on arrival |
+| **Trades vs. book** | **Book leads** (`@bookTicker` showed 89% of 1,629 perpetual and 73% of 120 spot trades first on 2026-12-26) — the Engine does not subtract trades from the book |
 | **Per-event updates** | **No** for full book (`@depth@100ms` JSON / 10–20 ms Spot SBE `@depth` are time-conflated; USD-M `@depth@0ms` fast diffs still batch `[U, u]` ranges; `@bookTicker` / SBE `@bestBidAsk` only fire on BBO changes, with server auto-culling on SBE); **Yes** for trades (`@trade` / SBE `Trades` emit one row per fill). |
 | **Same-event correlation** | **Partial (book vs. book only)** — book diffs, `@depth@0ms`, and `Bbo` share Binance's book `updateId` (`sourceSequence = u`, plus `firstUpdateId = U` and USD-M `previousFinalUpdateId = pu` on diffs), linking a `Bbo` or fast diff to its containing canonical diff; **No** for trade vs. trade or trade vs. book (`tradeId` and book `updateId` are disjoint, with no order/match ID). |
 | **Venue time ⇒ distinct event** | **No** — Spot book rows use publish `E`/`eventTime` (or `receivedTimestampNs` on JSON `@bookTicker` / legacy `@depth20`) while trades use `T`/`transactTime`; USD-M batched diffs carry one `T` for multiple events (and synthetic minute images use `receivedTimestampNs`). |
 | **Clock** | Replay on `receivedTimestampNs`; venue `T` and `E` preserved (`supports_venue_time`: **yes** for USD-M perps and spot) |
 | **Seeding & backfill** | Seeds from 1-minute book images (live ≤ 60 s, replay ≤ 15 min lookback); **live-only** (no backfill) |
-| **Simulation & trading** | `Levels` queue model (0 book lead) · [Binance Order Entry](../order-entry/binance.md) |
+| **Simulation & trading** | `Levels` queue model (10 ms book lead) · [Binance Order Entry](../order-entry/binance.md) |
 | **Units** | Base units (no `instrument-metadata.json` entry needed) |
 | **Config hot-reload** | Yes — adding instruments to `MARKET_DATA_RECORDED_INSTRUMENTS` takes effect within 60 s |
 | **Tardis support** | [Yes](tardis.md) |
@@ -62,10 +62,7 @@ Live-only level-book and trade feed for Binance spot and USD-M perpetuals.
 - **Non-book trade filtering:** only `X: MARKET` trades printed on the book reach consumers (`level_events::is_book_trade_type`, shared by replay and live). `X: NA`, `ADL` (auto-deleveraging), and `INSURANCE_FUND` (insolvency/liquidation closeouts settled outside the public order book) trades are archived and consume a `publisher_sequence` (published as an empty envelope so feeds see no gap), but emit no updates.
   - On USD-M, `X: NA` trades appear ~8 times/min per symbol with `price = 0, size = 0` (some with trade IDs interleaved between fills of one taker order). In the perpetual simulation fixture's minute, 9 of 12,644 trades were zero prints.
   - `ADL` and `INSURANCE_FUND` are documented for options and have not appeared on USD-M.
-- **Trades lead the book:**
-  - In 30 minutes of BTCUSDT perp on 2026-10-22 (218,780 trades), no book image stamped after a trade arrived before it; 470 (0.21%) arrived after an image stamped in the same millisecond.
-  - In 30 minutes of spot BTCUSDT on 2026-10-25, 21,213 level-clearing trades arrived before the book image reflecting them.
-  - Accordingly, `SourceExchange::trades_lead_the_book` is `true`, so the Engine applies each trade to its local book on arrival; see [Adjusting Books for Trades](../../concepts/market-data.md#adjusting-books-for-trades) and [Handling Leading Trades](../../analysis/leading-trades.md#binance-exact-batch-examples).
+- **The book leads:** `@bookTicker` shows most trades before they arrive, so the Engine does not subtract them again. Monte's own recordings from before 2026-12-13, and any made with `BINANCE_BOOK_TICKER=false`, have no `@bookTicker`, and trades lead. Set `trades_lead_the_book: true` in `feed_settings` to replay them. This changes only the Engine's book: the simulator keeps its 10 ms book lead. The setting covers a whole run, so split a date range that spans 2026-12-13 into two runs. [Tardis](tardis.md) recordings can include `book_ticker` before that date. See [Handling Leading Trades](../../analysis/leading-trades.md#binance-exact-batch-examples).
 
 ### Clock and latency
 
@@ -97,9 +94,10 @@ Live-only level-book and trade feed for Binance spot and USD-M perpetuals.
 The simulator can match on receive time and on [venue time](../../concepts/execution-and-simulator-semantics.md#venue-time).
 
 The [`Levels`](../../concepts/simulator-fill-model/level-venues.md) queue model uses
-a book lead of 0 ms. A resting order joins behind displayed size. Trades at its
-price consume that estimate first. The model expects trades first and treats
-unexplained book reductions as cancels, estimating how much canceled size was ahead.
+a book lead of 10 ms. A resting order joins behind displayed size. Trades at its
+price consume that estimate first. The model treats unexplained book reductions as
+cancels, estimating how much canceled size was ahead. A trade within the lead that
+explains the reduction replaces that estimate.
 
 The model reads partial depth as images until the first diff. A price can appear and
 trade between images, leaving a simulated order first in line. Spot partial images

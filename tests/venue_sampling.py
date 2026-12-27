@@ -94,6 +94,7 @@ def assert_trade_sampling(
     *,
     intra_packet: bool = False,
     init_ns: int | None = None,
+    feed_settings: dict | None = None,
 ) -> None:
     produced, rows = replay_book(
         test,
@@ -104,6 +105,7 @@ def assert_trade_sampling(
         extra_signals=trade_fields(instrument),
         min_rows=200,
         init_ns=init_ns,
+        feed_settings=feed_settings,
     )
     has_buy = has_sell = False
     for row in rows:

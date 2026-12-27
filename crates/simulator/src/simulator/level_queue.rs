@@ -90,7 +90,8 @@ impl QueueModel {
             // Binance recordings from its 20-level partial stream are images;
             // its diff-depth recordings send changes, and `apply_changes`
             // reads the feed as one once the first arrives.
-            SourceExchange::HelloTrade | SourceExchange::Binance => levels(true, 0),
+            SourceExchange::Binance => levels(true, BBO_BOOK_LEAD_NS),
+            SourceExchange::HelloTrade => levels(true, 0),
             // Measured 2026-12-22 on live wss://perp-api.phoenix.trade/v1/ws across
             // 5 markets (SOL, BTC, ZEC, NEAR, MSTR; 218,861 l2Book images, 8,690 trades):
             // 8,690/8,690 trades arrived before the first l2Book at or after their Solana
@@ -139,8 +140,8 @@ impl QueueModel {
             SourceExchange::Gate => levels(false, GATE_BOOK_LEAD_NS),
             // Measured 2026-12-11 (123 & 376 trades): book leads 90–95% of trades (p50 21.6 ms, p90 39.5 ms).
             SourceExchange::Polymarket => levels(false, 50_000_000),
-            SourceExchange::Bitget
-            | SourceExchange::Bybit
+            SourceExchange::Bitget => levels(false, BBO_BOOK_LEAD_NS),
+            SourceExchange::Bybit
             | SourceExchange::Cdc
             | SourceExchange::Kucoin
             | SourceExchange::Kraken
@@ -190,6 +191,9 @@ impl QueueModel {
 /// Hyperliquid sends a block's book image about a tenth of a millisecond
 /// before that block's trades, so 5 ms covers the lead with room to spare.
 const HYPERLIQUID_BOOK_LEAD_NS: Timestamp = 5 * NS_PER_MS;
+/// Binance's `@bookTicker` and Bitget's `books1` show many trades first, 99 in
+/// 100 of them by under 7.5 ms on 2026-12-26.
+const BBO_BOOK_LEAD_NS: Timestamp = 10 * NS_PER_MS;
 /// Coinbase's book shows most trades before the trade arrives: by 14 ms at the
 /// median, and under 90 ms for 99 in 100.
 const COINBASE_BOOK_LEAD_NS: Timestamp = 100 * NS_PER_MS;

@@ -4,9 +4,9 @@ use super::*;
 use crate::recorder_websocket::RECONNECT_LIMIT_ENV;
 use crate::replay::HistoricalMarketDataReader;
 use crate::test_env::{
-    Hangup, Pace, assert_gave_up, assert_idle_unhealthy, frames, reconnect_books,
-    reconnecting_socket, run_until_done, scripted_socket, segment_definition, segment_files,
-    serve_json, with_recorder_env,
+    Hangup, Pace, assert_gave_up, assert_idle_unhealthy, assert_recorder_stops, frames,
+    reconnect_books, reconnecting_socket, replayed_best_bid, run_until_done, scripted_socket,
+    segment_definition, segment_files, serve_json, with_recorder_env,
 };
 use monte_core::{InstrumentId, Side};
 use monte_engine::{MarketDataUpdatePayload, PublicTradeUpdate, SnapshotUpdate};
@@ -726,6 +726,50 @@ fn arbitrates_books1_and_books5_over_books50() {
                 }
                 other => panic!("expected books5 L2Update, got {other:?}"),
             }
+        },
+    );
+}
+
+/// `books1` often shows a fill before its trade arrives, so the trade must not
+/// come off the book again.
+#[test]
+fn a_trade_books1_already_showed_leaves_the_book_alone() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let now_ms = now_timestamp_ns().unwrap() / 1_000_000;
+    let book = |topic: &str, seq: i64, bid_size: &str| {
+        json!({
+            "action": "snapshot",
+            "arg": {"instType": "usdt-futures", "topic": topic, "symbol": "BTCUSDT"},
+            "data": [{
+                "b": [["50000.0", bid_size]],
+                "a": [["50000.1", "1.0"]],
+                "seq": seq,
+                "pseq": 0,
+                "ts": now_ms.to_string()
+            }],
+            "ts": now_ms
+        })
+    };
+    let trade = json!({
+        "action": "update",
+        "arg": {"instType": "usdt-futures", "topic": "publicTrade", "symbol": "BTCUSDT"},
+        "data": [{
+            "i": "p-1", "p": "50000.0", "v": "1.5", "S": "sell", "T": now_ms.to_string()
+        }],
+        "ts": now_ms
+    });
+    let frames = vec![book("books50", 100, "2.0"), book("books1", 102, "0.5"), trade];
+    let socket = runtime.block_on(scripted_socket(1, frames));
+    with_bitget(
+        &runtime,
+        "bitget_books1_before_trade",
+        &[json!({"category": "perp", "symbol": "BTCUSDT"})],
+        &socket.url,
+        Some("perp"),
+        |root| {
+            assert_recorder_stops(&runtime, run_from_env, "closed by the venue");
+            let best_bid = replayed_best_bid(&root.join("market_data"), "BITGET.BTCUSDTP");
+            assert_eq!(best_bid, (50000.0, 0.5));
         },
     );
 }

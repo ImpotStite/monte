@@ -60,7 +60,7 @@ from monte.signals import (
     Now,
 )
 from monte.fitting import read_sample_table
-from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.signal_sampling_fixture import assert_matches_fixture, trades_lead
 from tests.venue_sampling import book_level_fields, trade_fields
 
 
@@ -1769,6 +1769,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                     ],
                     start_ts=start_ts,
                     end_ts=end_ts,
+                    feed_settings=trades_lead(instrument),
                 )
                 self.assert_matches_fixture(output, fixture_stem)
 
@@ -1799,6 +1800,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             ],
             start_ts="2026-06-23T09:00:00 GMT",
             end_ts="2026-06-23T09:05:00 GMT",
+            feed_settings=trades_lead(instrument),
         )
         self.assert_matches_fixture(output, fixture_stem)
 
@@ -1881,6 +1883,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             ],
             start_ts="2026-07-11T01:55:00 GMT",
             end_ts="2026-07-11T01:56:33 GMT",
+            feed_settings=trades_lead(instrument),
         )
         lines = output.splitlines()
         self.assertGreaterEqual(len(lines) - 1, 200)
@@ -1927,6 +1930,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             ],
             start_ts="2026-06-23T09:00:00 GMT",
             end_ts="2026-06-23T09:05:00 GMT",
+            feed_settings=trades_lead(instrument),
         )
         lines = output.splitlines()
         self.assertGreaterEqual(len(lines) - 1, 200)
@@ -2006,6 +2010,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             ],
             start_ts="2026-06-23T09:00:00 GMT",
             end_ts="2026-06-23T09:05:00 GMT",
+            feed_settings=trades_lead(instrument),
         )
         lines = output.splitlines()
         self.assertGreaterEqual(len(lines) - 1, 200)
@@ -2057,6 +2062,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             ],
             start_ts="2026-06-23T09:00:00 GMT",
             end_ts="2026-06-23T09:05:00 GMT",
+            feed_settings=trades_lead(instrument),
         )
         self.assert_matches_fixture(output, fixture_stem)
 
@@ -2120,6 +2126,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             samplers=samplers,
             start_ts="2026-06-29T06:00:00 GMT",
             end_ts="2026-06-29T06:01:00 GMT",
+            feed_settings=trades_lead("BINANCE.ETHUSDTP", "BINANCE.ETHUSDT"),
         )
         self.assert_matches_fixture(output, fixture_stem)
 
@@ -2187,6 +2194,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             ],
             start_ts="2026-06-23T09:00:00 GMT",
             end_ts="2026-06-23T09:05:00 GMT",
+            feed_settings=trades_lead(instrument),
         )
         lines = output.splitlines()
         self.assertGreaterEqual(len(lines) - 1, 200)

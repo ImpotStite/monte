@@ -15,7 +15,7 @@ from monte.signal_sampling import (
 from monte.signals import (
     BookField, Constant, Expression, TimeClock, TradeAttrImpulse, deserialize_signal_closure,
 )
-from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.signal_sampling_fixture import assert_matches_fixture, trades_lead
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
@@ -46,6 +46,7 @@ def trade_spec(
         init_ts="2026-06-23T09:00:00 GMT",
         start_ts="2026-06-23T09:01:00 GMT",
         end_ts="2026-06-23T09:05:00 GMT",
+        feed_settings=trades_lead(instrument),
         output_path=str(output),
         output_format="csv",
     )

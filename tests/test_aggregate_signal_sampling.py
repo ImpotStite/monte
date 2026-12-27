@@ -25,7 +25,7 @@ from monte.signals import (
     TradeAttrImpulse,
     TradePacketAccumulatorImpulse,
 )
-from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.signal_sampling_fixture import assert_matches_fixture, trades_lead
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests/fixtures"
@@ -105,6 +105,7 @@ def sampling_spec(output_path):
         init_ts="2026-06-23T09:00:00 GMT",
         start_ts="2026-06-23T09:01:00 GMT",
         end_ts="2026-06-23T09:05:00 GMT",
+        feed_settings=trades_lead(INSTRUMENT),
         output_path=str(output_path),
         output_format="csv",
     )

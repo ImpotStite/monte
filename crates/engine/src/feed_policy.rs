@@ -301,20 +301,20 @@ mod tests {
 
     #[test]
     fn trades_lead_the_book_override_changes_only_targeted_instruments() {
-        let binance_off = InstrumentId::from("BINANCE.BTCUSDT");
-        let binance_default = InstrumentId::from("BINANCE.ETHUSDT");
+        let bybit_off = InstrumentId::from("BYBIT.BTCUSDT");
+        let bybit_default = InstrumentId::from("BYBIT.ETHUSDT");
         let coinbase_on = InstrumentId::from("COINBASE.MONUSD");
         let coinbase_default = InstrumentId::from("COINBASE.ETHUSD");
 
         let mut engine = engine_for(&[
-            "BINANCE.BTCUSDT",
-            "BINANCE.ETHUSDT",
+            "BYBIT.BTCUSDT",
+            "BYBIT.ETHUSDT",
             "COINBASE.MONUSD",
             "COINBASE.ETHUSD",
         ])
         .with_feed_policy_overrides(BTreeMap::from([
             (
-                binance_off.clone(),
+                bybit_off.clone(),
                 FeedPolicyOverride {
                     trades_lead_the_book: Some(false),
                     ..FeedPolicyOverride::default()
@@ -330,8 +330,8 @@ mod tests {
         ]));
 
         for instr in [
-            "BINANCE.BTCUSDT",
-            "BINANCE.ETHUSDT",
+            "BYBIT.BTCUSDT",
+            "BYBIT.ETHUSDT",
             "COINBASE.MONUSD",
             "COINBASE.ETHUSD",
         ] {
@@ -339,10 +339,10 @@ mod tests {
             engine.on_trade_update(instr, TradeUpdate::new(2_000, Side::Buy, 101.0, 4.0));
         }
 
-        // Binance default deducts trade qty from ask (10 -> 6); overridden does not (stays 10).
-        assert_eq!(engine.feeds[&binance_off].best_ask().unwrap().quantity, 10.0);
+        // Bybit default deducts trade qty from ask (10 -> 6); overridden does not (stays 10).
+        assert_eq!(engine.feeds[&bybit_off].best_ask().unwrap().quantity, 10.0);
         assert_eq!(
-            engine.feeds[&binance_default].best_ask().unwrap().quantity,
+            engine.feeds[&bybit_default].best_ask().unwrap().quantity,
             6.0
         );
         // Coinbase default leaves ask at 10; overridden deducts (10 -> 6).

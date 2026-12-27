@@ -3201,7 +3201,7 @@ fn market_data_engine_processes_each_update_in_a_packet() {
 
 #[test]
 fn market_data_engine_cleans_supported_feed_books_on_trade_with_synthetic_book_cycle() {
-    let instrument = InstrumentId::from("BINANCE.MONUSDTP");
+    let instrument = InstrumentId::from("BYBIT.MONUSDTP");
     let signal_id = SignalId::from("BookField:ask_quantity");
     let configs = [SignalConfig {
         id: Some(signal_id.clone()),

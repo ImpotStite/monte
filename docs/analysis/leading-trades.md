@@ -20,10 +20,8 @@ refresh immediately from the cleaned `Feed`.
 
 ### Per-Venue Decisions
 
-- **Enable** local leading-trade handling for `BINANCE`, `BITGET` (see
-  [Bitget](../venues/market-data/bitget.md#trades-and-book-alignment)),
-  `BULLET` (see [Bullet](#bullet)), `BYBIT`,
-  and `OKX`, where trades often lead the next matching book
+- **Enable** local leading-trade handling for `BULLET` (see
+  [Bullet](#bullet)), `BYBIT`, and `OKX`, where trades often lead the next matching book
   reduction, and for `HELLOTRADE`, measured separately on BTC (see
   [HelloTrade](#hellotrade)), `KRAKEN`, measured on each of USDC/USD,
   BTC/USD and ETH/USD (see [Kraken](#kraken)), `CDC`, measured on BTC spot
@@ -37,6 +35,10 @@ refresh immediately from the cleaned `Feed`.
   book-first or `bbo`-first fills.
 - **Leave disabled** for `ASTER` (see
   [Aster](../venues/market-data/aster.md#trades-and-book-alignment)),
+  `BINANCE` since its book includes `@bookTicker` (see
+  [Binance](#binance-exact-batch-examples)), `BITGET` since its book includes
+  `books1` (see
+  [Bitget](../venues/market-data/bitget.md#trades-and-book-alignment)),
   `COINBASE`, `EXTENDED` (see
   [Extended](../venues/market-data/extended.md#trades-and-book-alignment)),
   `GATE` (see [Gate](../venues/market-data/gate.md#trades-and-book-alignment)),
@@ -104,8 +106,17 @@ matched book update can therefore contribute several trade-instance latencies.
 
 ### Binance Exact-Batch Examples
 
-`BINANCE.MONUSDTP` examples from 2026-06-23. Binance sends partial-depth venue snapshots,
-so these examples are based on successive printed-book diffs.
+Recordings since 2026-12-13 merge `@bookTicker`, which usually shows a fill
+before its trade arrives. In one to four minutes of each of BTC, DOGE and LINK
+on 2026-12-26, 1,445 of 1,629 perpetual trades and 88 of 120 spot trades came
+after the drop of their level, 99 in 100 of them within 4.3 ms. The rest led
+the drop by 5.2 ms or less in nine of ten cases. Subtracting every trade again
+left the best BTC size or price wrong 2 to 6% of the time, so
+`SourceExchange::trades_lead_the_book` is `false` for `BINANCE`.
+
+The examples below, from `BINANCE.MONUSDTP` on 2026-06-23, predate
+`@bookTicker`. Binance sent partial-depth venue snapshots then, so they are
+based on successive printed-book diffs.
 
 ```text
 1) bids 0.020600, book 00:00:01.955, 510 -> 0

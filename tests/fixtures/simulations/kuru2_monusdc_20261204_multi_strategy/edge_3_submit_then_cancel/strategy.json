@@ -32,6 +32,11 @@
       "instrument": "KURU2.MONUSDC"
     }
   ],
+  "feed_settings": {
+    "BINANCE.MONUSDTP": {
+      "trades_lead_the_book": true
+    }
+  },
   "pnl_monitor_params": {
     "drawdown_reduce": 4000,
     "drawdown_shutdown": 5000

@@ -9,7 +9,7 @@ import unittest
 
 from monte.signal_sampling import ClockSampler, SignalSampling, SignalSamplingSpec
 from monte.signals import EWCovariance, Expression, Microprice, Midpoint, TimeClock
-from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.signal_sampling_fixture import assert_matches_fixture, trades_lead
 from tests.venue_sampling import book_level_fields, trade_fields
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -39,6 +39,7 @@ def sampling_spec(output_path):
         samplers=[ClockSampler(1000)],
         start_ts="2026-06-23T09:00:00 GMT",
         end_ts="2026-06-23T09:05:00 GMT",
+        feed_settings=trades_lead(INSTRUMENT),
         output_path=str(output_path),
         output_format="csv",
     )
@@ -84,6 +85,7 @@ class EWCovarianceSamplingTests(unittest.TestCase):
                     samplers=[ClockSampler(1000)],
                     start_ts="2026-06-23T09:00:00 GMT",
                     end_ts="2026-06-23T09:00:21 GMT",
+                    feed_settings=trades_lead(INSTRUMENT),
                     output_path=str(output),
                     output_format="csv",
                 ),

@@ -704,7 +704,7 @@ class StrategyDefinitionTests(unittest.TestCase):
                     feed_settings={
                         "BINANCE.MONUSDTP": {
                             "seeding_mode": "immediate",
-                            "trades_lead_the_book": False,
+                            "trades_lead_the_book": True,
                             "caps_book_depth": False,
                         }
                     },
@@ -715,7 +715,7 @@ class StrategyDefinitionTests(unittest.TestCase):
             default_csv = default_out.read_text(encoding="utf-8")
             override_csv = override_out.read_text(encoding="utf-8")
             self.assertGreater(len(default_csv.splitlines()), 2)
-            # Disabling trades_lead_the_book leaves touch quantities untouched on trade prints.
+            # Enabling trades_lead_the_book takes each trade print off the touch quantities.
             self.assertNotEqual(default_csv, override_csv)
 
 

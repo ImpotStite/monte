@@ -1456,7 +1456,7 @@ mod tests {
             json!({
                 "BINANCE.BTCUSDT": {
                     "seeding_mode": "wait_for_snapshot",
-                    "trades_lead_the_book": true,
+                    "trades_lead_the_book": false,
                     "caps_book_depth": true
                 }
             }),

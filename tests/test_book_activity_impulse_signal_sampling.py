@@ -9,7 +9,7 @@ import unittest
 
 from monte.signal_sampling import BookSampler, SignalSampling, SignalSamplingSpec, TradeSampler
 from monte.signals import BookActivityImpulse, PassiveOFIImpulse, deserialize_signal_closure
-from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.signal_sampling_fixture import assert_matches_fixture, trades_lead
 from tests.venue_sampling import FIXTURES_DIR, MARKET_DATA_ROOT, book_level_fields, trade_fields
 
 INSTRUMENT = "COINBASE.BTCUSD"
@@ -116,6 +116,7 @@ class BookActivityImpulseTests(unittest.TestCase):
                 init_ts="2026-06-28T14:45:00 GMT",
                 start_ts="2026-06-28T15:01:33 GMT",
                 end_ts="2026-06-28T15:01:34 GMT",
+                feed_settings=trades_lead(instrument),
                 output_path=str(output),
                 output_format="csv",
             )
@@ -151,6 +152,7 @@ class BookActivityImpulseTests(unittest.TestCase):
                 samplers=[BookSampler(instrument, intra_packet=True)],
                 start_ts="2026-10-28T12:59:00 GMT",
                 end_ts="2026-10-28T13:01:45 GMT",
+                feed_settings=trades_lead(instrument),
                 output_path=str(output),
                 output_format="csv",
             )

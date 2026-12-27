@@ -452,7 +452,7 @@ checks file identity, size, modification and change times, and links.
 Use `verify(dataset, "stage", rehash=True)` to reread the bytes. Keep the
 local cache private and retain previous views until all readers finish.
 
-Version 9 invalidates older approvals. Rebuild the scanner when updating
+Version 10 invalidates older approvals. Rebuild the scanner when updating
 Python. A missing or mismatched scanner version stops staging before new
 observations are cached. Bump the detector version when changing observation
 or policy semantics. Use default replay channels and standard engine seeding.

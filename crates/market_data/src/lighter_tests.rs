@@ -1,7 +1,7 @@
 use super::*;
 use crate::test_env::{
-    assert_recorder_stops, replay_recent, run_until_done, scripted_socket, segment_definition,
-    segment_files, segment_rows, serve_json,
+    assert_recorder_stops, replay_recent, replayed_best_bid, run_until_done, scripted_socket,
+    segment_definition, segment_files, segment_rows, serve_json,
 };
 use std::path::Path;
 
@@ -1262,19 +1262,8 @@ fn a_trade_the_ticker_already_showed_leaves_the_book_alone() {
         |root| {
             assert_recorder_stops(&runtime, run_from_env, "closed by the venue");
 
-            let instrument = monte_core::InstrumentId::from("LIGHTER.WEETHUSDC");
-            let mut engine = monte_engine::MarketDataEngine::from_signal_configs(
-                &[],
-                vec![instrument.clone()],
-                &monte_signals::SignalRegistry::new(),
-            )
-            .unwrap();
-            let packets = replay_recent(&root.join("market_data"), "LIGHTER.WEETHUSDC").unwrap();
-            for update in packets.into_iter().flat_map(|packet| packet.into_updates()) {
-                engine.on_update(update);
-            }
-            let best_bid = engine.feeds[&instrument].best_bid().unwrap();
-            assert_eq!((best_bid.price, best_bid.quantity), (4012.5, 0.5));
+            let best_bid = replayed_best_bid(&root.join("market_data"), "LIGHTER.WEETHUSDC");
+            assert_eq!(best_bid, (4012.5, 0.5));
         },
     );
 }

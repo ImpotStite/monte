@@ -645,6 +645,25 @@ pub(crate) fn replay_recent(
     )
 }
 
+/// The best bid, as price and size, of an Engine with default settings after
+/// [`replay_recent`].
+pub(crate) fn replayed_best_bid(market_data_root: &Path, instrument: &str) -> (f64, f64) {
+    let id = monte_core::InstrumentId::from(instrument);
+    let mut engine = monte_engine::MarketDataEngine::from_signal_configs(
+        &[],
+        vec![id.clone()],
+        &monte_signals::SignalRegistry::new(),
+    )
+    .unwrap();
+    for packet in replay_recent(market_data_root, instrument).unwrap() {
+        for update in packet.into_updates() {
+            engine.on_update(update);
+        }
+    }
+    let bid = engine.feeds[&id].best_bid().unwrap();
+    (bid.price, bid.quantity)
+}
+
 /// Run `body` over a scratch root `name`, unregistered, with `entries` as the
 /// recorded instruments (see [`write_recorded_instruments`]) and the
 /// recorder variables reset, then `vars` set (a later entry wins). Removes

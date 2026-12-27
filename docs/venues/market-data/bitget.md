@@ -6,13 +6,13 @@ Live-only incremental level-book and trade feed for Bitget spot and USDT-settled
 | --- | --- |
 | **Products & IDs** | Spot (`BITGET.BTCUSDT`) and USDT-settled linear perpetuals (`BITGET.BTCUSDTP`) |
 | **Book** | Multi-depth SBE merged book: real-time `books1` (BBO, template `1002`) arbitrated over `books50` (20 ms, 50 levels/side, `seq`/`pseq`-sequenced, template `1001`) by shared `seq`, plus 1-minute full book images; capped at `max_book_depth_bps` (200 bps default) |
-| **Trades vs. book** | **Trades lead** — the Engine applies each trade to the book on arrival |
+| **Trades vs. book** | **Mixed** (`books1` showed 42% of 98 perpetual and 57% of 96 spot trades first on 2026-12-26) — the Engine does not subtract trades from the book |
 | **Per-event updates** | **No** for full book (SBE `books1` is real-time tick-by-tick for L1 BBO changes only; `books50` conflates deeper diffs every 20 ms, and `MergedBook` suppresses no-op catch-ups); **Yes** for trades (SBE/JSON `publicTrade` emits one row per fill). |
 | **Same-event correlation** | **Partial (book vs. book only)** — `books1` and `books50` share cross-depth `seq` in `sourceSequence` (new rows retain `pseq` as `previousFinalUpdateId` when present and the triggering channel as `sourceChannel`, and `books50` batches 20 ms under its final `seq`); **No** for trade vs. trade or trade vs. book (`sourceSequence = null` on trades, with no order/match ID). |
 | **Venue time ⇒ distinct event** | **No** — `books50` conflates 20 ms of events under one `ts` (synthetic minute images use `receivedTimestampNs`, and `eventTimestampNs` is stream-push `sts`/outer `ts`), so a trade's `ts`/`T` routinely differs from the `books50` update reflecting it. |
 | **Clock** | Replay on `receivedTimestampNs`; matching-engine `ts` in `timestampNs` and SBE microsecond stream-push `sts` (or JSON outer `ts`) in `eventTimestampNs` (`supports_venue_time`: **yes**) |
 | **Seeding & backfill** | Seeds from subscribe snapshot and 1-minute book images (live waits for a snapshot, ≤ 60 s); **live-only** (no backfill) |
-| **Simulation & trading** | `Levels` queue model (0 book lead) · [Bitget Order Entry](../order-entry/bitget.md) (USDT perpetuals) |
+| **Simulation & trading** | `Levels` queue model (10 ms book lead) · [Bitget Order Entry](../order-entry/bitget.md) (USDT perpetuals) |
 | **Units** | Base units (`BASE_UNIT_VENUES`; no `instrument-metadata.json` entry needed) |
 | **Config hot-reload** | Yes — adding instruments to `MARKET_DATA_RECORDED_INSTRUMENTS` takes effect within 60 s |
 | **Tardis support** | [Yes](tardis.md) |
@@ -46,8 +46,8 @@ Live-only incremental level-book and trade feed for Bitget spot and USDT-settled
 - **Public trades (`publicTrade`):** SBE template `1003` (or JSON `action: "update"`) emits batches of trades carrying trade ID, price, base-unit size, aggressor side (`0 = buy`, `1 = sell`), and fill timestamp.
 - **Chronological ordering & snapshot filtering:** Bitget sends multi-trade `publicTrade` arrays newest-first on both SBE and JSON; the parser reverses each batch so rows are archived and published chronologically. Any JSON `action: "snapshot"` frame on `publicTrade` is ignored so historical trades are never archived as live prints.
 - **Non-positive prints:** trades without a positive price and size are dropped by the normalizer (`level_events::is_print`), so replay and the live stream agree.
-- **Trades lead the book:** measured on live `BTCUSDT` spot and USDT perpetual streams on 2026-12-07, `publicTrade` publish lag (`outer_ts - T`) was 1 ms p50 (2–5 ms p99), while `books50` pushes on a 20 ms cadence. Across 238 spot trades and 1,771 perpetual trades over 25 s each, 100.0% arrived with `T >= last_book_ts` (0.0% after a book update stamped past the trade).
-- **Local trade book-cleaning:** `SourceExchange::trades_lead_the_book` is `true`, so the Engine applies each trade to its local book on arrival; see [Adjusting Books for Trades](../../concepts/market-data.md#adjusting-books-for-trades).
+- **Mixed order:** in one minute of each of BTC, DOGE and LINK on 2026-12-26, `books1` showed 41 of 98 perpetual trades and 55 of 96 spot trades before they arrived, by up to 7.5 ms. The others led `books1` by 4.7 ms or less in nine of ten cases.
+- **No local trade book-cleaning:** `SourceExchange::trades_lead_the_book` is `false`, because subtracting a trade that `books1` already showed leaves the best size or price wrong until the level next changes. Monte's own recordings from before 2026-12-13 have no `books1`, and trades lead `books50`. Set `trades_lead_the_book: true` in `feed_settings` to replay them. This changes only the Engine's book: the simulator keeps its 10 ms book lead. The setting covers a whole run, so split a date range that spans 2026-12-13 into two runs. [Tardis](tardis.md) recordings can include `book_ticker` before that date. See [Adjusting Books for Trades](../../concepts/market-data.md#adjusting-books-for-trades).
 
 ### Clock and latency
 
@@ -68,9 +68,10 @@ Live-only incremental level-book and trade feed for Bitget spot and USDT-settled
 The simulator can match on receive time and on [venue time](../../concepts/execution-and-simulator-semantics.md#venue-time).
 
 The [`Levels`](../../concepts/simulator-fill-model/level-venues.md) queue model uses
-a book lead of 0 ms. A resting order joins behind displayed size. Trades at its
-price consume that estimate first. The model expects trades first and treats
-unexplained book reductions as cancels, estimating how much canceled size was ahead.
+a book lead of 10 ms. A resting order joins behind displayed size. Trades at its
+price consume that estimate first. The model treats unexplained book reductions as
+cancels, estimating how much canceled size was ahead. A trade within the lead that
+explains the reduction replaces that estimate.
 
 The real-time best quote can move ahead of the 20 ms depth updates. A trade can
 therefore reach an order before the deeper book shows the reduction. See [Level Venue Measurements](../../concepts/simulator-fill-model/level-venue-measurements.md#bitget-spot-and-perpetual).

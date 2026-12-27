@@ -6,7 +6,7 @@ import unittest
 
 from monte.signal_sampling import ClockSampler, TradeSampler
 from monte.signals import Microprice, Midpoint
-from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.signal_sampling_fixture import assert_matches_fixture, trades_lead
 from tests.venue_sampling import FIXTURES_DIR, replay_book, trade_fields
 
 # 2026-12-01 00:00:05Z -> 00:01:00Z (5s after UTC midnight so every venue's
@@ -16,7 +16,9 @@ END_NS = 1796083260000000000
 
 
 class TardisSignalSamplingTests(unittest.TestCase):
-    def _assert_invariants_and_fixture(self, instrument: str, fixture_name: str) -> None:
+    def _assert_invariants_and_fixture(
+        self, instrument: str, fixture_name: str, feed_settings: dict | None = None
+    ) -> None:
         produced, rows = replay_book(
             self,
             instrument,
@@ -30,6 +32,7 @@ class TardisSignalSamplingTests(unittest.TestCase):
             ),
             market_data_root=FIXTURES_DIR / "market_data_trds",
             min_rows=50,
+            feed_settings=feed_settings,
         )
         mid_col = next(k for k in rows[0] if "mid" in k.lower())
         micro_col = next(k for k in rows[0] if "micro" in k.lower())
@@ -59,7 +62,9 @@ class TardisSignalSamplingTests(unittest.TestCase):
 
     def test_tardis_binance_futures_monusdtp(self) -> None:
         self._assert_invariants_and_fixture(
-            "BINANCE.MONUSDTP", "tardis_binance_monusdtp_signal_sampling.csv"
+            "BINANCE.MONUSDTP",
+            "tardis_binance_monusdtp_signal_sampling.csv",
+            trades_lead("BINANCE.MONUSDTP"),
         )
 
     def test_tardis_bybit_linear_monusdtp(self) -> None:

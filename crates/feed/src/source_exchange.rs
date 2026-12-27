@@ -356,9 +356,7 @@ impl SourceExchange {
     /// already carry the book change.
     pub fn trades_lead_the_book(&self) -> bool {
         match self {
-            Self::Binance
-            | Self::Bitget
-            | Self::Bullet
+            Self::Bullet
             | Self::Bybit
             | Self::EdgeX
             | Self::Cdc
@@ -373,6 +371,8 @@ impl SourceExchange {
             | Self::Aster
             | Self::Atlas
             | Self::Based
+            | Self::Binance
+            | Self::Bitget
             | Self::Coinbase
             | Self::Extended
             | Self::Gate

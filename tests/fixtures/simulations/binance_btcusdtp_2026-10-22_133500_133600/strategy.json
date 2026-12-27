@@ -28,6 +28,11 @@
       "instrument": "BINANCE.BTCUSDTP"
     }
   ],
+  "feed_settings": {
+    "BINANCE.BTCUSDTP": {
+      "trades_lead_the_book": true
+    }
+  },
   "pnl_monitor_params": {
     "drawdown_reduce": 50,
     "drawdown_shutdown": 100,

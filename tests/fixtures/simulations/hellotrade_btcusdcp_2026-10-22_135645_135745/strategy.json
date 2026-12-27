@@ -208,7 +208,8 @@
   },
   "feed_settings": {
     "BINANCE.BTCUSDTP": {
-      "max_book_depth_bps": 0
+      "max_book_depth_bps": 0,
+      "trades_lead_the_book": true
     },
     "COINBASE.BTCUSD": {
       "max_book_depth_bps": 0

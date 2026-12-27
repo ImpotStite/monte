@@ -20,6 +20,11 @@ def regenerating() -> bool:
     return os.environ.get("REGENERATE_SIGNAL_FIXTURES") == "1"
 
 
+def trades_lead(*instruments: str) -> dict[str, dict[str, bool]]:
+    """Feed settings for recordings older than the BBO streams, when trades led the book."""
+    return {instrument: {"trades_lead_the_book": True} for instrument in instruments}
+
+
 def assert_matches_fixture(
     test: unittest.TestCase,
     produced: str,

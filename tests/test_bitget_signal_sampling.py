@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 
+from tests.signal_sampling_fixture import trades_lead
 from tests.venue_sampling import assert_trade_sampling
 
 SPOT_START_NS = 1796658488931365676
@@ -20,6 +21,7 @@ class BitgetSignalSamplingTests(unittest.TestCase):
             SPOT_START_NS,
             SPOT_END_NS,
             "bitget_spot_btcusdt_2026-12-07.csv",
+            feed_settings=trades_lead("BITGET.BTCUSDT"),
         )
 
     def test_bitget_perp_btcusdtp_signal_sampling(self) -> None:
@@ -29,6 +31,7 @@ class BitgetSignalSamplingTests(unittest.TestCase):
             PERP_START_NS,
             PERP_END_NS,
             "bitget_perp_btcusdtp_2026-12-07.csv",
+            feed_settings=trades_lead("BITGET.BTCUSDTP"),
         )
 
 

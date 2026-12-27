@@ -7,7 +7,7 @@ import unittest
 
 from monte.signal_sampling import SignalSampling, SignalSamplingSpec, TradeSampler
 from monte.signals import RollingRank, deserialize_signal_closure
-from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.signal_sampling_fixture import assert_matches_fixture, trades_lead
 from tests.venue_sampling import FIXTURES_DIR, MARKET_DATA_ROOT, book_level_fields, trade_fields
 
 INSTRUMENT = "BINANCE.MONUSDTP"
@@ -58,6 +58,7 @@ class RollingRankTests(unittest.TestCase):
                 samplers=[TradeSampler(INSTRUMENT, intra_packet=True)],
                 start_ts="2026-06-23T09:00:00 GMT",
                 end_ts="2026-06-23T09:05:00 GMT",
+                feed_settings=trades_lead(INSTRUMENT),
                 output_path=str(path),
                 output_format="csv",
             )

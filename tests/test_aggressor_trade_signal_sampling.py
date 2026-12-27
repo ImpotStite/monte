@@ -21,7 +21,7 @@ from monte.signals import (
     AggressorTradeImpulse,
     TradeAttrImpulse,
 )
-from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.signal_sampling_fixture import assert_matches_fixture, trades_lead
 from tests.venue_sampling import book_level_fields
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +65,7 @@ def sampling_spec(output_path: Path) -> SignalSamplingSpec:
         init_ts=INIT_TS,
         start_ts=START_TS,
         end_ts=END_TS,
+        feed_settings=trades_lead(INSTRUMENT),
         output_path=str(output_path),
         output_format="csv",
     )

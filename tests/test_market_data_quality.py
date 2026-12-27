@@ -263,9 +263,9 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(report["sources"], {peer: "fallback", target: "fallback"})
 
     def test_tardis_packet_evidence_and_seed(self):
-        name = "BINANCE.BTCUSDT"
-        primary = "binance/spot/events/BTCUSDT"
-        alternate = "tardis/binance/events/BTCUSDT"
+        name = "OKX.BTCUSDT"
+        primary = "okx/spot/events/BTC-USDT"
+        alternate = "tardis/okex/events/BTC-USDT"
         self.spec.update(
             feeds={name: dict(primary=primary, fallback=alternate)},
             fallback=str(self.root),
@@ -285,8 +285,8 @@ class QualityTests(unittest.TestCase):
                 + n(i + 1)
                 + n(t - lag)
                 + n(t)
-                + avro._avro_string("binance")
-                + avro._avro_string("BTCUSDT")
+                + avro._avro_string("okex")
+                + avro._avro_string("BTC-USDT")
             )
             if trade:
                 return header + n(2) + n(0) + n(1) + struct.pack("<dd", price, 0.01)
