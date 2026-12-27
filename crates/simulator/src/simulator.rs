@@ -1,6 +1,7 @@
 mod level_queue;
 mod level_venue;
 mod pendle_amm;
+mod pendle_fee;
 mod pendle_lob;
 pub(crate) use pendle_lob::PendleRest;
 mod traits;
@@ -235,6 +236,10 @@ impl OrderBookExchangeSimulator {
         config.assert_valid();
         let instrument = instrument.into();
         let exchange = SourceExchange::from_instrument(&instrument);
+        assert!(
+            exchange == SourceExchange::PendleLob || config.taker_fee_per_year_bps.is_none(),
+            "taker_fee_per_year_bps is only supported on PENDLELOB instruments; got {instrument}"
+        );
         let is_lighter = exchange == SourceExchange::Lighter;
         assert!(
             is_lighter || (config.lighter_account_type.is_none() && !config.split_maker_taker),
@@ -1601,7 +1606,8 @@ impl OrderBookExchangeSimulator {
             return 0.0;
         };
         let fill_id = self.next_fill_id();
-        let fee_quote = self.config.fees.fee_quote(liquidity, price * fill_quantity);
+        let price = self.settled_price(liquidity, side, price, fill_quantity);
+        let fee_quote = self.fill_fee_quote(liquidity, side, price, fill_quantity, timestamp);
         self.fill_count += 1;
         if self.retain_logs {
             self.order_log.push(SimulatedOrderLogRecord::filled(

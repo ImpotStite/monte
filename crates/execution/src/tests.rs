@@ -3249,6 +3249,30 @@ fn pendle_lob_passive_fill_can_pass_the_limit_only_as_its_rate_drifts() {
     }
 }
 
+/// `PENDLELOB` settles 6-decimal markets in whole units of 0.000001, rounded
+/// against the maker. On a few `YT` that is more than the price slack.
+#[test]
+fn pendle_lob_small_passive_fill_can_pay_the_rounded_unit() {
+    use crate::transitions::apply_fill;
+    let accepts = |instrument: &str, side, limit: f64, price: f64, quantity| {
+        let id = InternalOrderId::from("Strategy:test|Quoter:q1|buy|1");
+        let mut order = manager_with_live_bid().live_order(&id).unwrap().clone();
+        order.instrument = InstrumentId::from(instrument);
+        order.side = side;
+        order.price = limit;
+        let liquidity = FillLiquidity::Passive;
+        apply_fill(&mut order, 120, "f1", liquidity, side, price, quantity, 0.0).is_ok()
+    };
+    let pt = "PENDLELOB.143.PT_USDAT_14JAN2027_88C5D8";
+    let yt = "PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8";
+    // 5 YT at 0.0036579 are worth 18289.5 units, so the bid pays 18290.
+    assert!(accepts(yt, Side::Buy, 0.003_657_9, 0.018_290 / 5.0, 5.0));
+    assert!(accepts(pt, Side::Sell, 0.996_342_1, 0.049_817 / 0.05, 0.05));
+    // Two units more are not a rounding.
+    assert!(!accepts(yt, Side::Buy, 0.003_657_9, 0.018_292 / 5.0, 5.0));
+    assert!(!accepts("KURU2.MONUSDC", Side::Buy, 0.003_657_9, 0.018_290 / 5.0, 5.0));
+}
+
 #[test]
 fn passive_fill_worse_than_limit_is_rejected_for_open_canceled_and_expired_orders() {
     let mut manager = manager_with_live_bid();

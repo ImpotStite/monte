@@ -426,7 +426,8 @@ to the shared level-image queue engine:
   parsed from the instrument ID), snapshots, trades, and pending submissions or
   replacements invalidate the book and clear simulated liquidity even without a
   new snapshot arriving.
-- **Fees and clock:** `default_fee_bps` returns `None` because Pendle's taker
-  fee scales with implied rate and time to maturity, so `fees_bps` must be set
-  explicitly (typically `maker: 0`). Simulation runs on receive time only
+- **Fees and clock:** makers pay nothing. Set `fees_bps` to the market's annual
+  taker rate (`taker_per_year`), which the simulator scales by the time left
+  (see [Pendle LOB](../../venues/market-data/pendle-lob.md#simulation)).
+  Simulation runs on receive time only
   (`supports_venue_time` is `false`).

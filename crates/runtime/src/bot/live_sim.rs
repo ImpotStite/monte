@@ -300,8 +300,9 @@ pub(super) fn live_sim_runtime(
             request,
             fill_delta_vs_md_ms: fill_delta_ms,
         })
-            .with_fees(fees[instrument])
+            .with_fees(fees[instrument].flat)
             .with_level_queue_model(queue_model);
+        sim_cfg.taker_fee_per_year_bps = fees[instrument].taker_per_year;
         let rules = spec.and_then(|s| s.kraken_futures.as_ref());
         if monte_engine::SourceExchange::from_instrument(instrument)
             == monte_engine::SourceExchange::KrakenFutures

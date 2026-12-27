@@ -110,6 +110,12 @@ impl PendleLobModel {
         }
     }
 
+    /// Whether amounts settle in whole units of [`TOKEN_UNIT`]. The units of a
+    /// token with 18 decimals are below what `f64` can hold.
+    pub(super) fn settles_in_token_units(self) -> bool {
+        self.six_decimals == Some(true)
+    }
+
     /// Whether makers on `side` buy PT, and so are filled as rates rise.
     pub(super) fn buys_pt(self, side: Side) -> bool {
         (self.kind == PendleLobKind::Pt) == (side == Side::Buy)
