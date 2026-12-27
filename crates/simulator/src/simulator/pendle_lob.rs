@@ -415,6 +415,19 @@ struct PendleLobBucket {
     slices: Vec<RealPriceSlice>,
 }
 
+impl PendleLobBucket {
+    /// The price of each slice and what is left of it, best first: `visible` is
+    /// what trades left of the bucket, and our IOCs took from single slices.
+    fn available(&self, visible: f64) -> impl Iterator<Item = (f64, f64)> + '_ {
+        let mut traded = (self.total_quantity - visible).max(0.0);
+        self.slices.iter().map(move |slice| {
+            let untraded = (slice.quantity - traded).max(0.0);
+            traded = (traded - slice.quantity).max(0.0);
+            (slice.price, (untraded - slice.aggressed).max(0.0))
+        })
+    }
+}
+
 /// When Pendle priced the levels of one side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PricingClock {
@@ -843,6 +856,18 @@ impl PendleLobState {
         removed
     }
 
+    /// What is left of each bucket of the last image after trades and our IOCs.
+    pub(super) fn remaining_levels(
+        &self,
+        book: &LevelBook,
+    ) -> impl Iterator<Item = (LevelKey, f64)> {
+        self.buckets.iter().map(|(&key, bucket)| {
+            let visible = book.visible_quantity(key).unwrap_or_default();
+            let left = bucket.available(visible).map(|(_, quantity)| quantity);
+            (key, left.sum())
+        })
+    }
+
     /// Record aggressive or passive-crossing consumption against one exact slice.
     pub(super) fn aggress_slice(&mut self, key: LevelKey, real_price: f64, quantity: f64) {
         let Some(bucket) = self.buckets.get_mut(&key) else {
@@ -1090,16 +1115,12 @@ impl OrderBookExchangeSimulator {
             if visible <= QTY_EPSILON {
                 continue;
             }
-            let mut traded_skip = (bucket.total_quantity - visible).max(0.0);
-            for slice in &bucket.slices {
-                let rem_visible = (slice.quantity - traded_skip).max(0.0);
-                traded_skip = (traded_skip - slice.quantity).max(0.0);
-                if !limit_price_crosses_resting(side, limit_price, slice.price) {
+            for (price, available) in bucket.available(visible) {
+                if !limit_price_crosses_resting(side, limit_price, price) {
                     break;
                 }
-                let rem_available = (rem_visible - slice.aggressed).max(0.0);
-                if rem_available > QTY_EPSILON {
-                    best = Some((key, rem_available, slice.price));
+                if available > QTY_EPSILON {
+                    best = Some((key, available, price));
                     break 'outer;
                 }
             }

@@ -185,3 +185,57 @@ fn a_sample_counts_only_what_rests_at_its_time() {
     let full = (200.0 * price).round();
     assert_eq!(notional, [0.0, full, (150.0 * price).round(), 0.0]);
 }
+
+#[test]
+fn what_trades_and_our_own_iocs_took_no_longer_competes() {
+    let price = pt_price(0.075);
+    let books = |sim: &mut OrderBookExchangeSimulator, at: Timestamp, size: f64| {
+        sim.on_book_snapshot(&BookSnapshot {
+            instrument: PT.into(),
+            timestamp: at,
+            bids: vec![monte_core::BookLevel::new(pt_price(0.12), 1_000.0).into()],
+            asks: vec![monte_core::BookLevel::new(price, size).into()],
+            curves: None,
+        });
+    };
+    let others = |sim: &OrderBookExchangeSimulator| -> Vec<f64> {
+        sim.reward_samples()
+            .iter()
+            .map(|sample| (sample.long.others / price).round())
+            .collect()
+    };
+    let take = |sim: &mut OrderBookExchangeSimulator, at: Timestamp| {
+        let mut request = submit_request("ioc", PT, Side::Buy);
+        request.timestamp = at;
+        request.order_type = OrderType::Ioc;
+        request.time_in_force = TimeInForce::Ioc;
+        request.price = price + 1e-4;
+        request.quantity = 90.0;
+        sim.submit(request).unwrap();
+    };
+
+    // The recorded book never shows our IOC, so what it took stays gone, until
+    // the level shrinks below it.
+    let mut sim = metered(PT, 4);
+    books(&mut sim, T - 10, 100.0);
+    take(&mut sim, T + 1);
+    books(&mut sim, T + SEC + 1, 100.0);
+    sim.advance_to(T + 2 * SEC);
+    books(&mut sim, T + 2 * SEC + 1, 40.0);
+    books(&mut sim, T + 2 * SEC + 2, 100.0);
+    sim.advance_to(T + 3 * SEC);
+    assert_eq!(others(&sim), [100.0, 10.0, 10.0, 60.0]);
+
+    // A trade is gone until the book shows it.
+    let mut sim = metered(PT, 3);
+    books(&mut sim, T - 10, 100.0);
+    sim.advance_to(T);
+    sim.on_trade_update(
+        &InstrumentId::from(PT),
+        &TradeUpdate::new(T + 1, Side::Buy, price, 90.0),
+    );
+    sim.advance_to(T + SEC);
+    books(&mut sim, T + SEC + 1, 25.0);
+    sim.advance_to(T + 2 * SEC);
+    assert_eq!(others(&sim), [100.0, 10.0, 25.0]);
+}

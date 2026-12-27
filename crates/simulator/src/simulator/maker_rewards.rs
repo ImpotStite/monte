@@ -5,7 +5,7 @@
 //! `PT` and `YT` simulators into rewards, since Pendle pays them together.
 
 use super::{OrderBookExchangeSimulator, QueueModel};
-use monte_core::{Side, Timestamp};
+use monte_core::Timestamp;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -26,7 +26,8 @@ pub struct QualifyingOrders {
     pub notional: f64,
     /// What ours commit: the cost of a buy, the value of the tokens of a sell.
     pub capital: f64,
-    /// The size of the other makers' orders in the book, valued as `PT`.
+    /// The size of the other makers' orders left in the book, less what trades
+    /// and our own IOCs took from them, valued as `PT`.
     pub others: f64,
 }
 
@@ -85,17 +86,15 @@ impl OrderBookExchangeSimulator {
         if !self.level_book.has_levels() {
             return sample;
         }
-        for side in [Side::Buy, Side::Sell] {
-            let (range, total) = if model.buys_pt(side) {
+        for (key, quantity) in self.pendle_lob.remaining_levels(&self.level_book) {
+            let (range, total) = if model.buys_pt(key.side()) {
                 (&ranges.short, &mut sample.short.others)
             } else {
                 (&ranges.long, &mut sample.long.others)
             };
-            for (key, quantity) in self.level_book.curve_levels(side) {
-                let apy = model.key_apy(key.price());
-                if model.label_in_range(side, apy, range) {
-                    *total += quantity * model.pt_price(apy, ranges.at);
-                }
+            let apy = model.key_apy(key.price());
+            if model.label_in_range(key.side(), apy, range) {
+                *total += quantity * model.pt_price(apy, ranges.at);
             }
         }
         for order in self.live_orders.values() {
