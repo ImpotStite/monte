@@ -527,7 +527,7 @@ Each simulator stands in for the venue of one instrument:
 | `instrument` | required | The instrument whose orders it fills. |
 | `latency_model` | required | How long requests and responses take. See [Simulator Timing](#simulator-timing). |
 | `level_queue_model` | `{"type": "power"}` | Level venues only. Which orders are assumed to cancel when a price level shrinks without a trade: see below. |
-| `pendle_same_rate_queue` | `"behind"` | PENDLELOB only. Where an order joins the level at its own rate: `"behind"` all the quantity shown, or in `"front"` of it. Pendle publishes no rule for that choice, so run both to bound the result. See [Level Venues](../concepts/simulator-fill-model/level-venues.md#pendle-lob-apy-keyed-levels). |
+| `pendle_same_rate_queue` | `"behind"` | PENDLELOB only. Where an order joins the level at its own rate: `"behind"` all the quantity shown, or in `"front"` of it. Pendle publishes no rule for that choice, so run both to see how much the result depends on it; they are not strict bounds. See [Level Venues](../concepts/simulator-fill-model/level-venues.md#pendle-lob-apy-keyed-levels). |
 | `account_type` | `"premium"` | Lighter only: `"premium"`, `"standard"` or `"plus"`. Sets the default fees, not the latency. |
 | `order_entry_mode` | `"single_key"` | `"split_maker_taker"` simulates separate maker and taker keys, on Lighter Premium only. |
 

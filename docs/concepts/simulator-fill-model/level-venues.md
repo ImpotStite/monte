@@ -413,9 +413,12 @@ to the shared level-image queue engine:
   passes, and Pendle publishes no rule for how its API picks between makers at
   the same rate. `pendle_same_rate_queue` sets where our order joins: `"behind"`
   (the default) all the quantity its level shows, or in `"front"` of it. Run
-  both to bound the result: the first fills least and the second most. Levels at better
-  rates and our own older orders go first either way. Pendle shows one level per
-  `0.001%` of APY, so makers within that step count as one rate.
+  both to see how much the result depends on that place. The two runs are not
+  strict bounds. Pendle shows one level per `0.001%` of APY, which can average
+  makers at slightly different rates, and the simulator compares our rate with
+  that average. An order in the same step at a slightly different rate can fill
+  the same in both runs, even though its real place is unknown. Levels at better
+  rates outside that step and our own older orders go first either way.
 - **Monotonic canonical key:** the bucket maps to `1 / (1 + apy_q)` on `PT`
   and `apy_q / (1 + apy_q)` on `YT`, strictly preserving price ordering in
   `(0, 1)` on both sides while keeping `LevelBook` invariant across clock

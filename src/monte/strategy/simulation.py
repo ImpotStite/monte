@@ -34,7 +34,7 @@ class SimulatorConfig:
     level_queue_model: LevelQueueModel | None = None
     # PENDLELOB only: whether an order joins "behind" (default) or in "front" of
     # the orders already resting at its rate. Pendle publishes no rule for that
-    # choice; the two bound the result.
+    # choice; running both shows how much the result depends on it.
     pendle_same_rate_queue: Literal["behind", "front"] | None = None
     # Lighter only: "premium" (default), "standard", or "plus". Sets the fee tier.
     account_type: Literal["premium", "standard", "plus"] | None = None

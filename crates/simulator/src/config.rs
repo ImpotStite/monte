@@ -125,14 +125,15 @@ impl LatencyModel {
 }
 
 /// Where an order of ours joins a PENDLELOB level that others already quote at
-/// the same rate. Pendle publishes no rule for that choice, so the two places
-/// bound the result. See `docs/concepts/simulator-fill-model/level-venues.md`.
+/// the same rate. Pendle publishes no rule for that choice, so running both
+/// shows how much the result depends on it. They are not strict bounds: see
+/// `docs/concepts/simulator-fill-model/level-venues.md`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PendleSameRateQueue {
-    /// Behind everything the level shows: the fewest fills.
+    /// Behind everything the level shows.
     #[default]
     Behind,
-    /// Ahead of everything the level shows: the most fills.
+    /// Ahead of everything the level shows.
     Front,
 }
 
