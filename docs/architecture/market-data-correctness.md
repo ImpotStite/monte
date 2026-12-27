@@ -256,6 +256,9 @@ feed review.
 Before accepting a new feed:
 
 - [ ] Source side convention confirmed and mapped to aggressor side.
+- [ ] Retail Price Improvement (RPI) trades checked for, handled as described in
+      [RPI trades](../checklists/new-market-data-source.md#rpi-trades), and the
+      answer recorded on the venue's market-data page, even if "none".
 - [ ] All venue timestamps preserved and mapped to `receivedTimestampNs`,
       `timestampNs`, and `eventTimestampNs` (where reported separately), and
       added to the clock-field table in
