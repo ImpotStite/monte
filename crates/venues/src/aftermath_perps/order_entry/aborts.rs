@@ -102,6 +102,17 @@ pub fn reject_reason(deployment: &Deployment, failure: &ExecutionFailure) -> Rej
     }
 }
 
+/// Whether `failure` is an IOC that missed: a session that placed and filled
+/// nothing aborts as it ends, and a fill-or-kill order aborts when it cannot
+/// fill in full.
+pub fn is_missed_ioc(deployment: &Deployment, failure: &ExecutionFailure) -> bool {
+    failure.abort.as_ref().is_some_and(|abort| {
+        from_the_venue(deployment, abort)
+            && abort.module.as_deref() == Some("clearing_house")
+            && matches!(abort.code, 11 | 46)
+    })
+}
+
 /// Whether `failure` is `cancel_orders` finding an order gone.
 ///
 /// The order book is an ordered map in a package of its own, and removing a

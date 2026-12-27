@@ -51,7 +51,7 @@
 //! `FilledTakerOrder` attribute unambiguously, while passive maker fills arrive
 //! on the checkpoint / executed-finality fill stream.
 
-use super::aborts::{is_missing_order, is_missing_position, reject_reason};
+use super::aborts::{is_missed_ioc, is_missing_order, is_missing_position, reject_reason};
 use super::calls::{
     CancelMode, LimitOrder, MarketOrder, SessionEnd, SessionOrder, VenueOrderType, cancel_orders,
     place_session_orders,
@@ -817,6 +817,10 @@ impl AftermathPerpsOrderEntry {
             }
         };
 
+        // An IOC that misses undoes its transaction. It expired, as on other
+        // venues: a reject would count toward stopping the strategy.
+        let missed_ioc = is_missed_ioc(&self.config.deployment, failure);
+
         let mut events = Vec::new();
         for leg in &batch.legs {
             match leg {
@@ -824,15 +828,24 @@ impl AftermathPerpsOrderEntry {
                     internal_order_id,
                     client_order_id,
                     command,
+                    is_ioc,
                     ..
                 } => {
                     self.client_order_ids.forget(*client_order_id);
-                    events.push(rejected(
-                        timestamp,
-                        internal_order_id,
-                        reason_for(command),
-                        hash.clone(),
-                    ));
+                    events.push(if *is_ioc && missed_ioc {
+                        OrderEvent::Expired {
+                            timestamp,
+                            internal_order_id: internal_order_id.clone(),
+                            transaction_hash: hash.clone(),
+                        }
+                    } else {
+                        rejected(
+                            timestamp,
+                            internal_order_id,
+                            reason_for(command),
+                            hash.clone(),
+                        )
+                    });
                 }
                 Leg::Cancel {
                     internal_order_id, ..
@@ -1393,6 +1406,45 @@ mod tests {
         )));
         // The rejected orders' client order IDs are free of their mapping.
         assert!(adapter.client_order_ids().is_empty());
+    }
+
+    #[test]
+    fn an_ioc_that_misses_expires_instead_of_being_rejected() {
+        for (ioc_mode, call, function, code) in [
+            (IocOrderMode::ImmediateOrCancel, "end_session", "end_session_", 11),
+            (IocOrderMode::FillOrKill, "place_limit_order", "execute_limit_order", 46),
+        ] {
+            let mut adapter = adapter();
+            adapter.config.ioc_mode = ioc_mode;
+            let ioc = SubmitOrderRequest {
+                order_type: OrderType::Ioc,
+                time_in_force: TimeInForce::Ioc,
+                post_only: false,
+                ..submit("ioc", Side::Buy, 1.35, 10.0)
+            };
+            let batch = built(
+                &mut adapter,
+                &[
+                    OrderRequest::Cancel(cancel("old", Some(11))),
+                    OrderRequest::Submit(ioc),
+                ],
+            );
+            let command = calls(&batch).iter().position(|name| name == call).unwrap();
+            let mut failure = abort(&Deployment::mainnet(), "clearing_house", function, code);
+            failure.command = Some(command.try_into().unwrap());
+            let events = adapter.failed(&batch, &failure, Some("Digest2"), TS);
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [
+                        OrderEvent::CancelRejected { reason: RejectReason::BatchRolledBack, .. },
+                        OrderEvent::Expired { internal_order_id, transaction_hash: Some(hash), .. },
+                    ] if internal_order_id.as_str() == "ioc" && hash == "Digest2"
+                ),
+                "{events:?}"
+            );
+            assert!(adapter.client_order_ids().is_empty());
+        }
     }
 
     #[test]

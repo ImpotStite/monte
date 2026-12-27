@@ -84,7 +84,7 @@ The low-level PTB builder (`calls.rs`) also exposes:
 - **All five order types** (see the [Trading Primer](../../trading-primer.md#7-quant-jargon-cheat-sheet) for maker/taker and TIF definitions):
   - **Post-Only GTC** (`VenueOrderType::PostOnly`, code `2`): `OrderType::Limit` + `post_only: true` (Good-Til-Cancelled maker order; aborts rather than crossing the book).
   - **Standard GTC** (`VenueOrderType::Standard`, code `0`): `OrderType::Limit` + `post_only: false` (crosses what is available immediately and rests any remainder on the book).
-  - **Immediate-or-Cancel (IOC)** (`VenueOrderType::ImmediateOrCancel`, code `3`): `OrderType::Ioc` with default `ioc_order_type: "ioc"` (fills what it can immediately at or better than the limit price and expires any remainder).
+  - **Immediate-or-Cancel (IOC)** (`VenueOrderType::ImmediateOrCancel`, code `3`): `OrderType::Ioc` with default `ioc_order_type: "ioc"` (fills what it can immediately at or better than the limit price and expires any remainder; one that fills nothing aborts with code 11).
   - **Fill-or-Kill (FOK)** (`VenueOrderType::FillOrKill`, code `1`): `OrderType::Ioc` with `ioc_order_type: "fok"` (all-or-nothing: fills in full at or better than the limit price or aborts with code 46).
   - **Market** (`clearing_house::place_market_order`): built by `calls.rs`, but
     config validation refuses `ioc_order_type: "market"`. A market order
@@ -95,6 +95,9 @@ The low-level PTB builder (`calls.rs`) also exposes:
   worker packs **at most one taking order per PTB** so each immediate fill's
   `FilledMakerOrders` / `FilledTakerOrder` events map unambiguously to that
   order's `monte` order ID.
+- **A missed IOC or FOK is `Expired`, not rejected**, so it does not count
+  toward the strategy's [reject limits](../../concepts/order-management.md#submit-rejects).
+  Its abort still rolls back the cancels and orders in the same transaction.
 - **Prices and sizes on the exact 9-decimal grid:** Raw values have 9 decimals;
   `tick_size` and `lot_size` are read from `ClearingHouse.market_params.core_params`
   at startup. Off-grid prices or sizes are refused locally (`InvalidPrice` /
@@ -256,7 +259,9 @@ strategy kill switch.
 | `clearing_house` 3900 | Price 0 or >= 2^63 | `InvalidPrice` | Bytecode |
 | `clearing_house` 1 | Size zero | `InvalidSize` | Bytecode |
 | `clearing_house` 37 | Exceeds `max_pending_orders` | `NoFreeSlot` | Bytecode |
-| `clearing_house` 44, 6, 11, 46 | Bad order type, empty cancel list, idle session, FOK remainder | `InvalidOrder` / `VenueError` | Bytecode |
+| `clearing_house` 11 | A session that placed and filled nothing: an IOC that missed | None: the IOC is `Expired` | Mainnet orders |
+| `clearing_house` 46 | An FOK that cannot fill in full | None: the FOK is `Expired` | Mainnet orders |
+| `clearing_house` 44, 6 | Bad order type, empty cancel list | `InvalidOrder` | Bytecode |
 | `clearing_house` 10, 32, 35 | Package version mismatch, market paused, market closed | `VenueError` | Bytecode |
 | `account` 4000 | Capability invalid or revoked for account | `VenueError` | Bytecode |
 | `orderbook` 3000 | Cancel of another account's order | `InvalidOrder` | Bytecode |
