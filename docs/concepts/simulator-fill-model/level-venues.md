@@ -3,7 +3,8 @@
 - **Queue position is an estimate.** A level venue never says which order
   left a level, so a simulated order keeps the real quantity ahead of it
   instead of a place behind a named order. It joins behind the level's whole
-  quantity.
+  quantity, except on Pendle's limit order book with
+  [`PendleFrontQueue`](#pendle-lob-apy-keyed-levels).
 - **A trade at its price takes the quantity ahead first;** only the part past
   it fills the order.
 - **A drop no trade explains is a cancel,** split between ahead of and behind
@@ -126,6 +127,8 @@ SimulatorConfig(
   (`share = 0`). Cancels come strictly from behind first; `ahead` shrinks only
   when the remaining displayed quantity drops below `ahead`. It has no
   parameters.
+- **`PendleFrontQueue`** is for Pendle limit orders only and leaves nothing
+  ahead to cancel: see [Pendle LOB](#pendle-lob-apy-keyed-levels).
 - **Bounded by the queue:** for every model, the quantity canceled ahead is
   clamped to `[max(0, canceled - behind), min(canceled, ahead)]`: no more than
   was ahead, and at least whatever exceeded the quantity behind. A cancel with
@@ -403,11 +406,28 @@ to the shared level-image queue engine:
 - **Trade pricing and priority:** Replay schedules trades on receive time. The simulator uses the recorded block time to recover trade APY, falling back to receive time for older rows. Within a bucket, it projects resting limits to the trade clock. A print belongs to the level nearest its price once both are at the same time, allowing for the contract's rounding to a token unit on small trades. A level smaller than the print gets no wider margin than the print itself. Only marketable orders fill, best price first and FIFO at equal prices.
 - **Queue depth and refreshes:** Each snapshot replaces the full book, including
   omitted levels beyond the deepest displayed price. Orders join behind public
-  quantity at their exact price. A print clears better depth and consumes up to
-  its size at the printed price. A print outside an order’s limit leaves its
-  queue unchanged. When the pricing clock changes, the simulator matches
+  quantity at their exact price, or ahead of it as the next item describes. A
+  print clears better depth and consumes up to its size at the printed price. A
+  print outside an order’s limit leaves its queue unchanged. When the pricing
+  clock changes, the simulator matches
   unchanged and projected prices first. If the remaining slice counts agree
   within a bucket, it pairs them in price order to allow for clock uncertainty.
+- **Place at one rate:** Pendle's contract fills whatever orders the taker
+  passes, and Pendle publishes no rule for how its API picks between makers at
+  the same rate. `level_queue_model` sets where our order joins: behind all the
+  quantity its level shows with `PowerQueue` (the default) or `RiskAverseQueue`,
+  or in front of it with `PendleFrontQueue` (`"pendle_front"` in JSON). In
+  front, no cancel is ahead of our order, so there is nothing to split. Run
+  `PowerQueue` and `PendleFrontQueue` to see how much the result depends on that
+  place. The two runs are not strict bounds. Pendle shows one level per `0.001%`
+  of APY, which can average makers at slightly different rates, and the
+  simulator compares our rate with that average. An order in the same step at a
+  slightly different rate can fill the same in both runs, even though its real
+  place is unknown. Levels at better rates outside that step and our own older
+  orders go first either way. When no makers quote round APYs, the simulator
+  cannot tell when Pendle priced the book. It can then take a trade at our level
+  as worse than our limit and miss the fill, most often for `PT` bids and `YT`
+  asks. `PendleFrontQueue` shows this more, so it can understate fills there.
 - **Monotonic canonical key:** the bucket maps to `1 / (1 + apy_q)` on `PT`
   and `apy_q / (1 + apy_q)` on `YT`, strictly preserving price ordering in
   `(0, 1)` on both sides while keeping `LevelBook` invariant across clock

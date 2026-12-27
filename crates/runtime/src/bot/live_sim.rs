@@ -427,6 +427,13 @@ fn validate_sim_config(
                 spec.instrument
             )));
         }
+        if !spec.level_queue_model.0.supports(&spec.instrument) {
+            return Err(CliError::Usage(format!(
+                "--sim-config simulators.{}.level_queue_model pendle_front is only supported on \
+                 PENDLELOB",
+                spec.instrument
+            )));
+        }
         if let LevelQueueModel::Power {
             cancel_ahead_exponent: exponent,
         } = spec.level_queue_model.0

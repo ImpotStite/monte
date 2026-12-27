@@ -1,5 +1,6 @@
-use monte_core::Timestamp;
 use monte_core::fees::{MAX_FEE_BPS, valid_fee_bps};
+use monte_core::{InstrumentId, Timestamp};
+use monte_engine::SourceExchange;
 use monte_execution::FeeBps;
 use std::{error::Error, fmt};
 
@@ -10,8 +11,9 @@ const NS_PER_MS: Timestamp = 1_000_000;
 /// front half a quarter.
 pub const DEFAULT_CANCEL_AHEAD_EXPONENT: f64 = 2.0;
 
-/// How a level (L2) venue splits an unexplained cancellation between real
-/// quantity ahead of and behind a simulated resting order.
+/// What a level (L2) venue, which shows only each level's total, is assumed to
+/// hold ahead of a simulated resting order: where the order joins, and how an
+/// unexplained cancellation splits between ahead of it and behind.
 ///
 /// See `docs/concepts/simulator-fill-model/level-venues.md`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,6 +25,19 @@ pub enum LevelQueueModel {
     /// advancing `ahead` only when the remaining displayed quantity drops
     /// below it.
     RiskAverse,
+    /// PENDLELOB only: the order joins ahead of the quantity its level shows,
+    /// so no cancel can be ahead of it. The other models join behind. Pendle
+    /// publishes no rule for makers at one rate.
+    PendleFront,
+}
+
+impl LevelQueueModel {
+    /// Whether the model can be used for `instrument`. Other venues fill one
+    /// price in time order, so an order cannot join in front there.
+    pub fn supports(self, instrument: &InstrumentId) -> bool {
+        self != Self::PendleFront
+            || SourceExchange::from_instrument(instrument) == SourceExchange::PendleLob
+    }
 }
 
 impl Default for LevelQueueModel {
@@ -132,8 +147,8 @@ impl LatencyModel {
 pub struct OrderBookExchangeSimulatorConfig {
     pub kraken_futures: Option<KrakenFuturesRules>,
     pub latency_model: LatencyModel,
-    /// How a level venue splits unexplained cancellations between ahead and
-    /// behind a simulated resting order.
+    /// What a level venue is assumed to hold ahead of a simulated resting
+    /// order. A model that does not support the instrument is rejected.
     pub level_queue_model: LevelQueueModel,
     /// The fees each fill pays.
     pub fees: FeeBps,

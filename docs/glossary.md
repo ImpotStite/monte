@@ -287,10 +287,12 @@ Name each activity by what it does, and qualify it with **replay** or
   `ConstantReceive`, `ConstantVenue` or `RecordedVenue`; see
   [Latency Parameters](concepts/execution-and-simulator-semantics.md#latency-parameters).
 - **Level queue model** (`LevelQueueModel`): on a venue that shows only the
-  total quantity at each price, how the exchange simulator splits canceled
-  quantity between ahead of and behind a simulated order. `PowerQueue` or
-  `RiskAverseQueue`; see
+  total quantity at each price, how much of it the exchange simulator assumes
+  is ahead of a simulated order. `PowerQueue` and `RiskAverseQueue` differ in
+  how they split canceled quantity; see
   [Cancels](concepts/simulator-fill-model/level-venues.md#cancels).
+  `PendleFrontQueue`, for Pendle limit orders only, joins in front; see
+  [Pendle LOB](concepts/simulator-fill-model/level-venues.md#pendle-lob-apy-keyed-levels).
 - **Receive time** and **venue time**: when the recorder received an update,
   and the venue's own time for the event, when its matching engine handled
   it or, for some venues' books, published it. Replay and live trading run

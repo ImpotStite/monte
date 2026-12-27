@@ -584,6 +584,17 @@ impl SimulationSpec {
                 simulator.instrument
             );
         }
+        if let Some(simulator) = simulators.iter().find(|simulator| {
+            !simulator
+                .timing
+                .level_queue_model
+                .supports(&simulator.instrument)
+        }) {
+            bail!(
+                "{prefix}cannot use level_queue_model pendle_front on {}: it is only supported on PENDLELOB",
+                simulator.instrument
+            );
+        }
         Ok(())
     }
 }
@@ -1041,7 +1052,11 @@ impl<'de> Deserialize<'de> for LevelQueueModelSpec {
         #[serde(deny_unknown_fields)]
         struct RiskAverse {}
 
-        const TYPES: &[&str] = &["power", "risk_averse"];
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct PendleFront {}
+
+        const TYPES: &[&str] = &["power", "risk_averse", "pendle_front"];
         let mut value = Value::deserialize(deserializer)?;
         let object = value.as_object_mut().ok_or_else(|| {
             de::Error::custom("level_queue_model must be an object such as {\"type\": \"power\"}")
@@ -1055,6 +1070,9 @@ impl<'de> Deserialize<'de> for LevelQueueModelSpec {
             }),
             Some("risk_averse") => {
                 RiskAverse::deserialize(value).map(|RiskAverse {}| LevelQueueModel::RiskAverse)
+            }
+            Some("pendle_front") => {
+                PendleFront::deserialize(value).map(|PendleFront {}| LevelQueueModel::PendleFront)
             }
             Some(other) => return Err(de::Error::unknown_variant(other, TYPES)),
             None => return Err(de::Error::custom("level_queue_model.type must be a string")),
@@ -1177,12 +1195,20 @@ mod tests {
                 r#", "level_queue_model": {"type": "risk_averse"}"#,
                 LevelQueueModel::RiskAverse,
             ),
+            (
+                r#", "level_queue_model": {"type": "pendle_front"}"#,
+                LevelQueueModel::PendleFront,
+            ),
         ] {
             assert_eq!(parse(model).unwrap(), expected, "{model}");
         }
         for (model, reason) in [
             (
                 r#", "level_queue_model": {"type": "risk_averse", "cancel_ahead_exponent": 2.0}"#,
+                "unknown field `cancel_ahead_exponent`",
+            ),
+            (
+                r#", "level_queue_model": {"type": "pendle_front", "cancel_ahead_exponent": 2.0}"#,
                 "unknown field `cancel_ahead_exponent`",
             ),
             (
@@ -2211,6 +2237,36 @@ mod tests {
     }
 
     #[test]
+    fn pendle_front_is_only_for_pendle_lob() {
+        let dir = test_dir("pendle-front");
+        std::fs::write(dir.join("strategy.json"), minimal_strategy_json()).unwrap();
+        let path = dir.join("simulation.json");
+        std::fs::write(
+            &path,
+            r#"{
+              "strategy_path": "strategy.json",
+              "market_data_root": "/data/market_data",
+              "instruments": ["KURU1.MONUSDC"],
+              "start_ns": 1,
+              "end_ns": 2,
+              "default_tick_size": 0.000001,
+              "simulators": [{
+                "instrument": "KURU1.MONUSDC",
+                "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0},
+                "level_queue_model": {"type": "pendle_front"}
+              }],
+              "output": {}
+            }"#,
+        )
+        .unwrap();
+        let error = format!("{:#}", SimulationSpec::from_path(&path).unwrap_err());
+        assert!(
+            error.contains("cannot use level_queue_model pendle_front on KURU1.MONUSDC"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn lighter_account_type_sets_default_fees_and_allows_overrides() {
         for (account_type, expected) in [
             (None, LIGHTER_PREMIUM_FEE_BPS),
@@ -2574,6 +2630,22 @@ mod tests {
         .to_string();
         assert!(
             err.contains("case_a") && err.contains("account_type is only supported on Lighter"),
+            "{err}"
+        );
+
+        // Unsupported pendle_front refused, naming the case.
+        let err = SimulationSpec::from_path(&write_spec(
+            "bad_queue",
+            serde_json::json!([
+                {"instrument": "KURU1.MONUSDC", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}, "level_queue_model": {"type": "pendle_front"}},
+                {"instrument": "LIGHTER.BTCUSDCP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}}
+            ]),
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("case_a")
+                && err.contains("cannot use level_queue_model pendle_front on KURU1.MONUSDC"),
             "{err}"
         );
 

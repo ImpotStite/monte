@@ -245,6 +245,11 @@ impl OrderBookExchangeSimulator {
             is_lighter || (config.lighter_account_type.is_none() && !config.split_maker_taker),
             "lighter_account_type is only supported on Lighter instruments; got {instrument}"
         );
+        assert!(
+            config.level_queue_model.supports(&instrument),
+            "level_queue_model pendle_front is only supported on PENDLELOB instruments; got \
+             {instrument}"
+        );
         let queue_model =
             QueueModel::for_instrument(&instrument).unwrap_or(QueueModel::OrderByOrder);
         Self {
@@ -2118,7 +2123,8 @@ impl OrderBookExchangeSimulator {
     }
 
     /// Where a new order at `key` joins: behind the last real order there on
-    /// an order-by-order venue, behind the level's quantity on a level venue,
+    /// an order-by-order venue, behind the level's quantity on a level venue
+    /// (or ahead of it under `LevelQueueModel::PendleFront`),
     /// or with no FIFO queue ahead on a CLMM (liquidity fills pro-rata / on
     /// crossing rather than waiting behind earlier orders).
     fn queue_back(
@@ -2135,10 +2141,13 @@ impl OrderBookExchangeSimulator {
             ),
             QueueModel::PendleLob(model) => (
                 None,
-                Some(LevelQueuePosition::joining(pendle_rest.and_then(|rest| {
-                    self.pendle_lob
-                        .queue_depth(&self.level_book, model, key.side(), rest)
-                }))),
+                Some(LevelQueuePosition::joining_pendle(
+                    pendle_rest.and_then(|rest| {
+                        self.pendle_lob
+                            .queue_depth(&self.level_book, model, key.side(), rest)
+                    }),
+                    self.config.level_queue_model,
+                )),
             ),
             QueueModel::Levels(_) => (
                 None,

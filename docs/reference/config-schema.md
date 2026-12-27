@@ -526,7 +526,7 @@ Each simulator stands in for the venue of one instrument:
 | --- | --- | --- |
 | `instrument` | required | The instrument whose orders it fills. |
 | `latency_model` | required | How long requests and responses take. See [Simulator Timing](#simulator-timing). |
-| `level_queue_model` | `{"type": "power"}` | Level venues only. Which orders are assumed to cancel when a price level shrinks without a trade: see below. |
+| `level_queue_model` | `{"type": "power"}` | Level venues only. How much of a price level is assumed to be ahead of your order: see below. |
 | `account_type` | `"premium"` | Lighter only: `"premium"`, `"standard"` or `"plus"`. Sets the default fees, not the latency. |
 | `order_entry_mode` | `"single_key"` | `"split_maker_taker"` simulates separate maker and taker keys, on Lighter Premium only. |
 
@@ -547,8 +547,13 @@ parameters:
   must be positive.
 - `"risk_averse"` assumes cancels come from behind you first, so you fill later.
   It has no parameters.
+- `"pendle_front"` is for `PENDLELOB` only. Your order joins ahead of the
+  quantity its level shows, so no cancel is ahead of it. The other two join
+  behind. Pendle publishes no rule for makers at one rate, so compare it with
+  `"power"` to see how much the result depends on that place. The two runs are
+  not strict bounds. It has no parameters.
 
-[Level Venues](../concepts/simulator-fill-model/level-venues.md) explains both.
+[Level Venues](../concepts/simulator-fill-model/level-venues.md) explains all three.
 
 **Not every venue can be simulated.** An instrument without a fill model is
 rejected. [Simulator Fill Model](../concepts/simulator-fill-model/README.md#scope)

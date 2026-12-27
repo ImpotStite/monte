@@ -29,6 +29,7 @@ from monte.strategy import (
     ConstantVenue,
     LevelQueueModel,
     LinearProjector,
+    PendleFrontQueue,
     PowerQueue,
     Quoter,
     RecordedVenue,
@@ -363,9 +364,10 @@ class StrategySimulationTests(unittest.TestCase):
                 {"type": "power", "cancel_ahead_exponent": 3.0},
             ),
             (RiskAverseQueue(), {"type": "risk_averse"}),
+            (PendleFrontQueue(), {"type": "pendle_front"}),
         ):
             self.assertEqual(payload(model)["level_queue_model"], expected)
-        with self.assertRaisesRegex(TypeError, "PowerQueue or RiskAverseQueue"):
+        with self.assertRaisesRegex(TypeError, "RiskAverseQueue or PendleFrontQueue"):
             payload("risk_averse")  # type: ignore[arg-type]
         for exponent in (0.0, -1.0, float("nan"), float("inf"), True):
             with self.assertRaisesRegex(ValueError, "cancel_ahead_exponent"):

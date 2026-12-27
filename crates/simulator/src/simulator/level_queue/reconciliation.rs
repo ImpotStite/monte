@@ -395,7 +395,7 @@ impl Reduction {
             LevelQueueModel::Power { .. } => removed * (quantity / self.quantity),
             // The unreported remainder still cancels from behind first.
             // Replace forced cancellations ahead before advancing further.
-            LevelQueueModel::RiskAverse => removed.min(quantity),
+            LevelQueueModel::RiskAverse | LevelQueueModel::PendleFront => removed.min(quantity),
         };
         let consumed = quantity.min(self.depth);
         self.depth -= consumed;
