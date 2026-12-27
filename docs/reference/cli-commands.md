@@ -1,8 +1,25 @@
 # CLI Commands
 
-A lookup of common repo commands, grouped by task. Run from the repo root
-unless noted; each command's `--help` is the source of truth for less common
-flags.
+Copy-paste commands for common tasks. Run them from the repo root unless a
+section says otherwise. For flags not shown here, run the command with `--help`.
+
+| You want to | Go to |
+| --- | --- |
+| Check that a change didn't alter results | [Fixture Checks](#fixture-checks) |
+| Compute Signal values from recorded data | [Signal Sampling](#signal-sampling) |
+| Test a Strategy on recorded data | [Strategy Simulation](#strategy-simulation) |
+| See why a simulated order was sent or filled | [Signal Viewer](#signal-viewer) |
+| Print an order book from a recording | [Feed Replay](#feed-replay) |
+| Fill in, index, upload or download recordings | [Market Data Maintenance](#market-data-maintenance) |
+| Summarize a market's volume and spread by hour | [Market Stats](#market-stats) |
+| Update a server, or check a live config | [Deployment](#deployment) |
+
+If you haven't run anything yet, start with the [Quickstart](../quickstart.md).
+Paths under `/data` are on a deployed host. To try a command without one, use the
+small recordings in `tests/fixtures/market_data`.
+
+Python commands need Python 3.10 or newer. If your `python3` is older, use a newer
+one, such as `python3.12`.
 
 ## Contents
 
@@ -19,22 +36,25 @@ flags.
 
 ## Environment
 
+These variables change how the commands below behave. Most local work needs only
+`PYTHONPATH` and `MARKET_DATA_ROOT`.
+
 | Variable | Used by | Meaning |
 | --- | --- | --- |
 | `PYTHONPATH=src` | Python scripts/tests | Makes the local `monte` package importable without installing it. |
 | `MONTE_CARGO_PROFILE` | Python wrappers (`signal_sampling`, `strategy_simulation`, `candle_replay`) | Set to `release` for research runs (5–7× faster, identical output); leave unset (`dev`) for tests. |
-| `MONTE_CARGO_MANIFEST_PATH` | Python wrappers, `build-release.sh` | Path to an extension repo's `Cargo.toml`; see [Extension Repo](../core-workflow/extension-repo.md). |
+| `MONTE_CARGO_MANIFEST_PATH` | Python wrappers, `build-release.sh` | Path to the `Cargo.toml` of an extension repo, a private repo that adds your own Signals; see [Extension Repo](../core-workflow/extension-repo.md). |
 | `MONTE_SIGNAL_SAMPLING_BINARY`, `MONTE_STRATEGY_SIMULATION_BINARY`, `MONTE_CANDLE_REPLAY_BINARY` | Python wrappers | Prebuilt binary paths for signal sampling, strategy simulation and [candle replay](../core-workflow/candle-replay.md). |
-| `MONTE_SIGNAL_MODULES` | `monte.signals.serde` | Comma-separated Python module names to auto-import for custom Signal deserialization. |
-| `MARKET_DATA_ROOT` | replay, signal sampling, viewer, stats | Local root containing normalized historical market-data files. |
-| `SIGNAL_SAMPLING_ROOT` | `SignalSamplingSpec(name=...)` | Root for named sampling runs when `output_path` is omitted. |
-| `MONTE_PROFILE=1` | profiling builds | Enables runtime profile output when the binary was built with the `profiling` feature. |
-| `RUST_LOG` | Rust binaries using logging | Optional log filtering. |
-| `MONTE_CONTROL_REPO` | deployment helpers, research scripts | Your clone of the control repo, which holds the colos file and each host's configs; see [Control Hosts](../operations/host-roles.md#control-hosts). |
-| `MONTE_RESEARCH_TARGET_HOST_CONFIG`, `MONTE_RESEARCH_SERVICES_CONFIG` | research scripts and examples | The host config of the host to run jobs on and a services config, relative to the control repo; see [Host Roles](../operations/host-roles.md#on-a-research-host-from-a-control-host). |
+| `MONTE_SIGNAL_MODULES` | `monte.signals.serde` | Comma-separated Python modules to import, so that your own Signal classes can be loaded from JSON. |
+| `MARKET_DATA_ROOT` | replay, signal sampling, viewer, stats | Directory holding recorded market data. |
+| `SIGNAL_SAMPLING_ROOT` | `SignalSamplingSpec(name=...)` | Where named sampling runs are written when `output_path` is left out. |
+| `MONTE_PROFILE=1` | profiling builds | Prints where time was spent. The binary must be built with the `profiling` feature. |
+| `MONTE_CONTROL_REPO` | deployment helpers, research scripts | Your clone of the control repo, the private repo with each server's configs; see [Control Hosts](../operations/host-roles.md#control-hosts). |
+| `MONTE_RESEARCH_TARGET_HOST_CONFIG`, `MONTE_RESEARCH_SERVICES_CONFIG` | research scripts and examples | Which host to run research jobs on: its host config and services config, as paths in the control repo; see [Host Roles](../operations/host-roles.md#on-a-research-host-from-a-control-host). |
 
-Cargo is fine while developing. For repeated work, build release binaries once
-and call `target/release/<binary>` directly:
+`cargo run` builds a slower debug binary by default, which is fine for a quick
+check. For real data, build release binaries once and run
+`target/release/<binary>` directly:
 
 ```sh
 cargo build --release -p monte-signal-sampling --bin signal_sampling
@@ -43,6 +63,10 @@ cargo build --release -p monte-runtime --bin candle_replay
 ```
 
 ## Fixture Checks
+
+A fixture is a checked-in expected output. These tests run Monte on recorded data
+and fail if the output differs from the fixture. [Testing](../core-workflow/testing.md)
+explains how to review a difference.
 
 All simulation fixture tests:
 
@@ -70,10 +94,10 @@ PYTHONPATH=src python3 -m unittest \
   tests.test_signal_sampling.SignalSamplingSpecTests.test_coinbase_monusd_bbo_csv_signal_sampling_uses_rust_engine
 ```
 
-Regenerate a simulation fixture on purpose. This writes to the output paths in
-the fixture's `simulation.json`; review the `actions.csv`, `responses.csv`,
-`fills.csv`, `states.csv`, and summary JSON diffs. Single-case fixtures store stdout in
-`result.json`; batch fixtures use `summary.json`.
+If a change is meant to alter results, regenerate the simulation fixture. This
+**overwrites** the CSV files named in its `simulation.json`. Review every
+difference with `git diff` before committing. A fixture with one Strategy keeps its
+summary in `result.json`; one with several uses `summary.json`.
 
 ```sh
 cargo run -q -p monte-runtime --bin strategy_simulation -- \
@@ -81,9 +105,14 @@ cargo run -q -p monte-runtime --bin strategy_simulation -- \
   > tests/fixtures/simulations/kuru2_monusdc_20261204/result.json
 ```
 
+Regenerate signal sampling fixtures by running their tests with
+`REGENERATE_SIGNAL_FIXTURES=1`, then review `git diff tests/fixtures`.
+
 ## Signal Sampling
 
-Run from a JSON spec:
+[Signal sampling](../core-workflow/signal-sampling.md) replays recorded data and
+writes Signal values to a table. You usually run it from Python. To run it from a
+JSON spec ([format](config-schema.md#signal-sampling-config)):
 
 ```sh
 MARKET_DATA_ROOT=tests/fixtures/market_data \
@@ -98,7 +127,8 @@ cargo run -q -p monte-signal-sampling --bin signal_sampling -- \
 - `--format npy` writes [NumPy arrays](../core-workflow/signal-sampling.md#npy-output)
   into the directory `--output-path` names, instead of a CSV file.
 
-Build a trace JSON for Signal Viewer:
+Write a trace file, which [Signal Viewer](../core-workflow/signal-viewer.md) shows
+in a browser:
 
 ```sh
 MARKET_DATA_ROOT=tests/fixtures/market_data \
@@ -110,11 +140,12 @@ cargo run -q -p monte-signal-sampling --bin signal_sampling -- \
   --output-path target/signal-viewer-traces/trace.json
 ```
 
-- Repeat `--viewer-instrument` to display more books.
-- Override one book's depth with `--viewer-instrument-depth INSTRUMENT=DEPTH`.
+- Repeat `--viewer-instrument` to show more order books.
+- `--book-depth` is how many price levels to show. Set it for one book with
+  `--viewer-instrument-depth INSTRUMENT=DEPTH`.
 
-With profiling (summary on stderr; CSV unchanged; see
-[Profiling](../core-workflow/profiling.md)):
+Find out where the time goes. The summary is printed to stderr, and the CSV is the
+same; see [Profiling](../core-workflow/profiling.md):
 
 ```sh
 MONTE_PROFILE=1 cargo run -q \
@@ -127,7 +158,11 @@ MONTE_PROFILE=1 cargo run -q \
 
 ## Strategy Simulation
 
-Run one simulation config:
+A strategy simulation replays recorded data through a Strategy and fills its orders
+with a simulated venue. The Python `StrategySimulation` and
+`StrategySimulationBatch` classes are the easiest way to run one; see
+[Build A Strategy](../core-workflow/build-a-strategy.md). To run a config they
+wrote:
 
 ```sh
 cargo run -q -p monte-runtime --bin strategy_simulation -- \
@@ -145,25 +180,24 @@ cargo run -q \
   --profile
 ```
 
-Outputs (each CSV only when the spec's `output` gives its path):
+It prints a JSON summary with the profit or loss (`pnl`), the number of requests
+sent, and results per instrument. It also writes the files named in the config's
+`output`:
 
-- `actions.csv`: strategy submit, cancel, modify, and IOC decisions.
-- `responses.csv`: order acceptances, rejections, cancel responses, and
-  expirations.
-- `fills.csv`: fills, with the same columns as `responses.csv`.
-- `states.csv`: one row per strategy mode change, with PnL, drawdown, and
-  fair value validity.
-- stdout JSON: single-case runs have top-level `num_actions`, `pnl`, `closed_usd`, and
-  `instr_stats`; batch runs have a top-level `strategies` map keyed by case
-  name. An `output` `summary_json` path also writes it to a file.
+| File | One row per |
+| --- | --- |
+| `actions.csv` | Request the Strategy sent: a submit, cancel or modify |
+| `responses.csv` | Reply other than a fill: an accept, reject, cancel result or expiration |
+| `fills.csv` | Fill |
+| `states.csv` | Change of strategy mode, with PnL and drawdown (loss from peak PnL) |
 
-The Python `StrategySimulation` and `StrategySimulationBatch` helpers are
-usually better for building configs; see
-[Build A Strategy](../core-workflow/build-a-strategy.md).
+[Outputs](config-schema.md#outputs) lists every field.
 
 ## Signal Viewer
 
-Open a checked-in simulation fixture or an output directory:
+[Signal Viewer](../core-workflow/signal-viewer.md) shows a simulation in your
+browser: its Signals, order books, orders and fills over time. Pass a simulation's
+output directory, or the name of a checked-in fixture:
 
 ```sh
 PYTHONPATH=src python3 scripts/signal_sampling/signal_viewer_sim.py \
@@ -171,7 +205,7 @@ PYTHONPATH=src python3 scripts/signal_sampling/signal_viewer_sim.py \
   --port 8765
 ```
 
-List actions or fills before opening a focused trace:
+To look closely at one moment, first list the actions or fills:
 
 ```sh
 PYTHONPATH=src python3 scripts/signal_sampling/signal_viewer_sim.py \
@@ -185,7 +219,8 @@ PYTHONPATH=src python3 scripts/signal_sampling/signal_viewer_sim.py \
   --list-limit 20
 ```
 
-Focus around a fill:
+Then open the time around one of them. `--around-fill` takes the order ID from the
+list:
 
 ```sh
 PYTHONPATH=src python3 scripts/signal_sampling/signal_viewer_sim.py \
@@ -198,25 +233,24 @@ PYTHONPATH=src python3 scripts/signal_sampling/signal_viewer_sim.py \
 
 Useful flags:
 
-- `--refresh-cache`: rebuild the trace after changing market data, strategy
-  JSON, or viewer options.
-- `--source-from-cloud --colo fal`: fetch the required partitions of that colo's
-  recordings before building the trace. Selecting a colo overrides the saved
-  market data root and uses `/data/market_data/fal` in this example. To use a
-  custom tree, pass `--market-data-root /custom/fal` with the matching colo.
-  Relative market data paths start at the directory where you run the command.
-  Each colo has its own trace cache. Choosing a different colo from the
-  simulation can change packet arrival times and reconstructed signal values.
-- `--catalog-root` overrides `MARKET_DATA_CATALOG_ROOT` for cached manifests.
-  The viewer appends the selected colo unless the directory already ends in it.
-- `--actions-csv`, `--fills-csv`: override simulation CSV paths.
-- `--print-config`: show inferred inputs without starting the server.
-
-See [Signal Viewer](../core-workflow/signal-viewer.md).
+- `--refresh-cache`: rebuild the trace. Use it after changing market data, the
+  strategy JSON, or viewer options.
+- `--print-config`: show what the viewer would use, without starting it.
+- `--actions-csv`, `--fills-csv`: read these files instead of the simulation's own.
+- `--source-from-cloud --colo fal`: download the recordings it needs first. A
+  **colo** is a location that records its own copy of the data, such as `fal`.
+  - This uses `/data/market_data/fal`, whatever data directory the simulation used.
+    For another directory, add `--market-data-root /custom/fal`.
+  - Data reaches each colo at slightly different times, so a colo other than the
+    simulation's can show different Signal values. Each has its own trace cache.
+- `--catalog-root`: where downloaded manifests (lists of recorded files) are kept,
+  instead of `MARKET_DATA_CATALOG_ROOT`. The colo's name is added unless the path
+  already ends in it.
 
 ## Feed Replay
 
-Print feed-owned books after matching updates:
+Step through an instrument's recording. After each matching update, this prints the
+bids and asks in its order book. Use it to check what was recorded:
 
 ```sh
 cargo run -q -p monte-market-data --bin feed_replay -- \
@@ -228,20 +262,50 @@ cargo run -q -p monte-market-data --bin feed_replay -- \
   --market-data-root tests/fixtures/market_data
 ```
 
-`--type` can be repeated or comma-separated: `trade`, `trades`, `bbo`,
-`bbo_quantity`, `bbo_price`, or `all`. Omitted, it prints all matching
-updates.
+`--type` chooses which updates to show. Repeat it, or separate values with commas.
+Without it, every update is shown:
+
+| `--type` | Shows |
+| --- | --- |
+| `trade` or `trades` | Trades |
+| `bbo` or `bbo_quantity` | Changes to the price or quantity of the best bid or offer (BBO) |
+| `bbo_price` | Changes to the price of the best bid or offer |
+| `all` | Everything |
 
 ## Market Data Maintenance
 
-See also [Data Backfill](../operations/data-backfill/README.md).
+Recorders save market data as **segments**, files of up to 15 minutes for one
+instrument. On a deployed host, services index and upload them automatically. Use
+these commands to fill in missing history, or to do a step by hand.
+
+`fal` in the examples is a colo. Commands with a `plan` form, or an `--execute`
+flag, only show what they would do until you use `run` or add `--execute`.
 
 ### Backfill and recorders
 
-Plan a bounded Databento or Kuru backfill (change `plan` to
-`run` to execute; add `--skip-upload` and `--skip-catalog` for local-only
-work). Kuru is retired and nothing records it now; the example below is kept
-because it reproduces the checked-in Kuru fixtures:
+A backfill records a past time range. [Data Backfill](../operations/data-backfill/README.md)
+says which venues have history, and which tool to use for each.
+
+Backfill a minute of US stock data from Databento, a market data vendor. Change
+`run` to `plan` to see the steps first:
+
+```sh
+PYTHONPATH=src python3 scripts/market_data/backfill.py run \
+  --exchange db \
+  --start 2026-09-18T14:30:00Z \
+  --end 2026-09-18T14:31:00Z \
+  --market-data-root /data/market_data \
+  --segment-seconds 900
+```
+
+- `--exchange db` is `EQUS.MINI`, Databento's combined feed of US exchanges.
+- For one exchange, use `xnas`, `arcx`, `bats`, `xnys`, `iexg` or `edgx`, and set
+  `DATABENTO_DATASET` to match. `DATABENTO_SCHEMA` optionally chooses the kind of
+  data.
+- Add `--skip-upload` and `--skip-catalog` to keep the result on this machine.
+
+Backfill the retired Kuru venue. You only need this to reproduce the checked-in
+Kuru fixtures:
 
 ```sh
 PYTHONPATH=src python3 scripts/market_data/backfill.py plan \
@@ -253,22 +317,9 @@ PYTHONPATH=src python3 scripts/market_data/backfill.py plan \
   --seed-checkpoint /data/market_data/kuru/checkpoints/seed.checkpoint.json
 ```
 
-Databento backfill (timestamps only; no block, checkpoint, or RPC options —
-use `--exchange db` for `EQUS.MINI`, or `--exchange xnas` / `arcx` / `bats` /
-`xnys` / `iexg` / `edgx` with matching `DATABENTO_DATASET` and optional
-`DATABENTO_SCHEMA` for single-exchange feeds):
-
-```sh
-PYTHONPATH=src python3 scripts/market_data/backfill.py run \
-  --exchange db \
-  --start 2026-09-18T14:30:00Z \
-  --end 2026-09-18T14:31:00Z \
-  --market-data-root /data/market_data \
-  --segment-seconds 900
-```
-
-Create an on-chain fixture window with replay warmup (change `plan` to `run` to
-execute):
+Create test data for an on-chain venue, including the earlier data replay needs to
+build the order book. See
+[Fixtures](../operations/data-backfill/fixtures.md):
 
 ```sh
 PYTHONPATH=src python3 scripts/market_data/fixture.py plan \
@@ -283,19 +334,20 @@ PYTHONPATH=src python3 scripts/market_data/fixture.py plan \
 
 ### Segment index and catalog
 
-Ingest finalized segment events now, on a deployed host:
+The **segment index** is a Postgres table that lists every segment. The
+**catalog** is a set of local files, called manifests, that list the segments for
+each market and day. See [Segment Index](../architecture/segment-index.md).
+
+Recorders announce each finished segment in a directory called the **spool**. On a
+deployed host, a timer adds them to the index a minute after its last run finished.
+To do it now:
 
 ```sh
 sudo systemctl start monte-spool-ingest.service
 ```
 
-- `monte-spool-ingest.timer` runs this service independently of uploads, one
-  minute after each completed run.
-- The installed script supplies the environment and locks the spool. Use the
-  service whenever the timer is enabled.
-
-Standalone ingest into Postgres. Do not run it concurrently with the ingestion
-service: the direct CLI does not take the service script's spool lock.
+Without that service, run the script yourself. **Never run it while the timer is
+on:** only the service locks the spool, so the two could process it at once.
 
 ```sh
 PYTHONPATH=src python3 scripts/market_data/metadata_db.py ingest-spool \
@@ -305,7 +357,8 @@ PYTHONPATH=src python3 scripts/market_data/metadata_db.py ingest-spool \
   --table-name market_data_segments
 ```
 
-Build local catalog manifests:
+Build the catalog from the files on disk. `--closed-only` skips files still being
+written:
 
 ```sh
 PYTHONPATH=src python3 scripts/market_data/catalog.py build \
@@ -316,7 +369,10 @@ PYTHONPATH=src python3 scripts/market_data/catalog.py build \
 
 ### Upload and fetch
 
-Upload pending segments listed in Postgres:
+Segments are kept in object storage, such as an S3 bucket. `--remote` is an
+[rclone](https://rclone.org/) remote and bucket name.
+
+Upload the segments that the index lists as not uploaded yet:
 
 ```sh
 PYTHONPATH=src python3 scripts/market_data/sync.py upload-db \
@@ -328,7 +384,8 @@ PYTHONPATH=src python3 scripts/market_data/sync.py upload-db \
   --execute
 ```
 
-Export uploaded rows for one UTC date as manifests, then upload them:
+Then write one UTC day's manifests from the index, and upload those, so that other
+machines can find the segments:
 
 ```sh
 PYTHONPATH=src python3 scripts/market_data/metadata_db.py export-manifests \
@@ -345,7 +402,7 @@ PYTHONPATH=src python3 scripts/market_data/sync.py upload-manifests \
   --execute
 ```
 
-Legacy manifest-driven upload:
+The older way uploads from the catalog, without the index:
 
 ```sh
 PYTHONPATH=src python3 scripts/market_data/sync.py upload \
@@ -356,7 +413,8 @@ PYTHONPATH=src python3 scripts/market_data/sync.py upload \
   --execute
 ```
 
-Fetch one catalog partition:
+Download one market's segments for one day. A partition is
+`<venue>/<symbol>/default/<date>`:
 
 ```sh
 PYTHONPATH=src python3 scripts/market_data/sync.py fetch-partition \
@@ -364,13 +422,14 @@ PYTHONPATH=src python3 scripts/market_data/sync.py fetch-partition \
   --catalog-root /data/monte-catalog/fal \
   --remote hetzner:your-bucket-name \
   --colo fal \
-  --partition KURU/MONUSDC/default/2026-06-20 \
+  --partition KURU2/MONUSDC/default/2026-11-10 \
   --execute
 ```
 
 ## Market Stats
 
-Compute hourly market stats:
+[Market stats](../operations/market-stats.md) are hourly figures for a market, such
+as volume and average spread. To compute one day by hand:
 
 ```sh
 PYTHONPATH=src python3 scripts/market_data/hourly_market_stats.py \
@@ -381,14 +440,14 @@ PYTHONPATH=src python3 scripts/market_data/hourly_market_stats.py \
   --format csv
 ```
 
-To report only the average spread for a fixed quantity, use the spread-only job,
-which takes the same shape:
+For only the average spread of a fixed quantity, use the spread-only job. Most of its
+flags are the same:
 
 ```sh
 PYTHONPATH=src python3 scripts/market_data/hourly_spread.py --help
 ```
 
-Upsert one hourly stats CSV into Postgres:
+Save the CSV to Postgres, updating any rows already there for the same hours:
 
 ```sh
 MARKET_STATS_DATABASE_URL="$DATABASE_URL" \
@@ -396,11 +455,10 @@ PYTHONPATH=src python3 scripts/market_data/hourly_market_stats_db.py upsert \
   --csv target/market-stats/kuru2_monusdc_2026-11-10.csv
 ```
 
-See [Market Stats](../operations/market-stats.md).
-
 ## Deployment
 
-Deployment helpers:
+See [Deployment](../operations/deployment.md) for the whole process. These tools
+prepare hosts and their services:
 
 ```sh
 PYTHONPATH=src python3 scripts/deployment/hosts.py --help
@@ -414,8 +472,8 @@ Pull and rebuild the release binaries on a host, as the service user (see
 sudo -u monte -H /srv/monte/scripts/deployment/build-release.sh --pull
 ```
 
-Check that a runtime config and strategy assemble into a strategy process
-without connecting to a venue (`--validate-only` only parses the config):
+Check a live config without connecting to a venue. `--dry-run` builds the whole
+Strategy; `--validate-only` only checks the config:
 
 ```sh
 cargo run -q -p monte-runtime --bin monte_bot -- \
@@ -424,18 +482,26 @@ cargo run -q -p monte-runtime --bin monte_bot -- \
   --dry-run
 ```
 
-Onboard a KURU2 strategy's trading key for Kuru Relay (owner grant plus
-EIP-7702 delegation, in one Relay request). The env file holds `RPC_URL`,
-`KURU2_OWNER_ADDRESS` and `STRATEGY_PRIVATE_KEY`. Use a reviewed binary on
-a trusted administration host and keep the owner key on a hardware wallet.
-Without `--submit` the tool only checks and prints the plan. For a new grant,
-choose a positive number of days under your account policy and follow the
-[owner signing procedure](../venues/order-entry/kuru2.md).
+Authorize a Strategy's key to trade on KURU2. Each Strategy has an **owner key**,
+which controls its funds, and a **trading key**, which can only trade. This records
+the owner's permission on chain, through Kuru Relay, the service that submits KURU2
+orders:
 
 ```sh
 kuru2_onboard \
   --secrets-env "$HOME/.config/monte/onboard.env" --submit --expiry-days "$DAYS"
 ```
+
+- **Without `--submit`, it only checks and prints the plan.** Do that first.
+- `--expiry-days` is how long the permission lasts. Choose it under your own
+  account policy.
+- The env file holds `RPC_URL`, `KURU2_OWNER_ADDRESS` and `STRATEGY_PRIVATE_KEY`,
+  the trading key.
+- Use a binary you have reviewed, on a machine you trust, and keep the owner key on
+  a hardware wallet.
+
+Follow the [owner signing procedure](../venues/order-entry/kuru2.md) for the full
+steps.
 
 ## Related Docs
 

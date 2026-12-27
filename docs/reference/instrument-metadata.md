@@ -1,17 +1,15 @@
-# Instrument metadata
+# Instrument Metadata
 
-The per-instrument quantity multipliers in
-`crates/market_data/config/instrument-metadata.json`: what they mean, the
-current values, and how to check and change them.
+On most venues, a trade of size `1` on a BTC market means 1 BTC. Gate, KuCoin
+and OKX instead size their perpetuals (derivatives with no expiry date) in
+**contracts**, each worth a fixed amount of the asset. On `OKX.XAUUSDTP`, a gold
+market, one contract is 0.001 ounces (XAU), so a trade of size `10` is only 0.01
+ounces.
 
-Most venues report order and trade quantities directly in the instrument's base
-asset — for example, a size of `1` on a BTC market means `1 BTC`. Some
-derivatives venues instead size perpetuals in fixed-size **contracts**, where
-each contract represents a constant fraction or multiple of the base asset (for
-example, on `OKX.XAUUSDTP`, `1` contract equals `0.001 XAU`).
-`quantity_multiplier` converts those raw contract counts into uniform base
-units so that Signals, cross-venue models, and position limits see consistent
-quantities across every venue without hardcoding venue quirks.
+Monte converts contracts to the asset itself, called **base units**, so that
+Signals, order sizes and position limits mean the same thing on every venue. The
+conversion factors are in
+[`crates/market_data/config/instrument-metadata.json`](../../crates/market_data/config/instrument-metadata.json):
 
 ```json
 {
@@ -22,118 +20,131 @@ quantities across every venue without hardcoding venue quirks.
 }
 ```
 
-## Rules
+`base quantity = venue quantity × quantity_multiplier`
 
-- The catalog lists only instruments that need an entry: every instrument
-  that can size in contracts, and any other whose multiplier is not 1. One
-  entry per instrument ID (`VENUE.SYMBOL`); keep delisted instruments so
-  their archives still replay.
-- Every venue is in one of two lists in `instrument_metadata.rs`, and a venue
-  in neither is an error, so a new venue has to choose:
-  - `BASE_UNIT_VENUES`: quantities are always base units, so the multiplier
-    is 1 without an entry. Hyperliquid, Binance spot and USD-M perpetuals,
-    Bybit spot and linear perpetuals, CDC spot and perpetuals, Coinbase,
-    Kraken, Lighter, Polymarket, Upbit, HelloTrade, Databento, Pyth, Kuru, KURU2, Crystal,
-    PENDLE, PENDLELOB, SLIPSTREAM, UNIV3, and UNIV4; each resolver refuses the markets that would size
-    otherwise.
-  - `CONTRACT_SIZED_VENUES`: instruments that can size in contracts, each of
-    which needs an entry. Gate USDT perpetuals, KuCoin linear perpetuals, and
-    OKX swaps (all three naming rules end a perpetual's symbol, and only a
-    perpetual's, with `P`; spot sizes in the base).
-- A contract-sized instrument without an entry fails in replay and in live
-  consumption alike: a strategy reading it off the live stream drops every
-  envelope as unparseable, and the feed never becomes valid. Replay reads
-  only this catalog, never a segment's `market_definition`, so the two
-  always scale alike.
-- Recorders refuse to start rather than publish what consumers cannot scale:
-  the Gate recorder on a perpetual whose `quanto_multiplier`, the KuCoin
-  recorder on a perpetual whose `unitSize`, and the OKX recorder on a swap
-  whose `ctVal` has no entry or differs from it. The error says which entry to
-  add or fix.
-- Nonpositive multipliers fail explicitly.
-- One value applies to all history. A contract change would need an
-  effective-dated schema and a book-state conversion at the boundary; neither
-  is implemented.
-- `quantity_multiplier` converts the adapter's **decoded venue quantity** into
-  underlying units. Apply it after integer/decimal decoding, not to the wire
-  integer. Prices are unchanged, so quote notional is
-  `decoded_quantity * quantity_multiplier * price`.
-- Wire encodings (such as `size_precision` or `size_decimals`)
-  stay in their venues' market definitions; this factor does not replace
-  them.
+Prices don't change, so an order's value in the quote currency is
+`venue quantity × quantity_multiplier × price`.
 
-## Catalog values
+You need this page when a recorder refuses to start because of a missing or
+changed entry, or when you add a venue. Otherwise the conversion is automatic.
 
-The catalog lists every contract-sized perpetual the three venues list, not
-only the ones recorded today, so a recorder can start on any of them without
-a code change. All three lists were taken from the venues' APIs on 2026-12-07:
+## Contents
 
-- **Gate:** every USDT-settled linear (`type == "direct"`) perpetual on
-  [Gate's public futures contracts API](https://api.gateio.ws/api/v4/futures/usdt/contracts),
-  at its `quanto_multiplier`: 1,033 contracts. The 5 contracts whose names
-  are not uppercase ASCII letters and digits (such as `牛逼_USDT`) are left
-  out, because the naming rule refuses them.
-- **KuCoin:** every linear (`contractType == "0"`, `isInverse == false`,
-  `settlementCurrency == quoteCurrency`) perpetual on
-  [KuCoin's UTA futures instrument API](https://api.kucoin.com/api/ua/v1/market/instrument?tradeType=FUTURES),
-  at its `unitSize`: 729 contracts (USDT- and USDC-settled).
-- **OKX:** every live linear swap with a `ctMult` of 1 on
-  [OKX's public instruments API](https://www.okx.com/api/v5/public/instruments?instType=SWAP),
-  at its `ctVal`: 544 swaps, all USDT-settled.
+- [Which instruments need an entry](#which-instruments-need-an-entry)
+- [Add or fix an entry](#add-or-fix-an-entry)
+- [Check values](#check-values)
+- [What happens without a correct entry](#what-happens-without-a-correct-entry)
+- [Where the conversion happens](#where-the-conversion-happens)
+- [Limits](#limits)
+- [Where the current values came from](#where-the-current-values-came-from)
 
-A contract listed after that date needs its entry added before it can be
-recorded. Run the checker below to find entries whose contract has changed.
+## Which instruments need an entry
 
-These are **linear** perpetuals: margin and PnL are settled in the quote
-currency (such as USDT), and each contract represents a fixed amount of the
-base asset, so converting contracts to base units is a constant multiplier. By
-contrast, an **inverse** perpetual settles in the base asset with a fixed quote
-face value per contract (for example, `$100` of BTC per contract), so its base
-size varies as `1 / price` and cannot be represented by a constant multiplier.
+| Instrument | Entry | Multiplier comes from |
+| --- | --- | --- |
+| Gate USDT perpetuals | Required | `quanto_multiplier` in Gate's API |
+| KuCoin linear perpetuals | Required | `unitSize` in KuCoin's API |
+| OKX swaps (its name for perpetuals) | Required | `ctVal` in OKX's API |
+| Spot on those three venues | None | Always 1 |
+| Every other venue | None, unless its multiplier isn't 1 | 1 |
+
+On those three venues, a symbol ending in `P` is a perpetual.
+
+In code, every venue is in one of two lists in
+[`instrument_metadata.rs`](../../crates/market_data/src/instrument_metadata.rs):
+`CONTRACT_SIZED_VENUES` for the three above, or `BASE_UNIT_VENUES`. A new venue
+must be added to one of them, since a venue in neither is an error. Venues in
+`BASE_UNIT_VENUES` refuse to record any market sized another way.
+
+## Add or fix an entry
+
+1. Find the contract's value in the venue's API, or in the recorder's error,
+   which names the entry and the value it expects.
+2. Add or edit the instrument's line in `instrument-metadata.json`. Use its
+   [instrument ID](instruments.md), such as `OKX.XAUUSDTP`. The multiplier must
+   be above zero.
+3. [Check it](#check-values) against the venue.
+4. Rebuild. The file is compiled into the binaries.
+5. If you changed an existing value, redo anything computed with the old one:
+   - **Volume, order values and spreads measured at a given order value.** Trade
+     counts and prices don't change. Stats already in a deployed database aren't
+     updated for you.
+   - **Fitted models that use an absolute size or order value**, such as a
+     Signal that prices a 10,000 USDT order.
+
+Never delete an entry, even for a delisted instrument: its old recordings still
+need it to replay.
+
+To try a change without rebuilding, set `INSTRUMENT_METADATA_PATH` to a JSON file
+before starting the process. It replaces the whole file, so include every entry
+you need. It is read once, so changing it needs a restart.
 
 ## Check values
 
-The checker compares each catalog entry with its venue's API. It does not
-edit the catalog, and reads no market-data config.
+This compares entries with the venues' public APIs. It never edits the file.
 
 ```sh
 PYTHONPATH=src python3 scripts/market_data/check_instrument_metadata.py --exchanges OKX
 ```
 
-- Omit `--exchanges` to check every entry.
-- Gate: the USDT-settled linear (`type == "direct"`) perpetual the naming
-  rule names and its `quanto_multiplier`.
-- KuCoin: the linear (`contractType == "0"`, `isInverse == false`) perpetual
-  the naming rule names and its `unitSize`.
-- OKX: the swap the naming rule names, its `ctVal`, linear `ctType`, and
-  `ctMult` of 1.
-- `OK`: the API agrees with the catalog.
-- `FIXED`: a fixed unit convention was used without an API check.
-  `--require-api` rejects these.
-- `CHANGED`: the observed multiplier differs.
-- `ERROR`: the check could not complete, or the venue has no checker.
+Leave out `--exchanges` to check all three venues.
 
-## Application
+| Result | Meaning |
+| --- | --- |
+| `OK` | The venue's API agrees. |
+| `CHANGED` | The venue reports a different multiplier. |
+| `ERROR` | The check couldn't finish, or there is no checker for that venue. |
+| `FIXED` | The value follows a fixed rule and wasn't checked against an API. `--require-api` makes this an error. |
 
-- Replay and live NATS consumers apply the same conversion to snapshots,
-  level deltas, order quantities, and trades. Venue-specific decoded quantity
-  fields and notionals are converted too; raw fields, prices, and identifiers
-  are kept.
-- Segments (Avro) and NATS publisher envelopes keep decoded venue units, so
-  existing archives work without rewriting and nothing is converted twice.
-- Replay resolves the multiplier once per instrument load; a multiplier of 1
-  passes packets through untouched.
-- The catalog is embedded in the binaries: rebuild to pick up edits, or set
-  `INSTRUMENT_METADATA_PATH` to a full replacement JSON file before starting a
-  process. It is loaded once per process, so changing an override needs a
-  restart. No API access is needed during replay or live consumption.
+The command fails if any entry is `CHANGED` or `ERROR`.
 
-## Recompute derived data
+## What happens without a correct entry
 
-When a multiplier changes:
+| Program | Missing entry | Entry differs from the venue |
+| --- | --- | --- |
+| Recorder | Refuses to start | Refuses to start |
+| Replay | Fails | Uses the entry |
+| Live Strategy | Drops every message for that instrument, so its feed never becomes valid | Uses the entry |
 
-- Recompute statistics that used the old value: volume, buy/sell notionals,
-  and notional-depth spreads. Trade counts and prices do not change. Stats
-  already in a deployed database are not updated automatically.
-- Refit valuation configs with absolute size or notional thresholds on OKX
-  swaps (for example `scripts/research/kuru_xaut0usdc/`).
+Replay and live Strategies read only this file. They don't use the
+`market_definition` stored with each recording, so both always convert the same
+way.
+
+## Where the conversion happens
+
+Recordings and the live stream both keep the venue's own quantities. Each reader
+converts them, so old recordings never need rewriting and nothing is converted
+twice.
+
+- **Converted:** order book quantities, order quantities, trades, and any value
+  computed from them.
+- **Not converted:** prices, identifiers, and fields that keep the venue's raw
+  message.
+
+The multiplier applies after the venue's number format is decoded. Some venues
+send `1.5` as the integer `150` with two decimals, for example. Those decimal
+settings (such as `size_decimals`) are separate, and are part of each venue's
+[market definition](../architecture/market-definitions.md).
+
+## Limits
+
+- **One value covers all of history.** If a venue changes a contract's size, old
+  and new recordings can't both be right. Supporting that would need entries with
+  dates, which don't exist yet.
+- **Only linear perpetuals work.** A **linear** perpetual pays out in the quote
+  currency, such as USDT, and each contract is a fixed amount of the base asset.
+  An **inverse** perpetual pays out in the base asset, and each contract is a
+  fixed amount of the quote currency, such as $100 of BTC. That is a different
+  amount of BTC at every price, so no single multiplier fits.
+
+## Where the current values came from
+
+The file lists every contract-sized perpetual these venues offered on
+2026-12-07, not only the ones being recorded, so a recorder can start on any of
+them. A contract listed later needs an entry first.
+
+| Venue | Entries | Source |
+| --- | --- | --- |
+| Gate | 1,033 | Linear (`type == "direct"`) contracts in the [futures contracts API](https://api.gateio.ws/api/v4/futures/usdt/contracts). Five are left out because their names aren't all uppercase ASCII letters and digits, such as `牛逼_USDT`. |
+| KuCoin | 729 | Linear (`contractType == "0"`, `isInverse == false`, `settlementCurrency == quoteCurrency`) contracts in the [futures instrument API](https://api.kucoin.com/api/ua/v1/market/instrument?tradeType=FUTURES), settled in USDT or USDC. |
+| OKX | 544 | Live linear swaps with a `ctMult` of 1 in the [instruments API](https://www.okx.com/api/v5/public/instruments?instType=SWAP), all settled in USDT. |

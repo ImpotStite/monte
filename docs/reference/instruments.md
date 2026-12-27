@@ -3,10 +3,12 @@
 An **instrument** is one specific tradable market (one order book) on one
 specific venue.
 
-In `monte`, every instrument has a unique canonical **instrument ID** shaped
-like `VENUE.SYMBOL` — for example `BINANCE.BTCUSDT` or `KURU2.MONUSDC`. You
-pass that string everywhere: to Signals, Actors, Strategies, `feed_replay`, and
-simulations.
+In `monte`, every instrument has one **instrument ID** of the form
+`VENUE.SYMBOL`, such as `BINANCE.BTCUSDT` or `KURU2.MONUSDC`. You use that string
+everywhere: in Signals, Actors, Strategies, simulations, and command-line tools.
+
+This page explains how to read an ID, what kinds of instruments there are, what
+units their sizes are in, and how to find which ones have been recorded.
 
 ## Contents
 
@@ -16,6 +18,7 @@ simulations.
 - [Canonical ID vs. Native ID](#canonical-id-vs-native-id)
 - [Units, Tick Sizes, and Contract Multipliers](#units-tick-sizes-and-contract-multipliers)
 - [How monte Discovers Instruments](#how-monte-discovers-instruments)
+  - [Validating asset symbols](#validating-asset-symbols)
 - [Which instruments exist](#which-instruments-exist)
 - [Using Instruments in Code](#using-instruments-in-code)
 
@@ -27,7 +30,8 @@ each with its own order book, price, liquidity, and rules:
 
 - `BINANCE.BTCUSDT` — spot Bitcoin priced in Tether (`USDT`) on Binance.
 - `COINBASE.BTCUSD` — spot Bitcoin priced in US dollars (`USD`) on Coinbase.
-- `BINANCE.BTCUSDTP` — Bitcoin perpetual futures on Binance.
+- `BINANCE.BTCUSDTP` — Bitcoin perpetual futures on Binance: contracts that track
+  Bitcoin's price and never expire.
 
 Those are **three distinct instruments** with three separate
 [Feeds](../concepts/market-data.md), even though their prices move closely
@@ -57,48 +61,45 @@ quote units**.
 Different venues list different kinds of markets. Here is what you will see in
 practice:
 
-| Product type | Plain-English meaning | Naming pattern | Real examples |
+| Product type | What it is | ID pattern | Examples |
 | --- | --- | --- | --- |
-| **Spot** | Direct exchange of actual tokens or assets. To sell spot, your account must hold the base asset. | `VENUE.<BASE><QUOTE>` | `BINANCE.BTCUSDT`, `COINBASE.MONUSD`, `KURU2.MONUSDC` |
-| **Perpetual ("perp")** | A margin-backed derivative with no expiry date that tracks an asset's price. Lets you go long or short easily using collateral. | Symbol ends in **`P`** | `BINANCE.BTCUSDTP`, `HYPERLIQUID.BTCUSDCP`, `OKX.XAUUSDTP` |
-| **AMM pool** | An on-chain Automated Market Maker (no resting orders; liquidity sits on a price curve). `monte` turns the curve into price levels. | `VENUE.<chain_id>.<BASE><QUOTE>_<fee_or_tick>` (CLMM) · `PENDLE.<chain_id>.<PT\|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>` | `UNIV4.143.MONUSDC_500`, `UNIV3.143.WETHUSDC_500`, `SLIPSTREAM.8453.ETHUSDC_100`, [`PENDLE.143.PT_SUSDE_28JAN2027_9BF15C`](../venues/market-data/pendle.md#instruments) |
-| **Yield-token limit book** | Off-chain limit orders on Pendle Principal Tokens (`PT`) and Yield Tokens (`YT`), quoted in the market's `accountingAsset` in `(0, 1)`. | `PENDLELOB.<chain_id>.<PT\|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>` | [`PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C`](../venues/market-data/pendle-lob.md#instruments), `PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15C` |
-| **US equities (via Databento)** | Stock market feeds. One stock recorded under multiple feeds/schemas is multiple instruments. | `DB.EQUSM.<TICKER>` (composite) or `<MIC>.<SCHEMA>.<TICKER>` | `DB.EQUSM.SPY`, `XNAS.DBMBP10.SPY`, `XNAS.DBMBO.SPY` |
-| **Prediction market** | Binary outcome shares priced between `$0.00` and `$1.00` (representing implied probability). | `POLYMARKET.<SLUG>_<OUTCOME>_<HASH8>` · `HYPERLIQUID.OUTCOME.<ID>_<SIDE>` | `POLYMARKET.BTC-UPDOWN-5M-1796977800_UP_6C76E172`, `HYPERLIQUID.OUTCOME.71338_YES`, `HYPERLIQUID.OUTCOME.67562_LONG`, `HYPERLIQUID.OUTCOME.70373_NOP` |
-| **Aggregated price feed** | Reference-only oracle prices (no order sizes; used as Signal inputs, cannot be traded directly). | `PYTH.<ASSET_CLASS>.<SYMBOL>` | `PYTH.METAL.XAUUSD`, `PYTH.FX.EURUSD` |
+| **Spot** | Trading the asset itself. To sell, your account must hold it. | `VENUE.<BASE><QUOTE>` | `BINANCE.BTCUSDT`, `COINBASE.MONUSD`, `KURU2.MONUSDC` |
+| **Perpetual ("perp")** | A contract that tracks an asset's price and never expires. You post collateral instead of holding the asset, so you can go short as easily as long. | Symbol ends in **`P`** | `BINANCE.BTCUSDTP`, `HYPERLIQUID.BTCUSDCP`, `OKX.XAUUSDTP` |
+| **AMM pool** | An Automated Market Maker: an on-chain pool that trades against anyone at prices set by a formula, with no resting orders. `monte` turns the formula into price levels, so a pool looks like an order book. | `VENUE.<chain_id>.<BASE><QUOTE>_<fee_or_tick>` | `UNIV4.143.MONUSDC_500`, `UNIV3.143.WETHUSDC_500`, `SLIPSTREAM.8453.ETHUSDC_100` |
+| **Pendle yield token** | Pendle splits an asset that earns interest into a Principal Token (`PT`), worth the asset at a maturity date, and a Yield Token (`YT`), which collects the interest until then. `PENDLE` is Pendle's AMM pools; `PENDLELOB` is its order book, quoted between 0 and 1. | `<VENUE>.<chain_id>.<PT\|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>` | [`PENDLE.143.PT_SUSDE_28JAN2027_9BF15C`](../venues/market-data/pendle.md#instruments), [`PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15C`](../venues/market-data/pendle-lob.md#instruments) |
+| **US equities (via Databento)** | Prices for US stocks, bought from the data vendor Databento. Market data only. The same stock from two feeds is two instruments. | `DB.EQUSM.<TICKER>` (all exchanges combined) or `<EXCHANGE>.<SCHEMA>.<TICKER>` | `DB.EQUSM.SPY`, `XNAS.DBMBP10.SPY`, `XNAS.DBMBO.SPY` |
+| **Prediction market** | A share that pays $1 if an event happens and $0 if not, so its price is roughly the market's probability of it. | `POLYMARKET.<SLUG>_<OUTCOME>_<HASH8>` · `HYPERLIQUID.OUTCOME.<ID>_<SIDE>` · `KALSHI.<TICKER>` | `POLYMARKET.BTC-UPDOWN-5M-1796977800_UP_6C76E172`, `HYPERLIQUID.OUTCOME.71338_YES` |
+| **Aggregated price feed** | A reference price that Pyth combines from many publishers. It has no order sizes and can't be traded; use it as an input to Signals. | `PYTH.<ASSET_CLASS>.<SYMBOL>` | `PYTH.METAL.XAUUSD`, `PYTH.FX.EURUSD` |
 
 ## Canonical IDs
 
-Every instrument ID has the form **`VENUE.SYMBOL`**, produced by the venue's
-naming rule in `crates/venues/src/` (see
-[Market Definitions](../architecture/market-definitions.md#naming)).
+Every instrument ID has the form **`VENUE.SYMBOL`**. Each venue has a naming rule
+in `crates/venues/src/` that turns the venue's own name for a market into this
+form (see [Market Definitions](../architecture/market-definitions.md#naming)).
 
 | Instrument ID | Venue | Symbol | What the parts mean |
 | --- | --- | --- | --- |
 | `KURU2.MONUSDC` | `KURU2` | `MONUSDC` | Spot `MON/USDC` on Kuru v2 |
 | `BINANCE.BTCUSDTP` | `BINANCE` | `BTCUSDTP` | Perpetual `BTC/USDT` on Binance (`P` = perpetual) |
-| `HYPERLIQUID.XYZ.TSLAUSDCP` | `HYPERLIQUID` | `XYZ.TSLAUSDCP` | Builder-dex (`XYZ`) perpetual on Hyperliquid |
-| `HYPERLIQUID.OUTCOME.71338_YES` | `HYPERLIQUID` | `OUTCOME.71338_YES` | HIP-4 outcome `71338`, side `0` (`YES`) on Hyperliquid (native ID `#713380`, where `encoding = 10 * outcome + side`) |
-| `XNAS.DBMBP10.SPY` | `XNAS` | `DBMBP10.SPY` | NASDAQ (`XNAS`) 10-level Databento book for `SPY` |
-| `UNIV4.143.MONUSDC_500` | `UNIV4` | `143.MONUSDC_500` | Uniswap v4 pool on chain `143` (Monad), `500` pips (`0.05%`) fee |
-| `PYTH.METAL.XAUUSD` | `PYTH` | `METAL.XAUUSD` | Pyth Pro metals feed for gold (`XAU/USD`) |
+| `HYPERLIQUID.XYZ.TSLAUSDCP` | `HYPERLIQUID` | `XYZ.TSLAUSDCP` | Tesla stock perpetual on `XYZ`, a "builder dex": an exchange run by a third party on Hyperliquid |
+| `HYPERLIQUID.OUTCOME.71338_YES` | `HYPERLIQUID` | `OUTCOME.71338_YES` | The `YES` side of prediction market `71338` on Hyperliquid, which calls these HIP-4 outcomes |
+| `XNAS.DBMBP10.SPY` | `XNAS` | `DBMBP10.SPY` | The `SPY` fund on NASDAQ (`XNAS`), from Databento's feed of the best 10 price levels |
+| `UNIV4.143.MONUSDC_500` | `UNIV4` | `143.MONUSDC_500` | Uniswap v4 pool on blockchain `143` (Monad) with a fee of `500` pips. A pip is a millionth, so this is 0.05% |
+| `PYTH.METAL.XAUUSD` | `PYTH` | `METAL.XAUUSD` | Pyth's price for gold (`XAU`) in US dollars |
 
 Rules to remember when handling instrument IDs in code:
 
 - **Always split on the first dot only:** the **symbol** is everything after
   the first dot (`instrument.split(".", 1)` in Python, `split_once('.')` in
-  Rust). A dot inside a symbol separates a **namespace** (such as a Hyperliquid
-  builder dex, Hyperliquid's `OUTCOME` namespace, a Databento schema, a chain
-  ID, or a Pyth asset class). Never take only the last segment — `TSLAUSDCP` or
-  `SPY` alone can refer to a different market.
-- **Perpetual suffix `P`:** perpetual symbols normally end in `P` (`BINANCE.BTCUSDT`
-  is spot; `BINANCE.BTCUSDTP` is perpetual). The `P` is part of the symbol.
-  Hyperliquid HIP-4 outcomes under the `OUTCOME.` namespace are never
-  perpetuals even when a side label ends in `P` (for example,
-  `HYPERLIQUID.OUTCOME.70373_NOP`).
-- **Never use venue display names or legacy aliases:** always write canonical
-  IDs in Signals, Strategies, and CLI flags — not `BTC/USD`, `BTC-USDT-SWAP`,
-  or the retired `KURU` alias.
+  Rust). A symbol can contain dots too, which separate a **namespace** from the
+  rest, such as a chain ID or a Databento schema. Never take only the last part:
+  `SPY` alone could be any of several markets.
+- **A final `P` means perpetual:** `BINANCE.BTCUSDT` is spot and
+  `BINANCE.BTCUSDTP` is perpetual. The exception is Hyperliquid's prediction
+  markets, where a side's name can end in `P`, as in
+  `HYPERLIQUID.OUTCOME.70373_NOP`.
+- **Always write the instrument ID**, not the venue's own name for the market,
+  such as `BTC/USD` or `BTC-USDT-SWAP`.
 
 ## Canonical ID vs. Native ID
 
@@ -108,33 +109,28 @@ contracts: Coinbase uses dashes (`MON-USD`), OKX appends `-SWAP`
 spot from perpetuals, and on-chain venues identify markets by contract address
 or integer ID.
 
-`monte` keeps those two concepts strictly separate:
+The venue's own name is the **native ID**. Recorders use it, because they talk to
+the venue directly. Everything else uses the instrument ID:
 
-| Venue | Native ID (in recorder config) | Canonical Instrument ID (everywhere else) |
+| Venue | Native ID (in recorder config) | Instrument ID (everywhere else) |
 | --- | --- | --- |
 | KURU2 | `{"market_address": "0x..."}` | `KURU2.MONUSDC` |
 | Binance | `{"category": "perp", "symbol": "BTCUSDT"}` | `BINANCE.BTCUSDTP` |
 | Coinbase | `{"product_id": "MON-USD"}` | `COINBASE.MONUSD` |
 | Hyperliquid (perp) | `{"coin": "xyz:TSLA"}` | `HYPERLIQUID.XYZ.TSLAUSDCP` |
-| Hyperliquid (HIP-4) | `{"coin": "#713380"}` | `HYPERLIQUID.OUTCOME.71338_YES` |
+| Hyperliquid (prediction market) | `{"coin": "#713380"}` | `HYPERLIQUID.OUTCOME.71338_YES` |
 | OKX | `{"inst_id": "BTC-USDT-SWAP"}` | `OKX.BTCUSDTP` |
 | Databento | `{"raw_symbol": "SPY"}` (+ dataset/schema) | `XNAS.DBMBP10.SPY` |
 | Pyth Pro | `{"pyth_lazer_id": 346}` | `PYTH.METAL.XAUUSD` |
 
-- **Recorders take native IDs** because they subscribe directly to the venue's
-  API or chain contracts.
-- **Code maps native ID → canonical ID** deterministically using the venue's
-  resolver in `crates/venues/src/`, so every machine sharing an archive agrees
-  on names.
-- **Everything downstream** (Signals, Actors, Strategies, `feed_replay`,
-  simulations, LiveViewer, Data Dashboard) uses only the canonical
-  `VENUE.SYMBOL` ID.
+Code turns a native ID into an instrument ID by a fixed rule, so every machine
+gives a market the same name.
 
 ## Units, Tick Sizes, and Contract Multipliers
 
-Two practical venue quirks that surprise engineers new to trading:
+Two rules often surprise engineers new to trading.
 
-### 1. Discrete prices and sizes (ticks and lots)
+### Discrete prices and sizes (ticks and lots)
 
 Venues do not accept arbitrary floating-point orders like `0.123456789` units
 at `$1.00000003`. Each instrument enforces:
@@ -144,41 +140,28 @@ at `$1.00000003`. Each instrument enforces:
 - **Minimum order quantity & minimum quote notional:** orders too small are
   rejected by the venue (for example, a `$10` minimum notional).
 
-Live trading reads these rules from the venue at startup, and recorders embed
-price and size units (plus order limits where reported) in each segment's
-`market_definition` header so strategy simulations enforce the same rules.
+Live trading reads these rules from the venue at startup. Recorders save the
+price and size steps, and order limits where the venue reports them, with the
+data. A simulation applies the recorded size rules, but usually takes its tick size
+from its own [config](config-schema.md#fields).
 
-### 2. Base units vs. contract-sized venues
+### Base units vs. contract-sized venues
 
-Most venues (`BASE_UNIT_VENUES`) report book sizes and trades directly in **base
-units** — a size of `2.5` on `BINANCE.BTCUSDTP` means `2.5 BTC`.
+Most venues report sizes in **base units**: a size of `2.5` on `BINANCE.BTCUSDTP`
+means 2.5 BTC. Three venues report perpetual sizes in **contracts** instead, each
+worth a fixed amount of the base asset: Gate, KuCoin and OKX. On `OKX.XAUUSDTP`
+one contract is 0.001 XAU, so `10` contracts are `0.01` XAU.
 
-Three derivatives venues (`CONTRACT_SIZED_VENUES`) instead report perpetual
-sizes in **contracts**, where one contract represents a fixed fraction or
-multiple of the base asset:
-
-- **Gate** USDT perpetuals (`quanto_multiplier`)
-- **KuCoin** linear perpetuals (`unitSize`)
-- **OKX** swaps (`ctVal`) — for example, `OKX.XAUUSDTP` has
-  `quantity_multiplier = 0.001`, so `10` contracts on OKX's wire format equals
-  `0.01 XAU`.
-
-`monte` converts contract quantities into base units automatically during both
-replay and live consumption using
-`crates/market_data/config/instrument-metadata.json`. That way every Signal and
-Strategy always operates in base units across every venue.
-
-When adding a new contract-sized instrument, add its entry to
-`instrument-metadata.json` (recorders refuse to start without it), and never
-delete entries for delisted instruments so historical archives remain readable.
-See [Instrument metadata](instrument-metadata.md) for the full rules and API
-verification script.
+`monte` converts contracts to base units for you, in replay and live. You only
+need to act when recording a new perpetual on one of those venues: it needs an
+entry in `instrument-metadata.json`, or its recorder refuses to start. See
+[Instrument Metadata](instrument-metadata.md).
 
 ## How monte Discovers Instruments
 
-New markets launch on venues every day. Rather than maintaining a giant
-checked-in `instruments.json` registry that constantly goes stale, `monte`
-makes every recorded archive file **self-describing**:
+New markets launch every day, so `monte` has no central list of instruments to
+keep up to date. Instead, each recorded file, called a **segment**, describes the
+market it holds:
 
 ```mermaid
 flowchart LR
@@ -190,39 +173,42 @@ flowchart LR
 
 1. A host lists **native IDs** in its recorder configuration.
 2. At startup, the recorder looks each market up on the venue, computes its
-   canonical `VENUE.SYMBOL` ID, and builds a `MarketDefinition` (native ID,
-   spot/perp kind, base/quote, precision, and order limits).
+   instrument ID, and builds a `MarketDefinition`: its native ID, whether it is
+   spot or perpetual, its base and quote assets, its price and size steps, and its
+   order limits.
 3. The recorder writes that JSON `market_definition` into the header of **every
    Avro segment** it produces.
-4. Replay and the catalog read the `market_definition` directly from the
-   segments, so any newly recorded instrument can be indexed and replayed
-   immediately with no code change.
+4. Replay reads the `market_definition` from the segments, so a newly recorded
+   instrument usually needs no code change. (Contract-sized perpetuals need the
+   [metadata entry](#base-units-vs-contract-sized-venues) above.)
 
-Full contract and legacy sidecar fallback:
-[Market Definitions](../architecture/market-definitions.md).
+See [Market Definitions](../architecture/market-definitions.md) for the full
+rules, and for older segments that don't describe themselves.
 
 ### Validating asset symbols
 
-The shared ERC-20 `symbol()` decoder and the venue resolvers that use
-`symbol_part` check the original spelling before deriving an instrument ID.
-They accept 1–64 UTF-8 bytes of ASCII letters, digits and `₮`, with periods,
-hyphens, underscores and spaces allowed internally. This preserves spellings
-such as `USD₮0`, `PT-sUSDE-28JAN2027` and `BRK B`. A required symbol that fails
-validation stops market resolution. Existing archive headers are unchanged.
+This matters only if you add a venue or a token with an unusual name.
 
-Venues that require uppercase ASCII letters and digits keep that stricter
-rule. Tardis applies the same length limits as live recording. For example,
-OKX counts the full symbol including the perpetual suffix, while Coinbase
-checks the base and quote separately.
+An instrument ID is built from asset names that come from outside, such as an
+on-chain token's `symbol()`. Anyone can create a token with any name, so
+recorders check each name first and refuse to record a market that fails.
 
-A valid symbol does not authenticate a token. Check the chain ID and contract
-address when identifying an asset. Keep escaping labels for their output
-context, including when displaying historical data.
+- **By default**, a name is 1 to 64 bytes of ASCII letters, digits and `₮`, with
+  periods, hyphens, underscores and spaces allowed inside it. That accepts
+  `USD₮0`, `PT-sUSDE-28JAN2027` and `BRK B`.
+- **Some venues are stricter** and allow only uppercase ASCII letters and digits.
+- **What is measured varies.** OKX counts the whole symbol, including the final
+  `P`, while Coinbase checks the base and quote separately. Data imported from
+  Tardis, a market data vendor, has the same length limits as live recording.
+- **Existing recordings aren't changed or checked again**, so escape names when
+  you display them.
+
+A valid name doesn't prove that a token is genuine. Check its chain ID and
+contract address.
 
 ## Which instruments exist
 
-Because no master list of instruments is checked in and no venue config defines
-one, where you look depends on what you want to inspect:
+There is no single list, so where to look depends on what you want to know:
 
 - **Recorded archives (production / research):** the
   [Data Dashboard](../operations/dashboard.md) and the Postgres segment index
@@ -235,12 +221,12 @@ one, where you look depends on what you want to inspect:
   instruments file (`MARKET_DATA_RECORDED_INSTRUMENTS`, generated from
   `instruments` in the host's production services config). It lists native IDs;
   the recorder resolves each into its canonical ID at startup.
-- **What one market directory on disk holds:** its segments'
-  `market_definition` Avro header — or, for older segments recorded before
-  headers carried definitions, its `legacy-market.json` sidecar beside them.
+- **What one directory of segments holds:** the `market_definition` in any
+  segment's header or, for older segments, the `legacy-market.json` file beside
+  them.
 
-**Retired venue note:** `KURU1` (the original Kuru spot protocol on Monad,
-archived on disk under `KURU`) is retired. Nothing trades or records it, and
+**Kuru and KURU2:** `KURU1`, the original Kuru protocol on Monad, is retired. Its
+recordings are stored under `KURU`. Nothing trades or records it, and
 its instruments exist only in archived segments; new strategies and code target
 `KURU2`.
 
@@ -263,12 +249,15 @@ quoter = Quoter(
     quantity=1_000,         # 1,000 MON (base units)
     baseline_edge_bps=5,    # quote 5 bps around fair_value
     iterations_widen=20,
-    iterations_max=50,
+    iterations_max=50,      # stop adding to a position at 50 orders' worth
     prop_skew_entry=0.2,
     prop_skew_exit=0.1,
     prop_maintain=0.1,
 )
 ```
+
+The other parameters control how the Quoter reacts to its position and to price
+changes; see [Quoter](../concepts/actors/quoter.md#parameters).
 
 **Next steps:**
 
