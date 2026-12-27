@@ -573,13 +573,13 @@ impl SimulationSpec {
                 simulator.instrument
             );
         }
-        if let Some(simulator) = self.simulators.iter().find(|simulator| {
+        if let Some(simulator) = simulators.iter().find(|simulator| {
             simulator.timing.pendle_same_rate_queue != PendleSameRateQueue::Behind
                 && SourceExchange::from_instrument(&simulator.instrument)
                     != SourceExchange::PendleLob
         }) {
             bail!(
-                "cannot set pendle_same_rate_queue on {}: it is only supported on PENDLELOB",
+                "{prefix}cannot set pendle_same_rate_queue on {}: it is only supported on PENDLELOB",
                 simulator.instrument
             );
         }
@@ -2580,6 +2580,22 @@ mod tests {
         .to_string();
         assert!(
             err.contains("case_a") && err.contains("account_type is only supported on Lighter"),
+            "{err}"
+        );
+
+        // Unsupported pendle_same_rate_queue refused, naming the case.
+        let err = SimulationSpec::from_path(&write_spec(
+            "bad_queue",
+            serde_json::json!([
+                {"instrument": "KURU1.MONUSDC", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}, "pendle_same_rate_queue": "front"},
+                {"instrument": "LIGHTER.BTCUSDCP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}}
+            ]),
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("case_a")
+                && err.contains("cannot set pendle_same_rate_queue on KURU1.MONUSDC"),
             "{err}"
         );
 
