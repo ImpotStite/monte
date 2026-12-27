@@ -395,6 +395,13 @@ changes. The collector checks for overdue settlements at the same minute
 on the US Eastern clock, including when daylight saving starts or ends.
 Missing or unknown asset classes block publication for that market.
 
+For Binance the collector takes the published history as complete, whatever the
+intervals between settlements. Binance adds hourly settlements before a stock
+perpetual's dividend and occasionally skips a regular one. A finished day is
+archived once a later settlement is published. The current day is withheld only
+while a settlement is overdue, judged by the longest interval in the past day.
+A settlement Binance adds after a day is archived is not collected.
+
 For other venues the collector checks observed settlement intervals, allowing
 changes between one, two, four and eight hours. When the last interval
 lengthens, the collector withholds the affected days until another settlement

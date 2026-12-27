@@ -369,6 +369,55 @@ fn next_kalshi_settlement(last_ns: u64, hours: u64) -> Result<u64> {
         .try_into()?)
 }
 
+// Binance's history is taken as complete. It adds hourly settlements before a
+// stock's dividend and occasionally skips a regular one, so an unusual interval
+// does not mean a row is missing. Only withhold days it may still be publishing.
+fn binance_uncovered_days(rows: &[Settlement], start: u64, end: u64) -> Result<BTreeSet<u64>> {
+    let first = rows.first().context("no funding settlements returned")?;
+    ensure!(
+        first.timestamp_ns < start + DAY,
+        "missing initial funding history"
+    );
+    let slot = |row: &Settlement| (row.timestamp_ns + HOUR / 2) / HOUR;
+    let mut last = first;
+    // The longest interval in the past day. The hourly settlements before a
+    // dividend do not mean that another is due an hour after it.
+    let mut step = None;
+    let past_day = slot(rows.last().unwrap()).saturating_sub(24);
+    for row in &rows[1..] {
+        // A stock's dividend settles next to a regular payment. A second row
+        // with the same rate is more likely a repeated settlement.
+        if row.timestamp_ns.saturating_sub(last.timestamp_ns) <= BINANCE_DIVIDEND_MAX_DELAY
+            && row.funding_rate != last.funding_rate
+        {
+            continue;
+        }
+        let hours = slot(row).saturating_sub(slot(last));
+        ensure!(
+            hours > 0,
+            "duplicate or unordered funding at {}",
+            last.timestamp_ns
+        );
+        if slot(row) > past_day {
+            step = step.max(Some(hours.min(8)));
+        }
+        last = row;
+    }
+    let step = step.unwrap_or(8);
+    let due = (slot(last) / step + 1) * step * HOUR;
+    let last_day = slot(last) * HOUR / DAY * DAY;
+    // A finished day is final once a later settlement shows that Binance has
+    // published past its end. The current day needs every settlement due so far.
+    let from = if last_day + DAY <= end {
+        last_day
+    } else if end > due {
+        due / DAY * DAY
+    } else {
+        return Ok(BTreeSet::new());
+    };
+    Ok((from..end).step_by(DAY as usize).collect())
+}
+
 // Other venues can change cadence over time. Never extrapolate today's
 // observed interval over their history.
 fn uncovered_days(
@@ -606,18 +655,11 @@ impl Job {
             if day == 0 {
                 day = first / DAY * DAY;
             }
-            let mut scheduled = rows.clone();
-            if market.venue == "BINANCE" {
-                // A stock's dividend settles next to a regular payment and is
-                // not part of the schedule. A second row with the same rate is
-                // more likely a repeated settlement.
-                scheduled.dedup_by(|next, kept| {
-                    let delay = next.timestamp_ns.saturating_sub(kept.timestamp_ns);
-                    delay <= BINANCE_DIVIDEND_MAX_DELAY
-                        && next.funding_rate != kept.funding_rate
-                });
-            }
-            let mut gaps = uncovered_days(fixed_hours, &scheduled, day, until)?;
+            let mut gaps = if market.venue == "BINANCE" {
+                binance_uncovered_days(&rows, day, until)?
+            } else {
+                uncovered_days(fixed_hours, &rows, day, until)?
+            };
             if market.venue == "QFEX" {
                 withhold_forward_fills(&rows, &mut gaps);
             }
@@ -942,6 +984,52 @@ mod tests {
         }
         fs::remove_dir_all(root)?;
         Ok(())
+    }
+
+    #[test]
+    fn binance_withholds_only_days_it_may_still_be_publishing() {
+        let rows = |hours: &[u64]| -> Vec<Settlement> {
+            hours
+                .iter()
+                .map(|h| Settlement {
+                    timestamp_ns: DAY + h * HOUR + MS,
+                    funding_rate: 0.0,
+                    reference_price: Some(100.0),
+                })
+                .collect()
+        };
+        // The collector runs 20 minutes past the hour.
+        let withheld = |rows: &[Settlement], hour: u64| -> Vec<u64> {
+            binance_uncovered_days(rows, DAY, DAY + hour * HOUR + 20 * 60 * SECOND)
+                .unwrap()
+                .into_iter()
+                .map(|day| day / DAY - 1)
+                .collect()
+        };
+        // SPYUSDT paid a dividend this way at 01:00 UTC on 2026-12-18.
+        let mut dividend = rows(&[0, 8, 16, 21, 22, 23, 24, 25, 32, 40, 48]);
+        let mut special = dividend[7].clone();
+        special.timestamp_ns += SECOND;
+        special.funding_rate = -0.00326173;
+        dividend.insert(8, special);
+        // A market on a four-hour schedule with no settlement at 04:00.
+        let skipped = rows(&[0, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48]);
+        for history in [&dividend, &skipped] {
+            assert!(withheld(history, 48).is_empty());
+        }
+        // No hourly run holds back the current day around a dividend.
+        for hour in 0..=48 {
+            let end = DAY + hour * HOUR + 20 * 60 * SECOND;
+            let published = &dividend[..dividend.partition_point(|r| r.timestamp_ns < end)];
+            assert!(withheld(published, hour).is_empty(), "{hour}:20");
+        }
+        // The first day is final once the midnight settlement is published.
+        assert_eq!(withheld(&rows(&[0, 8, 16]), 24), [0, 1]);
+        assert!(withheld(&rows(&[0, 8, 16, 24]), 24).is_empty());
+        // The current day waits for a settlement that is due.
+        assert_eq!(withheld(&rows(&[0, 8, 16, 24]), 32), [1]);
+        assert_eq!(withheld(&rows(&[0, 4]), 8), [0]);
+        assert!(withheld(&rows(&[0, 4]), 7).is_empty());
     }
 
     #[tokio::test]
