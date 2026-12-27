@@ -12,6 +12,7 @@
 //! to `on_before_end_of_packet`, which runs after packet feed callbacks and
 //! before `on_after_packet`.
 
+use dependents::Dependents;
 use monte_config::{SignalConfig, ValidationRegistry};
 use monte_core::{Candle, InstrumentId, SignalId};
 use monte_feed::{
@@ -31,6 +32,7 @@ use std::time::Instant;
 mod book_pricing;
 mod candles;
 mod context;
+mod dependents;
 mod own_orders;
 mod packet;
 pub use packet::PacketFormula;
@@ -159,6 +161,24 @@ pub trait Signal {
 
     fn id(&self) -> &SignalId;
     fn dependencies(&self) -> &[SignalId];
+
+    /// The dependency, if any, that must be active (valid, finite, and nonzero)
+    /// for this signal to do anything when a dependency changes, as `clock` is
+    /// for `EMA`. The graph then does not call the signal for a change that
+    /// happens while the clock is idle, including the clock turning off.
+    ///
+    /// Return it only if [`Self::on_signal_update`],
+    /// [`Self::on_signal_valid_update`], and
+    /// [`Self::on_after_packet_signal_changed`] all return no changes and leave
+    /// the signal's state alone while the clock is idle. A signal that rearms
+    /// when its clock turns off (`Aggregate`), or that applies another
+    /// dependency right away (`BollingerBand` with `num_std`), must not.
+    ///
+    /// It must be one of [`Self::dependencies`], and the graph reads it once,
+    /// when it is built.
+    fn gating_clock(&self) -> Option<&SignalId> {
+        None
+    }
 
     fn book_update_subscriptions(&self) -> &[InstrumentId] {
         &[]
@@ -495,7 +515,7 @@ pub struct SignalGraph {
     context: SignalContext,
     order: Vec<SignalId>,
     signal_indices: SignalIndices,
-    dependents_by_index: Vec<Vec<usize>>,
+    dependents_by_index: Vec<Dependents>,
     /// Signals that run `on_after_packet` on every packet (e.g. `PreviousPacket`).
     always_after_packet_subscribers: Vec<usize>,
     /// Indexed by signal index: true when a signal is `after_packet_subscribed()`
@@ -578,7 +598,7 @@ impl SignalGraph {
         let order = topological_order(&dependencies)?;
         let signal_indices = Self::build_signal_indices(&order);
         let dependents_by_index =
-            Self::build_dependents_by_index(&dependencies, &signal_indices, order.len());
+            Self::build_dependents_by_index(&signals, &signal_indices, &order);
         let (always_after_packet_subscribers, after_packet_on_update) =
             Self::build_after_packet_subscribers(&signals, &order);
         let before_end_of_packet_subscribers =
@@ -1744,23 +1764,24 @@ impl SignalGraph {
     }
 
     fn build_dependents_by_index(
-        dependencies: &BTreeMap<SignalId, Vec<SignalId>>,
+        signals: &BTreeMap<SignalId, Box<dyn Signal>>,
         signal_indices: &SignalIndices,
-        signal_count: usize,
-    ) -> Vec<Vec<usize>> {
-        let mut dependents_by_index = vec![Vec::new(); signal_count];
-        for (id, dependencies) in dependencies {
-            let dependent_index = *signal_indices.get(id).expect("topological id exists");
-            for dependency in dependencies {
-                let dependency_index = *signal_indices
-                    .get(dependency)
-                    .expect("dependency id exists");
-                dependents_by_index[dependency_index].push(dependent_index);
+        order: &[SignalId],
+    ) -> Vec<Dependents> {
+        let mut dependents_by_index: Vec<Dependents> = Vec::new();
+        dependents_by_index.resize_with(order.len(), Dependents::default);
+        for (index, id) in order.iter().enumerate() {
+            let signal = &signals[id];
+            let gating_clock = signal.gating_clock().map(|clock| {
+                assert!(
+                    signal.dependencies().contains(clock),
+                    "{id}: gating clock {clock} is not one of its dependencies"
+                );
+                signal_indices[clock]
+            });
+            for dependency in signal.dependencies() {
+                dependents_by_index[signal_indices[dependency]].insert(index, gating_clock);
             }
-        }
-        for dependents in &mut dependents_by_index {
-            dependents.sort_unstable();
-            dependents.dedup();
         }
         dependents_by_index
     }
@@ -1880,9 +1901,7 @@ impl SignalGraph {
     }
 
     fn schedule_dependents_for_index(&self, index: usize, pending: &mut PendingSignals) {
-        for dependent in &self.dependents_by_index[index] {
-            pending.insert(*dependent);
-        }
+        self.dependents_by_index[index].schedule(&self.context.numeric, pending);
     }
 
     fn pop_next_dependency_up_to(

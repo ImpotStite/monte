@@ -85,6 +85,10 @@ impl Signal for EmaSignal {
         &self.dependencies
     }
 
+    fn gating_clock(&self) -> Option<&SignalId> {
+        Some(self.clock.id())
+    }
+
     fn resolve_dependencies(&mut self, ctx: &SignalContext) {
         self.input.resolve(ctx);
         self.clock.resolve(ctx);

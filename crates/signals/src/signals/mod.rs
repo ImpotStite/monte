@@ -100,8 +100,7 @@ impl PropagationGate {
 
 /// Returns `true` when `clock` is valid, finite, and nonzero.
 fn clock_active(ctx: &crate::SignalContext, clock: &crate::Dependency) -> bool {
-    ctx.valid_finite_number(clock)
-        .is_some_and(|value| value != 0.0)
+    crate::context::is_active_clock(ctx.numeric_or_nan(clock))
 }
 
 /// Standard EMA smoothing factor `2 / (max(length, 2) + 1)`.

@@ -410,6 +410,10 @@ impl Signal for EwCovarianceSignal {
         &self.dependencies
     }
 
+    fn gating_clock(&self) -> Option<&SignalId> {
+        Some(self.clock.id())
+    }
+
     fn resolve_dependencies(&mut self, ctx: &SignalContext) {
         self.x.resolve(ctx);
         self.y.resolve(ctx);

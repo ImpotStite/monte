@@ -402,14 +402,36 @@ When an upstream Signal is a trigger rather than a passive value, still list
 it in `dependencies()` and check it explicitly in `on_signal_update`.
 
 - `EMA` depends on `input` (value averaged), `clock` (trigger), and `length`
-  (smoothing). On any dependency change it gets `on_signal_update`, then
-  samples `input` only if `clock` is valid and nonzero.
+  (smoothing). It samples `input` on a dependency change only while `clock` is
+  valid and nonzero.
 - `TimeClock`
   ([`time_clock.rs`](../../crates/signals/src/signals/time_clock.rs)) is the
   usual clock: `1.0` on each clock interval, `0.0` after time-clock cleanup.
 - Other triggers: a trade impulse (compute only on trade packets), an
   accumulator or end-of-packet Signal (packet-final computation), a hold
   trigger (copy another Signal only when active).
+
+If the Signal does nothing at all while its trigger is off, also return the
+trigger from `gating_clock()`:
+
+```rust
+fn gating_clock(&self) -> Option<&SignalId> {
+    Some(self.clock.id())
+}
+```
+
+The graph then skips the Signal until the trigger is on. This matters when many
+averages share one slow clock: with a one-second `TimeClock`, every book change
+between ticks would otherwise call each of them for nothing. Keep the check in
+the callbacks too, because the trigger can turn off after the graph has
+scheduled the Signal.
+
+Leave `gating_clock()` out if the Signal reacts to anything while the trigger is
+off. `BollingerBand` republishes when `num_std` changes between ticks, and
+`Aggregate` must see its `sample_signal` turn off to know when it next turns on.
+If you do return a trigger, add the Signal to the configurations in
+[`dependents/tests.rs`](../../crates/signals/src/dependents/tests.rs), which
+compare the graph's results with and without skipping.
 
 ### Packet-Final Signal
 

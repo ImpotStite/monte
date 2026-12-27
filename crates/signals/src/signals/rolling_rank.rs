@@ -184,6 +184,9 @@ impl Signal for RollingRank {
     fn dependencies(&self) -> &[SignalId] {
         &self.dependencies
     }
+    fn gating_clock(&self) -> Option<&SignalId> {
+        Some(&self.dependencies[1])
+    }
     fn resolve_dependencies(&mut self, ctx: &SignalContext) {
         let mut history = self.history.borrow_mut();
         history.input.resolve(ctx);

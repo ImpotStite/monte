@@ -117,6 +117,10 @@ impl Dependency {
         }
     }
 
+    pub fn id(&self) -> &SignalId {
+        &self.id
+    }
+
     /// Panics if `ctx` has no signal with this id. The graph checks that every
     /// dependency exists before it resolves any.
     pub fn resolve(&mut self, ctx: &SignalContext) {
@@ -124,6 +128,12 @@ impl Dependency {
             .signal_index(&self.id)
             .unwrap_or_else(|| panic!("dependency {:?} is not in the signal graph", self.id));
     }
+}
+
+/// Whether a clock signal with this number, NaN when invalid or not numeric,
+/// tells the signals it gates to act.
+pub(crate) fn is_active_clock(number: f64) -> bool {
+    number.is_finite() && number != 0.0
 }
 
 #[derive(Debug)]

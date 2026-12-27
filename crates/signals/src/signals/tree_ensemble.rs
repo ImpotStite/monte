@@ -123,6 +123,10 @@ impl Signal for TreeEnsembleSignal {
         &self.dependencies
     }
 
+    fn gating_clock(&self) -> Option<&SignalId> {
+        self.clock.as_ref().map(Dependency::id)
+    }
+
     fn resolve_dependencies(&mut self, ctx: &SignalContext) {
         for input in &mut self.inputs {
             input.resolve(ctx);

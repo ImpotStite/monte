@@ -47,8 +47,8 @@ impl SignalGraph {
         for i in (0..self.order.len()).rev() {
             let children = &self.dependents_by_index[i];
             selected[i] = !excluded.selected[i]
-                && (targets.selected[i] || !children.is_empty())
-                && children.iter().all(|&child| selected[child])
+                && (targets.selected[i] || children.iter().next().is_some())
+                && children.iter().all(|child| selected[child])
                 && self.signals[i].packet_formula().is_some();
         }
         let mut reached = vec![false; selected.len()];
@@ -58,7 +58,7 @@ impl SignalGraph {
             }
             selected[i] = reached[i] || self.signals[i].packet_formula().unwrap().starts_batch();
             if selected[i] {
-                for &child in &self.dependents_by_index[i] {
+                for child in self.dependents_by_index[i].iter() {
                     reached[child] = true;
                 }
             }
@@ -74,7 +74,7 @@ impl SignalGraph {
         let mut inputs = vec![false; selected.len()];
         let mut children = Vec::new();
         for (i, edges) in self.dependents_by_index.iter().enumerate() {
-            let mask = edges.iter().fold(0, |mask, &j| mask | bit[j]);
+            let mask = edges.iter().fold(0, |mask, j| mask | bit[j]);
             if selected[i] {
                 children.push(mask);
             } else {
