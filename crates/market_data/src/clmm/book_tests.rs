@@ -797,3 +797,107 @@ fn assert_fills_at_edge(offset: f64, print: bool, inverted: bool, edge: i32, ris
     };
     assert_eq!(*price, edge_price, "{label}");
 }
+
+/// A redraw edits only the ticks an event touches. Check it against drawing
+/// the whole book again, over random swaps and liquidity and fee changes.
+#[test]
+fn redrawing_touched_ticks_matches_drawing_the_whole_book() {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = |bound: i64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % bound as u64) as i64
+    };
+    let mut best_levels_emptied = 0;
+    for case in 0..12 {
+        let fees = [
+            Fees::Univ4 { lp_fee: 500 },
+            Fees::Univ3 { fee: 3000 },
+            Fees::Slipstream { default_fee: 2168 },
+        ][case % 3];
+        let market = ClmmMarket {
+            fees,
+            inverted: case % 2 == 1,
+            ..mon_usdc()
+        };
+        // Half the cases have no liquidity but the positions added below, so
+        // removing one can empty the best level.
+        let base = if case < 6 { L } else { 0 };
+        let mut book = PoolBook::new(market.clone(), pool_at(TICK, base)).unwrap();
+        let mut positions: Vec<(i32, i32, i128)> = Vec::new();
+        for step in 0..150 {
+            let before = PoolBook::new(market.clone(), book.pool().clone()).unwrap();
+            let tick = book.pool().tick;
+            let change = match random(10) {
+                0..=5 => {
+                    let reach = [1, 3, 40, 700, 2500][random(5) as usize];
+                    let to = (tick as i64 + random(2 * reach + 1) - reach) as i32;
+                    // Swapping moves the active liquidity by the nets it crosses.
+                    let mut liquidity = book.pool().liquidity as i128;
+                    for (at, net) in &book.pool().net {
+                        if (tick + 1..=to).contains(at) {
+                            liquidity += net;
+                        } else if (to + 1..=tick).contains(at) {
+                            liquidity -= net;
+                        }
+                    }
+                    let (low, high) = (sqrt_price_x96_at_tick(to), sqrt_price_x96_at_tick(to + 1));
+                    // Include both edges: a price there empties one level.
+                    let part = random(5) as u32;
+                    PoolChange::Swap {
+                        fee_pips: None,
+                        amount0: 1_000,
+                        amount1: -1_000,
+                        sqrt_price_x96: &low + (high - &low) * part / 4u32,
+                        liquidity: liquidity as u128,
+                        tick: to,
+                    }
+                }
+                6..=8 if !positions.is_empty() && random(2) == 0 => {
+                    let at = random(positions.len() as i64) as usize;
+                    let (lower, upper, held) = positions[at];
+                    let removed = if random(3) == 0 { held / 2 } else { held };
+                    if removed == held {
+                        positions.swap_remove(at);
+                    } else {
+                        positions[at].2 -= removed;
+                    }
+                    PoolChange::Liquidity { lower, upper, delta: -removed }
+                }
+                6..=8 => {
+                    let lower = tick + random(1400) as i32 - 700;
+                    let upper = lower + 1 + random(300) as i32;
+                    let delta = (1 + random(1_000)) as i128 * 1_000_000_000_000_000;
+                    positions.push((lower, upper, delta));
+                    PoolChange::Liquidity { lower, upper, delta }
+                }
+                _ => PoolChange::ProtocolFee([0, 1 | (2 << 12), 1000][random(3) as usize]),
+            };
+            let updates = book.apply(&change, &ctx(step + 1, 0)).unwrap();
+            let after = PoolBook::new(market.clone(), book.pool().clone()).unwrap();
+            assert_eq!(book.bids, after.bids, "case {case} step {step} {change:?}");
+            assert_eq!(book.asks, after.asks, "case {case} step {step} {change:?}");
+            let attrs = BlockchainAttrs {
+                block_number: step + 1,
+                transaction_index: Some(0),
+                log_index: 0,
+                transaction_hash: Some(format!("0x{:064x}", step + 1)),
+            };
+            let at = (step + 1) * 1_000;
+            let mut expected = diff(Side::Buy, &before.bids, &after.bids, at, &attrs);
+            expected.extend(diff(Side::Sell, &before.asks, &after.asks, at, &attrs));
+            assert_eq!(level_changes(&updates), expected, "case {case} step {step} {change:?}");
+            if matches!(change, PoolChange::Liquidity { delta, .. } if delta < 0) {
+                let best_bid = before.bids.keys().next_back();
+                let best_ask = before.asks.keys().next();
+                if best_bid.is_some_and(|key| !after.bids.contains_key(key))
+                    || best_ask.is_some_and(|key| !after.asks.contains_key(key))
+                {
+                    best_levels_emptied += 1;
+                }
+            }
+        }
+    }
+    assert!(best_levels_emptied > 0, "no removal emptied a best level");
+}

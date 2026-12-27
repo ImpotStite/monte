@@ -41,8 +41,39 @@ pub(crate) struct PoolBook {
     pool: PoolState,
     bids: Levels,
     asks: Levels,
+    /// What `bids` and `asks` were drawn from, so the next change redraws only
+    /// the ticks it affects.
+    drawn: Drawn,
     /// Square-root prices of tick boundaries, computed exactly once each.
     sqrt_prices: HashMap<i32, f64>,
+}
+
+#[derive(Clone, Default)]
+struct Drawn {
+    /// The pool's tick.
+    center: i32,
+    /// The square root of the pool's price.
+    sqrt_price: f64,
+    /// The first tick of `liquidity`.
+    from: i32,
+    liquidity: Vec<u128>,
+    /// Bid and ask, in pips.
+    fees: (u32, u32),
+}
+
+impl Drawn {
+    fn to(&self) -> i32 {
+        self.from + self.liquidity.len() as i32
+    }
+
+    /// The liquidity drawn over `tick`, zero outside the depth shown.
+    fn liquidity_at(&self, tick: i32) -> u128 {
+        usize::try_from(tick - self.from)
+            .ok()
+            .and_then(|at| self.liquidity.get(at))
+            .copied()
+            .unwrap_or(0)
+    }
 }
 
 impl PoolBook {
@@ -52,11 +83,11 @@ impl PoolBook {
             pool,
             bids: Levels::new(),
             asks: Levels::new(),
+            drawn: Drawn::default(),
             sqrt_prices: HashMap::new(),
         };
-        let (bids, asks) = book.draw()?;
-        book.bids = bids;
-        book.asks = asks;
+        book.drawn = book.plan()?;
+        (book.bids, book.asks) = book.draw();
         Ok(book)
     }
 
@@ -129,10 +160,10 @@ impl PoolBook {
     /// the replacement fails.
     pub(crate) fn reset(&mut self, pool: PoolState) -> Result<()> {
         let previous = std::mem::replace(&mut self.pool, pool);
-        match self.draw() {
-            Ok((bids, asks)) => {
-                self.bids = bids;
-                self.asks = asks;
+        match self.plan() {
+            Ok(plan) => {
+                self.drawn = plan;
+                (self.bids, self.asks) = self.draw();
                 Ok(())
             }
             Err(error) => {
@@ -153,8 +184,10 @@ impl PoolBook {
     ) -> Result<Option<MarketDataUpdate>> {
         let previous = self.pool.dynamic_fee_pips;
         self.pool.dynamic_fee_pips = fee;
-        match self.draw() {
-            Ok((bids, asks)) => {
+        match self.plan() {
+            Ok(plan) => {
+                self.drawn = plan;
+                let (bids, asks) = self.draw();
                 let attrs = BlockchainAttrs::new_optional(block_number, None, 0);
                 let mut changes = diff(Side::Buy, &self.bids, &bids, timestamp_ns, &attrs);
                 changes.extend(diff(Side::Sell, &self.asks, &asks, timestamp_ns, &attrs));
@@ -255,16 +288,64 @@ impl PoolBook {
             .or_insert_with(|| sqrt_price(&sqrt_price_x96_at_tick(tick)))
     }
 
-    /// Both sides of the book the pool's state draws.
-    fn draw(&mut self) -> Result<(Levels, Levels)> {
+    /// What the pool's state draws. The only step of a redraw that can fail.
+    fn plan(&self) -> Result<Drawn> {
         let center = self.pool.tick;
         let from = (center - DEPTH_TICKS).max(MIN_TICK);
         let to = (center + DEPTH_TICKS + 1).min(MAX_TICK);
-        let liquidity = self.pool.liquidity_by_tick(from, to)?;
-        let (bid_fee, ask_fee) = self
-            .market
-            .fees
-            .swap_fees(self.pool.protocol_fee, self.pool.dynamic_fee_pips);
+        Ok(Drawn {
+            center,
+            sqrt_price: sqrt_price(&self.pool.sqrt_price_x96),
+            from,
+            liquidity: self.pool.liquidity_by_tick(from, to)?,
+            fees: self
+                .market
+                .fees
+                .swap_fees(self.pool.protocol_fee, self.pool.dynamic_fee_pips),
+        })
+    }
+
+    /// Both sides of the book `drawn` describes.
+    fn draw(&mut self) -> (Levels, Levels) {
+        let mut bids = Levels::new();
+        let mut asks = Levels::new();
+        for tick in self.drawn.from..self.drawn.to() {
+            let key = self.key(tick);
+            let (bid, ask) = self.levels_at(tick);
+            bids.extend(bid.map(|level| (key, level)));
+            asks.extend(ask.map(|level| (key, level)));
+        }
+        let grid = self.grid();
+        for level in bids
+            .values_mut()
+            .next_back()
+            .into_iter()
+            .chain(asks.values_mut().next())
+        {
+            level.curve.grid = grid;
+        }
+        (bids, asks)
+    }
+
+    /// Where `tick`'s levels are kept. Negated for an inverted pool so both
+    /// maps still run in ascending price order (bids worst-to-best, asks
+    /// best-to-worst), as `book_snapshot` expects.
+    fn key(&self, tick: i32) -> i32 {
+        if self.market.inverted { -tick } else { tick }
+    }
+
+    /// The bid and ask `tick` draws, before the best level of each side gets
+    /// its [`Self::grid`].
+    ///
+    /// A pool whose base is `currency1` is drawn with that token as the base.
+    /// The pool's own price is base per quote, so each level's price flips
+    /// and the two sides swap.
+    fn levels_at(&mut self, tick: i32) -> (Option<Level>, Option<Level>) {
+        let liquidity = self.drawn.liquidity_at(tick);
+        if liquidity == 0 {
+            return (None, None);
+        }
+        let (bid_fee, ask_fee) = self.drawn.fees;
         // A direction whose fee takes the whole input trades nothing: it
         // shows no levels, rather than a zero or infinite price.
         let denominator = monte_venues::univ4::PIPS_DENOMINATOR;
@@ -274,127 +355,183 @@ impl PoolBook {
         let ask_keep = 1.0 - f64::from(ask_fee) / pips;
         let price_scale = raw_price_scale(self.market.quote_decimals, self.market.base_decimals);
         let base_scale = self.base_scale();
-        let price = sqrt_price(&self.pool.sqrt_price_x96);
 
-        let mut bids = Levels::new();
-        let mut asks = Levels::new();
-        for (tick, liquidity) in (from..to).zip(liquidity) {
-            if liquidity == 0 {
-                continue;
+        let liquidity = liquidity as f64;
+        let lower = self.sqrt_at(tick);
+        let upper = self.sqrt_at(tick + 1);
+        let split = self.drawn.sqrt_price.clamp(lower, upper);
+        let (bid_range, ask_range) = match tick.cmp(&self.drawn.center) {
+            std::cmp::Ordering::Less => ((lower, upper), (upper, upper)),
+            std::cmp::Ordering::Greater => ((lower, lower), (lower, upper)),
+            std::cmp::Ordering::Equal => ((lower, split), (split, upper)),
+        };
+        // A seller pays the fee in base, so selling the range takes more
+        // base than the curve absorbs.
+        // Ranges run from where a taker starts to where it ends: down
+        // from the price for a bid, up from it for an ask.
+        let sold = amount0(liquidity, bid_range.0, bid_range.1) / bid_keep / base_scale;
+        let bid = (show_bids && sold > 0.0).then(|| {
+            let far = token0_price(bid_range.0, price_scale);
+            let near = token0_price(bid_range.1, price_scale);
+            Level {
+                price: far * bid_keep,
+                quantity: sold,
+                curve: CurveRange::new(near, far),
             }
-            let liquidity = liquidity as f64;
-            let lower = self.sqrt_at(tick);
-            let upper = self.sqrt_at(tick + 1);
-            let split = price.clamp(lower, upper);
-            let (bid_range, ask_range) = match tick.cmp(&center) {
-                std::cmp::Ordering::Less => ((lower, upper), (upper, upper)),
-                std::cmp::Ordering::Greater => ((lower, lower), (lower, upper)),
-                std::cmp::Ordering::Equal => ((lower, split), (split, upper)),
-            };
-            // A seller pays the fee in base, so selling the range takes more
-            // base than the curve absorbs.
-            // Ranges run from where a taker starts to where it ends: down
-            // from the price for a bid, up from it for an ask.
-            let sold = amount0(liquidity, bid_range.0, bid_range.1) / bid_keep / base_scale;
-            if show_bids && sold > 0.0 {
-                let far = token0_price(bid_range.0, price_scale);
-                let near = token0_price(bid_range.1, price_scale);
-                bids.insert(
-                    tick,
-                    Level {
-                        price: far * bid_keep,
-                        quantity: sold,
-                        curve: CurveRange::new(near, far),
-                    },
-                );
+        });
+        let bought = amount0(liquidity, ask_range.0, ask_range.1) / base_scale;
+        let ask = (show_asks && bought > 0.0).then(|| {
+            let near = token0_price(ask_range.0, price_scale);
+            let far = token0_price(ask_range.1, price_scale);
+            Level {
+                price: far / ask_keep,
+                quantity: bought,
+                curve: CurveRange::new(near, far),
             }
-            let bought = amount0(liquidity, ask_range.0, ask_range.1) / base_scale;
-            if show_asks && bought > 0.0 {
-                let near = token0_price(ask_range.0, price_scale);
-                let far = token0_price(ask_range.1, price_scale);
-                asks.insert(
-                    tick,
-                    Level {
-                        price: far / ask_keep,
-                        quantity: bought,
-                        curve: CurveRange::new(near, far),
-                    },
-                );
-            }
-        }
+        });
         // Inversion uses the input fee to recover the other token's amount.
         // Publish the pre-fee edge only after both quantities are final.
-        let (mut bids, mut asks) = self.orient(bids, asks);
+        let (mut bid, mut ask, sell, buy) = if self.market.inverted {
+            (
+                ask.map(|level| invert_level(&level, Side::Sell)),
+                bid.map(|level| invert_level(&level, Side::Buy)),
+                ask_fee,
+                bid_fee,
+            )
+        } else {
+            (bid, ask, bid_fee, ask_fee)
+        };
         if !matches!(self.market.fees, super::Fees::Slipstream { .. }) {
-            let (sell, buy) = if self.market.inverted {
-                (ask_fee, bid_fee)
-            } else {
-                (bid_fee, ask_fee)
-            };
-            let grid = monte_feed::ClmmGrid {
-                tick: center,
-                tick_spacing: self.market.tick_spacing,
-                token0_decimals: self.market.base_decimals,
-                token1_decimals: self.market.quote_decimals,
-                inverted: self.market.inverted,
-            };
-            for level in bids
-                .values_mut()
-                .next_back()
-                .into_iter()
-                .chain(asks.values_mut().next())
-            {
-                level.curve.grid = Some(grid);
-            }
-            for (levels, fee) in [(&mut bids, sell), (&mut asks, buy)] {
-                for level in levels.values_mut() {
+            for (level, fee) in [(&mut bid, sell), (&mut ask, buy)] {
+                if let Some(level) = level {
                     level.price = level.curve.far_price;
                     level.curve.swap_fee_pips = Some(fee);
                 }
             }
         }
-        Ok((bids, asks))
+        (bid, ask)
     }
 
-    /// A pool whose base is `currency1` is drawn with that token as the base.
-    /// The pool's own price is base per quote, so each level's price flips
-    /// and the two sides swap. Keys are negated so both maps still run in
-    /// ascending price order (bids worst-to-best, asks best-to-worst), as
-    /// `book_snapshot` expects.
-    fn orient(&self, bids: Levels, asks: Levels) -> (Levels, Levels) {
-        if !self.market.inverted {
-            return (bids, asks);
-        }
-        let flip = |levels: Levels, side: Side| -> Levels {
-            levels
-                .into_iter()
-                .map(|(tick, level)| (-tick, invert_level(&level, side)))
-                .collect()
-        };
-        (flip(asks, Side::Sell), flip(bids, Side::Buy))
+    /// What the best level of each side carries to describe the pool's ticks.
+    fn grid(&self) -> Option<monte_feed::ClmmGrid> {
+        (!matches!(self.market.fees, super::Fees::Slipstream { .. })).then_some(
+            monte_feed::ClmmGrid {
+                tick: self.drawn.center,
+                tick_spacing: self.market.tick_spacing,
+                token0_decimals: self.market.base_decimals,
+                token1_decimals: self.market.quote_decimals,
+                inverted: self.market.inverted,
+            },
+        )
     }
 
     /// Redraw the book, returning each level that changed, in book order.
+    ///
+    /// A tick's levels depend on its liquidity, which side of the pool's tick
+    /// it is on, and the fees, so a swap touches only the ticks it moves
+    /// through and those entering or leaving the depth shown.
     fn redraw(&mut self, ctx: &EventContext) -> Result<Vec<BookUpdate>> {
-        let (bids, asks) = self.draw()?;
+        let plan = self.plan()?;
+        let old = std::mem::replace(&mut self.drawn, plan);
         let attrs = BlockchainAttrs {
             block_number: ctx.block_number,
             transaction_index: Some(ctx.transaction_index),
             log_index: ctx.log_index,
             transaction_hash: Some(ctx.transaction_hash.clone()),
         };
-        let mut changes = diff(Side::Buy, &self.bids, &bids, ctx.timestamp_ns, &attrs);
-        changes.extend(diff(
-            Side::Sell,
-            &self.asks,
-            &asks,
-            ctx.timestamp_ns,
-            &attrs,
-        ));
-        self.bids = bids;
-        self.asks = asks;
+        let new = &self.drawn;
+        let overlap = old.from < new.to() && new.from < old.to();
+        let (bids, asks) = if old.fees == new.fees && overlap {
+            let crossed = old.center.min(new.center)..=old.center.max(new.center);
+            let touched: Vec<i32> = (old.from.min(new.from)..old.to().max(new.to()))
+                .filter(|tick| {
+                    crossed.contains(tick) || old.liquidity_at(*tick) != new.liquidity_at(*tick)
+                })
+                .collect();
+            let grid = self.grid();
+            let mut bids = SideEdit::new(std::mem::take(&mut self.bids), Side::Buy);
+            let mut asks = SideEdit::new(std::mem::take(&mut self.asks), Side::Sell);
+            for tick in touched {
+                let key = self.key(tick);
+                let (bid, ask) = self.levels_at(tick);
+                bids.set(key, bid);
+                asks.set(key, ask);
+            }
+            let (bids, old_bids, new_bids) = bids.finish(grid);
+            let (asks, old_asks, new_asks) = asks.finish(grid);
+            self.bids = bids;
+            self.asks = asks;
+            ((old_bids, new_bids), (old_asks, new_asks))
+        } else {
+            let (bids, asks) = self.draw();
+            (
+                (std::mem::replace(&mut self.bids, bids.clone()), bids),
+                (std::mem::replace(&mut self.asks, asks.clone()), asks),
+            )
+        };
+        let mut changes = diff(Side::Buy, &bids.0, &bids.1, ctx.timestamp_ns, &attrs);
+        changes.extend(diff(Side::Sell, &asks.0, &asks.1, ctx.timestamp_ns, &attrs));
         Ok(changes)
     }
+}
+
+/// One side being redrawn in place, with each edited level as it was before.
+struct SideEdit {
+    levels: Levels,
+    side: Side,
+    old: BTreeMap<i32, Option<Level>>,
+    old_best: Option<i32>,
+}
+
+impl SideEdit {
+    fn new(levels: Levels, side: Side) -> Self {
+        let old_best = best_key(&levels, side);
+        Self {
+            levels,
+            side,
+            old: BTreeMap::new(),
+            old_best,
+        }
+    }
+
+    fn set(&mut self, key: i32, level: Option<Level>) {
+        let before = match level {
+            Some(level) => self.levels.insert(key, level),
+            None => self.levels.remove(&key),
+        };
+        self.old.entry(key).or_insert(before);
+    }
+
+    /// Move the grid to the best level. Returns the side, then only its edited
+    /// levels as they were and as they are.
+    fn finish(mut self, grid: Option<monte_feed::ClmmGrid>) -> (Levels, Levels, Levels) {
+        let best = best_key(&self.levels, self.side);
+        for key in [self.old_best, best].into_iter().flatten() {
+            if let Some(mut level) = self.levels.get(&key).copied() {
+                level.curve.grid = grid.filter(|_| Some(key) == best);
+                self.set(key, Some(level));
+            }
+        }
+        let new = self
+            .old
+            .keys()
+            .filter_map(|key| Some((*key, *self.levels.get(key)?)))
+            .collect();
+        let old = self
+            .old
+            .into_iter()
+            .filter_map(|(key, level)| Some((key, level?)))
+            .collect();
+        (self.levels, old, new)
+    }
+}
+
+fn best_key(levels: &Levels, side: Side) -> Option<i32> {
+    match side {
+        Side::Buy => levels.keys().next_back(),
+        Side::Sell => levels.keys().next(),
+    }
+    .copied()
 }
 
 /// The same level priced in the other currency: `currency0` per `currency1`.
