@@ -3701,8 +3701,13 @@ class StrategySimulationTests(unittest.TestCase):
                 fees_bps={susde_yt: {"taker_per_year": 14.414}},
                 skew_exit=1500.0,
             )
+            reward_end_ns = start_ns + 200 * 1_000_000_000
+            rewards = {susde_yt: [{"apr": 0.03}, {"apr": 0.5, "end_ns": reward_end_ns}]}
+            sim_yt = replace(sim_yt, holder_rewards=rewards)
             yt_run = sim_yt.run(self.REPO_ROOT, cargo=cargo or "cargo")
-            self.assert_summary_pnl_identity(yt_run.summary)
+            yt_summary = dict(yt_run.summary)
+            holder_rewards_quote = yt_summary.pop("holder_rewards_quote")
+            self.assert_summary_pnl_identity(yt_summary)
             yt_stats = yt_run.summary["instr_stats"][susde_yt]
             self.assertGreater(yt_stats["aggr_volume"], 0.0)
             self.assertGreater(yt_stats["num_fills"], 0)
@@ -3724,6 +3729,45 @@ class StrategySimulationTests(unittest.TestCase):
                     self.assertGreater(fee / (price * qty), 0.02)
                 else:
                     self.assertAlmostEqual(fee, 0.0, places=12)
+
+            # 5. Holding the YT earns the given rewards on each position held.
+            position, since, expected = 500.0, start_ns, 0.0
+            held = [
+                (int(f["timestamp"]), float(f["quantity"]) * (1 if f["side"] == "buy" else -1))
+                for f in yt_fills
+            ]
+            for at, change in [*held, (end_ns, 0.0)]:
+                for apr, until in ((0.03, end_ns), (0.5, reward_end_ns)):
+                    paid_ns = max(min(at, until) - since, 0)
+                    expected += max(position, 0.0) * apr * paid_ns / (365 * 86_400e9)
+                position, since = position + change, at
+            self.assertGreater(expected, 0.0)
+            self.assertAlmostEqual(holder_rewards_quote, expected, places=12)
+            self.assertNotIn("holder_rewards_quote", pt_run.summary)
+            batch = StrategySimulationBatch(
+                cases=[
+                    SimulationCase(name, sim_yt.strategy, SimulationOutput(tmp_path / name))
+                    for name in ("one", "two")
+                ],
+                market_data_root=sim_yt.market_data_root,
+                init_ns=init_ns,
+                start_ns=start_ns,
+                end_ns=end_ns,
+                simulator=sim_yt.simulator,
+                instruments=[susde_yt],
+                tick_sizes=sim_yt.tick_sizes,
+                fees_bps=sim_yt.fees_bps,
+                starting_positions=sim_yt.starting_positions,
+                holder_rewards=rewards,
+            )
+            summaries = batch.run(self.REPO_ROOT, cargo=cargo or "cargo").summary["strategies"]
+            for summary in summaries.values():
+                self.assertEqual(summary, yt_run.summary)
+
+            # 6. A reward on an instrument the run cannot hold is a mistake.
+            wrong = replace(sim_yt, holder_rewards={usdat_pt: [{"apr": 0.03}]})
+            with self.assertRaisesRegex(RuntimeError, "neither simulated nor held"):
+                wrong.run(self.REPO_ROOT, cargo=cargo or "cargo")
 
     def test_kuru2_monusdc_20261204_simulation_rejects_cutoff_tail(self) -> None:
         cargo = shutil.which("cargo")

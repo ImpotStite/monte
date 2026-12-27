@@ -1,4 +1,5 @@
 use super::gas::{Gas, GasSpec, resolve_gas};
+use super::holder_rewards::HolderRewardSpecs;
 use super::settlement::{DEFAULT_YIELD_FEE_RATE, Schedule, add_funding, add_yield};
 use monte_config::{StrategyConfig, ValidationRegistry};
 use monte_core::fees::{MAX_FEE_BPS, valid_fee_bps};
@@ -43,6 +44,9 @@ struct RawSimulationSpec {
     /// The share of `YT` interest Pendle keeps, as a fraction.
     #[serde(default)]
     yield_fee_rate: Option<f64>,
+    /// Rewards for holding a Pendle `PT` or `YT` on top of its yield.
+    #[serde(default)]
+    holder_rewards: HolderRewardSpecs,
     #[serde(default)]
     include_markouts: bool,
     /// Replay every case with its drawdown limits off.
@@ -111,6 +115,7 @@ struct RawSimulationCaseSpec {
 pub(crate) struct SimulationSpec {
     pub(crate) include_funding: bool,
     pub(crate) include_yield: bool,
+    pub(crate) holder_rewards: HolderRewardSpecs,
     pub(crate) settlements: Schedule,
     pub(crate) include_markouts: bool,
     pub(crate) ignore_drawdown_limits: bool,
@@ -189,6 +194,7 @@ impl SimulationSpec {
         let mut spec = Self {
             include_funding: raw.include_funding,
             include_yield: raw.include_yield,
+            holder_rewards: raw.holder_rewards,
             settlements: Schedule::new(),
             include_markouts: raw.include_markouts,
             ignore_drawdown_limits: raw.ignore_drawdown_limits,
@@ -275,6 +281,9 @@ impl SimulationSpec {
                     .iter()
                     .filter_map(|(id, &position)| (position != 0.0).then_some(id)),
             );
+        }
+        if let Some(id) = (spec.holder_rewards.keys()).find(|id| !exposed.contains(id)) {
+            bail!("holder_rewards.{id} is neither simulated nor held at the start");
         }
         let mut settlements = Schedule::new();
         if raw.include_funding {
