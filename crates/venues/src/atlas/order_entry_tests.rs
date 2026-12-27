@@ -1541,6 +1541,104 @@ fn a_position_the_fills_do_not_explain_is_fatal() {
     assert!(error.contains("but the fills add up to 0"), "{error}");
 }
 
+/// A nonce makes the older ones stale, so a resting order's cancel waits for
+/// an older cancel whose placement has yet to be found.
+#[test]
+fn a_lost_cancel_is_not_resent_before_an_older_one() {
+    let sockets = MockSockets::start();
+    let api = MockApi::start();
+    let mut venue = spawn(live_config(&sockets, &api)).unwrap();
+    sockets.expect_handshake();
+    venue.submit(gtc("ask", Side::Sell, 70_600.0, 0.5)).unwrap();
+    let write = sockets.expect_write();
+    let ask = placed(&write);
+    sockets.answer(&write, ack(&ask.client_order_id, "0.5", "0", "0.5", 9));
+    wait_for_events(&mut venue, |events| !events.is_empty());
+
+    venue.submit(gtc("bid", Side::Buy, 70_000.0, 0.5)).unwrap();
+    let bid = placed(&sockets.expect_write());
+    for id in ["bid", "ask"] {
+        venue.cancel(cancel(id)).unwrap();
+        sockets.expect_write();
+    }
+    api.result(
+        "atlas.getOrderByClOrdId",
+        json!({"orderId": "perp:1:10", "seq": 10, "clOrdId": bid.client_order_id,
+               "marketId": MARKET_ID, "status": "open", "size": "0.5",
+               "filledSize": "0", "remainingSize": "0.5", "txId": "0xabc"}),
+    );
+    sockets.close_trading();
+    sockets.expect_subscribe();
+    sockets.restart_stream();
+    for order in [&bid, &ask] {
+        let resent = api.expect("/seq/tx");
+        assert_eq!(cancel_target(&resent.body), order.client_order_id);
+    }
+}
+
+/// A lost placement takes 75 s to give up on, and the venue takes a cancel's
+/// nonce for 60 s, so the cancels of resting orders are resent first.
+#[test]
+fn resting_orders_are_cancelled_before_a_lost_placement_is_looked_up() {
+    let sockets = MockSockets::start();
+    let api = MockApi::start();
+    let mut venue = spawn(live_config(&sockets, &api)).unwrap();
+    sockets.expect_handshake();
+    let quotes = [
+        ("bid", Side::Buy, 70_000.0, 9),
+        ("ask", Side::Sell, 70_600.0, 10),
+    ];
+    let client_order_ids = quotes.map(|(id, side, price, seq)| {
+        venue.submit(gtc(id, side, price, 0.5)).unwrap();
+        let write = sockets.expect_write();
+        let order = placed(&write);
+        sockets.answer(&write, ack(&order.client_order_id, "0.5", "0", "0.5", seq));
+        order.client_order_id
+    });
+    wait_for_events(&mut venue, |events| events.len() >= 2);
+
+    // A reprice of both sides is lost with the connection.
+    venue.cancel(cancel("bid")).unwrap();
+    venue.submit(gtc("bid2", Side::Buy, 70_100.0, 0.5)).unwrap();
+    venue.cancel(cancel("ask")).unwrap();
+    for _ in 0..3 {
+        sockets.expect_write();
+    }
+    sockets.close_trading();
+    sockets.expect_subscribe();
+    sockets.restart_stream();
+    for client_order_id in &client_order_ids {
+        let resent = api.expect("/seq/tx");
+        assert_eq!(cancel_target(&resent.body), *client_order_id);
+        let report = json!({"orderId": "perp:1:9", "clOrdId": client_order_id,
+                            "status": "cancelled", "filledSize": "0", "remainingSize": "0"});
+        let params = sockets.stream.lock().unwrap().order(report);
+        sockets.push(params);
+    }
+    let events = wait_for_events(&mut venue, |events| events.len() >= 3);
+    let ended: Vec<_> = events
+        .iter()
+        .map(|event| match event {
+            OrderEvent::CancelAccepted {
+                internal_order_id, ..
+            } => ("cancelled", internal_order_id.as_str()),
+            OrderEvent::Rejected {
+                internal_order_id, ..
+            } => ("rejected", internal_order_id.as_str()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        ended,
+        [
+            ("cancelled", "bid"),
+            ("cancelled", "ask"),
+            ("rejected", "bid2")
+        ]
+    );
+    assert!(venue.check_health().is_ok());
+}
+
 /// Dropping the venue with an order resting cancels it by client order ID
 /// and sweeps this writer's orders on the market.
 #[test]
