@@ -175,6 +175,12 @@ impl Recovery {
         Ok(self.0.step == Some(Step::Position))
     }
 
+    /// Replace the deadline given to [`Recovery::new`], for a caller that
+    /// learns it only after recovery starts.
+    pub(crate) fn settle_by(&mut self, deadline: Instant) {
+        self.0.settle_by(deadline);
+    }
+
     pub(crate) fn deadline(&self) -> Instant {
         self.0.deadline()
     }
@@ -314,6 +320,22 @@ mod tests {
                 .unwrap()
         );
         recovery.drained().unwrap();
+    }
+
+    #[test]
+    fn settle_by_replaces_the_deadline_either_way() {
+        let read = |recovery: &mut Recovery| {
+            recovery.position(Book::default(), Ok(1), 2, false, |n| n.to_string())
+        };
+        let mut extended = Recovery::new("test", Instant::now(), false).unwrap();
+        extended.settle_by(Instant::now() + Duration::from_secs(10));
+        assert!(!read(&mut extended).unwrap());
+
+        let mut shortened = episode(false);
+        assert!(!read(&mut shortened).unwrap());
+        shortened.settle_by(Instant::now());
+        let error = read(&mut shortened).unwrap_err();
+        assert!(error.message().contains("deadline exceeded"), "{error}");
     }
 
     #[test]

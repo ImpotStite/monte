@@ -111,6 +111,12 @@ impl RecoveryDriver {
         outstanding.confirmed_group(ids)
     }
 
+    /// Move the settlement deadline once the caller knows it.
+    pub(super) fn settle_by(&mut self, deadline: Instant) {
+        let limit = deadline.saturating_duration_since(self.start).as_nanos() as u64;
+        self.manager.settle_deadline = Some(limit);
+    }
+
     pub(crate) fn deadline(&self) -> Instant {
         self.start + std::time::Duration::from_nanos(self.manager.deadline())
     }
