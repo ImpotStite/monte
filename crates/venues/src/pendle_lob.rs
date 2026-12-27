@@ -31,7 +31,7 @@ pub const SOCKET_IO_NAMESPACE: &str = "/pendle-v2";
 /// Default implied-APY precision bucket (`10^-3%` = `0.001%` = `0.1 bp` APY).
 pub const DEFAULT_PRECISION_DECIMAL: i8 = 3;
 /// Minimum allowed `precisionDecimal` on Pendle's order-book rooms.
-pub const MIN_PRECISION_DECIMAL: i8 = -3;
+pub const MIN_PRECISION_DECIMAL: i8 = 0;
 /// Maximum allowed `precisionDecimal` on Pendle's order-book rooms.
 pub const MAX_PRECISION_DECIMAL: i8 = 3;
 /// Bumped when [`MarketDefinition`] changes shape.
@@ -87,7 +87,7 @@ pub struct MarketDefinition {
     pub accounting_asset_decimals: u8,
     /// Market maturity timestamp in Unix seconds.
     pub expiry: u64,
-    /// Socket.IO room precision bucket (`-3..=3`, default `3` = `0.001%` APY).
+    /// Socket.IO room precision bucket (`0..=3`, default `3` = `0.001%` APY).
     pub precision_decimal: i8,
 }
 
@@ -190,7 +190,7 @@ pub fn validate_chain(chain_id: u64) -> Result<&'static crate::evm::chains::Chai
     require_chain(VENUE, chain_id)
 }
 
-/// Check that `precision_decimal` lies in `[-3, 3]`.
+/// Check that `precision_decimal` lies in `[0, 3]`.
 pub fn validate_precision(precision_decimal: i8) -> Result<i8, String> {
     if !(MIN_PRECISION_DECIMAL..=MAX_PRECISION_DECIMAL).contains(&precision_decimal) {
         return Err(format!(

@@ -62,6 +62,7 @@ struct InstrumentRuntime {
     live: LiveBatcher,
     writer: BackgroundAvroWriter,
     receive_floor_ns: i64,
+    crossed: bool,
 }
 
 impl InstrumentRuntime {
@@ -153,6 +154,7 @@ impl App {
                 live,
                 writer,
                 receive_floor_ns: 0,
+                crossed: false,
             });
         }
         Ok(Self {
@@ -171,7 +173,7 @@ impl App {
 
     async fn run_loop(&mut self) -> Result<()> {
         let mut shutdown = ShutdownSignal::new()?;
-        let mut opening = self.open_connections().fuse();
+        let mut opening = self.open_connections(now_timestamp_ns()?).fuse();
         let mut connections = Vec::new();
         let mut fill_rx = fills::spawn_fill_watchers(self.config.fill_chains.clone());
         let stop_at = self
@@ -185,8 +187,11 @@ impl App {
         loop {
             tokio::select! {
                 _ = rotate_tick.tick() => {
+                    let now_ns = now_timestamp_ns()?;
+                    // A matured market goes quiet for good. Keep the others.
+                    connections.retain(|conn: &MarketConnection| !self.matured(&conn.targets, now_ns));
                     check_liveness(&connections)?;
-                    self.close_expired_writers(now_timestamp_ns()?)?;
+                    self.close_expired_writers(now_ns)?;
                 }
                 _ = shutdown.recv() => break,
                 _ = async {
@@ -221,6 +226,10 @@ impl App {
                     connections: &mut connections,
                     start: poll_start,
                 } => {
+                    if self.matured(&connections[conn_idx].targets, now_timestamp_ns()?) {
+                        connections.remove(conn_idx);
+                        continue;
+                    }
                     poll_start = (conn_idx + 1) % connections.len();
                     let conn = &mut connections[conn_idx];
                     conn.last_inbound = Instant::now();
@@ -281,12 +290,28 @@ impl App {
         Ok(())
     }
 
-    fn open_connections(&self) -> impl Stream<Item = Result<MarketConnection>> + use<> {
+    fn matured(&self, targets: &[usize], now_ns: i64) -> bool {
+        targets
+            .iter()
+            .all(|&idx| self.instruments[idx].config.expiry_ns <= now_ns)
+    }
+
+    fn open_connections(
+        &self,
+        now_ns: i64,
+    ) -> impl Stream<Item = Result<MarketConnection>> + use<> {
         // Group instruments by unique `(chain_id, market_address, precision_decimal)`
         // room so paired PT/YT share one Socket.IO connection while separate
         // markets stay isolated.
         let mut by_room: BTreeMap<(u64, String, i8), (String, Vec<usize>)> = BTreeMap::new();
         for (idx, inst) in self.instruments.iter().enumerate() {
+            if inst.config.expiry_ns <= now_ns {
+                eprintln!(
+                    "{VENUE} {}: matured, not recording its book",
+                    inst.config.instrument_symbol
+                );
+                continue;
+            }
             let key = (
                 inst.config.chain_id,
                 inst.config.market_address.clone(),
@@ -420,18 +445,20 @@ fn handle_text(
             *last_book = inbound;
             for &idx in targets {
                 let inst = &mut instruments[idx];
-                match normalize_book(&payload, inst.config.pt_decimals, inst.config.token_kind)? {
-                    NormalizedBook::Crossed { best_bid, best_ask } => {
-                        eprintln!(
-                            "{VENUE} {}: crossed snapshot (PT best_bid={best_bid}, PT best_ask={best_ask}); publishing an empty book so consumers unseed",
-                            inst.config.instrument_symbol
-                        );
-                        record_snapshot(inst, received_ns, min_received_ns, Vec::new(), Vec::new());
-                    }
-                    NormalizedBook::Valid { bids, asks } => {
-                        record_snapshot(inst, received_ns, min_received_ns, bids, asks);
-                    }
+                let book =
+                    normalize_book(&payload, inst.config.pt_decimals, inst.config.token_kind)?;
+                // Some markets stay crossed for days. Report only the change.
+                let crossed = matches!(book, NormalizedBook::Crossed { .. });
+                if crossed && !inst.crossed {
+                    eprintln!(
+                        "{VENUE} {}: the book is crossed; the Feed holds strategies until it uncrosses",
+                        inst.config.instrument_symbol
+                    );
                 }
+                inst.crossed = crossed;
+                let (NormalizedBook::Valid { bids, asks } | NormalizedBook::Crossed { bids, asks }) =
+                    book;
+                record_snapshot(inst, received_ns, min_received_ns, bids, asks);
             }
         }
     }

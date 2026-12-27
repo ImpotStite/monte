@@ -105,8 +105,15 @@ pub(super) struct OrderBookEntry<'a> {
 /// Normalized snapshot ready for archiving and live publishing.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum NormalizedBook {
-    Valid { bids: Vec<Level>, asks: Vec<Level> },
-    Crossed { best_bid: f64, best_ask: f64 },
+    Valid {
+        bids: Vec<Level>,
+        asks: Vec<Level>,
+    },
+    /// The best PT bid is above the best PT ask.
+    Crossed {
+        bids: Vec<Level>,
+        asks: Vec<Level>,
+    },
 }
 
 /// Parse one Engine.IO v4 / Socket.IO v4 text frame without building a
@@ -218,15 +225,11 @@ pub(super) fn normalize_book(
         scale,
         false,
     )?;
-    // Pendle can publish a locked book. Only a strict cross invalidates it.
-    if let (Some(bid), Some(ask)) = (bids.first(), asks.first())
-        && bid.price > ask.price
-    {
-        return Ok(NormalizedBook::Crossed {
-            best_bid: bid.price,
-            best_ask: ask.price,
-        });
-    }
+    // Pendle never matches two makers, so their orders can rest crossed.
+    let crossed = matches!(
+        (bids.first(), asks.first()),
+        (Some(bid), Some(ask)) if bid.price > ask.price
+    );
     if token_kind == PendleTokenKind::Yt {
         std::mem::swap(&mut bids, &mut asks);
         for side in [&mut bids, &mut asks] {
@@ -243,7 +246,11 @@ pub(super) fn normalize_book(
             });
         }
     }
-    Ok(NormalizedBook::Valid { bids, asks })
+    Ok(if crossed {
+        NormalizedBook::Crossed { bids, asks }
+    } else {
+        NormalizedBook::Valid { bids, asks }
+    })
 }
 
 fn normalize_side(

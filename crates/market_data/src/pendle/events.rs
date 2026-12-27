@@ -81,6 +81,9 @@ pub(crate) enum PendleEvent {
         net_sy_to_reserve: u128,
         last_ln_implied_rate: Option<u128>,
         is_yt_trade: bool,
+        /// YT traded when it is less than the pool's PT: a direct swap
+        /// between PT and YT, whose rest is a PT trade.
+        yt_amount: Option<u128>,
     },
     Mint {
         receiver: String,
@@ -356,8 +359,16 @@ pub(crate) fn correlate_pool_block_logs(
                     let rate = pending_rate.take().map(|(_, r)| r);
                     // Flash-swap YT Buy: `net_pt_out < 0` with `YT.Mint` inside callback.
                     // Flash-swap YT Sell: `net_pt_out > 0` with `YT.Burn` inside callback.
-                    let is_yt_trade = (net_pt_out < 0 && callback_yt_mint_py > 0)
-                        || (net_pt_out > 0 && callback_yt_burn_py > 0);
+                    let yt_amount = if net_pt_out < 0 {
+                        callback_yt_mint_py
+                    } else {
+                        callback_yt_burn_py
+                    };
+                    let is_yt_trade = net_pt_out != 0 && yt_amount > 0;
+                    // A direct swap from PT to YT sells the trader's PT with
+                    // the minted PT, so the pool takes more PT than was minted.
+                    let yt_amount =
+                        (is_yt_trade && yt_amount < net_pt_out.unsigned_abs()).then_some(yt_amount);
                     callback_yt_mint_py = 0;
                     callback_yt_burn_py = 0;
                     events.push((
@@ -370,6 +381,7 @@ pub(crate) fn correlate_pool_block_logs(
                             net_sy_to_reserve,
                             last_ln_implied_rate: rate,
                             is_yt_trade,
+                            yt_amount,
                         },
                         ctx,
                     ));
@@ -791,5 +803,58 @@ mod tests {
                 ln_implied_rate: 48_175
             }
         );
+    }
+
+    #[test]
+    fn a_direct_swap_between_pt_and_yt_keeps_the_yt_amount() {
+        let topics = |topic: &str, n| {
+            let mut topics = vec![topic.to_owned()];
+            topics.resize(n, ROUTER_TOPIC.to_owned());
+            topics
+        };
+        let yt_amount = |callback: &str, py: i128, net_pt_out: i128| {
+            let is_mint = callback == yt_mint_topic();
+            let words = if is_mint { [1, py] } else { [py, 1] };
+            let logs = vec![
+                mk_log(
+                    MKT,
+                    vec![market_update_implied_rate_topic().to_owned()],
+                    hex_words(&[uint_word(48_100)]),
+                    3,
+                    10,
+                ),
+                mk_log(
+                    YT,
+                    topics(callback, if is_mint { 4 } else { 3 }),
+                    hex_words(&words.map(int_word)),
+                    3,
+                    11,
+                ),
+                mk_log(
+                    MKT,
+                    topics(market_swap_topic(), 3),
+                    hex_words(&[
+                        int_word(net_pt_out),
+                        int_word(-net_pt_out),
+                        uint_word(2),
+                        uint_word(1),
+                    ]),
+                    3,
+                    12,
+                ),
+            ];
+            let events = correlate_pool_block_logs(MKT, YT, 1, 3_000, &logs, 1).unwrap();
+            let [(PendleEvent::Swap { is_yt_trade: true, yt_amount, .. }, _)] = events.as_slice()
+            else {
+                panic!("{events:?}")
+            };
+            *yt_amount
+        };
+        for (topic, sign) in [(yt_mint_topic(), -1), (yt_burn_topic(), 1)] {
+            assert_eq!(yt_amount(topic, 4_000, sign * 5_000), Some(4_000));
+            // A YT trade mints or burns at least what the pool trades.
+            assert_eq!(yt_amount(topic, 5_000, sign * 5_000), None);
+            assert_eq!(yt_amount(topic, 5_001, sign * 5_000), None);
+        }
     }
 }

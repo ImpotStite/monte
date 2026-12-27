@@ -5,17 +5,17 @@ use super::*;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 #[derive(Default)]
-struct Reference {
+pub(super) struct Reference {
     // Latest end of each quoted level, in order from the best price.
     // A fee increase can leave just one interior quote or no quotes at all.
     grid: Vec<f64>,
     // (slice capacity, quantity taken) immediately after the previous resize.
     slices: Vec<(f64, f64)>,
-    fills: f64,
+    pub(super) fills: f64,
 }
 
 impl Reference {
-    fn observe(&mut self, levels: &[FeedBookLevel]) {
+    pub(super) fn observe(&mut self, levels: &[FeedBookLevel]) {
         let mut depth = 0.0;
         for (i, level) in levels.iter().enumerate() {
             depth += level.quantity();
@@ -27,7 +27,7 @@ impl Reference {
         }
     }
 
-    fn consumed(&self, depth: f64) -> f64 {
+    pub(super) fn consumed(&self, depth: f64) -> f64 {
         let mut remaining = depth;
         let mut total = self.fills;
         for &(capacity, taken) in &self.slices {
@@ -37,7 +37,33 @@ impl Reference {
         total.min(depth)
     }
 
-    fn resize(&mut self, scale: f64) {
+    /// Another swap took `taken` from the front of the curve, or put it back
+    /// there when negative.
+    pub(super) fn advance(&mut self, taken: f64) {
+        // Earlier fills took the first free units of each slice.
+        for (capacity, used) in &mut self.slices {
+            let fill = self.fills.min(*capacity - *used);
+            *used += fill;
+            self.fills -= fill;
+        }
+        if self.slices.is_empty() {
+            self.slices.push((f64::INFINITY, self.fills));
+        }
+        self.fills = 0.0;
+        if taken < 0.0 {
+            self.slices.insert(0, (-taken, 0.0));
+        }
+        let mut taken = taken.max(0.0);
+        for (capacity, used) in &mut self.slices {
+            let gone = taken.min(*capacity);
+            *capacity -= gone;
+            *used = (*used - gone).max(0.0);
+            taken -= gone;
+        }
+        self.grid.clear();
+    }
+
+    pub(super) fn resize(&mut self, scale: f64) {
         let mut slices = Vec::new();
         let mut start = 0.0;
         for &end in &self.grid {
@@ -128,11 +154,11 @@ fn randomized_curve_sequences_match_prefix_accounting() {
                     next.total_lp = next.total_lp * num / den;
                 }
                 10 if !levels.is_empty() => {
-                    // A swap inferred from opposite reserve moves replaces the curve.
+                    // A swap inferred from opposite reserve moves shifts the curve.
                     next.total_pt -= WAD;
                     next.total_sy += WAD;
                     next.last_ln_implied_rate -= 1_000_000_000_000;
-                    oracle = Reference::default();
+                    oracle.advance(1.0);
                 }
                 11 => next.ln_fee_rate_root = 1_530_000_000_000_000,
                 _ => {} // time decay alone
