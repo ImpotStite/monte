@@ -9,12 +9,15 @@ use std::time::Duration;
 
 /// A failed JSON-RPC call. `may_be_live` is set when the request may have
 /// reached the node without a usable answer, so a sent transaction must still
-/// be polled. `code` is the JSON-RPC error code when the node answered with an
-/// error.
+/// be polled. `transient` is set when the request failed in transit or the
+/// endpoint was unavailable (HTTP 5xx) or rate limiting (429), so repeating a
+/// read may succeed. `code` is the JSON-RPC error code when the node answered
+/// with an error.
 #[derive(Debug)]
 pub(crate) struct RpcCallError {
     pub(crate) message: String,
     pub(crate) may_be_live: bool,
+    pub(crate) transient: bool,
     pub(crate) code: Option<i64>,
 }
 
@@ -60,9 +63,10 @@ pub(crate) fn post_json_rpc_with_timeout<T: for<'de> Deserialize<'de>>(
     params: Value,
     timeout: Option<Duration>,
 ) -> Result<Option<T>, RpcCallError> {
-    let error = |message: String, may_be_live: bool| RpcCallError {
+    let error = |message: String, may_be_live: bool, transient: bool| RpcCallError {
         message,
         may_be_live,
+        transient,
         code: None,
     };
     let payload = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
@@ -75,6 +79,7 @@ pub(crate) fn post_json_rpc_with_timeout<T: for<'de> Deserialize<'de>>(
         error(
             format!("rpc {method} send failed: {}", e.without_url()),
             may_be_live,
+            true,
         )
     })?;
     let status = response.status();
@@ -82,16 +87,18 @@ pub(crate) fn post_json_rpc_with_timeout<T: for<'de> Deserialize<'de>>(
         error(
             format!("rpc {method} body read failed: {}", e.without_url()),
             true,
+            true,
         )
     })?;
     if !status.is_success() {
         return Err(error(
             format!("rpc {method} failed with HTTP {status}: {body}"),
             status.is_server_error(),
+            status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS,
         ));
     }
     let envelope: Envelope<T> = serde_json::from_str(&body)
-        .map_err(|e| error(format!("rpc {method} decode failed: {e}: {body}"), true))?;
+        .map_err(|e| error(format!("rpc {method} decode failed: {e}: {body}"), true, false))?;
     if let Some(node_error) = envelope.error {
         return Err(RpcCallError {
             message: format!(
@@ -99,6 +106,7 @@ pub(crate) fn post_json_rpc_with_timeout<T: for<'de> Deserialize<'de>>(
                 node_error.code, node_error.message
             ),
             may_be_live: false,
+            transient: false,
             code: Some(node_error.code),
         });
     }
