@@ -208,22 +208,32 @@ def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
     Units load the env file with `EnvironmentFile=`, whose settings override
     the units' own `Environment=`, and the env file is installed only once. A
     root left from before colos would keep every recorder writing outside its
-    colo tree, where nothing registers or uploads it. A segment spool left from
-    before compaction would keep every segment from reaching the compactor.
+    colo tree, where nothing registers or uploads it. A spool the config has
+    since moved would keep them announcing where ingestion no longer reads. A
+    segment spool left from before compaction would keep every segment from
+    reaching the compactor.
+
+    A first install has no env file yet, which passes.
     """
     env_file = shlex.quote(services_config.env_file)
     checks = []
-    for key, root in (
+    roots = [
         ("MARKET_DATA_ROOT", services_config.market_data_root),
         ("MONTE_CATALOG_ROOT", services_config.catalog_root),
-    ):
+        ("MARKET_DATA_DIAGNOSTIC_SPOOL", services_config.diagnostic_spool_root),
+    ]
+    if not services_config.segment_compaction.enabled:
+        roots.append(("MARKET_DATA_SEGMENT_SPOOL", services_config.segment_spool_root))
+    for key, root in roots:
         expected = shlex.quote(f"{key}={root}")
         message = shlex.quote(
             f"{services_config.env_file} sets {key} to another root than {root}: "
             "set it to that, since it overrides the units' own"
         )
+        # systemd uses the last line that sets a key.
         checks.append(
-            f"if {become}grep -q '^{key}=' {env_file} && ! {become}grep -qx {expected} {env_file}; "
+            f"if {become}grep -qs '^{key}=' {env_file} && "
+            f"[ \"$({become}grep '^{key}=' {env_file} | tail -n 1)\" != {expected} ]; "
             f"then echo {message} >&2; exit 1; fi"
         )
     if services_config.segment_compaction.enabled:
@@ -233,7 +243,7 @@ def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
                 "segment_compaction sets on every recorder: remove it"
             )
             checks.append(
-                f"if {become}grep -q '^{key}=' {env_file}; then echo {message} >&2; exit 1; fi"
+                f"if {become}grep -qs '^{key}=' {env_file}; then echo {message} >&2; exit 1; fi"
             )
     # The install joins its commands as `(cmd) && (cmd)`. A check that opened
     # with its own parenthesis would start `((`, which bash reads as arithmetic.
@@ -270,6 +280,9 @@ def install_services_commands(
     cpu_check = cpu_isolation.host_check_command(services_config)
     return [
         *([cpu_check] if cpu_check else []),
+        # Before anything is installed: a running ingest timer would pick up a
+        # new spool from the ingest script even if the install then refused.
+        env_file_roots_check(services_config, become),
         f"{become}install -d -m 0755 /opt/monte/bin /etc/monte /etc/systemd/system",
         f"{become}install -m 0755 {bundle_dir}/bin/monte-spool-ingest.sh /opt/monte/bin/monte-spool-ingest.sh",
         f"{become}install -m 0755 {bundle_dir}/bin/monte-catalog-upload.sh /opt/monte/bin/monte-catalog-upload.sh",
@@ -290,7 +303,6 @@ def install_services_commands(
             f"{become}chown root:root {shlex.quote(services_config.env_file)} && "
             f"{become}chmod 0600 {shlex.quote(services_config.env_file)}"
         ),
-        env_file_roots_check(services_config, become),
         *(
             [
                 f"{become}install -d -m 0755 {instruments_dir}",
