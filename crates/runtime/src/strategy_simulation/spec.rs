@@ -10,9 +10,9 @@ use monte_market_data::replay::{
     recorded_kraken_futures_definition, recorded_size_rules, size_units_for_step,
 };
 use monte_simulator::{
-    KrakenFuturesRules, LatencyLeg, LatencyModel, LatencySample, LatencyTrace, LighterAccountType,
-    OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig, RequestLatency, SimulatorClock,
-    supports_venue_time,
+    DEFAULT_CANCEL_AHEAD_EXPONENT, KrakenFuturesRules, LatencyLeg, LatencyModel, LatencySample,
+    LatencyTrace, LevelQueueModel, LighterAccountType, OrderBookExchangeSimulator,
+    OrderBookExchangeSimulatorConfig, RequestLatency, SimulatorClock, supports_venue_time,
 };
 use monte_strategy::OrderSizeRules;
 use monte_venues::fees::{
@@ -20,7 +20,9 @@ use monte_venues::fees::{
 };
 use monte_venues::hyperliquid;
 use anyhow::{Context, Result, anyhow, bail};
-use serde::Deserialize;
+use serde::de;
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -923,9 +925,6 @@ struct RawSimulatorSpec {
     /// See `OrderBookExchangeSimulatorConfig::level_queue_model`.
     #[serde(default)]
     level_queue_model: LevelQueueModelSpec,
-    /// See `OrderBookExchangeSimulatorConfig::level_cancel_ahead_exponent`.
-    #[serde(default)]
-    level_cancel_ahead_exponent: Option<f64>,
     /// Lighter only: `"premium"` (default), `"standard"`, or `"plus"`.
     #[serde(default)]
     account_type: Option<AccountTypeSpec>,
@@ -937,28 +936,14 @@ impl TryFrom<RawSimulatorSpec> for SimulatorSpec {
     type Error = String;
 
     fn try_from(raw: RawSimulatorSpec) -> Result<Self, String> {
-        if raw.level_queue_model == LevelQueueModelSpec::RiskAverse
-            && raw.level_cancel_ahead_exponent.is_some()
-        {
-            return Err(format!(
-                "{}: level_cancel_ahead_exponent cannot be set when level_queue_model is \"risk_averse\"",
-                raw.instrument
-            ));
-        }
         let (latency_model, latency_trace) = raw
             .latency_model
             .into_parts()
             .map_err(|error| format!("{}: {error}", raw.instrument))?;
-        let timing = OrderBookExchangeSimulatorConfig::with_latency_model(latency_model);
         Ok(Self {
             instrument: raw.instrument,
-            timing: OrderBookExchangeSimulatorConfig {
-                level_queue_model: raw.level_queue_model.into(),
-                level_cancel_ahead_exponent: raw
-                    .level_cancel_ahead_exponent
-                    .unwrap_or(timing.level_cancel_ahead_exponent),
-                ..timing
-            },
+            timing: OrderBookExchangeSimulatorConfig::with_latency_model(latency_model)
+                .with_level_queue_model(raw.level_queue_model.0),
             account_type: raw.account_type,
             order_entry_mode: raw.order_entry_mode,
             latency_trace: latency_trace.map(Arc::new),
@@ -992,21 +977,51 @@ impl From<AccountTypeSpec> for LighterAccountType {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum LevelQueueModelSpec {
-    #[default]
-    Power,
-    RiskAverse,
+/// A `monte_simulator::LevelQueueModel` as configs write it: an object with a
+/// `type` and that model's own parameters.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct LevelQueueModelSpec(pub(crate) LevelQueueModel);
+
+/// Reads `type`, then the rest as that model's parameters. Not serde's
+/// `#[serde(tag = "type")]`, which refuses decimals here: see
+/// `monte_config::ActorConfig`.
+impl<'de> Deserialize<'de> for LevelQueueModelSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Power {
+            #[serde(default = "default_cancel_ahead_exponent")]
+            cancel_ahead_exponent: f64,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RiskAverse {}
+
+        const TYPES: &[&str] = &["power", "risk_averse"];
+        let mut value = Value::deserialize(deserializer)?;
+        let object = value.as_object_mut().ok_or_else(|| {
+            de::Error::custom("level_queue_model must be an object such as {\"type\": \"power\"}")
+        })?;
+        let model_type = object
+            .remove("type")
+            .ok_or_else(|| de::Error::missing_field("type"))?;
+        let model = match model_type.as_str() {
+            Some("power") => Power::deserialize(value).map(|power| LevelQueueModel::Power {
+                cancel_ahead_exponent: power.cancel_ahead_exponent,
+            }),
+            Some("risk_averse") => {
+                RiskAverse::deserialize(value).map(|RiskAverse {}| LevelQueueModel::RiskAverse)
+            }
+            Some(other) => return Err(de::Error::unknown_variant(other, TYPES)),
+            None => return Err(de::Error::custom("level_queue_model.type must be a string")),
+        };
+        model.map(Self).map_err(de::Error::custom)
+    }
 }
 
-impl From<LevelQueueModelSpec> for monte_simulator::LevelQueueModel {
-    fn from(model: LevelQueueModelSpec) -> Self {
-        match model {
-            LevelQueueModelSpec::Power => Self::Power,
-            LevelQueueModelSpec::RiskAverse => Self::RiskAverse,
-        }
-    }
+fn default_cancel_ahead_exponent() -> f64 {
+    DEFAULT_CANCEL_AHEAD_EXPONENT
 }
 
 /// The files a run writes: each one only when its path is given. The summary
@@ -1086,63 +1101,64 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    /// From text, as a config is read: a parsed `Value` hides numbers that
+    /// `arbitrary_precision` keeps from reading as an f64.
     #[test]
-    fn level_queue_model_deserializes_and_validates_exponent_compatibility() {
-        let default_spec: SimulatorSpec = serde_json::from_value(serde_json::json!({
-            "instrument": "BYBIT.BTCUSDTP",
-            "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}
-        }))
-        .unwrap();
-        assert_eq!(
-            default_spec.timing.level_queue_model,
-            monte_simulator::LevelQueueModel::Power
-        );
-        assert_eq!(default_spec.timing.level_cancel_ahead_exponent, 2.0);
-
-        let risk_averse: SimulatorSpec = serde_json::from_value(serde_json::json!({
-            "instrument": "BYBIT.BTCUSDTP",
-            "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0},
-            "level_queue_model": "risk_averse"
-        }))
-        .unwrap();
-        assert_eq!(
-            risk_averse.timing.level_queue_model,
-            monte_simulator::LevelQueueModel::RiskAverse
-        );
-
-        let power_explicit: SimulatorSpec = serde_json::from_value(serde_json::json!({
-            "instrument": "BYBIT.BTCUSDTP",
-            "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0},
-            "level_queue_model": "power",
-            "level_cancel_ahead_exponent": 3.0
-        }))
-        .unwrap();
-        assert_eq!(
-            power_explicit.timing.level_queue_model,
-            monte_simulator::LevelQueueModel::Power
-        );
-        assert_eq!(power_explicit.timing.level_cancel_ahead_exponent, 3.0);
-
-        // Reject explicit exponent alongside risk_averse.
-        let err = serde_json::from_value::<SimulatorSpec>(serde_json::json!({
-            "instrument": "BYBIT.BTCUSDTP",
-            "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0},
-            "level_queue_model": "risk_averse",
-            "level_cancel_ahead_exponent": 2.0
-        }))
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("risk_averse"), "{err}");
-
-        // Reject unknown model name.
-        assert!(
-            serde_json::from_value::<SimulatorSpec>(serde_json::json!({
-                "instrument": "BYBIT.BTCUSDTP",
-                "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0},
-                "level_queue_model": "unknown_model"
-            }))
-            .is_err()
-        );
+    fn level_queue_model_takes_only_its_own_parameters() {
+        let parse = |model: &str| {
+            serde_json::from_str::<SimulatorSpec>(&format!(
+                r#"{{"instrument": "BYBIT.BTCUSDTP", "latency_model": {{"type": "constant_receive",
+                "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}}{model}}}"#
+            ))
+            .map(|spec| spec.timing.level_queue_model)
+        };
+        let power = |cancel_ahead_exponent| LevelQueueModel::Power {
+            cancel_ahead_exponent,
+        };
+        for (model, expected) in [
+            ("", power(2.0)),
+            (r#", "level_queue_model": {"type": "power"}"#, power(2.0)),
+            (
+                r#", "level_queue_model": {"type": "power", "cancel_ahead_exponent": 3}"#,
+                power(3.0),
+            ),
+            (
+                r#", "level_queue_model": {"type": "power", "cancel_ahead_exponent": 1.5}"#,
+                power(1.5),
+            ),
+            (
+                r#", "level_queue_model": {"type": "power", "cancel_ahead_exponent": 1e-05}"#,
+                power(1e-5),
+            ),
+            (
+                r#", "level_queue_model": {"type": "risk_averse"}"#,
+                LevelQueueModel::RiskAverse,
+            ),
+        ] {
+            assert_eq!(parse(model).unwrap(), expected, "{model}");
+        }
+        for (model, reason) in [
+            (
+                r#", "level_queue_model": {"type": "risk_averse", "cancel_ahead_exponent": 2.0}"#,
+                "unknown field `cancel_ahead_exponent`",
+            ),
+            (
+                r#", "level_queue_model": {"type": "other"}"#,
+                "unknown variant `other`",
+            ),
+            // The form before each model held its own parameters.
+            (
+                r#", "level_queue_model": "risk_averse""#,
+                "level_queue_model must be an object",
+            ),
+            (
+                r#", "level_cancel_ahead_exponent": 2.0"#,
+                "unknown field `level_cancel_ahead_exponent`",
+            ),
+        ] {
+            let error = parse(model).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        }
     }
 
     fn request_latency(alo_submit_ms: u64, non_alo_submit_ms: u64, cancel_ms: u64) -> RequestLatency {

@@ -5,25 +5,32 @@ use std::{error::Error, fmt};
 
 const NS_PER_MS: Timestamp = 1_000_000;
 
-/// The default `level_cancel_ahead_exponent`: a cancel from the front tenth
-/// of a level is a hundredth of the cancels, from the front half a quarter.
-pub const DEFAULT_LEVEL_CANCEL_AHEAD_EXPONENT: f64 = 2.0;
+/// The default `cancel_ahead_exponent` of [`LevelQueueModel::Power`]: a cancel
+/// from the front tenth of a level is a hundredth of the cancels, from the
+/// front half a quarter.
+pub const DEFAULT_CANCEL_AHEAD_EXPONENT: f64 = 2.0;
 
 /// How a level (L2) venue splits an unexplained cancellation between real
 /// quantity ahead of and behind a simulated resting order.
 ///
 /// See `docs/concepts/simulator-fill-model/level-venues.md`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LevelQueueModel {
-    /// Share ahead is `(ahead / level) ^ level_cancel_ahead_exponent`.
-    /// Default exponent `2` puts cancels disproportionately toward the back of
-    /// the queue; `1` spreads them evenly.
-    #[default]
-    Power,
+    /// Share ahead is `(ahead / level) ^ cancel_ahead_exponent`. Above 1,
+    /// cancels come more from the back of the queue; 1 spreads them evenly.
+    Power { cancel_ahead_exponent: f64 },
     /// Conservative allocation: cancels come strictly from behind first,
     /// advancing `ahead` only when the remaining displayed quantity drops
-    /// below it. Does not use `level_cancel_ahead_exponent`.
+    /// below it.
     RiskAverse,
+}
+
+impl Default for LevelQueueModel {
+    fn default() -> Self {
+        Self::Power {
+            cancel_ahead_exponent: DEFAULT_CANCEL_AHEAD_EXPONENT,
+        }
+    }
 }
 
 /// The clock a simulator matches on. See "Venue Time" in
@@ -122,13 +129,8 @@ pub struct OrderBookExchangeSimulatorConfig {
     pub kraken_futures: Option<KrakenFuturesRules>,
     pub latency_model: LatencyModel,
     /// How a level venue splits unexplained cancellations between ahead and
-    /// behind a simulated resting order. Defaults to [`LevelQueueModel::Power`].
+    /// behind a simulated resting order.
     pub level_queue_model: LevelQueueModel,
-    /// On a level venue, the exponent `k` used by [`LevelQueueModel::Power`]
-    /// (`(ahead / level) ^ k`). 1 spreads cancels evenly through the queue;
-    /// above 1 puts them toward the back.
-    /// See `docs/concepts/simulator-fill-model/level-venues.md`.
-    pub level_cancel_ahead_exponent: f64,
     /// The fees each fill pays.
     pub fees: FeeBps,
     /// Lighter tier. Defaults to Premium.
@@ -152,8 +154,7 @@ enum ConfigErrorKind {
         required_ms: u64,
         fill_delta_vs_md_ms: i64,
     },
-    LevelCancelAheadExponent(f64),
-    ExponentOnRiskAverseModel(f64),
+    CancelAheadExponent(f64),
     Fee {
         field: &'static str,
         bps: f64,
@@ -174,14 +175,10 @@ impl fmt::Display for OrderBookExchangeSimulatorConfigError {
                 "{field} must be at least {required_ms} when fill_delta_vs_md_ms is \
                  {fill_delta_vs_md_ms}; got {latency_ms}"
             ),
-            ConfigErrorKind::LevelCancelAheadExponent(exponent) => write!(
+            ConfigErrorKind::CancelAheadExponent(exponent) => write!(
                 f,
-                "level_cancel_ahead_exponent must be positive and finite; got {exponent}"
-            ),
-            ConfigErrorKind::ExponentOnRiskAverseModel(exponent) => write!(
-                f,
-                "level_cancel_ahead_exponent cannot be customized when level_queue_model is \
-                 RiskAverse; got {exponent}"
+                "level_queue_model.cancel_ahead_exponent must be positive and finite; got \
+                 {exponent}"
             ),
             ConfigErrorKind::Fee { field, bps } => write!(
                 f,
@@ -209,8 +206,7 @@ impl OrderBookExchangeSimulatorConfig {
     pub fn with_latency_model(latency_model: LatencyModel) -> Self {
         Self {
             latency_model,
-            level_queue_model: LevelQueueModel::Power,
-            level_cancel_ahead_exponent: DEFAULT_LEVEL_CANCEL_AHEAD_EXPONENT,
+            level_queue_model: LevelQueueModel::default(),
             fees: FeeBps::ZERO,
             split_maker_taker: false,
             lighter_account_type: None,
@@ -235,11 +231,6 @@ impl OrderBookExchangeSimulatorConfig {
 
     pub fn with_level_queue_model(mut self, model: LevelQueueModel) -> Self {
         self.level_queue_model = model;
-        self
-    }
-
-    pub fn with_level_cancel_ahead_exponent(mut self, exponent: f64) -> Self {
-        self.level_cancel_ahead_exponent = exponent;
         self
     }
 
@@ -272,17 +263,13 @@ impl OrderBookExchangeSimulatorConfig {
                 kind: ConfigErrorKind::NotPremium,
             });
         }
-        let exponent = self.level_cancel_ahead_exponent;
-        if !(exponent.is_finite() && exponent > 0.0) {
-            return Err(OrderBookExchangeSimulatorConfigError {
-                kind: ConfigErrorKind::LevelCancelAheadExponent(exponent),
-            });
-        }
-        if self.level_queue_model == LevelQueueModel::RiskAverse
-            && exponent != DEFAULT_LEVEL_CANCEL_AHEAD_EXPONENT
+        if let LevelQueueModel::Power {
+            cancel_ahead_exponent: exponent,
+        } = self.level_queue_model
+            && !(exponent.is_finite() && exponent > 0.0)
         {
             return Err(OrderBookExchangeSimulatorConfigError {
-                kind: ConfigErrorKind::ExponentOnRiskAverseModel(exponent),
+                kind: ConfigErrorKind::CancelAheadExponent(exponent),
             });
         }
         for (field, bps) in [

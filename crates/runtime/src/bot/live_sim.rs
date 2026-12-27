@@ -12,8 +12,8 @@ use crate::strategy_simulation::{
 };
 use monte_core::StrategyId;
 use monte_simulator::{
-    DEFAULT_LEVEL_CANCEL_AHEAD_EXPONENT, MultiInstrumentOrderBookExchangeSimulator,
-    LatencyModel, OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig, RequestLatency,
+    LatencyModel, LevelQueueModel, MultiInstrumentOrderBookExchangeSimulator,
+    OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig, RequestLatency,
 };
 use monte_strategy::OrderSizeRules;
 use serde::Deserialize;
@@ -55,8 +55,6 @@ struct LiveSimInstrumentSpec {
     fill_delta_vs_md_ms: Option<i64>,
     #[serde(default)]
     level_queue_model: LevelQueueModelSpec,
-    #[serde(default)]
-    level_cancel_ahead_exponent: Option<f64>,
     kraken_futures: Option<LiveFuturesRules>,
 }
 
@@ -296,21 +294,14 @@ pub(super) fn live_sim_runtime(
         let fill_delta_ms = spec
             .and_then(|s| s.fill_delta_vs_md_ms)
             .unwrap_or(default_fill_delta_ms);
-        let queue_model: monte_simulator::LevelQueueModel = spec
-            .map(|s| s.level_queue_model)
-            .unwrap_or_default()
-            .into();
-        let cancel_ahead_exponent = spec
-            .and_then(|s| s.level_cancel_ahead_exponent)
-            .unwrap_or(DEFAULT_LEVEL_CANCEL_AHEAD_EXPONENT);
+        let queue_model = spec.map(|s| s.level_queue_model.0).unwrap_or_default();
 
         let mut sim_cfg = OrderBookExchangeSimulatorConfig::with_latency_model(LatencyModel::ConstantReceive {
             request,
             fill_delta_vs_md_ms: fill_delta_ms,
         })
             .with_fees(fees[instrument])
-            .with_level_queue_model(queue_model)
-            .with_level_cancel_ahead_exponent(cancel_ahead_exponent);
+            .with_level_queue_model(queue_model);
         let rules = spec.and_then(|s| s.kraken_futures.as_ref());
         if monte_engine::SourceExchange::from_instrument(instrument)
             == monte_engine::SourceExchange::KrakenFutures
@@ -435,21 +426,14 @@ fn validate_sim_config(
                 spec.instrument
             )));
         }
-        if let Some(exponent) = spec.level_cancel_ahead_exponent
+        if let LevelQueueModel::Power {
+            cancel_ahead_exponent: exponent,
+        } = spec.level_queue_model.0
             && !(exponent.is_finite() && exponent > 0.0)
         {
             return Err(CliError::Usage(format!(
-                "--sim-config simulators.{}.level_cancel_ahead_exponent must be positive and \
-                 finite; got {exponent}",
-                spec.instrument
-            )));
-        }
-        if spec.level_queue_model == LevelQueueModelSpec::RiskAverse
-            && spec.level_cancel_ahead_exponent.is_some()
-        {
-            return Err(CliError::Usage(format!(
-                "--sim-config simulators.{}.level_cancel_ahead_exponent cannot be set when \
-                 level_queue_model is \"risk_averse\"",
+                "--sim-config simulators.{}.level_queue_model.cancel_ahead_exponent must be \
+                 positive and finite; got {exponent}",
                 spec.instrument
             )));
         }

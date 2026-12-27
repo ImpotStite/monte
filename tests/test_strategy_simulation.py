@@ -27,9 +27,12 @@ from monte.strategy import (
     Aggressor,
     ConstantReceive,
     ConstantVenue,
+    LevelQueueModel,
     LinearProjector,
+    PowerQueue,
     Quoter,
     RecordedVenue,
+    RiskAverseQueue,
     SimulationCase,
     SIMULATION_CSVS,
     SimulationOutput,
@@ -339,62 +342,86 @@ class StrategySimulationTests(unittest.TestCase):
             "Midpoint:28a51140ae0ab274",
         )
         self.assertEqual(
-            SimulatorConfig(
-                "HELLOTRADE.BTCUSDCP", receive_latency(0), level_cancel_ahead_exponent=1.5
-            ).to_dict()["level_cancel_ahead_exponent"],
-            1.5,
-        )
-        self.assertNotIn(
-            "level_queue_model",
-            SimulatorConfig("BYBIT.BTCUSDTP", receive_latency(0)).to_dict(),
-        )
-        self.assertEqual(
-            SimulatorConfig(
-                "BYBIT.BTCUSDTP", receive_latency(0), level_queue_model="risk_averse"
-            ).to_dict()["level_queue_model"],
-            "risk_averse",
-        )
-        self.assertEqual(
-            SimulatorConfig(
-                "BYBIT.BTCUSDTP",
-                receive_latency(0),
-                level_queue_model="power",
-                level_cancel_ahead_exponent=3.0,
-            ).to_dict(),
-            {
-                "instrument": "BYBIT.BTCUSDTP",
-                "latency_model": receive_latency(0).to_dict(),
-                "level_queue_model": "power",
-                "level_cancel_ahead_exponent": 3.0,
-            },
-        )
-        with self.assertRaises(ValueError):
-            SimulatorConfig(
-                "BYBIT.BTCUSDTP",
-                receive_latency(0),
-                level_queue_model="risk_averse",
-                level_cancel_ahead_exponent=2.0,
-            )
-        with self.assertRaises(ValueError):
-            SimulatorConfig(
-                "BYBIT.BTCUSDTP",
-                receive_latency(0),
-                level_queue_model="bogus",  # type: ignore[arg-type]
-            )
-        for bad_exp in (0.0, -1.0, float("nan"), float("inf"), True):
-            with self.assertRaises(ValueError):
-                SimulatorConfig(
-                    "BYBIT.BTCUSDTP",
-                    receive_latency(0),
-                    level_cancel_ahead_exponent=bad_exp,
-                )
-        self.assertEqual(
             SimulatorConfig("LIGHTER.BTCUSDCP", receive_latency(0), account_type="standard").to_dict()[
                 "account_type"
             ],
             "standard",
         )
         self.assertNotIn("account_type", SimulatorConfig("LIGHTER.BTCUSDCP", receive_latency(0)).to_dict())
+
+    def test_level_queue_model_is_written_with_its_own_parameters(self) -> None:
+        def payload(model: LevelQueueModel | None) -> dict:
+            return SimulatorConfig(
+                "BYBIT.BTCUSDTP", receive_latency(0), level_queue_model=model
+            ).to_dict()
+
+        self.assertNotIn("level_queue_model", payload(None))
+        for model, expected in (
+            (PowerQueue(), {"type": "power", "cancel_ahead_exponent": 2.0}),
+            (
+                PowerQueue(cancel_ahead_exponent=3.0),
+                {"type": "power", "cancel_ahead_exponent": 3.0},
+            ),
+            (RiskAverseQueue(), {"type": "risk_averse"}),
+        ):
+            self.assertEqual(payload(model)["level_queue_model"], expected)
+        with self.assertRaisesRegex(TypeError, "PowerQueue or RiskAverseQueue"):
+            payload("risk_averse")  # type: ignore[arg-type]
+        for exponent in (0.0, -1.0, float("nan"), float("inf"), True):
+            with self.assertRaisesRegex(ValueError, "cancel_ahead_exponent"):
+                PowerQueue(cancel_ahead_exponent=exponent)
+
+    def test_level_queue_models_change_when_a_quote_fills(self) -> None:
+        """The more cancels a model takes from ahead of our quotes, the sooner
+        trades at their price reach them."""
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+
+        fixture = self.FIXTURES / "simulations/bybit_btcusdtp_2026-10-26_023020_023120"
+        window = json.loads((fixture / "simulation.json").read_text())
+        traded = "BYBIT.BTCUSDTP"
+        midpoint = Midpoint(traded)
+        strategy = Strategy(
+            actors=[
+                Quoter(
+                    valuation=midpoint,
+                    instrument=traded,
+                    quantity=0.01,
+                    iterations_widen=5,
+                    iterations_max=10,
+                    # Quotes that follow the touch, so many fills wait on the
+                    # quantity ahead instead of a trade through their price.
+                    baseline_edge_bps=0,
+                    prop_skew_entry=0,
+                    prop_skew_exit=0,
+                    prop_maintain=0,
+                )
+            ],
+            pnl_mark_signal=midpoint,
+            pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1000},
+        )
+
+        def num_fills(model: LevelQueueModel | None) -> int:
+            with TemporaryDirectory() as tmp:
+                result = StrategySimulation(
+                    strategy=strategy,
+                    market_data_root=self.FIXTURES / "market_data",
+                    start_ns=window["start_ns"],
+                    end_ns=window["end_ns"],
+                    output=SimulationOutput(Path(tmp)),
+                    simulator=SimulatorConfig(
+                        traded, receive_latency(5), level_queue_model=model
+                    ),
+                    instruments=[traded],
+                    tick_sizes=window["tick_sizes"],
+                ).run(self.REPO_ROOT, cargo=cargo)
+            return result.summary["instr_stats"][traded]["num_fills"]
+
+        default = num_fills(None)
+        self.assertEqual(num_fills(PowerQueue()), default)
+        self.assertGreater(num_fills(PowerQueue(cancel_ahead_exponent=0.5)), default)
+        self.assertLess(num_fills(RiskAverseQueue()), default)
 
     def test_a_relative_output_directory_starts_at_the_callers(self) -> None:
         """The binary runs in the repository, where the same relative path can
@@ -2183,7 +2210,7 @@ class StrategySimulationTests(unittest.TestCase):
         # 0.06 bps against the 0.5 bps edge, so a reprice moves a meaningful
         # fraction of it instead of a single tick.
         self.assertEqual(expected_strategy["actors"][0]["level_spacing"], 0.5)
-        self.assertNotIn("level_cancel_ahead_exponent", expected_config["simulator"])
+        self.assertNotIn("level_queue_model", expected_config["simulator"])
 
         with self.run_simulation_fixture(expected_dir, expected_config, cargo) as (
             tmp_path,

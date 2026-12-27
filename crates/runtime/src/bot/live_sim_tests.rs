@@ -1598,7 +1598,7 @@ fn live_sim_config_accepts_level_queue_models_and_rejects_contradictions() {
                     "instrument": "LIGHTER.ETHUSDCP",
                     "alo_submit_latency_ms": 10, "non_alo_submit_latency_ms": 10,
                     "cancel_latency_ms": 10,
-                    "level_queue_model": "risk_averse"
+                    "level_queue_model": {"type": "risk_averse"}
                 }]
             }"#,
         ),
@@ -1612,13 +1612,12 @@ fn live_sim_config_accepts_level_queue_models_and_rejects_contradictions() {
                     "instrument": "LIGHTER.ETHUSDCP",
                     "alo_submit_latency_ms": 10, "non_alo_submit_latency_ms": 10,
                     "cancel_latency_ms": 10,
-                    "level_queue_model": "power",
-                    "level_cancel_ahead_exponent": 3.0
+                    "level_queue_model": {"type": "power", "cancel_ahead_exponent": 3.0}
                 }]
             }"#,
         ),
     );
-    // Reject risk_averse combined with explicit level_cancel_ahead_exponent.
+    // Reject risk_averse with an exponent.
     let mut config = RuntimeConfig::from_json(lighter_runtime_config_json()).unwrap();
     config
         .strategy
@@ -1632,8 +1631,7 @@ fn live_sim_config_accepts_level_queue_models_and_rejects_contradictions() {
                 "instrument": "LIGHTER.ETHUSDCP",
                 "alo_submit_latency_ms": 10, "non_alo_submit_latency_ms": 10,
                 "cancel_latency_ms": 10,
-                "level_queue_model": "risk_averse",
-                "level_cancel_ahead_exponent": 2.0
+                "level_queue_model": {"type": "risk_averse", "cancel_ahead_exponent": 2.0}
             }]
         }"#,
     );
@@ -1650,5 +1648,5 @@ fn live_sim_config_accepts_level_queue_models_and_rejects_contradictions() {
     if let Some(dir) = sim_path.parent() {
         let _ = fs::remove_dir_all(dir);
     }
-    assert!(err.contains("risk_averse"), "{err}");
+    assert!(err.contains("cancel_ahead_exponent"), "{err}");
 }

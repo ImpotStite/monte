@@ -392,7 +392,7 @@ impl Reduction {
         // provisionally attributed to this cancellation.
         let removed = self.removed.min(self.depth);
         let restored = match self.model {
-            LevelQueueModel::Power => removed * (quantity / self.quantity),
+            LevelQueueModel::Power { .. } => removed * (quantity / self.quantity),
             // The unreported remainder still cancels from behind first.
             // Replace forced cancellations ahead before advancing further.
             LevelQueueModel::RiskAverse => removed.min(quantity),
@@ -563,7 +563,7 @@ mod tests {
                 1.,
                 ahead,
                 ahead,
-                LevelQueueModel::Power,
+                LevelQueueModel::default(),
             );
             // Offset the first trade so that each subsequent allocation
             // boundary falls between a reduction and a trade-first print.
@@ -596,7 +596,7 @@ mod tests {
                 5.,
                 10000.,
                 10000.,
-                LevelQueueModel::Power,
+                LevelQueueModel::default(),
             );
         }
         for i in 0..10000 {
@@ -628,7 +628,7 @@ mod tests {
                 1.,
                 ahead,
                 ahead,
-                LevelQueueModel::Power,
+                LevelQueueModel::default(),
             );
         }
         // Ten alternating drops per group are enough to clear the depth.

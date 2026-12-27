@@ -12,6 +12,7 @@ from monte.signals import Microprice, Midpoint
 from monte.strategy import (
     ConstantReceive,
     Quoter,
+    RiskAverseQueue,
     SimulationBatchResult,
     SimulationCase,
     SimulationOutput,
@@ -332,7 +333,7 @@ class SimulationStressTests(unittest.TestCase):
             "cautious queue": SimulatorConfig(
                 inst,
                 ConstantReceive(alo_submit_ms=50, non_alo_submit_ms=50, cancel_ms=50),
-                level_queue_model="risk_averse",
+                level_queue_model=RiskAverseQueue(),
             ),
         }
 

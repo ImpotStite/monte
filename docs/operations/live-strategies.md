@@ -257,6 +257,9 @@ A shared submit latency used to add Lighter's 140 ms Premium speed bump to
 non-ALO submits. Now include it yourself: a shared 60 ms becomes 60 ms for ALO
 and 200 ms for non-ALO on Lighter instruments, and 60 ms for both elsewhere.
 
+A `level_queue_model` written as a string is also refused; see
+[the new form](../concepts/execution-and-simulator-semantics.md#moving-older-configs).
+
 ## Live Mode
 
 Every venue runs on one live loop (live stream, control and status, post-trade

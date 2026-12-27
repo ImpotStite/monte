@@ -23,6 +23,12 @@ The [changelog](../changelog.md) summarizes what changed for monte users each da
    CI, refactors, and copy edits unless they affect users. Leave out unmerged
    work and details of individual production strategies.
 
+   Decide by a change's effect, not its type. Read `refactor` PRs too: include
+   one that changes what users write or see, such as a renamed setting or a
+   refused config. Always include a breaking change, which has a `!` in its
+   title, as in `refactor(simulator)!: …`, or a `BREAKING CHANGE` note, and say
+   how to migrate.
+
 ## Organize each day
 
 Use one `## YYYY-MM-DD` heading per day, newest first. Separate days with
@@ -49,7 +55,8 @@ subheadings.
 | Bug Fixes | Corrections to existing behavior, usually `fix` PRs |
 | Performance Improvements | Changes that make something faster or use less memory, usually `perf` PRs |
 
-Start from the type in the PR title. If a bullet covers several types, use
+Start from the type in the PR title. Put a `refactor` that affects users under
+**Features**. If a bullet covers several types, use
 the one that matters most to users.
 
 Place each change where users would look for it. For example, put a new

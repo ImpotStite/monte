@@ -526,20 +526,27 @@ Each simulator stands in for the venue of one instrument:
 | --- | --- | --- |
 | `instrument` | required | The instrument whose orders it fills. |
 | `latency_model` | required | How long requests and responses take. See [Simulator Timing](#simulator-timing). |
-| `level_queue_model` | `"power"` | Level venues only. Which orders are assumed to cancel when a price level shrinks without a trade: see below. |
-| `level_cancel_ahead_exponent` | `2` | The exponent for `"power"`. Must be positive. Can't be set with `"risk_averse"`. |
+| `level_queue_model` | `{"type": "power"}` | Level venues only. Which orders are assumed to cancel when a price level shrinks without a trade: see below. |
 | `account_type` | `"premium"` | Lighter only: `"premium"`, `"standard"` or `"plus"`. Sets the default fees, not the latency. |
 | `order_entry_mode` | `"single_key"` | `"split_maker_taker"` simulates separate maker and taker keys, on Lighter Premium only. |
 
 **Queue models.** Orders at one price fill in the order they arrived, so what
 matters is how much quantity is ahead of yours. A **level venue** publishes only
 the total at each price, so when that total shrinks, the simulator must guess
-whether the quantity that left was ahead of your order or behind it:
+whether the quantity that left was ahead of your order or behind it.
+`level_queue_model` sets how, as an object with a `type` and that model's own
+parameters:
 
-- `"power"` takes a share of `(ahead / level) ^ exponent` from ahead. With half
-  the level ahead of you and an exponent of `2`, a quarter of each cancel is
-  ahead. An exponent of `1` would make it half.
+```json
+"level_queue_model": {"type": "power", "cancel_ahead_exponent": 2}
+```
+
+- `"power"` takes a share of `(ahead / level) ^ cancel_ahead_exponent` from
+  ahead. With half the level ahead of you and the default exponent of `2`, a
+  quarter of each cancel is ahead. An exponent of `1` would make it half. It
+  must be positive.
 - `"risk_averse"` assumes cancels come from behind you first, so you fill later.
+  It has no parameters.
 
 [Level Venues](../concepts/simulator-fill-model/level-venues.md) explains both.
 

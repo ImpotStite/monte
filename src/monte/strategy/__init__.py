@@ -3,6 +3,7 @@
 from .actors import Actor, Aggressor, Quoter
 from .latency_model import ConstantReceive, ConstantVenue, LatencyModel, RecordedVenue
 from .projectors import GlobalPositionProjector, LinearProjector
+from .queue_model import LevelQueueModel, PowerQueue, RiskAverseQueue
 from .simulation import (
     SIMULATION_CSVS,
     SUMMARY_JSON,
@@ -27,8 +28,11 @@ __all__ = [
     "ConstantVenue",
     "GlobalPositionProjector",
     "LatencyModel",
+    "LevelQueueModel",
     "LinearProjector",
+    "PowerQueue",
     "Quoter",
+    "RiskAverseQueue",
     "SimulationBatchResult",
     "SimulationCase",
     "SimulationOutput",

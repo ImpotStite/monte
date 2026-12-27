@@ -182,8 +182,7 @@ The other simulator settings are:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `level_queue_model` | `"power"` | On a level venue, how unexplained cancellations are split between ahead and behind a simulated order: `"power"` (default) or `"risk_averse"`. See [Cancels](simulator-fill-model/level-venues.md#cancels). |
-| `level_cancel_ahead_exponent` | `2` | On a level venue, the exponent `k` used by `"power"` (`(ahead / level) ^ k`). Cannot be set with `"risk_averse"`. See [fills](#fills-and-queue-priority). |
+| `level_queue_model` | `PowerQueue()` | On a level venue, how unexplained cancellations are split between ahead and behind a simulated order: `PowerQueue` or `RiskAverseQueue`. See [Cancels](simulator-fill-model/level-venues.md#cancels). |
 | `account_type` | `"premium"` (Lighter only) | Sets the default fee tier. It does not change latency. |
 | `order_entry_mode` | `"single_key"` | Use `"split_maker_taker"` on Lighter Premium to simulate separate API keys. |
 
@@ -236,6 +235,17 @@ On Standard and Plus, add 300 ms to both non-ALO submits and cancels.
 
 `--live-sim` does not use `latency_model`, but its `--sim-config` files need
 [a similar change](../operations/live-strategies.md#moving-older-sim-config-files).
+
+Configs that set a queue model as a string are refused too. Each model is now
+an object with its own parameters:
+
+| Old Python setting | New Python setting | New JSON setting |
+| --- | --- | --- |
+| `level_queue_model="power"`, `level_cancel_ahead_exponent=3` | `level_queue_model=PowerQueue(cancel_ahead_exponent=3)` | `"level_queue_model": {"type": "power", "cancel_ahead_exponent": 3}` |
+| `level_queue_model="risk_averse"` | `level_queue_model=RiskAverseQueue()` | `"level_queue_model": {"type": "risk_averse"}` |
+
+The JSON form is the same in `--sim-config` files. A config that sets neither
+needs no change.
 
 ### Recorded Latency
 
@@ -598,8 +608,7 @@ of each order.
   quantity ahead of it.
   - Trades at its price take from that first.
   - A level drop that trades do not explain is a cancel, split by
-    `level_queue_model` (default `"power"` with `level_cancel_ahead_exponent`);
-    a rise joins behind.
+    `level_queue_model` (default `PowerQueue()`); a rise joins behind.
   - On feeds where the book can update before the trade arrives, the
     simulator can match a later trade to the earlier drop and take that
     quantity from the front of the queue.

@@ -7,9 +7,9 @@
 - **A trade at its price takes the quantity ahead first;** only the part past
   it fills the order.
 - **A drop no trade explains is a cancel,** split between ahead of and behind
-  our order according to `level_queue_model` (default `"power"` with share
-  ahead `(ahead / level) ^ level_cancel_ahead_exponent`, default exponent 2;
-  or `"risk_averse"`). A drop the size of an order that joined behind ours is
+  our order according to `level_queue_model`: `PowerQueue` (default), whose
+  share ahead is `(ahead / level) ^ cancel_ahead_exponent`, or
+  `RiskAverseQueue`. A drop the size of an order that joined behind ours is
   that order leaving again, from behind.
 - **A book message showing the other side through a resting order of ours
   fills it,** at its own price, from only what those levels hold. A crossed
@@ -106,17 +106,26 @@ How they move:
 ## Cancels
 
 The share of an unexplained cancel allocated ahead of our order is selected by
-`level_queue_model` (default `"power"`):
+`level_queue_model`:
 
-- **`"power"` (default):** `(ahead / level) ^ k`, with `k` the simulator's
-  `level_cancel_ahead_exponent` (default 2). Above 1, cancels come more from
+```python
+SimulatorConfig(
+    "BYBIT.BTCUSDTP",
+    latency_model,
+    level_queue_model=PowerQueue(cancel_ahead_exponent=1.5),
+)
+```
+
+- **`PowerQueue` (default; `"power"` in JSON):** `(ahead / level) ^ k`, with
+  `k` its `cancel_ahead_exponent` (default 2). Above 1, cancels come more from
   the back, because front-of-queue orders hold valuable fill priority and are
   canceled less often than newer orders near the back. With the default, a
   tenth of the level ahead takes a hundredth of a cancel, and half of it a
   quarter. `k = 1` spreads cancels evenly.
-- **`"risk_averse"`:** conservative allocation (`share = 0`). Cancels come
-  strictly from behind first; `ahead` shrinks only when the remaining displayed
-  quantity drops below `ahead`. Does not accept `level_cancel_ahead_exponent`.
+- **`RiskAverseQueue` (`"risk_averse"` in JSON):** conservative allocation
+  (`share = 0`). Cancels come strictly from behind first; `ahead` shrinks only
+  when the remaining displayed quantity drops below `ahead`. It has no
+  parameters.
 - **Bounded by the queue:** for every model, the quantity canceled ahead is
   clamped to `[max(0, canceled - behind), min(canceled, ahead)]`: no more than
   was ahead, and at least whatever exceeded the quantity behind. A cancel with

@@ -500,7 +500,7 @@ fn bid_behind_fifty(instrument: &str, model: LevelQueueModel) -> OrderBookExchan
 
 #[test]
 fn power_still_restores_a_proportional_share_of_the_drop() {
-    let mut sim = bid_behind_fifty(COINBASE, LevelQueueModel::Power);
+    let mut sim = bid_behind_fifty(COINBASE, LevelQueueModel::default());
     level_changes(&mut sim, 4 * MS, &[(Side::Buy, 100., 20.)]);
     // The drop removed 30 ahead. A print explaining a quarter of it
     // restores 7.5 before taking 20 from the front.

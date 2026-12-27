@@ -1594,7 +1594,7 @@ mod tests {
                     ),
                     (
                         "recv_risk_averse",
-                        json!({"instrument": "BYBIT.BTCUSDTP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 50, "non_alo_submit_ms": 50, "cancel_ms": 50}, "level_queue_model": "risk_averse"}),
+                        json!({"instrument": "BYBIT.BTCUSDTP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 50, "non_alo_submit_ms": 50, "cancel_ms": 50}, "level_queue_model": {"type": "risk_averse"}}),
                     ),
                     (
                         "venue_power",
@@ -1661,7 +1661,7 @@ mod tests {
                     ),
                     (
                         "cautious",
-                        json!({"instrument": "KRAKEN.BTCUSDP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 150, "non_alo_submit_ms": 150, "cancel_ms": 150}, "level_queue_model": "risk_averse"}),
+                        json!({"instrument": "KRAKEN.BTCUSDP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 150, "non_alo_submit_ms": 150, "cancel_ms": 150}, "level_queue_model": {"type": "risk_averse"}}),
                     ),
                 ],
             ),

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import KW_ONLY, dataclass, field, replace
 import json
-import math
 import os
 from pathlib import Path
 import subprocess
@@ -17,6 +16,7 @@ from monte._cargo import (
 )
 from monte.market_data.venue_names import canonicalize_payload
 from .latency_model import LatencyModel
+from .queue_model import LevelQueueModel
 from .strategies import Strategy
 
 JsonObject = dict[str, Any]
@@ -29,12 +29,9 @@ class SimulatorConfig:
     # matches on.
     latency_model: LatencyModel
     _: KW_ONLY
-    # Level venue queue cancellation allocation model: "power" (default) or
-    # "risk_averse". None keeps the simulator default ("power").
-    level_queue_model: Literal["power", "risk_averse"] | None = None
-    # On a level venue, the exponent k used by "power" ((ahead / level) ** k);
-    # None keeps the simulator default (2).
-    level_cancel_ahead_exponent: float | None = None
+    # Level venues only: whether canceled quantity was ahead of a simulated
+    # order. None keeps the simulator default, PowerQueue().
+    level_queue_model: LevelQueueModel | None = None
     # Lighter only: "premium" (default), "standard", or "plus". Sets the fee tier.
     account_type: Literal["premium", "standard", "plus"] | None = None
 
@@ -46,30 +43,13 @@ class SimulatorConfig:
                 f"{self.instrument}: latency_model must be a ConstantReceive, ConstantVenue "
                 f"or RecordedVenue, not {self.latency_model!r}"
             )
-        if self.level_queue_model is not None and self.level_queue_model not in (
-            "power",
-            "risk_averse",
+        if self.level_queue_model is not None and not isinstance(
+            self.level_queue_model, LevelQueueModel
         ):
-            raise ValueError(
-                f"{self.instrument}: unknown level_queue_model {self.level_queue_model!r}; "
-                "expected 'power' or 'risk_averse'"
+            raise TypeError(
+                f"{self.instrument}: level_queue_model must be a PowerQueue or "
+                f"RiskAverseQueue, not {self.level_queue_model!r}"
             )
-        if self.level_cancel_ahead_exponent is not None:
-            if (
-                isinstance(self.level_cancel_ahead_exponent, bool)
-                or not isinstance(self.level_cancel_ahead_exponent, (int, float))
-                or not math.isfinite(self.level_cancel_ahead_exponent)
-                or self.level_cancel_ahead_exponent <= 0
-            ):
-                raise ValueError(
-                    f"{self.instrument}: level_cancel_ahead_exponent must be positive and finite; "
-                    f"got {self.level_cancel_ahead_exponent!r}"
-                )
-            if self.level_queue_model == "risk_averse":
-                raise ValueError(
-                    f"{self.instrument}: level_cancel_ahead_exponent cannot be set when "
-                    "level_queue_model is 'risk_averse'"
-                )
 
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
@@ -77,9 +57,7 @@ class SimulatorConfig:
             "latency_model": self.latency_model.to_dict(),
         }
         if self.level_queue_model is not None:
-            payload["level_queue_model"] = self.level_queue_model
-        if self.level_cancel_ahead_exponent is not None:
-            payload["level_cancel_ahead_exponent"] = self.level_cancel_ahead_exponent
+            payload["level_queue_model"] = self.level_queue_model.to_dict()
         if self.order_entry_mode is not None:
             payload["order_entry_mode"] = self.order_entry_mode
         if self.account_type is not None:

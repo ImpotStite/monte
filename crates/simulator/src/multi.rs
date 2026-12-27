@@ -424,7 +424,7 @@ mod tests {
     #[test]
     fn replay_batch_keeps_mixed_level_queue_models_identical_to_separate_runs() {
         let instrument = InstrumentId::from("BYBIT.BTCUSDTP");
-        let power = LevelQueueModel::Power;
+        let power = LevelQueueModel::default();
         let risk_averse = LevelQueueModel::RiskAverse;
 
         let mut batched = vec![single_level_sim(power), single_level_sim(risk_averse)];

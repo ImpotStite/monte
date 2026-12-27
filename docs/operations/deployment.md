@@ -398,8 +398,9 @@ titles merged to `main`.
 - Version: a breaking change (`!` or `BREAKING CHANGE`) or a `feat` bumps the
   minor version; any other type bumps the patch. The major version changes only
   by hand: put `Release-As: X.0.0` in a squash commit's body.
-- Release notes list `feat`, `fix`, `perf`, and `revert` changes, one entry per
-  commit on `main`, worded as the PR title. They are on the GitHub Release only;
+- Release notes list `feat`, `fix`, `perf`, and `revert` changes, plus breaking
+  changes of any type, such as `refactor(simulator)!: …`. Each commit on `main`
+  gets one entry, worded as the PR title. They are on the GitHub Release only;
   [the changelog](../changelog.md) stays curated by hand.
 - Release notes are grouped by topic, then by type of change. The first scope in
   the PR title picks the topic: `fix(binance): …` goes under Venues.

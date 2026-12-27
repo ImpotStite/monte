@@ -2029,48 +2029,25 @@ fn a_level_trade_with_no_price_or_quantity_leaves_the_book_alone() {
 }
 
 #[test]
-fn level_cancel_ahead_exponent_must_be_positive_and_finite() {
+fn cancel_ahead_exponent_must_be_positive_and_finite() {
+    let validate = |cancel_ahead_exponent| {
+        OrderBookExchangeSimulatorConfig::new(0, 0)
+            .with_level_queue_model(crate::LevelQueueModel::Power {
+                cancel_ahead_exponent,
+            })
+            .validate()
+    };
     for exponent in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-        assert!(
-            OrderBookExchangeSimulatorConfig::new(0, 0)
-                .with_level_cancel_ahead_exponent(exponent)
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("level_cancel_ahead_exponent")
-        );
+        let error = validate(exponent).unwrap_err().to_string();
+        assert!(error.contains("cancel_ahead_exponent"), "{error}");
     }
-    assert!(
-        OrderBookExchangeSimulatorConfig::new(0, 0)
-            .with_level_cancel_ahead_exponent(1.0)
-            .validate()
-            .is_ok()
-    );
-    // RiskAverse allows default exponent, rejects customized exponent.
-    assert!(
-        OrderBookExchangeSimulatorConfig::new(0, 0)
-            .with_level_queue_model(crate::LevelQueueModel::RiskAverse)
-            .validate()
-            .is_ok()
-    );
-    assert!(
-        OrderBookExchangeSimulatorConfig::new(0, 0)
-            .with_level_queue_model(crate::LevelQueueModel::RiskAverse)
-            .with_level_cancel_ahead_exponent(3.0)
-            .validate()
-            .unwrap_err()
-            .to_string()
-            .contains("RiskAverse")
-    );
+    assert!(validate(1.0).is_ok());
 }
 
 #[test]
 fn level_queue_models_differ_on_unexplained_cancellations_and_preserve_fifo() {
-    let run_scenario = |model: crate::LevelQueueModel, exponent: f64| -> (f64, f64) {
-        let mut config = OrderBookExchangeSimulatorConfig::new(0, 0).with_level_queue_model(model);
-        if model != crate::LevelQueueModel::RiskAverse {
-            config = config.with_level_cancel_ahead_exponent(exponent);
-        }
+    let run_scenario = |model: crate::LevelQueueModel| -> (f64, f64) {
+        let config = OrderBookExchangeSimulatorConfig::new(0, 0).with_level_queue_model(model);
         let mut sim = OrderBookExchangeSimulator::new(BYBIT, config);
         // Seed book: 40 bid at 100, ask at 101.
         level_changes(
@@ -2123,11 +2100,13 @@ fn level_queue_models_differ_on_unexplained_cancellations_and_preserve_fifo() {
     };
 
     // Under RiskAverse, both orders clamp to 30 ahead -> trade of 30 fills 0 on both.
-    let (ra_o1, ra_o2) = run_scenario(crate::LevelQueueModel::RiskAverse, 2.0);
+    let (ra_o1, ra_o2) = run_scenario(crate::LevelQueueModel::RiskAverse);
     assert_eq!((ra_o1, ra_o2), (0.0, 0.0));
 
     // Under Power(2), o1 advances to 40 - 70*(0.4)^2 = 28.8 -> fills 1.2; o2 is at 30 -> fills 0.
-    let (pw_o1, pw_o2) = run_scenario(crate::LevelQueueModel::Power, 2.0);
+    let (pw_o1, pw_o2) = run_scenario(crate::LevelQueueModel::Power {
+        cancel_ahead_exponent: 2.0,
+    });
     assert!((pw_o1 - 1.2).abs() < 1e-9, "pw_o1={pw_o1}");
     assert_eq!(pw_o2, 0.0, "later order must not fill ahead of earlier order");
 }

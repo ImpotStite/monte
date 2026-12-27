@@ -477,9 +477,9 @@ report = stress.run(repo)
 print(report.table())
 ```
 
-On venues that send price levels (L2), `level_queue_model` (for example
-`"risk_averse"` alongside the default `"power"`) can also be varied as a
-scenario.
+On venues that send price levels (L2), `level_queue_model` can also be varied
+as a scenario: for example `RiskAverseQueue()` alongside the default
+`PowerQueue()`.
 
 The report prints each Strategy's PnL in the `base` scenario, its lowest and
 highest PnL across scenarios, whether the sign flips, how many scenarios it
