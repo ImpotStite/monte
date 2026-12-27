@@ -683,6 +683,8 @@ impl<V: OnchainVenue> Engine<V> {
     /// Publish one market's full book, so a consumer can start from it.
     fn publish_live_snapshot(&mut self, sink: &mut impl LiveSink, index: usize, at: i64) {
         if let Some(update) = self.venue.live_snapshot(&self.state, index, at) {
+            let mut updates = vec![update];
+            updates.extend(self.venue.live_scalars(&self.state, index, at));
             let received_ns = self.receive_now();
             sink.publish(
                 self.venue.exchange(),
@@ -690,7 +692,7 @@ impl<V: OnchainVenue> Engine<V> {
                 &self.venue.markets()[index],
                 at,
                 received_ns,
-                vec![update],
+                updates,
             );
         }
     }
