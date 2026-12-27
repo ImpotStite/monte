@@ -67,7 +67,7 @@ Live-only full-depth 100 ms book, 10 ms BBO overlay, and public trade feed for E
 
 - **Live-only:** a stopped recorder leaves a gap; only an independent recording can fill it.
 - **Sequence continuity check:** on the `full` (`orderbooks/{market}`) stream, the recorder verifies monotonic sequence numbers (`seq == prev + 1`). On a book sequence gap, it emits an empty-snapshot unseed marker and exits with an error so systemd restarts and re-snapshots cleanly.
-- **Keepalive and fail-fast disconnects:** the recorder sends WebSocket pings every 20 s on all three streams and exits with an error on any websocket error, close frame, or 60 s silence (`DEFAULT_SILENCE_LIMIT`) on any stream so the service restarts and subscribes fresh.
+- **Keepalive and fail-fast disconnects:** the recorder sends WebSocket pings every 20 s on all three streams and exits with an error on any websocket error, close frame, or 60 s silence (`DEFAULT_SILENCE_LIMIT`) on any stream so the service restarts and subscribes fresh. Extended closes a stream that answers no ping for 16 s, so the recorder opens up to 16 streams at a time and starts reading once all are open. An attempt to open a stream that takes over 5 s is dropped and tried once more; if that also stalls, the recorder exits with an error.
 - **Feed validity:** a feed goes stale after 30 s without data; see [Feed Validity](../../architecture/feed-validity.md).
 
 ## Simulation

@@ -39,12 +39,12 @@ use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use apache_avro::{Codec, Schema, types::Value};
 use dotenvy::dotenv;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, stream};
 use monte_core::Side;
 use monte_venues::extended::{self, MarketDefinition, MarketKind};
 use serde::Deserialize;
 use std::path::PathBuf;
-use tokio::time::{Duration, Instant, interval, sleep_until};
+use tokio::time::{Duration, Instant, interval, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::{
     Message,
     client::IntoClientRequest,
@@ -53,6 +53,11 @@ use tokio_tungstenite::tungstenite::{
 
 const VENUE_LABEL: &str = "Extended";
 const EXTENDED_DATA_DIR_NAME: &str = "extended";
+/// How long one attempt to open a stream may take. No ping is answered before
+/// all streams are open, and Extended closes a stream after 16 s without an
+/// answer, so a stalled attempt and its retry must fit well within that.
+const CONNECT_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
+const CONNECT_ATTEMPTS: usize = 2;
 
 use crate::extended_merger::{ExtendedBookMerger, MergeOutcome};
 
@@ -197,6 +202,31 @@ struct App {
     markets: Vec<MarketRuntime>,
 }
 
+/// Open the stream at `url`, trying again if an attempt stalls. Also returns
+/// when the successful attempt started, in Unix milliseconds.
+async fn open_stream(url: &str) -> Result<(i64, RecorderWebSocket, ReceiveClock)> {
+    for attempt in 1..=CONNECT_ATTEMPTS {
+        let mut req = url
+            .into_client_request()
+            .with_context(|| format!("build WS request for {url}"))?;
+        req.headers_mut().insert(
+            HeaderName::from_static("user-agent"),
+            HeaderValue::from_static(extended::USER_AGENT),
+        );
+        let connect_time_ms = now_timestamp_ns()? / 1_000_000;
+        match timeout(CONNECT_LIMIT, connect_websocket(req)).await {
+            Ok(opened) => {
+                let (ws, clock) = opened.with_context(|| format!("connect Extended WS {url}"))?;
+                return Ok((connect_time_ms, ws, clock));
+            }
+            Err(_) => eprintln!(
+                "Extended WS {url} not open after {CONNECT_LIMIT:?} (attempt {attempt}/{CONNECT_ATTEMPTS})"
+            ),
+        }
+    }
+    bail!("connect Extended WS {url}: timed out {CONNECT_ATTEMPTS} times")
+}
+
 impl App {
     fn from_config(config: Config, schema: &'static Schema) -> Result<Self> {
         let recording_start_ns = now_timestamp_ns()?;
@@ -254,32 +284,34 @@ impl App {
 
     async fn run_loop(&mut self) -> Result<()> {
         let mut shutdown = ShutdownSignal::new()?;
-        let mut conns = Vec::with_capacity(self.markets.len() * 3);
-        for (market_idx, market) in self.markets.iter_mut().enumerate() {
+        let mut opening = Vec::with_capacity(self.markets.len() * 3);
+        for (market_idx, market) in self.markets.iter().enumerate() {
             for kind in [StreamKind::FullBook, StreamKind::Bbo, StreamKind::Trades] {
-                if kind == StreamKind::Trades {
-                    market.connect_time_ms = now_timestamp_ns()? / 1_000_000;
-                }
                 let url = kind.url(&self.ws_url, &market.definition.market_name);
-                let mut req = url
-                    .as_str()
-                    .into_client_request()
-                    .with_context(|| format!("build WS request for {url}"))?;
-                req.headers_mut().insert(
-                    HeaderName::from_static("user-agent"),
-                    HeaderValue::from_static(extended::USER_AGENT),
-                );
-                let (ws, clock) = connect_websocket(req)
-                    .await
-                    .with_context(|| format!("connect Extended WS {url}"))?;
-                conns.push(StreamConn {
-                    market_idx,
-                    kind,
-                    ws,
-                    clock,
-                    last_rx: Instant::now(),
+                opening.push(async move {
+                    let (connect_time_ms, ws, clock) = open_stream(&url).await?;
+                    let conn = StreamConn {
+                        market_idx,
+                        kind,
+                        ws,
+                        clock,
+                        last_rx: Instant::now(),
+                    };
+                    Ok::<_, anyhow::Error>((connect_time_ms, conn))
                 });
             }
+        }
+        // Opened together to finish before Extended closes the first ones; see
+        // `CONNECT_LIMIT`.
+        const MAX_CONNECTING: usize = 16;
+        let mut opening = stream::iter(opening).buffer_unordered(MAX_CONNECTING);
+        let mut conns = Vec::with_capacity(self.markets.len() * 3);
+        while let Some(opened) = opening.next().await {
+            let (connect_time_ms, conn) = opened?;
+            if conn.kind == StreamKind::Trades {
+                self.markets[conn.market_idx].connect_time_ms = connect_time_ms;
+            }
+            conns.push(conn);
         }
 
         let stop_at = self.run_seconds.map(|d| Instant::now() + d);
@@ -929,6 +961,87 @@ mod tests {
             m.apply_bbo_snapshot(1, 1120, Some(lvl(100.0, 2.0)), Some(lvl(101.0, 1.0))),
             MergeOutcome::None
         );
+    }
+
+    /// Run a two-market recorder against `ws_url` until its six streams are open.
+    fn open_six_streams(runtime: &tokio::runtime::Runtime, ws_url: String, test_name: &str) {
+        let market = |base: &str| {
+            serde_json::from_value(serde_json::json!({
+                "schema_version": extended::DEFINITION_SCHEMA_VERSION,
+                "instrument": format!("EXTENDED.{base}USDCP"),
+                "market_name": format!("{base}-USD"), "kind": "perp", "base": base,
+                "quote": "USDC", "asset_precision": 5, "collateral_precision": 6,
+                "size_step": "0.00001", "price_tick": "1", "min_order_size": "0.0001"
+            }))
+            .unwrap()
+        };
+        crate::test_env::with_recorder_env::<serde_json::Value>(
+            test_name,
+            &[],
+            &[],
+            |root| {
+                let config = Config {
+                    ws_url,
+                    data_dir: root.join("extended"),
+                    segment_duration: crate::test_env::ONE_SEGMENT,
+                    avro_codec: AvroCodecChoice::Null,
+                    run_seconds: Some(Duration::ZERO),
+                    markets: vec![market("BTC"), market("ETH")],
+                };
+                let schema = Schema::parse_str(include_str!("../schemas/extended_market_event.avsc"));
+                let schema = Box::leak(Box::new(schema.unwrap()));
+                let app = App::from_config(config, schema).unwrap();
+                crate::test_env::run_until_done(runtime, || app.run()).unwrap();
+            },
+        );
+    }
+
+    #[test]
+    fn a_slow_handshake_does_not_hold_up_the_other_streams() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let ws_url = runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                // Answers no handshake before all six streams have asked.
+                let mut asking = Vec::new();
+                while asking.len() < 6 {
+                    asking.push(listener.accept().await.unwrap().0);
+                }
+                let mut open = Vec::new();
+                for stream in asking {
+                    open.push(tokio_tungstenite::accept_async(stream).await.unwrap());
+                }
+                std::future::pending::<()>().await;
+            });
+            url
+        });
+        open_six_streams(&runtime, ws_url, "extended_streams_open_together");
+    }
+
+    #[test]
+    fn a_stalled_handshake_is_tried_again() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (ws_url, accepted) = runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}", listener.local_addr().unwrap());
+            let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = accepted.clone();
+            tokio::spawn(async move {
+                // Never answers the first connection, and answers every other.
+                let _stalled = listener.accept().await.unwrap();
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut open = Vec::new();
+                loop {
+                    let stream = listener.accept().await.unwrap().0;
+                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    open.push(tokio_tungstenite::accept_async(stream).await.unwrap());
+                }
+            });
+            (url, accepted)
+        });
+        open_six_streams(&runtime, ws_url, "extended_stalled_handshake");
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 7);
     }
 
     #[test]
