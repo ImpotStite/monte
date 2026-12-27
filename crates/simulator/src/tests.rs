@@ -5710,6 +5710,63 @@ fn pendle_lob_taker_pays_the_annual_fee_for_the_time_left() {
     assert!((fee - expected).abs() < 1e-9, "{fee} {expected}");
 }
 
+/// The purchase a taker made on Monad on 24 December 2026: 518.459262 YT for
+/// 1.934734 USDat and a fee of 0.057666.
+#[test]
+fn pendle_lob_taker_fill_settles_in_whole_token_units() {
+    let inst = "PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8";
+    let mut config = OrderBookExchangeSimulatorConfig::new(0, 0);
+    config.taker_fee_per_year_bps = Some(20.159_293_506_563_09);
+    let mut sim = OrderBookExchangeSimulator::new(inst, config);
+    let t = 1_798_128_840_000_000_000;
+    let years = (1_799_884_800 - 1_798_128_840) as f64 / (365.0 * 86_400.0);
+    let ask = -libm::expm1(-0.067_144_497_629_330_39 * years);
+    let quantity = 518.459_262;
+    // The quantity tells the simulator that the market has 6 decimals.
+    sim.on_book_snapshot(&BookSnapshot {
+        instrument: InstrumentId::from(inst),
+        timestamp: t,
+        bids: vec![monte_core::BookLevel::new(0.0036, 5_000.0).into()],
+        asks: vec![monte_core::BookLevel::new(ask, quantity).into()],
+        curves: None,
+    });
+    sim.submit(SubmitOrderRequest {
+        timestamp: t,
+        internal_order_id: InternalOrderId::from("buy"),
+        actor_id: ActorId::from("Aggressor:a"),
+        instrument: InstrumentId::from(inst),
+        side: Side::Buy,
+        order_type: OrderType::Ioc,
+        time_in_force: TimeInForce::Ioc,
+        price: ask,
+        quantity,
+        post_only: false,
+        reference_price: None,
+    })
+    .unwrap();
+    sim.advance_to(t);
+    let events = sim.poll_order_events();
+    let fills: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            OrderEvent::Filled {
+                price,
+                quantity,
+                fee_quote,
+                ..
+            } => Some((*price, *quantity, *fee_quote)),
+            _ => None,
+        })
+        .collect();
+    let [(price, filled, fee)] = fills[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(filled, quantity);
+    let paid_units = price * filled * 1e6;
+    assert!((paid_units - 1_934_734.0).abs() < 1e-4, "{paid_units}");
+    assert!((fee * 1e6 - 57_666.0).abs() < 1e-4, "{fee}");
+}
+
 #[test]
 fn pendle_lob_cached_snapshot_does_not_replenish_consumed_liquidity() {
     let inst = "PENDLELOB.143.PT_USDAT_14JAN2027_88C5D8";
