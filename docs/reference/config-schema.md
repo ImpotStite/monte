@@ -483,7 +483,7 @@ in between.
 
 Recorded ticks are read from:
 
-- `tick_size`: ATLAS, Aster (read from its definition, though unused for now because Aster cannot be simulated yet), Based, Binance, Bitget, Bullet (read from its definition, though unused for now because Bullet cannot be simulated yet), Bybit, EdgeX, Kraken, OKX, Ondo
+- `tick_size`: ATLAS, Aster (read from its definition, though unused for now because Aster cannot be simulated yet), Based, Binance, Bitget, Bullet (read from its definition, though unused for now because Bullet cannot be simulated yet), Bybit, Crypto.com, EdgeX, Gate, Kraken, KuCoin, OKX, Ondo
 - `price_tick`: Extended, Phoenix, QFEX, Travix
 - `quote_increment`: Coinbase
 - `10^-price_decimals`: Lighter
@@ -492,11 +492,10 @@ Recorded ticks are read from:
 - `tick_size / 10^price_decimals`: Aftermath Perps
 
 Venues without a single fixed recorded tick here fall back to
-`default_tick_size` with a warning when `tick_sizes` is unset: Hyperliquid
-(price-level-dependent grid), Polymarket (tick can change mid-recording),
-Kalshi (multiple price-range steps), Uniswap and other AMMs, Crystal, Kuru v1
-(no fixed tick in recorded definitions), and Gate, Crypto.com, KuCoin, Upbit
-(not in the recorded-rules table).
+`default_tick_size` with a warning when `tick_sizes` is unset: Hyperliquid and
+Upbit (price-level-dependent grid), Polymarket (tick can change mid-recording),
+Kalshi (multiple price-range steps), and Uniswap and other AMMs, Crystal, Kuru
+v1 (no fixed tick in recorded definitions).
 
 ### Gas
 

@@ -2827,7 +2827,29 @@ mod tests {
         let p = write_tick_spec(&dir, &md, "KURU2.MONUSDC", &[], 10, 90, Some(5e-7));
         assert!(SimulationSpec::from_path(&p).is_err());
 
-        // 4. Signal-only instrument with no tick does not stop or alter simulated tick.
+        // 4. Gate, Crypto.com and KuCoin: one stream per category, or one for both.
+        for (instrument, dir_name) in [
+            ("GATE.BTCUSDT", "gate/spot/events/BTC_USDT"),
+            ("GATE.BTCUSDTP", "gate/perp/events/BTC_USDT"),
+            ("CDC.BTCUSD", "cdc/events/BTC_USD"),
+            ("CDC.BTCUSDP", "cdc/events/BTCUSD-PERP"),
+            ("KUCOIN.BTCUSDT", "kucoin/spot/events/BTC-USDT"),
+            ("KUCOIN.BTCUSDTP", "kucoin/perp/events/XBTUSDTM"),
+        ] {
+            write_test_avro_with_def(
+                &md.join(dir_name).join("1970/01/01/1_100.avro"),
+                &serde_json::json!({"instrument": instrument, "tick_size": "0.1"}),
+            );
+            let p = write_tick_spec(&dir, &md, instrument, &[], 10, 90, None);
+            let spec = SimulationSpec::from_path(&p).unwrap();
+            assert_eq!(
+                spec.tick_sizes.get(&InstrumentId::from(instrument)),
+                Some(&0.1),
+                "{instrument}"
+            );
+        }
+
+        // 5. Signal-only instrument with no tick does not stop or alter simulated tick.
         let p = write_tick_spec(
             &dir,
             &md,
