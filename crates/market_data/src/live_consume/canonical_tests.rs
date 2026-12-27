@@ -669,6 +669,87 @@ fn atlas_source_sequence_trade_id_and_venue_time_match_across_canonical_and_serd
     assert!(parse_venue_envelope_in_two_passes(&dup).is_err());
 }
 
+/// A trade with a venue time beside deltas stays on the hand-read path, for
+/// venues with a trade type of their own too, and any spelling of a whole
+/// update gives what serde gives.
+#[test]
+fn whole_trades_and_the_deltas_beside_them_are_read_by_hand() {
+    use monte_feed::{BybitTradeUpdate, MarketDataUpdate, PublicTradeUpdate, TradeUpdate};
+    let delta = r#"{"price":1.0,"qty_after":2.0,"side":"buy","type":"BookDelta"}"#;
+    let entry = |update: &MarketDataUpdate| {
+        format!(
+            r#"{{"type":"MarketDataUpdate","update":{}}}"#,
+            serde_json::to_string(update).unwrap()
+        )
+    };
+    let reads = |entry: &str| {
+        let alone = hand_read_matches_serde(&envelope(entry));
+        for updates in [
+            format!("{entry},{delta}"),
+            format!("{delta},{entry}"),
+            format!("{delta},{entry},{entry},{delta},{delta}"),
+        ] {
+            assert_eq!(hand_read_matches_serde(&envelope(&updates)), alone, "{updates}");
+        }
+        alone
+    };
+    let trade = |side| TradeUpdate::new(11, side, 61174.9, 0.001);
+    let mut plain = Vec::new();
+    for instrument in ["GATE.BTCUSDTP", "DATABENTO.X", "XNAS.DBMBO.AAPL", "NOWHERE.X"] {
+        for side in [monte_core::Side::Buy, monte_core::Side::Sell] {
+            let mut update = MarketDataUpdate::trade_update(instrument, trade(side));
+            assert!(reads(&entry(&update)));
+            update.header.venue_timestamp_ns = Some(10);
+            assert!(reads(&entry(&update)));
+            plain.push(entry(&update));
+            update.header.source_sequence = Some(5);
+            assert!(reads(&entry(&update)));
+        }
+    }
+    let mut bybit = MarketDataUpdate::public_trade_update(
+        "BYBIT.BTCUSDTP",
+        PublicTradeUpdate::Bybit(BybitTradeUpdate {
+            trade_update: trade(monte_core::Side::Buy),
+            block_trade: None,
+            rpi: Some(true),
+        }),
+    );
+    bybit.header.venue_timestamp_ns = Some(10);
+    assert!(reads(&entry(&bybit)));
+
+    let plain = &plain[0];
+    let edit = |from: &str, to: &str| {
+        let edited = plain.replacen(from, to, 1);
+        assert_ne!(&edited, plain);
+        edited
+    };
+    // Serde reads these in place.
+    for entry in [
+        edit(r#""price":61174.9"#, r#""price":-1.0"#),
+        edit(r#""price":61174.9"#, r#""price":1e23"#),
+        edit(r#""timestamp":11"#, r#""timestamp":12"#),
+        edit(r#""source_exchange":"Gate""#, r#""source_exchange":"Okx""#),
+        edit(r#""venue_timestamp_ns":10"#, r#""venue_timestamp_ns":null"#),
+        edit(r#""venue_timestamp_ns":10"#, r#""venue_timestamp_ns":10,"later":[1]"#),
+        edit(r#""price":61174.9"#, r#""price": 61174.9"#),
+    ] {
+        assert!(reads(&entry), "{entry}");
+    }
+    // These leave the envelope to serde, which rejects some.
+    for entry in [
+        edit(r#""timestamp_ns":11"#, r#""timestamp_ns":-11"#),
+        edit(r#""timestamp_ns":11"#, r#""timestamp_ns":011"#),
+        edit(r#""source_exchange":"Gate""#, r#""source_exchange":"Gone""#),
+        edit(r#""side":"buy""#, r#""side":"middle""#),
+        edit("}}}}}", "}}}}"),
+        edit("}}}}}", "}}}}}}"),
+        edit("}}}}}", r#"}}}},"extra":1}"#),
+        edit("}}}}}", "}}}} }"),
+    ] {
+        assert!(!reads(&entry), "{entry}");
+    }
+}
+
 #[test]
 fn trade_batches_are_ordered_independently_and_legacy_streams_are_untouched() {
     use monte_engine::{MarketDataUpdatePayload, PublicTradeUpdate};

@@ -20,6 +20,10 @@
 //!   finite JSON number (see [`Reader::signed_number`]) or `null`
 //! - `{"message":M,"type":"Status"}`
 //! - `{"type":"RowBoundary"}`
+//! - `{"type":"MarketDataUpdate","update":U}`, a whole `MarketDataUpdate`. A
+//!   plain public trade with a venue time, which a flat `Trade` cannot carry,
+//!   is read by hand (see [`Reader::venue_time_trade`]). Serde reads any other
+//!   `U`, alone, so the updates beside it are still read by hand.
 //!
 //! where `S` is `"buy"` or `"sell"`, `T` is a printable ASCII string with no
 //! escapes or a number, `M` is a printable ASCII string with no escapes, `N`
@@ -33,6 +37,7 @@
 //! value.
 use super::wire::{FlatLevel, FlatUpdate, WireEnvelope, WireUpdate};
 use monte_core::Side;
+use monte_feed::{MarketDataUpdate, TradeUpdate};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -202,7 +207,8 @@ impl<'a> Reader<'a> {
     }
 
     /// Parse the entire canonical top-level envelope object in one pass without
-    /// copying header bytes or invoking `serde_json`. Any duplicate known key,
+    /// copying header bytes or invoking `serde_json` on anything but a whole
+    /// update ([`Self::whole_update`]). Any duplicate known key,
     /// escaped string, non-u64 timestamp, or whitespace returns `None` so the
     /// caller falls back to `serde_json`.
     fn envelope<const PREVIEW: bool>(&mut self) -> Option<WireEnvelope<Vec<WireUpdate>>> {
@@ -532,7 +538,7 @@ impl<'a> Reader<'a> {
     // Only the single tagged image written by minute_image_live. Validate
     // every level, preserving non-emptiness for the recovery state machine.
     fn recorder_preview(&mut self) -> Option<Vec<WireUpdate>> {
-        use monte_feed::{BookSnapshot, MarketDataUpdate, MarketUpdateHeader};
+        use monte_feed::{BookSnapshot, MarketUpdateHeader};
         self.eat(br#"[{"type":"MarketDataUpdate","update":{"header":"#)?;
         let start = self.at;
         self.skip_value(0)?;
@@ -580,12 +586,58 @@ impl<'a> Reader<'a> {
             return Some(updates);
         }
         loop {
-            updates.push(WireUpdate::Flat(self.update(exact_levels)?));
+            updates.push(match self.eat(br#"{"type":"MarketDataUpdate","update":"#) {
+                Some(()) => WireUpdate::Update(Box::new(self.whole_update()?)),
+                None => WireUpdate::Flat(self.update(exact_levels)?),
+            });
             if self.eat(b",").is_none() {
                 self.eat(b"]")?;
                 return Some(updates);
             }
         }
+    }
+
+    /// The rest of a `MarketDataUpdate` entry, from its `update` value on.
+    fn whole_update(&mut self) -> Option<MarketDataUpdate> {
+        let start = self.at;
+        if let Some(trade) = self.venue_time_trade() {
+            return Some(trade);
+        }
+        self.at = start;
+        let mut values = serde_json::Deserializer::from_slice(&self.bytes[start..]).into_iter();
+        let update = values.next()?.ok()?;
+        self.at += values.byte_offset();
+        self.eat(b"}")?;
+        Some(update)
+    }
+
+    /// A plain public trade with a venue time, as level-venue recorders write
+    /// it: no other optional header field, and no venue trade type.
+    fn venue_time_trade(&mut self) -> Option<MarketDataUpdate> {
+        self.eat(br#"{"header":{"timestamp_ns":"#)?;
+        let timestamp_ns = self.u64()?;
+        self.eat(br#","instrument":"#)?;
+        let instrument = std::str::from_utf8(self.string()?).ok()?;
+        self.eat(br#","source_exchange":"#)?;
+        let start = self.at;
+        self.string()?;
+        let source_exchange = serde_json::from_slice(&self.bytes[start..self.at]).ok()?;
+        self.eat(br#","source_event_type":{"Generic":"PublicTrade"},"venue_timestamp_ns":"#)?;
+        let venue_timestamp_ns = self.u64()?;
+        self.eat(br#"},"payload":{"PublicTrade":{"TradeUpdate":{"timestamp":"#)?;
+        let timestamp = self.u64()?;
+        let side = self.side()?;
+        self.eat(b",\"price\":")?;
+        let price = self.number()?;
+        self.eat(b",\"size\":")?;
+        let size = self.number()?;
+        self.eat(b"}}}}}")?;
+        let trade = TradeUpdate::new(timestamp, side, price, size);
+        let mut update = MarketDataUpdate::trade_update(instrument, trade);
+        update.header.timestamp_ns = timestamp_ns;
+        update.header.source_exchange = source_exchange;
+        update.header.venue_timestamp_ns = Some(venue_timestamp_ns);
+        Some(update)
     }
 
     fn update(&mut self, exact_levels: bool) -> Option<FlatUpdate> {

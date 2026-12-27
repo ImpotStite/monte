@@ -53,6 +53,62 @@ fn book_snapshot(levels_per_side: usize) -> Vec<u8> {
     .into_bytes()
 }
 
+/// Trades and one row's deltas from one socket read. A trade is flat, or
+/// whole when it has a venue time: plain, or with the venue's own trade type.
+fn trades_with_deltas(form: &str, trades: usize, deltas: usize) -> Vec<u8> {
+    use crate::live_publish::{LiveMarketDataUpdate, LiveSide};
+    use monte_feed::{BybitTradeUpdate, PublicTradeUpdate, TradeUpdate};
+    let (venue_ns, received_ns) = (1_797_999_999_990_000_000, 1_798_000_000_000_000_000);
+    let trade_update = TradeUpdate::new(received_ns as u64, Side::Buy, 60_000.1, 0.25);
+    let whole = |trade| {
+        let mut update = MarketDataUpdate::public_trade_update("BYBIT.BTCUSDTP", trade);
+        update.header.venue_timestamp_ns = Some(venue_ns as u64);
+        LiveMarketDataUpdate::Update(Box::new(update))
+    };
+    let trade = || match form {
+        "flat" => LiveMarketDataUpdate::Trade {
+            side: LiveSide::Buy,
+            price: 60_000.1,
+            quantity: 0.25,
+            trade_id: Some("123456789".to_owned()),
+        },
+        "plain" => whole(PublicTradeUpdate::TradeUpdate(trade_update)),
+        "venue" => whole(PublicTradeUpdate::Bybit(BybitTradeUpdate {
+            trade_update,
+            block_trade: Some(false),
+            rpi: Some(false),
+        })),
+        other => panic!("unknown trade form {other}"),
+    };
+    let delta = |n: usize| LiveMarketDataUpdate::BookDelta {
+        side: LiveSide::Buy,
+        price: 60_000.0 - n as f64 * 0.1,
+        qty_before: None,
+        qty_after: 1.5,
+        level: None,
+    };
+    encode_envelope(
+        LiveEnvelopeMeta::new("bybit", "BTCUSDTP", 7, "session-1", venue_ns, received_ns),
+        (0..trades).map(|_| trade()).chain((0..deltas).map(delta)).collect(),
+    )
+}
+
+/// What a trade costs in each form, alone and beside deltas. Run with
+/// `cargo test -p monte-market-data --release trade_form_parse_cost -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn trade_form_parse_cost() {
+    for (trades, deltas) in [(1, 0), (10, 0), (1, 50), (1, 400)] {
+        for form in ["flat", "plain", "venue"] {
+            let payload = trades_with_deltas(form, trades, deltas);
+            let parse = nanos_per(ITERATIONS / 5, || {
+                black_box(parse_market_data_envelope(black_box(&payload)).unwrap());
+            });
+            eprintln!("{trades} {form} trades, {deltas} deltas: {parse:.0} ns");
+        }
+    }
+}
+
 fn nanos_per(iterations: u32, mut run: impl FnMut()) -> f64 {
     for _ in 0..(iterations / 100).max(1) {
         run();
