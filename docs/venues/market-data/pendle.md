@@ -270,9 +270,14 @@ in the `accountingAsset`. The summary reports the total as
 
 - **[Merkl](https://app.merkl.xyz/protocols/pendle)**, which pays some of these
   rewards. Its APR for a `YT` is divided by the `YT` price, so use
-  `daily rewards / YT supply * 365` instead. In December 2026 it showed 354% for
-  `YT` earnAUSD on Monad, which is 2.3% by this measure. The same campaign can
-  also be in Pendle's API: count it once.
+  `daily rewards / YT supply / accountingAsset price * 365` instead, with the
+  rewards and the price in dollars. In December 2026 it showed 354% for `YT`
+  earnAUSD on Monad, which is 2.3% by this measure. The same campaign can also
+  be in Pendle's API: count it once.
+
+Do not skip the `accountingAsset` price unless it is about $1. If it is ETH at
+$3,000, a reward of $0.30 a year per `YT` is an `apr` of `0.30 / 3000 = 0.0001`.
+Entering `0.30` would pass the 0 to 1 check and count 3,000 times too much.
 
 **For a past period**, Pendle publishes most of what it paid, usually week by
 week, in
@@ -280,9 +285,10 @@ week, in
 Since mid-September 2026, each entry of a `campaign.json` names the market
 (`assetId`), who was paid (`position`: `PT`, `YT` or `LP`), the dates and the
 total (`sumAmount`, in the token's smallest unit). The rate is then
-`tokens paid * token price / PT or YT supply * 365 / days`. For example,
-3,292,900 MON at $0.00914 over 14 days, shared by 19.5 million `YT`, is 4.0% a
-year. The total is often fixed, so the rate falls as more `YT` is minted.
+`tokens paid * token price / PT or YT supply / accountingAsset price * 365 / days`,
+with both prices in dollars. For example, 3,292,900 MON at $0.00914 over 14 days,
+shared by 19.5 million `YT` whose `accountingAsset` is worth $1, is 4.0% a year.
+The total is often fixed, so the rate falls as more `YT` is minted.
 Rewards paid through Merkl are not in that repository.
 
 ## Recording and Development
