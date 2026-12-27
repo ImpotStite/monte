@@ -42,8 +42,8 @@ class SimulatorConfig:
     def __post_init__(self) -> None:
         if not isinstance(self.latency_model, LatencyModel):
             raise TypeError(
-                f"{self.instrument}: latency_model must be a ConstantReceive or ConstantVenue, "
-                f"not {self.latency_model!r}"
+                f"{self.instrument}: latency_model must be a ConstantReceive, ConstantVenue "
+                f"or RecordedVenue, not {self.latency_model!r}"
             )
         if self.level_queue_model is not None and self.level_queue_model not in (
             "power",

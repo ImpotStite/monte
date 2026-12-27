@@ -841,6 +841,11 @@ fn simulator_from_spec(
     for (instrument, gas) in &spec.gas {
         simulator = simulator.with_gas_limits(instrument.clone(), gas.limits())?;
     }
+    for configured in &spec.simulators {
+        if let Some(trace) = &configured.latency_trace {
+            simulator = simulator.with_latency_trace(&configured.instrument, trace.clone())?;
+        }
+    }
     Ok(simulator)
 }
 

@@ -518,7 +518,7 @@ lists the supported venues.
 
 An order takes time to reach the venue, and the reply takes time to come back.
 While a cancel is on its way, a trade can still fill the order.
-`latency_model` sets those delays, in whole milliseconds:
+`latency_model` sets those delays, in whole milliseconds unless noted:
 
 ```json
 "latency_model": {
@@ -531,19 +531,21 @@ While a cancel is on its way, a trade can still fill the order.
 
 | Field | Models | Meaning |
 | --- | --- | --- |
-| `type` | both | `"constant_receive"` or `"constant_venue"`, as below. |
-| `alo_submit_ms` | both | Delay for a new order with `post_only: true` (ALO, Add Liquidity Only). |
-| `non_alo_submit_ms` | both | Delay for any other new order, including an IOC (immediate-or-cancel). |
-| `cancel_ms` | both | Delay for a cancel. |
+| `type` | all | `"constant_receive"`, `"constant_venue"` or `"recorded_venue"`, as below. |
+| `alo_submit_ms` | both constant models | Delay for a new order with `post_only: true` (ALO, Add Liquidity Only). |
+| `non_alo_submit_ms` | both constant models | Delay for any other new order, including an IOC (immediate-or-cancel). |
+| `cancel_ms` | both constant models | Delay for a cancel. |
 | `fill_delta_vs_md_ms` | `"constant_receive"` | Time from the market data that causes a fill to the Strategy learning of the fill. Default `0`. |
 | `response_ms` | `"constant_venue"` | Time from the venue handling something to the Strategy receiving its response. |
+| `alo_submit`, `non_alo_submit`, `cancel`, `response` | `"recorded_venue"` | Recorded delays, each a list of `[departure_ns, latency_ns]` samples in time order. |
+| `fallback_alo_submit_ms`, `fallback_non_alo_submit_ms`, `fallback_cancel_ms`, `fallback_response_ms` | `"recorded_venue"` | Fixed delay for a list left out. Required for each one left out. |
 
-Every field but `fill_delta_vs_md_ms` is required for its model, so write `0`
-for no delay. Include any delay the venue adds on purpose (a speed bump); Monte
-doesn't add it. A modify takes the longer of the new order's delay and
-`cancel_ms`.
+In the constant models, every field but `fill_delta_vs_md_ms` is required, so
+write `0` for no delay. In every model, include any delay the venue adds on
+purpose (a speed bump); Monte doesn't add it. A modify takes the longer of the
+new order's delay and the cancel delay.
 
-The two models differ in the clock the simulator matches orders on:
+The models differ in the clock the simulator matches orders on:
 
 - **`"constant_receive"`** uses the time the recorder received each update. A
   delay runs from sending the request to the market data showing its effect. It
@@ -552,6 +554,10 @@ The two models differ in the clock the simulator matches orders on:
   sending the request to the venue stamping it. It needs a venue whose recordings
   have timestamps you can trust; see
   [Venue Time](../concepts/execution-and-simulator-semantics.md#venue-time).
+- **`"recorded_venue"`** also uses the venue's own timestamps, but replays
+  delays that vary over the run. Each list you give needs at least one sample
+  between `start_ns` and `end_ns`. See
+  [Recorded Latency](../concepts/execution-and-simulator-semantics.md#recorded-latency).
 
 **A negative `fill_delta_vs_md_ms`** means your fill report arrives before the
 public trade does. For `-50`, the simulator looks 50 ms ahead in the recording,

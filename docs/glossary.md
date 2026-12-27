@@ -284,13 +284,14 @@ Name each activity by what it does, and qualify it with **replay** or
     `strategy_simulation_replay`.
 - **Latency model** (`LatencyModel`): how long a simulated instrument's requests
   and responses take, and so which clock its exchange simulator matches on.
-  `ConstantReceive` or `ConstantVenue`; see
+  `ConstantReceive`, `ConstantVenue` or `RecordedVenue`; see
   [Latency Parameters](concepts/execution-and-simulator-semantics.md#latency-parameters).
 - **Receive time** and **venue time**: when the recorder received an update,
   and the venue's own time for the event, when its matching engine handled
   it or, for some venues' books, published it. Replay and live trading run
   on receive time. An exchange simulator can match on venue time
-  (the `ConstantVenue` latency model) when replay supplies venue timestamps. See
+  (the `ConstantVenue` and `RecordedVenue` latency models) when replay
+  supplies venue timestamps. See
   [Venue Time](concepts/execution-and-simulator-semantics.md#venue-time).
   - In code: `MarketUpdateHeader::venue_timestamp_ns`, read from an
     archived row's `timestampNs`.

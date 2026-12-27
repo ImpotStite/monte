@@ -1,5 +1,5 @@
 use crate::{
-    OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig, SimulatedFillLogRecord,
+    LatencyTrace, OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig, SimulatedFillLogRecord,
     SimulatedOrderLogRecord, SimulatorClock, SimulatorTimeline, supports_venue_time,
 };
 use monte_core::{InstrumentId, Timestamp};
@@ -8,7 +8,7 @@ use monte_execution::{
     BatchSendError, CancelOrderRequest, ExecutionError, ExecutionVenue, OrderEvent, OrderRequest,
     ReplaceOrderRequest, SubmitOrderRequest,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// The gas limit of each transaction a venue sends for one instrument's
 /// requests in one `send_batch`, for a venue whose transactions pay gas.
@@ -73,6 +73,23 @@ impl MultiInstrumentOrderBookExchangeSimulator {
             gas_limits: BTreeMap::new(),
             gas: BTreeMap::new(),
         })
+    }
+
+    /// Replay recorded latency for `instrument` in place of its config's fixed
+    /// values. The instrument must match on venue time.
+    pub fn with_latency_trace(
+        mut self,
+        instrument: &InstrumentId,
+        trace: Arc<LatencyTrace>,
+    ) -> Result<Self, ExecutionError> {
+        let simulator = self.simulator_for_mut(instrument)?;
+        if simulator.config().clock() != SimulatorClock::Venue {
+            return Err(ExecutionError::new(format!(
+                "recorded latency for instrument {instrument} requires venue time"
+            )));
+        }
+        simulator.set_latency_trace(trace);
+        Ok(self)
     }
 
     /// Meter the gas of `instrument`'s sends with `limits`.

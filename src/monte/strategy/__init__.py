@@ -1,7 +1,7 @@
 """Strategy and signal specification builders."""
 
 from .actors import Actor, Aggressor, Quoter
-from .latency_model import ConstantReceive, ConstantVenue, LatencyModel
+from .latency_model import ConstantReceive, ConstantVenue, LatencyModel, RecordedVenue
 from .projectors import GlobalPositionProjector, LinearProjector
 from .simulation import (
     SIMULATION_CSVS,
@@ -17,6 +17,7 @@ from .simulation import (
 from .strategies import Strategy, StrategyRun, TradingHours
 
 __all__ = [
+    "RecordedVenue",
     "SIMULATION_CSVS",
     "SUMMARY_JSON",
     "Actor",

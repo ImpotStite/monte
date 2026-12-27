@@ -29,6 +29,7 @@ from monte.strategy import (
     ConstantVenue,
     LinearProjector,
     Quoter,
+    RecordedVenue,
     SimulationCase,
     SIMULATION_CSVS,
     SimulationOutput,
@@ -256,11 +257,40 @@ class StrategySimulationTests(unittest.TestCase):
     def test_simulator_needs_a_latency_model(self) -> None:
         with self.assertRaisesRegex(TypeError, "latency_model"):
             SimulatorConfig("KURU2.MONUSDC")  # type: ignore[call-arg]
-        with self.assertRaisesRegex(TypeError, "must be a ConstantReceive or ConstantVenue"):
+        with self.assertRaisesRegex(TypeError, "must be a ConstantReceive, ConstantVenue or RecordedVenue"):
             SimulatorConfig("KURU2.MONUSDC", 400)  # type: ignore[arg-type]
         for name in ("submit_latency_ms", "cancel_latency_to_md_ms", "clock", "modify_latency_ms"):
             with self.assertRaisesRegex(TypeError, name):
                 SimulatorConfig("KURU2.MONUSDC", receive_latency(0), **{name: 0})
+
+    def test_recorded_latency_reads_csv_and_serializes(self) -> None:
+        fallbacks = {"fallback_alo_submit_ms": 0, "fallback_non_alo_submit_ms": 45}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "latency.csv"
+            path.write_text(
+                "leg,departure_ns,latency_ns\n"
+                "cancel,20,7\nresponse,10,3\ncancel,10,5\n"
+            )
+            model = RecordedVenue.from_csv(path, **fallbacks)
+            with self.assertRaisesRegex(ValueError, "no alo_submit samples, so set fallback_alo"):
+                RecordedVenue.from_csv(path)
+            path.write_text("leg,departure_ns,latency_ns\nmodify,20,7\n")
+            with self.assertRaisesRegex(ValueError, "2: leg must be one of .*'modify'"):
+                RecordedVenue.from_csv(path)
+            path.write_text("leg,latency_ns,departure_ns\ncancel,20,7\n")
+            with self.assertRaisesRegex(ValueError, "columns must be leg,departure_ns,latency_ns"):
+                RecordedVenue.from_csv(path)
+        self.assertEqual(
+            SimulatorConfig("BYBIT.BTCUSDTP", model).to_dict()["latency_model"],
+            {
+                "type": "recorded_venue",
+                "cancel": [[10, 5], [20, 7]],
+                "response": [[10, 3]],
+                **fallbacks,
+            },
+        )
+        with self.assertRaisesRegex(ValueError, "no samples; use ConstantVenue"):
+            RecordedVenue(**fallbacks, fallback_cancel_ms=0, fallback_response_ms=0)
 
     def test_raw_simulation_rejects_missing_cancel_latency(self) -> None:
         if shutil.which("cargo") is None and not os.environ.get("MONTE_STRATEGY_SIMULATION_BINARY"):
@@ -2592,6 +2622,85 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             for name in ("first", "second"):
                 self.assertEqual((root / f"{name}.csv").read_bytes(), (root / "single.csv").read_bytes())
+
+    def test_recorded_latency_replaces_fixed_latency_on_recorded_data(self) -> None:
+        """A trace of the fixed latencies reproduces the venue-time fixture
+        exactly. The same trace with every leg slowed to 400 ms for five
+        seconds in the middle changes nothing before the spike starts, and
+        times each request sent during it by the trace.
+        """
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        ms = 1_000_000
+        fixture = self.FIXTURES / "simulations/bybit_btcusdtp_venue_time_2026-10-26_023020_023120"
+        config = json.loads((fixture / "simulation.json").read_text())
+        start, end = config["start_ns"], config["end_ns"]
+        spike = start + 30_000 * ms
+
+        def simulator(points: list[tuple[int, int | None]]) -> dict[str, Any]:
+            """Fallbacks far from the fixture's latencies, which the samples must
+            override. A point without a latency takes the fixture's."""
+            def leg(fixed: int) -> list[tuple[int, int]]:
+                return [(at, (fixed if value is None else value) * ms) for at, value in points]
+
+            return SimulatorConfig(
+                "BYBIT.BTCUSDTP",
+                RecordedVenue(
+                    alo_submit=leg(45),
+                    non_alo_submit=leg(45),
+                    cancel=leg(45),
+                    response=leg(5),
+                    fallback_alo_submit_ms=900,
+                    fallback_non_alo_submit_ms=900,
+                    fallback_cancel_ms=900,
+                    fallback_response_ms=900,
+                ),
+            ).to_dict()
+
+        constant = {**config, "simulator": simulator([(start, None), (end, None)])}
+        with self.run_simulation_fixture(fixture, constant, cargo) as (tmp_path, _):
+            self.assert_simulation_csvs(tmp_path, fixture)
+
+        spiked = {**config, "simulator": simulator([
+            (start, None), (spike - 1, None), (spike, 400), (spike + 5_000 * ms, 400),
+            (spike + 5_000 * ms + 1, None), (end, None),
+        ])}
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            spiked["market_data_root"] = str(self.FIXTURES / "market_data")
+            spiked["output"] = {f"{name}_csv": str(root / f"{name}.csv") for name in SIMULATION_CSVS}
+            (root / "simulation.json").write_text(json.dumps(spiked))
+            shutil.copyfile(fixture / "strategy.json", root / "strategy.json")
+            completed = run_strategy_simulation_binary(
+                root / "simulation.json", self.REPO_ROOT, cargo=cargo
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+
+            def rows(directory: Path, name: str) -> list[dict[str, str]]:
+                with open(directory / f"{name}.csv", newline="") as file:
+                    return list(csv.DictReader(file))
+
+            def before_spike(directory: Path, name: str) -> list[dict[str, str]]:
+                return [row for row in rows(directory, name) if int(row["timestamp"]) < spike]
+
+            for name in ("actions", "responses", "fills"):
+                self.assertEqual(before_spike(root, name), before_spike(fixture, name))
+            self.assertGreater(len(before_spike(root, "actions")), 0)
+
+            sent = {
+                row["internal_order_id"]: int(row["timestamp"])
+                for row in rows(root, "actions")
+                if row["action_type"] == "submit"
+                and spike <= int(row["timestamp"]) < spike + 4_000 * ms
+            }
+            round_trips = {
+                int(row["timestamp"]) - sent[row["internal_order_id"]]
+                for row in rows(root, "responses")
+                if row["response_type"] == "accepted" and row["internal_order_id"] in sent
+            }
+            # 400 ms to the venue and 400 ms back.
+            self.assertEqual(round_trips, {800 * ms})
 
     def test_batch_prices_follow_warmup_before_first_active_clock(self) -> None:
         """A clock at start sees a wide book. The first active packet restores

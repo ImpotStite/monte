@@ -1,4 +1,5 @@
 mod delayed_trade_reference;
+mod latency_trace;
 mod matching_clocks;
 mod shuffled_trades;
 
@@ -6449,9 +6450,10 @@ fn a_faster_alo_modify_waits_for_its_non_alo_parent() {
 
 #[test]
 fn modify_uses_the_slower_of_submit_and_cancel() {
-    let config = explicit_latencies(3, 50, 10);
-    assert_eq!(config.modify_latency_ns(true), 10 * MS);
-    assert_eq!(config.modify_latency_ns(false), 50 * MS);
+    let simulator =
+        OrderBookExchangeSimulator::new("BYBIT.BTCUSDTP", explicit_latencies(3, 50, 10));
+    assert_eq!(simulator.modify_arrival(0, true), 10 * MS);
+    assert_eq!(simulator.modify_arrival(0, false), 50 * MS);
 }
 
 #[test]

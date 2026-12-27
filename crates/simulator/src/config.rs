@@ -81,7 +81,8 @@ pub struct RequestLatency {
 }
 
 /// How long messages between the strategy and the venue take, and so which
-/// clock the simulator matches on.
+/// clock the simulator matches on. On venue time, a
+/// [`LatencyTrace`](crate::LatencyTrace) can replace the constants of any leg.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LatencyModel {
     /// Match on [`SimulatorClock::Receive`]. Each request takes a fixed time to
@@ -349,11 +350,6 @@ impl OrderBookExchangeSimulatorConfig {
             .request()
             .cancel_ms
             .saturating_mul(NS_PER_MS)
-    }
-
-    pub(crate) fn modify_latency_ns(self, post_only: bool) -> Timestamp {
-        self.submit_latency_ns(post_only)
-            .max(self.cancel_latency_ns())
     }
 
     fn fill_delta_vs_md_ms(self) -> i64 {

@@ -10,8 +10,9 @@ use monte_market_data::replay::{
     size_units_for_step,
 };
 use monte_simulator::{
-    KrakenFuturesRules, LatencyModel, LighterAccountType, OrderBookExchangeSimulator,
-    OrderBookExchangeSimulatorConfig, RequestLatency, SimulatorClock, supports_venue_time,
+    KrakenFuturesRules, LatencyLeg, LatencyModel, LatencySample, LatencyTrace, LighterAccountType,
+    OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig, RequestLatency, SimulatorClock,
+    supports_venue_time,
 };
 use monte_strategy::OrderSizeRules;
 use monte_venues::fees::{
@@ -24,6 +25,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 #[derive(Clone, Debug, Deserialize)]
@@ -427,6 +429,9 @@ impl SimulationSpec {
                 simulator.instrument
             );
         }
+        for simulator in &self.simulators {
+            simulator.validate_latency_trace(self.start_ns, self.end_ns)?;
+        }
         if let Some(simulator) = self.simulators.iter().find(|simulator| {
             simulator.order_entry_mode == OrderEntryMode::SplitMakerTaker
                 && (SourceExchange::from_instrument(&simulator.instrument)
@@ -613,11 +618,39 @@ pub(crate) struct SimulatorSpec {
     pub(crate) timing: OrderBookExchangeSimulatorConfig,
     pub(crate) account_type: Option<AccountTypeSpec>,
     pub(crate) order_entry_mode: OrderEntryMode,
+    /// Recorded latency, in place of `timing`'s for the legs it samples.
+    pub(crate) latency_trace: Option<Arc<LatencyTrace>>,
 }
+
+impl SimulatorSpec {
+    /// A leg with no sample in the run would be timed by one sample from
+    /// outside it throughout, as a trace of another session would be.
+    fn validate_latency_trace(&self, start_ns: Timestamp, end_ns: Timestamp) -> Result<()> {
+        let Some(trace) = &self.latency_trace else {
+            return Ok(());
+        };
+        for leg in LatencyLeg::ALL {
+            if let Some((first, last)) = trace.span(leg)
+                && !trace.covers(leg, start_ns, end_ns)
+            {
+                bail!(
+                    "latency_model.{} on {} has no sample from start_ns {start_ns} to end_ns \
+                     {end_ns}; its samples run from {first} to {last}",
+                    leg.name(),
+                    self.instrument
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A leg's samples as `[departure ns, latency ns]`.
+type LatencySamples = Vec<(Timestamp, Timestamp)>;
 
 /// See `monte_simulator::LatencyModel`. Every latency is required, so that a
 /// zero is always a choice.
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum LatencyModelSpec {
     ConstantReceive {
@@ -633,37 +666,112 @@ enum LatencyModelSpec {
         cancel_ms: u64,
         response_ms: u64,
     },
+    /// Recorded latency on venue time. A leg without samples needs a fallback.
+    RecordedVenue {
+        #[serde(default)]
+        alo_submit: LatencySamples,
+        #[serde(default)]
+        non_alo_submit: LatencySamples,
+        #[serde(default)]
+        cancel: LatencySamples,
+        #[serde(default)]
+        response: LatencySamples,
+        fallback_alo_submit_ms: Option<u64>,
+        fallback_non_alo_submit_ms: Option<u64>,
+        fallback_cancel_ms: Option<u64>,
+        fallback_response_ms: Option<u64>,
+    },
 }
 
-impl From<LatencyModelSpec> for LatencyModel {
-    fn from(spec: LatencyModelSpec) -> Self {
-        match spec {
-            LatencyModelSpec::ConstantReceive {
+impl LatencyModelSpec {
+    /// The constant latencies, and the recorded ones that replace them.
+    fn into_parts(self) -> Result<(LatencyModel, Option<LatencyTrace>), String> {
+        match self {
+            Self::ConstantReceive {
                 alo_submit_ms,
                 non_alo_submit_ms,
                 cancel_ms,
                 fill_delta_vs_md_ms,
-            } => Self::ConstantReceive {
-                request: RequestLatency {
-                    alo_submit_ms,
-                    non_alo_submit_ms,
-                    cancel_ms,
+            } => Ok((
+                LatencyModel::ConstantReceive {
+                    request: RequestLatency {
+                        alo_submit_ms,
+                        non_alo_submit_ms,
+                        cancel_ms,
+                    },
+                    fill_delta_vs_md_ms,
                 },
-                fill_delta_vs_md_ms,
-            },
-            LatencyModelSpec::ConstantVenue {
+                None,
+            )),
+            Self::ConstantVenue {
                 alo_submit_ms,
                 non_alo_submit_ms,
                 cancel_ms,
                 response_ms,
-            } => Self::ConstantVenue {
-                request: RequestLatency {
-                    alo_submit_ms,
-                    non_alo_submit_ms,
-                    cancel_ms,
+            } => Ok((
+                LatencyModel::ConstantVenue {
+                    request: RequestLatency {
+                        alo_submit_ms,
+                        non_alo_submit_ms,
+                        cancel_ms,
+                    },
+                    response_ms,
                 },
-                response_ms,
-            },
+                None,
+            )),
+            Self::RecordedVenue {
+                alo_submit,
+                non_alo_submit,
+                cancel,
+                response,
+                fallback_alo_submit_ms,
+                fallback_non_alo_submit_ms,
+                fallback_cancel_ms,
+                fallback_response_ms,
+            } => {
+                let mut trace = LatencyTrace::default();
+                let mut leg = |leg: LatencyLeg, samples: LatencySamples, fallback: Option<u64>| {
+                    // A sampled leg never uses its constant.
+                    let constant_ms = match fallback {
+                        None if samples.is_empty() => {
+                            let name = leg.name();
+                            return Err(format!(
+                                "latency_model has no {name} samples, so it needs \
+                                 fallback_{name}_ms"
+                            ));
+                        }
+                        fallback => fallback.unwrap_or(0),
+                    };
+                    let samples = samples.into_iter().map(|(departed, latency_ns)| LatencySample {
+                        departed,
+                        latency_ns,
+                    });
+                    trace = std::mem::take(&mut trace)
+                        .with_leg(leg, samples)
+                        .map_err(|error| error.to_string())?;
+                    Ok(constant_ms)
+                };
+                let request = RequestLatency {
+                    alo_submit_ms: leg(LatencyLeg::AloSubmit, alo_submit, fallback_alo_submit_ms)?,
+                    non_alo_submit_ms: leg(
+                        LatencyLeg::NonAloSubmit,
+                        non_alo_submit,
+                        fallback_non_alo_submit_ms,
+                    )?,
+                    cancel_ms: leg(LatencyLeg::Cancel, cancel, fallback_cancel_ms)?,
+                };
+                let response_ms = leg(LatencyLeg::Response, response, fallback_response_ms)?;
+                if LatencyLeg::ALL.iter().all(|leg| trace.span(*leg).is_none()) {
+                    return Err("latency_model has no samples; use constant_venue".to_owned());
+                }
+                Ok((
+                    LatencyModel::ConstantVenue {
+                        request,
+                        response_ms,
+                    },
+                    Some(trace),
+                ))
+            }
         }
     }
 }
@@ -698,7 +806,11 @@ impl TryFrom<RawSimulatorSpec> for SimulatorSpec {
                 raw.instrument
             ));
         }
-        let timing = OrderBookExchangeSimulatorConfig::with_latency_model(raw.latency_model.into());
+        let (latency_model, latency_trace) = raw
+            .latency_model
+            .into_parts()
+            .map_err(|error| format!("{}: {error}", raw.instrument))?;
+        let timing = OrderBookExchangeSimulatorConfig::with_latency_model(latency_model);
         Ok(Self {
             instrument: raw.instrument,
             timing: OrderBookExchangeSimulatorConfig {
@@ -710,6 +822,7 @@ impl TryFrom<RawSimulatorSpec> for SimulatorSpec {
             },
             account_type: raw.account_type,
             order_entry_mode: raw.order_entry_mode,
+            latency_trace: latency_trace.map(Arc::new),
         })
     }
 }
@@ -1605,6 +1718,65 @@ mod tests {
                 venue_err.contains(&format!("cannot simulate {instrument} on venue time")),
                 "{venue_err}"
             );
+        }
+    }
+
+    #[test]
+    fn recorded_latency_needs_samples_in_the_run_or_a_fallback() {
+        // The run is from 1 to 2 ns.
+        let recorded = |legs: serde_json::Value| {
+            let mut model = legs;
+            model["type"] = "recorded_venue".into();
+            simulation_spec_timed("BYBIT.BTCUSDTP", &model.to_string(), "")
+        };
+        let fallbacks = |mut model: serde_json::Value| {
+            for leg in ["alo_submit", "non_alo_submit", "cancel", "response"] {
+                model[format!("fallback_{leg}_ms")] = 7.into();
+            }
+            model
+        };
+
+        let spec = recorded(serde_json::json!({
+            "alo_submit": [[1, 5]],
+            "cancel": [[0, 5], [2, 7]],
+            "fallback_non_alo_submit_ms": 45,
+            "fallback_response_ms": 3
+        }))
+        .unwrap();
+        let trace = spec.simulators[1].latency_trace.as_ref().unwrap();
+        assert_eq!(trace.span(LatencyLeg::Cancel), Some((0, 2)));
+        assert_eq!(trace.span(LatencyLeg::Response), None);
+        assert_eq!(
+            spec.simulators[1].timing.latency_model,
+            LatencyModel::ConstantVenue {
+                request: request_latency(0, 45, 0),
+                response_ms: 3
+            }
+        );
+        assert!(spec.simulators[0].latency_trace.is_none());
+
+        for (model, expected) in [
+            (
+                serde_json::json!({"cancel": [[1, 5]]}),
+                "no alo_submit samples, so it needs fallback_alo_submit_ms",
+            ),
+            (
+                serde_json::json!({
+                    "alo_submit": [[1, 5]], "non_alo_submit": [[1, 5]], "cancel": [[1, 5]]
+                }),
+                "no response samples, so it needs fallback_response_ms",
+            ),
+            (fallbacks(serde_json::json!({})), "has no samples; use constant_venue"),
+            (fallbacks(serde_json::json!({"cancel": [[2, 5], [1, 5]]})), "sorted by time"),
+            (fallbacks(serde_json::json!({"cancel": [[1, -5]]})), "failed to parse"),
+            (fallbacks(serde_json::json!({"modify": [[1, 5]]})), "failed to parse"),
+            (
+                fallbacks(serde_json::json!({"alo_submit": [[1, 5]], "cancel": [[3, 5]]})),
+                "latency_model.cancel on BYBIT.BTCUSDTP has no sample from start_ns 1 to end_ns 2",
+            ),
+        ] {
+            let error = format!("{:#}", recorded(model).unwrap_err());
+            assert!(error.contains(expected), "{error}");
         }
     }
 

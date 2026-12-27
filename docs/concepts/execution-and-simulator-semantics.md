@@ -109,28 +109,32 @@ SimulatorConfig(
 )
 ```
 
-There are two latency models. Each also sets the clock the simulator matches
+There are three latency models. Each also sets the clock the simulator matches
 orders on, so the choice affects fills as well as delays:
 
 | Model | JSON `type` | Matches on | A request's latency runs to |
 | --- | --- | --- | --- |
 | `ConstantReceive` | `"constant_receive"` | The time the recorder received each update | The market data showing its effect |
 | `ConstantVenue` | `"constant_venue"` | The [venue's own time](#venue-time), where the recording has it | The venue stamping it |
+| `RecordedVenue` | `"recorded_venue"` | The venue's own time | The venue stamping it, from [recorded samples](#recorded-latency) that vary over the run |
 
 Start with `ConstantReceive`, which works on every simulated venue. Use
 `ConstantVenue` when the recording has reliable venue timestamps and the delay
 from the venue to the recorder varies. [Venue Time](#venue-time) explains what
 to check first.
 
+Use `RecordedVenue` instead of `ConstantVenue` when you have
+[recorded latency](#recorded-latency) for the run.
+
 Measure each request latency from the Strategy sending the request. Use integer
-milliseconds. Every field but `fill_delta_vs_md_ms` is required, so use `0`
-explicitly for no latency.
+milliseconds. In the two constant models, every field but `fill_delta_vs_md_ms`
+is required, so use `0` explicitly for no latency.
 
 | Field | Model | Meaning |
 | --- | --- | --- |
-| `alo_submit_ms` | both | An ALO (Add Liquidity Only, `post_only: true`) submit. |
-| `non_alo_submit_ms` | both | Any other submit: an IOC (immediate-or-cancel), or a non-ALO GTC (good-til-canceled) even if it rests. |
-| `cancel_ms` | both | A cancel. |
+| `alo_submit_ms` | both constant models | An ALO (Add Liquidity Only, `post_only: true`) submit. |
+| `non_alo_submit_ms` | both constant models | Any other submit: an IOC (immediate-or-cancel), or a non-ALO GTC (good-til-canceled) even if it rests. |
+| `cancel_ms` | both constant models | A cancel. |
 | `fill_delta_vs_md_ms` | `ConstantReceive` | From the market data that causes a fill to the Strategy receiving the fill. Defaults to `0`, and may be negative. |
 | `response_ms` | `ConstantVenue` | From the venue stamping a response (an ack, reject, cancel response, or fill) to the Strategy receiving it. |
 
@@ -233,13 +237,72 @@ On Standard and Plus, add 300 ms to both non-ALO submits and cancels.
 `--live-sim` does not use `latency_model`, but its `--sim-config` files need
 [a similar change](../operations/live-strategies.md#moving-older-sim-config-files).
 
+### Recorded Latency
+
+A fixed latency treats every moment alike, but real latency often spikes when
+a market gets busy. That is also when a resting order is most likely to be
+filled at a price the Strategy was trying to leave. Suppose a Quoter sends a
+cancel and a trade reaches its price 50 ms later. At a fixed 20 ms the cancel
+wins. If the cancel took 80 ms at that moment, the order fills.
+
+`RecordedVenue` replays latency that varies over the run. It takes samples for
+any of four legs:
+
+| Leg | Sample time | Latency |
+| --- | --- | --- |
+| `alo_submit` | The Strategy sends a post-only submit | Until the venue stamps it |
+| `non_alo_submit` | The Strategy sends an IOC or other submit | Until the venue stamps it |
+| `cancel` | The Strategy sends a cancel | Until the venue stamps it |
+| `response` | The venue stamps an ack, reject, cancel response, or fill | Until the Strategy receives it |
+
+```python
+from pathlib import Path
+
+from monte.strategy import RecordedVenue, SimulatorConfig
+
+SimulatorConfig(
+    "BYBIT.BTCUSDTP",
+    RecordedVenue.from_csv(
+        Path("latency.csv"),
+        # This Strategy sends only post-only orders, so has no samples of others.
+        fallback_non_alo_submit_ms=45,
+    ),
+)
+```
+
+The CSV has one row per sample, with times and latencies in nanoseconds:
+
+```text
+leg,departure_ns,latency_ns
+alo_submit,1792981820000000000,45000000
+cancel,1792981820000000000,45000000
+cancel,1792981821000000000,80000000
+response,1792981820045000000,5000000
+```
+
+- **A leg without samples needs a fallback:** `fallback_alo_submit_ms`,
+  `fallback_non_alo_submit_ms`, `fallback_cancel_ms` or `fallback_response_ms`,
+  a fixed latency in milliseconds. A leg with samples ignores its fallback.
+- **Between samples, latency is interpolated.** Before the first sample and
+  after the last, the nearest one holds. A long gap between a fast and a slow
+  sample therefore replays as a gradual slowdown that may not have happened.
+- **A message never overtakes an earlier one of its leg.** If latency falls
+  from 100 ms to 5 ms within 10 ms, the later message arrives with the earlier
+  one. Messages that would arrive after that keep their own latency. Different
+  legs can pass each other, as with fixed latencies.
+- **Include speed bumps** in samples and fallbacks, as in every latency model.
+- **Each sampled leg needs a sample between `start_ns` and `end_ns`,** so
+  samples of another session are refused.
+- **Samples run to and from the venue's stamps.** Any offset between the host's
+  clock and the venue's is part of the latency, as for fixed values.
+
 ## Venue Time
 
 Most venues stamp each event when their matching engine handles it, then
 publish it, and the recorder receives it some time later. On receive time
 (`ConstantReceive`), a request's latency runs to the market data that shows its
 effect, so it carries the noise of the market data path too. On venue time
-(`ConstantVenue`), the simulator matches as the venue did:
+(`ConstantVenue` or `RecordedVenue`), the simulator matches as the venue did:
 
 - **The simulator matches on the venue's time.** Before the Strategy handles
   anything at time `t`, the simulator has applied every update the venue
@@ -251,7 +314,8 @@ effect, so it carries the noise of the market data path too. On venue time
   updates the venue stamped either side of it. The same goes for cancels and
   modifies. Our clock is taken to agree with the venue's, so any steady
   offset between them is part of the latency.
-- **Every response reaches the Strategy `response_ms` after the venue
+- **Every response reaches the Strategy `response_ms` (or its
+  [recorded latency](#recorded-latency)) after the venue
   stamps it.** A fill is stamped when the venue's trade was, so with a
   response latency shorter than the market data's delay the Strategy hears
   of its fill before the public trade, and can requote on a book that does
@@ -307,8 +371,8 @@ Rows without a venue time keep the clock moving rather than jumping it:
   of how trades are ordered against the book messages that show them were
   made in that order.
 
-You can use `ConstantVenue` for any instrument with a simulator fill model
-whose replay can supply `venue_timestamp_ns` on at least one stream
+You can use `ConstantVenue` or `RecordedVenue` for any instrument with a
+simulator fill model whose replay can supply `venue_timestamp_ns` on at least one stream
 (`monte_simulator::supports_venue_time`). This check applies to the feed,
 so even a recording with no timed updates can pass it. On-chain replay and
 HelloTrade supply no separate venue timestamps.
