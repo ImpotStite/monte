@@ -217,6 +217,14 @@ impl LookaheadNode {
         })
     }
 
+    /// The signal whose changes a `SignalLookahead` waits on.
+    pub(crate) fn clock_signal(&self) -> Option<&SignalId> {
+        match &self.condition {
+            LookaheadCondition::Signal { clock_signal, .. } => Some(clock_signal),
+            _ => None,
+        }
+    }
+
     /// The Signal whose later value this lookahead records.
     pub(crate) fn signal(&self) -> &SignalId {
         &self.signal

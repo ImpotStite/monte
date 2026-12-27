@@ -692,6 +692,14 @@ impl SignalSamplingProcess {
         self.profile.set_enabled(enabled);
     }
 
+    /// The signals whose notifications sampling reads. Every other signal's
+    /// value is read from its snapshot when a row is written.
+    pub(crate) fn notification_signals(&self) -> impl Iterator<Item = &SignalId> {
+        let clocks = self.lookaheads.iter().filter_map(LookaheadNode::clock_signal);
+        let impulses = self.samplers.iter().filter_map(SamplerNode::notification_signal);
+        clocks.chain(impulses)
+    }
+
     pub(crate) fn resolve_signal_indices(&mut self, engine: &MarketDataEngine) -> Result<()> {
         let signal_indices = self
             .signal_ids

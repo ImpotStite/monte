@@ -1,4 +1,6 @@
 use super::*;
+use monte_engine::BookSnapshot;
+use monte_feed::FeedBookLevel;
 use serde_json::json;
 
 fn fixture_root() -> PathBuf {
@@ -6,6 +8,10 @@ fn fixture_root() -> PathBuf {
 }
 
 fn config(instruments: &[&str]) -> SignalSamplingConfig {
+    SignalSamplingConfig::from_json(&config_json(instruments).to_string()).unwrap()
+}
+
+fn config_json(instruments: &[&str]) -> serde_json::Value {
     let mut signals = Vec::new();
     let mut lookaheads = Vec::new();
     let mut samplers =
@@ -31,11 +37,11 @@ fn config(instruments: &[&str]) -> SignalSamplingConfig {
         lookaheads.push(json!({"id": format!("TradeCountLookahead:{i}"), "type": "TradeCountLookahead", "signal": format!("BookField:{i}_bid_price"), "instrument": instrument, "length": 2}));
     }
     let outputs: Vec<_> = signals.iter().map(|signal| signal["id"].clone()).collect();
-    SignalSamplingConfig::from_json(&json!({
+    json!({
         "signals": signals, "output_signals": outputs, "samplers": samplers, "lookaheads": lookaheads,
         "feeds": instruments.iter().map(|instrument| json!({"instrument": instrument})).collect::<Vec<_>>(),
         "start_ts": "2026-06-29T01:00:00Z", "end_ts": "2026-06-29T01:01:00Z"
-    }).to_string()).unwrap()
+    })
 }
 
 fn unchunked_csv(config: SignalSamplingConfig) -> String {
@@ -91,6 +97,70 @@ fn chunks_preserve_books_signals_clocks_and_lookaheads_across_feeds() {
             );
         }
     }
+}
+
+#[test]
+fn only_signals_whose_notifications_are_read_notify_and_output_is_unchanged() {
+    let plain = config(&["KURU1.MONUSDC"]);
+    let mut run = HistoricalSignalSamplingRun::new(plain, Some(fixture_root())).unwrap();
+    assert_eq!(run.signal_sampling.notification_signals().count(), 0);
+    let seed = BookSnapshot::new(
+        1,
+        "KURU1.MONUSDC",
+        vec![FeedBookLevel::aggregate(1.0, 1.0)],
+        vec![FeedBookLevel::aggregate(2.0, 1.0)],
+    );
+    let cycle = run.market_data.on_book_snapshot(seed.clone());
+    assert!(cycle.signal_notifications().is_empty());
+
+    // Add both readers of notifications: a sampler that fires on one and a
+    // lookahead whose clock waits for one.
+    let with_readers = || {
+        let mut value = config_json(&["KURU1.MONUSDC"]);
+        value["samplers"].as_array_mut().unwrap().push(json!({
+            "id": "ImpulseSampler:trade", "type": "ImpulseSampler",
+            "input_signal": "TradeAttrImpulse:0",
+        }));
+        value["lookaheads"].as_array_mut().unwrap().push(json!({
+            "id": "SignalLookahead:bid", "type": "SignalLookahead",
+            "observation_signal": "BookField:0_ask_price",
+            "clock_signal": "BookField:0_bid_quantity",
+            "threshold_signal": "BookField:0_bid_price",
+        }));
+        let config = SignalSamplingConfig::from_json(&value.to_string()).unwrap();
+        HistoricalSignalSamplingRun::new(config, Some(fixture_root())).unwrap()
+    };
+    let cycle = with_readers().market_data.on_book_snapshot(seed);
+    let notified: Vec<_> = cycle
+        .signal_notifications()
+        .iter()
+        .map(|notification| notification.id.as_str())
+        .collect();
+    assert_eq!(notified, ["BookField:0_bid_quantity"]);
+
+    let sample = |mut run: HistoricalSignalSamplingRun| {
+        run.run_sampling_chunked(CONTINUOUS_REPLAY_WINDOW_NS, None)
+            .unwrap();
+        run.signal_sampling.to_csv()
+    };
+    let filtered = sample(with_readers());
+    let mut unfiltered = with_readers();
+    unfiltered
+        .market_data
+        .signal_graph
+        .swap_notification_filter(&mut None);
+    assert_eq!(filtered, sample(unfiltered));
+
+    let mut lines = filtered
+        .lines()
+        .map(|line| line.split(',').collect::<Vec<_>>());
+    let header = lines.next().unwrap();
+    let column = |name: &str| header.iter().position(|cell| *cell == name).unwrap();
+    let sampler = column("ImpulseSampler:trade");
+    let lookahead = column("SignalLookahead:bid");
+    let rows: Vec<_> = lines.collect();
+    assert!(rows.iter().any(|row| row[sampler] == "1"));
+    assert!(rows.iter().any(|row| !row[lookahead].is_empty()));
 }
 
 #[test]
