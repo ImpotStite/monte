@@ -21,22 +21,22 @@ than deeper prices. See `QueueModel::for_instrument` in
 | Venue | Book messages | Order | Book lead |
 | --- | --- | --- | --- |
 | ATLAS (spot, perpetual) | Real-time BBO and 50 ms depth changes | Mixed | 15 ms |
-| Based | Changes or partial images | Unmeasured | none (provisional) |
+| Based | Changes or partial images | Trades usually first | none (provisional) |
 | CDC | Changes every 10 ms | Trades first | none |
 | KuCoin | BBO and 10 ms changes | Spot trades first, futures mixed | none on spot, 10 ms on futures |
 | Travix | Changes | Unmeasured | none (provisional) |
 | Upbit | Top 30 images every ~100 ms | Mixed | 60 ms |
 | HelloTrade | Image of visible levels, every message | Trades first | none |
-| Binance (spot, perpetual) | Real-time BBO and 100 ms changes (image of 20 levels before 2026-10-28) | Book usually first | 10 ms |
+| Binance (spot, perpetual) | Real-time BBO and 100 ms changes (image of 20 levels before 2026-10-28) | Book first on spot, by market on perpetuals | 10 ms |
 | Bitget (spot, perpetual) | Real-time BBO and 20 ms changes | Mixed | 10 ms |
 | Bullet | Changes every 100 ms + ~8 s full snapshots | Trades first | none |
 | Bybit (spot, perpetual) | Changes every 20 ms | Trades first | none |
-| Coinbase | Changes | Book usually first | 100 ms |
-| Extended (spot, perpetual) | Changes (100 ms full + 10 ms BBO) | Mixed (7/9 trades first, 2/9 book first up to 3.2 ms) | 5 ms |
+| Coinbase | Changes | Trades usually first (book first in older recordings) | 100 ms |
+| Extended (spot, perpetual) | Changes (100 ms full + 10 ms BBO) | Mixed (83% trades first) | 5 ms |
 | Gate (spot, perpetual) | Changes every 20 ms | Mixed; book leads in bursts | 200 ms |
 | Hyperliquid (spot, perpetual) | Per-block BBO changes and 20-level snapshots | BBO can arrive first | 5 ms |
 | Hyperliquid (HIP-4 outcomes) | 20-level snapshots only | No per-block BBO | none |
-| [Kalshi](../../venues/market-data/kalshi.md) (Event, Perp) | Changes | Unmeasured | 5 ms provisional |
+| [Kalshi](../../venues/market-data/kalshi.md) (Event, Perp) | Changes | Book usually first on Perp, Event unmeasured | 5 ms, provisional on Event |
 | Kraken (spot) | Changes | Trades first | none |
 | Kraken Futures | Changes | Mixed, book leads by up to 52.314 ms | 53 ms |
 | Lighter | Changes (50 ms full + per-nonce BBO) | Book usually first | 15 ms |
@@ -103,8 +103,10 @@ a potential cancel match in that sample.
 
 ### Based
 
-The checked-in BTC perpetual recording contains no trades. The model assumes
-zero book lead pending measurement. Like Binance, Based starts in image mode
+In the Tokyo recordings of 2026-12-23 and 2026-12-26, 91% of 738 matched trades
+came first. Of the rest, 93% followed the book by under 5 ms and 99% by under
+10 ms. The model still assumes zero book lead, so it can count those late trades
+once as a cancel and again as a trade. Like Binance, Based starts in image mode
 for partial depth and switches to changes on the first diff.
 
 ### CDC
@@ -161,7 +163,11 @@ cancel risk came from the busiest hour, 14:00 UTC.
   `@bookTicker`. In one to four minutes of each of BTC, DOGE and LINK on
   2026-12-26, 1,445 of 1,629 matched perpetual trades and 88 of 120 spot trades
   came after the drop of their level, 99 in 100 of them within 4.3 ms.
-  The figures below predate it, when trades came first.
+  Larger recordings from 2026-12-23 and 2026-12-26 agree on spot and the BTC
+  perpetual, but trades came first on some other perpetuals, such as MON,
+  and on ETH on some days; see the
+  [December 2026 recheck](../../analysis/leading-trades.md#december-2026-recheck).
+  The figures below predate `@bookTicker`, when trades came first.
 - **Perpetual diff-depth: trades first.** A diff carries the exchange's
   transaction time, as trades do. In 7.8 hours of ETHUSDT perp on 2026-11-19
   from 13:30 UTC, no diff stamped after a trade arrived before it, out of
@@ -269,14 +275,22 @@ cancel risk came from the busiest hour, 14:00 UTC.
   2026-12-11: full book (`orderbooks/BTC-USD`, 100 ms) had lag p50 = 86 ms,
   p95 = 130 ms (1,461 bids / 4,512 asks); BBO (`orderbooks/BTC-USD?depth=1`,
   10 ms) had lag p50 = 76 ms, p95 = 76 ms.
-- **Trade-vs-book ordering (7-minute live `BTC-USD` recording, 9 seeded trades):**
-  7 of 9 matched trades arrived **before** the 10 ms BBO update that showed them
-  (+5.6 ms to +13.2 ms, median +8.9 ms), while 2 of 9 arrived **after** the
-  10 ms BBO update that already reflected them (-0.7 ms and -3.2 ms). Because
-  over 20% of trades arrive after the BBO tick, `trades_lead_the_book` is
-  `false` on the live Engine.
+- **Trade-vs-book ordering:** trades came first on 83% of 36,681 matched trades
+  in the Tokyo recordings of 2026-12-23 and 2026-12-26. `trades_lead_the_book`
+  is `false` on the live Engine, because subtracting trades barely improves the
+  book.
+- **The 5 ms lead is short.** It covers about 24% of the trades that came after
+  the book; 50 ms would cover 69% and 100 ms 86%. A longer lead also explains
+  more real cancels as trades, so it needs calibrating first. The 5 ms came from
+  nine trades on 2026-12-11.
 - **Book lead:** `5 ms` (`5_000_000` ns),
   [`crossing_spares_canceling`](level-venues.md#book-messages-that-cross-our-orders): `false`.
+
+### Kalshi
+
+In the Tokyo recordings of 2026-12-23 and 2026-12-26, the book showed about 75%
+of 43,195 matched BTC and ETH perpetual trades first, nearly always by under
+1 ms, so the **5 ms** lead covers them. Event markets have not been measured.
 
 ### Kraken (spot)
 
@@ -295,11 +309,17 @@ cancel risk came from the busiest hour, 14:00 UTC.
 
 ### Coinbase
 
-- **Book usually first.** 436 of 598 matched BTC-USD trades came after the
-  change that showed them: by 14 ms at the median, and under 90 ms for 99 in
-  100. In the older fixtures, 29% and 40% did in 70 seconds of BTC-USD and
-  ETH-USD.
-- **The other 162 trades** came first, their changes up to 600 ms after.
+- **Trades usually first** since the recorder took trades from Exchange
+  `matches`. In 16 Tokyo recordings per market from 2026-12-23 and 2026-12-26,
+  95% of matched BTC trades came first, 94% on ETH, 97% on SOL and 82% on MON.
+- **The 100 ms lead covers most late trades.** After allowing for chance matches,
+  about 4% of trades arrive after the book, within 200 ms. A 100 ms lead covers
+  74% of those and 150 ms 92%. In `fal` on 2026-12-15 and 12-17 it was 2–8%,
+  by market and day.
+- **Book usually first before that,** on Advanced Trade `market_trades`. 436 of
+  598 matched BTC-USD trades came after the change that showed them: by 14 ms at
+  the median, and under 90 ms for 99 in 100. The other 162 came first, their
+  changes up to 600 ms after.
 - **Book lead:** 100 ms.
 
 ### Gate (spot and perpetual)

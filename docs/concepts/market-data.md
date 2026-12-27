@@ -287,9 +287,9 @@ trade callback:
 
 | Applies | Venues | Why |
 | --- | --- | --- |
-| **On** | Bybit, CDC, HelloTrade, Kraken, OKX, QFEX | Measured over recorded data: trades reliably lead the matching book reduction. |
+| **On** | Bullet, Bybit, CDC, EdgeX, HelloTrade, Kraken, OKX, Ondo Perps, QFEX | Measured over recorded data: most trades arrive before the matching book reduction. |
 | **Sequence-gated** | ATLAS | `trades_lead_the_book_by_sequence`: applies a trade only when its `core:<seq>:<idx>` sequence exceeds the book's `updateId` and its venue timestamp exceeds the book's latest venue timestamp, cleaning leading trades without double-subtracting book-first or `bbo`-first fills. |
-| **Off** | Based, Binance, Bitget, Coinbase, Extended, Gate, Gum, Hyperliquid, KuCoin, Lighter, Polymarket, Travix, Upbit | Book leads trades (e.g. Binance, Hyperliquid, Gate, Gum, Lighter, Polymarket), leading-trade timing is inconsistent, or not yet measured. |
+| **Off** | Aster, Based, Binance, Bitget, Coinbase, Extended, Gate, Gum, Hyperliquid, Kalshi, Kraken Futures, KuCoin, Lighter, Pendle LOB, Phoenix, Polymarket, Travix, Upbit | The book often shows a trade first (e.g. Binance, Gum, Lighter, Polymarket), or trades lead but subtracting them made the best bid or ask worse on most markets (Aster, Phoenix), or the order is mixed or not yet measured. Coinbase trades have led since the recorder switched to a faster trade channel, but its setting is still off; see [Coinbase](../analysis/leading-trades.md#coinbase). |
 | **Off** | Pyth Pro | Resolves to `SourceExchange::Other`, and publishes no trades. |
 | **Off** | Databento | Non-MBO (`Other`) and MBO (`DatabentoMbo`) do not apply trades to the book. |
 | **Not needed** | `AFPERPS`, Crystal, KURU2, Kuru (retired) | Order-by-order updates already carry the book change with each fill. |
