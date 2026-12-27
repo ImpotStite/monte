@@ -18,7 +18,7 @@ Live-only incremental level-book and trade feed for Bitget spot and USDT-settled
 | **Tardis support** | [Yes](tardis.md) |
 
 ::: warning Watch out
-- **Reverse-chronological trade batches:** Bitget sends multi-trade `publicTrade` arrays newest-first on both SBE and JSON; the parser reverses each batch before archiving and publishing so rows stay chronological.
+- **Reverse-chronological trade batches:** Both SBE and JSON send `publicTrade` arrays newest first. Avro and NATS retain this order. Live and replay parsers reverse each marked batch before the Engine applies it.
 - **Venue-to-recorder latency bursts:** both book and trade streams share one clock, but transit delay spikes in bursts (up to ~249 ms p99 on spot `books50` and ~308 ms max on perp book in 2026-12-07 recordings).
 - **Live-only:** a stopped recorder leaves a permanent gap that only an independent recording can fill.
 :::
@@ -44,7 +44,7 @@ Live-only incremental level-book and trade feed for Bitget spot and USDT-settled
 ### Trades and book alignment
 
 - **Public trades (`publicTrade`):** SBE template `1003` (or JSON `action: "update"`) emits batches of trades carrying trade ID, price, base-unit size, aggressor side (`0 = buy`, `1 = sell`), and fill timestamp.
-- **Chronological ordering & snapshot filtering:** Bitget sends multi-trade `publicTrade` arrays newest-first on both SBE and JSON; the parser reverses each batch so rows are archived and published chronologically. Any JSON `action: "snapshot"` frame on `publicTrade` is ignored so historical trades are never archived as live prints.
+- **Chronological ordering & snapshot filtering:** The parsers reverse the array within each message, even for nonnumeric trade IDs. Older unmarked batches already run oldest first. Any JSON `action: "snapshot"` frame on `publicTrade` is ignored so historical trades are never archived as live prints.
 - **Non-positive prints:** trades without a positive price and size are dropped by the normalizer (`level_events::is_print`), so replay and the live stream agree.
 - **Mixed order:** in one minute of each of BTC, DOGE and LINK on 2026-12-26, `books1` showed 41 of 98 perpetual trades and 55 of 96 spot trades before they arrived, by up to 7.5 ms. The others led `books1` by 4.7 ms or less in nine of ten cases.
 - **No local trade book-cleaning:** `SourceExchange::trades_lead_the_book` is `false`, because subtracting a trade that `books1` already showed leaves the best size or price wrong until the level next changes. Monte's own recordings from before 2026-12-13 have no `books1`, and trades lead `books50`. Set `trades_lead_the_book: true` in `feed_settings` to replay them. This changes only the Engine's book: the simulator keeps its 10 ms book lead. The setting covers a whole run, so split a date range that spans 2026-12-13 into two runs. [Tardis](tardis.md) recordings can include `book_ticker` before that date. See [Adjusting Books for Trades](../../concepts/market-data.md#adjusting-books-for-trades).

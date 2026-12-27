@@ -103,18 +103,18 @@ fn parses_book_snapshot_delta_trades_heartbeat_and_errors() {
         ParsedMessage::Control
     ));
 
-    // Live trades (id: -1), newest-first in wire payload -> reversed to oldest-first
+    // Live trades (id: -1), newest-first in wire payload
     let live_trades = r#"{"id":-1,"method":"subscribe","code":0,"result":{"instrument_name":"BTC_USD","subscription":"trade.BTC_USD","channel":"trade","data":[{"d":"1796661093862516771","t":1796661093862,"p":"47519.95","q":"0.00005","s":"BUY","i":"BTC_USD","m":"4611686018763032978"},{"d":"1796661093862516770","t":1796661093862,"p":"47519.95","q":"0.02000","s":"SELL","i":"BTC_USD","m":"4611686018763032978"}]}}"#;
     match parse_message(live_trades).expect("parse live trades") {
         ParsedMessage::Trades(trades) => {
             assert_eq!(trades.len(), 2);
-            assert_eq!(trades[0].trade_id, "1796661093862516770");
-            assert_eq!(trades[0].side, Side::Sell);
-            assert_eq!(trades[0].price, 47519.95);
-            assert_eq!(trades[0].size, 0.02);
-            assert_eq!(trades[0].timestamp_ns, 1_796_661_093_862_000_000);
-            assert_eq!(trades[1].trade_id, "1796661093862516771");
-            assert_eq!(trades[1].side, Side::Buy);
+            assert_eq!(trades[0].trade_id, "1796661093862516771");
+            assert_eq!(trades[0].side, Side::Buy);
+            assert_eq!(trades[1].trade_id, "1796661093862516770");
+            assert_eq!(trades[1].side, Side::Sell);
+            assert_eq!(trades[1].price, 47519.95);
+            assert_eq!(trades[1].size, 0.02);
+            assert_eq!(trades[1].timestamp_ns, 1_796_661_093_862_000_000);
         }
         other => panic!("expected Trades, got {other:?}"),
     }
@@ -310,7 +310,8 @@ async fn records_from_fake_websocket_and_replays_from_segment_header() {
             .expect("send delta");
 
         let trade = format!(
-            r#"{{"id":-1,"method":"subscribe","code":0,"result":{{"instrument_name":"BTC_USD","subscription":"trade.BTC_USD","channel":"trade","data":[{{"d":"42","t":{},"p":"50001.00","q":"0.25","s":"BUY","i":"BTC_USD"}}]}}}}"#,
+            r#"{{"id":-1,"method":"subscribe","code":0,"result":{{"instrument_name":"BTC_USD","subscription":"trade.BTC_USD","channel":"trade","data":[{{"d":"9","t":{},"p":"50002.00","q":"0.10","s":"BUY","i":"BTC_USD"}},{{"d":"42","t":{},"p":"50001.00","q":"0.25","s":"BUY","i":"BTC_USD"}}]}}}}"#,
+            now_ms + 16,
             now_ms + 15
         );
         ws.send(Message::Text(trade.into()))
@@ -349,6 +350,11 @@ async fn records_from_fake_websocket_and_replays_from_segment_header() {
     assert_eq!(def.instrument_name, "BTC_USD");
     assert!(!market_dir.join("legacy-market.json").exists());
 
+    // Execution time takes priority over ID. Keep newer ID 9 first on disk.
+    let raw = crate::test_env::archived_rows(&avro_files[0]);
+    assert_eq!(raw[2]["payload"]["tradeId"], "9");
+    assert_eq!(raw[3]["payload"]["tradeId"], "42");
+
     // Replay through HistoricalMarketDataReader (reads market_definition from segment header)
     let reader = HistoricalMarketDataReader::new(Some(dir.clone())).expect("reader");
     let start_ns = ((now_ms - 60_000) * 1_000_000) as u64;
@@ -359,8 +365,8 @@ async fn records_from_fake_websocket_and_replays_from_segment_header() {
     let updates: Vec<_> = packets.iter().flat_map(|p| p.updates()).collect();
     assert_eq!(
         updates.len(),
-        3,
-        "expected snapshot, delta, and 1 live trade (initial trade dropped)"
+        4,
+        "expected snapshot, delta, and 2 live trades (initial trade dropped)"
     );
     assert!(matches!(
         updates[0].payload,
@@ -370,6 +376,7 @@ async fn records_from_fake_websocket_and_replays_from_segment_header() {
         updates[1].payload,
         MarketDataUpdatePayload::Level(_)
     ));
+    assert_eq!(updates[3].as_trade_update().unwrap().price, 50002.0);
     match &updates[2].payload {
         MarketDataUpdatePayload::PublicTrade(monte_engine::PublicTradeUpdate::TradeUpdate(tr)) => {
             assert_eq!(tr.side, Side::Buy);

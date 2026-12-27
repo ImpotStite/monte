@@ -233,6 +233,15 @@ consumers are in [Live Deployment Design](live-deployment-design.md).
   the envelope is published, so waking the writer thread never delays it.
   In the recorder latency benchmarks this added about 3 us to receive to
   publish at the median and lowered the p99.
+- Bitget, Crypto.com and Extended keep trades in exchange order. Avro marks
+  the first retained trade of each message with `batchStart`. NATS puts a
+  `RowBoundary` before each batch, including the first, and carries the
+  execution time in `trade_ts_ns`. For example, two Bitget messages with
+  trade IDs `12, 11` and `15, 14` reach the Engine as `11, 12, 14, 15` in
+  one packet when they share a socket read. Both parsers leave unmarked
+  trades in their existing order because older recorders ordered them.
+  Upgrade live and replay consumers before deploying these recorders.
+  Older consumers would apply the raw trades in exchange order.
 - To identify the exchange message behind a book change, inspect the
   optional `source.book_rows` list in a NATS envelope. Each entry gives a
   zero-based `update_index` and an `update_count` in the wire `updates`

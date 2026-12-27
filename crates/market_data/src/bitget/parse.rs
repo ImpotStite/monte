@@ -11,7 +11,7 @@ use monte_core::Side;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-pub(crate) type BitgetPayload = LevelPayload<()>;
+pub(crate) type BitgetPayload = LevelPayload<crate::level_events::TradeBatchStart>;
 
 #[derive(Debug)]
 pub(crate) enum ParsedMessage {
@@ -21,7 +21,7 @@ pub(crate) enum ParsedMessage {
     Error(String),
     /// One or more order-book snapshots (`action: "snapshot"`) or incremental diffs (`action: "update"`).
     Books(Vec<BookUpdate>),
-    /// One or more public trades in chronological order.
+    /// One or more public trades in exchange order.
     Trades(Vec<ParsedTrade>),
 }
 
@@ -249,10 +249,8 @@ pub(crate) fn parse_message(text: &str) -> Result<ParsedMessage> {
             }
             let entries: Vec<WsTradeEntry<'_>> = serde_json::from_str(data_raw.get())
                 .context("failed to parse Bitget publicTrade data")?;
-            // Bitget's publicTrade array is ordered newest-first; reverse so we
-            // archive and publish trades in chronological order.
             let mut trades = Vec::with_capacity(entries.len());
-            for entry in entries.into_iter().rev() {
+            for entry in entries {
                 let ts_raw = entry
                     .ts
                     .ok_or_else(|| anyhow!("missing Bitget publicTrade T for {venue_symbol}"))?;

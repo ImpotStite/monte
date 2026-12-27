@@ -246,6 +246,14 @@ pub enum LiveMarketDataUpdate {
         quantity: f64,
         trade_id: Option<String>,
     },
+    /// A trade in exchange order, with its own execution time.
+    TimedTrade {
+        side: LiveSide,
+        price: f64,
+        quantity: f64,
+        trade_id: String,
+        trade_ts_ns: i64,
+    },
     Scalar {
         key: String,
         value: Option<f64>,
@@ -253,7 +261,7 @@ pub enum LiveMarketDataUpdate {
     Status {
         message: String,
     },
-    /// Separates book delta rows or Lighter trade messages in one envelope.
+    /// Separates book delta rows or trade messages in one envelope.
     /// Ends the current batch without emitting an engine update.
     RowBoundary,
 }

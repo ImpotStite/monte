@@ -151,7 +151,8 @@
             },
             { "name": "price", "type": "double" },
             { "name": "size", "type": "double" },
-            { "name": "tradeId", "type": "string" }
+            { "name": "tradeId", "type": "string" },
+            { "name": "batchStart", "type": "boolean", "default": false, "doc": "First retained trade of an exchange message." }
           ]
         }
       ],

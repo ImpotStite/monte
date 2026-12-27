@@ -230,6 +230,24 @@ fn write_update(out: &mut Vec<u8>, update: &LiveMarketDataUpdate) -> serde_json:
             }
             out.extend_from_slice(br#","type":"Trade"}"#);
         }
+        LiveMarketDataUpdate::TimedTrade {
+            side,
+            price,
+            quantity,
+            trade_id,
+            trade_ts_ns,
+        } => {
+            out.extend_from_slice(br#"{"price":"#);
+            write_f64(out, *price);
+            out.extend_from_slice(br#","quantity":"#);
+            write_f64(out, *quantity);
+            write_side(out, *side);
+            out.extend_from_slice(br#","trade_id":"#);
+            serde_json::to_writer(&mut *out, trade_id)?;
+            out.extend_from_slice(br#","trade_ts_ns":"#);
+            let _ = CompactFormatter.write_i64(out, *trade_ts_ns);
+            out.extend_from_slice(br#","type":"Trade"}"#);
+        }
         LiveMarketDataUpdate::Scalar { key, value } => {
             out.extend_from_slice(br#"{"key":"#);
             serde_json::to_writer(&mut *out, key)?;
@@ -422,6 +440,16 @@ mod tests {
                     }
                     JsonValue::Object(value)
                 }
+                LiveMarketDataUpdate::TimedTrade {
+                    side,
+                    price,
+                    quantity,
+                    trade_id,
+                    trade_ts_ns,
+                } => json!({
+                    "type":"Trade", "side":side.as_str(), "price":price, "quantity":quantity,
+                    "trade_id":trade_id, "trade_ts_ns":trade_ts_ns,
+                }),
                 LiveMarketDataUpdate::Scalar { key, value } => {
                     let mut map = serde_json::Map::new();
                     map.insert("key".to_string(), json!(key));

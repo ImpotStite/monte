@@ -77,6 +77,17 @@ impl LiveBatcher {
         &self.instrument_id
     }
 
+    /// A leading boundary also distinguishes raw batches from older
+    /// publishers that already applied the venue's trade ordering.
+    pub(crate) fn mark_raw_trade_batch(&mut self, received_ts_ns: i64) {
+        self.sequence_for(received_ts_ns);
+        self.pending
+            .as_mut()
+            .expect("sequence_for opened the envelope")
+            .updates
+            .push(LiveMarketDataUpdate::RowBoundary);
+    }
+
     /// Keep separate trade messages in one socket read distinguishable without
     /// starting a new strategy cycle. A boundary decodes to no engine update.
     pub(crate) fn start_trade_batch(&mut self, received_ts_ns: i64) {

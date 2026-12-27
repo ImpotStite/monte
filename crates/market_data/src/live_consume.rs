@@ -952,14 +952,20 @@ fn venue_envelope(envelope: WireEnvelope<Vec<WireUpdate>>) -> Result<Option<Pars
         .or(event_ts_ns)
         .or(published_ts_ns)
         .unwrap_or_else(|| unix_time_ms().saturating_mul(1_000_000));
-    let updates = envelope
+    let mut updates = envelope
         .updates
         .ok_or_else(|| anyhow!("market data envelope must contain an updates array"))?;
 
+    // Strategies use the final normalized event's time, which can differ
+    // from the last raw row when the exchange sends newest first.
+    let instrument = InstrumentId::from(instrument.as_str());
+    let ordered_ts_ns = order_raw_trade_batches(&instrument, &mut updates);
+    let event_ts_ns = ordered_ts_ns.or(event_ts_ns);
+    let normalized_ts_ns = ordered_ts_ns.or(normalized_ts_ns);
     let meta = EnvelopeMeta {
         feed_id,
         exchange,
-        instrument: InstrumentId::from(instrument.as_str()),
+        instrument,
         channel,
         market_type: envelope.market_type,
         source_sequence: envelope_source_sequence,
@@ -999,18 +1005,66 @@ pub(crate) fn decode_wire_updates(
     timestamp_ns: Timestamp,
 ) -> Result<Vec<MarketDataUpdate>> {
     let exact_levels = instrument.as_str().starts_with("PENDLELOB.");
-    let updates = if let Some(updates) = canonical::parse_updates(updates_json.as_bytes(), exact_levels) {
-        updates
-    } else {
-        match serde_json::from_str::<Vec<OnePassUpdate>>(updates_json) {
-            Ok(updates) => updates.into_iter().map(|update| update.0).collect(),
-            Err(_) => serde_json::from_str::<Vec<WireUpdate>>(updates_json)
-                .context("invalid canonical wire updates JSON")?,
-        }
-    };
+    let mut updates =
+        if let Some(updates) = canonical::parse_updates(updates_json.as_bytes(), exact_levels) {
+            updates
+        } else {
+            match serde_json::from_str::<Vec<OnePassUpdate>>(updates_json) {
+                Ok(updates) => updates.into_iter().map(|update| update.0).collect(),
+                Err(_) => serde_json::from_str::<Vec<WireUpdate>>(updates_json)
+                    .context("invalid canonical wire updates JSON")?,
+            }
+        };
+    order_raw_trade_batches(instrument, &mut updates);
     let decoded = decode_wire_update_list(updates, instrument, timestamp_ns, None, None)?;
     validate_archive_instrument(&decoded, instrument)?;
     Ok(decoded)
+}
+
+fn order_raw_trade_batches(instrument: &InstrumentId, updates: &mut [WireUpdate]) -> Option<u64> {
+    let source = SourceExchange::from_instrument(instrument);
+    if !crate::trade_order::uses_raw_batches(&source) {
+        return None;
+    }
+    // Only new publishers send a leading boundary and per-trade execution
+    // times. A book boundary or an already normalized archive is not a batch.
+    let mut last_ts = None;
+    for rows in updates
+        .split_mut(|row| matches!(row, WireUpdate::Flat(FlatUpdate::RowBoundary)))
+        .skip(1)
+    {
+        let count = rows
+            .iter()
+            .take_while(|row| {
+                matches!(
+                    row,
+                    WireUpdate::Flat(FlatUpdate::Trade {
+                        trade_ts_ns: Some(_),
+                        ..
+                    })
+                )
+            })
+            .count();
+        fn key(row: &WireUpdate) -> (i64, Option<&crate::trade_order::TradeText>) {
+            match row {
+                WireUpdate::Flat(FlatUpdate::Trade {
+                    parsed_trade_id,
+                    trade_ts_ns: Some(ts),
+                    ..
+                }) => (*ts, parsed_trade_id.as_ref()),
+                _ => unreachable!("timed trade prefix"),
+            }
+        }
+        crate::trade_order::order_batch(&source, &mut rows[..count], key);
+        // Only Crypto.com needs its time inferred from the ordered prints.
+        // Bitget and Extended include filtered trades in the envelope time.
+        last_ts = if source == SourceExchange::Cdc && count == rows.len() {
+            rows.last().and_then(|row| u64::try_from(key(row).0).ok())
+        } else {
+            None
+        };
+    }
+    last_ts
 }
 
 fn decode_wire_update_list(
@@ -1054,14 +1108,18 @@ fn decode_wire_update_list(
                 side,
                 price,
                 quantity,
-                trade_id_core_seq,
+                parsed_trade_id,
+                ..
             }) => {
                 let mut u = MarketDataUpdate::trade_update(
                     instrument.clone(),
                     TradeUpdate::new(timestamp_ns, side, price, quantity),
                 );
                 if seq_gated {
-                    u.header.source_sequence = trade_id_core_seq.or(envelope_source_sequence);
+                    u.header.source_sequence = parsed_trade_id
+                        .as_ref()
+                        .and_then(|id| crate::atlas::parse_trade_core_seq(id.as_str()))
+                        .or(envelope_source_sequence);
                     u.header.venue_timestamp_ns = venue_ts_ns;
                 }
                 vec![u]

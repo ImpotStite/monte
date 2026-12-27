@@ -18,6 +18,8 @@
 use super::continuation::ReplayContinuation;
 use super::recorded_markets::market_dir_name;
 use super::segments::Segments;
+use crate::trade_order::TradeText;
+pub(super) use crate::trade_order::TradeText as ArchivedTradeType;
 use crate::avro_files::{discover_avro_files, ensure_partition_covers_end};
 use crate::level_events::{ArchivedTradeSide, Level, LevelChange, is_print};
 use monte_core::{InstrumentId, Side, Timestamp};
@@ -180,7 +182,7 @@ where
     #[cfg(feature = "profiling")]
     record_replay_avro_read(profile.as_deref_mut(), avro_start, events.len());
 
-    order_lighter_trades(instrument, &mut events);
+    order_trade_batches(instrument, &mut events);
     collect_packets(
         events,
         |event| event.timestamp_ns,
@@ -200,7 +202,7 @@ pub(super) fn replay_archive_file(
     let mut segments = Segments::transient();
     let mut events = Vec::new();
     read_events(archive, segments.rows(path)?, 0, i64::MAX, &mut events);
-    order_lighter_trades(instrument, &mut events);
+    order_trade_batches(instrument, &mut events);
     let mut updates = Vec::new();
     for event in events {
         updates.extend(event.into_updates(instrument.clone())?);
@@ -269,6 +271,7 @@ pub(crate) struct LevelEvent {
 pub(crate) struct LevelTradeExtra {
     gum: Option<Box<GumFill>>,
     batch_start: bool,
+    trade_id: Option<TradeText>,
     trade_type: Option<ArchivedTradeType>,
     pub(crate) taker_order_id: Option<u128>,
     pub(crate) maker_order_id: Option<u128>,
@@ -524,7 +527,7 @@ pub(super) enum ArchivedPayload {
         price: f64,
         size: f64,
         #[serde(rename = "tradeId", default)]
-        trade_id: Option<Box<str>>,
+        trade_id: Option<TradeText>,
         #[serde(skip)]
         trade_id_core_seq: Option<u64>,
         #[serde(default)]
@@ -560,65 +563,6 @@ pub(super) enum ArchivedPayload {
         #[serde(rename = "bidOrderId", default)]
         bid_order_id: Option<i64>,
     },
-}
-
-const TRADE_TYPE_BYTES: usize = 24;
-
-/// Keep common trade types inline through replay. Lighter exposes the original
-/// value, so even an unfamiliar, longer type must survive decoding intact.
-#[derive(Clone, Debug)]
-pub(super) enum ArchivedTradeType {
-    Inline {
-        len: u8,
-        bytes: [u8; TRADE_TYPE_BYTES],
-    },
-    Heap(String),
-}
-
-impl ArchivedTradeType {
-    #[inline]
-    pub(super) fn from_str_inline(value: &str) -> Self {
-        if value.len() > TRADE_TYPE_BYTES {
-            return Self::Heap(value.to_owned());
-        }
-        let mut bytes = [0; TRADE_TYPE_BYTES];
-        bytes[..value.len()].copy_from_slice(value.as_bytes());
-        Self::Inline {
-            len: value.len() as u8,
-            bytes,
-        }
-    }
-
-    pub(super) fn matches(&self, expected: &str) -> bool {
-        match self {
-            Self::Inline { len, bytes } => &bytes[..usize::from(*len)] == expected.as_bytes(),
-            Self::Heap(value) => value == expected,
-        }
-    }
-
-    fn into_string(self) -> String {
-        match self {
-            Self::Inline { len, bytes } => String::from_utf8(bytes[..usize::from(len)].to_vec())
-                .expect("inline trade type was copied from a complete UTF-8 string"),
-            Self::Heap(value) => value,
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for ArchivedTradeType {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct TradeTypeVisitor;
-        impl serde::de::Visitor<'_> for TradeTypeVisitor {
-            type Value = ArchivedTradeType;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("an archived trade type")
-            }
-            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                Ok(ArchivedTradeType::from_str_inline(value))
-            }
-        }
-        deserializer.deserialize_str(TradeTypeVisitor)
-    }
 }
 
 /// An archived UUID string (e.g. Coinbase order ID), parsed inline without
@@ -690,20 +634,33 @@ pub(super) struct ArchivedLevelChange {
     pub(super) size: f64,
 }
 
-fn order_lighter_trades(instrument: &InstrumentId, events: &mut [LevelEvent]) {
-    if SourceExchange::from_instrument(instrument) != SourceExchange::Lighter {
+fn order_trade_batches(instrument: &InstrumentId, events: &mut [LevelEvent]) {
+    let source = SourceExchange::from_instrument(instrument);
+    if source != SourceExchange::Lighter && !crate::trade_order::uses_raw_batches(&source) {
         return;
     }
-    // Older segments have no message markers. Adjacent trades at one receive
-    // time are the smallest identifiable group in those recordings.
     for batch in events.chunk_by_mut(|a, b| {
         a.timestamp_ns == b.timestamp_ns
-            && !matches!(&b.kind, LevelEventKind::Trade { extra, .. } if extra.batch_start)
+            && matches!(a.kind, LevelEventKind::Trade { .. })
+            && matches!(&b.kind, LevelEventKind::Trade { extra, .. } if !extra.batch_start)
     }) {
-        crate::level_events::order_lighter_trades(batch, |event| match event.kind {
-            LevelEventKind::Trade { .. } => event.source_sequence,
-            _ => None,
-        });
+        let LevelEventKind::Trade { extra, .. } = &batch[0].kind else {
+            continue;
+        };
+        if source == SourceExchange::Lighter {
+            // Older Lighter recordings were already newest first.
+            crate::level_events::order_lighter_trades(batch, |event| event.source_sequence);
+        } else if extra.batch_start {
+            crate::trade_order::order_batch(&source, batch, |event| {
+                let LevelEventKind::Trade { extra, .. } = &event.kind else {
+                    unreachable!("trade batch");
+                };
+                (
+                    event.venue_timestamp_ns.unwrap_or(event.timestamp_ns),
+                    extra.trade_id.as_ref(),
+                )
+            });
+        }
     }
 }
 
@@ -728,7 +685,7 @@ fn read_events(
                 ArchivedPayload::Trade {
                     trade_id_core_seq, trade_id, ..
                 } => trade_id_core_seq.or_else(|| {
-                    trade_id.as_deref().and_then(crate::atlas::parse_trade_core_seq)
+                    trade_id.as_ref().map(TradeText::as_str).and_then(crate::atlas::parse_trade_core_seq)
                 }),
                 _ => None,
             });
@@ -796,13 +753,14 @@ fn event_kind(archive: &LevelArchive, payload: &ArchivedPayload) -> LevelEventKi
             extra: LevelTradeExtra {
                 gum: match (trade_id, buyer, seller) {
                     (Some(id), Some(buyer), Some(seller)) => Some(Box::new(GumFill {
-                        trade_id: id.to_string(),
+                        trade_id: id.as_str().to_owned(),
                         buyer: buyer.to_string(),
                         seller: seller.to_string(),
                     })),
                     _ => None,
                 },
                 batch_start: *batch_start,
+                trade_id: if buyer.is_none() { trade_id.clone() } else { None },
                 trade_type: trade_type.clone(),
                 taker_order_id: taker_order_id.and_then(|v| v.0),
                 maker_order_id: maker_order_id.and_then(|v| v.0),

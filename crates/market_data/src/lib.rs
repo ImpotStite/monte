@@ -84,6 +84,7 @@ pub mod tardis;
 #[cfg(test)]
 mod test_env;
 mod thread_priority;
+mod trade_order;
 pub mod travix;
 pub mod univ3;
 pub mod univ4;

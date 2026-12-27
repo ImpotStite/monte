@@ -17,7 +17,6 @@ mod tests;
 
 use crate::background_avro_writer::BackgroundAvroWriter;
 use crate::config_refresh::{recv_refresh, spawn_config_watcher};
-use crate::level_events::ArchivedTradeSide;
 use crate::live_publish::{
     BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
 };
@@ -546,6 +545,10 @@ impl App {
         trades: Vec<ParsedTrade>,
         received_timestamp_ns: i64,
     ) -> Result<()> {
+        // Entries may name their own instrument. Each market needs its own
+        // boundary even if several appear in the same trade message.
+        let single = trades.len() == 1;
+        let mut started = std::collections::HashSet::new();
         for trade in trades {
             if trade.timestamp_ns < self.min_event_timestamp_ns {
                 continue;
@@ -563,7 +566,9 @@ impl App {
                     price: trade.price,
                     size: trade.size,
                     trade_id: trade.trade_id,
-                    extra: (),
+                    extra: crate::level_events::TradeBatchStart(
+                        single || started.insert(trade.instrument_name),
+                    ),
                 },
             )?;
         }
@@ -724,7 +729,10 @@ impl MarketRuntime {
         source_sequence: Option<i64>,
         payload: CdcPayload,
     ) -> Result<()> {
-        let updates = payload.live_updates(ArchivedTradeSide::Aggressor);
+        if payload.starts_trade_batch() {
+            self.live.mark_raw_trade_batch(live_received_timestamp_ns);
+        }
+        let updates = payload.live_batch_updates(timestamp_ns);
         let sequence_number = self.live.add(
             live_timestamp_ns,
             live_received_timestamp_ns,

@@ -255,7 +255,7 @@ fn records_spot_snapshot_updates_trades_and_replays_from_segment_definition() {
             }],
             "ts": now_ms + 2
         }),
-        // Two trades in newest-first order (must be reversed to chronological order)
+        // Two trades in newest-first order (replay reverses the batch)
         json!({
             "action": "update",
             "arg": {"instType": "spot", "topic": "publicTrade", "symbol": "BTCUSDT"},
@@ -302,6 +302,10 @@ fn records_spot_snapshot_updates_trades_and_replays_from_segment_definition() {
             assert_eq!(raw[1]["previousFinalUpdateId"], 1000);
             assert!(raw[2]["sourceChannel"].is_null());
             assert!(raw[2]["previousFinalUpdateId"].is_null());
+            assert_eq!(raw[2]["payload"]["tradeId"], "t-2");
+            assert_eq!(raw[3]["payload"]["tradeId"], "t-1");
+            assert_eq!(raw[2]["payload"]["batchStart"], true);
+            assert_eq!(raw[3]["payload"]["batchStart"], false);
             let def: bitget::MarketDefinition = segment_definition(&segments[0]);
             assert_eq!(def.instrument, "BITGET.BTCUSDT");
             assert_eq!(def.tick_size, "0.01");
@@ -848,7 +852,7 @@ fn records_sbe_books1_over_books50_and_public_trades() {
         );
         ws.send(Message::Binary(catchup.into())).await.unwrap();
 
-        // 4. SBE publicTrade batch (newest-first -> reversed to chronological)
+        // 4. SBE publicTrade batch (newest first on the wire)
         let trades = encode_public_trade(
             now_us + 25_000,
             -1,
@@ -1126,6 +1130,30 @@ fn sbe_books50_gap_keeps_books1_live_and_resubscribes_only_books50() {
     runtime.block_on(server).unwrap();
 }
 
+fn live_perp_app(root: &std::path::Path) -> CategoryApp {
+    let schema = include_str!("../../schemas/bitget_market_event.avsc");
+    let schema = Box::leak(Box::new(Schema::parse_str(schema).unwrap()));
+    let config = Config {
+        data_dir: root.join("bitget"),
+        spot_ws_url: "ws://127.0.0.1:1".to_owned(),
+        perp_ws_url: "ws://127.0.0.1:1".to_owned(),
+        book_channels: vec![BookChannel::Books1, BookChannel::Books50],
+        run_seconds: None,
+        segment_duration: None,
+        initial_lookback: Duration::from_secs(5),
+        avro_codec: crate::recorder_common::AvroCodecChoice::Null,
+        category: Some(Category::Perp),
+        markets: vec![MarketConfig {
+            category: Category::Perp,
+            venue_symbol: "ETHUSDT".to_owned(),
+            instrument_symbol: "ETHUSDTP".to_owned(),
+            instrument: "BITGET.ETHUSDTP".to_owned(),
+            definition_json: "{}".to_owned(),
+        }],
+    };
+    CategoryApp::from_config(config, schema).unwrap().remove(0)
+}
+
 /// A consumer that subscribed after the venue snapshot sees updates, which never
 /// seed a Bitget feed, and seeds on the minute image.
 #[test]
@@ -1133,27 +1161,7 @@ fn the_minute_image_is_published_live_as_a_whole_book() {
     let (nats_url, payloads) = crate::test_env::capturing_nats();
     let env = [("MARKET_DATA_NATS_URL", Some(nats_url.as_str()))];
     with_recorder_env::<JsonValue>("bitget_minute_image_live", &[], &env, |root| {
-        let schema = include_str!("../../schemas/bitget_market_event.avsc");
-        let schema = Box::leak(Box::new(Schema::parse_str(schema).unwrap()));
-        let config = Config {
-            data_dir: root.join("bitget"),
-            spot_ws_url: "ws://127.0.0.1:1".to_owned(),
-            perp_ws_url: "ws://127.0.0.1:1".to_owned(),
-            book_channels: vec![BookChannel::Books1, BookChannel::Books50],
-            run_seconds: None,
-            segment_duration: None,
-            initial_lookback: Duration::from_secs(5),
-            avro_codec: crate::recorder_common::AvroCodecChoice::Null,
-            category: Some(Category::Perp),
-            markets: vec![MarketConfig {
-                category: Category::Perp,
-                venue_symbol: "ETHUSDT".to_owned(),
-                instrument_symbol: "ETHUSDTP".to_owned(),
-                instrument: "BITGET.ETHUSDTP".to_owned(),
-                definition_json: "{}".to_owned(),
-            }],
-        };
-        let mut app = CategoryApp::from_config(config, schema).unwrap().remove(0);
+        let mut app = live_perp_app(root);
         let recv_ns = now_timestamp_ns().unwrap();
         let ms = recv_ns / 1_000_000;
         for (action, seq, pseq, bid, asks) in [
@@ -1179,5 +1187,42 @@ fn the_minute_image_is_published_live_as_a_whole_book() {
         });
         let want = [Some((1, 1)), None, Some((2, 1))];
         assert_eq!(books.collect::<Vec<_>>(), want, "snapshot, update, image");
+    });
+}
+
+#[test]
+fn filtered_newest_trade_still_sets_the_live_envelope_time() {
+    let (nats_url, payloads) = crate::test_env::capturing_nats();
+    let env = [("MARKET_DATA_NATS_URL", Some(nats_url.as_str()))];
+    with_recorder_env::<JsonValue>("bitget_filtered_trade", &[], &env, |root| {
+        let mut app = live_perp_app(root);
+        let recv_ns = now_timestamp_ns().unwrap();
+        let ms = recv_ns / 1_000_000;
+        let frame = json!({
+            "action": "update",
+            "arg": {"instType": "usdt-futures", "topic": "publicTrade", "symbol": "ETHUSDT"},
+            "data": [
+                {"i":"3","p":"103","v":"0","S":"buy","T":ms.to_string()},
+                {"i":"2","p":"102","v":"1","S":"buy","T":(ms-1).to_string()},
+                {"i":"1","p":"101","v":"1","S":"buy","T":(ms-2).to_string()}
+            ],
+            "ts": ms
+        });
+        app.handle_text(&frame.to_string(), recv_ns).unwrap();
+        app.flush_live().unwrap();
+        app.close_writers().unwrap();
+
+        let published = crate::test_env::captured_envelopes(&payloads, "BITGET.ETHUSDTP", 1);
+        let envelope = &published[0];
+        let expected = Some((ms * 1_000_000) as u64);
+        assert_eq!(envelope.meta.event_ts_ns, expected);
+        assert_eq!(envelope.meta.normalized_ts_ns, expected);
+        let packet = envelope.packet.as_ref().unwrap();
+        let prices: Vec<_> = packet
+            .updates()
+            .iter()
+            .map(|u| u.as_trade_update().unwrap().price)
+            .collect();
+        assert_eq!(prices, [101.0, 102.0]);
     });
 }

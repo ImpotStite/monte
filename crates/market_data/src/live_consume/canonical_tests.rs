@@ -669,3 +669,88 @@ fn atlas_source_sequence_trade_id_and_venue_time_match_across_canonical_and_serd
     assert!(parse_venue_envelope_in_two_passes(&dup).is_err());
 }
 
+#[test]
+fn trade_batches_are_ordered_independently_and_legacy_streams_are_untouched() {
+    use monte_engine::{MarketDataUpdatePayload, PublicTradeUpdate};
+    let boundary = r#"{"type":"RowBoundary"}"#;
+    let trade = |id| {
+        format!(
+            r#"{{"price":{id}.0,"quantity":1.0,"side":"buy","trade_id":"{id}","trade_ts_ns":10,"type":"Trade"}}"#
+        )
+    };
+    for venue in ["BITGET", "CDC", "EXTENDED"] {
+        for (wire, expected) in [
+            (
+                format!(
+                    "{boundary},{},{},{boundary},{},{}",
+                    trade(12),
+                    trade(9),
+                    trade(5),
+                    trade(4)
+                ),
+                vec![9, 12, 4, 5],
+            ),
+            (format!("{},{}", trade(9), trade(4)), vec![9, 4]),
+            (
+                format!("{boundary},{},{}", trade(9), trade(4)).replace(r#","trade_ts_ns":10"#, ""),
+                vec![9, 4],
+            ),
+        ] {
+            let bytes = String::from_utf8(envelope(&wire))
+                .unwrap()
+                .replace("BINANCE", venue);
+            assert!(hand_read_matches_serde(bytes.as_bytes()));
+            let packet = parse_venue_envelope(bytes.as_bytes())
+                .unwrap()
+                .unwrap()
+                .packet
+                .unwrap();
+            let prices: Vec<_> = packet
+                .updates()
+                .iter()
+                .map(|update| match &update.payload {
+                    MarketDataUpdatePayload::PublicTrade(PublicTradeUpdate::TradeUpdate(t)) => {
+                        t.price as u64
+                    }
+                    _ => panic!("expected trade"),
+                })
+                .collect();
+            assert_eq!(prices, expected, "{venue}");
+        }
+    }
+}
+
+#[test]
+fn crypto_com_batches_correct_both_envelope_times() {
+    let trade = |id: &str, ts: i64, price| LiveMarketDataUpdate::TimedTrade {
+        side: LiveSide::Buy,
+        price,
+        quantity: 1.0,
+        trade_id: id.into(),
+        trade_ts_ns: ts,
+    };
+    for (a, b, expected) in [
+        (trade("9", 8, 1.0), trade("42", 7, 2.0), [2.0, 1.0]),
+        (trade("42", 7, 1.0), trade("9", 8, 2.0), [1.0, 2.0]),
+        (trade("10", 8, 1.0), trade("9", 8, 2.0), [2.0, 1.0]),
+        (trade("b", 8, 1.0), trade("a", 8, 2.0), [2.0, 1.0]),
+    ] {
+        let wire =
+            crate::live_publish::encode_live_updates(&[LiveMarketDataUpdate::RowBoundary, a, b])
+                .unwrap();
+        let bytes = String::from_utf8(envelope(&wire[1..wire.len() - 1]))
+            .unwrap()
+            .replace("BINANCE", "CDC");
+        assert!(hand_read_matches_serde(bytes.as_bytes()));
+        let parsed = parse_venue_envelope(bytes.as_bytes()).unwrap().unwrap();
+        assert_eq!(parsed.meta.event_ts_ns, Some(8));
+        assert_eq!(parsed.meta.normalized_ts_ns, Some(8));
+        let packet = parsed.packet.unwrap();
+        let prices: Vec<_> = packet
+            .updates()
+            .iter()
+            .map(|u| u.as_trade_update().unwrap().price)
+            .collect();
+        assert_eq!(prices, expected);
+    }
+}

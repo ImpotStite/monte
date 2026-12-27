@@ -146,7 +146,7 @@ fn unmarked_lighter_trades_stay_within_their_receive_time_and_book_boundaries() 
         print(2, None),
         print(2, Some(3)),
     ];
-    order_lighter_trades(&InstrumentId::from("LIGHTER.BTCUSDCP"), &mut rows);
+    order_trade_batches(&InstrumentId::from("LIGHTER.BTCUSDCP"), &mut rows);
     assert_eq!(
         rows.map(|row| row.source_sequence),
         [
@@ -200,7 +200,7 @@ fn trade_type_preserves_utf8_at_and_beyond_the_inline_limit() {
         let kind = archived_trade_type(&value);
         assert_eq!(
             matches!(kind, ArchivedTradeType::Inline { .. }),
-            value.len() <= TRADE_TYPE_BYTES
+            value.len() <= crate::trade_order::INLINE_BYTES
         );
         assert!(kind.matches(&value));
         assert_eq!(kind.into_string(), value);

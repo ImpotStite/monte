@@ -4,7 +4,7 @@
 //! Supported templates (little-endian, schemaId=1, version>=5):
 //! - `1001`: `books50` (50-level snapshot `depthAction=0` / incremental update `depthAction=1`)
 //! - `1002`: `books1` (real-time BBO snapshot)
-//! - `1003`: `publicTrade` (real-time trade batch, newest-first on the wire -> reversed)
+//! - `1003`: `publicTrade` (real-time trade batch, newest-first on the wire)
 
 use super::config::BookChannel;
 use super::parse::{BookUpdate, ParsedMessage, ParsedTrade};
@@ -332,11 +332,8 @@ fn decode_public_trade(
         None
     };
 
-    // Bitget SBE publicTrade batches are ordered newest-first (same as JSON);
-    // reverse so rows are archived and published chronologically.
     let trades = raw_trades
         .into_iter()
-        .rev()
         .map(|(timestamp_ns, trade_id, price, size, side)| ParsedTrade {
             venue_symbol: venue_symbol.clone(),
             timestamp_ns,
@@ -556,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn decodes_public_trade_and_reverses_newest_first_batch() {
+    fn decodes_public_trade_and_preserves_newest_first_batch() {
         let frame = encode_public_trade(
             1_797_128_008_615_296,
             -1,
@@ -571,16 +568,18 @@ mod tests {
             panic!("expected Trades");
         };
         assert_eq!(trades.len(), 2);
-        // Reversed to chronological order: ...820 first, ...824 second
-        assert_eq!(trades[0].trade_id, "1515830223045410820");
-        assert_eq!(trades[0].side, Side::Buy);
-        assert_eq!(trades[0].price, 47885.3);
-        assert_eq!(trades[0].size, 0.0031);
-        assert_eq!(trades[0].event_timestamp_ns, Some(1_797_128_008_615_296_000));
-        assert_eq!(trades[1].trade_id, "1515830223045410824");
-        assert_eq!(trades[1].side, Side::Sell);
-        assert_eq!(trades[1].price, 47883.7);
-        assert_eq!(trades[1].size, 0.0002);
+        assert_eq!(trades[0].trade_id, "1515830223045410824");
+        assert_eq!(trades[0].side, Side::Sell);
+        assert_eq!(trades[0].price, 47883.7);
+        assert_eq!(trades[0].size, 0.0002);
+        assert_eq!(trades[1].trade_id, "1515830223045410820");
+        assert_eq!(trades[1].side, Side::Buy);
+        assert_eq!(trades[1].price, 47885.3);
+        assert_eq!(trades[1].size, 0.0031);
+        assert_eq!(
+            trades[1].event_timestamp_ns,
+            Some(1_797_128_008_615_296_000)
+        );
     }
 
     #[test]

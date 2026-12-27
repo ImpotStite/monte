@@ -379,6 +379,7 @@ enum LevelTradeFieldOp {
     GumTransaction,
     Buyer,
     Seller,
+    BatchTradeId(NullableKind),
     BatchStart,
     TradeType(NullableKind),
     TakerOrderId(NullableKind),
@@ -558,12 +559,19 @@ impl LevelArchivePlan {
                         LevelTradeFieldOp::Price => price = read_double(input)?,
                         LevelTradeFieldOp::Size => size = read_double(input)?,
                         LevelTradeFieldOp::BatchStart => batch_start = read_bool(input)?,
+                        LevelTradeFieldOp::BatchTradeId(kind) => {
+                            trade_id = read_nullable(*kind, input, |i| {
+                                Ok(crate::trade_order::TradeText::from_str_inline(read_str(i)?))
+                            })?;
+                        }
                         LevelTradeFieldOp::TradeId(kind) => {
                             trade_id_core_seq = read_nullable(*kind, input, |i| {
                                 Ok(crate::atlas::parse_trade_core_seq(read_str(i)?))
                             })?.flatten();
                         }
-                        LevelTradeFieldOp::GumTransaction => trade_id = Some(read_str(input)?.into()),
+                        LevelTradeFieldOp::GumTransaction => {
+                            trade_id = Some(crate::trade_order::TradeText::from_str_inline(read_str(input)?));
+                        }
                         LevelTradeFieldOp::Buyer => buyer = Some(read_str(input)?.into()),
                         LevelTradeFieldOp::Seller => seller = Some(read_str(input)?.into()),
                         LevelTradeFieldOp::TradeType(kind) => {
@@ -682,6 +690,11 @@ fn compile_level_trade_fields(plan: &[Node], node: usize) -> Option<Vec<LevelTra
             }
             "buyer" if gum => ops.push(LevelTradeFieldOp::Buyer),
             "seller" if gum => ops.push(LevelTradeFieldOp::Seller),
+            "tradeId" if fields.iter().any(|(name, _)| name == "batchStart") => {
+                ops.push(LevelTradeFieldOp::BatchTradeId(compile_nullable(
+                    plan, *field_node, |n| matches!(n, Node::String),
+                )?))
+            }
             "tradeId" => ops.push(LevelTradeFieldOp::TradeId(compile_nullable(
                 plan,
                 *field_node,

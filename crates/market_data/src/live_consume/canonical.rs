@@ -12,7 +12,7 @@
 //!
 //! - `{"price":P,"qty_after":Q,"side":S,"type":"BookDelta"}`
 //! - `{"price":P,"quantity":Q,"side":S,"trade_id":T,"type":"Trade"}`, with
-//!   or without `trade_id`
+//!   or without `trade_id` and `trade_ts_ns`
 //! - `{"asks":[L,...],"bids":[L,...],"type":"BookSnapshot"}`, each level
 //!   `{"price":P,"quantity":Q}`, with or without a leading `"order_count":N`
 //! - `{"key":K,"type":"Scalar"}` or `{"key":K,"type":"Scalar","value":V}`,
@@ -627,14 +627,12 @@ impl<'a> Reader<'a> {
         self.eat(b",\"quantity\":")?;
         let quantity = self.number()?;
         let side = self.side()?;
-        let mut trade_id_core_seq = None;
+        let mut trade_id = None;
         if self.eat(b",\"trade_id\":").is_some() {
             match self.peek()? {
                 b'"' => {
                     let bytes = self.string()?;
-                    trade_id_core_seq = std::str::from_utf8(bytes)
-                        .ok()
-                        .and_then(crate::atlas::parse_trade_core_seq);
+                    trade_id = std::str::from_utf8(bytes).ok();
                 }
                 b'0'..=b'9' => {
                     self.number()?;
@@ -642,12 +640,20 @@ impl<'a> Reader<'a> {
                 _ => return None,
             }
         }
+        let trade_ts_ns = if self.eat(b",\"trade_ts_ns\":").is_some() {
+            Some(i64::try_from(self.u64()?).ok()?)
+        } else {
+            None
+        };
         self.eat(b",\"type\":\"Trade\"}")?;
         Some(FlatUpdate::Trade {
             side,
             price,
             quantity,
-            trade_id_core_seq,
+            parsed_trade_id: trade_id
+                .filter(|id| trade_ts_ns.is_some() || id.starts_with("core:"))
+                .map(crate::trade_order::TradeText::from_str_inline),
+            trade_ts_ns,
         })
     }
 
