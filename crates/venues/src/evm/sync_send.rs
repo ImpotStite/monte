@@ -341,6 +341,9 @@ impl SyncSender {
                     }
                     self.unconfirmed(&signed, &label, error.message)
                 }
+                Err(error) if is_already_known(&error.message) => {
+                    self.unconfirmed(&signed, &label, error.message)
+                }
                 Err(error) => self.refused(&signed, error),
             }
         };
@@ -360,9 +363,7 @@ impl SyncSender {
             .nullable::<String>("eth_sendRawTransaction", json!([hex_data(&signed.raw)]))
         {
             Ok(_) => SendOutcome::Unconfirmed,
-            Err(error) if error.message.to_ascii_lowercase().contains("already known") => {
-                SendOutcome::Unconfirmed
-            }
+            Err(error) if is_already_known(&error.message) => SendOutcome::Unconfirmed,
             Err(error) if error.may_be_live => self.unconfirmed(signed, label, error.message),
             Err(error) => self.refused(signed, error),
         }
@@ -391,6 +392,12 @@ impl SyncSender {
         );
         SendOutcome::Unconfirmed
     }
+}
+
+/// Whether a node rejected a transaction because it already holds the same one.
+/// That transaction can still land, so this is not a refusal.
+fn is_already_known(message: &str) -> bool {
+    message.to_ascii_lowercase().contains("already known")
 }
 
 #[cfg(test)]
@@ -525,6 +532,24 @@ mod tests {
         assert!(matches!(outcome, SendOutcome::Unconfirmed));
         let params = server.join().unwrap();
         assert_eq!(params[0], params[1]);
+    }
+
+    /// The node already holds these exact bytes, so the transaction may land:
+    /// the caller must poll for it, and its nonce must not be handed out again.
+    #[test]
+    fn an_already_known_sync_send_is_unconfirmed_and_keeps_its_nonce() {
+        let (url, server) = mock_rpc(vec![(
+            "eth_sendRawTransactionSync",
+            json!({"error": {"code": -32000, "message": "already known"}}),
+        )]);
+        let sender = sender(&url);
+        let nonce = sender.next_nonce(fetch(5)).unwrap();
+
+        let (outcome, _) = self::outcome(&sender, nonce);
+
+        assert!(matches!(outcome, SendOutcome::Unconfirmed));
+        assert_eq!(sender.next_nonce(fetch(99)).unwrap(), 6);
+        server.join().unwrap();
     }
 
     #[test]

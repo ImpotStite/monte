@@ -442,6 +442,27 @@ fn any_other_refusal_also_stops_the_transport() {
     server.join().unwrap();
 }
 
+/// The node holds the transaction, so it can still land. It must stay pending:
+/// polling looks for its receipt, and a fatal sweep settles only pending sends.
+#[test]
+fn an_already_known_send_stays_pending() {
+    let (url, server) = mock_rpc(vec![(
+        "eth_sendRawTransactionSync",
+        json!({"error":{"code":-32000,"message":"already known"}}),
+    )]);
+    let mut client = client(url);
+    let done = on_send_done(&mut client);
+    let hash = client.send(vec![1], 300_000).unwrap();
+    wait(&done);
+    client.collect_sent().unwrap();
+    assert!(client.fault().is_none());
+    assert!(matches!(
+        client.pending[&hash].state,
+        SendState::Unconfirmed
+    ));
+    server.join().unwrap();
+}
+
 #[test]
 fn a_confirmed_nonce_past_our_sequence_stops_polling() {
     let (url, server) = mock_rpc(vec![("eth_getTransactionCount", json!({"result":"0x6"}))]);
