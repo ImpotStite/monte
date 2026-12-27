@@ -52,6 +52,14 @@ impl EvmLocalSigner {
         self.address
     }
 
+    /// The public key's `x ‖ y`.
+    pub(crate) fn public_key(&self) -> [u8; 64] {
+        let point = PublicKey::from_secret_key(SECP256K1, &self.secret_key);
+        let mut key = [0u8; 64];
+        key.copy_from_slice(&point.serialize_uncompressed()[1..]);
+        key
+    }
+
     /// A 65-byte `r ‖ s ‖ v` signature over `digest`, with low `s` and `v`
     /// 27 or 28, as `eth_sign`, `personal_sign`, and `eth_signTypedData` return.
     pub(crate) fn sign_digest(&self, digest: &[u8; 32]) -> Result<[u8; 65], EvmError> {

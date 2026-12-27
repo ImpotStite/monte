@@ -23,7 +23,8 @@ pub struct LighterApiKey {
 
 /// A Lighter perp, traded over WebSocket. The market's units and minimums are read from Lighter
 /// at startup, so only what it cannot say is configured here. The key is the
-/// API private key (40 bytes of hex), from `private_key_env`.
+/// API private key in hex (32 bytes for ECDSA, 40 for Schnorr), from
+/// `private_key_env`.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LighterVenueConfig {

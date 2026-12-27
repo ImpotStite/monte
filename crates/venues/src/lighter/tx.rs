@@ -8,7 +8,7 @@
 //! venue's sequence number per key, not a signature nonce) and an
 //! `ExpiredAt` deadline, after which the sequencer drops it unexecuted.
 
-use super::signing::{ELEMENT_BYTES, LighterSigner};
+use super::signing::{ELEMENT_BYTES, LighterSigner, personal_sign};
 use base64::Engine;
 use poseidon_hash::{Goldilocks, hash_to_quintic_extension};
 
@@ -226,9 +226,9 @@ impl Tx {
 }
 
 /// An auth token for private REST endpoints and websocket channels:
-/// `deadline:account:key:signature`, the signature over the Poseidon2 hash of
-/// `deadline:account:key` as bytes, as `ConstructAuthToken` signs it. The
-/// venue accepts a deadline up to 8 hours ahead.
+/// `deadline:account:key:signature`, as `ConstructAuthToken` signs it: a
+/// Schnorr key signs the Poseidon2 hash of `deadline:account:key` as bytes, an
+/// ECDSA key the text itself. The venue accepts a deadline up to 8 hours ahead.
 pub(crate) fn auth_token(
     context: &TxContext,
     signer: &mut LighterSigner,
@@ -238,7 +238,10 @@ pub(crate) fn auth_token(
         "{deadline_unix_s}:{}:{}",
         context.account_index, context.api_key_index
     );
-    let signature = signer.sign(&auth_message_hash(&message))?;
+    let signature = match signer {
+        LighterSigner::Ecdsa(key) => personal_sign(key, message.as_bytes()),
+        LighterSigner::Schnorr(key) => key.sign(&auth_message_hash(&message))?.to_vec(),
+    };
     Ok(format!("{message}:{}", hex::encode(signature)))
 }
 
@@ -408,6 +411,33 @@ mod tests {
             let message: [u8; ELEMENT_BYTES] = hex::decode(hash).unwrap().try_into().unwrap();
             assert!(verify(&public_key(), &message, &signature), "{name}");
         }
+    }
+
+    /// ECDSA nonces are deterministic, so with an ECDSA key every byte is the
+    /// official signer's (`lighter-go` 1.0.17), signatures included.
+    #[test]
+    fn ecdsa_signatures_match_the_official_signer_byte_for_byte() {
+        let key = "4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318";
+        let mut signer = LighterSigner::new(key).unwrap();
+        let signatures = [
+            "WVLl0zfGJXEb4s0BtJmo50VpWQAr9syfpYGuQ6YWU4s/SxTkct3yxHP67QgiKM8PvGj2fk78foaJ4ZbaP915KA==",
+            "ixvrEzoPZHcaG60d3qp91dVPD9UpYI0AQyJ7K0DkqU5JrJQRwcFEOqh/s5pp0UhGIptrA9l9p29DYKOkeBZD/g==",
+            "AAMSVG5IoJy9QWCuqkYm3QwGJsZICjKuuoilSmy5kAE0hm0aCcV5GU78lqUqsZ6Oj9LgTmMTrhK/D2hu9VEBdA==",
+            "OC0RSfYR9TQyj6v+tPHSLFywL1a8q6k8lm8R3OwOAJt1cHkIEekx6ykWlPK5R+8qiIpOW3n6uQXaNL8G+h5yGg==",
+            "3z6JGl0wQyAicBmYhCEmIHSFG72JoviMqm7zRzni0nBQNlWp+5zVGbaMb5LZao3D/TtkDfA7hjoyIbc0FS0GqQ==",
+            "fgzMJsxfzTIr1dhjYyGwb6/vInYHnHz24yfkHpT7jHAz46LqM/sKrR7+e6UrYqUvA/hsZC2WSNsR7kfLlhK7ZQ==",
+        ];
+        for ((name, tx, _, tx_info, _), expected) in REFERENCE.into_iter().zip(signatures) {
+            let (reference, signature) = without_signature(tx_info);
+            let nonce = reference["Nonce"].as_i64().unwrap();
+            let expired_at = reference["ExpiredAt"].as_i64().unwrap();
+            let signed = tx.sign(&CONTEXT, &mut signer, nonce, expired_at).unwrap();
+            assert_eq!(signed.tx_info, tx_info.replace(&signature, expected), "{name}");
+        }
+        assert_eq!(
+            auth_token(&CONTEXT, &mut signer, 1_795_900_000).unwrap(),
+            "1795900000:12345:4:658cde51f82e0005174c4280cd088a3a003ebb8d20e9227a23b23defa40a2bef665529d4df05947c40de0f0a0678c4a94a2a41ee2e6b1e120befddbde406df5b"
+        );
     }
 
     /// The official signer's auth token for deadline 1795900000 verifies

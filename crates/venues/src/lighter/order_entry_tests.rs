@@ -1,4 +1,7 @@
-use super::live::{LighterKeyMode, LighterLiveConfig, RecoveryLimits, Rest, spawn_live_venue_with};
+use super::live::{
+    LighterKeyMode, LighterLiveConfig, RecoveryLimits, Rest, connect_lighter_live_venue,
+    spawn_live_venue_with,
+};
 use super::orders::recovery::Recovery;
 use super::orders::{
     CancelAction, ClientIndex, LighterOrders, MAX_BATCH, OutgoingBatch, SendReply,
@@ -2067,6 +2070,34 @@ fn queued_submits_go_out_in_one_sendtxbatch() {
         .map(|(_, info)| info["Nonce"].as_i64().unwrap())
         .collect();
     assert_eq!(nonces, vec![50, 51, 52]);
+}
+
+/// An ECDSA key, which Lighter lists by its checksummed address, starts and
+/// signs orders with 64 bytes.
+#[test]
+fn an_ecdsa_api_key_starts_and_trades() {
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    api.reply(
+        "apikeys",
+        json!({"code": 200, "api_keys": [
+            {"account_index": ACCOUNT, "api_key_index": API_KEY, "nonce": 40, "key_type": 1,
+             "public_key": "0xc7cddbf948d1F78144306Ac73F197482fe035C2a"},
+        ]}),
+    );
+    let mut config = live_config(&socket, &api);
+    config.api_private_key_hex = format!("0x{:064x}", 1);
+    let mut venue = connect_lighter_live_venue(config).unwrap();
+    socket.expect_subscription("account_tx");
+    venue
+        .submit(submit("o1", Side::Buy, 0.0098, 2500.0))
+        .unwrap();
+    let (_, order) = socket.expect_send().txs().remove(0);
+    let signature = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        order["Sig"].as_str().unwrap(),
+    );
+    assert_eq!(signature.unwrap().len(), 64);
 }
 
 #[test]

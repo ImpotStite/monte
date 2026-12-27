@@ -23,7 +23,7 @@ How each venue's order entry behaves: how orders reach the venue, what it accept
 | [Kalshi](kalshi.md) | Off-chain | Binary event, perpetual | REST V2/Margin + User WS (Ed25519/RSA-PSS) | Yes (`amend`) | No | None (`cancel_order_on_pause`) | [Yes](../market-data/kalshi.md) |
 | [Kraken](kraken.md) | CEX | Spot | Auth WS v2 + REST v0 | No | No (account-wide only) | None | [Yes](../market-data/kraken.md) |
 | [Kraken Futures](kraken-futures.md) | CEX | Perps | Unified WS v2 | No | No | None | [Yes](../market-data/kraken-futures.md) |
-| [Lighter](lighter.md) | Lighter | Perpetual | Signed Schnorr tx over REST + WS | No | Yes (`CancelAllOrders`) | None | [Yes](../market-data/lighter.md) |
+| [Lighter](lighter.md) | Lighter | Perpetual | Signed tx over REST + WS | No | Yes (`CancelAllOrders`) | None | [Yes](../market-data/lighter.md) |
 | [OKX](okx.md) | CEX | Spot, perpetual | Private WS v5 | In-place `batch-amend-orders` | No | `cancel-all-after` (30 s) | [Yes](../market-data/okx.md) |
 | [Phoenix Eternal](phoenix.md) | Solana | Perpetual | Signed Solana txs over JSON-RPC + `traderState` WS | No | Yes (`CancelAll`) | None | [Yes](../market-data/phoenix.md) |
 | [Polymarket](polymarket.md) | Polygon | Prediction market | EIP-712 REST + User WS | No | Yes (`cancel-market-orders`) | Optional (`/v1/heartbeats`, 5 s) | [Yes](../market-data/polymarket.md) |

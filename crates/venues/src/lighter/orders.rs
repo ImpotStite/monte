@@ -388,15 +388,19 @@ impl LighterOrders {
     }
     pub(super) fn start_refill(&mut self, refill: &mut Refill) -> Result<(), String> {
         for (index, key) in self.keys.iter_mut().enumerate() {
-            if key.signer.needs_precompute() {
-                return refill.start(index, &mut key.signer);
+            if let LighterSigner::Schnorr(signer) = &mut key.signer
+                && signer.needs_precompute()
+            {
+                return refill.start(index, signer);
             }
         }
         Ok(())
     }
 
     pub(super) fn finish_refill(&mut self, key: usize, item: PrecomputedCommitment) {
-        self.keys[key].signer.install(item);
+        if let LighterSigner::Schnorr(signer) = &mut self.keys[key].signer {
+            signer.install(item);
+        }
     }
 
     /// Pick up a completed refill even when commands continuously win select.

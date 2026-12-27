@@ -2,7 +2,7 @@
 //! counter and repeat checks. Only a single-use nonce goes to the worker,
 //! boxed so moving it through queues never copies its bytes into channel slots.
 
-use super::{LighterSigner, Nonce, PrecomputedCommitment};
+use super::{SchnorrSigner, Nonce, PrecomputedCommitment};
 use futures_util::FutureExt;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
@@ -50,7 +50,7 @@ impl Refill {
     pub(in crate::lighter) fn start(
         &mut self,
         key: usize,
-        signer: &mut LighterSigner,
+        signer: &mut SchnorrSigner,
     ) -> Result<(), String> {
         if self.busy() || !signer.needs_precompute() {
             return Err("unexpected Lighter refill request".into());
@@ -141,7 +141,7 @@ mod tests {
 
     #[tokio::test]
     async fn unfinished_refill_survives_cancelled_wait_and_empty_pool_fallback() {
-        let mut signer = LighterSigner::new(TEST_KEY).unwrap();
+        let mut signer = SchnorrSigner::new(TEST_KEY).unwrap();
         let (mut refill, finish) = Refill::controlled();
         refill.start(1, &mut signer).unwrap();
         assert!(refill.start(0, &mut signer).is_err());
@@ -168,7 +168,7 @@ mod tests {
 
     #[tokio::test]
     async fn refill_stays_bounded() {
-        let mut signer = LighterSigner::new(TEST_KEY).unwrap();
+        let mut signer = SchnorrSigner::new(TEST_KEY).unwrap();
         let mut refill = Refill::new().unwrap();
         for _ in 0..PRECOMPUTE_POOL_SIZE {
             refill.start(0, &mut signer).unwrap();
@@ -187,7 +187,7 @@ mod tests {
         assert!(refill.next().await.is_err());
         drop(refill);
 
-        let mut signer = LighterSigner::new(TEST_KEY).unwrap();
+        let mut signer = SchnorrSigner::new(TEST_KEY).unwrap();
         let (mut failed, finish) = Refill::controlled();
         failed.start(0, &mut signer).unwrap();
         drop(finish);

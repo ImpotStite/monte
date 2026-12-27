@@ -1,12 +1,12 @@
 # Lighter Order Entry
 
-Live trading on Lighter perpetuals using Schnorr-signed (ECgFp5 / Poseidon2) transactions over WebSocket with real-time order and trade updates over WebSocket, and no gas.
+Live trading on Lighter perpetuals using transactions signed with an ECDSA or Schnorr API key over WebSocket with real-time order and trade updates over WebSocket, and no gas.
 
 | | |
 | --- | --- |
 | **Products & IDs** | Perpetuals (`LIGHTER.MONUSDCP`, `market_index: 91`) · spot markets refused |
 | **Transport** | WebSocket `jsonapi/sendtx` and `jsonapi/sendtxbatch` + account subscriptions (`account_orders`, `account_all_trades`, `account_tx`; `lighter-oe` worker) |
-| **Auth & gas** | Dedicated API key private key (Schnorr over ECgFp5) · no gas |
+| **Auth & gas** | Dedicated API key private key: ECDSA (32 bytes), or Schnorr over ECgFp5 (40 bytes), which Lighter [deprecates on 15 January 2027](https://docs.lighter.xyz/developers/integration-guides/ecdsa-api-keys) · no gas |
 | **Order types** | Limit `Gtc`, post-only, `Ioc` (`post_only` not required) |
 | **Client order IDs** | Yes (client order index, pre-ack cancels supported, nonce-ordered) |
 | **Native modify** | No (`price_change_mode: modify` refused) |
@@ -221,13 +221,13 @@ Simulation needs no credentials.
 ### Account & funding
 
 - Deposit USDC collateral first and switch tier to Premium (`changeAccountTier` or app; [fees and tiers](https://docs.lighter.xyz/trading/trading-fees)).
-- Register dedicated API keys per strategy (`ChangePubKey`, signed once with the account's Ethereum key); it can trade but not withdraw. Restrict keys to markets and IPs (`setApiKeyRestrictions`).
+- Register dedicated API keys per strategy (`ChangeECDSAPubKey`, or `ChangePubKey` for a Schnorr key, signed once with the account's Ethereum key); it can trade but not withdraw. Restrict keys to markets and IPs (`setApiKeyRestrictions`).
 
 ## Implementation Notes
 
 | Component | Path / Value |
 | --- | --- |
-| Code | `crates/venues/src/lighter/`: `live.rs`, `live/`, `orders.rs`, `orders/`, `signing.rs` (Schnorr over ECgFp5), `tx.rs`, `units.rs`, `order_entry_tests.rs` · shared market def: `crates/venues/src/lighter.rs` |
+| Code | `crates/venues/src/lighter/`: `live.rs`, `live/`, `orders.rs`, `orders/`, `signing.rs` (ECDSA, and Schnorr over ECgFp5), `tx.rs`, `units.rs`, `order_entry_tests.rs` · shared market def: `crates/venues/src/lighter.rs` |
 | Capabilities (`LIGHTER`) | `client_order_ids: true`, `modify: Unsupported`, `fills_report_fees: true`, `cancel_all: true` (`CancelAllOrders` scoped to market) |
 | Tests | Local fake Lighter stand-in in `order_entry_tests.rs` + `#[ignore]` mainnet test `live_venue_reports_each_order_a_cancel_all_removes` |
 
@@ -235,7 +235,7 @@ Simulation needs no credentials.
 Two nonces must never repeat, and neither does:
 
 - **Transaction nonce:** per-API-key sequence from `nextNonce` at startup and one counter thereafter. Refusals consuming no nonce return them; anything leaving it unknown (nonce refusal, dropped tx, disconnect) re-reads `nextNonce` before the next batch.
-- **Schnorr signature nonce `k`:** sharing `k` across messages leaks the API key (as happened in unofficial Lighter signers in Nov 2026). Computed as `SHA3-512(domain, key, message, 32 OS random bytes) mod n` and checked against all prior `k`s (covering `R = k·G`); repeats are refused. Signatures are verified by the venue (refusal stops the venue). Transactions and auth tokens match the official signer byte for byte.
+- **Schnorr signature nonce `k`:** sharing `k` across messages leaks the API key (as happened in unofficial Lighter signers in Nov 2026). Computed as `SHA3-512(domain, key, message, 32 OS random bytes) mod n` and checked against all prior `k`s (covering `R = k·G`); repeats are refused. An ECDSA key derives its nonce from the key and message (RFC 6979). Signatures are verified by the venue (refusal stops the venue). Transactions and auth tokens match the official signer byte for byte.
 :::
 
 ::: details Checked live (as of 2026-11-28)
@@ -247,6 +247,7 @@ Written 2026-11-28; real orders have since traded through the adapter so some "n
 - Shutdown `CancelAllOrders` and per-order `canceled` updates.
 
 **Not yet checked live as of 2026-11-28:**
+- ECDSA API keys, added since.
 - Refusal body/HTTP status, HTTP 429 rate-limited send, and hash equality.
 - `account_all_trades` / `account_tx` payloads (`client_order_index`, fee rates, `event_info.ae`).
 - Fills and position, `canceled-post-only`, partial IOC fills, reject texts.

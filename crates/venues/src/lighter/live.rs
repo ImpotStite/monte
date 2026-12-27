@@ -116,7 +116,7 @@ pub struct LighterLiveConfig {
     pub websocket_url: String,
     /// 304 on mainnet, 300 on testnet.
     pub chain_id: u32,
-    /// The API key's private key, 40 bytes of hex.
+    /// The API key's private key in hex: 32 bytes for ECDSA, 40 for Schnorr.
     pub api_private_key_hex: String,
     pub account_index: i64,
     pub api_key_index: u8,

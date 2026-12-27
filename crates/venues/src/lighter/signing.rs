@@ -1,5 +1,6 @@
-//! Signing Lighter transactions with an API key: Schnorr over the ECgFp5
-//! curve, with Poseidon2 over the Goldilocks field, as the venue verifies.
+//! Signing Lighter transactions with an API key: ECDSA over secp256k1, or
+//! Schnorr over the ECgFp5 curve, with Poseidon2 over the Goldilocks field,
+//! which Lighter deprecates on 15 January 2027. The rest is about Schnorr.
 //!
 //! Field, curve, and hash arithmetic come from `goldilocks-crypto` and
 //! `poseidon-hash`, pinned to exact versions. The signing equation and
@@ -36,10 +37,12 @@
 
 pub(super) mod refill;
 
+use crate::evm::eip712::personal_message_digest;
+use crate::evm::signer::EvmLocalSigner;
 use goldilocks_crypto::{AffinePoint, Fp5Element, Goldilocks, Point, ScalarField};
 use num_bigint::BigUint;
 use poseidon_hash::hash_to_quintic_extension;
-use sha3::{Digest, Sha3_256, Sha3_512};
+use sha3::{Digest, Keccak256, Sha3_256, Sha3_512};
 use std::collections::{HashSet, VecDeque};
 use std::sync::OnceLock;
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
@@ -55,6 +58,11 @@ const ORDER_HEX: &str =
 /// How many nonces the repeat check remembers: a day of the busiest
 /// strategy, at a few megabytes.
 const NONCES_REMEMBERED: usize = 1_000_000;
+
+/// Hex digits of an ECDSA private key.
+const ECDSA_KEY_DIGITS: usize = 64;
+/// Separates an ECDSA API key's address from the key's Ethereum address.
+const ECDSA_ADDRESS_DOMAIN: &[u8] = b"LIGHTER_L2_ECDSA_V1";
 
 /// Bytes of a scalar, field element, or hashed message.
 pub(crate) const ELEMENT_BYTES: usize = 40;
@@ -331,8 +339,77 @@ impl PrecomputedCommitment {
     }
 }
 
-/// One API key, signing as the exchange verifies.
-pub(crate) struct LighterSigner {
+/// One API key, signing as the exchange verifies. As in Lighter's SDKs, the
+/// private key's length tells its kind: 32 bytes for ECDSA, 40 for Schnorr.
+pub(crate) enum LighterSigner {
+    Ecdsa(EvmLocalSigner),
+    Schnorr(SchnorrSigner),
+}
+
+impl std::fmt::Debug for LighterSigner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LighterSigner")
+            .field("public", &self.public_key_hex())
+            .finish_non_exhaustive()
+    }
+}
+
+impl LighterSigner {
+    /// The key from its hex, as Lighter's SDKs print it, with or without `0x`.
+    pub(crate) fn new(private_key_hex: &str) -> Result<Self, String> {
+        let digits = private_key_hex.trim();
+        let digits = digits.strip_prefix("0x").unwrap_or(digits);
+        if digits.len() != ECDSA_KEY_DIGITS {
+            return SchnorrSigner::new(digits).map(Self::Schnorr);
+        }
+        EvmLocalSigner::from_private_key_hex(digits)
+            .map(Self::Ecdsa)
+            .map_err(|_| "the Lighter API private key is not a valid secp256k1 key".to_owned())
+    }
+
+    /// The key as the venue lists it (`apikeys`), lowercase hex without `0x`:
+    /// a Schnorr key's public key, but an address derived from an ECDSA one.
+    pub(crate) fn public_key_hex(&self) -> String {
+        match self {
+            Self::Ecdsa(key) => {
+                let hash = Keccak256::new()
+                    .chain_update(ECDSA_ADDRESS_DOMAIN)
+                    .chain_update(key.public_key())
+                    .finalize();
+                hex::encode(&hash[12..])
+            }
+            Self::Schnorr(key) => key.public_key_hex(),
+        }
+    }
+
+    /// Whether a precomputed commitment would speed up a signature.
+    pub(crate) fn needs_precompute(&self) -> bool {
+        matches!(self, Self::Schnorr(key) if key.needs_precompute())
+    }
+
+    pub(crate) fn precompute_one(&mut self) -> Result<bool, String> {
+        match self {
+            Self::Ecdsa(_) => Ok(false),
+            Self::Schnorr(key) => key.precompute_one(),
+        }
+    }
+
+    /// Sign a transaction's 40-byte message hash. An error is fatal.
+    pub(crate) fn sign(&mut self, message: &[u8; ELEMENT_BYTES]) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Ecdsa(key) => Ok(personal_sign(key, message)),
+            Self::Schnorr(key) => key.sign(message).map(Vec::from),
+        }
+    }
+}
+
+/// `r ‖ s` of an EIP-191 signature. Its nonce follows RFC 6979.
+pub(super) fn personal_sign(key: &EvmLocalSigner, message: &[u8]) -> Vec<u8> {
+    key.sign(&personal_message_digest(message)).1.to_vec()
+}
+
+/// An ECgFp5 Schnorr key, which Lighter deprecates on 15 January 2027.
+pub(crate) struct SchnorrSigner {
     /// The private key: a canonical, non-zero scalar, little-endian.
     secret: [u8; ELEMENT_BYTES],
     public: [u8; ELEMENT_BYTES],
@@ -347,15 +424,7 @@ pub(crate) struct LighterSigner {
     precompute_seed: [u8; 32],
 }
 
-impl std::fmt::Debug for LighterSigner {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LighterSigner")
-            .field("public", &self.public_key_hex())
-            .finish_non_exhaustive()
-    }
-}
-
-impl Drop for LighterSigner {
+impl Drop for SchnorrSigner {
     fn drop(&mut self) {
         self.secret.zeroize();
         self.precompute_seed.zeroize();
@@ -363,7 +432,7 @@ impl Drop for LighterSigner {
     }
 }
 
-impl LighterSigner {
+impl SchnorrSigner {
     /// The key from its hex, as Lighter's SDKs print it: 40 bytes,
     /// little-endian, with or without `0x`.
     pub(crate) fn new(private_key_hex: &str) -> Result<Self, String> {
@@ -375,7 +444,7 @@ impl LighterSigner {
             let length = decoded.len();
             decoded.zeroize();
             return Err(format!(
-                "the Lighter API private key is {length} bytes, not {ELEMENT_BYTES}"
+                "the Lighter API private key is {length} bytes, not 32 (ECDSA) or 40 (Schnorr)"
             ));
         }
         let mut secret = [0u8; ELEMENT_BYTES];
@@ -626,11 +695,21 @@ pub(crate) mod tests {
         }
     }
 
+    /// The address in Lighter's docs for private key 1.
+    #[test]
+    fn an_ecdsa_key_is_listed_by_its_address() {
+        let signer = LighterSigner::new(&format!("{:064x}", 1)).unwrap();
+        assert_eq!(
+            signer.public_key_hex(),
+            "c7cddbf948d1f78144306ac73f197482fe035c2a"
+        );
+    }
+
     /// The nonce is fresh per signature: one message signed twice gives two
     /// different signatures, and both verify.
     #[test]
     fn signing_one_message_twice_gives_two_valid_signatures() {
-        let mut signer = LighterSigner::new(TEST_KEY).unwrap();
+        let mut signer = SchnorrSigner::new(TEST_KEY).unwrap();
         let public = signer.public;
         let one = message(1);
         let first = signer.sign(&one).unwrap();
@@ -649,7 +728,7 @@ pub(crate) mod tests {
     /// different messages with one nonce give `x = (s2 - s1) / (e1 - e2)`.
     #[test]
     fn commitments_never_repeat() {
-        let mut signer = LighterSigner::new(TEST_KEY).unwrap();
+        let mut signer = SchnorrSigner::new(TEST_KEY).unwrap();
         let public = signer.public;
         let mut seen = HashSet::new();
         for index in 0..300u32 {
@@ -676,7 +755,7 @@ pub(crate) mod tests {
     /// and the signer refuses to make that second signature.
     #[test]
     fn repeated_randomness_never_repeats_a_nonce_over_two_messages() {
-        let mut signer = LighterSigner::new(TEST_KEY).unwrap();
+        let mut signer = SchnorrSigner::new(TEST_KEY).unwrap();
         let stuck = [7u8; 32];
         let a = hedged_nonce(&signer.secret, &message(1), &stuck).unwrap();
         let b = hedged_nonce(&signer.secret, &message(2), &stuck).unwrap();
@@ -704,7 +783,7 @@ pub(crate) mod tests {
         // Maximum canonical scalar: n - 1.
         cases.push(scalar_bytes(&(order() - 1u32)));
         // Nonces produced by hedged_nonce.
-        let signer = LighterSigner::new(TEST_KEY).unwrap();
+        let signer = SchnorrSigner::new(TEST_KEY).unwrap();
         for i in 0..32u8 {
             let fresh = [i.wrapping_mul(17); 32];
             cases.push(hedged_nonce(&signer.secret, &message(i), &fresh).unwrap());
@@ -721,7 +800,7 @@ pub(crate) mod tests {
 
     #[test]
     fn fast_signer_matches_goldilocks_crypto_byte_for_byte() {
-        let signer = LighterSigner::new(TEST_KEY).unwrap();
+        let signer = SchnorrSigner::new(TEST_KEY).unwrap();
         for i in 0..20u8 {
             let msg = message(i);
             let fresh = [i.wrapping_add(3); 32];
@@ -735,7 +814,7 @@ pub(crate) mod tests {
 
     #[test]
     fn precomputed_commitments_verify_and_never_repeat() {
-        let mut signer = LighterSigner::new(TEST_KEY).unwrap();
+        let mut signer = SchnorrSigner::new(TEST_KEY).unwrap();
         let public = signer.public;
         let mut filled = 0;
         while signer.precompute_one().unwrap() {
