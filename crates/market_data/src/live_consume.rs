@@ -1172,12 +1172,17 @@ fn decode_wire_update_list(
                 price,
                 quantity,
                 parsed_trade_id,
-                ..
+                trade_ts_ns,
             }) => {
                 let mut u = MarketDataUpdate::trade_update(
                     instrument.clone(),
                     TradeUpdate::new(timestamp_ns, side, price, quantity),
                 );
+                // As `replay::venue_time`: a time equal to the receive time is
+                // a recorder's stand-in for one the venue did not send.
+                u.header.venue_timestamp_ns = trade_ts_ns
+                    .and_then(|ts| Timestamp::try_from(ts).ok())
+                    .filter(|ts| *ts != timestamp_ns);
                 if seq_gated {
                     u.header.source_sequence = parsed_trade_id
                         .as_ref()

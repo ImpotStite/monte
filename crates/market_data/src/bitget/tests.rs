@@ -1561,16 +1561,7 @@ fn live_and_replay_match_for_rpi_trades() {
                 other => panic!("expected a trade, got {other:?}"),
             });
         assert_eq!(rpi.collect::<Vec<_>>(), [true, false]);
-        let mut signals = crate::test_env::parity_signals(instrument.as_str());
-        signals.push(
-            serde_json::from_value(json!({
-                "id": "AggressorTradeImpulse:count",
-                "type": "AggressorTradeImpulse",
-                "instrument": instrument.as_str(),
-                "attr": "count"
-            }))
-            .unwrap(),
-        );
+        let signals = crate::test_env::parity_signals(instrument.as_str());
         crate::test_env::assert_live_replay_equivalence(instrument, live, packets, &signals);
     });
 }

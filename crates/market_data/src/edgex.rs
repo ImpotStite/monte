@@ -112,15 +112,6 @@ struct Extra {
     value: String,
 }
 impl TradeExtra for Extra {
-    // One socket read may include trades with different execution times
-    // followed by untimed depth. Keep each trade's own header.
-    fn live_public_trade(
-        &self,
-        trade: monte_feed::TradeUpdate,
-    ) -> Option<monte_feed::PublicTradeUpdate> {
-        Some(monte_feed::PublicTradeUpdate::TradeUpdate(trade))
-    }
-
     fn avro_fields(self) -> Vec<(String, Value)> {
         vec![
             ("makerOrder".into(), Value::String(self.maker)),

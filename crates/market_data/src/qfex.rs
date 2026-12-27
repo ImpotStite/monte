@@ -639,7 +639,12 @@ fn record_event(
     received_ns: i64,
     payload: QfexPayload,
 ) -> Result<()> {
-    let updates = payload.live_updates(ArchivedTradeSide::Aggressor);
+    let updates = payload.live_updates_for(
+        ArchivedTradeSide::Aggressor,
+        market.live.instrument_id(),
+        received_ns,
+        crate::replay::venue_time(timestamp_ns, received_ns),
+    );
     let venue_symbol = market.config.venue_symbol.clone();
     let sequence_number = market
         .live
@@ -692,7 +697,12 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        crate::test_env::with_env(&[("MARKET_DATA_SEGMENT_SPOOL", Some("none"))], || {
+        let (nats_url, payloads) = crate::test_env::capturing_nats();
+        let vars = [
+            ("MARKET_DATA_SEGMENT_SPOOL", Some("none")),
+            ("MARKET_DATA_NATS_URL", Some(nats_url.as_str())),
+        ];
+        crate::test_env::with_env(&vars, || {
             let data_dir = dir.join("qfex");
             let schema = Box::leak(Box::new(
                 Schema::parse_str(include_str!("../schemas/qfex_market_event.avsc")).unwrap(),
@@ -780,6 +790,7 @@ mod tests {
                 }
                 other => panic!("expected PublicTrade, got {other:?}"),
             }
+            crate::test_env::assert_live_matches_archive(&payloads, &dir, "QFEX.NVDAUSDP");
         });
         let _ = std::fs::remove_dir_all(&dir);
     }

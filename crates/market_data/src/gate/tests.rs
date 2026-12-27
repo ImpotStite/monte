@@ -4,9 +4,9 @@ use super::*;
 use crate::recorder_websocket::RECONNECT_LIMIT_ENV;
 use crate::replay::HistoricalMarketDataReader;
 use crate::test_env::{
-    Hangup, Pace, assert_gave_up, assert_idle_unhealthy, frames, reconnect_books,
-    reconnecting_socket, run_until_done, scripted_socket, segment_definition, segment_files,
-    serve_json, with_recorder_env,
+    Hangup, Pace, assert_gave_up, assert_idle_unhealthy, assert_live_matches_archive,
+    batched_socket, capturing_nats, frames, reconnect_books, reconnecting_socket, run_until_done,
+    scripted_socket, segment_definition, segment_files, serve_json, with_recorder_env,
 };
 use monte_core::{InstrumentId, Side};
 use monte_engine::{MarketDataUpdatePayload, PublicTradeUpdate, SnapshotUpdate};
@@ -992,4 +992,38 @@ fn parse_binary_delegates_utf8_json_frames() {
         GateVenue::parse_binary("spot", err_json).unwrap(),
         ParsedMessage::Error(_)
     ));
+}
+
+#[test]
+fn live_trades_keep_their_venue_time() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let rest_url = runtime.block_on(serve_json(|target, _| rest_response(target)));
+    let now_us = chrono::Utc::now().timestamp_micros();
+    let trades = |rows: &[(i64, i64)]| {
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|(id, us)| {
+                json!({"id": id, "contract": "BTC_USDT", "size": 50, "price": "45800.0",
+                    "create_time_us": now_us + us})
+            })
+            .collect();
+        json!({"channel": "futures.trades", "event": "update", "result": rows})
+    };
+    let batches = vec![vec![trades(&[(1, 0), (2, 1)])], vec![trades(&[(3, 1)])]];
+    let ws_url = runtime.block_on(batched_socket(2, batches));
+    let (nats_url, payloads) = capturing_nats();
+    let vars = [
+        ("GATE_REST_URL", Some(rest_url.as_str())),
+        ("GATE_WS_URL", Some(ws_url.as_str())),
+        ("GATE_SPOT_WS_URL", None),
+        ("GATE_PERP_WS_URL", None),
+        ("GATE_OBU_DEPTH", None),
+        ("GATE_CATEGORY", Some("perp")),
+        ("MARKET_DATA_NATS_URL", Some(nats_url.as_str())),
+    ];
+    let markets = [json!({"category": "perp", "symbol": "BTC_USDT"})];
+    with_recorder_env("gate_live_trade_time", &markets, &vars, |root| {
+        let _ = run_until_done(&runtime, run_from_env);
+        assert_live_matches_archive(&payloads, &root.join("market_data"), "GATE.BTCUSDTP");
+    });
 }

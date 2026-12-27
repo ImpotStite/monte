@@ -870,7 +870,12 @@ fn record_market_event(
     checksum: Option<String>,
     payload: TravixPayload,
 ) -> Result<()> {
-    let updates = payload.live_updates(ArchivedTradeSide::Aggressor);
+    let updates = payload.live_updates_for(
+        ArchivedTradeSide::Aggressor,
+        market.live.instrument_id(),
+        received_timestamp_ns,
+        crate::replay::venue_time(timestamp_ns, received_timestamp_ns),
+    );
     let venue_symbol = market.config.venue_symbol.clone();
     let pair_id = market.config.pair_id;
     let sequence_number = market.live.add(

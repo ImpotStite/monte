@@ -788,13 +788,31 @@ pub(crate) fn parity_signals(instrument: &str) -> Vec<monte_config::SignalConfig
             "type": "TradePacketAccumulatorImpulse",
             "instrument": instrument,
             "attr": "signed_quantity"
+        },
+        {
+            "id": "AggressorTradeImpulse:count",
+            "type": "AggressorTradeImpulse",
+            "instrument": instrument,
+            "attr": "count"
         }
     ]))
     .unwrap()
 }
 
+/// [`assert_live_replay_equivalence`] for everything a recorder published on
+/// `instrument` and archived under `market_data_root` in the last minutes.
+pub(crate) fn assert_live_matches_archive(
+    payloads: &Mutex<Vec<Vec<u8>>>,
+    market_data_root: &Path,
+    instrument: &str,
+) {
+    let replay = replay_recent(market_data_root, instrument).unwrap();
+    let live = captured_envelopes(payloads, instrument, replay.len());
+    assert_live_replay_equivalence(instrument.into(), live, replay, &parity_signals(instrument));
+}
+
 /// Compare a single market's live envelopes with its archived rows.
-/// Flat updates carry venue time once per envelope, on the last row.
+/// Flat book updates carry venue time once per envelope, on the last row.
 /// Keep the original packets intact for the Engine comparison.
 pub(crate) fn assert_live_replay_equivalence(
     instrument: monte_core::InstrumentId,
@@ -837,16 +855,12 @@ pub(crate) fn assert_live_replay_equivalence(
         );
         for (j, (actual, expected)) in packet.updates().iter().zip(archived.updates()).enumerate() {
             let mut header = expected.header.clone();
-            // Binance, EdgeX, and recorders using live_updates_from_market_data_updates
-            // keep per-trade venue time; flat book updates and generic trades only
-            // carry the envelope time.
+            // Every trade keeps its own venue time, which groups the fills of one order.
             if header.source_exchange != monte_engine::SourceExchange::EdgeX
                 && actual.header.venue_timestamp_ns.is_none()
                 && !matches!(
                     expected.payload,
-                    monte_engine::MarketDataUpdatePayload::PublicTrade(
-                        monte_feed::PublicTradeUpdate::Binance(_)
-                    )
+                    monte_engine::MarketDataUpdatePayload::PublicTrade(_)
                 )
             {
                 header.venue_timestamp_ns = None;

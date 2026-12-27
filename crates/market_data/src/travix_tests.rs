@@ -56,8 +56,13 @@ fn test_app(dir: PathBuf) -> App {
 fn live_captured_snapshot_and_deltas_match_fnv1a64_checksum() {
     let temp = std::env::temp_dir().join(format!("travix_checksum_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temp);
+    let (nats_url, payloads) = crate::test_env::capturing_nats();
+    let vars = [
+        ("MARKET_DATA_SEGMENT_SPOOL", Some("none")),
+        ("MARKET_DATA_NATS_URL", Some(nats_url.as_str())),
+    ];
 
-    with_env(&[("MARKET_DATA_SEGMENT_SPOOL", Some("none"))], || {
+    with_env(&vars, || {
         let mut app = test_app(temp.clone());
         let base_ns = now_timestamp_ns().unwrap();
         let trade_ms = base_ns / 1_000_000 + 250;
@@ -122,6 +127,7 @@ fn live_captured_snapshot_and_deltas_match_fnv1a64_checksum() {
         assert_eq!(rules.size_units, Some(1.0));
         assert_eq!(rules.min_quantity, Some(2500.0));
         assert_eq!(rules.min_notional, Some(15.0));
+        crate::test_env::assert_live_matches_archive(&payloads, &temp, "TRAVIX.MONUSDCP");
     });
 
     let _ = std::fs::remove_dir_all(&temp);

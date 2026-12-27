@@ -84,7 +84,12 @@ fn quiet_env(body: impl FnOnce()) {
 #[test]
 fn the_archive_replays_to_the_book_the_recorder_verified() {
     let root = temp_root("archive");
-    quiet_env(|| {
+    let (nats_url, payloads) = crate::test_env::capturing_nats();
+    let vars = [
+        ("MARKET_DATA_SEGMENT_SPOOL", Some("none")),
+        ("MARKET_DATA_NATS_URL", Some(nats_url.as_str())),
+    ];
+    with_env(&vars, || {
         let mut app = test_app(&root);
         for line in MESSAGES.lines() {
             app.handle_text(line, now_timestamp_ns().unwrap()).unwrap();
@@ -107,6 +112,7 @@ fn the_archive_replays_to_the_book_the_recorder_verified() {
         // `{"side":"buy","price":0.9997,"qty":222.65616526,...}`: a buyer
         // took the ask.
         assert_eq!(replayed.trades[0], (Side::Buy, 0.9997, 222.65616526));
+        crate::test_env::assert_live_matches_archive(&payloads, &root, "KRAKEN.USDCUSD");
     });
     let _ = fs::remove_dir_all(&root);
 }

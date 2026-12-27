@@ -443,7 +443,7 @@ fn a_live_nasdaq_basic_market_publishes_only_nasdaqs_prints() {
     };
     let trade = |publisher_id: i32, price: f64| DatabentoEvent {
         ts_event_ns: 1,
-        ts_recv_ns: 1,
+        ts_recv_ns: 2,
         ts_in_delta: None,
         publisher_id,
         instrument_id: 7,
@@ -475,12 +475,15 @@ fn a_live_nasdaq_basic_market_publishes_only_nasdaqs_prints() {
     // after 87.53 is an uptick, a buy. Had the TRF print at 90.085 counted
     // in between, it would be a downtick, a sell.
     let side_of = |updates: &[LiveMarketDataUpdate]| match updates {
-        [LiveMarketDataUpdate::Trade { side, .. }] => Some(*side),
+        [LiveMarketDataUpdate::Update(update)] => {
+            assert_eq!(update.header.venue_timestamp_ns, Some(1));
+            update.as_trade_update().map(|trade| trade.side)
+        }
         _ => None,
     };
     assert_eq!(
         side_of(&runtime.live_updates_for_event(&trade(81, 87.53))),
-        Some(Side::Buy.into())
+        Some(Side::Buy)
     );
     assert!(
         runtime
@@ -489,7 +492,7 @@ fn a_live_nasdaq_basic_market_publishes_only_nasdaqs_prints() {
     );
     assert_eq!(
         side_of(&runtime.live_updates_for_event(&trade(81, 87.535))),
-        Some(Side::Buy.into())
+        Some(Side::Buy)
     );
     runtime.writer.close().unwrap();
     let _ = std::fs::remove_dir_all(&root);

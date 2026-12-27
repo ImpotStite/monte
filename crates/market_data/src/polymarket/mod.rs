@@ -964,7 +964,12 @@ impl MarketRuntime {
         book_hash: Option<String>,
         payload: PolymarketPayload,
     ) {
-        let updates = payload.live_updates(ArchivedTradeSide::Aggressor);
+        let updates = payload.live_updates_for(
+            ArchivedTradeSide::Aggressor,
+            self.live.instrument_id(),
+            live_received_timestamp_ns,
+            crate::replay::venue_time(live_timestamp_ns, live_received_timestamp_ns),
+        );
         let sequence_number =
             self.live
                 .add(live_timestamp_ns, live_received_timestamp_ns, None, updates);

@@ -821,3 +821,50 @@ fn live_envelopes_carry_spot_and_perp_market_types() {
         },
     );
 }
+
+#[test]
+fn live_trades_keep_their_venue_time() {
+    let (nats_url, payloads) = crate::test_env::capturing_nats();
+    crate::test_env::with_recorder_env::<serde_json::Value>(
+        "cdc_live_trade_time",
+        &[],
+        &[("MARKET_DATA_NATS_URL", Some(nats_url.as_str()))],
+        |root| {
+            let config = Config {
+                data_dir: root.join("cdc"),
+                ws_url: "ws://127.0.0.1:1".to_string(),
+                book_depth: 50,
+                book_update_frequency_ms: 10,
+                subscribe_delay: Duration::ZERO,
+                run_seconds: None,
+                segment_duration: crate::test_env::ONE_SEGMENT,
+                initial_lookback: Duration::from_secs(60),
+                avro_codec: AvroCodecChoice::Null,
+                markets: vec![test_market("BTC_USD", MarketKind::Spot, "BTCUSD")],
+            };
+            let mut app = App::from_config(config, test_schema()).unwrap();
+            let received_ns = now_timestamp_ns().unwrap();
+            let first_ms = received_ns / 1_000_000 - 50;
+            let trades = |rows: &[(i64, i64)]| {
+                let rows: Vec<_> = rows
+                    .iter()
+                    .map(|(id, ms)| {
+                        serde_json::json!({"d": id.to_string(), "t": first_ms + ms, "p": "50001.0",
+                            "q": "0.25", "s": "BUY", "i": "BTC_USD"})
+                    })
+                    .collect();
+                serde_json::json!({"id": -1, "method": "subscribe", "code": 0, "result": {
+                    "instrument_name": "BTC_USD", "subscription": "trade.BTC_USD",
+                    "channel": "trade", "data": rows}})
+                .to_string()
+            };
+            app.handle_text(&trades(&[(1, 0), (2, 1)]), received_ns)
+                .unwrap();
+            app.handle_text(&trades(&[(3, 1)]), received_ns + 1_000_000)
+                .unwrap();
+            app.flush_live().unwrap();
+            app.close_writers().unwrap();
+            crate::test_env::assert_live_matches_archive(&payloads, root, "CDC.BTCUSD");
+        },
+    );
+}

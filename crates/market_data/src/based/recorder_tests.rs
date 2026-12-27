@@ -47,6 +47,11 @@ fn test_definition(category: Category, symbol: &str) -> MarketDefinition {
 }
 
 fn test_app(root: &Path, book_stream: BookStream) -> CategoryApp {
+    let _env = crate::test_env::recorder_env();
+    test_app_in_env(root, book_stream)
+}
+
+fn test_app_in_env(root: &Path, book_stream: BookStream) -> CategoryApp {
     let schema = Box::leak(Box::new(
         Schema::parse_str(include_str!("../../schemas/based_market_event.avsc")).unwrap(),
     ));
@@ -67,7 +72,6 @@ fn test_app(root: &Path, book_stream: BookStream) -> CategoryApp {
         category: Some(Category::Perp),
         markets: vec![MarketConfig::new(test_definition(Category::Perp, "BTCUSDT")).unwrap()],
     };
-    let _env = crate::test_env::recorder_env();
     let mut apps = CategoryApp::from_config(config, schema).unwrap();
     let mut app = apps.remove(0);
     app.min_event_timestamp_ns = 0;
@@ -265,4 +269,29 @@ async fn minute_image_and_non_market_trade_filtering_match_replay() {
     assert_eq!(snapshots.len(), 2, "expected initial snapshot + minute image");
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn live_trades_keep_their_venue_time() {
+    let (nats_url, payloads) = crate::test_env::capturing_nats();
+    crate::test_env::with_recorder_env::<serde_json::Value>(
+        "based_live_trade_time",
+        &[],
+        &[("MARKET_DATA_NATS_URL", Some(nats_url.as_str()))],
+        |root| {
+            let mut app = test_app_in_env(root, BookStream::Diff);
+            let received_ns = now_timestamp_ns().unwrap();
+            let first_ms = received_ns / 1_000_000 - 50;
+            for (id, ms, read_ns) in [(1, 0, 0), (2, 1, 0), (3, 1, 1_000_000)] {
+                let trade = serde_json::json!({"stream": "btcusdt@trade", "data": {
+                    "e": "trade", "E": first_ms + ms, "T": first_ms + ms, "s": "BTCUSDT",
+                    "t": id, "p": "48525.0", "q": "0.1", "X": "MARKET", "m": true}});
+                app.handle_text(&trade.to_string(), received_ns + read_ns)
+                    .unwrap();
+            }
+            app.flush_live().unwrap();
+            app.close_writers().unwrap();
+            crate::test_env::assert_live_matches_archive(&payloads, root, "BASED.BTCUSDTP");
+        },
+    );
 }

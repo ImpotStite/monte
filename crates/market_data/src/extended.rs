@@ -1119,8 +1119,7 @@ mod tests {
         );
     }
 
-    /// Run a two-market recorder against `ws_url` until its six streams are open.
-    fn open_six_streams(runtime: &tokio::runtime::Runtime, ws_url: String, test_name: &str) {
+    fn test_app(root: &std::path::Path, ws_url: String) -> App {
         let market = |base: &str| {
             serde_json::from_value(serde_json::json!({
                 "schema_version": extended::DEFINITION_SCHEMA_VERSION,
@@ -1131,23 +1130,61 @@ mod tests {
             }))
             .unwrap()
         };
+        let config = Config {
+            ws_url,
+            data_dir: root.join("extended"),
+            segment_duration: crate::test_env::ONE_SEGMENT,
+            avro_codec: AvroCodecChoice::Null,
+            run_seconds: Some(Duration::ZERO),
+            markets: vec![market("BTC"), market("ETH")],
+        };
+        let schema = Schema::parse_str(include_str!("../schemas/extended_market_event.avsc"));
+        App::from_config(config, Box::leak(Box::new(schema.unwrap()))).unwrap()
+    }
+
+    /// Run a two-market recorder against `ws_url` until its six streams are open.
+    fn open_six_streams(runtime: &tokio::runtime::Runtime, ws_url: String, test_name: &str) {
         crate::test_env::with_recorder_env::<serde_json::Value>(
             test_name,
             &[],
             &[],
             |root| {
-                let config = Config {
-                    ws_url,
-                    data_dir: root.join("extended"),
-                    segment_duration: crate::test_env::ONE_SEGMENT,
-                    avro_codec: AvroCodecChoice::Null,
-                    run_seconds: Some(Duration::ZERO),
-                    markets: vec![market("BTC"), market("ETH")],
-                };
-                let schema = Schema::parse_str(include_str!("../schemas/extended_market_event.avsc"));
-                let schema = Box::leak(Box::new(schema.unwrap()));
-                let app = App::from_config(config, schema).unwrap();
+                let app = test_app(root, ws_url);
                 crate::test_env::run_until_done(runtime, || app.run()).unwrap();
+            },
+        );
+    }
+
+    #[test]
+    fn live_trades_keep_their_venue_time() {
+        let (nats_url, payloads) = crate::test_env::capturing_nats();
+        crate::test_env::with_recorder_env::<serde_json::Value>(
+            "extended_live_trade_time",
+            &[],
+            &[("MARKET_DATA_NATS_URL", Some(nats_url.as_str()))],
+            |root| {
+                let mut app = test_app(root, String::new());
+                let received_ns = now_timestamp_ns().unwrap();
+                let first_ms = received_ns / 1_000_000 - 50;
+                let trades = |seq: u64, rows: &[(u64, i64)]| {
+                    let rows: Vec<_> = rows
+                        .iter()
+                        .map(|(id, ms)| {
+                            serde_json::json!({"i": id, "S": "BUY", "tT": "TRADE",
+                                "T": first_ms + ms, "p": "50001", "q": "0.25"})
+                        })
+                        .collect();
+                    serde_json::json!({"ts": first_ms + 2, "seq": seq, "data": rows}).to_string()
+                };
+                let mut handle = |text: String, received_ns| {
+                    app.handle_text_message(0, StreamKind::Trades, &text, received_ns)
+                        .unwrap()
+                };
+                handle(trades(2, &[(1, 0), (2, 1)]), received_ns);
+                handle(trades(3, &[(3, 1)]), received_ns + 1_000_000);
+                app.flush_live().unwrap();
+                app.close_writers().unwrap();
+                crate::test_env::assert_live_matches_archive(&payloads, root, "EXTENDED.BTCUSDCP");
             },
         );
     }

@@ -818,7 +818,12 @@ impl MarketRuntime {
                 event.into_updates(self.live.instrument_id().clone())?,
             )
         } else {
-            payload.live_updates(TRADE_SIDE)
+            payload.live_updates_for(
+                TRADE_SIDE,
+                self.live.instrument_id(),
+                live_received_timestamp_ns,
+                crate::replay::venue_time(live_timestamp_ns, live_received_timestamp_ns),
+            )
         };
         // Batch for the live stream first: it should not wait on the archive
         // row. Every row of one envelope records its sequence number.

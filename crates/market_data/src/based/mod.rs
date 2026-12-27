@@ -545,7 +545,12 @@ impl MarketRuntime {
     }
 
     fn publish(&mut self, event: &BasedEvent) -> i64 {
-        let updates = event.payload.live_updates(ArchivedTradeSide::Aggressor);
+        let updates = event.payload.live_updates_for(
+            ArchivedTradeSide::Aggressor,
+            self.live.instrument_id(),
+            event.received_timestamp_ns,
+            crate::replay::venue_time(event.timestamp_ns, event.received_timestamp_ns),
+        );
         self.live.add(
             event.timestamp_ns,
             event.received_timestamp_ns,
