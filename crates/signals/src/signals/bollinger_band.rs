@@ -36,12 +36,11 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use monte_config::SignalConfig;
 use monte_core::SignalId;
-use serde_json::Value;
 
 use super::{PropagationGate, clock_active, ema::EmaState, ema_alpha};
 use crate::{
     BuildError, Dependency, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue,
-    required_id, required_signal_id_param, required_string_param,
+    optional_signal_id_param, required_id, required_signal_id_param, required_string_param,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,21 +306,6 @@ impl crate::SignalFactory for BollingerBandFactory {
             value: SignalValue::default(),
             is_valid: false,
         }))
-    }
-}
-
-fn optional_signal_id_param(
-    config: &SignalConfig,
-    field: &str,
-) -> Result<Option<SignalId>, BuildError> {
-    match config.params.get(field) {
-        Some(Value::String(value)) => Ok(Some(SignalId::from(value.as_str()))),
-        Some(Value::Null) | None => Ok(None),
-        Some(_) => Err(BuildError::InvalidField {
-            signal: config.id.clone(),
-            field: field.to_owned(),
-            message: "must be a signal id string or null".to_owned(),
-        }),
     }
 }
 

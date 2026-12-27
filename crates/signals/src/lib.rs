@@ -2361,6 +2361,21 @@ pub fn required_signal_id_param(config: &SignalConfig, field: &str) -> Result<Si
     }
 }
 
+pub fn optional_signal_id_param(
+    config: &SignalConfig,
+    field: &str,
+) -> Result<Option<SignalId>, BuildError> {
+    match config.params.get(field) {
+        Some(Value::String(value)) => Ok(Some(SignalId::from(value.as_str()))),
+        Some(Value::Null) | None => Ok(None),
+        Some(_) => Err(BuildError::InvalidField {
+            signal: config.id.clone(),
+            field: field.to_owned(),
+            message: "must be a signal id string or null".to_owned(),
+        }),
+    }
+}
+
 fn topological_order(
     dependencies: &BTreeMap<SignalId, Vec<SignalId>>,
 ) -> Result<Vec<SignalId>, BuildError> {

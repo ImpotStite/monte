@@ -32,7 +32,7 @@ use serde_json::Value;
 
 use crate::{
     BuildError, Dependency, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue,
-    required_id, required_signal_id_param, required_string_param,
+    optional_signal_id_param, required_id, required_signal_id_param, required_string_param,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,21 +251,6 @@ pub(crate) fn build_aggregate_signal(config: &SignalConfig) -> Result<Box<dyn Si
         },
         is_valid: starts_valid,
     }))
-}
-
-fn optional_signal_id_param(
-    config: &SignalConfig,
-    field: &str,
-) -> Result<Option<SignalId>, BuildError> {
-    match config.params.get(field) {
-        Some(Value::String(value)) => Ok(Some(SignalId::from(value.as_str()))),
-        Some(Value::Null) | None => Ok(None),
-        Some(_) => Err(BuildError::InvalidField {
-            signal: config.id.clone(),
-            field: field.to_owned(),
-            message: "must be a signal id string or null".to_owned(),
-        }),
-    }
 }
 
 fn optional_u64_param(config: &SignalConfig, field: &str) -> Result<Option<u64>, BuildError> {
