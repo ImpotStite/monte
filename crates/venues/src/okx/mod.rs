@@ -187,6 +187,10 @@ pub struct Instruments {
 pub struct Instrument {
     pub inst_type: String,
     pub inst_id: String,
+    /// Names the instrument on WebSocket order requests, where OKX ignores
+    /// `instId`. Null until OKX generates it.
+    #[serde(default)]
+    pub inst_id_code: Option<u64>,
     #[serde(default)]
     pub base_ccy: String,
     #[serde(default)]

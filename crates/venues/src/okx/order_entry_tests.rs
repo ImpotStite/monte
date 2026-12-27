@@ -48,6 +48,7 @@ fn btc_spot_units() -> OrderUnits {
     let inst: Instrument = serde_json::from_value(json!({
         "instType": "SPOT",
         "instId": "BTC-USDT",
+        "instIdCode": 3,
         "baseCcy": "BTC",
         "quoteCcy": "USDT",
         "tickSz": "0.1",
@@ -72,6 +73,7 @@ fn btc_perp_units() -> OrderUnits {
     let inst: Instrument = serde_json::from_value(json!({
         "instType": "SWAP",
         "instId": "BTC-USDT-SWAP",
+        "instIdCode": 10459,
         "ctType": "linear",
         "ctVal": "0.01",
         "ctMult": "1",
@@ -663,7 +665,7 @@ fn handle_fake_http(method: &str, path: &str, body: &str, state: &Arc<Mutex<Fake
             return json!({
                 "code": "0", "msg": "",
                 "data": [{
-                    "instType": "SWAP", "instId": "BTC-USDT-SWAP", "ctType": "linear",
+                    "instType": "SWAP", "instId": "BTC-USDT-SWAP", "instIdCode": 10459, "ctType": "linear",
                     "ctVal": "0.01", "ctMult": "1", "ctValCcy": "BTC", "settleCcy": "USDT",
                     "tickSz": "0.1", "lotSz": "0.01", "minSz": "0.01", "lever": "50"
                 }]
@@ -672,7 +674,7 @@ fn handle_fake_http(method: &str, path: &str, body: &str, state: &Arc<Mutex<Fake
         return json!({
             "code": "0", "msg": "",
             "data": [{
-                "instType": "SPOT", "instId": "BTC-USDT",
+                "instType": "SPOT", "instId": "BTC-USDT", "instIdCode": 3,
                 "baseCcy": "BTC", "quoteCcy": "USDT",
                 "tickSz": "0.1", "lotSz": "0.0001", "minSz": "0.0001"
             }]
@@ -799,9 +801,29 @@ async fn handle_fake_ws(stream: tokio::net::TcpStream, state: Arc<Mutex<FakeOkxS
             let _ = ws.send(Message::Text("pong".into())).await;
             continue;
         }
-        let Ok(v) = serde_json::from_str::<Value>(&text) else {
+        let Ok(mut v) = serde_json::from_str::<Value>(&text) else {
             continue;
         };
+        if v["op"].as_str().is_some_and(|op| op.starts_with("batch-")) {
+            let mut refused = Vec::new();
+            for arg in v["args"].as_array_mut().unwrap() {
+                match arg["instIdCode"].as_u64() {
+                    Some(3) => arg["instId"] = json!("BTC-USDT"),
+                    Some(10459) => arg["instId"] = json!("BTC-USDT-SWAP"),
+                    _ => refused.push(json!({
+                        "clOrdId": arg["clOrdId"],
+                        "ordId": "",
+                        "sCode": "50014",
+                        "sMsg": "Parameter instIdCode can not be empty."
+                    })),
+                }
+            }
+            if !refused.is_empty() {
+                let reply = json!({"id": v["id"], "op": v["op"], "code": "1", "data": refused});
+                let _ = ws.send(Message::Text(reply.to_string().into())).await;
+                continue;
+            }
+        }
         match v["op"].as_str() {
             Some("login") => {
                 let _ = ws

@@ -510,7 +510,7 @@ impl OkxOrders {
             order.cancel = CancelState::Sent;
             order.cancel_early = order.placing && !order.live.accepted();
             args.push(json!({
-                "instId": self.units.inst_id(),
+                "instIdCode": self.units.inst_id_code(),
                 "clOrdId": cl_ord_id,
             }));
             requests.push(order.live.id().clone());
@@ -550,7 +550,7 @@ impl OkxOrders {
                 .sent_amend(&mut order.live, &amend.change, total_lots);
             let new_sz = self.units.format_lots(total_lots);
             args.push(json!({
-                "instId": self.units.inst_id(),
+                "instIdCode": self.units.inst_id_code(),
                 "clOrdId": cl_ord_id,
                 "reqId": amend.req_id,
                 "cxlOnFail": false,
@@ -594,7 +594,7 @@ impl OkxOrders {
                 Side::Sell => "sell",
             };
             let item = json!({
-                "instId": self.units.inst_id(),
+                "instIdCode": self.units.inst_id_code(),
                 "tdMode": td_mode,
                 "clOrdId": cl_ord_id,
                 "side": side,
@@ -631,7 +631,7 @@ impl OkxOrders {
                     .iter()
                     .map(|cl_ord_id| {
                         json!({
-                            "instId": self.units.inst_id(),
+                            "instIdCode": self.units.inst_id_code(),
                             "clOrdId": cl_ord_id,
                         })
                     })

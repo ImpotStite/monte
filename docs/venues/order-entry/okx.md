@@ -62,7 +62,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 Startup, before any order:
 
 1. Claims exclusive locks on hashed API key and OKX `uid` (`GET /api/v5/account/config`, refusing if `uid` is missing) before any account mutation.
-2. Resolves `native_id` from `GET /api/v5/public/instruments`, checking `instrument` mapping and `tick_size` as a multiple of `tickSz`.
+2. Resolves `native_id` from `GET /api/v5/public/instruments`, checking `instrument` mapping and `tick_size` as a multiple of `tickSz`, and reads the `instIdCode` that WS order requests carry instead of `instId`.
 3. Perps: verifies `leverage <= lever` and `posMode == "net_mode"`.
 4. Lists all open orders (`GET /api/v5/trade/orders-pending`); any order on another instrument stops startup. Cancels own instrument in batches of 20 (`resting_at_startup`).
 5. Perps: sets cross-margin leverage and reads starting position. Spot: reads starting base balance.

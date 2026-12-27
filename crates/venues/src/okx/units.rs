@@ -26,6 +26,7 @@ const GRID_TOLERANCE: f64 = 1e-6;
 #[derive(Clone, Debug)]
 pub struct OrderUnits {
     inst_id: String,
+    inst_id_code: u64,
     kind: MarketKind,
     base: String,
     quote: String,
@@ -47,6 +48,9 @@ impl OrderUnits {
         let tick = DecimalStep::parse(&definition.tick_size, "OKX", "tickSz")?;
         let lot = DecimalStep::parse(&definition.lot_size, "OKX", "lotSz")?;
         let contract_value = definition.quantity_multiplier()?;
+        let inst_id_code = instrument
+            .inst_id_code
+            .ok_or_else(|| format!("OKX {} has no instIdCode", definition.inst_id))?;
         let min_lots = if instrument.min_sz.trim().is_empty() {
             1
         } else {
@@ -75,6 +79,7 @@ impl OrderUnits {
         };
         Ok(Self {
             inst_id: definition.inst_id.clone(),
+            inst_id_code,
             kind: definition.kind,
             base: definition.base.clone(),
             quote: definition.quote.clone(),
@@ -88,6 +93,10 @@ impl OrderUnits {
 
     pub fn inst_id(&self) -> &str {
         &self.inst_id
+    }
+
+    pub fn inst_id_code(&self) -> u64 {
+        self.inst_id_code
     }
 
     pub fn kind(&self) -> MarketKind {
@@ -222,7 +231,7 @@ mod tests {
     fn sample_units(inst_id: &str) -> OrderUnits {
         let swap = |id: &str, ct_val: &str, ccy: &str, tick: &str, lot: &str, min: &str| {
             serde_json::from_value::<Instrument>(json!({
-                "instType": "SWAP", "instId": id, "ctType": "linear",
+                "instType": "SWAP", "instId": id, "instIdCode": 1, "ctType": "linear",
                 "ctVal": ct_val, "ctMult": "1", "ctValCcy": ccy, "settleCcy": "USDT",
                 "tickSz": tick, "lotSz": lot, "minSz": min, "lever": "50"
             }))
@@ -230,7 +239,7 @@ mod tests {
         };
         let spot = |id: &str, base: &str, tick: &str, lot: &str, min: &str| {
             serde_json::from_value::<Instrument>(json!({
-                "instType": "SPOT", "instId": id, "baseCcy": base, "quoteCcy": "USDT",
+                "instType": "SPOT", "instId": id, "instIdCode": 1, "baseCcy": base, "quoteCcy": "USDT",
                 "tickSz": tick, "lotSz": lot, "minSz": min
             }))
             .unwrap()
