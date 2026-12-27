@@ -95,7 +95,7 @@ Shutdown:
 
 | Condition | Severity | Behavior |
 | --- | --- | --- |
-| **API-refused batch** | Reject | Consumes no nonce; orders rejected and next batch reuses nonces |
+| **API-refused batch** | Reject | Consumes no nonce; orders rejected and next batch reuses nonces. A cancel refused with a placement is reported as rolled back and goes again alone |
 | **Nonce refusal or sequencer-dropped tx** | Reject | Rejects affected order(s) and re-reads `nextNonce` |
 | **Applied tx error** (duplicate cloid, invalid price) | Reject | Consumes nonce and rejects order |
 | **Rate limits / Volume Quota** (WS `23000`, HTTP `429`) | Backoff | `rate_limited` → strategy backoff |

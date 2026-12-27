@@ -1031,9 +1031,24 @@ impl LighterOrders {
                     None
                 };
                 let reason = refusal_reason(code, &message);
+                // One bad placement refuses the whole batch, so a cancel sent
+                // with it is not at fault and has to go again on its own.
+                let rolled_back = !matches!(
+                    reason,
+                    RejectReason::NotSent(_) | RejectReason::RateLimited(_)
+                ) && batch
+                    .entries
+                    .iter()
+                    .any(|(_, entry)| matches!(entry, Some(Carried::Place(_))));
                 for (_, entry) in batch.entries {
                     if let Some(entry) = entry {
-                        self.refuse(entry, reason.clone(), now, &mut events);
+                        let reason = match &entry {
+                            Carried::Cancel(_) | Carried::CancelAll(_) if rolled_back => {
+                                RejectReason::BatchRolledBack
+                            }
+                            _ => reason.clone(),
+                        };
+                        self.refuse(entry, reason, now, &mut events);
                     }
                 }
             }

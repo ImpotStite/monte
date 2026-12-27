@@ -642,7 +642,8 @@ fn a_refused_batch_rejects_its_orders_and_gives_back_its_nonces() {
     );
     assert_eq!(refused.len(), 2);
     assert!(
-        matches!(&refused[0], OrderEvent::CancelRejected { internal_order_id, reason: RejectReason::VenueError(_), .. } if internal_order_id.as_str() == "o1")
+        matches!(&refused[0], OrderEvent::CancelRejected { internal_order_id, reason: RejectReason::BatchRolledBack, .. } if internal_order_id.as_str() == "o1"),
+        "{refused:?}"
     );
     assert!(
         matches!(&refused[1], OrderEvent::Rejected { internal_order_id, reason: RejectReason::VenueError(text), .. } if internal_order_id.as_str() == "o2" && text.contains("21739"))
@@ -676,6 +677,43 @@ fn a_refused_batch_rejects_its_orders_and_gives_back_its_nonces() {
     assert!(!orders.can_send());
     orders.set_next_nonce(77);
     assert_eq!(txs(&take(&mut orders))[0].1["Nonce"], 77);
+}
+
+/// A cancel keeps the venue's reason when no placement shared its batch, and
+/// when the refusal was not about an order: a rate limit covers the whole
+/// batch.
+#[test]
+fn a_refused_cancel_keeps_a_reason_of_its_own() {
+    for (code, with_placement, expected) in [
+        (21605, false, "VenueError"),
+        (23000, true, "RateLimited"),
+        (21104, true, "NotSent"),
+    ] {
+        let mut orders = orders();
+        resting(&mut orders, "o1", 281_474_976_710_700);
+        orders.cancel(&cancel("o1"));
+        if with_placement {
+            orders
+                .submit(&submit("o2", Side::Buy, 0.0097, 2500.0), NOW)
+                .unwrap();
+        }
+        take(&mut orders);
+        let refused = plain(
+            orders
+                .on_send_reply(
+                    SendReply::Refused {
+                        code: Some(code),
+                        message: "refused".into(),
+                    },
+                    NOW,
+                )
+                .unwrap(),
+        );
+        assert!(
+            matches!(&refused[0], OrderEvent::CancelRejected { reason, .. } if format!("{reason:?}").starts_with(expected)),
+            "code {code}: {refused:?}"
+        );
+    }
 }
 
 /// The venue refusing our signature means signing is broken: fatal.
