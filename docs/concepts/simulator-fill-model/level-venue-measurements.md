@@ -118,8 +118,10 @@ In the 2026-12-07 fixtures, matching each print to the nearest equal-sized
 drop at its passive price within 100 ms yielded 417 spot matches with no
 positive book lead. Of 145 futures matches, eight drops led by up to 5.4 ms.
 The 10 ms futures window allows for jitter. Matches are approximate because
-sizes can repeat. Replay includes RPI trades even though the book omits RPI
-liquidity, so simulated fills may overstate executable volume.
+sizes can repeat. Those fixtures predate KuCoin's Retail Price Improvement
+(RPI) flag. Without it, RPI trades replay as book trades, so simulated fills
+may overstate executable volume. Flagged RPI trades
+[fill only orders priced better than them](level-venues.md#off-book-trades).
 See [KuCoin trade ordering](../../venues/market-data/kucoin.md#trades-and-book-alignment).
 
 ### Travix

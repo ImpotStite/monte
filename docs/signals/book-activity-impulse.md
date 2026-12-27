@@ -79,7 +79,7 @@ Unrelated updates at other prices leave those matches intact. An unlinked
 execution and an independent cancellation at the same price can be ambiguous.
 
 An off-book trade fills an order the visible book never showed, such as a
-Retail Price Improvement (RPI) order on Binance, Bitget, Bybit or OKX. It is
+Retail Price Improvement (RPI) order on Binance, Bitget, Bybit, KuCoin or OKX. It is
 never matched to a reduction, so a real cancellation at its price still counts. This relies on
 the venue flagging the trade. Recordings made before the flag was archived
 treat it as an ordinary trade.

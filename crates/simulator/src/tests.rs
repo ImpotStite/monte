@@ -2832,7 +2832,13 @@ fn off_book_trade(
 /// size, and never one at its own price.
 #[test]
 fn rpi_prints_fill_only_better_priced_orders() {
-    for instrument in [BYBIT, "OKX.BTCUSDTP", "BINANCE.BTCUSDTP", "BITGET.BTCUSDTP"] {
+    for instrument in [
+        BYBIT,
+        "OKX.BTCUSDTP",
+        "BINANCE.BTCUSDTP",
+        "BITGET.BTCUSDTP",
+        "KUCOIN.BTCUSDTP",
+    ] {
         for (resting, taker, best, middle, at_print) in [
             (Side::Buy, Side::Sell, 100.75, 100.5, 100.25),
             (Side::Sell, Side::Buy, 100.25, 100.5, 100.75),
@@ -2886,8 +2892,8 @@ fn rpi_prints_fill_only_better_priced_orders() {
 
 #[test]
 fn off_book_prints_through_an_order_leave_visible_depth_alone() {
-    for block in [false, true] {
-        let mut simulator = bid_behind_five(BYBIT);
+    for (instrument, block) in [(BYBIT, false), (BYBIT, true), ("KUCOIN.BTCUSDTP", false)] {
+        let mut simulator = bid_behind_five(instrument);
         let print = TradeUpdate::new(3 * MS, Side::Sell, 99.5, 1.0);
         off_book_trade(&mut simulator, print, block);
         // The taker of an RPI order would have met our bid first. A block
@@ -2909,7 +2915,7 @@ fn off_book_prints_through_an_order_leave_visible_depth_alone() {
                 quantity: 9.0,
                 time_in_force: TimeInForce::Ioc,
                 order_type: OrderType::Ioc,
-                ..submit_request("ioc", BYBIT, Side::Sell)
+                ..submit_request("ioc", instrument, Side::Sell)
             })
             .unwrap();
         simulator.advance_to(4 * MS);
@@ -2927,8 +2933,11 @@ fn off_book_prints_through_an_order_leave_visible_depth_alone() {
 /// left to fill. A book message still showing the level puts nothing back.
 #[test]
 fn rpi_prints_clear_the_queue_ahead_of_orders_they_pass() {
-    for shown_after in [None, Some(3.0), Some(5.0)] {
-        let mut simulator = bid_behind_five(BYBIT);
+    for (instrument, shown_after) in [BYBIT, "KUCOIN.BTCUSDTP"]
+        .into_iter()
+        .flat_map(|name| [None, Some(3.0), Some(5.0)].map(|shown| (name, shown)))
+    {
+        let mut simulator = bid_behind_five(instrument);
         simulator
             .submit_order(2 * MS, GenericOrder::new("later", Side::Buy, 100.0, 2.0))
             .unwrap();
@@ -2948,12 +2957,36 @@ fn rpi_prints_clear_the_queue_ahead_of_orders_they_pass() {
         assert_eq!(ahead(&simulator, "later"), Some(0.0));
 
         simulator.on_trade_update(
-            &InstrumentId::from(BYBIT),
+            &InstrumentId::from(instrument),
             &TradeUpdate::new(400 * MS, Side::Sell, 100.0, 3.0),
         );
         assert_eq!(
             filled_quantities(&simulator.poll_events()),
             [("bid".to_owned(), 1.0), ("later".to_owned(), 2.0)]
+        );
+    }
+}
+
+/// KuCoin's book can show a sweep before its trades. The RPI part fills an
+/// order it passes, and the late ordinary trade, which took what was ahead of
+/// that order, must not fill it again.
+#[test]
+fn a_late_trade_ahead_of_an_rpi_print_does_not_fill_the_order_again() {
+    for rpi_first in [true, false] {
+        let mut simulator = bid_behind_five("KUCOIN.BTCUSDTP");
+        level_changes(&mut simulator, 3 * MS, &[(Side::Buy, 100.0, 0.0)]);
+        let rpi = TradeUpdate::new(4 * MS, Side::Sell, 99.5, 1.0);
+        if rpi_first {
+            off_book_trade(&mut simulator, rpi, false);
+        }
+        level_trade(&mut simulator, 5 * MS, Side::Sell, 100.0, 5.0);
+        if !rpi_first {
+            off_book_trade(&mut simulator, TradeUpdate { timestamp: 6 * MS, ..rpi }, false);
+        }
+        assert_eq!(
+            filled_quantities(&simulator.poll_events()),
+            [("bid".to_owned(), 1.0)],
+            "rpi_first: {rpi_first}"
         );
     }
 }

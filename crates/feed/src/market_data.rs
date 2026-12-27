@@ -235,7 +235,7 @@ pub enum PublicTradeUpdate {
     Lighter(LighterTradeUpdate),
     /// A negotiated print visible to signals but outside the resting book.
     KalshiBlock(TradeUpdate),
-    /// A Binance or Bitget trade that filled a Retail Price Improvement order,
+    /// A Binance, Bitget or KuCoin trade that filled a Retail Price Improvement order,
     /// which the recorded book leaves out. Their other trades keep their types,
     /// so a consumer built before this variant still reads them.
     Rpi(TradeUpdate),

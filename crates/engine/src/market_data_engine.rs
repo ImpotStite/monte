@@ -2265,6 +2265,10 @@ mod aggregate_books_for_tests {
                     "KALSHI.KXTEST",
                     PublicTradeUpdate::KalshiBlock(trade(price)),
                 ),
+                (
+                    "KUCOIN.BTCUSDTP",
+                    PublicTradeUpdate::Rpi(trade(price)),
+                ),
             ] {
                 for print_first in [true, false] {
                     let mut engine = activity_engine(instrument);

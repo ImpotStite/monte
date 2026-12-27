@@ -240,13 +240,14 @@ Some trades fill orders the recorded book never showed. When the venue flags
 them, the simulator leaves the visible levels alone. Whether such a trade can
 fill our order, or move it up its queue, depends on its kind:
 
-- **Retail Price Improvement (RPI) trades on Binance, Bitget, Bybit and OKX**
-  fill our orders priced better than the trade, at our own prices, best price
+- **Retail Price Improvement (RPI) trades on Binance, Bitget, Bybit, KuCoin and
+  OKX** fill our orders priced better than the trade, at our own prices, best price
   first and up to the trade's quantity. An RPI order is a market maker's quote that mainly
   retail traders can take. That taker could have taken our order too, and the
   venue would have matched our better price first. The trade also leaves
   nothing ahead of those orders, as any trade priced through them does.
-- **An RPI trade at exactly our price** does not fill us or move our queue. Venues such as
+- **An RPI trade at exactly our price** does not fill us or move our queue.
+  [KuCoin](https://www.kucoin.com/support/48142946141511) and
   [OKX](https://www.okx.com/help/okx-retail-price-improvement-program-rpi) put
   ordinary orders ahead of RPI orders at the same price, so this can miss fills.
 - **Block trades on Bybit and Kalshi** fill nothing and move no queue. Two parties negotiated
