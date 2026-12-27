@@ -5865,19 +5865,158 @@ fn invalidation_survives_a_fill_parked_at_disconnect() {
 }
 
 #[test]
-fn invalidation_excludes_modifies_and_unwritten_posts() {
+fn invalidation_of_a_modify_needs_history_and_excludes_unwritten_posts() {
     let mut book = orders();
     resting(&mut book, "parent", 0.003, 77);
     book.replace(&replace("parent", "child", 60_100.0), NOW)
         .unwrap();
     let modify = posts(&mut book).remove(0);
-    assert!(modify["request"]["payload"]["expiresAfter"].is_null());
+    let payload = &modify["request"]["payload"];
+    assert!(payload["expiresAfter"].is_null());
     book.submit(&submit("local", Side::Buy, 60_000.0, 0.003), NOW)
         .unwrap();
     assert_eq!(book.take_posts(NOW).unwrap().len(), 1);
     assert_eq!(book.lose_connection(NOW).len(), 1);
-    let unknown = (1..=3).map(|n| cloid_text(cloid(n))).collect();
+    events(&mut book, update(cloid(1), 77, "canceled", "0.003", "0.003"));
+    // `orderStatus` never asks about the child, so it cannot rule it out.
+    let unknown = [cloid_text(cloid(1))].into_iter().collect();
     assert!(book.take_invalidations(&unknown, None).is_empty());
+
+    let plan = book.stage_history(&json!([]), NOW, &mut vec![]).unwrap();
+    let missing = book.missing_from_history(&plan);
+    assert_eq!(missing, [cloid_text(cloid(2))].into_iter().collect());
+    let ready = book.take_invalidations(&missing, Some(&plan));
+    assert_eq!(ready.len(), 1);
+    assert_eq!(payload["nonce"], ready[0].0);
+    assert!(book.take_invalidations(&missing, Some(&plan)).is_empty());
+    book.record_invalidation(ready[0].1.clone());
+    let released = book.release_invalidations(NOW, Some(&plan));
+    assert!(matches!(released.as_slice(), [OrderEvent::Rejected {
+        internal_order_id, reason: RejectReason::Reconnecting(_), ..
+    }] if internal_order_id.as_str() == "child"));
+    assert!(!book.has_open_orders());
+}
+
+#[test]
+fn modify_invalidation_waits_for_unbound_updates_and_fills() {
+    for evidence in ["update", "fill"] {
+        for before_noop in [true, false] {
+            let mut book = orders();
+            resting(&mut book, "parent", 0.003, 77);
+            book.replace(&replace("parent", "child", 60_100.0), NOW)
+                .unwrap();
+            posts(&mut book);
+            book.lose_connection(NOW);
+            events(&mut book, update(cloid(1), 77, "canceled", "0.003", "0.003"));
+            let missing = [cloid_text(cloid(2))].into_iter().collect();
+            let mut ready = Vec::new();
+            if !before_noop {
+                ready = book.take_invalidations(&missing, None);
+                assert_eq!(ready.len(), 1);
+            }
+            // The venue names the child's oid before history lists it.
+            events(
+                &mut book,
+                if evidence == "update" {
+                    update(cloid(1), 78, "open", "0.003", "0.003")
+                } else {
+                    fills(vec![fill_json(78, 1, "B", "0.001", false)])
+                },
+            );
+            if before_noop {
+                assert!(book.take_invalidations(&missing, None).is_empty());
+            } else {
+                book.record_invalidation(ready.remove(0).1);
+                assert!(book.release_invalidations(NOW, None).is_empty());
+            }
+            assert!(book.has_open_orders(), "{evidence} {before_noop}");
+        }
+    }
+}
+
+/// Two unanswered modifies ask for the same price and size, and history
+/// lists one order. Invalidating the other's nonce says which one it was.
+#[test]
+fn invalidation_resolves_identical_modifies_when_one_never_arrived() {
+    let mut book = orders();
+    resting(&mut book, "a", 0.003, 77);
+    for (old, new, price) in [("a", "b", 60_001.), ("b", "c", 60_002.), ("c", "d", 60_001.)] {
+        book.replace(&replace(old, new, price), NOW).unwrap();
+        posts(&mut book);
+    }
+    book.lose_connection(NOW);
+    events(&mut book, update(cloid(1), 77, "canceled", "0.003", "0.003"));
+    let history = json!([requote_row(78, "canceled"), requote_row(79, "canceled")]);
+    let plan = book.stage_history(&history, NOW, &mut vec![]).unwrap();
+    let missing = book.missing_from_history(&plan);
+    assert_eq!(
+        missing,
+        [cloid_text(cloid(2)), cloid_text(cloid(4))].into_iter().collect()
+    );
+    let ready = book.take_invalidations(&missing, Some(&plan));
+    assert_eq!(ready.len(), 2);
+    // Only the last modify's nonce was still unused.
+    book.record_invalidation(vec![cloid(4)]);
+    assert_eq!(book.release_invalidations(NOW, Some(&plan)).len(), 1);
+    book.settle_history(&history, NOW).unwrap();
+    assert!(!book.has_open_orders());
+}
+
+#[test]
+fn lost_modify_recovers_only_after_its_nonce_is_invalidated() {
+    for case in ["success", "used nonce", "failed history"] {
+        let socket = MockSocket::missing_order();
+        let api = MockApi::start();
+        let mut venue = spawn(live_config(&socket, &api), Duration::from_millis(600)).unwrap();
+        api.expect_action("scheduleCancel");
+        venue
+            .submit(submit("parent", Side::Buy, 60_000.0, 0.003))
+            .unwrap();
+        let first = socket.expect("order");
+        let wire = action(&first)["orders"][0]["c"].clone();
+        socket.send(reply(&first, json!([{"resting":{"oid":77}}])));
+        wait_for_events(&mut venue, |ev| !ev.is_empty());
+        venue.replace(replace("parent", "child", 60_001.)).unwrap();
+        let modify = socket.expect("batchModify");
+        let mut terminal = update(cloid(1), 77, "canceled", "0.003", "0.003")["data"][0].clone();
+        terminal["order"]["cloid"] = wire;
+        api.reply("orderStatus", json!({"status":"order","order":terminal}));
+        if case == "failed history" {
+            api.replies("historicalOrders", vec![]);
+        } else {
+            api.reply("historicalOrders", json!([]));
+        }
+        api.reply(
+            "exchange:noop",
+            if case == "used nonce" {
+                json!({"status":"err","response":"nonce already used"})
+            } else {
+                json!({"status":"ok","response":{"type":"default"}})
+            },
+        );
+        socket.close();
+        socket.expect("cancelByCloid");
+        if case == "success" {
+            let noop = api.expect_action("noop");
+            assert_eq!(noop["nonce"], modify["request"]["payload"]["nonce"]);
+            api.expect_action("scheduleCancel");
+            let recovered = wait_for_events(&mut venue, |events| events.len() >= 2);
+            assert!(recovered.iter().any(|event| matches!(event, OrderEvent::Rejected {
+                internal_order_id, reason: RejectReason::Reconnecting(_), ..
+            } if internal_order_id.as_str() == "child")));
+            assert!(recovered.iter().any(|event| matches!(event, OrderEvent::CancelAccepted {
+                internal_order_id, ..
+            } if internal_order_id.as_str() == "parent")));
+            venue.check_health().unwrap();
+        } else {
+            assert!(wait_unhealthy(&mut venue).contains("child"), "{case}");
+        }
+        assert_eq!(
+            api.route_count("exchange:noop"),
+            usize::from(case != "failed history"),
+            "{case}"
+        );
+    }
 }
 
 #[test]

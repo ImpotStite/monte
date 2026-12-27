@@ -323,8 +323,15 @@ impl Session {
                     self.output.emit_all(rejected);
                     // Evidence covered by this plan may have blocked the first
                     // attempt. A late noop needs a new fill read on the next pass.
-                    if plan.is_some() {
-                        self.invalidate_unknown(&mut schedule, &unknown, plan)
+                    if let Some(plan) = plan {
+                        let missing = self.orders.missing_from_history(plan);
+                        if !missing.is_empty() {
+                            eprintln!(
+                                "Hyperliquid recovery requests missing from history: {missing:?}"
+                            );
+                        }
+                        unknown.extend(missing);
+                        self.invalidate_unknown(&mut schedule, &unknown, Some(plan))
                             .await?;
                     }
                 }

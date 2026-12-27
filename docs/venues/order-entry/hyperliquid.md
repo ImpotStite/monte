@@ -93,7 +93,7 @@ Shutdown:
 | --- | --- | --- |
 | **Rate limits** (budget / L1 congestion) | Backoff | Text-matched (`is_rate_limited`) → `rate_limited` backoff; other refusals map to `venue_error` |
 | **Missing post reply** | Recoverable | After 15 seconds, reconnect and settle outstanding orders even if other WebSocket traffic continues. |
-| **Ambiguous modify history** | Conditional | Recover identical unanswered modifies together when all versions were canceled or filled and trades explain each venue order’s filled size. Stop on conflicting evidence or timeout. |
+| **Ambiguous modify history** | Conditional | Recover identical unanswered modifies together when all versions were canceled or filled and trades explain each venue order’s filled size. A modify missing from history is ruled out by [invalidating its nonce](#recovering-lost-placement-and-modify-replies). Stop on conflicting evidence or timeout. |
 | **Lost or silent WS** | Recoverable | Routine (Hyperliquid drops sockets without notice): rejects submits meanwhile, reconnects, cancels open orders by cloid, checks `openOrders`, settles via WebSocket updates, `orderStatus`, `historicalOrders` and fill history, verifies position, and re-arms `scheduleCancel` if enabled |
 | **Failed `scheduleCancel` refresh** | Recoverable | Treated as health failure: triggers reconnect recovery; fatal if `scheduleCancel` cannot be re-armed |
 | **Unexpected open order on this coin** | Recoverable | Block new orders, cancel by venue order ID, and reconcile. An unresolved order or unexpected fill stops the worker. |
@@ -164,11 +164,12 @@ the venue confirms cancellation, the position matches and the account has
 no resting orders. If recovery stopped with unresolved orders, use
 the IDs in the shutdown log to check order history and fills before restarting.
 
-### Recovering lost placement replies
+### Recovering lost placement and modify replies
 
 A connection can drop after Monte writes a batch of orders but before it
-receives a reply. For example, if neither quote in a two-sided batch appears
-in the exchange history, Monte still has to rule out delayed execution.
+receives a reply. For example, if neither quote in a two-sided batch, or a
+modify that would have repriced one, appears in the exchange history, Monte
+still has to rule out delayed execution.
 On both mainnet and testnet, Monte automatically attempts
 [nonce invalidation](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#invalidate-pending-nonce-noop)
 for eligible batches. If the outcome remains unknown at the settlement
@@ -184,6 +185,15 @@ order ID in an unanswered batch returns `unknownOid` in one pass and there
 is no conflicting evidence, recovery tries one `noop` using that batch's
 nonce. This action consumes the nonce without placing an order. Monte
 requires an explicit success and a subsequent successful fill read.
+
+Modifies keep the client order ID of the order they replace, so `orderStatus`
+cannot look up one version. A modify counts as missing when a successful
+`historicalOrders` read has no order that matches it. Recovery then tries the
+same one-time `noop` with the modify batch's nonce. Success proves that the
+modify never ran. The order it would have replaced still has to be settled
+separately. An order update or fill that is not yet matched to a request blocks
+this step.
+
 Monte keeps pending batches and successful `noop` replies while it reconciles
 other orders. If a resting order appears only in a REST snapshot, Monte
 queries its venue order ID even while the batch is unresolved. When several
@@ -195,7 +205,7 @@ booking the group’s trades. It never sends a second `noop` for the same batch.
 Confirmed invalidations produce `Reconnecting` rejections. They apply retry
 cooldowns without counting toward a strategy stop. A missing or ambiguous
 reply, including a duplicate nonce error, leaves the normal settlement rules
-in force. Modifies and cancels stay on their usual paths. Trading still requires
+in force. Cancels stay on their usual path. Trading still requires
 a matching position and a fresh check for resting orders.
 
 The ignored test `hyperliquid_testnet_placement_invalidation_race` sends
