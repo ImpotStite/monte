@@ -157,6 +157,8 @@ def collect(binary: str, rclone: str, remote: str, status_path: Path) -> None:
         status = funding_health.update_status(status_path, reports, failed, now)
         for error in funding_health.issues(status, now):
             print(f"<3>{error}", file=sys.stderr)
+        if older := funding_health.older_gaps(status, now):
+            print(f"<6>{older}", file=sys.stderr)
     if status["unavailable"]:
         raise SystemExit("incomplete current funding coverage")
 

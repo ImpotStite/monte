@@ -8,6 +8,9 @@ import time
 
 HOUR = 3_600_000_000_000
 DAY = 24 * HOUR
+# Exchanges never fill some gaps. Report a day until it is this old, so a
+# permanent gap does not hide a new failure.
+RECENT = 7 * DAY
 STATUS = Path("/var/lib/monte-funding-sync/status.json")
 
 
@@ -47,10 +50,21 @@ def issues(status: dict, now: int) -> list[str]:
     for name in status["unavailable"]:
         errors.append(f"{name} funding overdue or incomplete today")
     for name, gaps in status["gaps"].items():
-        persistent = sorted(day for day, since in gaps.items() if now - since >= DAY)
+        persistent = sorted(
+            day for day, since in gaps.items() if now - since >= DAY and now - int(day) < RECENT
+        )
         if persistent:
             errors.append(f"{name} persistent funding gaps on UTC days starting at {persistent}")
     return errors
+
+
+def older_gaps(status: dict, now: int) -> str | None:
+    """Summarize the withheld days that no longer fail the check."""
+    counts = [sum(now - int(day) >= RECENT for day in gaps) for gaps in status["gaps"].values()]
+    if not any(counts):
+        return None
+    markets = sum(count > 0 for count in counts)
+    return f"{sum(counts)} older funding days remain withheld across {markets} markets"
 
 
 def check() -> None:

@@ -519,6 +519,26 @@ else:
         self.assertFalse(issues(status, 2 * DAY))
         self.assertIn("two hours", issues(status, 2 * DAY + 2 * HOUR)[0])
 
+    def test_health_check_stops_failing_on_old_gaps(self):
+        from monte.deployment.funding_health import issues, older_gaps, update_status
+
+        path = self.root / "status.json"
+        first = 20_000 * DAY
+        second = first + 4 * DAY
+        report = dict(instrument=ID, snapshot="open", through=first + 8 * DAY, checked_from=0)
+        reports = [report | dict(withheld=[first, second])]
+        status = update_status(path, reports, False, first + 5 * DAY)
+        self.assertIn(f"['{first}', '{second}']", issues(status, first + 6 * DAY)[0])
+        self.assertIsNone(older_gaps(status, first + 6 * DAY))
+        # The first gap is now a week old. The second still needs attention.
+        self.assertIn(f"['{second}']", issues(status, first + 8 * DAY)[0])
+        self.assertIn("1 older funding days remain", older_gaps(status, first + 8 * DAY))
+        # A new failure is still reported once every gap is old.
+        status["updated_ns"] = now = second + 8 * DAY
+        self.assertEqual(issues(status, now), [])
+        status["failed"] = True
+        self.assertEqual(issues(status, now), ["funding collection or upload failed"])
+
     def test_settlement_at_start_with_venue_clock(self):
         self.config["simulator"].update(clock="venue", response_latency_ms=5)
         self.segment([(self.start, -0.0001, 100000.0)])
