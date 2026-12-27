@@ -624,13 +624,17 @@ impl PolymarketWorker {
                 }
             };
 
-        let quantized = match quantize_limit_order(
+        let mut quantized = quantize_limit_order(
             request.side,
             request.price,
             request.quantity,
             self.info.rounding,
             self.info.min_order_size,
-        ) {
+        );
+        if order_type_str == "FAK" {
+            quantized = quantized.and_then(|amounts| amounts.for_ioc(self.info.rounding));
+        }
+        let quantized = match quantized {
             Ok(q) => q,
             Err(reason) => {
                 output.emit(VenueEvent::local(OrderEvent::Rejected {

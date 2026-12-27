@@ -374,8 +374,17 @@ fn route_http(
             if let Some((code, msg)) = st.reject_post_order_with.take() {
                 return (code, json!({ "errorMsg": msg }).to_string());
             }
-            st.submitted_orders
-                .push(serde_json::from_str::<Value>(body).unwrap_or(Value::Null));
+            let posted = serde_json::from_str::<Value>(body).unwrap_or(Value::Null);
+            let usdc = posted["order"]["makerAmount"].as_str().unwrap_or("");
+            if posted["orderType"] == "FAK"
+                && posted["order"]["side"] == "BUY"
+                && !usdc.ends_with("0000")
+            {
+                let msg = "invalid amounts, the market buy orders maker amount supports a max \
+                           accuracy of 2 decimals, taker amount a max of 4 decimals";
+                return (400, json!({ "error": msg }).to_string());
+            }
+            st.submitted_orders.push(posted);
             st.next_order_seq += 1;
             let oid = format!("0xorder{:04}", st.next_order_seq);
             let status = if st.unmatched_next_order {
@@ -1111,6 +1120,32 @@ fn ioc_the_venue_refuses_as_unmatched_expires() {
         .unwrap();
     let events = wait_for_events(&mut venue, 1);
     assert!(matches!(&events[..], [OrderEvent::Expired { .. }]), "{events:?}");
+}
+
+#[test]
+fn an_ioc_buy_spends_whole_cents() {
+    let server = FakeClobServer::start(FakeClobState::default());
+    let (mut venue, _) =
+        connect_polymarket_live_venue_with_limits(server.config(), RecoveryLimits::default())
+            .unwrap();
+
+    for (side, price, quantity, maker, taker) in [
+        (Side::Buy, 0.52, 10.01, "5200000", "10000000"),
+        (Side::Buy, 0.07, 5.33, "370000", "5285700"),
+        (Side::Buy, 0.52, 10.0, "5200000", "10000000"),
+        (Side::Sell, 0.52, 10.01, "10010000", "5205200"),
+    ] {
+        let id = format!("{side:?}-{quantity}-{price}");
+        venue
+            .submit(submit_req(&id, side, price, quantity, OrderType::Ioc, false))
+            .unwrap();
+        let events = wait_for_events(&mut venue, 1);
+        assert!(matches!(&events[..], [OrderEvent::Accepted { .. }]), "{events:?}");
+        let state = server.state.lock().unwrap();
+        let order = &state.submitted_orders.last().unwrap()["order"];
+        assert_eq!(order["makerAmount"], maker, "{id}");
+        assert_eq!(order["takerAmount"], taker, "{id}");
+    }
 }
 
 #[test]

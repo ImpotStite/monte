@@ -121,6 +121,27 @@ pub struct QuantizedOrderAmounts {
     pub taker_amount: u128,
 }
 
+impl QuantizedOrderAmounts {
+    /// Polymarket takes an IOC buy as USDC to spend, in whole cents, for shares
+    /// with at most 4 decimals. The limit price stays the same.
+    pub fn for_ioc(mut self, rounding: TickRounding) -> Result<Self, RejectReason> {
+        let excess = self.maker_amount % (TOKEN_SCALE / 100);
+        if self.side == OrderSide::Sell || excess == 0 {
+            return Ok(self);
+        }
+        self.taker_amount -= (self.taker_amount * excess).div_ceil(self.maker_amount);
+        self.taker_amount -=
+            self.taker_amount % 10u128.pow(TOKEN_DECIMALS - rounding.amount_decimals.min(4));
+        self.maker_amount -= excess;
+        if self.maker_amount == 0 {
+            return Err(RejectReason::InvalidSize(
+                "IOC buy spends less than one cent".to_owned(),
+            ));
+        }
+        Ok(self)
+    }
+}
+
 /// Validate price, quantity, and minimum order size, then compute the exact
 /// 6-decimal `makerAmount` and `takerAmount` for a Polymarket limit order.
 pub fn quantize_limit_order(
