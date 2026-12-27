@@ -91,6 +91,9 @@ enum DeferredClose {
 #[derive(Clone, Debug)]
 struct TrackedOrder {
     core: crate::recovery::Order,
+    /// USDC an IOC buy has left. It ends when that is spent, not at a number
+    /// of shares: a price below its limit brings more than were ordered.
+    usdc_left: Option<f64>,
     close_on_last_trade_id: bool,
     expected_trade_ids: HashSet<String>,
     /// Capture the outcome when the venue confirms closure. Later cancel
@@ -376,7 +379,15 @@ impl PolymarketOrderTracker {
             .into_iter()
             .filter(|id| !id.trim().is_empty())
             .collect();
-        let quantity = crate::recovery::driver::size(request.quantity, SHARE_ATOM)?;
+        let mut quantity = crate::recovery::driver::size(request.quantity, SHARE_ATOM)?;
+        // The venue takes whole cents, rounded down. The 1e-6 keeps an exact
+        // cent amount from losing a cent to float error.
+        let usdc_left = (is_ioc && request.side == Side::Buy)
+            .then(|| (request.quantity * request.price * 100.0 + 1e-6).floor() / 100.0);
+        if usdc_left.is_some() {
+            // The most shares it can bring, at the lowest price of 0.0001.
+            quantity = quantity.saturating_mul(10_000);
+        }
         let mut core = crate::recovery::Order::submitted_lots(
             request.internal_order_id.clone(),
             request.side,
@@ -386,6 +397,7 @@ impl PolymarketOrderTracker {
         core.state = crate::recovery::OrderState::Accepted(VenueOrderId::from(venue_id.clone()));
         let tracked = TrackedOrder {
             core,
+            usdc_left,
             close_on_last_trade_id: is_ioc && !expected_trade_ids.is_empty(),
             expected_trade_ids,
             deferred_close: None,
@@ -935,9 +947,18 @@ impl PolymarketOrderTracker {
             Side::Sell => -quantity,
         };
         self.session_net_fill_qty += signed;
-        let full_fill = order.core.fills.executed() == order.core.quantity;
+        let awaiting_fills = order.awaiting_fills();
+        let full_fill = match &mut order.usdc_left {
+            Some(left) => {
+                *left -= price * quantity;
+                // Covers how the venue rounds each match. A larger remainder
+                // can still fill, so only the venue's close ends it.
+                *left < 1e-4 && !awaiting_fills
+            }
+            None => order.core.fills.executed() == order.core.quantity,
+        };
         // No IDs in the submit response means the fill count is unknown.
-        let caught_up = !order.awaiting_fills();
+        let caught_up = !awaiting_fills;
         let close = if full_fill || caught_up {
             order.deferred_close.take()
         } else {
@@ -1258,6 +1279,104 @@ mod tests {
             .unwrap();
         assert!(matches!(f2[0].event, OrderEvent::Filled { left_book: true, .. }));
         assert!(!tracker.has_open_orders());
+    }
+
+    #[test]
+    fn an_ioc_buy_below_its_limit_brings_more_shares_than_ordered() {
+        use monte_actors::OrderIntent;
+        use monte_execution::{OrderManager, OrderRequest, OrderStatus};
+
+        for (status, trade_ids) in [("matched", vec!["t1", "t2"]), ("delayed", vec![])] {
+            let mut tracker = PolymarketOrderTracker::new(TOK.to_owned(), COND.to_owned());
+            let mut manager = OrderManager::new("s");
+            let OrderRequest::Submit(request) = manager
+                .apply_intents(
+                    [OrderIntent::SubmitIoc {
+                        actor_id: "aggressor".into(),
+                        instrument: InstrumentId::from("POLYMARKET.TEST"),
+                        side: Side::Buy,
+                        limit_price: 0.80,
+                        quantity: 10.0,
+                    }],
+                    10,
+                )
+                .unwrap()
+                .remove(0)
+            else {
+                panic!("expected submit")
+            };
+            let response = serde_json::from_value(serde_json::json!({
+                "success": true, "orderID": "pm", "status": status, "tradeIDs": trade_ids
+            }))
+            .unwrap();
+            for ev in tracker.on_post_order_response(&request, response).unwrap() {
+                manager.apply_order_event(ev.event).unwrap();
+            }
+            for (id, size, order_status) in [
+                ("t1", "10.4", OrderStatus::Resting),
+                ("t2", "5.6", OrderStatus::Filled),
+            ] {
+                for ev in tracker.on_ws_trade(&ws_fill(id, "pm", size, "MATCHED")).unwrap() {
+                    manager.apply_order_event(ev.event).unwrap();
+                }
+                let order = manager.live_order(&request.internal_order_id).unwrap();
+                assert_eq!(order.status, order_status, "{status} {id}");
+            }
+            let order = manager.live_order(&request.internal_order_id).unwrap();
+            assert_eq!(order.filled_quantity, 16.0);
+            assert_eq!(tracker.session_net_fill_qty(), 16.0);
+            assert!(!tracker.has_open_orders());
+        }
+    }
+
+    #[test]
+    fn a_delayed_ioc_buy_stays_open_until_its_whole_cents_are_spent() {
+        // Limit price, quantity, then the fills that spend its USDC.
+        for (limit, quantity, fills) in [
+            (0.80, 10.0, vec![("0.80", "9.99"), ("0.80", "0.01")]),
+            (0.80, 10.0, vec![("0.50", "15.99"), ("0.50", "0.01")]),
+            (0.80, 10.0, vec![("0.70", "11.428571")]),
+            // 5.2052 USDC is sent as 5.20.
+            (0.52, 10.01, vec![("0.52", "10")]),
+            // In floats this is just under 57 USDC.
+            (0.57, 100.0, vec![("0.57", "100")]),
+        ] {
+            let mut tracker = PolymarketOrderTracker::new(TOK.to_owned(), COND.to_owned());
+            let mut request =
+                submit_req("pm-1", Side::Buy, OrderType::Limit, TimeInForce::Ioc, quantity);
+            request.price = limit;
+            accept_order(&mut tracker, request, "pm", "delayed");
+            for (i, (price, size)) in fills.iter().enumerate() {
+                let mut fill = ws_fill(&format!("t{i}"), "pm", size, "MATCHED");
+                fill.price = (*price).to_owned();
+                let events = tracker.on_ws_trade(&fill).unwrap();
+                let last = i + 1 == fills.len();
+                assert!(
+                    matches!(&events[..], [VenueEvent { event: OrderEvent::Filled { left_book, .. }, .. }] if *left_book == last),
+                    "{limit} {quantity} fill {i}: {events:?}"
+                );
+                assert_eq!(tracker.has_open_orders(), !last);
+            }
+        }
+    }
+
+    #[test]
+    fn an_ioc_buy_waits_for_shares_the_venue_already_reported() {
+        let mut tracker = PolymarketOrderTracker::new(TOK.to_owned(), COND.to_owned());
+        let request = submit_req("pm-1", Side::Buy, OrderType::Limit, TimeInForce::Ioc, 10.0);
+        accept_order(&mut tracker, request, "pm", "delayed");
+        let update = serde_json::from_value(serde_json::json!({
+            "id": "pm", "type": "UPDATE", "size_matched": "10", "asset_id": TOK
+        }))
+        .unwrap();
+        tracker.on_ws_order(&update).unwrap();
+        // 0.00008 USDC is left, within rounding, but 0.0001 share is missing.
+        for (id, size, open) in [("t1", "9.9999", true), ("t2", "0.0001", false)] {
+            let mut fill = ws_fill(id, "pm", size, "MATCHED");
+            fill.price = "0.80".to_owned();
+            assert_eq!(tracker.on_ws_trade(&fill).unwrap().len(), 1);
+            assert_eq!(tracker.has_open_orders(), open, "{id}");
+        }
     }
 
     #[test]

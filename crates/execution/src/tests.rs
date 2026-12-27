@@ -2025,6 +2025,65 @@ fn ioc_submit_can_fill_partially_and_expire_remaining_quantity() {
 }
 
 #[test]
+fn a_refused_polymarket_fill_leaves_the_order_as_it_was() {
+    let mut manager = OrderManager::new("Strategy:test");
+    let ioc = OrderIntent::SubmitIoc {
+        actor_id: ActorId::from("Aggressor:a1"),
+        instrument: InstrumentId::from("POLYMARKET.TEST"),
+        side: Side::Buy,
+        limit_price: 0.8,
+        quantity: 10.66,
+    };
+    let id = manager.apply_intents([ioc], 100).unwrap()[0]
+        .internal_order_id()
+        .clone();
+    // Both cost more than the 8.528 USDC the order spends.
+    for (fill_id, price, quantity) in [("fill-1", 0.4, 30.0), ("fill-2", 0.79, 20.0)] {
+        let mut fill = bid_fill(110, &id, fill_id, quantity);
+        if let OrderEvent::Filled { price: at, .. } = &mut fill {
+            *at = price;
+        }
+        assert!(manager.apply_order_event(fill).is_err(), "{fill_id}");
+        assert_eq!(manager.live_order(&id).unwrap().remaining_quantity, 10.66);
+    }
+}
+
+#[test]
+fn a_polymarket_ioc_buy_fills_past_its_quantity_only_within_its_usdc() {
+    let fill = |instrument: &str, simulated: bool, price: f64, quantity: f64| {
+        let mut manager =
+            OrderManager::new("Strategy:test").with_modify_total_fixed_at_intent(simulated);
+        let ioc = OrderIntent::SubmitIoc {
+            actor_id: ActorId::from("Aggressor:a1"),
+            instrument: InstrumentId::from(instrument),
+            side: Side::Buy,
+            limit_price: 0.8,
+            quantity: 10.66,
+        };
+        let id = manager.apply_intents([ioc], 100).unwrap()[0]
+            .internal_order_id()
+            .clone();
+        let mut fill = bid_fill(110, &id, "fill-1", quantity);
+        if let OrderEvent::Filled { price: at, .. } = &mut fill {
+            *at = price;
+        }
+        manager
+            .apply_order_event(fill)
+            .map(|_| manager.live_order(&id).unwrap().clone())
+    };
+
+    let order = fill("POLYMARKET.TEST", false, 0.75, 11.370667).unwrap();
+    assert_eq!(order.filled_quantity, 11.370667);
+    assert!(order.remaining_quantity < 0.001);
+
+    let order = fill("POLYMARKET.TEST", true, 0.75, 10.66).unwrap();
+    assert_eq!(order.status, OrderStatus::Filled);
+
+    assert!(fill("POLYMARKET.TEST", false, 0.75, 11.38).is_err());
+    assert!(fill("KALSHI.TEST", false, 0.75, 11.370667).is_err());
+}
+
+#[test]
 fn in_flight_ioc_counts_unanswered_ioc_quantity_per_side() {
     let mut manager = OrderManager::new("Strategy:test");
     let actor = ActorId::from("Aggressor:a1");

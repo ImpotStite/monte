@@ -1,5 +1,5 @@
 use crate::{FillLiquidity, LiveOrder, OrderManagerError, OrderStatus, RejectReason};
-use monte_core::{Side, Timestamp, VenueOrderId};
+use monte_core::{Side, TimeInForce, Timestamp, VenueOrderId};
 
 /// The submit reached the book. A cancel sent before the ack is still in
 /// flight; a late ack after a fill only records the venue order ID.
@@ -196,6 +196,23 @@ fn validate_fill_price(
         });
     }
     Ok(())
+}
+
+/// Polymarket spends the USDC of an IOC buy's quantity at its limit price, so
+/// a better price brings more shares. The simulator fills only the quantity.
+pub(crate) fn add_better_price_shares(order: &mut LiveOrder, price: f64, quantity: f64) {
+    if order.instrument.as_str().starts_with("POLYMARKET.")
+        && order.side == Side::Buy
+        && order.time_in_force == TimeInForce::Ioc
+        && price < order.price
+    {
+        // The last 0.0001 USDC covers how the venue rounds each match.
+        let extra = (quantity * (order.price - price) + 1e-4) / order.price;
+        order.quantity += extra;
+        if order.is_open() {
+            order.remaining_quantity += extra;
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
