@@ -106,6 +106,9 @@ impl SignalRunner {
             config.max_book_depth_bps,
             &config.feed_settings,
         ));
+        market_data
+            .check_book_reach()
+            .map_err(|error| SignalRunnerError::Usage(error.to_string()))?;
         market_data.record_stale_order_removals();
 
         let clock_config = EventLoopClockConfig::from_signal_configs(&config.signals)?;

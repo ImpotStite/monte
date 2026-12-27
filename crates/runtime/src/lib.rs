@@ -54,6 +54,7 @@ pub mod wallet_lock;
 pub mod wallet_telemetry;
 pub mod worker_venue;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
@@ -342,7 +343,7 @@ impl fmt::Display for RuntimeBuildError {
         match self {
             Self::Config(error) => error.fmt(f),
             Self::EventLoop(error) => error.fmt(f),
-            Self::Strategy(error) => write!(f, "{error:?}"),
+            Self::Strategy(error) => error.fmt(f),
             Self::Io(error) => error.fmt(f),
             Self::MissingField(field) => write!(f, "missing runtime config field {field}"),
             Self::InvalidField { field, message } => {
@@ -633,19 +634,27 @@ fn build_strategy_engine_inner(
     for (instrument, rules) in order_rules {
         options = options.with_order_rules(instrument, rules);
     }
-    let mut engine = StrategyEngine::from_config(
-        &config.strategy,
-        &options,
-        signal_registry,
-    )?;
+    // Fold the runtime's overrides into the strategy's settings first, so the
+    // engine is built, and its signals' book reach checked, with both.
+    let mut strategy = Cow::Borrowed(&config.strategy);
     if !config.feed_overrides.is_empty() {
         let merged = merge_feed_policy_overrides(
             feed_policy_overrides_from_settings(&config.strategy.feed_settings),
             feed_policy_overrides_from_runtime(&config.feed_overrides),
         );
-        engine.market_data.set_feed_policy_overrides(merged);
+        let feed_settings = &mut strategy.to_mut().feed_settings;
+        for (instrument, policy) in merged {
+            let settings = feed_settings.entry(instrument).or_default();
+            settings.seeding_mode = policy.seeding_mode;
+            settings.trades_lead_the_book = policy.trades_lead_the_book;
+            settings.caps_book_depth = policy.caps_book_depth;
+        }
     }
-    Ok(engine)
+    Ok(StrategyEngine::from_config(
+        &strategy,
+        &options,
+        signal_registry,
+    )?)
 }
 
 /// Where a strategy process writes its files when `--output-dir` is not

@@ -60,6 +60,7 @@ impl HistoricalSignalSamplingRun {
         // A sampling spec carries feed_settings like a strategy does, so a sample
         // runs with the same book depth and feed policies as simulation and live.
         market_data.apply_feed_settings(&config.feed_settings);
+        market_data.check_book_reach()?;
         #[cfg(feature = "profiling")]
         let market_data = {
             let mut market_data = market_data;

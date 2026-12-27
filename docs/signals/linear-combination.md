@@ -33,8 +33,8 @@ from monte.signals import LinearCombination, PriceForNotional
 fair_value = LinearCombination(
     weights=[0.7, 0.3],
     signals=[
-        PriceForNotional("COINBASE.MONUSD", 10_000, metric="mean"),
-        PriceForNotional("BINANCE.MONUSDTP", 10_000, metric="mean"),
+        PriceForNotional("COINBASE.MONUSD", 10_000, metric="mean", max_depth_bps=200),
+        PriceForNotional("BINANCE.MONUSDTP", 10_000, metric="mean", max_depth_bps=200),
     ],
 )
 ```

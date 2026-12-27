@@ -53,6 +53,7 @@ fn simple_strategy_replays_coinbase_valuation_and_kuru_orders() -> Result<()> {
                 { "instrument": "COINBASE.MONUSD" },
                 { "instrument": "KURU1.MONUSDC" }
             ],
+            "feed_settings": { "COINBASE.MONUSD": { "max_book_depth_bps": 0 } },
             "pnl_monitor_params": {
                 "drawdown_reduce": 500,
                 "drawdown_shutdown": 1500,

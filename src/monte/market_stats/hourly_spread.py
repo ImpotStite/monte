@@ -267,6 +267,8 @@ def spread_signal_sampling_spec(
         end_ts=end_ns,
         output_path=output_path,
         output_format="csv",
+        # The spread walks as far as `lot_size` needs.
+        feed_settings={instrument: {"max_book_depth_bps": 0}},
     )
 
 

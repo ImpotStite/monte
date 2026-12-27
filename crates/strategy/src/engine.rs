@@ -12,6 +12,7 @@ use monte_actors::{ActorOrderEvent, ActorOrderEventKind, OrderIntent, StrategyMo
 use monte_config::{PnlMarkSignalConfig, StrategyConfig};
 use monte_core::venue_capabilities::venue_capabilities_for_instrument;
 use monte_core::{ActorId, BookEvent, InstrumentId, SignalId, Timestamp};
+use monte_engine::BookReachError;
 use monte_execution::{
     LiveOrder, OrderEvent, OrderManager, OrderManagerError, OrderRequest, actor_order_status,
 };
@@ -316,6 +317,7 @@ impl<'a> CycleNotifications<'a> {
 pub enum StrategyEngineBuildError {
     Strategy(StrategyBuildError),
     SignalGraph(SignalGraphBuildError),
+    BookReach(BookReachError),
     MissingPnlMarkSignal,
     MissingPnlMarkSignalForInstrument(InstrumentId),
     DefaultPnlMark(DefaultPnlMarkError),
@@ -327,6 +329,7 @@ impl fmt::Display for StrategyEngineBuildError {
         match self {
             Self::Strategy(error) => error.fmt(f),
             Self::SignalGraph(error) => error.fmt(f),
+            Self::BookReach(error) => error.fmt(f),
             Self::MissingPnlMarkSignal => write!(
                 f,
                 "missing PnL mark: set strategy.pnl_mark_signal or configure at least one Actor"
@@ -370,6 +373,9 @@ impl StrategyEngine {
             signal_registry,
         )?;
         market_data.apply_feed_settings(&config.feed_settings);
+        market_data
+            .check_book_reach()
+            .map_err(StrategyEngineBuildError::BookReach)?;
         let strategy = StrategyRuntime::from_config(config, options)?;
         for instrument in strategy.traded_instruments() {
             market_data.set_feed_seed_on_scalar(&instrument, false);

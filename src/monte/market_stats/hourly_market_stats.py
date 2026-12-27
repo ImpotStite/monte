@@ -265,6 +265,12 @@ def market_stats_signal_sampling_spec(
         end_ts=end_ns,
         output_path=output_path,
         output_format="csv",
+        # The depth spreads walk as far as each notional needs.
+        feed_settings={
+            instrument: {"max_book_depth_bps": 0}
+            for signal in signals.values()
+            for instrument in signal.required_instruments
+        },
     )
 
 

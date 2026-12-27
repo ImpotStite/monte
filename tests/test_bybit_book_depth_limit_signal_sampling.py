@@ -49,6 +49,8 @@ def sample_book_depth_limit(output_path: Path, signals) -> None:
         start_ts='2026-06-28T14:51:00 GMT',
         end_ts='2026-06-28T15:21:00 GMT',
         output_path=str(output_path), output_format='csv',
+        # The unbounded walks read every level.
+        feed_settings={INSTRUMENT: {'max_book_depth_bps': 0}},
     )
     SignalSampling.run(spec, env={'MARKET_DATA_ROOT': FIXTURES / 'market_data'})
 

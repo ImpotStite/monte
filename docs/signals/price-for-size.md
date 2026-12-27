@@ -49,8 +49,13 @@ value that stays invariant across price levels.
     remaining size is priced at the limit price; if the book simply ends inside
     the limit, remaining size is priced at the outermost available level (as
     without a limit).
-  - Large walks on deep books can reach past 25 bps; pass a wider limit or
+  - Large walks on deep books can reach past 25 bps; pass a wider limit, or
     `max_depth_bps=None` to walk the whole book.
+  - **The limit can't be deeper than the book the feed keeps**, which is 200 bps
+    by default on many venues. A deeper limit, or none, fails when the config
+    loads unless you raise
+    [`max_book_depth_bps`](../concepts/strategies/config.md#max_book_depth_bps)
+    or set it to `0` to keep every level.
 - **Invalid when:** a required side is empty, or lacks enough displayed depth
   (within `max_depth_bps` if set) and `invalid_if_out_of_size=true`.
 

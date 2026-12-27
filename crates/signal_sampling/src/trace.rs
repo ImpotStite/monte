@@ -190,6 +190,7 @@ impl HistoricalSignalTraceRun {
         let mut market_data =
             MarketDataEngine::from_signal_configs(&config.signals, instruments.clone(), registry)?;
         market_data.apply_feed_settings(&config.feed_settings);
+        market_data.check_book_reach()?;
         let replay = HistoricalReplayRun::new(
             HistoricalMarketDataReader::new(market_data_root)?
                 .with_feed_sources(feed_sources_from_settings(&config.feed_settings)),

@@ -110,7 +110,7 @@ cex_microprice_depth = LinearCombination(
     weights=[0.5, 0.3, 0.2],
     signals=[
         Microprice("COINBASE.MONUSD"),
-        PriceForSize("BINANCE.MONUSDTP", target_qty=25_000),
+        PriceForSize("BINANCE.MONUSDTP", target_qty=25_000, max_depth_bps=200),
         Midpoint("BYBIT.MONUSDTP"),
     ],
 )

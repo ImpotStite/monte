@@ -33,7 +33,8 @@ use monte_feed::Feed;
 
 use super::book_price::{BookPriceSignal, BookSidePricer, book_price_metric};
 use crate::{
-    BuildError, Signal, SignalContext, optional_bool_param, optional_f64_param, required_f64_param,
+    BookReach, BuildError, Signal, SignalContext, optional_bool_param, optional_f64_param,
+    required_f64_param,
 };
 
 #[derive(Clone, Debug)]
@@ -52,6 +53,10 @@ impl BookSidePricer for NotionalPricer {
             self.invalid_if_out_of_size,
             self.max_depth_bps,
         )
+    }
+
+    fn reach(&self) -> BookReach {
+        BookReach::bps(self.max_depth_bps)
     }
 }
 

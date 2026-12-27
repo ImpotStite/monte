@@ -25,9 +25,7 @@ use monte_core::{InstrumentId, SignalId, Timestamp};
 use monte_engine::{
     EventLoopClockConfig, FeedPolicyOverride, MarketDataEngine, MarketDataPacket,
     ResolvedFeedPolicy, VenueEventLoop, feed_policy_overrides_from_settings,
-    max_book_depth_bps_from_settings,
 };
-use monte_feed::DEFAULT_MAX_BOOK_DEPTH_BPS;
 use monte_market_data::instrument_metadata::is_external_venue;
 use monte_market_data::replay::{
     CONTINUOUS_REPLAY_WINDOW_NS, HistoricalArchiveSource, HistoricalFeedSource,
@@ -372,21 +370,17 @@ fn run_multi_simulation(
         spec.instruments.clone(),
         registry,
     )?;
-    // The shared engine holds the books every case reads, so it has to keep
-    // what the cases' feed configs ask it to keep.
-    market_data.set_max_book_depth_bps(combined_max_book_depth_bps(
-        &spec.strategy_cases,
-        &spec.instruments,
-    ));
     market_data.set_feed_policy_overrides(feed_policy_overrides);
     #[cfg(feature = "profiling")]
     market_data.set_profiling_enabled(profile.enabled());
 
+    let mut book_depths = BTreeMap::new();
     let mut cases = Vec::with_capacity(spec.strategy_cases.len());
     for (case, strategy) in spec.strategy_cases.iter().zip(&case_strategies) {
         let options = runtime_options(spec, case);
         let engine = StrategyEngine::from_config(strategy, &options, registry)
             .with_context(|| format!("failed to build strategy case {}", case.name))?;
+        add_book_depths(&mut book_depths, &case.name, &engine)?;
         for instrument in engine.strategy.traded_instruments() {
             market_data.set_feed_seed_on_scalar(&instrument, false);
         }
@@ -410,6 +404,12 @@ fn run_multi_simulation(
             markouts,
         ));
     }
+    market_data.set_max_book_depth_bps(
+        book_depths
+            .into_iter()
+            .map(|(instrument, (_, depth))| (instrument, depth))
+            .collect(),
+    );
 
     let timelines = simulator_timelines(spec);
     let replay = replay_from_spec(spec, init_ns, replay_end_ns(spec, &timelines))?;
@@ -985,35 +985,41 @@ fn replay_end_ns(spec: &SimulationSpec, timelines: &SimulatorTimelines) -> Times
         .saturating_add(timelines.max_receive_lookahead_ns())
 }
 
-/// Each instrument's `max_book_depth_bps` across the cases that read it. The
-/// widest wins, so no case is handed a book shallower than it asked for.
-fn combined_max_book_depth_bps(
-    cases: &[SimulationStrategyCaseSpec],
-    spec_instruments: &[InstrumentId],
-) -> BTreeMap<InstrumentId, Option<f64>> {
-    let mut combined: BTreeMap<InstrumentId, Option<f64>> = BTreeMap::new();
-    for case in cases {
-        let configured = max_book_depth_bps_from_settings(&case.strategy.feed_settings);
-        for instrument in case_instruments(case, spec_instruments) {
-            let limit = configured
-                .get(&instrument)
-                .copied()
-                .unwrap_or(Some(DEFAULT_MAX_BOOK_DEPTH_BPS));
-            match combined.entry(instrument) {
-                Entry::Vacant(entry) => {
-                    entry.insert(limit);
-                }
-                Entry::Occupied(mut entry) => {
-                    let widest = match (*entry.get(), limit) {
-                        (None, _) | (_, None) => None,
-                        (Some(left), Some(right)) => Some(left.max(right)),
-                    };
-                    entry.insert(widest);
+/// Each book's depth in a batch, with the first case to read it.
+type BatchBookDepths = BTreeMap<InstrumentId, (String, Option<f64>)>;
+
+/// Add the depth `case` keeps of each book it reads. Cases share one book per
+/// instrument, so one that keeps a different depth is refused: it would
+/// price against a book it did not ask for.
+fn add_book_depths(
+    depths: &mut BatchBookDepths,
+    case: &str,
+    engine: &StrategyEngine,
+) -> Result<()> {
+    let describe =
+        |depth: Option<f64>| depth.map_or("every level".to_owned(), |bps| format!("{bps} bps"));
+    for (instrument, feed) in engine.market_data.feeds.iter() {
+        let depth = feed.max_book_depth_bps();
+        match depths.entry(instrument.clone()) {
+            Entry::Vacant(entry) => {
+                entry.insert((case.to_owned(), depth));
+            }
+            Entry::Occupied(entry) => {
+                let (first_case, first_depth) = entry.get();
+                if *first_depth != depth {
+                    bail!(
+                        "strategy case {case} keeps {} of the {instrument} book, but strategy \
+                         case {first_case} keeps {}: a batch shares one book per instrument, so \
+                         give every case the same feed_settings.{instrument}.max_book_depth_bps, \
+                         or run them in separate batches",
+                        describe(depth),
+                        describe(*first_depth),
+                    );
                 }
             }
         }
     }
-    combined
+    Ok(())
 }
 
 fn case_instruments(
@@ -1331,9 +1337,7 @@ mod tests {
     }
 
     #[test]
-    fn combined_max_book_depth_is_the_widest_any_case_reading_the_feed_asked_for() {
-        let btc = InstrumentId::from("COINBASE.BTCUSD");
-        let instruments = [InstrumentId::from("KURU2.MONUSDC"), btc.clone()];
+    fn a_batch_refuses_cases_that_keep_different_depths_of_a_book() {
         let reads_btc =
             |name, settings| make_case(name, &["KURU2.MONUSDC", "COINBASE.BTCUSD"], settings);
         let capped_at = |name, bps: f64| {
@@ -1342,25 +1346,40 @@ mod tests {
                 json!({"COINBASE.BTCUSD": {"max_book_depth_bps": bps}}),
             )
         };
-        let depth = |cases: &[SimulationStrategyCaseSpec]| {
-            combined_max_book_depth_bps(cases, &instruments)[&btc]
+        let check = |cases: &[SimulationStrategyCaseSpec]| -> Result<(), String> {
+            let options = RuntimeBuildOptions::new(0.01);
+            let registry = SignalRegistry::with_builtins();
+            let mut depths = BTreeMap::new();
+            for case in cases {
+                let engine =
+                    StrategyEngine::from_config(&case.strategy, &options, &registry).unwrap();
+                add_book_depths(&mut depths, &case.name, &engine)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
         };
 
-        assert_eq!(
-            depth(&[capped_at("5", 5.0), capped_at("50", 50.0)]),
-            Some(50.0)
-        );
-        assert_eq!(depth(&[capped_at("5", 5.0), capped_at("all", 0.0)]), None);
-
+        // A case that sets no depth keeps the default 200 bps.
         let unset = reads_btc("unset", json!({}));
+        assert_eq!(check(&[unset.clone(), capped_at("200", 200.0)]), Ok(()));
         assert_eq!(
-            depth(&[capped_at("5", 5.0), unset.clone()]),
-            Some(DEFAULT_MAX_BOOK_DEPTH_BPS)
+            check(&[unset.clone(), capped_at("5", 5.0)]).unwrap_err(),
+            "strategy case 5 keeps 5 bps of the COINBASE.BTCUSD book, but strategy case unset \
+             keeps 200 bps: a batch shares one book per instrument, so give every case the same \
+             feed_settings.COINBASE.BTCUSD.max_book_depth_bps, or run them in separate batches"
         );
-        assert_eq!(depth(&[unset, capped_at("500", 500.0)]), Some(500.0));
+        let error = check(&[capped_at("all", 0.0), unset.clone()]).unwrap_err();
+        assert!(error.contains("case all keeps every level"), "{error}");
 
+        // A case that does not read the book has no say in its depth, and a
+        // venue whose feeds are never trimmed ignores the setting.
         let kuru_only = make_case("kuru_only", &["KURU2.MONUSDC"], json!({}));
-        assert_eq!(depth(&[capped_at("5", 5.0), kuru_only]), Some(5.0));
+        assert_eq!(check(&[capped_at("5", 5.0), kuru_only]), Ok(()));
+        let kuru_set = reads_btc(
+            "kuru_set",
+            json!({"KURU2.MONUSDC": {"max_book_depth_bps": 5}}),
+        );
+        assert_eq!(check(&[unset, kuru_set]), Ok(()));
     }
 
     #[test]

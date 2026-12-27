@@ -118,7 +118,7 @@ from monte.signals import Midpoint, PriceForSize
 
 target_midpoint = Midpoint("KURU2.MONUSDC")
 coinbase_mid = Midpoint("COINBASE.MONUSD")
-coinbase_depth = PriceForSize("COINBASE.MONUSD", target_qty=25_000)
+coinbase_depth = PriceForSize("COINBASE.MONUSD", target_qty=25_000, max_depth_bps=200)
 ```
 
 Learn more: [Signals](concepts/signals.md) and [Signal Library](signals/README.md).

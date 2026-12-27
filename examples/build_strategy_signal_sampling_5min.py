@@ -50,7 +50,8 @@ def build_reference_signals(
 ) -> tuple[list, list, list, dict[str, str]]:
     midpoint = Midpoint(instrument)
     price_for_quantity = [
-        PriceForSize(instrument, target_qty=qty) for qty in PRICE_FOR_QUANTITIES
+        PriceForSize(instrument, target_qty=qty, max_depth_bps=200)
+        for qty in PRICE_FOR_QUANTITIES
     ]
 
     ema_input = TradeAttrImpulse(instrument, "price")

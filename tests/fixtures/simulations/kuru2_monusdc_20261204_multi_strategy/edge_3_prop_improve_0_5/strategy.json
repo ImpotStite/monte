@@ -13,7 +13,7 @@
       "iterations_widen": 10,
       "iterations_max": 10,
       "type": "Quoter",
-      "valuation": "LinearCombination:1d31ebfac90b6b4e"
+      "valuation": "LinearCombination:d3f8a18b38517e29"
     }
   ],
   "feeds": [
@@ -78,9 +78,10 @@
       "weight": "TradeAttrImpulse:ad6b8fb4636f126d"
     },
     {
-      "id": "PriceForNotional:ea27243cc87b6404",
+      "id": "PriceForNotional:9d32cd005780994b",
       "instrument": "COINBASE.MONUSD",
       "invalid_if_out_of_size": false,
+      "max_depth_bps": 200,
       "metric": "mean",
       "target_notional": 10000,
       "type": "PriceForNotional"
@@ -97,8 +98,8 @@
     },
     {
       "clock": "TimeClock:1e2983d6c225dcba",
-      "id": "EMA:52799940d45f3162",
-      "input": "PriceForNotional:ea27243cc87b6404",
+      "id": "EMA:b8cbed065dfafefb",
+      "input": "PriceForNotional:9d32cd005780994b",
       "length": "Constant:fbcaff38b7b98a39",
       "type": "EMA"
     },
@@ -108,62 +109,65 @@
       "value": 1
     },
     {
-      "id": "PriceForNotional:33aae975a6ee629f",
+      "id": "PriceForNotional:7cb1115ae045c32d",
       "instrument": "BINANCE.MONUSDTP",
       "invalid_if_out_of_size": false,
+      "max_depth_bps": 200,
       "metric": "mean",
       "target_notional": 10000,
       "type": "PriceForNotional"
     },
     {
       "clock": "TimeClock:1e2983d6c225dcba",
-      "id": "EMA:6c72beb8734c9fd9",
-      "input": "PriceForNotional:33aae975a6ee629f",
+      "id": "EMA:d8bbc45bb82d9670",
+      "input": "PriceForNotional:7cb1115ae045c32d",
       "length": "Constant:fbcaff38b7b98a39",
       "type": "EMA"
     },
     {
       "expression": "s0 + s1 * (s2 - s3)",
-      "id": "Expression:7a5c7d5c03bee03e",
+      "id": "Expression:3ae9e3e6776da6a1",
       "signals": [
-        "EMA:52799940d45f3162",
+        "EMA:b8cbed065dfafefb",
         "Constant:48208f9428d64634",
-        "PriceForNotional:33aae975a6ee629f",
-        "EMA:6c72beb8734c9fd9"
+        "PriceForNotional:7cb1115ae045c32d",
+        "EMA:d8bbc45bb82d9670"
       ],
       "type": "Expression"
     },
     {
-      "id": "PriceForNotional:877e602ed80baf7a",
+      "id": "PriceForNotional:4182f97c5bea9bc3",
       "instrument": "BYBIT.MONUSDT",
       "invalid_if_out_of_size": false,
+      "max_depth_bps": 200,
       "metric": "mean",
       "target_notional": 250000,
       "type": "PriceForNotional"
     },
     {
-      "id": "PriceForNotional:334b4f2bed467e2d",
+      "id": "PriceForNotional:425ee443a728240a",
       "instrument": "BYBIT.MONUSDTP",
       "invalid_if_out_of_size": false,
+      "max_depth_bps": 200,
       "metric": "mean",
       "target_notional": 10000,
       "type": "PriceForNotional"
     },
     {
       "clock": "TimeClock:1e2983d6c225dcba",
-      "id": "EMA:8fbc2ef1bffe3a3d",
-      "input": "PriceForNotional:334b4f2bed467e2d",
+      "id": "EMA:94126a42697e6fae",
+      "input": "PriceForNotional:425ee443a728240a",
       "length": "Constant:fbcaff38b7b98a39",
       "type": "EMA"
     },
     {
       "expression": "s0 + s1 * (s2 - s3)",
-      "id": "Expression:0890c502dd461aa7",
+      "id": "Expression:367ab4cadf0dbc94",
       "signals": [
-        "EMA:52799940d45f3162",
+        "EMA:b8cbed065dfafefb",
         "Constant:48208f9428d64634",
-        "PriceForNotional:334b4f2bed467e2d",
-        "EMA:8fbc2ef1bffe3a3d"
+        "PriceForNotional:425ee443a728240a",
+        "EMA:94126a42697e6fae"
       ],
       "type": "Expression"
     },
@@ -174,33 +178,34 @@
     },
     {
       "clock": "TimeClock:1e2983d6c225dcba",
-      "id": "EMA:128ba7f5bc538ea0",
-      "input": "PriceForNotional:ea27243cc87b6404",
+      "id": "EMA:e1a0daa2b1da5d1e",
+      "input": "PriceForNotional:9d32cd005780994b",
       "length": "Constant:3bf9c28a5ae7eee9",
       "type": "EMA"
     },
     {
       "clock": "TimeClock:1e2983d6c225dcba",
-      "id": "EMA:e35d056e4e6c4ed8",
-      "input": "PriceForNotional:334b4f2bed467e2d",
+      "id": "EMA:9b47e140147d8dc4",
+      "input": "PriceForNotional:425ee443a728240a",
       "length": "Constant:3bf9c28a5ae7eee9",
       "type": "EMA"
     },
     {
       "expression": "s0 + s1 * (s2 - s3)",
-      "id": "Expression:f5b136b550051864",
+      "id": "Expression:4e6ba1fb660ee2bd",
       "signals": [
-        "EMA:128ba7f5bc538ea0",
+        "EMA:e1a0daa2b1da5d1e",
         "Constant:48208f9428d64634",
-        "PriceForNotional:334b4f2bed467e2d",
-        "EMA:e35d056e4e6c4ed8"
+        "PriceForNotional:425ee443a728240a",
+        "EMA:9b47e140147d8dc4"
       ],
       "type": "Expression"
     },
     {
-      "id": "PriceForNotional:1913149cd4d70797",
+      "id": "PriceForNotional:45a40edd3a509720",
       "instrument": "COINBASE.MONUSD",
       "invalid_if_out_of_size": false,
+      "max_depth_bps": 200,
       "metric": "mean",
       "target_notional": 250000,
       "type": "PriceForNotional"
@@ -239,15 +244,15 @@
       "weight": "TradeAttrImpulse:2d45cb73d7e6ff54"
     },
     {
-      "id": "LinearCombination:1d31ebfac90b6b4e",
+      "id": "LinearCombination:d3f8a18b38517e29",
       "signals": [
         "Midpoint:28a51140ae0ab274",
         "WeightedEMA:762eb52cf65b3da9",
-        "Expression:7a5c7d5c03bee03e",
-        "PriceForNotional:877e602ed80baf7a",
-        "Expression:0890c502dd461aa7",
-        "Expression:f5b136b550051864",
-        "PriceForNotional:1913149cd4d70797",
+        "Expression:3ae9e3e6776da6a1",
+        "PriceForNotional:4182f97c5bea9bc3",
+        "Expression:367ab4cadf0dbc94",
+        "Expression:4e6ba1fb660ee2bd",
+        "PriceForNotional:45a40edd3a509720",
         "WeightedEMA:216cee10d9f271df"
       ],
       "type": "LinearCombination",

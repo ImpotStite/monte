@@ -46,6 +46,9 @@ without hardcoding a fixed clip size.
   - If the opposite-side walk reaches a price beyond `max_depth_bps`, or runs
     out of displayed levels, any remaining quantity is filled at the capped
     price.
+  - It can't be deeper than the book the feed keeps
+    ([`max_book_depth_bps`](../concepts/strategies/config.md#max_book_depth_bps),
+    200 bps by default on many venues), or the config fails to load.
 - **AMM pool levels:** levels drawn from an AMM pool (UNIV3, UNIV4, SLIPSTREAM) are priced
   along their curve range rather than at their far-edge price.
 - **Invalid when:** the resting side required by `metric` has fewer than

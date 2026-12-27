@@ -319,6 +319,19 @@ The default `on_multi_level_book_update` calls `on_book_update` once with an
 aggregate event, so the Signal recomputes once from the final book. Override
 it only when the touched-level vector matters.
 
+If the Signal reads past the best bid and ask, say how deep with
+`book_reach()`. A feed can drop levels far from the market
+([`max_book_depth_bps`](../concepts/strategies/config.md#max_book_depth_bps)),
+and the Engine uses this to reject a config whose feed keeps too little.
+Without it, the Engine assumes the Signal reads only the best level, and the
+Signal can silently change value when levels are dropped.
+
+```rust
+fn book_reach(&self) -> BookReach {
+    BookReach::bps(self.max_depth_bps) // None means no limit
+}
+```
+
 ### Source Trade Impulse
 
 Treats each trade as an event.

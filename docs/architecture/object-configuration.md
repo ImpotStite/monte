@@ -117,7 +117,7 @@ from monte.signal_sampling import BookSampler, TradeSampler, SignalSamplingSpec,
 from monte.signals import PriceForSize
 
 sizes = [1000, 5000, 10000]
-pfss = [PriceForSize(instrument='COINBASE.MONUSD', target_qty=x) for x in sizes]
+pfss = [PriceForSize(instrument='COINBASE.MONUSD', target_qty=x, max_depth_bps=200) for x in sizes]
 
 samplers = [
     BookSampler("COINBASE.MONUSD", bbo_price_only=True),  # BBO = best bid and ask
@@ -164,7 +164,7 @@ from monte.signals import PriceForSize, Midpoint, LinearCombination
 instr = 'KURU2.MONUSDC'
 
 weights = [0.8, 0.2]
-signals = [PriceForSize(instrument='COINBASE.MONUSD', target_qty=10000), Midpoint(instrument='OKX.MONUSDT')]
+signals = [PriceForSize(instrument='COINBASE.MONUSD', target_qty=10000, max_depth_bps=200), Midpoint(instrument='OKX.MONUSDT')]
 fair_value = LinearCombination(weights=weights, signals=signals)
 
 quoter = Quoter(

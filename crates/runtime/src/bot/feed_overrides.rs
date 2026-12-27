@@ -790,6 +790,42 @@ mod tests {
         }
     }
 
+    /// A signal's reach is checked against the feed as the runtime overrides
+    /// it, not only as the strategy sets it.
+    #[test]
+    fn a_runtime_override_of_book_capping_decides_what_signals_may_read() {
+        let build = |feed_overrides: Value| {
+            let mut raw: Value = serde_json::from_str(runtime_config_json()).unwrap();
+            raw["strategy"]["signals"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "id": "PriceForNotional:unlimited",
+                    "type": "PriceForNotional",
+                    "instrument": "BINANCE.XAUTUSDTP",
+                    "target_notional": 1000
+                }));
+            raw["feed_overrides"] = feed_overrides;
+            let config = RuntimeConfig::from_json(&raw.to_string()).unwrap();
+            build_strategy_engine_with_prod_strategy_id(
+                &config,
+                &SignalRegistry::with_builtins(),
+                0,
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        };
+
+        let error = build(serde_json::json!({})).unwrap_err();
+        assert!(error.contains("PriceForNotional:unlimited"), "{error}");
+        assert!(
+            error.contains("BINANCE.XAUTUSDTP.max_book_depth_bps"),
+            "{error}"
+        );
+        let uncapped = serde_json::json!({"BINANCE.XAUTUSDTP": {"caps_book_depth": false}});
+        assert_eq!(build(uncapped), Ok(()));
+    }
+
     #[test]
     fn strategy_feed_settings_apply_in_live_and_merge_field_by_field_with_feed_overrides() {
         let mut raw: Value = serde_json::from_str(runtime_config_json()).unwrap();

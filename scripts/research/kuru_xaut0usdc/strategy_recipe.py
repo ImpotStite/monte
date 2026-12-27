@@ -97,4 +97,8 @@ def build_strategy(config: StrategyCaseConfig, valuation_path: Path) -> Strategy
             "pnl_valuation_resume_delay_seconds": 0,
         },
         max_short_position=config.max_position,
+        # The valuation walks these books with no depth limit.
+        feed_settings={
+            instrument: {"max_book_depth_bps": 0} for instrument in REFERENCE_INSTRUMENTS
+        },
     )

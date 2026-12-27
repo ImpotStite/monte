@@ -75,7 +75,7 @@ instrument = "KURU2.MONUSDC"
 fair_value = LinearCombination(
     weights=[0.8, 0.2],
     signals=[
-        PriceForSize("COINBASE.MONUSD", target_qty=10_000),
+        PriceForSize("COINBASE.MONUSD", target_qty=10_000, max_depth_bps=200),
         Midpoint("OKX.MONUSDT"),
     ],
 )

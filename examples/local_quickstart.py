@@ -89,7 +89,7 @@ def build_candidate_signals() -> tuple[Signal, OrderedDict[str, Signal]]:
             candidates[f"{venue_key}_midpoint"] = Midpoint(instrument)
         for qty in DEPTH_QUANTITIES:
             candidates[f"{venue_key}_pfs_{qty // 1000}k"] = PriceForSize(
-                instrument, target_qty=qty
+                instrument, target_qty=qty, max_depth_bps=200
             )
 
     return target_midpoint, candidates

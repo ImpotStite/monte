@@ -195,7 +195,8 @@ To keep the Engine fast, deep level feeds drop levels outside
 **`max_book_depth_bps`** from the midpoint — **`200 bps` (±2%) by default**
 (set `max_book_depth_bps: 0` in
 [Feed settings](strategies/config.md#feed-settings) to keep every level, or
-raise it if a depth Signal like `PriceForNotional` walks further):
+raise it if a depth Signal like `PriceForNotional` walks further; a config whose
+Signal reads deeper than its feed keeps fails to load):
 
 | Depth handling | Venues | Why |
 | --- | --- | --- |

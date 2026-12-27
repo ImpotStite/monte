@@ -206,6 +206,14 @@
     "drawdown_shutdown": 20,
     "pnl_mark_resume_delay_seconds": 0
   },
+  "feed_settings": {
+    "BINANCE.BTCUSDTP": {
+      "max_book_depth_bps": 0
+    },
+    "COINBASE.BTCUSD": {
+      "max_book_depth_bps": 0
+    }
+  },
   "max_short_position": 0.005,
   "pnl_mark_signal": "Cond:38080a2557c7d2d2"
 }

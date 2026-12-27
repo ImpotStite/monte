@@ -51,6 +51,8 @@ def sampling_spec(output_path):
         end_ts="2026-11-29T08:45:00 GMT",
         output_path=str(output_path),
         output_format="csv",
+        # The notional walks have no depth limit.
+        feed_settings={INSTRUMENT: {"max_book_depth_bps": 0}},
     )
 
 

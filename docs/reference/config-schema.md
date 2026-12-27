@@ -125,7 +125,7 @@ change each one.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `max_book_depth_bps` | `200` | How far from the midpoint to keep book levels, on venues whose books are trimmed. `0` keeps every level. |
+| `max_book_depth_bps` | `200` | How far from the midpoint to keep book levels, on venues whose books are trimmed. `0` keeps every level. A Signal that reads deeper is rejected. |
 | `caps_book_depth` | Per venue | Whether the book is trimmed at all. |
 | `seeding_mode` | `"default"` | When a new feed's book is complete enough to use: `"default"` (the venue's rule), `"immediate"` (the first book update or snapshot with levels in it) or `"wait_for_snapshot"` (only a snapshot with levels in it). |
 | `trades_lead_the_book` | Per venue | Whether a trade reduces the book before the venue's own book update arrives. |

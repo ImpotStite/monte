@@ -39,6 +39,8 @@ class BasedSignalSamplingTests(unittest.TestCase):
             samplers=[BookSampler(instrument), TradeSampler(instrument)],
             extra_signals=(bid_signal, ask_signal, *trade_fields(instrument), counter),
             min_rows=200,
+            # The notional walks have no depth limit.
+            feed_settings={instrument: {"max_book_depth_bps": 0}},
         )
 
         prev_ts = 0

@@ -78,6 +78,7 @@ coinbase_depth = PriceForSize(
     instrument="COINBASE.MONUSD",
     target_qty=10_000,
     metric="mean",
+    max_depth_bps=200,
 )
 okx_midpoint = Midpoint(instrument="OKX.MONUSDT")
 

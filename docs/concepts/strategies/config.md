@@ -212,20 +212,35 @@ times the midpoint. Keeping them all slows down every book update and read, so
 the Engine drops levels further than `max_book_depth_bps` from the midpoint.
 The default is `200`; `0` keeps every level.
 
-**Raise it when a Signal reads deeper than it.** `PriceForNotional` and
-`PriceForSize` walk the book until they fill their target. With a large target
-and no `max_depth_bps` of their own, they can run past the last level kept.
-That raises no error. By default the Signal becomes invalid. With
-`invalid_if_out_of_size=False`, it is priced as if the last level kept held the
-rest of the size. A Signal that sets `max_depth_bps`, as
-`PriceForRestingQuantity` must, needs the book kept at least that deep.
+**A Signal can't read deeper than the feed keeps.** Otherwise the same Signal
+could have a different value, or none, depending on this setting. A config
+that tries fails to load, with an error that names the Signal:
 
-So **the same Signal, with the same ID, can have different values under
-different depths**. For example, a `PriceForNotional` for $250,000 on Coinbase
-MON-USD can need more than 400 bps of book. Use the same `feed_settings` when
-you compare a Signal between sampling, simulation and live. Choose a depth
-wider than the deepest read, then raise it again and check that the results
-don't change.
+- **A depth in basis points**, such as `max_depth_bps` or `band_bps`, can't be
+  greater than `max_book_depth_bps`.
+- **`PriceForNotional` and `PriceForSize` without `max_depth_bps`** walk the book
+  until they fill their target, however far that is, so they need every level.
+- **A number of levels** can't be more than 20, the number that is never
+  trimmed.
+  With `exclude_own_orders`, a `BookField` skips levels that hold only your own
+  orders, up to 15 of them, so its `level` can't be more than 4 (the fifth best).
+
+To fix it, limit the Signal, raise `max_book_depth_bps`, or set it to `0`.
+Prefer limiting the Signal: it keeps the book small, and a stray order far from
+the market can't move the price. For example, both of these load:
+
+```python
+PriceForNotional("COINBASE.MONUSD", 250_000, max_depth_bps=500)
+# with feed_settings={"COINBASE.MONUSD": {"max_book_depth_bps": 600}}
+
+PriceForNotional("COINBASE.MONUSD", 250_000)
+# with feed_settings={"COINBASE.MONUSD": {"max_book_depth_bps": 0}}
+```
+
+The first leaves some room on purpose. A Signal measures depth from the best
+price and the feed from the midpoint, and a dropped level comes back only when
+the venue sends it again. Without room, a sharp price move can leave the
+deepest part of the read missing for a while.
 
 Trimming has some limits:
 
@@ -234,8 +249,6 @@ Trimming has some limits:
   nothing. See
   [How Much Book The Engine Keeps](../market-data.md#how-much-book-the-engine-keeps)
   for venues.
-- A dropped level comes back only when the venue sends it again, so leave some
-  room beyond the deepest read for the price to move.
 - A side with 20 levels or fewer is never trimmed. Nor is a book with only one
   side, which has no midpoint, or a crossed book, whose best bid is above its
   best ask.
@@ -359,16 +372,14 @@ for an instrument they share differ:
 
 | Key | What happens |
 | --- | --- |
-| `max_book_depth_bps` | The shared book keeps the widest depth any case asks for. A case that sets none counts as `200`. |
-| `seeding_mode`, `trades_lead_the_book`, `caps_book_depth` | The batch fails before replay starts. |
+| `max_book_depth_bps`, `seeding_mode`, `trades_lead_the_book`, `caps_book_depth` | The batch fails before replay starts. |
 | `archive_source`, `archive_channel` | The batch fails before replay starts. |
 | `max_feed_silence_seconds` | The batch fails before replay starts. To compare limits, run each one separately. |
 | `requires_book` | Each case follows its own setting. It decides what a Strategy waits for, not how the book is built. |
 
-**Different depths can change a case's results without a warning.** A case
-that asks for 5 bps, batched with one that sets none, reads a 200 bps book, so
-a Signal that would be invalid alone may have a value. To compare depths, run
-each one separately.
+A case that leaves out `max_book_depth_bps` keeps the default 200 bps, so it
+conflicts with a case that sets another depth. Give every case the same depth,
+or run them in separate batches.
 
 ## Trading hours
 
@@ -448,9 +459,6 @@ Each entry in `signals` has:
 - `type`: the kind of Signal, such as `Midpoint`.
 - The Signal's own parameters. See the
   [Signal Library](../../signals/README.md).
-
-An ID doesn't cover `feed_settings`, so the same ID can have different values
-under different settings. See [`max_book_depth_bps`](#max_book_depth_bps).
 
 ### PnL monitor
 

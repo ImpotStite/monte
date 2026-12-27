@@ -115,6 +115,42 @@ impl MarketDataUpdateFilter {
     }
 }
 
+/// How deep a signal reads each book it subscribes to, on either side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BookReach {
+    /// Levels from the best price, so `1` reads the best level only.
+    pub levels: usize,
+    /// How many of `levels` are there only to replace levels that hold
+    /// nothing but our own orders.
+    pub own_levels: usize,
+    /// Distance from the best price, in basis points. Infinite for a signal
+    /// that walks the book until it fills its target.
+    pub bps: f64,
+}
+
+impl BookReach {
+    pub const BEST: Self = Self {
+        levels: 1,
+        own_levels: 0,
+        bps: 0.0,
+    };
+
+    pub fn levels(levels: usize) -> Self {
+        Self {
+            levels,
+            ..Self::BEST
+        }
+    }
+
+    /// `None` is no limit.
+    pub fn bps(limit: Option<f64>) -> Self {
+        Self {
+            bps: limit.unwrap_or(f64::INFINITY),
+            ..Self::BEST
+        }
+    }
+}
+
 pub trait Signal {
     /// Opt in only when the full PacketFormula contract holds.
     fn packet_formula(&mut self) -> Option<&mut dyn PacketFormula> {
@@ -126,6 +162,14 @@ pub trait Signal {
 
     fn book_update_subscriptions(&self) -> &[InstrumentId] {
         &[]
+    }
+
+    /// How deep this signal reads the books in `book_update_subscriptions`.
+    /// Override it when that is past the best level: a feed can drop deeper
+    /// levels (`max_book_depth_bps`), and the engine refuses to run a signal
+    /// that reads past what its feed keeps.
+    fn book_reach(&self) -> BookReach {
+        BookReach::BEST
     }
 
     fn trade_update_subscriptions(&self) -> &[InstrumentId] {
@@ -494,6 +538,11 @@ impl fmt::Debug for SignalGraph {
 }
 
 impl SignalGraph {
+    /// Every signal, in evaluation order.
+    pub fn signals(&self) -> impl Iterator<Item = &dyn Signal> + '_ {
+        self.signals.iter().map(|signal| signal.as_ref())
+    }
+
     pub fn from_configs(
         configs: &[SignalConfig],
         registry: &SignalRegistry,

@@ -8,8 +8,8 @@ use monte_core::{InstrumentId, Side, SignalId};
 use monte_feed::{Feed, FeedBookUpdate, FeedMultiLevelBookUpdate};
 
 use crate::{
-    BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue, required_id,
-    required_string_param,
+    BookReach, BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue,
+    required_id, required_string_param,
 };
 
 /// Prices one side of the book for a [`BookPriceSignal`].
@@ -17,6 +17,9 @@ pub(super) trait BookSidePricer {
     /// The price on `side`: [`Side::Buy`] for the bid metric, [`Side::Sell`]
     /// for the ask metric.
     fn price(&self, ctx: &SignalContext, feed: &Feed, side: Side) -> Option<f64>;
+
+    /// See [`Signal::book_reach`].
+    fn reach(&self) -> BookReach;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +84,10 @@ impl<P: BookSidePricer> Signal for BookPriceSignal<P> {
 
     fn book_update_subscriptions(&self) -> &[InstrumentId] {
         &self.book_update_subscriptions
+    }
+
+    fn book_reach(&self) -> BookReach {
+        self.pricer.reach()
     }
 
     fn on_book_update(&mut self, ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
