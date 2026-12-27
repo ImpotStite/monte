@@ -1351,6 +1351,54 @@ fn ws_auth_token_sends_auth_frame_before_subscribing() {
     );
 }
 
+/// Startup requests are paced through the same event loop that reads venue
+/// responses, so a rejection stops the queue before another request is sent.
+#[test]
+fn websocket_errors_interrupt_the_startup_request_queue() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (ws_url, server_handle) = runtime.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+
+            let first = next_json(&mut ws).await;
+            assert_eq!(first["type"], "subscribe");
+            assert_eq!(first["channel"], "order_book/4510");
+            ws.send(Message::Text(
+                json!({"type": "error", "message": "subscription rejected"})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+
+            match tokio::time::timeout(Duration::from_millis(15), ws.next()).await {
+                Err(_) | Ok(None) | Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_))) => {}
+                other => panic!("recorder sent another startup request after an error: {other:?}"),
+            }
+        });
+        (format!("ws://{addr}"), handle)
+    });
+
+    with_recorder_env(
+        &runtime,
+        "lighter_ws_error_interrupts_startup",
+        &[4510],
+        &[("LIGHTER_WS_URL", Some(ws_url.as_str()))],
+        |_| {
+            let error = run_until_done(&runtime, run_from_env)
+                .expect_err("websocket error frame must fail");
+            assert!(
+                error.to_string().contains("Lighter websocket error"),
+                "{error:#}"
+            );
+            runtime.block_on(server_handle).unwrap();
+        },
+    );
+}
+
 /// Lighter WebSocket error frames (`{"error":...}` or `{"type":"error",...}`)
 /// fail fast instead of being silently dropped.
 #[test]

@@ -439,6 +439,10 @@ def wallet_lock_tmpfiles(config: DeploymentConfig) -> str:
 
 
 def recorder_unit(config: DeploymentConfig, service: RecorderService) -> str:
+    # Lighter applies websocket client-message limits per address over a
+    # one-minute window. A full window prevents a rejected connection from
+    # refreshing that limit in a tight restart loop.
+    restart_seconds = 65 if service.binary == "lighter_recorder" else 5
     lines = [
         "[Unit]",
         f"Description=monte market data recording ({service.name})",
@@ -467,7 +471,7 @@ def recorder_unit(config: DeploymentConfig, service: RecorderService) -> str:
         [
             f"ExecStart={config.repo_path}/target/release/{service.binary}",
             "Restart=always",
-            "RestartSec=5",
+            f"RestartSec={restart_seconds}",
             "KillSignal=SIGINT",
             "TimeoutStopSec=60",
             "LimitNOFILE=1048576",

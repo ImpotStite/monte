@@ -22,22 +22,44 @@ use monte_venues::lighter::{self, MarketDefinition, MarketKind};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use apache_avro::{Codec, Schema, types::Value};
 use dotenvy::dotenv;
-use futures_util::{Sink, SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 #[cfg(test)]
 use serde_json::Value as JsonValue;
 use serde_json::{json, value::RawValue};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+};
 use tokio::time::{Duration, Instant, interval, sleep_until};
-use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+#[cfg(test)]
+use tokio_tungstenite::tungstenite::Error as WsError;
+use tokio_tungstenite::tungstenite::Message;
 
 /// The venue as error messages name it.
 const VENUE: &str = "Lighter";
 const LIGHTER_DATA_DIR_NAME: &str = "lighter";
 const DEFAULT_WS_URL: &str = "wss://mainnet.zklighter.elliot.ai/stream?readonly=true";
+/// The public limit is 200 client messages per minute. Sending at 120 per
+/// minute leaves room for other requests from the same address.
+const WS_REQUEST_INTERVAL: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 500 });
 /// Consecutive book sequence gaps on one market before exiting with an error
 /// rather than resubscribing forever.
 const MAX_CONSECUTIVE_GAPS: u32 = 3;
+
+struct OutboundRequest {
+    message: Message,
+    error_context: String,
+}
+
+impl OutboundRequest {
+    fn new(body: serde_json::Value, error_context: String) -> Self {
+        Self {
+            message: Message::Text(body.to_string().into()),
+            error_context,
+        }
+    }
+}
 
 pub async fn run_from_env() -> Result<()> {
     dotenv().ok();
@@ -132,57 +154,14 @@ impl App {
         let (mut ws, receive_clock) = connect_websocket(&self.ws_url)
             .await
             .with_context(|| format!("failed to connect {}", self.ws_url))?;
-
-        if let Some(auth_token) = &self.ws_auth_token {
-            ws.send(Message::Text(
-                json!({
-                    "type": "auth",
-                    "auth": auth_token,
-                })
-                .to_string()
-                .into(),
-            ))
-            .await
-            .context("failed to send Lighter websocket auth")?;
-        }
-
-        for market_index in self.markets_by_index.keys() {
-            ws.send(Message::Text(
-                json!({
-                    "type": "subscribe",
-                    "channel": format!("order_book/{market_index}"),
-                })
-                .to_string()
-                .into(),
-            ))
-            .await
-            .with_context(|| format!("failed to subscribe Lighter order_book/{market_index}"))?;
-            ws.send(Message::Text(
-                json!({
-                    "type": "subscribe",
-                    "channel": format!("ticker/{market_index}"),
-                })
-                .to_string()
-                .into(),
-            ))
-            .await
-            .with_context(|| format!("failed to subscribe Lighter ticker/{market_index}"))?;
-            ws.send(Message::Text(
-                json!({
-                    "type": "subscribe",
-                    "channel": format!("trade/{market_index}"),
-                })
-                .to_string()
-                .into(),
-            ))
-            .await
-            .with_context(|| format!("failed to subscribe Lighter trade/{market_index}"))?;
-        }
+        let mut outbound = self.initial_requests();
 
         let stop_at = self.run_seconds.map(|duration| Instant::now() + duration);
         let mut heartbeat = skip_interval(Duration::from_secs(20));
         let mut rotate_tick = interval(Duration::from_secs(1));
         rotate_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut request_tick = interval(WS_REQUEST_INTERVAL);
+        request_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_message = Instant::now();
         // Editing the recorded instruments file adds its new markets.
         let mut config_refresh =
@@ -197,7 +176,7 @@ impl App {
                 }
                 refresh = recv_refresh(&mut config_refresh) => {
                     if let Some(new_config) = refresh {
-                        self.refresh_config(&mut ws, new_config).await?;
+                        self.refresh_config(new_config, &mut outbound)?;
                     } else {
                         config_refresh = None;
                     }
@@ -215,6 +194,14 @@ impl App {
                         .await
                         .context("failed to send Lighter ping")?;
                 }
+                _ = request_tick.tick(), if !outbound.is_empty() => {
+                    let request = outbound
+                        .pop_front()
+                        .expect("the select guard checked the outbound queue");
+                    ws.send(request.message)
+                        .await
+                        .with_context(|| request.error_context)?;
+                }
                 message = ws.next() => {
                     last_message = Instant::now();
                     drain_ready_frames(
@@ -228,53 +215,49 @@ impl App {
                 }
             }
             // Publish what the frames, timers and snapshots just handled gathered
-            // before awaiting any outbound resubscribe frames.
+            // before queuing any outbound resubscribe frames.
             self.flush_live()?;
-            self.resubscribe_lost_books(&mut ws).await?;
+            self.queue_lost_book_resubscriptions(&mut outbound);
         }
 
         Ok(())
     }
 
-    async fn resubscribe_lost_books<S>(&mut self, ws: &mut S) -> Result<()>
-    where
-        S: Sink<Message, Error = WsError> + Unpin,
-    {
+    fn initial_requests(&self) -> VecDeque<OutboundRequest> {
+        let mut outbound = VecDeque::new();
+        if let Some(auth_token) = &self.ws_auth_token {
+            outbound.push_back(OutboundRequest::new(
+                json!({"type": "auth", "auth": auth_token}),
+                "failed to send Lighter websocket auth".to_string(),
+            ));
+        }
+        let mut market_indexes = self.markets_by_index.keys().copied().collect::<Vec<_>>();
+        market_indexes.sort_unstable();
+        for market_index in market_indexes {
+            Self::queue_market_subscriptions(&mut outbound, market_index);
+        }
+        outbound
+    }
+
+    fn queue_lost_book_resubscriptions(&mut self, outbound: &mut VecDeque<OutboundRequest>) {
         if self.resubscribe.is_empty() {
-            return Ok(());
+            return;
         }
         let market_indexes = std::mem::take(&mut self.resubscribe);
         for market_index in market_indexes {
-            ws.send(Message::Text(
-                json!({
-                    "type": "unsubscribe",
-                    "channel": format!("order_book/{market_index}"),
-                })
-                .to_string()
-                .into(),
-            ))
-            .await
-            .with_context(|| {
-                format!("failed to unsubscribe Lighter order_book/{market_index}")
-            })?;
-            ws.send(Message::Text(
-                json!({
-                    "type": "subscribe",
-                    "channel": format!("order_book/{market_index}"),
-                })
-                .to_string()
-                .into(),
-            ))
-            .await
-            .with_context(|| format!("failed to subscribe Lighter order_book/{market_index}"))?;
+            outbound.push_back(OutboundRequest::new(
+                json!({"type": "unsubscribe", "channel": format!("order_book/{market_index}")}),
+                format!("failed to unsubscribe Lighter order_book/{market_index}"),
+            ));
+            outbound.push_back(Self::subscription_request("order_book", market_index));
         }
-        Ok(())
     }
 
-    async fn refresh_config<S>(&mut self, ws: &mut S, new_config: Config) -> Result<()>
-    where
-        S: Sink<Message, Error = WsError> + Unpin,
-    {
+    fn refresh_config(
+        &mut self,
+        new_config: Config,
+        outbound: &mut VecDeque<OutboundRequest>,
+    ) -> Result<()> {
         if new_config.ws_url != self.ws_url {
             eprintln!(
                 "Lighter websocket URL changed; restart required to apply connection settings"
@@ -289,8 +272,8 @@ impl App {
             .cloned()
             .collect::<Vec<_>>();
         for market in new_markets {
-            self.subscribe_market(ws, &market).await?;
             self.add_market(&new_config, market.clone())?;
+            Self::queue_market_subscriptions(outbound, market.market_index);
             eprintln!(
                 "hot-added Lighter market {} index {}",
                 market.symbol, market.market_index
@@ -299,42 +282,17 @@ impl App {
         Ok(())
     }
 
-    async fn subscribe_market<S>(&self, ws: &mut S, market: &MarketConfig) -> Result<()>
-    where
-        S: Sink<Message, Error = WsError> + Unpin,
-    {
-        let market_index = market.market_index;
-        ws.send(Message::Text(
-            json!({
-                "type": "subscribe",
-                "channel": format!("order_book/{market_index}"),
-            })
-            .to_string()
-            .into(),
-        ))
-        .await
-        .with_context(|| format!("failed to subscribe Lighter order_book/{market_index}"))?;
-        ws.send(Message::Text(
-            json!({
-                "type": "subscribe",
-                "channel": format!("ticker/{market_index}"),
-            })
-            .to_string()
-            .into(),
-        ))
-        .await
-        .with_context(|| format!("failed to subscribe Lighter ticker/{market_index}"))?;
-        ws.send(Message::Text(
-            json!({
-                "type": "subscribe",
-                "channel": format!("trade/{market_index}"),
-            })
-            .to_string()
-            .into(),
-        ))
-        .await
-        .with_context(|| format!("failed to subscribe Lighter trade/{market_index}"))?;
-        Ok(())
+    fn queue_market_subscriptions(outbound: &mut VecDeque<OutboundRequest>, market_index: i64) {
+        for channel in ["order_book", "ticker", "trade"] {
+            outbound.push_back(Self::subscription_request(channel, market_index));
+        }
+    }
+
+    fn subscription_request(channel: &str, market_index: i64) -> OutboundRequest {
+        OutboundRequest::new(
+            json!({"type": "subscribe", "channel": format!("{channel}/{market_index}")}),
+            format!("failed to subscribe Lighter {channel}/{market_index}"),
+        )
     }
 
     fn add_market(&mut self, config: &Config, market: MarketConfig) -> Result<()> {

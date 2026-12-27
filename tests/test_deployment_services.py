@@ -1449,6 +1449,30 @@ class DeploymentServicesTests(unittest.TestCase):
                 ["coinbase.json", "kuru2.json"],
             )
 
+    def test_lighter_recorder_waits_out_the_websocket_rate_limit_window(self) -> None:
+        config = DeploymentConfig.from_dict(
+            {
+                "repo_path": "/srv/monte",
+                "colo": "fal",
+                "recorders": [
+                    {
+                        "name": "lighter",
+                        "binary": "lighter_recorder",
+                        "instruments": [{"market_index": 91}],
+                    },
+                    {
+                        "name": "coinbase",
+                        "binary": "coinbase_recorder",
+                        "instruments": [{"product_id": "MON-USD"}],
+                    },
+                ],
+            }
+        )
+
+        lighter, coinbase = config.recorders
+        self.assertIn("\nRestartSec=65\n", recorder_unit(config, lighter))
+        self.assertIn("\nRestartSec=5\n", recorder_unit(config, coinbase))
+
     def test_an_entry_may_name_its_market_in_a_comment(self) -> None:
         recorder = {"name": "kuru2", "binary": "kuru2_recorder"}
         entry = {"market_address": "0xc9de", "comment": "KURU2.MONUSDC"}
