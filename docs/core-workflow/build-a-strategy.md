@@ -439,6 +439,70 @@ batch_result = batch.run(repo)
 print(batch_result.summary["strategies"])
 ```
 
+## Stress-Test Simulator Settings
+
+A backtest's PnL depends on simulator assumptions such as order latency and how
+the queue ahead of a resting order shrinks on a level venue. Use `StressTest`
+to run every Strategy in a `StrategySimulationBatch` under several named
+simulator scenarios in one batch, then compare which Strategies hold up:
+
+```python
+from monte.strategy import ConstantReceive, SimulatorConfig, StressTest
+
+inst = "KURU2.MONUSDC"
+stress = StressTest(
+    batch,
+    scenarios={
+        "fast": SimulatorConfig(
+            inst,
+            ConstantReceive(alo_submit_ms=200, non_alo_submit_ms=200, cancel_ms=200),
+        ),
+        "base": SimulatorConfig(
+            inst,
+            ConstantReceive(alo_submit_ms=400, non_alo_submit_ms=400, cancel_ms=400),
+        ),
+        "slow": SimulatorConfig(
+            inst,
+            ConstantReceive(alo_submit_ms=800, non_alo_submit_ms=800, cancel_ms=800),
+        ),
+    },
+    base="base",
+)
+report = stress.run(repo)
+print(report.table())
+```
+
+On venues that send price levels (L2), `level_queue_model` (for example
+`"risk_averse"` alongside the default `"power"`) can also be varied as a
+scenario.
+
+The report prints each Strategy's PnL in the `base` scenario, its lowest and
+highest PnL across scenarios, whether the sign flips, how many scenarios it
+won (ties share the win), and its **worst gap to the best strategy** (the
+largest deficit behind the scenario winner — the smallest worst gap points to
+the safest choice when you do not know which simulator setting is true). It
+uses `pnl_after_gas` when the summary includes gas and `pnl` otherwise, and
+keeps every `(strategy, scenario)` summary in `report.summaries` so you can
+compare markouts or fill counts too.
+
+Keep three points in mind when choosing and reading scenarios:
+
+- **Pick plausible settings.** Extreme latencies or queue settings always
+  produce wide ranges. Reasonable starting points are latencies bracketing
+  your measured round-trip time (for example 5 ms, 50 ms, and 200 ms) paired
+  with the default queue model (`power`, exponent `2`) and `risk_averse`.
+- **Not a confidence interval.** The range measures sensitivity to simulator
+  assumptions, not statistical uncertainty, and does not replace testing on a
+  longer sample.
+- **Not mainly a speed feature.** A batch keeps scenario results together in
+  one run, rather than serving primarily as a speedup over separate batches.
+
+Stress outputs and the default stress config are written under
+`<common parent>/stress` (or `output_dir` if you pass one to `StressTest`).
+
+For remote runs, call `expanded = stress.to_batch()`, pass `expanded` to
+`run_simulation_batch(...)`, and build the report with `stress.report(result)`.
+
 ## Outputs
 
 `simulation.run(...)` returns a `SimulationResult`:

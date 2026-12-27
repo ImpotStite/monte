@@ -523,6 +523,8 @@ pub(crate) struct SimulationStrategyCase {
     /// First peer deadline whose notifications this case has yet to see.
     pending_since: Option<Timestamp>,
     skip_peer_deadline: bool,
+    /// The last wakeup this case ran at, which its peers' wakeups don't move.
+    last_wakeup_ns: Timestamp,
 }
 
 impl SimulationStrategyCase {
@@ -545,6 +547,7 @@ impl SimulationStrategyCase {
             state_records: Vec::new(),
             pending_since: None,
             skip_peer_deadline: false,
+            last_wakeup_ns: 0,
         }
     }
 
@@ -1107,7 +1110,7 @@ impl MultiSimulationReplayHandler {
             _ => self
                 .cases
                 .iter()
-                .filter_map(|case| next_venue_work_ns(&case.runner, self.last_wakeup_ns))
+                .filter_map(|case| next_venue_work_ns(&case.runner, case.last_wakeup_ns))
                 .min(),
         };
         next_deadline(&self.settlements, self.next_case_deadline)
@@ -1164,6 +1167,11 @@ impl MultiSimulationReplayHandler {
     /// shared deadline cycle just as each case would run alone.
     fn run_deadline_cycles(&mut self, timestamp: Timestamp) -> Result<()> {
         self.last_wakeup_ns = timestamp;
+        for case in &mut self.cases {
+            if !case.skip_peer_deadline {
+                case.last_wakeup_ns = timestamp;
+            }
+        }
         self.mark_markouts_before(timestamp);
         let mut released = self
             .feed_silence
@@ -1780,7 +1788,7 @@ impl LookaheadReplayHandler for MultiSimulationReplayHandler {
             case.skip_peer_deadline = deadline.is_some_and(|timestamp| {
                 !deadline_due(case.runner.engine.next_deadline_ns(), timestamp)
                     && !deadline_due(
-                        next_venue_work_ns(&case.runner, self.last_wakeup_ns),
+                        next_venue_work_ns(&case.runner, case.last_wakeup_ns),
                         timestamp,
                     )
                     && !silence.is_due(timestamp, |instrument| case.reads_feed(instrument))
@@ -1804,6 +1812,12 @@ impl LookaheadReplayHandler for MultiSimulationReplayHandler {
         #[cfg(feature = "profiling")]
         let venue_start = profile_start(self.profile.enabled());
         self.invalidate_venue_work();
+        // A private packet wakes the cases that would replay it alone.
+        for case in &mut self.cases {
+            if case.skip_peer_deadline && case.runner.venue.follows_packet(timeline, packet) {
+                case.skip_peer_deadline = false;
+            }
+        }
         MultiInstrumentOrderBookExchangeSimulator::replay_batch(
             &mut self.cases,
             |case| &mut case.runner.venue,

@@ -423,7 +423,7 @@ mixed.
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `strategy_path` | yes, unless a batch | The strategy config file. A Strategy can't be written inline. |
-| `strategy_cases` | yes for a batch | Cases, each with `strategy_path`, `output`, an optional `name` (default `strategy_<n>`), and optional `starting_positions` that replace the ones below for that case. |
+| `strategy_cases` | yes for a batch | Cases, each with `strategy_path`, `output`, an optional `name` (default `strategy_<n>`), optional `starting_positions` that replace the ones below for that case, and optional `simulators` (covering the exact same instruments as the top-level `simulator`/`simulators`) that replace the simulator settings for that case. |
 | `market_data_root` | yes | The directory holding recorded market data. |
 | `instruments` | yes | The instruments to replay, at least one: those traded and those Signals read. |
 | `start_ns` | yes | When trading starts. |

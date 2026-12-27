@@ -22,7 +22,8 @@ pub(crate) trait LookaheadReplayHandler {
         None
     }
 
-    /// Restrict a wakeup between private packets to the cases due at it.
+    /// Restrict a wakeup to the cases due at it, and those that simulate a
+    /// private packet then passed to `on_simulator_market_data_packet`.
     /// Passing None restores normal processing for all cases.
     fn set_case_deadline(&mut self, _deadline: Option<Timestamp>) {}
 
@@ -99,6 +100,8 @@ impl SimulatorLookaheadCursor {
     where
         H: LookaheadReplayHandler,
     {
+        // Hand over every group's packets before advancing any group, since a
+        // packet decides which cases a wakeup advances.
         for group in &mut self.groups {
             match group.timeline {
                 SimulatorTimeline::Receive { lookahead_ns } => {
@@ -116,40 +119,31 @@ impl SimulatorLookaheadCursor {
                         handler.on_simulator_market_data_packet(group.timeline, packet);
                         group.next_packet_index += 1;
                     }
-                    handler.advance_simulator_to(group.timeline, cutoff);
                 }
                 // Everything the venue had done by the strategy's time,
                 // whether or not the strategy has received it.
                 SimulatorTimeline::Venue => {
-                    advance_venue_time_group(
-                        &self.venue_time_packets,
-                        &mut group.next_packet_index,
-                        public_timestamp,
-                        handler,
-                    );
+                    while let Some(packet) = self.venue_time_packets.get(group.next_packet_index) {
+                        if packet.timestamp() > public_timestamp {
+                            break;
+                        }
+                        handler.on_simulator_market_data_packet(group.timeline, packet);
+                        group.next_packet_index += 1;
+                    }
                 }
             }
         }
+        for group in &self.groups {
+            let cutoff = match group.timeline {
+                SimulatorTimeline::Receive { lookahead_ns } => {
+                    public_timestamp.saturating_add(lookahead_ns)
+                }
+                SimulatorTimeline::Venue => public_timestamp,
+            };
+            handler.advance_simulator_to(group.timeline, cutoff);
+        }
         Ok(())
     }
-}
-
-fn advance_venue_time_group<H>(
-    venue_time_packets: &[MarketDataPacket],
-    next_packet_index: &mut usize,
-    public_timestamp: Timestamp,
-    handler: &mut H,
-) where
-    H: LookaheadReplayHandler,
-{
-    while let Some(packet) = venue_time_packets.get(*next_packet_index) {
-        if packet.timestamp() > public_timestamp {
-            break;
-        }
-        handler.on_simulator_market_data_packet(SimulatorTimeline::Venue, packet);
-        *next_packet_index += 1;
-    }
-    handler.advance_simulator_to(SimulatorTimeline::Venue, public_timestamp);
 }
 
 pub(crate) fn run_replay_with_simulator_lookahead<H>(
@@ -184,26 +178,21 @@ where
     event_loop.run_replay(packets, &mut adapter)
 }
 
-/// A private packet runs every case. Between packets only the cases with
-/// work due should advance, including the poll after the strategy responds.
+/// Only the cases that would wake at `timestamp` alone should advance, including
+/// the poll after the strategy responds: those with work due, and those that
+/// simulate a private packet `advance` hands over.
 fn run_deadline<H: LookaheadReplayHandler>(
     handler: &mut H,
     timestamp: Timestamp,
-    next_packet: Option<Timestamp>,
     mut advance: impl FnMut(&mut H) -> Result<()>,
 ) -> Result<()> {
-    let case_only = next_packet != Some(timestamp);
-    if case_only {
-        handler.set_case_deadline(Some(timestamp));
-    }
+    handler.set_case_deadline(Some(timestamp));
     advance(handler)?;
     handler.poll_simulator_until("before deadline", timestamp)?;
     handler.on_public_deadline(timestamp)?;
     advance(handler)?;
     handler.poll_simulator_until("after deadline", timestamp)?;
-    if case_only {
-        handler.set_case_deadline(None);
-    }
+    handler.set_case_deadline(None);
     Ok(())
 }
 
@@ -244,7 +233,6 @@ where
         run_deadline(
             self.handler,
             timestamp,
-            self.cursor.next_timestamp(),
             |handler| self.cursor.advance_to(timestamp, handler),
         )
     }
@@ -311,7 +299,6 @@ where
         run_deadline(
             self.handler,
             timestamp,
-            self.cursor.next_private_packet_ns(self.packets),
             |handler| {
                 self.cursor.advance_simulator_to_public_time(
                     self.packets,
@@ -445,13 +432,13 @@ mod tests {
             handler.events,
             vec![
                 "sim:0:100",
-                "advance:0:100",
                 "sim:40:100",
                 "sim:40:140",
+                "advance:0:100",
                 "advance:40:140",
                 "sim:0:140",
-                "advance:0:140",
                 "sim:40:180",
+                "advance:0:140",
                 "advance:40:180",
             ]
         );

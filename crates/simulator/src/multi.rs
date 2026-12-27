@@ -178,6 +178,20 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         }
     }
 
+    /// Whether a run with only these simulators would replay `packet` on
+    /// `timeline`. Venue time replays only the instruments simulated on it;
+    /// receive time replays every feed.
+    pub fn follows_packet(&self, timeline: SimulatorTimeline, packet: &MarketDataPacket) -> bool {
+        self.simulators.iter().any(|(instrument, simulator)| {
+            simulator.config().timeline() == timeline
+                && (timeline != SimulatorTimeline::Venue
+                    || packet
+                        .updates()
+                        .iter()
+                        .any(|update| update.instrument() == instrument))
+        })
+    }
+
     pub fn advance_timeline_to(&mut self, timeline: SimulatorTimeline, timestamp: Timestamp) {
         for simulator in self.simulators.values_mut() {
             if simulator.config().timeline() == timeline {
@@ -386,5 +400,112 @@ impl ExecutionVenue for MultiInstrumentOrderBookExchangeSimulator {
             }),
             None => Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::LevelQueueModel;
+    use monte_core::{ActorId, InternalOrderId, OrderType, Side, TimeInForce};
+    use monte_engine::{BookSnapshot, MarketDataUpdate};
+    use monte_feed::{FeedBookLevel, TradeUpdate};
+
+    fn single_level_sim(model: LevelQueueModel) -> MultiInstrumentOrderBookExchangeSimulator {
+        let mut config = OrderBookExchangeSimulatorConfig::new(0, 0);
+        config.level_queue_model = model;
+        MultiInstrumentOrderBookExchangeSimulator::new([(
+            InstrumentId::from("BYBIT.BTCUSDTP"),
+            config,
+        )])
+        .unwrap()
+    }
+
+    #[test]
+    fn replay_batch_keeps_mixed_level_queue_models_identical_to_separate_runs() {
+        let instrument = InstrumentId::from("BYBIT.BTCUSDTP");
+        let power = LevelQueueModel::Power;
+        let risk_averse = LevelQueueModel::RiskAverse;
+
+        let mut batched = vec![single_level_sim(power), single_level_sim(risk_averse)];
+        let mut separate = vec![single_level_sim(power), single_level_sim(risk_averse)];
+
+        let packets = [
+            MarketDataPacket::new(vec![MarketDataUpdate::book_snapshot(BookSnapshot::new(
+                10,
+                instrument.clone(),
+                vec![FeedBookLevel::aggregate(100.0, 50.0)],
+                vec![FeedBookLevel::aggregate(101.0, 50.0)],
+            ))]),
+            // Depth grows behind our resting bid after we join at t=20.
+            MarketDataPacket::new(vec![MarketDataUpdate::book_snapshot(BookSnapshot::new(
+                30,
+                instrument.clone(),
+                vec![FeedBookLevel::aggregate(100.0, 100.0)],
+                vec![FeedBookLevel::aggregate(101.0, 50.0)],
+            ))]),
+            // Unexplained cancellation of 40 units: power(2) reduces ahead,
+            // risk_averse keeps ahead at 50 because 60 >= 50.
+            MarketDataPacket::new(vec![MarketDataUpdate::book_snapshot(BookSnapshot::new(
+                40,
+                instrument.clone(),
+                vec![FeedBookLevel::aggregate(100.0, 60.0)],
+                vec![FeedBookLevel::aggregate(101.0, 50.0)],
+            ))]),
+            // Aggressive sell of 45 units fills power(2) (ahead=40 < 45) but not risk_averse (ahead=50).
+            MarketDataPacket::new(vec![MarketDataUpdate::trade_update(
+                instrument.clone(),
+                TradeUpdate::new(50, Side::Sell, 100.0, 45.0),
+            )]),
+        ];
+
+        let mut batched_events = [Vec::new(), Vec::new()];
+        let mut separate_events = [Vec::new(), Vec::new()];
+
+        for (step, packet) in packets.iter().enumerate() {
+            MultiInstrumentOrderBookExchangeSimulator::replay_batch(
+                &mut batched,
+                |s| s,
+                None,
+                packet,
+            );
+            for sim in &mut separate {
+                sim.on_market_data_packet(packet);
+            }
+            if step == 0 {
+                let order = SubmitOrderRequest {
+                    timestamp: 20,
+                    internal_order_id: InternalOrderId::from("ord-1"),
+                    actor_id: ActorId::from("Actor:test"),
+                    instrument: instrument.clone(),
+                    side: Side::Buy,
+                    order_type: OrderType::Limit,
+                    time_in_force: TimeInForce::Gtc,
+                    price: 100.0,
+                    quantity: 5.0,
+                    post_only: true,
+                    reference_price: None,
+                };
+                for sim in batched.iter_mut().chain(separate.iter_mut()) {
+                    sim.submit(order.clone()).unwrap();
+                }
+            }
+            for i in 0..2 {
+                batched_events[i].extend(batched[i].poll());
+                separate_events[i].extend(separate[i].poll());
+            }
+        }
+
+        assert_eq!(batched_events[0], separate_events[0]);
+        assert_eq!(batched_events[1], separate_events[1]);
+        // Confirm the two queue models actually produced different fill outcomes.
+        let fills = |events: &[OrderEvent]| {
+            events
+                .iter()
+                .filter(|e| matches!(e, OrderEvent::Filled { .. }))
+                .count()
+        };
+        assert_eq!(fills(&batched_events[0]), 1);
+        assert_eq!(fills(&batched_events[1]), 0);
     }
 }

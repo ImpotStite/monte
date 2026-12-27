@@ -1904,10 +1904,22 @@ def _simulation_prefetch_end(payload: JsonObject) -> int:
     Matches `replay_end_ns` in `crates/runtime/src/strategy_simulation/run.rs`:
     a negative `fill_delta_vs_md_ms` reads that far past `end_ns`.
     """
-    simulators = payload.get("simulators") or [payload.get("simulator") or {}]
+    shared = payload.get("simulators") or [payload.get("simulator") or {}]
+    cases = payload.get("strategy_cases") or []
+    if cases:
+        simulators = [
+            simulator
+            for case in cases
+            for simulator in (case.get("simulators") or shared)
+        ]
+    else:
+        simulators = shared
     lookahead_ms = max(
-        -simulator.get("latency_model", {}).get("fill_delta_vs_md_ms", 0)
-        for simulator in simulators
+        (
+            -simulator.get("latency_model", {}).get("fill_delta_vs_md_ms", 0)
+            for simulator in simulators
+        ),
+        default=0,
     )
     return parse_timestamp_ns(payload["end_ns"]) + max(0, lookahead_ms) * 1_000_000
 

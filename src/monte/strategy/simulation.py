@@ -240,6 +240,8 @@ class SimulationCase:
     strategy_json: Path | None = None
     #: Replaces the batch's ``starting_positions`` for this case.
     starting_positions: Mapping[str, int | float] | None = None
+    #: Replaces the batch's ``simulator`` for this case.
+    simulator: SimulatorConfigInput | None = None
 
     @property
     def strategy_json_path(self) -> Path:
@@ -253,6 +255,16 @@ class SimulationCase:
         }
         if self.starting_positions is not None:
             payload["starting_positions"] = dict(self.starting_positions)
+        if self.simulator is not None:
+            if isinstance(self.simulator, SimulatorConfig):
+                payload["simulators"] = [self.simulator.to_dict()]
+            else:
+                simulators = list(self.simulator)
+                if not simulators:
+                    raise ValueError(
+                        f"{self.name}: simulator override requires at least one simulator"
+                    )
+                payload["simulators"] = [item.to_dict() for item in simulators]
         return payload
 
 

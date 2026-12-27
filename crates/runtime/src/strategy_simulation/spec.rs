@@ -19,7 +19,7 @@ use monte_venues::fees::{
     LIGHTER_PLUS_FEE_BPS, LIGHTER_PREMIUM_FEE_BPS, LIGHTER_STANDARD_FEE_BPS, default_fee_bps,
 };
 use monte_venues::hyperliquid;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -98,6 +98,10 @@ struct RawSimulationCaseSpec {
     /// Replaces the spec's `starting_positions` for this case.
     #[serde(default)]
     starting_positions: Option<BTreeMap<InstrumentId, f64>>,
+    /// Replaces the spec's `simulators` for this case. Must cover the batch's
+    /// simulated instruments, each once.
+    #[serde(default)]
+    simulators: Option<Vec<SimulatorSpec>>,
 }
 
 #[derive(Clone, Debug)]
@@ -148,6 +152,8 @@ pub(crate) struct SimulationStrategyCaseSpec {
     pub(crate) strategy: StrategyConfig,
     pub(crate) output: OutputSpec,
     pub(crate) starting_positions: BTreeMap<InstrumentId, f64>,
+    pub(crate) simulators: Vec<SimulatorSpec>,
+    pub(crate) fees: BTreeMap<InstrumentId, FeeBps>,
 }
 
 impl SimulationSpec {
@@ -241,6 +247,12 @@ impl SimulationSpec {
             }
         }
         spec.fees = resolve_fees(&spec.simulators, &raw.fees_bps)?;
+        for case in &mut spec.strategy_cases {
+            if case.simulators.is_empty() {
+                case.simulators = spec.simulators.clone();
+            }
+            case.fees = resolve_fees(&case.simulators, &raw.fees_bps)?;
+        }
         let order_rules = spec.resolve_order_rules(&futures_sizes)?;
         let simulated: BTreeSet<&InstrumentId> = spec
             .simulators
@@ -406,52 +418,101 @@ impl SimulationSpec {
         if self.simulators.is_empty() {
             bail!("simulation requires at least one simulator");
         }
+        self.validate_simulators(&self.simulators, None)?;
+        let shared: BTreeSet<&InstrumentId> = self
+            .simulators
+            .iter()
+            .map(|simulator| &simulator.instrument)
+            .collect();
+        for case in &self.strategy_cases {
+            if case.simulators.is_empty() {
+                continue;
+            }
+            let mut seen = BTreeSet::new();
+            for simulator in &case.simulators {
+                if !seen.insert(&simulator.instrument) {
+                    bail!(
+                        "strategy case {}: duplicate simulator for {}",
+                        case.name,
+                        simulator.instrument
+                    );
+                }
+            }
+            for instrument in &shared {
+                if !seen.contains(instrument) {
+                    bail!(
+                        "strategy case {}: simulators missing {}",
+                        case.name,
+                        instrument
+                    );
+                }
+            }
+            for instrument in &seen {
+                if !shared.contains(instrument) {
+                    bail!(
+                        "strategy case {}: simulators include unexpected {}",
+                        case.name,
+                        instrument
+                    );
+                }
+            }
+            self.validate_simulators(&case.simulators, Some(&case.name))?;
+        }
+        Ok(())
+    }
+
+    fn validate_simulators(
+        &self,
+        simulators: &[SimulatorSpec],
+        case_name: Option<&str>,
+    ) -> Result<()> {
+        let prefix = case_name.map_or_else(String::new, |name| format!("strategy case {name}: "));
         // The simulator queues behind venue order ids on an order-by-order
         // venue, and behind a level's quantity on a level venue that has a
         // fill model. A venue without one, including a dynamic-fee pool such as
         // SLIPSTREAM, is refused: an order there would join an empty queue.
-        if let Some(simulator) = self
-            .simulators
+        if let Some(simulator) = simulators
             .iter()
             .find(|simulator| !OrderBookExchangeSimulator::simulates(&simulator.instrument))
         {
             bail!(
-                "cannot simulate {}: this venue has no fill model",
+                "{prefix}cannot simulate {}: this venue has no fill model",
                 simulator.instrument
             );
         }
-        if let Some(simulator) = self.simulators.iter().find(|simulator| {
+        if let Some(simulator) = simulators.iter().find(|simulator| {
             simulator.timing.clock() == SimulatorClock::Venue
                 && !supports_venue_time(&simulator.instrument)
         }) {
             bail!(
-                "cannot simulate {} on venue time because replay supplies no venue timestamps",
+                "{prefix}cannot simulate {} on venue time because replay supplies no venue timestamps",
                 simulator.instrument
             );
         }
-        for simulator in &self.simulators {
-            simulator.validate_latency_trace(self.start_ns, self.end_ns)?;
+        for simulator in simulators {
+            simulator
+                .validate_latency_trace(self.start_ns, self.end_ns)
+                .map_err(|error| anyhow!("{prefix}{error}"))?;
         }
-        if let Some(simulator) = self.simulators.iter().find(|simulator| {
+        if let Some(simulator) = simulators.iter().find(|simulator| {
             simulator.order_entry_mode == OrderEntryMode::SplitMakerTaker
-                && (SourceExchange::from_instrument(&simulator.instrument)
-                    != SourceExchange::Lighter
+                && (SourceExchange::from_instrument(&simulator.instrument) != SourceExchange::Lighter
                     || !matches!(
                         simulator.account_type,
                         None | Some(AccountTypeSpec::Premium)
                     ))
         }) {
             bail!(
-                "split_maker_taker requires Lighter Premium on {}",
+                "{prefix}split_maker_taker requires Lighter Premium on {}",
                 simulator.instrument
             );
         }
-        if let Some(simulator) = self.simulators.iter().find(|simulator| {
+        if let Some(simulator) = simulators.iter().find(|simulator| {
             simulator.account_type.is_some()
                 && SourceExchange::from_instrument(&simulator.instrument) != SourceExchange::Lighter
         }) {
             bail!(
-                "cannot set account_type on {}: account_type is only supported on Lighter",
+                "{prefix}cannot set account_type on {}: account_type is only supported on Lighter",
                 simulator.instrument
             );
         }
@@ -550,6 +611,8 @@ impl RawSimulationSpec {
                 strategy,
                 output,
                 starting_positions: self.starting_positions.clone(),
+                simulators: Vec::new(),
+                fees: BTreeMap::new(),
             }]);
         }
 
@@ -563,22 +626,32 @@ impl RawSimulationSpec {
             .iter()
             .enumerate()
             .map(|(index, case)| {
+                let name = case
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("strategy_{}", index + 1));
                 let strategy = load_strategy_choice(
                     config_path,
                     &case.strategy_path,
                     "simulation strategy case",
                 )?;
+                let simulators = match &case.simulators {
+                    Some(list) if list.is_empty() => {
+                        bail!("strategy case {name}: simulators cannot be empty");
+                    }
+                    Some(list) => list.clone(),
+                    None => Vec::new(),
+                };
                 Ok(SimulationStrategyCaseSpec {
-                    name: case
-                        .name
-                        .clone()
-                        .unwrap_or_else(|| format!("strategy_{}", index + 1)),
+                    name,
                     strategy,
                     output: case.output.clone(),
                     starting_positions: case
                         .starting_positions
                         .clone()
                         .unwrap_or_else(|| self.starting_positions.clone()),
+                    simulators,
+                    fees: BTreeMap::new(),
                 })
             })
             .collect()
@@ -2210,6 +2283,158 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("monte-{name}-{id}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn per_case_simulators_validate_instruments_constraints_and_lighter_fees() {
+        let dir = test_dir("per-case-simulators");
+        let strategy_path = dir.join("strategy.json");
+        std::fs::write(
+            &strategy_path,
+            r#"{
+              "actors": [],
+              "signals": [],
+              "feeds": [
+                {"instrument": "KURU1.MONUSDC"},
+                {"instrument": "LIGHTER.BTCUSDCP"}
+              ],
+              "pnl_monitor_params": {"drawdown_reduce": 1, "drawdown_shutdown": 2}
+            }"#,
+        )
+        .unwrap();
+
+        let write_spec = |name: &str, case_simulators: serde_json::Value| -> PathBuf {
+            let path = dir.join(format!("{name}.json"));
+            let mut case_a = serde_json::json!({
+                "name": "case_a",
+                "strategy_path": "strategy.json",
+                "output": {"summary_json": format!("{name}_a/summary.json")}
+            });
+            if !case_simulators.is_null() {
+                case_a["simulators"] = case_simulators;
+            }
+            let spec = serde_json::json!({
+                "market_data_root": "/data/market_data",
+                "instruments": ["KURU1.MONUSDC", "LIGHTER.BTCUSDCP"],
+                "start_ns": 1,
+                "end_ns": 2,
+                "default_tick_size": 0.000001,
+                "simulators": [
+                    {"instrument": "KURU1.MONUSDC", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}},
+                    {"instrument": "LIGHTER.BTCUSDCP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}, "account_type": "premium"}
+                ],
+                "strategy_cases": [
+                    case_a,
+                    {
+                        "name": "case_b",
+                        "strategy_path": "strategy.json",
+                        "output": {"summary_json": format!("{name}_b/summary.json")}
+                    }
+                ]
+            });
+            std::fs::write(&path, serde_json::to_string(&spec).unwrap()).unwrap();
+            path
+        };
+
+        // Empty list refused, naming the case.
+        let err = SimulationSpec::from_path(&write_spec("empty", serde_json::json!([])))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("case_a") && err.contains("cannot be empty"), "{err}");
+
+        // Missing instrument refused, naming the case.
+        let err = SimulationSpec::from_path(&write_spec(
+            "missing",
+            serde_json::json!([
+                {"instrument": "KURU1.MONUSDC", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}}
+            ]),
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("case_a") && err.contains("missing LIGHTER.BTCUSDCP"),
+            "{err}"
+        );
+
+        // Extra instrument refused, naming the case.
+        let err = SimulationSpec::from_path(&write_spec(
+            "extra",
+            serde_json::json!([
+                {"instrument": "KURU1.MONUSDC", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}},
+                {"instrument": "LIGHTER.BTCUSDCP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}},
+                {"instrument": "BYBIT.BTCUSDTP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}}
+            ]),
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("case_a") && err.contains("unexpected BYBIT.BTCUSDTP"),
+            "{err}"
+        );
+
+        // Duplicate instrument refused, naming the case.
+        let err = SimulationSpec::from_path(&write_spec(
+            "dup",
+            serde_json::json!([
+                {"instrument": "KURU1.MONUSDC", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}},
+                {"instrument": "KURU1.MONUSDC", "latency_model": {"type": "constant_receive", "alo_submit_ms": 10, "non_alo_submit_ms": 10, "cancel_ms": 10}}
+            ]),
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("case_a") && err.contains("duplicate simulator for KURU1.MONUSDC"),
+            "{err}"
+        );
+
+        // Unsupported setting (venue time on KURU1) refused, naming the case.
+        let err = SimulationSpec::from_path(&write_spec(
+            "bad_clock",
+            serde_json::json!([
+                {"instrument": "KURU1.MONUSDC", "latency_model": {"type": "constant_venue", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0, "response_ms": 0}},
+                {"instrument": "LIGHTER.BTCUSDCP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}}
+            ]),
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("case_a") && err.contains("cannot simulate KURU1.MONUSDC on venue time"),
+            "{err}"
+        );
+
+        // Unsupported account_type on non-Lighter refused, naming the case.
+        let err = SimulationSpec::from_path(&write_spec(
+            "bad_acct",
+            serde_json::json!([
+                {"instrument": "KURU1.MONUSDC", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}, "account_type": "standard"},
+                {"instrument": "LIGHTER.BTCUSDCP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}}
+            ]),
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("case_a") && err.contains("account_type is only supported on Lighter"),
+            "{err}"
+        );
+
+        // Lighter cases with different account types resolve different fees.
+        let spec = SimulationSpec::from_path(&write_spec(
+            "lighter_fees",
+            serde_json::json!([
+                {"instrument": "KURU1.MONUSDC", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}},
+                {"instrument": "LIGHTER.BTCUSDCP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}, "account_type": "standard"}
+            ]),
+        ))
+        .unwrap();
+        let lighter = InstrumentId::from("LIGHTER.BTCUSDCP");
+        assert_eq!(spec.strategy_cases[0].fees[&lighter], LIGHTER_STANDARD_FEE_BPS);
+        assert_eq!(spec.strategy_cases[1].fees[&lighter], LIGHTER_PREMIUM_FEE_BPS);
+        assert_ne!(
+            spec.strategy_cases[0].fees[&lighter],
+            spec.strategy_cases[1].fees[&lighter]
+        );
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
