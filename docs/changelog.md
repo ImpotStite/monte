@@ -4,6 +4,91 @@ Daily changes to **monte**, grouped by merge date. Each day starts at midnight P
 
 ---
 
+## 2026-12-26
+
+### Strategy & Runtime
+
+#### Features
+- **[`max_feed_silence_seconds`](concepts/strategies/config.md#max_feed_silence_seconds)** can be set for each feed in a Strategy’s `feed_settings`, for both live trading and simulation. Runtime `feed_overrides` still take precedence, and the top-level runtime map is deprecated ([#1261](https://github.com/monad-xyz/monte/pull/1261)).
+- **Inventory adjustments** let Rust programs apply deposits, withdrawals, and transfers with `StrategyRuntime::adjust_position_for_instrument` without recording a fill ([#1136](https://github.com/monad-xyz/monte/pull/1136)).
+- **Live feed health, NATS authentication, and Signal message types** are now public Rust APIs, so other programs can share them with monte ([#1181](https://github.com/monad-xyz/monte/pull/1181)).
+
+#### Bug Fixes
+- **[Signals that read past `max_book_depth_bps`](concepts/strategies/config.md#max_book_depth_bps)** now fail to load instead of changing value with the Strategy’s settings. Before restarting live Strategies, set `max_depth_bps` on `PriceForNotional` and `PriceForSize` for venues that trim books, or set `max_book_depth_bps` to 0. Simulation batches must also keep the same depth of each shared book ([#1271](https://github.com/monad-xyz/monte/pull/1271)).
+- **[Silent feed recovery](architecture/feed-validity.md#silent-feeds)** now evaluates every Actor on the first valid update. Previously, a Strategy could stay unquoted after all its feeds went silent ([#1261](https://github.com/monad-xyz/monte/pull/1261)).
+- **[The Quoter](concepts/actors/quoter.md)** now reprices when the price moves by less than 1e-9. Stale quotes could stay up for several ticks on markets with very small ticks ([#1223](https://github.com/monad-xyz/monte/pull/1223)).
+
+### Signals
+
+#### Bug Fixes
+- **[`PassiveOFIImpulse`](signals/passive-ofi-impulse.md) and [`BookActivityImpulse`](signals/book-activity-impulse.md)** no longer match trades against hidden orders, such as Retail Price Improvement (RPI) orders, to visible book changes. Compare old and new values before deploying models fitted on Bybit, or on OKX recordings with the RPI flag ([#1277](https://github.com/monad-xyz/monte/pull/1277)).
+- **[Remote signal sampling](core-workflow/signal-sampling.md#sample-on-a-research-host)** gives each run its own output, so overlapping runs no longer overwrite or delete each other’s samples ([#1214](https://github.com/monad-xyz/monte/pull/1214), [#1240](https://github.com/monad-xyz/monte/pull/1240)).
+
+### Simulator
+
+#### Features
+- **[`latency_model`](concepts/execution-and-simulator-semantics.md#latency-parameters)** replaces the separate clock and latency settings, and older simulator configs are refused. Follow the [migration table](concepts/execution-and-simulator-semantics.md#moving-older-configs), add Lighter’s speed bumps to your latencies, and update [`--sim-config` files](operations/live-strategies.md#moving-older-sim-config-files) ([#1262](https://github.com/monad-xyz/monte/pull/1262)).
+- **[Silent feeds](architecture/feed-validity.md#silent-feeds)** now make a simulated Strategy cancel its orders and wait, as in live trading. The default limit is 30 seconds off-chain and 90 seconds on-chain, so results can change for recordings with gaps ([#1261](https://github.com/monad-xyz/monte/pull/1261)).
+- **[`RecordedVenue`](concepts/execution-and-simulator-semantics.md#recorded-latency)** replays measured order latency that varies over a run, including spikes that a fixed latency hides ([#1160](https://github.com/monad-xyz/monte/pull/1160)).
+- **[`ignore_drawdown_limits`](core-workflow/build-a-strategy.md#compare-strategies-without-drawdown-limits)** keeps an early loss from ending a simulation, which makes Strategies easier to compare. Leave it off when checking the exact Strategy you plan to run live ([#1269](https://github.com/monad-xyz/monte/pull/1269)).
+- **[`StressTest`](core-workflow/build-a-strategy.md#stress-test-simulator-settings)** runs every Strategy in a batch under several latency and queue settings, then compares their PnL ranges. Batch cases can also set their own `simulators` ([#1208](https://github.com/monad-xyz/monte/pull/1208)).
+- **[Pendle yield and maturity](core-workflow/build-a-strategy.md#yield-in-pendle-simulations)** count toward simulated PnL when you set `include_yield=True` ([#1163](https://github.com/monad-xyz/monte/pull/1163)).
+
+#### Bug Fixes
+- **[`PENDLELOB`](venues/market-data/pendle-lob.md#simulation) simulations** now fill resting orders as the contracts do. Both `PENDLELOB` and [`PENDLE` AMM](venues/market-data/pendle.md#simulation) simulations now track consumed liquidity more accurately. Rerun earlier Pendle backtests, since their results are not comparable ([#1135](https://github.com/monad-xyz/monte/pull/1135)).
+- **[Relative output directories](core-workflow/build-a-strategy.md#outputs)** now work from any working directory. Previously, a simulation started outside the repo could return an earlier run’s results ([#1210](https://github.com/monad-xyz/monte/pull/1210)).
+- **Simulation runs** no longer fail with a fill count mismatch when they end before a fill reaches the Strategy. One such case could lose the summaries of a whole batch ([#1257](https://github.com/monad-xyz/monte/pull/1257)).
+
+### Venues
+
+#### Features
+- **[Lighter](venues/order-entry/lighter.md)** accepts ECDSA API keys. Move to one before Lighter deprecates Schnorr keys on January 15, 2027 ([#1244](https://github.com/monad-xyz/monte/pull/1244)).
+- **[Bybit funding](venues/order-entry/bybit.md)** now counts toward live Strategy PnL and drawdown limits, including payments settled during a disconnect. Other perpetual venues do not report live funding yet ([#1159](https://github.com/monad-xyz/monte/pull/1159)).
+- **[Bullet](venues/market-data/bullet.md)** perpetual futures can be recorded and replayed for Signals. Order entry and simulation are not supported ([#1234](https://github.com/monad-xyz/monte/pull/1234)).
+
+#### Bug Fixes
+- **[OKX](venues/order-entry/okx.md) orders** now send `instIdCode`, which OKX requires on WebSocket requests. Without it, OKX refuses every order ([#1243](https://github.com/monad-xyz/monte/pull/1243)).
+- **[Binance](venues/market-data/binance.md), [Bitget](venues/market-data/bitget.md), and [Lighter](venues/market-data/lighter.md) books** no longer subtract trades that the book already shows, which can change Signal values and simulation results. Set [`trades_lead_the_book: true`](concepts/strategies/config.md#trades_lead_the_book) to replay monte recordings from before 2026-12-13 ([#1229](https://github.com/monad-xyz/monte/pull/1229), [#1254](https://github.com/monad-xyz/monte/pull/1254)).
+- **[QFEX](venues/order-entry/qfex.md)** keeps trading after a partial fill instead of stopping the Strategy ([#1248](https://github.com/monad-xyz/monte/pull/1248)).
+- **[Polymarket](venues/order-entry/polymarket.md) IOC buys** now book the extra shares received when they fill below their limit, and spend whole cents as the venue requires. Both cases could stop the Strategy ([#1245](https://github.com/monad-xyz/monte/pull/1245), [#1260](https://github.com/monad-xyz/monte/pull/1260)).
+- **[Polymarket](venues/order-entry/polymarket.md) accounting** now reads share balances on Protocol V2 markets, which previously appeared as zero. Taker fills across several prices are booked at their average price ([#1246](https://github.com/monad-xyz/monte/pull/1246), [#1133](https://github.com/monad-xyz/monte/pull/1133)).
+- **[Binance USD-M](venues/order-entry/binance.md), [Bybit](venues/order-entry/bybit.md), and [Based](venues/order-entry/based.md) cancels** now wait for the fill when the venue says the order is already gone. Repeated cancels could previously shut down the Strategy ([#1241](https://github.com/monad-xyz/monte/pull/1241)).
+- **[Lighter](venues/order-entry/lighter.md) cancels** are sent again when a refused new order in the same batch blocks them. Previously, the old quote could stay on the book until the Strategy shut down ([#1250](https://github.com/monad-xyz/monte/pull/1250)).
+- **[Hyperliquid](venues/order-entry/hyperliquid.md)** no longer stops the Strategy when the final update of a partly filled IOC arrives before the order reply or during recovery ([#1247](https://github.com/monad-xyz/monte/pull/1247)).
+- **[Uniswap v3](venues/order-entry/univ3.md) and [v4](venues/order-entry/univ4.md) IOCs** now expire when the pool has already passed their limit, and so does the unfilled part of a partial fill. Redeploy `MonteClmmExecutor` to get the first fix ([#1226](https://github.com/monad-xyz/monte/pull/1226), [#1228](https://github.com/monad-xyz/monte/pull/1228)).
+- **[OKX books](venues/market-data/okx.md)** keep visible levels when RPI orders trade. Update the recorder to capture the RPI flag, since older recordings replay as before ([#1253](https://github.com/monad-xyz/monte/pull/1253)).
+- **Recorders** now exit after 60 seconds if a venue never answers the WebSocket handshake, so systemd can restart them. Previously, they could hang without logging anything ([#1230](https://github.com/monad-xyz/monte/pull/1230)).
+- **EVM private keys** no longer leave decoded copies in freed memory, where a core dump could expose them ([#1273](https://github.com/monad-xyz/monte/pull/1273)).
+
+### Tools
+
+#### Bug Fixes
+- **[Automatic OS upgrades](operations/deployment.md#automatic-restarts)** no longer restart `nats-server` when a shared library changes, which shut down every live Strategy. Run `hosts.py --execute` on existing hosts to apply the fix ([#1209](https://github.com/monad-xyz/monte/pull/1209)).
+- **[Segment uploads](operations/segment-pipeline.md#segments-replaced-before-automatic-re-upload)** now send a replaced file again instead of leaving the old one in object storage. Segments replaced before this fix need a manual repair ([#1161](https://github.com/monad-xyz/monte/pull/1161), [#1211](https://github.com/monad-xyz/monte/pull/1211)).
+- **[Remote backfills](operations/data-backfill/README.md)** no longer drop published segments from a day’s manifest when the local copy holds only part of that day ([#1212](https://github.com/monad-xyz/monte/pull/1212)).
+- **[Market data quality checks](market-data-quality.md)** now warn instead of rejecting a day when its book was invalid for less than 60 seconds in total. Rebuild the scanner and rerun checks, since this and the day’s book changes invalidate earlier approvals ([#1270](https://github.com/monad-xyz/monte/pull/1270), [#1229](https://github.com/monad-xyz/monte/pull/1229), [#1254](https://github.com/monad-xyz/monte/pull/1254)).
+- **[Binance funding collection](operations/data-backfill/README.md#perpetual-funding)** now handles stock dividends, which previously stopped collection for the affected markets or withheld the surrounding days ([#1150](https://github.com/monad-xyz/monte/pull/1150), [#1242](https://github.com/monad-xyz/monte/pull/1242), [#1259](https://github.com/monad-xyz/monte/pull/1259)).
+
+### Narrow fixes
+- **[EVM order entry](operations/live-strategies.md)** keeps tracking a transaction when the node answers that it already knows it, including during shutdown. Previously, the transaction could still land after monte gave up on it ([#1197](https://github.com/monad-xyz/monte/pull/1197), [#1274](https://github.com/monad-xyz/monte/pull/1274)).
+- **[OKX](venues/order-entry/okx.md) and [Extended](venues/order-entry/extended.md) recovery** no longer times out in two cases. OKX assigns a fill during a reprice to the right order, and Extended finds old orders that ended during a disconnect ([#1141](https://github.com/monad-xyz/monte/pull/1141), [#1231](https://github.com/monad-xyz/monte/pull/1231)).
+- **[KURU2](venues/order-entry/kuru2.md)** retries chain reads that fail in transit for up to 10 seconds while settling an order with an unknown outcome, instead of stopping at the first failure ([#1265](https://github.com/monad-xyz/monte/pull/1265)).
+- **[Crystal](venues/order-entry/crystal.md)** no longer stops when rounding makes a fully filled IOC look slightly overfilled or underfilled ([#1147](https://github.com/monad-xyz/monte/pull/1147)).
+- **[EdgeX](venues/order-entry/edgex.md) and [Kalshi](venues/order-entry/kalshi.md)** no longer stop the Strategy on certain refused orders. EdgeX reports known refusal codes as rejects, and Kalshi ignores the extra cancel report for a refused post-only order ([#1249](https://github.com/monad-xyz/monte/pull/1249), [#1144](https://github.com/monad-xyz/monte/pull/1144)).
+- **[Atlas](venues/order-entry/atlas.md)** leaves enough time to check the position after an order is lost in a disconnect, so one mismatch no longer stops the Strategy ([#1252](https://github.com/monad-xyz/monte/pull/1252)).
+- **[Aftermath](venues/order-entry/aftermath-perps.md)** resumes trading after a gas top-up without a restart ([#1169](https://github.com/monad-xyz/monte/pull/1169)).
+- **[Quoter](concepts/actors/quoter.md) levels** with a `level_spacing` such as 0.03 or 0.3 now land exactly on venue prices, which corrects their simulated queue position ([#1258](https://github.com/monad-xyz/monte/pull/1258)).
+- **[QFEX simulations](venues/order-entry/qfex.md)** now refuse to modify partially filled orders, as the venue does ([#1227](https://github.com/monad-xyz/monte/pull/1227)).
+- **[Extended](venues/market-data/extended.md)** recorders no longer stop before recording anything when they have nine or more markets ([#1255](https://github.com/monad-xyz/monte/pull/1255)).
+- **[Databento](venues/market-data/databento.md)** recorders keep running when a record arrives late ([#1174](https://github.com/monad-xyz/monte/pull/1174)).
+- **[Remote signal sampling](core-workflow/signal-sampling.md#samplers)** rejects `EndSampler` in sharded runs, which previously returned no row ([#1224](https://github.com/monad-xyz/monte/pull/1224)).
+- **[Funding collection](operations/data-backfill/README.md#collection-health)** keeps QFEX days whose rates repeat only because of rounding. Its health check no longer fails on gaps older than a week ([#1263](https://github.com/monad-xyz/monte/pull/1263), [#1264](https://github.com/monad-xyz/monte/pull/1264)).
+- **[Host installation](operations/deployment.md)** refuses a `monte.env` that points to an old spool directory, and creates the catalog directory that the market stats job needs ([#1157](https://github.com/monad-xyz/monte/pull/1157), [#1156](https://github.com/monad-xyz/monte/pull/1156)).
+- **[Hourly market stats](operations/market-stats.md)** now read the whole book, so average spreads for large sizes rise on thin markets. The separate `hourly_volume.py` report is removed; use `hourly_market_stats.py` ([#1271](https://github.com/monad-xyz/monte/pull/1271), [#1237](https://github.com/monad-xyz/monte/pull/1237)).
+- **[LiveViewer](operations/deployment.md#liveviewer)** clears old log lines from open tabs when it restarts ([#1225](https://github.com/monad-xyz/monte/pull/1225)).
+
+---
+
 ## 2026-12-25
 
 ### Strategy & Runtime
