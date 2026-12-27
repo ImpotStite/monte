@@ -46,6 +46,8 @@ struct FakeBybitState {
     balance_calls: usize,
     /// Scripted order history by `orderLinkId` for recovery.
     rest_orders: HashMap<String, Value>,
+    /// After a restart `/v5/order/realtime` no longer has closed orders.
+    restarted: bool,
     /// Scripted executions for recovery `/v5/execution/list`.
     rest_executions: Vec<Value>,
     /// `startTime` of the last `/v5/execution/list` call.
@@ -94,6 +96,7 @@ impl FakeBybitState {
             set_leverage_calls: Vec::new(),
             balance_calls: 0,
             rest_orders: HashMap::new(),
+            restarted: false,
             rest_executions: Vec::new(),
             executions_start_ms: None,
             fail_next_executions: false,
@@ -299,7 +302,8 @@ async fn handle_rest_conn(mut stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
             }
             ("GET", "/v5/order/realtime") => {
                 if let Some(link) = query_param(query, "orderLinkId") {
-                    let list = st.rest_orders.get(link).cloned().into_iter().collect::<Vec<_>>();
+                    let order = st.rest_orders.get(link).filter(|_| !st.restarted);
+                    let list = order.cloned().into_iter().collect::<Vec<_>>();
                     json!({ "retCode": 0, "retMsg": "OK", "result": { "list": list } })
                 } else {
                     let req_cat = query_param(query, "category").unwrap_or("");
@@ -325,8 +329,16 @@ async fn handle_rest_conn(mut stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                 }
             }
             ("GET", "/v5/order/history") => {
+                let asked = query_param(query, "orderStatus");
                 let list = query_param(query, "orderLinkId")
                     .and_then(|link| st.rest_orders.get(link).cloned())
+                    .filter(|order| {
+                        let status = order["orderStatus"].as_str().unwrap();
+                        match asked {
+                            Some(asked) => asked.split(',').any(|asked| asked == status),
+                            None => !["Cancelled", "Rejected", "Deactivated"].contains(&status),
+                        }
+                    })
                     .into_iter()
                     .collect::<Vec<_>>();
                 json!({ "retCode": 0, "retMsg": "OK", "result": { "list": list } })
@@ -1750,6 +1762,56 @@ fn reconnect_recovery_settles_open_orders_and_detects_position_mismatch() {
         venue.check_health().is_err(),
         "unexplained position mismatch during recovery must be fatal"
     );
+}
+
+#[test]
+fn recovery_settles_an_order_cancelled_before_a_bybit_restart() {
+    let mut state = FakeBybitState::linear();
+    state.auto_cancel_all_updates = false;
+    let server = FakeBybitServer::start(state);
+    let (mut venue, _) = spawn_live_venue_with(server.config(), fast_limits()).unwrap();
+    venue
+        .submit(submit_req(
+            "BYBIT.BTCUSDTP",
+            "gone",
+            Side::Buy,
+            80_000.0,
+            0.002,
+            TimeInForce::Gtc,
+            true,
+        ))
+        .unwrap();
+    let accepted = wait_events(&mut venue, 1);
+    assert!(matches!(accepted.as_slice(), [OrderEvent::Accepted { .. }]));
+    {
+        let mut st = server.state.lock().unwrap();
+        let link_id = st.live_orders.keys().next().unwrap().clone();
+        let order = json!({
+            "category": "linear",
+            "symbol": "BTCUSDT",
+            "orderId": "oid-1001",
+            "orderLinkId": link_id,
+            "orderStatus": "Cancelled",
+            "cancelType": "CancelByUser",
+            "rejectReason": "EC_NoError",
+            "cumExecQty": "0",
+            "updatedTime": "1795000000501"
+        });
+        st.rest_orders.insert(link_id, order);
+        st.restarted = true;
+    }
+    server.drop_trade_ws();
+    let settled = wait_events(&mut venue, 1);
+    assert!(
+        matches!(settled.as_slice(), [OrderEvent::Expired { internal_order_id, .. }]
+            if internal_order_id.as_str() == "gone"),
+        "{settled:?} {:?}",
+        venue.check_health()
+    );
+    std::thread::sleep(Duration::from_millis(150));
+    venue
+        .check_health()
+        .expect("the order was cancelled, not lost");
 }
 
 #[test]

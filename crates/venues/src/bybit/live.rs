@@ -699,14 +699,22 @@ impl Rest {
         {
             return Ok(Some(item));
         }
-        let history = self
-            .signed_get("/v5/order/history", &query, "Bybit order/history")
-            .await?;
-        check_ret_code(&history, "Bybit order/history")?;
-        Ok(history["result"]["list"]
-            .as_array()
-            .and_then(|list| list.first())
-            .cloned())
+        // After a Bybit restart only the history has closed orders, and it
+        // leaves these statuses out unless they are asked for.
+        for statuses in ["", "&orderStatus=Cancelled,Rejected,Deactivated"] {
+            let query = format!("{query}{statuses}");
+            let history = self
+                .signed_get("/v5/order/history", &query, "Bybit order/history")
+                .await?;
+            check_ret_code(&history, "Bybit order/history")?;
+            if let Some(item) = history["result"]["list"]
+                .as_array()
+                .and_then(|list| list.first())
+            {
+                return Ok(Some(item.clone()));
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) async fn executions_since(
