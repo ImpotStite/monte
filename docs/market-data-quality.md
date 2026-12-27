@@ -452,7 +452,7 @@ checks file identity, size, modification and change times, and links.
 Use `verify(dataset, "stage", rehash=True)` to reread the bytes. Keep the
 local cache private and retain previous views until all readers finish.
 
-Version 8 invalidates older approvals. Rebuild the scanner when updating
+Version 9 invalidates older approvals. Rebuild the scanner when updating
 Python. A missing or mismatched scanner version stops staging before new
 observations are cached. Bump the detector version when changing observation
 or policy semantics. Use default replay channels and standard engine seeding.
@@ -463,7 +463,7 @@ or policy semantics. Use default replay channels and standard engine seeding.
 | --- | --- |
 | `segment_gap` | Check every primary. Allow up to five seconds between segments and less than one second at each edge for rotation timing. Replacements need uninterrupted coverage. |
 | `packet_gap` | Fail if no packets arrive or silence exceeds `gap_ns` (60 seconds), including the edges. |
-| `invalid_book` | Require a valid starting book and valid state after each packet. Both sides need finite positive prices and quantities, with bid below ask. Judged on the recorded book, before the engine applies trades to it. |
+| `invalid_book` | Require a valid starting book and valid state after each packet. Both sides need finite positive prices and quantities, with bid below ask. Judged on the recorded book, before the engine applies trades to it. Warn when a feed's invalid time adds up to less than `gap_ns` (60 seconds) on a UTC day. For example, three 10-second gaps warn, and seven fail. Strategies stop quoting while a book they need [is empty or crossed](architecture/feed-validity.md), so a short gap costs a simulation only that time. |
 | `depleted_book` | Warn when the recorded book is valid but trades took every recorded level on one side, as a sweep can on a shallow feed. Signals and strategies see no best price there until a book update restores that side. Fail if that takes `gap_ns` (60 seconds) or longer, since the book feed has probably stalled. |
 | `stale_book_packet` | Check the last timestamped book update against receipt in both directions using `gap_ns`. Check the seed at initialization. A deeper update alone cannot clear a stale best quote. |
 | `time_regression` or `reader_error` | Fail if replay time moves backward or the recording cannot be read. |

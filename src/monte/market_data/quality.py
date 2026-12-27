@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from array import array
 from bisect import bisect_left
+from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -18,8 +19,9 @@ from .fallback import get_tardis_shift_ns, uncovered_intervals
 from .segment_paths import parse_avro_window
 
 SECOND = 10**9
-VERSION = 8
+VERSION = 9
 SEED_LOOKBACK_NS = 901 * SECOND
+DAY = 86_400 * SECOND
 DEFAULTS = dict(gap_ns=60 * SECOND, flat_ns=300 * SECOND, peer_moves=10, trades=3)
 
 
@@ -178,11 +180,30 @@ def _scan(spec, name, view, binary):
     return result
 
 
+def _daily_ns(issue):
+    """How long `issue` lasted on each UTC day it touches."""
+    a, b = issue["start_ns"], issue["end_ns"]
+    return {day: min(b, (day + 1) * DAY) - max(a, day * DAY) for day in range(a // DAY, (b - 1) // DAY + 1)}
+
+
+def _brief(issue, invalid_ns, gap_ns):
+    """Whether a feed's book soon recovered, and was seldom invalid that day.
+
+    Strategies hold while a book is empty or crossed, so a brief one costs only
+    that time. A long one, or many, means the feed is unsound.
+    """
+    return issue["end_ns"] - issue["start_ns"] < gap_ns and all(invalid_ns[day] < gap_ns for day in _daily_ns(issue))
+
+
 def _classify(spec, results):
     peer_only = []
     for name, result in results.items():
         policy = _policy(spec, name)
         asset = spec["feeds"][name].get("asset")
+        invalid_ns = Counter()
+        for issue in result["issues"]:
+            if issue["kind"] == "invalid_book":
+                invalid_ns.update(_daily_ns(issue))
         for issue in result["issues"]:
             a, b = issue["start_ns"], issue["end_ns"]
             spans = [s for s in result["spans"] or [] if s["start_ns"] < b and a < s["end_ns"]]
@@ -197,6 +218,8 @@ def _classify(spec, results):
             if issue["kind"] == "depleted_book" and b - a < policy["gap_ns"]:
                 # Trades outran the recorded depth. A working feed restores
                 # the side soon after, so a longer gap means it stalled.
+                issue.update(severity="warning", decision="review")
+            if issue["kind"] == "invalid_book" and _brief(issue, invalid_ns, policy["gap_ns"]):
                 issue.update(severity="warning", decision="review")
             if issue["kind"] != "unchanged_bbo":
                 continue

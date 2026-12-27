@@ -102,8 +102,8 @@ class QualityTests(unittest.TestCase):
         result = self.stage()
         self.assertFalse(result["approved"])
         issues = result["feeds"][NAME]["issues"]
-        self.assertEqual([x["kind"] for x in q._failures(result["feeds"])], ["packet_gap", "invalid_book"])
-        self.assertEqual(issues[1]["severity"], "warning")
+        self.assertEqual([x["kind"] for x in q._failures(result["feeds"])], ["packet_gap"])
+        self.assertEqual([x["severity"] for x in issues], ["failure", "warning", "warning"])
         self.assertEqual(issues[2]["start_ns"], self.start + 300 * S)
         self.assertFalse((self.out / "approved.json").exists())
 
@@ -333,7 +333,7 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(report["feeds"][name]["issues"], [])
 
         # A buy prints past the only recorded ask. The book stays sound, so the
-        # sweep is a warning. A recorded one-sided book still fails.
+        # sweep is a warning.
         swept = [r for i in ticks for r in (row(i), row(i + 3, trade=True, price=102))]
         with patch.object(avro, "_encode_canonical_event", lambda data: data):
             avro._write_avro_ocf(path, {"avro.schema": schema}, swept)
@@ -359,8 +359,18 @@ class QualityTests(unittest.TestCase):
         self.assertEqual((issue["kind"], issue["severity"], issue["end_ns"]), ("depleted_book", "warning", a + 59 * S))
         check(depletion(60), "depleted_book", a + 60 * S)
 
-        one_sided = [row(0, invalid=True), row(5, trade=True, price=102), *[row(i) for i in ticks if i]]
-        check(one_sided, "invalid_book", a + 10 * S)
+        # The recorded book itself has no ask until `end`.
+        def one_sided(end):
+            invalid = [row(i, invalid=True) for i in range(0, end, 10)]
+            return [*invalid, row(end - 5, trade=True, price=102), *[row(i) for i in range(end, 600, 10)]]
+
+        with patch.object(avro, "_encode_canonical_event", lambda data: data):
+            avro._write_avro_ocf(path, {"avro.schema": schema}, one_sided(50))
+        report = self.stage()
+        self.assertTrue(report["approved"], report)
+        (issue,) = report["feeds"][name]["issues"]
+        self.assertEqual((issue["kind"], issue["severity"], issue["end_ns"]), ("invalid_book", "warning", a + 50 * S))
+        check(one_sided(60), "invalid_book", a + 60 * S)
 
         stale = [r for i in ticks for r in (row(i, lag=3600 * S), row(i, depth=True))]
         check(stale, "stale_book_packet")
@@ -371,8 +381,29 @@ class QualityTests(unittest.TestCase):
         check([row(i, lag=-3600 * S) for i in ticks], "stale_book_packet")
         check([row(i, lag=lag) for i in ticks for lag in (S, 3600 * S)], "stale_book_packet")
         recovery = [row(i) for i in ticks if i > 0]
-        check([row(-1, invalid=True), *recovery], "invalid_book", a + 10 * S)
+        unseeded = [row(-1, invalid=True), *[row(i, trade=True) for i in range(10, 60, 10)]]
+        check([*unseeded, *[row(i) for i in range(60, 600, 10)]], "invalid_book", a + 60 * S)
         check([row(-1, lag=600 * S), *recovery], "stale_book_packet", a + 10 * S)
+
+    def test_brief_invalid_books_fail_once_they_add_up_to_the_limit_in_a_day(self):
+        midnight = (self.start // q.DAY + 1) * q.DAY
+        self.spec.update(start_ns=midnight - q.DAY, end_ns=midnight + q.DAY)
+
+        def severities(*runs, **thresholds):
+            issues = [dict(kind="invalid_book", start_ns=midnight + a * S, end_ns=midnight + b * S) for a, b in runs]
+            data = dict(spans=[], issues=issues, moves=[], changes=0)
+            result = q._classify(self.spec | dict(thresholds=thresholds), {NAME: data})
+            return [issue["severity"] for issue in result[NAME]["issues"]]
+
+        self.assertEqual(severities((100, 130), (200, 229)), ["warning"] * 2)
+        self.assertEqual(severities((100, 130), (200, 230)), ["failure"] * 2)
+        # Each UTC day has its own total, and a run past midnight counts in both.
+        self.assertEqual(severities((-200, -150), (100, 150)), ["warning"] * 2)
+        self.assertEqual(severities((-20, 10), (100, 149)), ["warning"] * 2)
+        self.assertEqual(severities((-20, 10), (100, 150)), ["failure"] * 2)
+        self.assertEqual(severities((-200, -150), (-20, 10), (100, 110)), ["failure", "failure", "warning"])
+        self.assertEqual(severities((-40, 20)), ["failure"])
+        self.assertEqual(severities((100, 130), (200, 230), gap_ns=61 * S), ["warning"] * 2)
 
     def test_discarded_peer_cannot_force_replacement_of_quiet_feed(self):
         a, b = self.start, self.spec["end_ns"]
@@ -387,7 +418,7 @@ class QualityTests(unittest.TestCase):
                 data["issues"].append(dict(kind="unchanged_bbo", start_ns=a, end_ns=b, clock_changes=0, trades=0))
             elif not alt:
                 data["moves"] = list(range(a, b, S))
-                data["issues"].append(dict(kind="invalid_book", start_ns=a, end_ns=a + S))
+                data["issues"].append(dict(kind="invalid_book", start_ns=a, end_ns=a + 60 * S))
             return data
 
         for partition in (target, peer, f"tardis/{peer}", f"tardis/{target}"):

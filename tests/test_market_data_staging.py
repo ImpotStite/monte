@@ -116,7 +116,7 @@ class DatasetStagingTests(unittest.TestCase):
         self.assertTrue(list(view.rglob("*.avro")))
         issues = []
         if name == self.name and not alt:
-            issues = [dict(kind="invalid_book", start_ns=self.a, end_ns=self.mid)]
+            issues = [dict(kind="stale_book_packet", start_ns=self.a, end_ns=self.mid)]
         return dict(moves=[], issues=issues, spans=[dict(source="primary", start_ns=self.a, end_ns=self.b)], changes=10)
 
     def stage(self, publish=True):
