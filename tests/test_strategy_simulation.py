@@ -15,7 +15,13 @@ import unittest
 from unittest import mock
 from typing import Any
 
-from monte.signals import Constant, Microprice, Midpoint, Signal, TimeLag
+from monte.signal_sampling import (
+    BookSampler,
+    SignalSampling,
+    SignalSamplingSpec,
+    TradeSampler,
+)
+from monte.signals import Constant, Microprice, Midpoint, Now, Signal, TimeLag
 from monte.strategy import (
     Aggressor,
     ConstantReceive,
@@ -1025,6 +1031,253 @@ class StrategySimulationTests(unittest.TestCase):
                     [int(row["timestamp"]) for row in states[1:]],
                     [self.START_NS + minute * 60_000_000_000 for minute in minutes],
                 )
+
+    def test_silent_feed_holds_the_strategy(self) -> None:
+        """Coinbase's MON book goes quiet for up to 1.1 s here. Under a 0.5 s
+        limit the Quoter cancels its orders 0.5 s into each longer gap, between
+        packets, and sends nothing until Coinbase's next update. A batch case
+        does the same as it does alone, and a peer that does not read Coinbase
+        is never held. The default 30 s limit changes nothing.
+        """
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        limit_ns = 500_000_000
+        feed = "COINBASE.MONUSD"
+        latency = {"latency_model": receive_latency(400)}
+
+        def rows(path: Path) -> list[dict[str, str]]:
+            with path.open() as handle:
+                return list(csv.DictReader(handle))
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def simulation(name: str, **kwargs: Any) -> StrategySimulation:
+                output = SimulationOutput(root / name, SIMULATION_CSVS)
+                return self._simulation(output, **latency, **kwargs)
+
+            default = simulation("default")
+            default_summary = default.run(self.REPO_ROOT, cargo=cargo).summary
+            self.assertNotIn("silent_feeds", default_summary)
+            explicit = simulation("explicit", silence={feed: 30})
+            explicit_summary = explicit.run(self.REPO_ROOT, cargo=cargo).summary
+            self.assertEqual(explicit_summary, default_summary)
+
+            held = simulation("held", silence={feed: 0.5})
+            summary = held.run(self.REPO_ROOT, cargo=cargo).summary
+            silent = summary["silent_feeds"]
+            self.assertEqual(set(silent), {feed})
+
+            packets = self.recorded_packet_times(feed)
+            gaps = [
+                (before + limit_ns + 1, after)
+                for before, after in zip(packets, packets[1:])
+                if after - before > limit_ns and after > self.START_NS
+            ]
+            self.assertGreater(len(gaps), 2)
+            self.assertEqual(silent[feed]["holds"], len(gaps))
+            self.assertAlmostEqual(
+                silent[feed]["held_seconds"],
+                sum(after - start for start, after in gaps) / 1e9,
+                places=6,
+            )
+            actions = rows(held.output.actions_csv)
+            cancels = {
+                int(row["timestamp"]) for row in actions if row["trigger_type"] == "stale_feed"
+            }
+            self.assertTrue(cancels)
+            self.assertLessEqual(cancels, {start for start, _ in gaps})
+            for start, after in gaps:
+                sent = [
+                    row["action_type"]
+                    for row in actions
+                    if start <= int(row["timestamp"]) < after
+                ]
+                self.assertEqual(set(sent) - {"cancel"}, set())
+
+            # The second case reads only its own venue's book, so it runs the
+            # same whether or not Coinbase's silence holds its peer.
+            own_book = simulation("own_book", valuation=Midpoint("KURU2.MONUSDC"))
+            batches = {}
+            for label, quoter in {"unheld": default, "held": held}.items():
+                cases = [
+                    SimulationCase(
+                        name, sim.strategy, SimulationOutput(root / label / name, SIMULATION_CSVS)
+                    )
+                    for name, sim in {"quoter": quoter, "own_book": own_book}.items()
+                ]
+                batch = StrategySimulationBatch(
+                    cases=cases,
+                    market_data_root=held.market_data_root,
+                    start_ns=held.start_ns,
+                    end_ns=held.end_ns,
+                    simulator=held.simulator,
+                    instruments=held.instruments,
+                    tick_sizes=held.tick_sizes,
+                    config_json=root / label / "simulation.json",
+                ).run(self.REPO_ROOT, cargo=cargo)
+                batches[label] = {
+                    case.name: [
+                        batch.summary["strategies"][case.name],
+                        *(case.output.csv_path(name).read_text() for name in SIMULATION_CSVS),
+                    ]
+                    for case in cases
+                }
+            alone = [
+                summary,
+                *(held.output.csv_path(name).read_text() for name in SIMULATION_CSVS),
+            ]
+            self.assertEqual(batches["held"]["quoter"], alone)
+            self.assertEqual(batches["held"]["own_book"], batches["unheld"]["own_book"])
+            self.assertNotEqual(batches["held"]["quoter"], batches["unheld"]["quoter"])
+
+    def test_a_run_can_end_while_a_feed_is_held(self) -> None:
+        """The window closes 0.1 s into a hold. The feed seeded long before, so
+        the run reports the hold rather than failing as never seeded."""
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        feed = "COINBASE.MONUSD"
+        packets = self.recorded_packet_times(feed)
+        last = next(
+            before
+            for before, after in zip(packets, packets[1:])
+            if before > self.START_NS + 1_000_000_000 and after - before > 700_000_000
+        )
+        end_ns = last + 600_000_000
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            single = replace(
+                self._simulation(
+                    SimulationOutput(root / "single", SIMULATION_CSVS), silence={feed: 0.5}
+                ),
+                end_ns=end_ns,
+            )
+            silent = single.run(self.REPO_ROOT, cargo=cargo).summary["silent_feeds"]
+            held = [
+                min(after, end_ns) - before - 500_000_001
+                for before, after in zip(packets, packets[1:])
+                if after - before > 500_000_000 and self.START_NS < after and before < end_ns
+            ]
+            self.assertEqual(silent[feed]["holds"], len(held))
+            self.assertAlmostEqual(silent[feed]["held_seconds"], sum(held) / 1e9, places=6)
+
+            batch = StrategySimulationBatch(
+                cases=[
+                    SimulationCase(
+                        name, single.strategy, SimulationOutput(root / name, SIMULATION_CSVS)
+                    )
+                    for name in ("first", "second")
+                ],
+                market_data_root=single.market_data_root,
+                start_ns=single.start_ns,
+                end_ns=end_ns,
+                simulator=single.simulator,
+                instruments=single.instruments,
+                tick_sizes=single.tick_sizes,
+                config_json=root / "simulation.json",
+            ).run(self.REPO_ROOT, cargo=cargo)
+            for case in batch.summary["strategies"].values():
+                self.assertEqual(case["silent_feeds"], silent)
+
+    def test_onchain_snapshots_reset_the_silence_timer(self) -> None:
+        """Live, an on-chain recorder's snapshot at each UTC minute resets its
+        feed's timer and ends a hold, and the strategy requotes at once. A
+        simulation does the same, alone and in a batch."""
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        feed = "KURU2.MONUSDC"
+        minute_ns = 60_000_000_000
+        packets = self.recorded_packet_times(feed)
+        minutes = range(self.START_NS, self.END_NS, minute_ns)
+        self.assertEqual(self.START_NS % minute_ns, 0)
+        heard = sorted({*packets, *minutes})
+        # Just under the longest wait for a minute, so a snapshot ends a hold.
+        longest = max(
+            after - before
+            for before, after in zip(heard, heard[1:])
+            if after in minutes and after not in packets and before > self.START_NS
+        )
+        limit_ns = longest // 1_000_000 * 1_000_000 - 100_000_000
+        gaps = [
+            (before + limit_ns + 1, after)
+            for before, after in zip(heard, heard[1:])
+            if after - before > limit_ns and after > self.START_NS
+        ]
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            single = self._simulation(
+                SimulationOutput(root / "single", SIMULATION_CSVS),
+                silence={feed: limit_ns / 1e9},
+            )
+            summary = single.run(self.REPO_ROOT, cargo=cargo).summary
+            silent = summary["silent_feeds"][feed]
+            self.assertEqual(silent["holds"], len(gaps))
+            self.assertAlmostEqual(
+                silent["held_seconds"],
+                sum(after - start for start, after in gaps) / 1e9,
+                places=6,
+            )
+            with single.output.actions_csv.open() as handle:
+                requotes = {
+                    int(row["timestamp"])
+                    for row in csv.DictReader(handle)
+                    if row["trigger_type"] == "feed_hold_released"
+                }
+            self.assertTrue(requotes)
+            # A hold from before the window can end as it opens, on the minute.
+            self.assertLessEqual(
+                requotes, ({after for _, after in gaps} | {self.START_NS}) & set(minutes)
+            )
+
+            cases = [
+                SimulationCase(
+                    name, single.strategy, SimulationOutput(root / name, SIMULATION_CSVS)
+                )
+                for name in ("first", "second")
+            ]
+            batch = StrategySimulationBatch(
+                cases=cases,
+                market_data_root=single.market_data_root,
+                start_ns=single.start_ns,
+                end_ns=single.end_ns,
+                simulator=single.simulator,
+                instruments=single.instruments,
+                tick_sizes=single.tick_sizes,
+                config_json=root / "simulation.json",
+            ).run(self.REPO_ROOT, cargo=cargo)
+            for case in cases:
+                self.assertEqual(batch.summary["strategies"][case.name], summary)
+                for name in SIMULATION_CSVS:
+                    self.assertEqual(
+                        case.output.csv_path(name).read_text(),
+                        single.output.csv_path(name).read_text(),
+                    )
+
+    def recorded_packet_times(self, instrument: str) -> list[int]:
+        """When each of a feed's packets arrives, read with signal sampling
+        rather than the simulation, from 10 s before its window."""
+        start_ns = self.START_NS - 10_000_000_000
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / "samples.csv"
+            SignalSampling.run(
+                SignalSamplingSpec(
+                    signals=[Now()],
+                    output_signals=[Now()],
+                    samplers=[BookSampler(instrument), TradeSampler(instrument)],
+                    init_ts=start_ns,
+                    start_ts=start_ns,
+                    end_ts=self.END_NS,
+                    output_path=str(output),
+                    output_format="csv",
+                ),
+                binary_path=os.environ.get("MONTE_SIGNAL_SAMPLING_BINARY"),
+                env={"MARKET_DATA_ROOT": self.FIXTURES / "market_data"},
+            )
+            with output.open() as handle:
+                return sorted({int(row["timestamp"]) for row in csv.DictReader(handle)})
 
     def test_a_case_sees_a_signal_change_at_another_cases_deadline(self) -> None:
         """A lagged midpoint changes between packets, just before the other
@@ -3336,6 +3589,7 @@ class StrategySimulationTests(unittest.TestCase):
         max_short_position: float = 20_000,
         trading_hours: TradingHours | None = None,
         valuation: Signal | None = None,
+        silence: dict[str, float] | None = None,
     ) -> StrategySimulation:
         if valuation is None:
             valuation = Midpoint("COINBASE.MONUSD")
@@ -3361,6 +3615,10 @@ class StrategySimulationTests(unittest.TestCase):
             },
             max_short_position=max_short_position,
             trading_hours=trading_hours,
+            feed_settings={
+                instrument: {"max_feed_silence_seconds": seconds}
+                for instrument, seconds in (silence or {}).items()
+            },
         )
         return StrategySimulation(
             strategy=strategy,

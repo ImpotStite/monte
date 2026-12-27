@@ -338,11 +338,13 @@ impl SignalRunnerConfig {
         instruments
     }
 
-    /// Effective per-instrument silence limits in seconds, merging top-level
-    /// `max_feed_silence_seconds` with per-instrument
+    /// Effective per-instrument silence limits in seconds:
+    /// `feed_settings.<instrument>.max_feed_silence_seconds`, replaced by the
+    /// top-level `max_feed_silence_seconds` or
     /// `feed_overrides.<instrument>.max_feed_silence_seconds`.
     pub fn effective_max_feed_silence_seconds(&self) -> BTreeMap<InstrumentId, f64> {
-        let mut merged = self.max_feed_silence_seconds.clone();
+        let mut merged = crate::max_feed_silence_from_settings(&self.feed_settings);
+        merged.extend(self.max_feed_silence_seconds.clone());
         for (instrument, override_cfg) in &self.feed_overrides {
             if let Some(seconds) = override_cfg.max_feed_silence_seconds {
                 merged.insert(instrument.clone(), seconds);
@@ -1075,6 +1077,17 @@ mod tests {
             effective.get(&InstrumentId::from("BINANCE.BTCUSDT")).copied(),
             Some(10.0)
         );
+        // feed_settings applies only where neither of them does.
+        disjoint["feed_settings"] = json!({
+            "BINANCE.BTCUSDT": {"max_feed_silence_seconds": 1.0},
+            "OKX.ETHUSDT": {"max_feed_silence_seconds": 2.0}
+        });
+        disjoint["feed_overrides"] = json!({});
+        let settings = SignalRunnerConfig::from_json(&disjoint.to_string())
+            .expect("feed_settings silence limits")
+            .effective_max_feed_silence_seconds();
+        assert_eq!(settings[&InstrumentId::from("BINANCE.BTCUSDT")], 10.0);
+        assert_eq!(settings[&InstrumentId::from("OKX.ETHUSDT")], 2.0);
         assert_eq!(
             effective.get(&InstrumentId::from("OKX.ETHUSDT")).copied(),
             Some(25.0)

@@ -10,6 +10,9 @@ from pathlib import Path
 from typing import Any
 
 FEED_SEEDING_MODES = ("default", "immediate", "wait_for_snapshot")
+#: The longest silence limit a feed may set, a day, as Rust validates it.
+MAX_FEED_SILENCE_SECONDS = 86_400
+
 FEED_SETTINGS_KEYS = frozenset(
     {
         "archive_source",
@@ -19,6 +22,7 @@ FEED_SETTINGS_KEYS = frozenset(
         "trades_lead_the_book",
         "caps_book_depth",
         "requires_book",
+        "max_feed_silence_seconds",
     }
 )
 
@@ -72,6 +76,16 @@ def validate_feed_settings(
                     f"{owner}.max_book_depth_bps: must be a non-negative finite number, "
                     "or 0 to keep every level"
                 )
+        seconds = settings.get("max_feed_silence_seconds")
+        if seconds is not None and (
+            isinstance(seconds, bool)
+            or not isinstance(seconds, (int, float))
+            or not 0 < seconds <= MAX_FEED_SILENCE_SECONDS
+        ):
+            raise ValueError(
+                f"{owner}.max_feed_silence_seconds: must be a positive number of seconds, "
+                f"at most {MAX_FEED_SILENCE_SECONDS}"
+            )
         source = settings.get("archive_source")
         if source is not None and source not in ("native", "external"):
             raise ValueError(f"{owner}.archive_source: expected native or external")

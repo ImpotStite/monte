@@ -184,6 +184,25 @@ impl FeedIndices {
             .collect()
     }
 
+    /// The instruments of `own`'s feeds whose book the strategy needs and
+    /// `market_data` has none of, or only a crossed one, in instrument order.
+    /// A stale mark does not count: it says the book is old, not missing.
+    pub(crate) fn needed_books_missing<'a>(
+        &self,
+        own: &'a MarketDataEngine,
+        market_data: &MarketDataEngine,
+    ) -> Vec<&'a InstrumentId> {
+        (own.feeds.keys())
+            .filter(|instrument| {
+                self.requires_book_of(own, instrument)
+                    && market_data
+                        .feeds
+                        .get(instrument)
+                        .is_none_or(|feed| !feed.is_valid() || feed.is_crossed())
+            })
+            .collect()
+    }
+
     /// Notes the feeds whose book the strategy does not need that have shown
     /// book data in `market_data`, an engine a cycle runs against, even just
     /// an empty snapshot.

@@ -760,6 +760,36 @@ mod tests {
         let _ = fs::remove_dir_all(&temp_dir);
     }
 
+    /// The strategy sets the limit simulation also uses. The runtime config can
+    /// replace it, in either of its two places.
+    #[test]
+    fn a_strategy_silence_limit_applies_live_unless_the_runtime_replaces_it() {
+        let mut raw: Value = serde_json::from_str(runtime_config_json()).unwrap();
+        raw["strategy"]["feed_settings"] = serde_json::json!({
+            "BINANCE.XAUTUSDTP": {"max_feed_silence_seconds": 2.0},
+            "OKX.XAUUSDTP": {"max_feed_silence_seconds": 3.0},
+            "KURU2.XAUT0USDC": {"max_feed_silence_seconds": 4.0}
+        });
+        raw["max_feed_silence_seconds"] = serde_json::json!({"OKX.XAUUSDTP": 13.0});
+        raw["feed_overrides"] = serde_json::json!({
+            "BINANCE.XAUTUSDTP": {"stale_age_seconds": 1.0},
+            "KURU2.XAUT0USDC": {"max_feed_silence_seconds": 14.0}
+        });
+        let config = RuntimeConfig::from_json(&raw.to_string()).unwrap();
+        let silence = FeedSilence::from_config(&config);
+        for (instrument, seconds) in [
+            ("BINANCE.XAUTUSDTP", 2),
+            ("OKX.XAUUSDTP", 13),
+            ("KURU2.XAUT0USDC", 14),
+        ] {
+            assert_eq!(
+                silence.limit_ns(&InstrumentId::from(instrument)),
+                seconds * 1_000_000_000,
+                "{instrument}"
+            );
+        }
+    }
+
     #[test]
     fn strategy_feed_settings_apply_in_live_and_merge_field_by_field_with_feed_overrides() {
         let mut raw: Value = serde_json::from_str(runtime_config_json()).unwrap();

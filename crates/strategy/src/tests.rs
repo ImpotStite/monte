@@ -7048,6 +7048,42 @@ fn a_stale_or_gapped_feed_holds_the_strategy_though_its_book_is_not_needed() {
     }
 }
 
+/// Every feed goes silent, so no cycle runs during the hold. The first update
+/// back moves neither a best price nor a Signal, and still restores the quotes
+/// the hold canceled.
+#[test]
+fn an_update_that_moves_nothing_restores_quotes_after_every_feed_was_held() {
+    let (mut runner, quotes) = runner_with_two_resting_quotes(true);
+    let feeds = ["KURU1.MONUSDC", "REF.MONUSDC"].map(InstrumentId::from);
+    for feed in &feeds {
+        assert!(runner.engine.market_data.set_feed_stale(feed, true));
+    }
+    let held = runner
+        .cancel_all_for_invalid_feed(7, ActionTriggerType::StaleFeed)
+        .unwrap();
+    assert_eq!(held.order_requests.len(), 2);
+    for id in &quotes {
+        runner.venue.push_event(OrderEvent::CancelAccepted {
+            timestamp: 8,
+            internal_order_id: id.clone(),
+            transaction_hash: None,
+        });
+    }
+    runner.poll_venue().unwrap();
+    assert!(!runner.engine.order_manager.has_open_orders());
+
+    for feed in &feeds {
+        assert!(runner.engine.market_data.set_feed_stale(feed, false));
+    }
+    let back = runner
+        .on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(9, Side::Buy, 90.0, 0.0, 10_000.0),
+        )
+        .unwrap();
+    assert_eq!(submits(&back.order_requests), 2);
+}
+
 /// A fill still reaches its Actor while a book the strategy does not need
 /// (`requires_book: false`) has been emptied, so the Actor requotes; were
 /// the book needed, emptying it would cancel every order, and the fill

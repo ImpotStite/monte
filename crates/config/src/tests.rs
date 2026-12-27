@@ -587,6 +587,29 @@ fn max_feed_silence_seconds_names_a_feed_and_a_positive_limit() {
 }
 
 #[test]
+fn a_strategy_sets_a_positive_silence_limit_per_feed() {
+    let with = |seconds: &str| {
+        let mut raw: serde_json::Value = serde_json::from_str(&valid_runtime_json()).unwrap();
+        raw["strategy"]["feed_settings"] = serde_json::from_str(&format!(
+            r#"{{"COINBASE.MONUSD": {{"max_feed_silence_seconds": {seconds}}}}}"#
+        ))
+        .unwrap();
+        RuntimeConfig::from_json(&raw.to_string())
+    };
+    let config = with("2.5").unwrap();
+    assert_eq!(
+        max_feed_silence_from_settings(&config.strategy.feed_settings),
+        BTreeMap::from([(InstrumentId::from("COINBASE.MONUSD"), 2.5)])
+    );
+    for bad in ["0", "-1", "86401"] {
+        assert_validation_message_contains(
+            with(bad),
+            "feed_settings.COINBASE.MONUSD.max_feed_silence_seconds: must be a positive number of seconds, at most 86400",
+        );
+    }
+}
+
+#[test]
 fn parses_kuru_order_limits() {
     let json = valid_runtime_json().replace(
         r#"  "venue": {

@@ -7,6 +7,7 @@ use super::profile::{SimulationProfile, profile_start, record_profile_counter};
 use super::records::SimulationStateRecord;
 use super::{
     csv::write_state_csv_log,
+    feed_silence::{ReplayFeedSilence, silence_limit_ns},
     handler::{MultiSimulationReplayHandler, SimulationReplayHandler, SimulationStrategyCase},
     lookahead::{
         LookaheadReplayHandler, SimulatorLookaheadCursor, run_replay_with_simulator_lookahead,
@@ -27,6 +28,7 @@ use monte_engine::{
     max_book_depth_bps_from_settings,
 };
 use monte_feed::DEFAULT_MAX_BOOK_DEPTH_BPS;
+use monte_market_data::instrument_metadata::is_external_venue;
 use monte_market_data::replay::{
     CONTINUOUS_REPLAY_WINDOW_NS, HistoricalArchiveSource, HistoricalFeedSource,
     HistoricalMarketDataReader, HistoricalReplayRun,
@@ -139,6 +141,7 @@ fn run_single_simulation(
     )?;
     let mut handler =
         SimulationReplayHandler::new(runner, spec.start_ns, profile_enabled, markouts);
+    handler.feed_silence = replay_feed_silence(spec)?;
     handler.settlements = spec.settlements.clone();
     let run_summary = if timelines.only_receive_time_without_lookahead() {
         #[cfg(feature = "profiling")]
@@ -241,6 +244,7 @@ fn run_single_simulation(
         run_summary
     };
     handler.finish_markouts(spec.end_ns);
+    handler.feed_silence.finish(spec.end_ns);
     replay.write_provenance_if_configured()?;
 
     if run_summary.packets_seen == 0 {
@@ -249,7 +253,11 @@ fn run_single_simulation(
     if handler.packets_in_window == 0 {
         bail!("historical replay loaded no packets in the requested simulation window");
     }
-    ensure_feeds_seeded("the strategy", handler.runner.engine.unseeded_feeds())?;
+    let engine = &handler.runner.engine;
+    ensure_feeds_seeded(
+        "the strategy",
+        engine.feeds_without_book_in(&engine.market_data),
+    )?;
 
     #[cfg(feature = "profiling")]
     let mut summary = summarize_single_case(&mut handler, &case.output, &spec.gas, &mut profile)?;
@@ -271,7 +279,66 @@ fn run_single_simulation(
     summary.funding_quote = spec.include_funding.then_some(state.funding_quote);
     summary.yield_quote = spec.include_yield.then_some(state.yield_quote);
     summary.ignore_drawdown_limits = spec.ignore_drawdown_limits;
+    summary.silent_feeds = handler.feed_silence.stats(|_| true);
     Ok(summary)
+}
+
+fn replay_feed_silence(spec: &SimulationSpec) -> Result<ReplayFeedSilence> {
+    Ok(ReplayFeedSilence::new(
+        combined_silence_limits_ns(&spec.strategy_cases, &spec.instruments)?,
+        external_feeds(&spec.strategy_cases, &spec.instruments)?,
+        spec.start_ns,
+    ))
+}
+
+/// The instruments replayed from an external archive, chosen by the strategy or,
+/// for an `EXT*` venue, by default.
+fn external_feeds(
+    cases: &[SimulationStrategyCaseSpec],
+    instruments: &[InstrumentId],
+) -> Result<BTreeSet<InstrumentId>> {
+    let sources = combined_feed_sources(cases, instruments)?;
+    let is_external = |instrument: &InstrumentId| match sources.get(instrument) {
+        Some(feed) => feed.source == HistoricalArchiveSource::External,
+        None => (instrument.as_str().split_once('.'))
+            .is_some_and(|(venue, _)| is_external_venue(venue)),
+    };
+    Ok(cases
+        .iter()
+        .flat_map(|case| case_instruments(case, instruments))
+        .filter(is_external)
+        .collect())
+}
+
+/// Each instrument's silence limit, in nanoseconds. Cases that read the same
+/// feed must agree on it: they share one `MarketDataEngine`, and with it the
+/// mark that says the feed is silent.
+fn combined_silence_limits_ns(
+    cases: &[SimulationStrategyCaseSpec],
+    spec_instruments: &[InstrumentId],
+) -> Result<BTreeMap<InstrumentId, u64>> {
+    let mut seen: BTreeMap<InstrumentId, (&str, u64)> = BTreeMap::new();
+    for case in cases {
+        for instrument in case_instruments(case, spec_instruments) {
+            let seconds = (case.strategy.feed_settings.get(&instrument))
+                .and_then(|settings| settings.max_feed_silence_seconds);
+            let limit_ns = silence_limit_ns(&instrument, seconds);
+            let (first_name, first_ns) = *seen
+                .entry(instrument.clone())
+                .or_insert((case.name.as_str(), limit_ns));
+            if first_ns != limit_ns {
+                bail!(
+                    "strategy case {} has a different feed_settings.{instrument}.max_feed_silence_seconds \
+                     than strategy case {first_name}; run them separately",
+                    case.name
+                );
+            }
+        }
+    }
+    Ok(seen
+        .into_iter()
+        .map(|(instrument, (_, limit_ns))| (instrument, limit_ns))
+        .collect())
 }
 
 fn run_multi_simulation(
@@ -364,6 +431,7 @@ fn run_multi_simulation(
         profile_enabled,
         timelines.only_venue_time() || timelines.only_receive_time_without_lookahead(),
     );
+    handler.feed_silence = replay_feed_silence(spec)?;
     handler.settlements = spec.settlements.clone();
     let run_summary = if timelines.only_receive_time_without_lookahead() {
         #[cfg(feature = "profiling")]
@@ -480,6 +548,7 @@ fn run_multi_simulation(
         run_summary
     };
     handler.finish_markouts(spec.end_ns);
+    handler.feed_silence.finish(spec.end_ns);
     replay.write_provenance_if_configured()?;
 
     if run_summary.packets_seen == 0 {
@@ -490,7 +559,10 @@ fn run_multi_simulation(
     }
 
     for case in &handler.cases {
-        let unseeded = case.runner.engine.unseeded_feeds_in(&handler.market_data);
+        let unseeded = case
+            .runner
+            .engine
+            .feeds_without_book_in(&handler.market_data);
         ensure_feeds_seeded(&format!("strategy case {}", case.name), unseeded)?;
     }
 
@@ -507,6 +579,9 @@ fn run_multi_simulation(
         summary.funding_quote = spec.include_funding.then_some(state.funding_quote);
         summary.yield_quote = spec.include_yield.then_some(state.yield_quote);
         summary.ignore_drawdown_limits = spec.ignore_drawdown_limits;
+        summary.silent_feeds = handler
+            .feed_silence
+            .stats(|instrument| case.reads_feed(instrument));
         summaries.insert(case.name.clone(), summary);
     }
 
@@ -1289,6 +1364,33 @@ mod tests {
     }
 
     #[test]
+    fn cases_reading_one_feed_must_agree_on_its_silence_limit() {
+        let feed = InstrumentId::from("BINANCE.BTCUSDT");
+        let instruments = [feed.clone(), InstrumentId::from("OKX.BTCUSDT")];
+        let limit = |seconds: f64| {
+            serde_json::json!({"BINANCE.BTCUSDT": {"max_feed_silence_seconds": seconds}})
+        };
+        let two = make_case("two", &["BINANCE.BTCUSDT"], limit(2.0));
+        let thirty = make_case("thirty", &["BINANCE.BTCUSDT"], limit(30.0));
+        let unset = make_case("unset", &["BINANCE.BTCUSDT"], serde_json::json!({}));
+        let other_feed = make_case("other", &["OKX.BTCUSDT"], serde_json::json!({}));
+
+        let combined =
+            combined_silence_limits_ns(&[two.clone(), other_feed], &instruments).unwrap();
+        assert_eq!(combined[&feed], 2_000_000_000);
+        // Setting the default is the same as leaving it out.
+        combined_silence_limits_ns(&[thirty, unset.clone()], &instruments).unwrap();
+        let error = combined_silence_limits_ns(&[two, unset], &instruments).unwrap_err();
+        assert!(
+            error.to_string().contains(
+                "strategy case unset has a different \
+                 feed_settings.BINANCE.BTCUSDT.max_feed_silence_seconds than strategy case two"
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn combined_feed_policy_overrides_merges_consistent_cases_and_rejects_conflicts() {
         let instruments = vec![
             InstrumentId::from("KURU2.MONUSDC"),
@@ -1380,6 +1482,23 @@ mod tests {
         assert!(err.contains("BINANCE.BTCUSDT"), "{err}");
         assert!(err.contains("case_a"), "{err}");
         assert!(err.contains("signal_only"), "{err}");
+    }
+
+    #[test]
+    fn external_feeds_are_those_replayed_from_an_external_archive() {
+        let case = make_case(
+            "case",
+            &["KURU2.MONUSDC", "CRYSTAL.MONUSDC", "COINBASE.MONUSD", "EXT_MODEL.MONUSDC"],
+            json!({
+                "KURU2.MONUSDC": {"archive_source": "external"},
+                "COINBASE.MONUSD": {"archive_channel": "bbo"},
+            }),
+        );
+        let external = ["KURU2.MONUSDC", "COINBASE.MONUSD", "EXT_MODEL.MONUSDC"];
+        assert_eq!(
+            external_feeds(&[case], &[]).unwrap(),
+            external.map(InstrumentId::from).into()
+        );
     }
 
     #[test]

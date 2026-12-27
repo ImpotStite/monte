@@ -7,6 +7,7 @@ use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+use super::feed_silence::SilentFeedStats;
 use super::gas::InstrumentGas;
 use super::records::SimulationResponseRecord;
 use crate::markouts::MarkoutHorizonSummary;
@@ -41,6 +42,9 @@ pub(crate) struct SimulationSummary {
     pub(crate) gas_quote: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) pnl_after_gas: Option<f64>,
+    /// The strategy's feeds that went silent long enough to hold it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) silent_feeds: BTreeMap<InstrumentId, SilentFeedStats>,
     pub(crate) instr_stats: BTreeMap<InstrumentId, InstrumentStats>,
 }
 
@@ -248,6 +252,7 @@ fn finish_summary(
         yield_quote: None,
         gas_quote: None,
         pnl_after_gas: None,
+        silent_feeds: BTreeMap::new(),
         instr_stats,
     })
 }

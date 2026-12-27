@@ -5,6 +5,7 @@
 
 mod cli;
 mod csv;
+mod feed_silence;
 mod gas;
 mod handler;
 mod lookahead;

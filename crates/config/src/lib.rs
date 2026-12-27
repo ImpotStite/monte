@@ -71,9 +71,9 @@ pub struct RuntimeConfig {
     /// Which blocks the live stream of an on-chain venue's feeds follows.
     /// Off-chain feeds are unaffected.
     pub onchain_blocks: OnchainBlocks,
-    /// Live only: how many seconds a feed may go without an envelope before
-    /// the runtime marks it stale, for feeds that should not use the default.
-    /// See docs/architecture/feed-validity.md.
+    /// Live only: replaces the strategy's own
+    /// `feed_settings.<instrument>.max_feed_silence_seconds`, which simulation
+    /// also reads. Prefer that, or `feed_overrides` for a live-only change.
     pub max_feed_silence_seconds: BTreeMap<InstrumentId, f64>,
     /// Live only: per-instrument subject, seeding, book policy, and staleness overrides.
     pub feed_overrides: BTreeMap<InstrumentId, FeedRuntimeOverride>,
@@ -798,6 +798,12 @@ pub struct FeedSettings {
     /// either way. Defaults to `true`.
     #[serde(default = "requires_book_by_default")]
     pub requires_book: bool,
+    /// How many seconds the feed may go silent before the strategy cancels
+    /// every order and waits for it, live and in simulation. Unset, 30 s
+    /// off-chain and 90 s on-chain. See "Silent feeds" in
+    /// docs/architecture/feed-validity.md.
+    #[serde(default)]
+    pub max_feed_silence_seconds: Option<f64>,
 }
 
 impl Default for FeedSettings {
@@ -810,8 +816,21 @@ impl Default for FeedSettings {
             archive_source: None,
             archive_channel: None,
             requires_book: requires_book_by_default(),
+            max_feed_silence_seconds: None,
         }
     }
+}
+
+/// The silence limits `feed_settings` sets, in seconds.
+pub fn max_feed_silence_from_settings(
+    feed_settings: &BTreeMap<InstrumentId, FeedSettings>,
+) -> BTreeMap<InstrumentId, f64> {
+    feed_settings
+        .iter()
+        .filter_map(|(instrument, settings)| {
+            Some((instrument.clone(), settings.max_feed_silence_seconds?))
+        })
+        .collect()
 }
 
 fn requires_book_by_default() -> bool {

@@ -130,6 +130,7 @@ change each one.
 | `seeding_mode` | `"default"` | When a new feed's book is complete enough to use: `"default"` (the venue's rule), `"immediate"` (the first book update or snapshot with levels in it) or `"wait_for_snapshot"` (only a snapshot with levels in it). |
 | `trades_lead_the_book` | Per venue | Whether a trade reduces the book before the venue's own book update arrives. |
 | `requires_book` | `true` | Whether the whole Strategy waits while this book is not ready or is crossed (best bid above best ask). |
+| `max_feed_silence_seconds` | `30` off-chain, `90` on-chain | How long the feed may go without an update before the Strategy cancels every order and waits for it, live and in simulation. Must be positive and at most `86400`. See [Silent Feeds](../architecture/feed-validity.md#silent-feeds). |
 | `archive_source` | Per instrument | Replay only: `"native"` for the venue's own recording, `"external"` for a feed you recorded yourself. |
 | `archive_channel` | None | Replay only: which channel of an external recording to read. Implies `"external"`. |
 
@@ -162,7 +163,7 @@ A minimal file for one venue:
 | `venues` | one of `venue`, `venues` | A list of venues, one per instrument the Actors trade. Errors name each as `venues[i]`. See [Several Venues](../operations/live-strategies.md#several-venues). |
 | `onchain_blocks` | no | Which blocks on-chain feeds follow: `"finalized"` (the default), which can't be undone, or `"proposed"`, about 0.55 s sooner but occasionally replaced. See [Proposed Channel](market-data-spec/onchain-engine.md#proposed-channel). |
 | `feed_overrides` | no | Map of instrument to live-only feed settings. See [Feed overrides](#feed-overrides). |
-| `max_feed_silence_seconds` | no | Map of instrument to seconds: how long a feed may send nothing before it is marked stale. Default 30 s, or 90 s for an on-chain feed. Each must be positive and at most `86400`. You can set it inside `feed_overrides` instead, but not in both places for one instrument. See [Silent Feeds](../architecture/feed-validity.md#silent-feeds). |
+| `max_feed_silence_seconds` | no | Deprecated. Map of instrument to seconds that replaces the strategy config's limit in this live run. Set it in the Strategy's [`feed_settings`](#feed-settings), or in `feed_overrides` for a live-only change. An instrument can't be both here and in `feed_overrides`. See [Silent Feeds](../architecture/feed-validity.md#silent-feeds). |
 | `post_trade` | no | `async_queue_capacity`, the size of the queue for order and fill records waiting to be written. Output paths aren't set here: `monte_bot` writes to `--output-dir` ([Output Files](../operations/live-strategies.md#output-files)). |
 
 ### Feed overrides
@@ -183,7 +184,7 @@ Each key is an instrument, which must be one of the Strategy's feeds:
 | `channel` | `default`, or `proposed` with `onchain_blocks` | Replaces the last part of the subject, such as `"bbo"`. Lowercase letters, digits and `_`, not starting or ending with `_`. |
 | `subject` | Built from the instrument | Replaces the whole subject. No spaces or wildcards. Can't be combined with `channel`. |
 | `stale_age_seconds` | `30` | How old arriving data may be before the feed is marked stale. |
-| `max_feed_silence_seconds` | See below | How long the feed may send nothing before it is marked stale. |
+| `max_feed_silence_seconds` | The strategy config's value, else see below | How long the feed may send nothing before it is marked stale. Takes precedence over [`feed_settings`](#feed-settings). |
 | `seeding_mode`, `trades_lead_the_book`, `caps_book_depth` | The strategy config's value | As in [`feed_settings`](#feed-settings), and takes precedence over it. `"seeding_mode": "default"` goes back to the venue's rule. |
 
 The two time limits catch different failures: `stale_age_seconds` catches data
@@ -192,8 +193,8 @@ must be positive and at most `86400`.
 
 - **Recovery:** a stale feed recovers once data arrives younger than 2 s, or
   half of `stale_age_seconds` if that is less.
-- **Default silence limit:** without `max_feed_silence_seconds`, setting
-  `stale_age_seconds` changes the silence limit too: to the same value, or 60 s
+- **Default silence limit:** when `max_feed_silence_seconds` is set neither
+  here nor in the strategy config, setting `stale_age_seconds` changes the silence limit too: to the same value, or 60 s
   more than it on an on-chain feed.
 
 This example uses all three common patterns:
@@ -341,7 +342,7 @@ seconds later beside it:
 | `lookaheads` | no | Columns holding a Signal's value at a later time, used as fitting targets. See the table below. |
 | `start_ts`, `end_ts` | yes | The time range to sample: an RFC 3339 string such as `"2026-11-10T01:00:00Z"`, or integer nanoseconds since the Unix epoch. |
 | `init_ts` | no | When replay starts. Data from here to `start_ts` warms up the Signals but writes no rows. Default: 10 seconds before `start_ts`. |
-| `feed_settings` | no | As in the [strategy config](#feed-settings). Use the same settings in both, so a Signal has the same values. `requires_book` has no effect here. |
+| `feed_settings` | no | As in the [strategy config](#feed-settings). Use the same settings in both, so a Signal has the same values. `requires_book` and `max_feed_silence_seconds` have no effect here. |
 | `output_path` | no | Where to write: a CSV file, or a directory for `npy`. Must be inside `SIGNAL_SAMPLING_ROOT`. The command line's `--output-path` replaces it, and may be anywhere. |
 | `name` | no | Names the run, and picks a path under `SIGNAL_SAMPLING_ROOT` when there is no `output_path`. |
 | `output_format` | no | `"csv"` (the default) or [`"npy"`](../core-workflow/signal-sampling.md#npy-output). The command line's `--format` replaces it. |

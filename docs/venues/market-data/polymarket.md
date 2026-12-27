@@ -20,7 +20,7 @@ Live-only level-book and trade feed for Polymarket CLOB prediction-market outcom
 ::: warning Watch out
 - **Multi-frame sweeps & NEX sequencing:** Polymarket splits multi-level crossing sweeps across consecutive same-timestamp `price_change` frames that all carry the *final* post-match BBO (and can transiently lock the book — `best_bid == best_ask` — mid-sweep). The recorder validates NEX `(epoch, seq)` per token, buffers same-timestamp frames until `LocalBook` is uncrossed and matches the reported BBO, and resyncs via `unsubscribe` + `subscribe` when a `price_change` reveals a gap or publisher restart, or when BBO verification fails or times out after 500 ms. A `book` from a new epoch replaces the book immediately.
 - **Dynamic tick sizes:** Polymarket shifts a market's tick size live (e.g. `0.01` → `0.001` near `0.04` / `0.96`). Float prices flow through without rescaling, and the active tick size is archived on every row in `tickSize`.
-- **Quiet long-dated markets:** Slow event markets can go > 30 s without book activity; live strategies consuming them should raise `max_feed_silence_seconds` ([Silent feeds](../../architecture/feed-validity.md#silent-feeds)).
+- **Quiet long-dated markets:** Slow event markets can go > 30 s without book activity; live strategies consuming them should raise `feed_settings.<instrument>.max_feed_silence_seconds` ([Silent feeds](../../architecture/feed-validity.md#silent-feeds)).
 - **Live-only:** Polymarket cannot be backfilled — a stopped recorder leaves a permanent gap.
 :::
 

@@ -434,6 +434,25 @@ where
         Ok(cycle)
     }
 
+    /// [`StrategyEngine::cancel_all_for_invalid_feed_with_context`], sent and
+    /// recorded.
+    pub fn cancel_all_for_invalid_feed_with_context(
+        &mut self,
+        timestamp: Timestamp,
+        trigger: ActionTriggerType,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+    ) -> Result<StrategyEngineCycle, StrategyRunnerError<S::Error>> {
+        let cycle = self.engine.cancel_all_for_invalid_feed_with_context(
+            timestamp,
+            trigger,
+            fair_values,
+            books,
+        )?;
+        self.handle_market_data_cycle_outputs(&cycle)?;
+        Ok(cycle)
+    }
+
     pub fn on_order_event(
         &mut self,
         event: OrderEvent,

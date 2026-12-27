@@ -191,16 +191,18 @@ These are all the keys. Each is optional, and any other key is rejected:
 | [`seeding_mode`](#seeding_mode) | When a new feed's book is complete enough to use | `"default"`: per venue | Live and simulation | A custom feed starts differently from the venue's own |
 | [`trades_lead_the_book`](#trades_lead_the_book) | Whether a trade reduces the book before the venue's book update arrives | Per venue | Live and replay | A custom feed orders trades and book updates differently |
 | [`requires_book`](#requires_book) | Whether the whole Strategy waits for this book | `true` | Live and simulation | The Strategy can quote without this book |
+| [`max_feed_silence_seconds`](#max_feed_silence_seconds) | How long the feed may go without an update before the Strategy cancels its orders and waits | `30` off-chain, `90` on-chain | Live and simulation | The feed is busy enough for a shorter limit, or quiet enough to need a longer one |
 | [`archive_source`](#archive_source-and-archive_channel) | Which kind of recording to replay | Per instrument | Replay only | You recorded the feed yourself |
 | [`archive_channel`](#archive_source-and-archive_channel) | Which channel of an external recording to replay | None | Replay only | An external recording has several channels |
 
 "Replay" means both signal sampling and simulation.
 
 In live runs, `feed_overrides` in `runtime.json` takes precedence over
-`seeding_mode`, `trades_lead_the_book` and `caps_book_depth` here, one key at a
-time. Set them in `feed_settings` when live and replay should match, and in
-`feed_overrides` for a change to one deployment. See
-[Per-Feed Overrides And Custom Feeds](../../operations/live-strategies.md#per-feed-overrides-and-custom-feeds).
+`seeding_mode`, `trades_lead_the_book`, `caps_book_depth` and
+`max_feed_silence_seconds` here, one key at a time. Set them in `feed_settings`
+when live and replay should match, and in `feed_overrides` for a change to one
+deployment. See [Per-Feed Overrides And Custom
+Feeds](../../operations/live-strategies.md#per-feed-overrides-and-custom-feeds).
 
 ### `max_book_depth_bps`
 
@@ -312,6 +314,29 @@ need](../../architecture/feed-validity.md#a-book-the-strategy-does-not-need).
 Signal sampling accepts this setting but ignores it, because it holds nothing
 back for feed validity.
 
+### `max_feed_silence_seconds`
+
+How long the feed may go without an update before the Strategy cancels every
+order and waits for it to return. The default is 30 seconds off-chain and 90
+seconds on-chain. If a reference feed stops, the market can move while the
+Strategy still quotes around its last price.
+
+A busy feed can use a much shorter limit:
+
+```json
+"feed_settings": {
+  "BINANCE.BTCUSDTP": { "max_feed_silence_seconds": 2 }
+}
+```
+
+Measure the feed's longest normal gap first. A limit shorter than that cancels
+orders while nothing is wrong, and a thin market may need more than the
+default.
+
+Signal sampling accepts this setting but ignores it. See
+[Silent feeds](../../architecture/feed-validity.md#silent-feeds) for what
+counts as an update.
+
 ### `archive_source` and `archive_channel`
 
 These choose which recording a replay reads. They don't affect live runs.
@@ -337,6 +362,7 @@ for an instrument they share differ:
 | `max_book_depth_bps` | The shared book keeps the widest depth any case asks for. A case that sets none counts as `200`. |
 | `seeding_mode`, `trades_lead_the_book`, `caps_book_depth` | The batch fails before replay starts. |
 | `archive_source`, `archive_channel` | The batch fails before replay starts. |
+| `max_feed_silence_seconds` | The batch fails before replay starts. To compare limits, run each one separately. |
 | `requires_book` | Each case follows its own setting. It decides what a Strategy waits for, not how the book is built. |
 
 **Different depths can change a case's results without a warning.** A case

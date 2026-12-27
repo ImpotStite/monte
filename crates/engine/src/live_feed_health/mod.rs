@@ -791,6 +791,16 @@ impl FeedSilence {
             .min()
     }
 
+    /// The feeds [`Self::hold_silent`] would newly hold at `now_ns`.
+    pub fn newly_silent(&self, now_ns: u64) -> impl Iterator<Item = &InstrumentId> {
+        self.feeds
+            .iter()
+            .filter(move |(_, feed)| {
+                !feed.silent && now_ns.saturating_sub(feed.last_heard_ns) > feed.limit_ns
+            })
+            .map(|(instrument, _)| instrument)
+    }
+
     /// Mark stale every feed that has gone longer than its silence limit by
     /// `now_ns`.
     pub fn hold_silent(

@@ -26,8 +26,8 @@ impl FeedIndex {
 #[derive(Debug, PartialEq)]
 struct FeedSlot {
     feed: Feed,
-    /// Marked by the live runtime when the feed's data arrives too old to
-    /// price against. Replay never marks it.
+    /// Marked when the feed's data arrives too old to price against (live
+    /// only) or the feed goes silent (live and strategy simulation).
     stale: bool,
     /// Marked by the live runtime when the feed lost messages on the way
     /// here. Replay reads whole segments and never marks it.

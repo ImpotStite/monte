@@ -235,7 +235,7 @@ stateDiagram-v2
 | Case | Applies to | Becomes invalid when | Becomes valid when | Open orders |
 | --- | --- | --- | --- | --- |
 | **Not yet seeded** | Live and replay | At startup (connecting mid-stream to diffs misses already-resting orders) | A snapshot arrives — or 30 level updates on venues that only snapshot on subscribe (ATLAS, Bybit, Coinbase, Lighter, OKX) | None yet |
-| **Stale** | Live only | Data arrives >30 s old, or nothing arrives for 30 s (90 s on-chain, where quiet markets emit 1-minute snapshots) | Data arrives <2 s old (prevents trading while draining a backlog) | Canceled |
+| **Stale** | Late data: live only. Silence: live and simulation | Data arrives >30 s old, or nothing arrives for 30 s (90 s on-chain, where quiet markets emit 1-minute snapshots) | Data arrives <2 s old (prevents trading while draining a backlog) | Canceled |
 | **Crossed** | Live and replay | `best_bid > best_ask` (impossible on a real venue; means local state missed a removal) | An update uncrosses it | Canceled |
 | **Gapped** | Live only | NATS envelope `publisher_sequence` skips (messages were dropped in transit) | 10 s later | Canceled |
 

@@ -105,9 +105,12 @@ pub(super) struct FeedSilence {
 
 impl FeedSilence {
     pub(super) fn from_config(config: &RuntimeConfig) -> Self {
-        let mut limits = config.feed_overrides.iter().filter_map(|(instrument, settings)| {
+        // The runtime config replaces the strategy's own limits.
+        let mut limits =
+            monte_config::max_feed_silence_from_settings(&config.strategy.feed_settings);
+        limits.extend(config.feed_overrides.iter().filter_map(|(instrument, settings)| {
             Some((instrument.clone(), settings.max_feed_silence_seconds?))
-        }).collect::<BTreeMap<_, _>>();
+        }));
         limits.extend(config.max_feed_silence_seconds.clone());
         Self {
             inner: live_feed_health::FeedSilence::from_seconds(feed_overrides::age_policy(config), &limits),
