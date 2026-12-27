@@ -250,9 +250,11 @@ consumers are in [Live Deployment Design](live-deployment-design.md).
   OKX and Bitget also report `source_channel` and, when supplied,
   `previous_final_update_id`. Gate and KuCoin provide `first_update_id` when
   supplied. The corresponding Avro fields are `sourceChannel`,
-  `previousFinalUpdateId` and `firstUpdateId`. A channel identifies the
-  message that triggered a merged book change. It cannot recover messages
-  the merger suppressed. Older recordings can lack these fields.
+  `previousFinalUpdateId` and `firstUpdateId`. [Bitget](../venues/market-data/bitget.md)
+  keeps each depth message, including repeats. Its `book_mode` (Avro
+  `bookMode`) distinguishes these rows from older merged changes. A channel
+  name alone on an older recording only identifies the message that
+  triggered the merged change. Older recordings can lack these fields.
 - Each archive row records the `publisher_sequence` of the envelope that
   carried it, so the rows of one envelope share it.
 - Each envelope carries a `publisher_sequence` per instrument. A consumer

@@ -16,6 +16,7 @@ pub(crate) fn apply_envelope(
         return Ok(Some(AppliedEnvelope {
             feeds: vec![viewer_feed(envelope.meta)],
             books: Vec::new(),
+            cleared_books: Vec::new(),
             trades: Vec::new(),
         }));
     };
@@ -34,9 +35,17 @@ pub(crate) fn apply_envelope(
     drop(after_packet);
 
     let books_by_instrument = engine.aggregate_books();
+    // The engine omits empty books. Remove their cached ladders, too.
+    let mut cleared_books = Vec::new();
     let books = affected
         .iter()
-        .filter_map(|instrument| books_by_instrument.get(instrument))
+        .filter_map(|instrument| {
+            let book = books_by_instrument.get(instrument);
+            if book.is_none() {
+                cleared_books.push(instrument.to_string());
+            }
+            book
+        })
         .map(|book| {
             viewer_book(
                 book,
@@ -49,6 +58,7 @@ pub(crate) fn apply_envelope(
     Ok(Some(AppliedEnvelope {
         feeds: vec![viewer_feed(envelope.meta)],
         books,
+        cleared_books,
         trades,
     }))
 }

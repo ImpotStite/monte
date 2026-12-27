@@ -233,6 +233,7 @@ fn live_loop<V: LiveVenue>(
 ) -> Result<String, CliError> {
     const MAX_CONSECUTIVE_BAD_ENVELOPES: u64 = 50;
     let mut consecutive_bad_envelopes: u64 = 0;
+    let mut parser = monte_market_data::live_consume::MarketDataParser::default();
     loop {
         if shutdown_requested() {
             return graceful_shutdown(runtime, stats, "signal");
@@ -312,7 +313,7 @@ fn live_loop<V: LiveVenue>(
         let preview = monte_market_data::live_consume::recorder_image_preview(&message.payload);
         let deferred = preview.as_ref().map(|_| message.payload.as_slice());
         match preview.map_or_else(
-            || parse_market_data_envelope(&message.payload),
+            || parser.parse(&message.payload),
             |e| Ok(Some(e)),
         ) {
             Ok(Some(envelope)) => {
@@ -1086,7 +1087,7 @@ impl<V: LiveVenue> LiveRuntime<V> {
             // Health checks may retain a recorder image after a gap, a
             // restart or an age change. Never apply the preview to the book.
             let packet = if let Some(payload) = deferred {
-                parse_market_data_envelope(payload)
+                monte_market_data::live_consume::parse_market_data_envelope(payload)
                     .map_err(|error| CliError::Live(error.to_string()))?
                     .and_then(|full| full.packet)
                     .ok_or_else(|| CliError::Live("missing deferred recorder image".into()))?

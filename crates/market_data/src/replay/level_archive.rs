@@ -92,8 +92,7 @@ pub(super) fn load_venue_events_packets(
     )
 }
 
-/// Each event replays on its own, so a chunk needs nothing parsed from the
-/// one before it; the continuation only keeps the segments chunks share.
+/// Bitget retains per-depth state across chunks. Other level sources only cache segments.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn load_level_packets(
     archive: &LevelArchive,
@@ -144,9 +143,13 @@ where
     // A continuing replay's book already holds everything before this window.
     let continuing = continuation.as_ref().is_some_and(|state| state.initialized);
     let mut transient = Segments::transient();
-    let segments = match continuation {
-        Some(state) => state.segments(),
-        None => &mut transient,
+    let mut transient_book = crate::bitget::book::Book::default();
+    let (book, segments) = match continuation {
+        Some(state) if SourceExchange::from_instrument(instrument) == SourceExchange::Bitget => {
+            state.book_and_segments::<crate::bitget::book::Book>()
+        }
+        Some(state) => (&mut transient_book, state.segments()),
+        None => (&mut transient_book, &mut transient),
     };
     let start_ns = if archive.seeds_from_snapshot && !continuing {
         let seed = if SourceExchange::from_instrument(instrument) == SourceExchange::Phoenix {
@@ -174,7 +177,7 @@ where
             super::level_avro_fast::LevelArchivePlan::decode,
         )?;
         let before = events.len();
-        read_events(archive, rows, start_ns, end_ns, &mut events);
+        read_events(archive, rows, start_ns, end_ns, &mut events, book)?;
         if events.len() > before {
             transform_segment(path, &mut events[before..])?;
         }
@@ -201,7 +204,14 @@ pub(super) fn replay_archive_file(
 ) -> Result<Vec<MarketDataUpdate>> {
     let mut segments = Segments::transient();
     let mut events = Vec::new();
-    read_events(archive, segments.rows(path)?, 0, i64::MAX, &mut events);
+    read_events(
+        archive,
+        segments.rows(path)?,
+        0,
+        i64::MAX,
+        &mut events,
+        &mut Default::default(),
+    )?;
     order_trade_batches(instrument, &mut events);
     let mut updates = Vec::new();
     for event in events {
@@ -245,6 +255,8 @@ fn newest_snapshot_ns(
             .iter()
             .filter(|record| {
                 matches!(record.payload, ArchivedPayload::Snapshot { .. })
+                    // A shallow feed snapshot cannot seed the other depths.
+                    && record.book_mode.is_none_or(crate::bitget::book::Mode::seeds)
                     && (earliest_ns..=start_ns).contains(&record.received_timestamp_ns)
             })
             .map(|record| record.received_timestamp_ns)
@@ -509,6 +521,12 @@ pub(super) struct ArchivedRecord {
     pub(super) timestamp_ns: i64,
     #[serde(default)]
     pub(super) source_sequence: Option<i64>,
+    #[serde(default)]
+    pub(super) book_mode: Option<crate::bitget::book::Mode>,
+    #[serde(default, deserialize_with = "crate::bitget::book::channel")]
+    pub(super) source_channel: Option<crate::bitget::book::BookChannel>,
+    #[serde(default)]
+    pub(super) previous_final_update_id: Option<i64>,
     pub(super) payload: ArchivedPayload,
 }
 
@@ -670,7 +688,8 @@ fn read_events(
     start_ns: i64,
     end_ns: i64,
     events: &mut Vec<LevelEvent>,
-) {
+    book: &mut crate::bitget::book::Book,
+) -> Result<()> {
     for record in records {
         // Replay runs on receive time: the clock a live strategy saw,
         // rather than an exchange clock that can lag or jump.
@@ -690,6 +709,19 @@ fn read_events(
                 _ => None,
             });
         let mut kind = event_kind(archive, &record.payload);
+        if let Some(mode) = record.book_mode {
+            let Some(merged) = book.apply(
+                mode,
+                record.source_channel,
+                record.source_sequence,
+                record.previous_final_update_id,
+                kind,
+            )?
+            else {
+                continue;
+            };
+            kind = merged;
+        }
         if let LevelEventKind::Snapshot { snapshot_kind, .. } = &mut kind {
             *snapshot_kind = record.snapshot_kind;
         }
@@ -700,6 +732,7 @@ fn read_events(
             kind,
         });
     }
+    Ok(())
 }
 
 fn event_kind(archive: &LevelArchive, payload: &ArchivedPayload) -> LevelEventKind {

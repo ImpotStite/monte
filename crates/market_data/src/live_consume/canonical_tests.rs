@@ -21,7 +21,7 @@ fn hand_read_matches_serde(payload: &[u8]) -> bool {
         let serde = format!("{:?}", parse_venue_envelope_in_two_passes(payload));
         let one_pass = format!("{:?}", parse_venue_envelope(payload));
         let hand_read = canonical::parse_envelope(payload)
-            .map(|hand_read| format!("{:?}", venue_envelope(hand_read)));
+            .map(|hand_read| format!("{:?}", venue_envelope(hand_read, None)));
         let matches = one_pass == serde && hand_read.as_ref().is_none_or(|h| *h == serde);
         if !matches && unix_time_ms() != start_ms {
             continue;
@@ -453,7 +453,7 @@ fn two_rows_deltas_stay_two_level_batches_on_the_fast_path() {
         String::from_utf8_lossy(&payload)
     );
 
-    let fast_parsed = venue_envelope(canonical::parse_envelope(&payload).unwrap())
+    let fast_parsed = venue_envelope(canonical::parse_envelope(&payload).unwrap(), None)
         .unwrap()
         .unwrap();
     let serde_parsed = parse_venue_envelope_in_two_passes(&payload)
@@ -471,7 +471,7 @@ fn two_rows_deltas_stay_two_level_batches_on_the_fast_path() {
         vec![LiveMarketDataUpdate::RowBoundary],
     );
     assert!(hand_read_matches_serde(&boundary_only));
-    let parsed_boundary = venue_envelope(canonical::parse_envelope(&boundary_only).unwrap())
+    let parsed_boundary = venue_envelope(canonical::parse_envelope(&boundary_only).unwrap(), None)
         .unwrap()
         .unwrap();
     assert!(parsed_boundary.packet.is_none());

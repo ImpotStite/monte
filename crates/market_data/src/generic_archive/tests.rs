@@ -773,3 +773,81 @@ fn writer_rejects_sanitized_partition_collision_between_distinct_instruments() {
     });
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn bitget_gap_before_a_trade_unseeds_external_replay_until_the_image() {
+    use serde_json::json;
+
+    let root = temp_dir("bitget-gap");
+    let id = InstrumentId::from("BITGET.ETHUSDTP");
+    let start = 1_795_467_590_000_000_000_u64;
+    crate::test_env::with_env(&[("MARKET_DATA_SEGMENT_SPOOL", Some("none"))], || {
+        let mut parser = crate::live_consume::MarketDataParser::default();
+        let mut writers = EnvelopeArchiveWriters::new(
+            root.join("external"),
+            Some(Duration::from_secs(60)),
+            AvroCodecChoice::Null,
+        );
+        let snapshot = json!({"type":"BookSnapshot","bids":[{"price":99,"quantity":1}],"asks":[]});
+        let trade = json!({"type":"Trade","side":"buy","price":100,"quantity":1});
+        for (seq, mode, update) in [
+            (0, "start", snapshot.clone()),
+            (2, "", trade.clone()),
+            (3, "", trade),
+            (4, "image_only", snapshot.clone()),
+            (6, "image_only", snapshot),
+        ] {
+            let ts = start + seq;
+            let rows = if mode.is_empty() {
+                json!([])
+            } else {
+                json!([{"book_mode":mode,"source_channel":"books50","source_sequence":10,
+                    "update_index":0,"update_count":1}])
+            };
+            let msg = json!({
+                "exchange":"BITGET","instrument":"ETHUSDTP","channel":"default",
+                "publisher_sequence":seq,"publisher_session_id":"s1",
+                "received_ts_ns":ts,"event_ts_ns":ts,
+                "source":{"book_rows":rows},"updates":[update]
+            });
+            let parsed = parser
+                .parse_unscaled(msg.to_string().as_bytes())
+                .unwrap()
+                .unwrap();
+            writers
+                .write_packet(&parsed.meta, &parsed.packet.unwrap(), ts as i64)
+                .unwrap();
+        }
+        writers.close_all((start + 1000) as i64).unwrap();
+        let packets = GenericHistoricalSource
+            .load_packets(
+                &root,
+                &id,
+                None,
+                start,
+                start + 1000,
+                false,
+                None,
+                #[cfg(feature = "profiling")]
+                None,
+            )
+            .unwrap();
+        assert_eq!(packets.len(), 5);
+        let gap = packets[1].updates();
+        assert_eq!(gap.len(), 2);
+        let reset = gap[0].as_book_snapshot().unwrap();
+        assert!(reset.bids.is_empty() && reset.asks.is_empty());
+        assert!(gap[1].as_trade_update().is_some());
+        assert_eq!(packets[2].updates().len(), 1);
+        assert!(packets[2].updates()[0].as_trade_update().is_some());
+        // A gap carrying its own full image needs no intermediate reset.
+        for packet in &packets[3..] {
+            assert_eq!(packet.updates().len(), 1);
+            assert_eq!(
+                packet.updates()[0].as_book_snapshot().unwrap().bids.len(),
+                1
+            );
+        }
+    });
+    fs::remove_dir_all(root).unwrap();
+}

@@ -363,6 +363,9 @@ fn is_int_or_long(node: &Node) -> bool {
 // ---------------------------------------------------------------------------
 
 enum LevelRootFieldOp {
+    BookMode(NullableKind),
+    SourceChannel(NullableKind),
+    PreviousFinalUpdateId(NullableKind),
     SnapshotKind,
     ReceivedTimestampNs,
     TimestampNs,
@@ -413,6 +416,7 @@ impl LevelArchivePlan {
         let mut has_ts = false;
         let mut payload_node = None;
         let mut root_fields = Vec::with_capacity(fields.len());
+        let raw_depths = fields.iter().any(|(name, _)| name == "bookMode");
         for (name, field_node) in fields {
             match name.as_str() {
                 "receivedTimestampNs" => {
@@ -428,6 +432,21 @@ impl LevelArchivePlan {
                     }
                     has_ts = true;
                     root_fields.push(LevelRootFieldOp::TimestampNs);
+                }
+                "bookMode" => root_fields.push(LevelRootFieldOp::BookMode(compile_nullable(
+                    plan,
+                    *field_node,
+                    |n| matches!(n, Node::String),
+                )?)),
+                "sourceChannel" if raw_depths => root_fields.push(LevelRootFieldOp::SourceChannel(
+                    compile_nullable(plan, *field_node, |n| matches!(n, Node::String))?,
+                )),
+                "previousFinalUpdateId" if raw_depths => {
+                    root_fields.push(LevelRootFieldOp::PreviousFinalUpdateId(compile_nullable(
+                        plan,
+                        *field_node,
+                        is_int_or_long,
+                    )?))
                 }
                 "snapshotKind" if is_int_or_long(&plan[*field_node]) => {
                     root_fields.push(LevelRootFieldOp::SnapshotKind);
@@ -470,12 +489,30 @@ impl LevelArchivePlan {
         let plan = &schema.plan;
         let mut received_timestamp_ns = 0i64;
         let mut timestamp_ns = 0i64;
+        let mut book_mode = None;
+        let mut source_channel = None;
+        let mut previous_final_update_id = None;
         let mut snapshot_kind = 0;
         let mut source_sequence = None;
         let mut payload = None;
         for op in &self.root_fields {
             match op {
                 LevelRootFieldOp::ReceivedTimestampNs => received_timestamp_ns = read_long(input)?,
+                LevelRootFieldOp::BookMode(k) => {
+                    book_mode = read_nullable(*k, input, |i| {
+                        serde::Deserialize::deserialize(serde::de::value::StrDeserializer::new(
+                            read_str(i)?,
+                        ))
+                    })?
+                }
+                LevelRootFieldOp::SourceChannel(k) => {
+                    source_channel = read_nullable(*k, input, |i| {
+                        Ok(crate::bitget::book::BookChannel::parse(read_str(i)?)?)
+                    })?
+                }
+                LevelRootFieldOp::PreviousFinalUpdateId(k) => {
+                    previous_final_update_id = read_nullable(*k, input, read_long)?
+                }
                 LevelRootFieldOp::SnapshotKind => snapshot_kind = read_long(input)?,
                 LevelRootFieldOp::TimestampNs => timestamp_ns = read_long(input)?,
                 LevelRootFieldOp::SourceSequence(kind) => {
@@ -486,6 +523,9 @@ impl LevelArchivePlan {
             }
         }
         Ok(ArchivedRecord {
+            book_mode,
+            source_channel,
+            previous_final_update_id,
             snapshot_kind,
             received_timestamp_ns,
             timestamp_ns,

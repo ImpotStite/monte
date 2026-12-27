@@ -32,6 +32,8 @@ pub(crate) struct LiveBatcher {
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub(crate) struct BookSource {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub book_mode: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source_channel: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_final_update_id: Option<i64>,
@@ -42,6 +44,10 @@ pub(crate) struct BookSource {
 /// Indices refer to the wire updates array, including row boundaries.
 #[derive(serde::Serialize)]
 pub(super) struct BookRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    event_ts_ns: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preceding_trade_ts_ns: Option<i64>,
     update_index: usize,
     update_count: usize,
     source_sequence: Option<i64>,
@@ -130,8 +136,6 @@ impl LiveBatcher {
             .pending
             .as_mut()
             .expect("sequence_for opened the envelope");
-        pending.event_ts_ns = event_ts_ns;
-        pending.source_sequence = source_sequence;
         // A consumer folds a run of book deltas into one level batch. Two
         // rows' deltas are two batches in replay, so a row boundary between
         // them keeps them apart: it parses to nothing but ends the run.
@@ -139,13 +143,23 @@ impl LiveBatcher {
             pending.updates.push(LiveMarketDataUpdate::RowBoundary);
         }
         if let Some(source) = source {
+            // A suppressed depth update must not overwrite the last trade's
+            // time. Even a filtered trade batch has a leading row boundary.
+            let raw = source.book_mode.is_some();
             pending.books.push(BookRow {
+                event_ts_ns: raw.then_some(event_ts_ns),
+                preceding_trade_ts_ns: (raw
+                    && pending.source_sequence.is_none()
+                    && !pending.updates.is_empty())
+                .then_some(pending.event_ts_ns),
                 update_index: pending.updates.len(),
                 update_count: updates.len(),
                 source_sequence,
                 source,
             });
         }
+        pending.event_ts_ns = event_ts_ns;
+        pending.source_sequence = source_sequence;
         if pending.updates.is_empty() {
             // Most envelopes hold one event: keep its list rather than copy it.
             pending.updates = updates;

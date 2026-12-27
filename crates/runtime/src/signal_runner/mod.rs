@@ -17,7 +17,9 @@ use monte_config::SignalRunnerConfig;
 use monte_core::InstrumentId;
 use monte_core::build_info::{ExtensionBuildInfo, startup_line_with_extension};
 use monte_engine::EventLoopConfigError;
-use monte_market_data::live_consume::{NatsClient, NatsMessage, parse_market_data_envelope};
+#[cfg(test)]
+use monte_market_data::live_consume::parse_market_data_envelope;
+use monte_market_data::live_consume::{NatsClient, NatsMessage};
 use monte_signals::{BuildError as SignalGraphBuildError, SignalRegistry};
 use std::ffi::c_void;
 use std::fmt;
@@ -313,6 +315,7 @@ pub fn drive_live_loop(
     let mut consecutive_messages_since_clock: u64 = 0;
     let mut unexpected_subject_drops: u64 = 0;
 
+    let mut parser = monte_market_data::live_consume::MarketDataParser::default();
     loop {
         if shutdown_requested() {
             return Ok(format!(
@@ -370,7 +373,7 @@ pub fn drive_live_loop(
         stats.messages += 1;
         consecutive_messages_since_clock += 1;
 
-        match parse_market_data_envelope(&message.payload) {
+        match parser.parse(&message.payload) {
             Ok(Some(envelope)) => {
                 if !runner.accepts_subject(&envelope.meta.instrument, &message.subject) {
                     unexpected_subject_drops += 1;

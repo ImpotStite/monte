@@ -2338,3 +2338,22 @@ fn http_handler_allows_resolved_non_unspecified_bound_ip() {
         "{rejected}"
     );
 }
+
+#[test]
+fn empty_snapshot_removes_the_cached_ladder_until_reseeded() {
+    let graph = SignalGraph::from_configs(&[], &SignalRegistry::with_builtins()).unwrap();
+    let mut engine = MarketDataEngine::new(graph, Vec::<InstrumentId>::new());
+    let shared = SharedState::new(test_config());
+    let seed = trade_envelope(json!([]));
+    let mut reset = seed.clone();
+    reset["updates"] = json!([{"type":"BookSnapshot","bids":[],"asks":[]}]);
+    let mut empty = seed.clone();
+    empty["updates"] = json!([]);
+    for (payload, expected) in [(&seed, 1), (&empty, 1), (&reset, 0), (&seed, 1)] {
+        let envelope = parse_market_data_envelope(payload.to_string().as_bytes())
+            .unwrap()
+            .unwrap();
+        shared.apply_books(apply_envelope(envelope, &mut engine, 10).unwrap().unwrap());
+        assert_eq!(shared.snapshot().books.len(), expected);
+    }
+}

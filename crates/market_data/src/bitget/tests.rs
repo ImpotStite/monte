@@ -170,8 +170,13 @@ fn lost_connections_reconnect_in_process() {
     let result = record(&socket.url, "3", &mut |root| {
         let rows = reconnect_books(&root.join("market_data/bitget/spot/events/BTCUSDT"));
         let first = ["Snapshot [50000.0]", "L2Update []", "Snapshot []"];
-        let second = ["Snapshot [51000.0]", "L2Update []", "Snapshot []"];
-        assert_eq!(rows, [first, second].concat());
+        let second = [
+            "L2Update []",
+            "Snapshot [51000.0]",
+            "L2Update []",
+            "Snapshot []",
+        ];
+        assert_eq!(rows, [first.as_slice(), second.as_slice()].concat());
     });
     assert_gave_up(result, &socket, 3, "failed to connect");
 
@@ -509,7 +514,10 @@ fn three_consecutive_sequence_gaps_exit_the_recorder() {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(snapshots, vec![(1, 1), (0, 0), (1, 1), (0, 0), (1, 1)]);
+            assert_eq!(
+                snapshots,
+                vec![(1, 1), (0, 0), (1, 1), (0, 0), (1, 1), (0, 0)]
+            );
         },
     );
 }
@@ -1148,7 +1156,7 @@ fn live_perp_app(root: &std::path::Path) -> CategoryApp {
             venue_symbol: "ETHUSDT".to_owned(),
             instrument_symbol: "ETHUSDTP".to_owned(),
             instrument: "BITGET.ETHUSDTP".to_owned(),
-            definition_json: "{}".to_owned(),
+            definition_json: json!({"instrument":"BITGET.ETHUSDTP"}).to_string(),
         }],
     };
     CategoryApp::from_config(config, schema).unwrap().remove(0)
@@ -1224,5 +1232,255 @@ fn filtered_newest_trade_still_sets_the_live_envelope_time() {
             .map(|u| u.as_trade_update().unwrap().price)
             .collect();
         assert_eq!(prices, [101.0, 102.0]);
+    });
+}
+
+#[test]
+fn overlapping_depths_survive_capture_and_merge_once_per_read() {
+    use crate::test_env::{
+        archived_rows, assert_live_replay_equivalence, captured_envelopes, parity_signals,
+        replay_recent,
+    };
+    let (url, payloads) = crate::test_env::capturing_nats();
+    let env = [("MARKET_DATA_NATS_URL", Some(url.as_str()))];
+    with_recorder_env::<JsonValue>("bitget_depths", &[], &env, |root| {
+        let mut app = live_perp_app(root);
+        let now = now_timestamp_ns().unwrap();
+        let ms = now / 1_000_000;
+        let send = |app: &mut CategoryApp, channel, seq, prev, bids: JsonValue, recv| {
+            let frame = json!({
+                "action": if prev == 0 { "snapshot" } else { "update" },
+                "arg": {"instType":"usdt-futures","topic":channel,"symbol":"ETHUSDT"},
+                "data":[{"b":bids,"a":[["101","1"]],"seq":seq,"pseq":prev,"ts":(ms + i64::from(channel == "books50")).to_string()}],
+                "ts":ms
+            });
+            app.handle_text(&frame.to_string(), recv).unwrap();
+        };
+        send(
+            &mut app,
+            "books50",
+            100,
+            0,
+            json!([["100", "1"], ["99", "2"]]),
+            now,
+        );
+        app.flush_live().unwrap();
+        send(&mut app, "books1", 102, 0, json!([["100", "3"]]), now + 1);
+        send(
+            &mut app,
+            "books50",
+            102,
+            100,
+            json!([["100", "3"]]),
+            now + 1,
+        );
+        // The stale snapshot still belongs to the capture.
+        send(&mut app, "books1", 101, 0, json!([["100", "3"]]), now + 1);
+        app.flush_live().unwrap();
+        send(&mut app, "books50", 103, 102, json!([["99", "4"]]), now + 2);
+        app.flush_live().unwrap();
+        app.close_writers().unwrap();
+
+        let files = segment_files(&root.join("bitget/perp/events/ETHUSDT"));
+        let raw = archived_rows(&files[0]);
+        assert_eq!(raw.len(), 5);
+        assert_eq!(raw[1]["eventType"], "Snapshot");
+        assert_eq!(raw[1]["sourceChannel"], "books1");
+        assert_eq!(raw[2]["sourceChannel"], "books50");
+        assert_eq!(raw[2]["previousFinalUpdateId"], 100);
+        assert_eq!(raw[2]["sourceSequence"], 102);
+        assert_eq!(raw[3]["sourceChannel"], "books1");
+
+        let name = "BITGET.ETHUSDTP";
+        let live = captured_envelopes(&payloads, name, 3);
+        let messages = payloads.lock().unwrap();
+        let batch = messages
+            .iter()
+            .map(|bytes| serde_json::from_slice::<JsonValue>(bytes).unwrap())
+            .find(|v| {
+                v["source"]["book_rows"]
+                    .as_array()
+                    .is_some_and(|rows| rows.len() == 3)
+            })
+            .unwrap();
+        let rows = &batch["source"]["book_rows"];
+        assert_eq!(rows[0]["source_channel"], "books1");
+        assert_eq!(rows[1]["source_channel"], "books50");
+        assert_eq!(rows[1]["previous_final_update_id"], 100);
+        assert_eq!(rows[2]["source_channel"], "books1");
+
+        let frames: Vec<_> = messages
+            .iter()
+            .filter(|bytes| {
+                serde_json::from_slice::<JsonValue>(bytes).unwrap()["instrument"] == "ETHUSDTP"
+            })
+            .collect();
+        let mut parser = crate::live_consume::MarketDataParser::default();
+        for index in [0, 1] {
+            assert!(
+                parser
+                    .parse(frames[index])
+                    .unwrap()
+                    .unwrap()
+                    .packet
+                    .is_some()
+            );
+        }
+        // Neither a duplicate nor an older start may clear or rewind the book.
+        for index in [1, 0] {
+            assert!(parser.parse(frames[index]).unwrap().is_none());
+        }
+        let next = parser.parse(frames[2]).unwrap().unwrap().packet.unwrap();
+        assert_eq!(next.updates(), live[2].packet.as_ref().unwrap().updates());
+        drop(messages);
+        assert_eq!(live[1].meta.event_ts_ns, Some((ms * 1_000_000) as u64));
+        let packets = replay_recent(root, name).unwrap();
+        assert_eq!(packets.len(), 3);
+        assert_eq!(packets[1].updates().len(), 1);
+        assert_live_replay_equivalence(
+            InstrumentId::new(name),
+            live,
+            packets,
+            &parity_signals(name),
+        );
+    });
+}
+
+#[test]
+fn recorded_depths_match_live_replay_and_windowed_replay() {
+    use crate::test_env::{
+        assert_live_replay_equivalence, captured_envelopes, parity_signals, replay_recent,
+    };
+    // Consecutive public ETHUSDT frames. Both channels report seq 1172067398836.
+    let frames = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/bitget/ethusdt_depth.jsonl"
+    ))
+    .unwrap();
+    let (url, payloads) = crate::test_env::capturing_nats();
+    let env = [("MARKET_DATA_NATS_URL", Some(url.as_str()))];
+    with_recorder_env::<JsonValue>("bitget_recorded_depths", &[], &env, |root| {
+        let mut app = live_perp_app(root);
+        let now = now_timestamp_ns().unwrap();
+        for (i, frame) in frames.lines().enumerate() {
+            app.handle_text(frame, now + i as i64).unwrap();
+            app.flush_live().unwrap();
+        }
+        app.close_writers().unwrap();
+        let name = "BITGET.ETHUSDTP";
+        let id = InstrumentId::new(name);
+        let live = captured_envelopes(&payloads, name, frames.lines().count())
+            .into_iter()
+            .filter(|e| e.packet.is_some())
+            .collect::<Vec<_>>();
+        let packets = replay_recent(root, name).unwrap();
+        let run = crate::replay::HistoricalReplayRun::new(
+            HistoricalMarketDataReader::new(Some(root.to_owned())).unwrap(),
+            [id.clone()],
+            now as u64,
+            now as u64 + frames.lines().count() as u64,
+        )
+        .unwrap();
+        let chunked = run
+            .load_continuous_feed_windows(8)
+            .unwrap()
+            .flat_map(|window| window.unwrap().into_iter().map(|(_, p)| p))
+            .collect::<Vec<_>>();
+        assert_eq!(packets.len(), chunked.len());
+        for (one, many) in packets.iter().zip(chunked.iter()) {
+            assert_eq!(one.updates(), many.updates());
+        }
+        assert_live_replay_equivalence(id, live, packets, &parity_signals(name));
+    });
+}
+
+#[test]
+fn minute_image_restores_both_depths_after_a_late_join() {
+    let (url, payloads) = crate::test_env::capturing_nats();
+    let env = [("MARKET_DATA_NATS_URL", Some(url.as_str()))];
+    with_recorder_env::<JsonValue>("bitget_depth_seed", &[], &env, |root| {
+        let mut app = live_perp_app(root);
+        let now = now_timestamp_ns().unwrap();
+        let due = now + 3;
+        let recovery = due + 1_000_000;
+        let image = due + 2_000_000;
+        let send = |app: &mut CategoryApp, topic, seq, pseq, bids: JsonValue, recv: i64| {
+            let frame = json!({
+                "action": if pseq == 0 { "snapshot" } else { "update" },
+                "arg": {"instType":"usdt-futures","topic":topic,"symbol":"ETHUSDT"},
+                "data":[{"b":bids,"a":[["101","1"]],"seq":seq,"pseq":pseq,"ts":(recv/1_000_000).to_string()}],
+                "ts":recv/1_000_000
+            });
+            app.handle_text(&frame.to_string(), recv).unwrap();
+            app.flush_live().unwrap();
+        };
+        send(&mut app, "books50", 95, 0, json!([["100", "1"]]), now);
+        send(&mut app, "books1", 102, 0, json!([["100", "3"]]), now + 1);
+        // A gap drops books50 while books1 stays synchronized. Its recovery
+        // arrives after the image deadline but before the next timer tick.
+        send(&mut app, "books50", 97, 96, json!([["100", "2"]]), now + 2);
+        app.markets.get_mut("ETHUSDT").unwrap().next_image_ns = Some(due);
+        send(
+            &mut app,
+            "books50",
+            100,
+            0,
+            json!([["100", "1"], ["99", "2"]]),
+            recovery,
+        );
+        assert_eq!(app.markets["ETHUSDT"].next_image_ns, Some(due));
+        app.write_due_images(image).unwrap();
+        app.flush_live().unwrap();
+        // Deep seq 101 still links to 100, not to the overlay's 102.
+        send(
+            &mut app,
+            "books50",
+            101,
+            100,
+            json!([["99", "4"]]),
+            image + 1,
+        );
+        app.close_writers().unwrap();
+        let name = "BITGET.ETHUSDTP";
+        let published = crate::test_env::captured_envelopes(&payloads, name, 6);
+        // books1 is at 102, even though books50 at 100 is serialized last.
+        assert_eq!(published[4].meta.source_sequence, Some(102));
+        assert_eq!(published[5].meta.source_sequence, Some(101));
+        let reader = HistoricalMarketDataReader::new(Some(root.to_owned())).unwrap();
+        let replay = reader
+            .load_packets(&InstrumentId::new(name), image as u64, image as u64 + 2)
+            .unwrap();
+        assert_eq!(replay.len(), 2);
+        let mut parser = crate::live_consume::MarketDataParser::default();
+        let messages = payloads.lock().unwrap();
+        let joined: Vec<_> = messages
+            .iter()
+            .filter(|bytes| {
+                serde_json::from_slice::<JsonValue>(bytes).unwrap()["instrument"] == "ETHUSDTP"
+            })
+            .skip(3) // Join just before the recovery snapshot.
+            .filter_map(|bytes| parser.parse(bytes).unwrap()?.packet)
+            .collect();
+        assert_eq!(joined.len(), 2);
+        let snapshot = joined[0].updates()[0].as_book_snapshot().unwrap();
+        assert_eq!(snapshot.bids.len(), 2);
+        for (i, packet) in joined.iter().enumerate() {
+            assert_eq!(packet.updates().len(), 1);
+            if i == 0 {
+                // Live keeps the last book receive time so a synthetic image
+                // cannot refresh a stale feed. Avro uses the image write time.
+                assert_eq!(packet.timestamp(), recovery as u64);
+                assert_eq!(replay[i].timestamp(), image as u64);
+                let seed = replay[i].updates()[0].as_book_snapshot().unwrap();
+                assert_eq!(snapshot.bids, seed.bids);
+                assert_eq!(snapshot.asks, seed.asks);
+            } else {
+                assert_eq!(packet.updates()[0].payload, replay[i].updates()[0].payload);
+            }
+            assert_eq!(
+                packet.updates()[0].payload,
+                published[i + 4].packet.as_ref().unwrap().updates()[0].payload
+            );
+        }
     });
 }

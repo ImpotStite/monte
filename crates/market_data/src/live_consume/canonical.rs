@@ -289,7 +289,7 @@ impl<'a> Reader<'a> {
                 }
                 b"source" => {
                     mark_seen(&mut seen, 1 << 12)?;
-                    source = self.opt_source()?;
+                    source = self.opt_source(exchange.as_deref())?;
                 }
                 _ => self.skip_value(0)?,
             }
@@ -318,22 +318,30 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn opt_source(&mut self) -> Option<Option<super::wire::WireSource>> {
+    fn opt_source(&mut self, exchange: Option<&str>) -> Option<Option<super::wire::WireSource>> {
         if self.eat(b"null").is_some() {
             return Some(None);
         }
         self.eat(b"{")?;
         if self.eat(b"}").is_some() {
             return Some(Some(super::wire::WireSource {
+                book_rows: vec![],
                 source_sequence: None,
             }));
         }
+        let mut book_rows = Vec::new();
         let mut seen_seq = false;
         let mut source_sequence = None;
         loop {
             let key = self.string()?;
             self.eat(b":")?;
             match key {
+                b"book_rows" if exchange.is_none_or(|s| s.eq_ignore_ascii_case("BITGET")) => {
+                    let start = self.at;
+                    self.skip_value(0)?;
+                    let raw = &self.bytes[start..self.at];
+                    book_rows = serde_json::from_slice(raw).ok()?;
+                }
                 b"source_sequence" => {
                     if seen_seq {
                         return None;
@@ -355,7 +363,10 @@ impl<'a> Reader<'a> {
                 break;
             }
         }
-        Some(Some(super::wire::WireSource { source_sequence }))
+        Some(Some(super::wire::WireSource {
+            source_sequence,
+            book_rows,
+        }))
     }
 
     fn opt_ascii_string(&mut self) -> Option<Option<String>> {

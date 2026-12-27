@@ -153,11 +153,14 @@ fn check_order(
     market_data: &MarketDataEngine,
     packet: &MarketDataPacket,
     silence: &mut FeedSilence,
+    sequences: &FeedSequences,
+    envelope: Option<FeedEnvelopeRef<'_>>,
 ) -> Result<(), Option<OutOfOrderDrop>> {
-    let feed_is_seeded = market_data
-        .feeds
-        .get(packet.instrument())
-        .is_some_and(monte_feed::Feed::is_valid);
+    let feed = market_data.feeds.get(packet.instrument());
+    if feed.is_some_and(|feed| sequences.bitget_gap_image(packet, envelope, feed)) {
+        return Ok(());
+    }
+    let feed_is_seeded = feed.is_some_and(monte_feed::Feed::is_valid);
     match silence.check_packet_order(packet, feed_is_seeded) {
         PacketOrderDecision::Keep => Ok(()),
         PacketOrderDecision::DropOutOfOrder(report) => Err(report),
@@ -249,7 +252,8 @@ fn commit_filtered_packet(
     {
         market_data.set_feed_gapped(&instrument, sequences.reseeding.contains(&instrument));
     }
-    // Older deltas still apply, but cannot establish post-gap book freshness.
+    // Older deltas and Bitget recovery images can repair levels without
+    // establishing post-gap book freshness.
     if !strictly_older && let (Some(kept), Some(meta)) = (&packet, envelope) {
         sequences.note_packet(kept, meta);
     }
@@ -295,7 +299,7 @@ pub fn prepare_packet_with_stale_override(
     sequences: &mut FeedSequences,
     silence: &mut FeedSilence,
 ) -> PreparePacketOutcome {
-    if let Err(report) = check_order(market_data, &packet, silence) {
+    if let Err(report) = check_order(market_data, &packet, silence, sequences, envelope) {
         return PreparePacketOutcome::DroppedOutOfOrder(report);
     }
     let age_change = apply_age(
@@ -339,7 +343,7 @@ pub fn prepare_deferred_preview(
     sequences: &mut FeedSequences,
     silence: &mut FeedSilence,
 ) -> PrepareDeferredOutcome {
-    if let Err(report) = check_order(market_data, preview, silence) {
+    if let Err(report) = check_order(market_data, preview, silence, sequences, envelope) {
         return PrepareDeferredOutcome::DroppedOutOfOrder(report);
     }
     // Applied first because the filter below depends on whether the feed would

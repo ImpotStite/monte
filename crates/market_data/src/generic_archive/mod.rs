@@ -10,7 +10,7 @@
 //! `MARKET_DATA_SEGMENT_SPOOL`, and exit with an error if the NATS connection
 //! drops or an archive write fails (fail-fast recorder semantics).
 
-use crate::live_consume::{NatsClient, parse_unscaled_market_data_envelope};
+use crate::live_consume::NatsClient;
 use crate::recorder_common::{ShutdownSignal, now_timestamp_ns};
 use anyhow::{Context, Result};
 use dotenvy::dotenv;
@@ -87,6 +87,7 @@ pub fn run_archiver_loop(config: &ArchiverConfig, stop: &AtomicBool) -> Result<(
     );
 
     let mut last_expiry_check = Instant::now();
+    let mut parser = crate::live_consume::MarketDataParser::default();
     let loop_result = loop {
         if stop.load(Ordering::Acquire) {
             break Ok(());
@@ -94,7 +95,7 @@ pub fn run_archiver_loop(config: &ArchiverConfig, stop: &AtomicBool) -> Result<(
         match client.next_message_timeout(IDLE_POLL_TIMEOUT) {
             Ok(Some(message)) => {
                 let wall_now_ns = now_timestamp_ns()?;
-                match parse_unscaled_market_data_envelope(&message.payload) {
+                match parser.parse_unscaled(&message.payload) {
                     Ok(Some(parsed)) => {
                         if let Some(packet) = &parsed.packet {
                             match writers.write_packet(&parsed.meta, packet, wall_now_ns) {

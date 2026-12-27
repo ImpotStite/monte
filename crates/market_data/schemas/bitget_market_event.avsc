@@ -31,6 +31,12 @@
       "doc": "Bitget pseq on the source book message, when present."
     },
     {
+      "name": "bookMode",
+      "type": ["null", "string"],
+      "default": null,
+      "doc": "Raw depth row (start or feed), disconnect (reset), or per-depth minute image (image_start, image_part, image_end or image_only). Absent on legacy merged rows and trades."
+    },
+    {
       "name": "sourceChannel",
       "type": ["null", "string"],
       "default": null,

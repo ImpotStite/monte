@@ -6,7 +6,7 @@ use monte_core::InstrumentId;
 use monte_engine::MarketDataEngine;
 use monte_market_data::instrument_list::{instrument_list_subjects, instruments_in_list};
 use monte_market_data::live_consume::{
-    NatsClient, PermissionDenials, PermissionsViolation, parse_market_data_envelope,
+    NatsClient, PermissionDenials, PermissionsViolation,
 };
 use monte_signals::{SignalGraph, SignalRegistry};
 use anyhow::Result;
@@ -174,6 +174,7 @@ pub(crate) fn run_nats_once(config: &ViewerConfig, shared: &SharedState) -> Resu
     let mut last_check = std::time::Instant::now() - Duration::from_secs(1);
     shared.set_subjects(Vec::new());
     shared.set_connection("connected", "waiting for open ladders");
+    let mut parser = monte_market_data::live_consume::MarketDataParser::default();
     loop {
         if last_check.elapsed() >= Duration::from_millis(100) {
             last_check = std::time::Instant::now();
@@ -277,7 +278,7 @@ pub(crate) fn run_nats_once(config: &ViewerConfig, shared: &SharedState) -> Resu
         {
             continue;
         }
-        match parse_market_data_envelope(&message.payload) {
+        match parser.parse(&message.payload) {
             Ok(Some(envelope)) => {
                 if let Some(engine) = engines.get_mut(envelope.meta.instrument.as_str()) {
                     if let Some(applied) = apply_envelope(envelope, engine, config.book_depth)? {

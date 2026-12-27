@@ -740,12 +740,13 @@ pub(crate) fn assert_recorder_stops<F>(
 pub(crate) fn decoded_envelopes(
     payloads: &Mutex<Vec<Vec<u8>>>,
 ) -> Vec<crate::live_consume::ParsedEnvelope> {
+    let mut parser = crate::live_consume::MarketDataParser::default();
     payloads
         .lock()
         .unwrap()
         .iter()
         .filter_map(|raw| {
-            crate::live_consume::parse_market_data_envelope(raw).expect("decode live envelope")
+            parser.parse(raw).expect("decode live envelope")
         })
         .collect()
 }

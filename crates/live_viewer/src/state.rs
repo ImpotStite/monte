@@ -194,6 +194,9 @@ impl SharedState {
         state.status.connection = "connected".to_owned();
         state.status.message = "receiving market data".to_owned();
         state.status.updated_unix_ms = unix_time_ms();
+        for instrument in update.cleared_books {
+            state.books.remove(&instrument);
+        }
         for book in update.books {
             state.books.insert(book.instrument.clone(), book);
         }
@@ -579,6 +582,7 @@ pub(crate) struct StrategyLogUpdate {
 pub(crate) struct AppliedEnvelope {
     pub(crate) feeds: Vec<ViewerFeed>,
     pub(crate) books: Vec<ViewerBook>,
+    pub(crate) cleared_books: Vec<String>,
     pub(crate) trades: Vec<LadderTrade>,
 }
 

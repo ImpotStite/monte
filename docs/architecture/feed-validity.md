@@ -389,6 +389,10 @@ Recovery:
 - Repeated, regressing or missing publisher sequences cannot satisfy the
   book requirement. Neither can strictly older off-chain packets. Equal
   timestamps are fine when the publisher sequence advances.
+- A Bitget minute image arriving on the gap envelope can repair the book
+  even if a trade has a newer timestamp. The image must be at least as
+  recent as the last book update. An image older than the trade leaves
+  the feed on hold until a qualifying book update arrives and the timer expires.
 - The live loop wakes at expiry if the book requirement is satisfied or
   the feed is scalar-only. Otherwise it waits for a qualifying update.
   [Staleness](#stale) independently keeps a feed invalid.

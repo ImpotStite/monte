@@ -20,6 +20,8 @@ use std::fmt;
 
 #[derive(Deserialize)]
 pub(super) struct WireSource {
+    #[serde(default)]
+    pub book_rows: Vec<super::bitget::BookRow>,
     #[serde(default, deserialize_with = "opt_non_negative_u64")]
     pub source_sequence: Option<u64>,
 }

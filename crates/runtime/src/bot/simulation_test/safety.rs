@@ -26,6 +26,7 @@ pub(super) struct SafetyMonitor {
 }
 
 struct ProcessSafety {
+    parser: monte_market_data::live_consume::MarketDataParser,
     process: usize,
     delivered_position: f64,
     submitted_after_snapshot: bool,
@@ -159,6 +160,7 @@ impl SafetyMonitor {
             .map(|instrument| (instrument.clone(), FeedValidity::new(instrument)))
             .collect();
         self.process = Some(ProcessSafety {
+            parser: Default::default(),
             process,
             delivered_position: starting_position,
             submitted_after_snapshot: false,
@@ -173,7 +175,7 @@ impl SafetyMonitor {
         let Some(proc_state) = self.process.as_mut() else {
             return;
         };
-        let Ok(Some(envelope)) = parse_market_data_envelope(&message.payload) else {
+        let Ok(Some(envelope)) = proc_state.parser.parse(&message.payload) else {
             return;
         };
         if let Some(feed) = proc_state.feeds.get_mut(&envelope.meta.instrument) {

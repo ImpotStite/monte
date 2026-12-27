@@ -16,8 +16,10 @@ use monte_execution::{
 };
 #[cfg(test)]
 use monte_market_data::live_consume::market_data_subject_for_instrument;
+#[cfg(test)]
+use monte_market_data::live_consume::parse_market_data_envelope;
 use monte_market_data::live_consume::{
-    EnvelopeMeta, NatsClient, NatsMessage, ParsedEnvelope, parse_market_data_envelope,
+    EnvelopeMeta, NatsClient, NatsMessage, ParsedEnvelope,
 };
 #[cfg(test)]
 use monte_market_data::nats_auth::{parse_nats_url, redact_nats_url};
@@ -402,6 +404,7 @@ fn run_shadow_live_loop(
     settings: &ShadowLiveSettings,
     stats: &mut ShadowLiveStats,
 ) -> Result<String, CliError> {
+    let mut parser = monte_market_data::live_consume::MarketDataParser::default();
     loop {
         drain_shadow_controls(runtime, comms, stats)?;
         runtime.log_mode_changes(now_timestamp_ns());
@@ -445,7 +448,7 @@ fn run_shadow_live_loop(
         );
         stats.messages += 1;
 
-        match parse_market_data_envelope(&message.payload) {
+        match parser.parse(&message.payload) {
             Ok(Some(envelope)) => {
                 stats.record_meta(&envelope.meta);
                 stats
