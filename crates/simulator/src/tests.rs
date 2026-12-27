@@ -483,6 +483,27 @@ fn on_venue_time_every_response_reaches_the_strategy_after_the_response_latency(
 }
 
 #[test]
+fn a_fill_is_counted_once_the_strategy_receives_it() {
+    let instrument = InstrumentId::from("KURU1.MONUSDC");
+    let config = OrderBookExchangeSimulatorConfig::new(0, 0);
+    for config in [config.on_venue_time(3), config.with_fill_delta_vs_md_ms(3)] {
+        let mut simulator = OrderBookExchangeSimulator::new(instrument.clone(), config);
+        simulator
+            .submit_order(1, GenericOrder::new("local-1", Side::Sell, 101.0, 10.0))
+            .unwrap();
+        simulator.on_trade_update(
+            &instrument,
+            &TradeUpdate::new(10, Side::Buy, 101.0, 10.0),
+        );
+        for (timestamp, fills) in [(3_000_009, 0), (3_000_010, 1)] {
+            simulator.advance_to(timestamp);
+            simulator.poll_events_until(timestamp);
+            assert_eq!(simulator.fill_count(), fills);
+        }
+    }
+}
+
+#[test]
 fn a_metered_instrument_pays_gas_for_its_own_requests_in_each_batch() {
     let kuru = InstrumentId::from("KURU1.MONUSDC");
     let mut simulator = MultiInstrumentOrderBookExchangeSimulator::new(vec![

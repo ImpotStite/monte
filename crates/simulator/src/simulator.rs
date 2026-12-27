@@ -341,8 +341,16 @@ impl OrderBookExchangeSimulator {
         self.submitted_order_count
     }
 
+    /// Fills the strategy has received. One can still be on its way to the
+    /// strategy when a run ends.
     pub fn fill_count(&self) -> usize {
-        self.fill_count
+        let on_the_way = self
+            .events
+            .iter()
+            .chain(self.pending_order_events.iter().map(|pending| &pending.queued))
+            .filter(|queued| matches!(queued.event, OrderEvent::Filled { .. }))
+            .count();
+        self.fill_count - on_the_way
     }
 
     pub fn submit_generic(
