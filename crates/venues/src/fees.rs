@@ -170,7 +170,9 @@ fn clmm_pool_fees(symbol: &str) -> Option<FeeBps> {
         return None;
     }
     let fee_bps = f64::from(pips) / 100.0;
-    FeeBps::new(-fee_bps, fee_bps).ok()
+    FeeBps::new(-fee_bps, fee_bps)
+        .ok()
+        .map(FeeBps::with_pool_input_fee)
 }
 
 /// Tier 0 (hyperliquid.gitbook.io/hyperliquid-docs/trading/fees), 2026-11.

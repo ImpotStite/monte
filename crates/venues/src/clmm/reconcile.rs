@@ -38,9 +38,8 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
 
         for ev in decoded {
             let tick = match ev {
-                ExecutorEvent::PoolSwapTick { tick } | ExecutorEvent::SwapExecuted { tick, .. } => {
-                    tick
-                }
+                ExecutorEvent::PoolSwapTick { tick, .. }
+                | ExecutorEvent::SwapExecuted { tick, .. } => tick,
                 _ => continue,
             };
             self.trigger_auto_burns(tick);
@@ -49,6 +48,10 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
     }
 
     fn trigger_auto_burns(&mut self, pool_tick: i32) {
+        // A failed venue sends nothing more.
+        if self.health.is_some() {
+            return;
+        }
         let crossed: Vec<(InternalOrderId, u64)> = self
             .orders
             .iter()
@@ -173,6 +176,7 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
                 let cloid = order.cloid;
                 let side = order.side;
                 let order_qty = order.quantity;
+                let limit = order.price;
                 order.live = false;
                 let Some((a0, a1)) = decoded.iter().find_map(|e| match e {
                     ExecutorEvent::SwapExecuted {
@@ -205,7 +209,14 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
                         raw_to_human(a1.unsigned_abs(), self.params.quote_decimals),
                     )
                 };
-                if base > QTY_EPSILON && quote > QTY_EPSILON {
+                // An older executor may settle a one-sided swap. Stop
+                // trading rather than recording a debit as an expiration.
+                if (a0 < 0 && a1 <= 0) || (a1 < 0 && a0 <= 0) {
+                    return Err(ExecutionError::new(format!(
+                        "swap {tx_hash} debited input without output ({a0}, {a1}), reconcile balances"
+                    )));
+                }
+                if base > 0.0 && quote > 0.0 {
                     let raw_base = if self.params.inverted { a1 } else { a0 }.unsigned_abs();
                     let raw_order = human_to_raw(order_qty, self.params.named_base_decimals())
                         .map_err(ExecutionError::new)?;
@@ -215,13 +226,41 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
                     let fully_filled = raw_base >= raw_order - raw_order / 1_000_000_000
                         || order_qty - base <= fill_slack(order_qty);
                     let reported_base = base.min(order_qty);
-                    let fee_rate = f64::from(self.params.fee_pips)
-                        / f64::from(crate::univ4::PIPS_DENOMINATOR);
-                    let gross_price = quote / reported_base;
-                    let pre_fee_price = match side {
-                        Side::Buy => gross_price * (1.0 - fee_rate),
-                        Side::Sell => gross_price / (1.0 - fee_rate),
+                    // Each executor swap targets one pool. Prefer its Swap
+                    // event over slot0 at startup if the protocol fee changed.
+                    let fee_pips = decoded
+                        .iter()
+                        .find_map(|event| match event {
+                            ExecutorEvent::PoolSwapTick {
+                                fee_pips: Some(pips),
+                                ..
+                            } => Some(*pips),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| self.params.taker_fee_pips(side));
+                    let (input, output) = if self.params.zero_for_one(side) {
+                        (a0.unsigned_abs(), a1.unsigned_abs())
+                    } else {
+                        (a1.unsigned_abs(), a0.unsigned_abs())
                     };
+                    let no_net_input = || ExecutionError::new("swap has no net input");
+                    let net_input =
+                        super::math::net_swap_input(input, fee_pips).ok_or_else(no_net_input)?;
+                    let pre_fee_price = super::math::pre_fee_swap_price(
+                        side,
+                        quote / reported_base,
+                        input,
+                        fee_pips,
+                    )
+                    .ok_or_else(no_net_input)?;
+                    // Whatever this moves out of the price goes into the fee.
+                    let pre_fee_price = super::math::undo_dust_rounding(
+                        side,
+                        pre_fee_price,
+                        limit,
+                        net_input,
+                        output,
+                    );
                     let fee_quote = (quote - pre_fee_price * reported_base).abs();
                     let fill_id = self.next_fill_id(&tx_hash);
                     out.push(OrderEvent::Filled {

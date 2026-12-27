@@ -24,7 +24,7 @@
       "iterations_max": 5,
       "baseline_edge_bps": 10.0,
       "prop_skew_entry": 0,
-      "prop_skew_exit": 5.0
+      "prop_skew_exit": 10.0
     }
   ],
   "signals": [

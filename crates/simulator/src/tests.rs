@@ -4467,17 +4467,245 @@ fn replaced_order_uses_unified_order_sequence_for_same_price_queue_priority() {
 }
 
 #[test]
-fn clmm_ioc_degrosses_fee_and_resting_limit_fills_without_queue_ahead() {
+fn clmm_post_only_uses_the_snapped_edge_on_submit_and_replace() {
+    use monte_feed::{BookCurves, ClmmGrid, CurveRange, LevelCurve};
+    for inverted in [false, true] {
+        for side in [Side::Buy, Side::Sell] {
+            let instrument = "UNIV4.143.MONUSDC_500";
+            let mut sim = level_simulator(instrument);
+            let price = |tick: f64| libm::pow(1.0001, if inverted { -tick } else { tick });
+            let below = (side == Side::Buy) ^ inverted;
+            let spot = price(0.25);
+            let bid = price(if inverted { 1.0 } else { 0.0 });
+            let ask = price(if inverted { 0.0 } else { 1.0 });
+            let level = |far| {
+                let mut curve = CurveRange::new(spot, far);
+                curve.grid = Some(ClmmGrid {
+                    tick: 0,
+                    tick_spacing: 10,
+                    inverted,
+                    token0_decimals: 6,
+                    token1_decimals: 6,
+                });
+                LevelCurve { price: far, curve }
+            };
+            sim.on_book_snapshot(
+                &BookSnapshot::new(
+                    1,
+                    instrument,
+                    [monte_core::BookLevel::new(bid, 10.0)],
+                    [monte_core::BookLevel::new(ask, 10.0)],
+                )
+                .with_curves(BookCurves {
+                    bids: vec![level(bid)],
+                    asks: vec![level(ask)],
+                }),
+            );
+            // IOC-executable limits inside the tick snap to passive edges.
+            let mut maker = post_only_bid("parent", 2, price(if below { 0.75 } else { 0.15 }));
+            maker.instrument = instrument.into();
+            maker.side = side;
+            sim.submit(maker).unwrap();
+            sim.advance_to(2);
+            assert!(matches!(
+                sim.poll_order_events().as_slice(),
+                [OrderEvent::Accepted { .. }]
+            ));
+
+            let mut replace = replace_on(
+                instrument,
+                3,
+                "parent",
+                "child",
+                price(if below { 0.8 } else { 0.1 }),
+            );
+            replace.cancel.side = side;
+            replace.submit.side = side;
+            sim.replace(replace).unwrap();
+            sim.advance_to(3);
+            assert!(matches!(
+                sim.poll_order_events().as_slice(),
+                [
+                    OrderEvent::CancelAccepted { .. },
+                    OrderEvent::Accepted { .. }
+                ]
+            ));
+
+            // A lower edge at currentTick crosses. An upper edge there rests.
+            let mut crossed = post_only_bid("cross", 4, price(if below { 10.5 } else { 0.0 }));
+            crossed.instrument = instrument.into();
+            crossed.side = side;
+            sim.submit(crossed).unwrap();
+            sim.advance_to(4);
+            assert!(matches!(
+                sim.poll_order_events().as_slice(),
+                [OrderEvent::Rejected {
+                    reason: monte_execution::RejectReason::PostOnlyWouldCross(_),
+                    ..
+                }]
+            ));
+        }
+    }
+}
+
+#[test]
+fn clmm_fee_changes_preserve_net_bid_depletion_on_images_and_deltas() {
+    use monte_feed::{BookCurves, CurveRange, LevelCurve};
+    let instrument = "UNIV4.143.MONUSDC_500";
+    let image = |timestamp, quantity, pips| {
+        let mut curve = CurveRange::new(100.0, 99.0);
+        curve.swap_fee_pips = Some(pips);
+        BookSnapshot::new(
+            timestamp,
+            instrument,
+            [monte_core::BookLevel::new(99.0, quantity)],
+            Vec::<FeedBookLevel>::new(),
+        )
+        .with_curves(BookCurves {
+            bids: vec![LevelCurve { price: 99.0, curve }],
+            asks: vec![],
+        })
+    };
+    for delta in [true, false] {
+        for first in [100.0, 60.0] {
+            let mut sim = level_simulator(instrument);
+            sim.on_book_snapshot(&image(1, 100.0, 500));
+            let sell = |sim: &mut OrderBookExchangeSimulator, timestamp, quantity| {
+                sim.submit(SubmitOrderRequest {
+                    timestamp,
+                    quantity,
+                    price: 99.0,
+                    time_in_force: TimeInForce::Ioc,
+                    order_type: OrderType::Ioc,
+                    ..submit_request(format!("sell-{timestamp}"), instrument, Side::Sell)
+                })
+                .unwrap();
+                sim.advance_to(timestamp);
+                sim.poll_order_events()
+                    .into_iter()
+                    .map(|e| match e {
+                        OrderEvent::Filled { quantity, .. } => quantity,
+                        _ => 0.0,
+                    })
+                    .sum::<f64>()
+            };
+            assert_eq!(sell(&mut sim, 2, first), first);
+            let gross = 99.95 / 0.999;
+            let update = image(3, gross, 1000);
+            if delta {
+                let curve = update.curves.unwrap().bids[0].curve;
+                sim.on_market_data_update(&MarketDataUpdate::multi_level_book_update(
+                    instrument,
+                    MultiLevelBookUpdate::new(
+                        3,
+                        vec![
+                            BookUpdate::new(3, Side::Buy, 99.0, 100.0, gross)
+                                .with_curve(Some(curve)),
+                        ],
+                    ),
+                ));
+            } else {
+                sim.on_book_snapshot(&update);
+            }
+            let second = sell(&mut sim, 4, 200.0);
+            assert!((first * 0.9995 + second * 0.999 - 99.95).abs() < 1e-10);
+        }
+    }
+}
+
+#[test]
+fn clmm_iocs_walk_the_curve_to_an_inside_tick_limit_and_pay_directional_fees_once() {
+    use monte_feed::{BookCurves, CurveRange, LevelCurve};
+    let instrument = "UNIV4.143.MONUSDC_3000";
+    let fees = monte_execution::FeeBps::new(-30.0, 30.0)
+        .unwrap()
+        .with_pool_input_fee();
+    let mut simulator = OrderBookExchangeSimulator::new(
+        instrument,
+        OrderBookExchangeSimulatorConfig::new(0, 0).with_fees(fees),
+    );
+    let level = |near, price, pips| {
+        let mut curve = CurveRange::new(near, price);
+        curve.swap_fee_pips = Some(pips);
+        LevelCurve { price, curve }
+    };
+    simulator.on_book_snapshot(
+        &BookSnapshot::new(
+            1,
+            instrument,
+            [monte_core::BookLevel::new(99.0, 10.0)],
+            [
+                monte_core::BookLevel::new(101.0, 10.0),
+                monte_core::BookLevel::new(102.0, 10.0),
+            ],
+        )
+        .with_curves(BookCurves {
+            bids: vec![level(100.0, 99.0, 3125)],
+            asks: vec![level(100.0, 101.0, 3499), level(101.0, 102.0, 3499)],
+        }),
+    );
+    for (timestamp, side, limit, expected) in [
+        (2, Side::Buy, 101.5_f64, 2),
+        (3, Side::Buy, 101.5, 0),
+        (4, Side::Sell, 99.0, 1),
+    ] {
+        simulator
+            .submit(SubmitOrderRequest {
+                timestamp,
+                internal_order_id: InternalOrderId::from(format!("ioc-{timestamp}")),
+                actor_id: ActorId::from("Aggressor:a1"),
+                instrument: InstrumentId::from(instrument),
+                side,
+                order_type: OrderType::Ioc,
+                time_in_force: TimeInForce::Ioc,
+                price: limit,
+                quantity: 30.0,
+                post_only: false,
+                reference_price: None,
+            })
+            .unwrap();
+        simulator.advance_to(timestamp);
+        let fills: Vec<_> = simulator
+            .poll_order_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                OrderEvent::Filled {
+                    price,
+                    quantity,
+                    fee_quote,
+                    ..
+                } => Some((price, quantity, fee_quote)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fills.len(), expected, "{fills:?}");
+        for (i, (price, qty, fee)) in fills.into_iter().enumerate() {
+            let (near, far, rate) = match (side, i) {
+                (Side::Buy, 0) => (100.0, 101.0, 3499.0 / 996501.0),
+                (Side::Buy, _) => (101.0, limit, 3499.0 / 996501.0),
+                (Side::Sell, _) => (100.0, 99.0, 0.003125),
+            };
+            assert!((price - (near * far).sqrt()).abs() < 1e-10);
+            if i == 0 {
+                assert_eq!(qty, 10.0);
+            } else {
+                assert!((5.0..5.1).contains(&qty));
+            }
+            assert!((fee - price * qty * rate).abs() < 1e-10);
+        }
+    }
+}
+
+#[test]
+fn clmm_ioc_separates_fee_and_resting_limit_fills_without_queue_ahead() {
     let instrument = "UNIV4.143.MONUSDC_500";
     let mut simulator = OrderBookExchangeSimulator::new(
         instrument,
         OrderBookExchangeSimulatorConfig::new(0, 0)
             .with_fees(monte_execution::FeeBps::new(-5.0, 5.0).unwrap()),
     );
-    // Book levels on UNIV4 are drawn net of the 5 bps fee:
-    // Ask at 100.0 / (1 - 0.0005), Bid at 99.0 * (1 - 0.0005)
-    let ask_price = 100.0 / (1.0 - 0.0005);
-    let bid_price = 99.0 * (1.0 - 0.0005);
+    let ask_price = 100.0;
+    let bid_price = 99.0;
     simulator.on_book_snapshot(&BookSnapshot {
         instrument: InstrumentId::from(instrument),
         timestamp: 1,
@@ -4486,7 +4714,6 @@ fn clmm_ioc_degrosses_fee_and_resting_limit_fills_without_queue_ahead() {
         curves: None,
     });
 
-    // IOC buy should de-gross ask_price back to 100.0 and charge +5 bps fee_quote.
     let ioc = InternalOrderId::from("clmm-ioc-1");
     simulator
         .submit(SubmitOrderRequest {
@@ -4519,8 +4746,6 @@ fn clmm_ioc_degrosses_fee_and_resting_limit_fills_without_queue_ahead() {
     assert!((qty - 10.0).abs() < 1e-9);
     assert!((fee - 0.5).abs() < 1e-6, "5 bps on $1000 = $0.50, got {fee}");
 
-    // A post-only buy at pre-fee 100.0 (the de-grossed ask) must be rejected
-    // even though 100.0 < fee-inclusive ask_price.
     let crossed = InternalOrderId::from("clmm-lim-crossed");
     simulator
         .submit(SubmitOrderRequest {
@@ -4552,7 +4777,7 @@ fn clmm_ioc_degrosses_fee_and_resting_limit_fills_without_queue_ahead() {
     );
 
     // Resting post-only buy at pre-fee 99.0 joins with zero FIFO queue ahead
-    // and fills on a sell swap at fee-inclusive bid_price (99.0 * (1 - 0.0005)),
+    // and fills on a sell swap at the displayed bid,
     // booking price=99.0 and fee_quote=-5 bps (no double-counting).
     let lim = InternalOrderId::from("clmm-lim-1");
     simulator

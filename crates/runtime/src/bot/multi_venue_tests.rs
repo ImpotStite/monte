@@ -780,6 +780,7 @@ fn worker_venue_runs_shutdown_sweep_when_cancels_outlast_grace() {
         base_decimals: 18,
         quote_decimals: 6,
         fee_pips: 500,
+        protocol_fee: 0,
         tick_spacing: 10,
         range_tick_spacings: 1,
         inverted: false,

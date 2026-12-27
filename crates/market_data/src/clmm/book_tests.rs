@@ -1,7 +1,10 @@
 use super::*;
 use crate::clmm::{ClmmMarket, Fees};
+use monte_core::{ActorId, InternalOrderId, OrderType, TimeInForce};
 use monte_engine::{LevelUpdate, MarketDataUpdatePayload};
+use monte_execution::{ExecutionVenue, Gateway, OrderEvent, SubmitOrderRequest};
 use monte_feed::CurveRange;
+use monte_simulator::{OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig};
 use num_bigint::BigUint;
 
 /// MON/USDC 0.05% on Uniswap v4, as resolved on mainnet.
@@ -11,6 +14,7 @@ pub(crate) fn mon_usdc() -> ClmmMarket {
         base_decimals: 18,
         quote_decimals: 6,
         fees: Fees::Univ4 { lp_fee: 500 },
+        tick_spacing: 10,
         inverted: false,
     }
 }
@@ -57,6 +61,7 @@ fn book() -> PoolBook {
 
 fn swap_to(tick: i32, amount0: i128, amount1: i128) -> PoolChange {
     PoolChange::Swap {
+        fee_pips: None,
         amount0,
         amount1,
         sqrt_price_x96: price_in(tick),
@@ -91,10 +96,8 @@ fn the_book_shows_each_tick_within_its_depth() {
     assert_eq!(*book.asks().keys().next_back().unwrap(), TICK + 500);
 }
 
-/// The best bid and ask are the pool's price less and plus its fee, to
-/// within the basis point of the tick the price is in.
 #[test]
-fn the_touch_is_the_price_net_of_the_fee() {
+fn the_touch_straddles_the_pool_price() {
     let book = book();
     let pool_price = sqrt_price(&book.pool().sqrt_price_x96).powi(2) * 1e12;
     let bid = best(book.bids(), Side::Buy);
@@ -102,8 +105,8 @@ fn the_touch_is_the_price_net_of_the_fee() {
     assert!(bid.price < ask.price);
     let bps = |price: f64| (price / pool_price - 1.0) * 1e4;
     // Fee 5 bps; the price is a quarter of the way into a 1 bp tick.
-    assert!((-5.3..-5.2).contains(&bps(bid.price)), "{}", bps(bid.price));
-    assert!((5.7..5.8).contains(&bps(ask.price)), "{}", bps(ask.price));
+    assert!((-0.3..-0.2).contains(&bps(bid.price)), "{}", bps(bid.price));
+    assert!((0.7..0.8).contains(&bps(ask.price)), "{}", bps(ask.price));
 }
 
 /// What the asks add up to is what the pool sells moving its price over
@@ -155,7 +158,7 @@ fn a_swap_within_a_tick_changes_its_two_levels() {
     let trade = updates[0].as_trade_update().unwrap();
     assert_eq!(trade.side, Side::Buy);
     assert_eq!(trade.size, 1_000.0);
-    assert!((trade.price - 0.0091).abs() < 1e-12);
+    assert!((trade.price - 0.0091 * 0.9995).abs() < 1e-12);
     let changes = level_changes(&updates);
     assert_eq!(changes.len(), 2, "{changes:?}");
     assert_eq!(changes[0].side, Side::Buy);
@@ -206,7 +209,7 @@ fn a_sell_prints_a_sell() {
         .unwrap();
     let trade = updates[0].as_trade_update().unwrap();
     assert_eq!((trade.side, trade.size), (Side::Sell, 2.0));
-    assert!((trade.price - 0.009).abs() < 1e-12);
+    assert!((trade.price - 0.009 / 0.9995).abs() < 1e-12);
 }
 
 #[test]
@@ -241,16 +244,16 @@ fn liquidity_outside_the_depth_changes_nothing_shown() {
     assert_eq!(book.pool().net.len(), 4);
 }
 
-/// A protocol fee moves every level's price, so each is emptied at its old
-/// price and filled at its new one.
 #[test]
-fn a_protocol_fee_reprices_every_level() {
+fn protocol_fees_change_directional_costs_without_moving_prices() {
     let mut book = book();
     let before = best(book.bids(), Side::Buy).price;
-    let event = PoolChange::ProtocolFee((100 << 12) | 100);
+    let event = PoolChange::ProtocolFee((250 << 12) | 125);
     let changes = level_changes(&book.apply(&event, &ctx(1, 0)).unwrap());
-    assert_eq!(changes.len(), 4 * 501);
-    assert!(best(book.bids(), Side::Buy).price < before);
+    assert_eq!(changes.len(), 2 * 501);
+    assert_eq!(best(book.bids(), Side::Buy).price, before);
+    assert_eq!(best(book.bids(), Side::Buy).curve.swap_fee_pips, Some(625));
+    assert_eq!(best(book.asks(), Side::Sell).curve.swap_fee_pips, Some(750));
 }
 
 #[test]
@@ -343,7 +346,7 @@ fn the_touch_starts_at_the_pools_price() {
 }
 
 /// Walking the levels' curve ranges prices a buy across several ticks as
-/// the pool would: `L * (sqrt(end) - sqrt(start))`, grossed up by the fee.
+/// the pool would: `L * (sqrt(end) - sqrt(start))` before fees.
 #[test]
 fn curve_ranges_price_a_buy_exactly() {
     let book = book();
@@ -367,7 +370,7 @@ fn curve_ranges_price_a_buy_exactly() {
     // quantity / L, and the quote in is L times the change in sqrt(price).
     let start = sqrt_price(&book.pool().sqrt_price_x96);
     let end = 1.0 / (1.0 / start - quantity * 1e18 / L as f64);
-    let exact = L as f64 * (end - start) / 1e6 / 0.9995;
+    let exact = L as f64 * (end - start) / 1e6;
     assert!((walked / exact - 1.0).abs() < 1e-9, "{walked} {exact}");
     // The book's prices alone overstate it.
     let flat: f64 = asks[..3]
@@ -382,6 +385,7 @@ fn curve_ranges_price_a_buy_exactly() {
 fn a_swap_to_min_tick_does_not_panic() {
     let mut book = book();
     let event = PoolChange::Swap {
+        fee_pips: None,
         amount0: -1,
         amount1: 1,
         sqrt_price_x96: sqrt_price_x96_at_tick(MIN_TICK),
@@ -411,6 +415,7 @@ fn a_swap_to_min_tick_does_not_panic() {
 fn a_swap_to_max_tick_minus_one_does_not_panic() {
     let mut book = book();
     let event = PoolChange::Swap {
+        fee_pips: None,
         amount0: 1,
         amount1: -1,
         sqrt_price_x96: price_in(MAX_TICK - 1),
@@ -474,7 +479,7 @@ fn inverted_levels_hold_the_currency1_the_pool_trades() {
 
 /// Walking the inverted asks' curve ranges prices a buy of `currency1` as
 /// the pool would: base out moves sqrt(price) down by `quantity / L`, and
-/// the `currency0` in is `L * (1/end - 1/start)`, grossed up by the fee.
+/// the `currency0` in is `L * (1/end - 1/start)` before fees.
 #[test]
 fn inverted_curve_ranges_price_a_buy_exactly() {
     let book = inverted_book();
@@ -496,7 +501,7 @@ fn inverted_curve_ranges_price_a_buy_exactly() {
     }
     let start = sqrt_price(&book.pool().sqrt_price_x96);
     let end = start - quantity * 1e6 / L as f64;
-    let exact = L as f64 * (1.0 / end - 1.0 / start) / 1e18 / 0.9995;
+    let exact = L as f64 * (1.0 / end - 1.0 / start) / 1e18;
     assert!((walked / exact - 1.0).abs() < 1e-8, "{walked} {exact}");
 }
 
@@ -573,7 +578,7 @@ fn an_inverted_swap_prints_in_currency1() {
     let trade = updates[0].as_trade_update().unwrap();
     assert_eq!((trade.side, trade.size), (Side::Sell, 9.1));
     assert!(
-        (trade.price / (1_000.0 / 9.1) - 1.0).abs() < 1e-12,
+        (trade.price / (1_000.0 / 9.1 / 0.9995) - 1.0).abs() < 1e-12,
         "{}",
         trade.price
     );
@@ -587,7 +592,7 @@ fn an_inverted_swap_prints_in_currency1() {
     let trade = updates[0].as_trade_update().unwrap();
     assert_eq!((trade.side, trade.size), (Side::Buy, 0.018));
     assert!(
-        (trade.price / (2.0 / 0.018) - 1.0).abs() < 1e-12,
+        (trade.price / (2.0 / 0.018 * 0.9995) - 1.0).abs() < 1e-12,
         "{}",
         trade.price
     );
@@ -699,4 +704,96 @@ fn slipstream_dynamic_fee_reprices_book_when_updated() {
     straight.pool.net.insert(corrupt_tick, -(L as i128) * 10);
     assert!(straight.set_dynamic_fee_pips(Some(2_000), 202, 12).is_err());
     assert_eq!(straight.pool.dynamic_fee_pips, Some(500));
+}
+
+/// An order fills at its range's edge as soon as the pool enters the tick
+/// beyond it, from the book or a print, whatever limit it was snapped from. The
+/// simulator and the book must price the edge to the same bit: one rounding
+/// step apart, the order waits a tick.
+#[test]
+fn a_resting_order_fills_at_its_edge_when_the_pool_enters_the_next_tick() {
+    // How far inside the edge the limit was submitted, up to three ticks.
+    for (offset, print) in [(0.0, false), (3e-4, false), (0.0, true), (3e-4, true)] {
+        for inverted in [false, true] {
+            for edge in (-323_400..=-322_600).step_by(10) {
+                for rises in [true, false] {
+                    assert_fills_at_edge(offset, print, inverted, edge, rises);
+                }
+            }
+        }
+    }
+}
+
+fn assert_fills_at_edge(offset: f64, print: bool, inverted: bool, edge: i32, rises: bool) {
+    // The order rests across the edge from the pool.
+    let (from, to) = match (rises, print) {
+        (true, false) => (edge - 5, edge),
+        (false, false) => (edge + 5, edge - 1),
+        (true, true) => (edge - 5, edge + 5),
+        (false, true) => (edge + 5, edge - 5),
+    };
+    let mut market = mon_usdc();
+    market.inverted = inverted;
+    let mut book = PoolBook::new(market, pool_at(from, L)).unwrap();
+    // A rising pool price is a rising book price unless inverted.
+    let side = if rises ^ inverted { Side::Sell } else { Side::Buy };
+    // The displayed level whose far edge is the order's.
+    let beside = if rises { edge - 1 } else { edge };
+    let key = if inverted { -beside } else { beside };
+    let (edge_price, limit) = match side {
+        Side::Sell => (book.asks()[&key].price, 1.0 - offset),
+        Side::Buy => (book.bids()[&key].price, 1.0 + offset),
+    };
+    let snapshot = book.book_snapshot(1);
+    let mut sim = OrderBookExchangeSimulator::new(
+        snapshot.instrument.clone(),
+        OrderBookExchangeSimulatorConfig::new(0, 0),
+    );
+    sim.on_book_snapshot(&snapshot);
+    sim.submit(SubmitOrderRequest {
+        timestamp: 2,
+        internal_order_id: InternalOrderId::from("maker"),
+        actor_id: ActorId::from("Quoter:q1"),
+        instrument: snapshot.instrument.clone(),
+        side,
+        order_type: OrderType::Limit,
+        time_in_force: TimeInForce::Gtc,
+        price: edge_price * limit,
+        quantity: 1.0,
+        post_only: true,
+        reference_price: None,
+    })
+    .unwrap();
+    sim.advance_to(2);
+    let label = format!("{side:?} at {edge}, offset={offset} print={print} inverted={inverted}");
+    let events = sim.poll_order_events();
+    assert!(
+        matches!(events.as_slice(), [OrderEvent::Accepted { .. }]),
+        "{label}: {events:?}"
+    );
+
+    // Zero amounts print no trade, so only the book can fill the order. A
+    // print averages three ticks past the edge, before its 5 bps input fee.
+    let (amount0, amount1) = if print {
+        let base = 1e24;
+        let average = 1.0001_f64.powi(if rises { edge + 3 } else { edge - 3 });
+        if rises {
+            (base as i128, -(base * average / 0.9995) as i128)
+        } else {
+            (-base as i128, (base * average * 0.9995) as i128)
+        }
+    } else {
+        (0, 0)
+    };
+    let updates = book.apply(&swap_to(to, amount0, amount1), &ctx(1, 0)).unwrap();
+    // The trade comes first. Stop there to see that it fills by itself.
+    for update in updates.iter().take(if print { 1 } else { usize::MAX }) {
+        sim.on_market_data_update(update);
+    }
+    sim.advance_to(1_000);
+    let events = sim.poll_order_events();
+    let [OrderEvent::Filled { price, .. }] = events.as_slice() else {
+        panic!("{label}: {events:?}");
+    };
+    assert_eq!(*price, edge_price, "{label}");
 }

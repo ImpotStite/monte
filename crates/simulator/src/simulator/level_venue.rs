@@ -4,34 +4,14 @@
 use super::pendle_amm::CurveChange;
 use super::pendle_lob::{PendleLobKind, PendleLobState};
 use super::{LevelKey, LevelQueuePosition, OrderBookExchangeSimulator, QueueModel};
-use crate::util::{QTY_EPSILON, limit_price_crosses_resting};
+use crate::orders::SimulatedOrder;
+use crate::util::{QTY_EPSILON, limit_price_crosses_resting, opposite_side};
 use monte_core::{InternalOrderId, Side, Timestamp};
 use monte_engine::BookSnapshot;
 use monte_execution::FillLiquidity;
 use monte_feed::BookUpdate;
 
-/// Convert a fee-inclusive CLMM book or swap price to its pre-fee pool price.
-///
-/// Recorded `UNIV3`/`UNIV4` books and trades are net of the pool fee:
-/// `bid_book = pool_price * (1 - fee)` and `ask_book = pool_price / (1 - fee)`.
-/// De-grossing them into pre-fee pool prices lets `QueueModel::Clmm` match
-/// resting limits (which live `ClmmExecutionVenue` places at pre-fee pool
-/// ticks) and pay the `-fee` maker rebate exactly once without double-counting.
-pub(super) fn clmm_degross_price(book_side: Side, price: f64, fee: f64) -> f64 {
-    if fee <= 0.0 {
-        return price;
-    }
-    match book_side {
-        Side::Buy => price / (1.0 - fee),
-        Side::Sell => price * (1.0 - fee),
-    }
-}
-
 impl OrderBookExchangeSimulator {
-    pub(super) fn clmm_fee_rate(&self) -> f64 {
-        (self.config.fees.taker_bps() / 10_000.0).clamp(0.0, 0.9999)
-    }
-
     /// A level venue's book image: each order of ours updates its place in
     /// its own level's queue. Levels without one are not looked at.
     pub(super) fn apply_level_image(
@@ -92,15 +72,21 @@ impl OrderBookExchangeSimulator {
                 curve_timestamp_ns.unwrap_or(snapshot.timestamp),
             );
         } else if matches!(self.queue_model, QueueModel::Clmm) {
-            let fee = self.clmm_fee_rate();
-            let mut degrossed = snapshot.clone();
-            for level in &mut degrossed.bids {
-                level.price = clmm_degross_price(Side::Buy, level.price, fee);
+            let previous = std::mem::take(&mut self.clmm_curves);
+            if let Some(curves) = &snapshot.curves {
+                for (side, levels) in [(Side::Buy, &curves.bids), (Side::Sell, &curves.asks)] {
+                    for level in levels {
+                        let key = LevelKey::new(side, level.price);
+                        self.level_book.rescale_clmm_bid(
+                            key,
+                            previous.get(&key).and_then(|c| c.swap_fee_pips),
+                            level.curve.swap_fee_pips,
+                        );
+                        self.clmm_curves.insert(key, level.curve);
+                    }
+                }
             }
-            for level in &mut degrossed.asks {
-                level.price = clmm_degross_price(Side::Sell, level.price, fee);
-            }
-            self.level_book.apply_image(&degrossed);
+            self.level_book.apply_image(snapshot);
         } else {
             let partial = self.level_book.feed().images;
             self.level_book
@@ -174,17 +160,21 @@ impl OrderBookExchangeSimulator {
         }
         self.level_book.next_order_sequence = self.next_order_sequence;
         if matches!(self.queue_model, QueueModel::Clmm) {
-            let fee = self.clmm_fee_rate();
-            let degrossed: Vec<BookUpdate> = changes
-                .iter()
-                .map(|c| {
-                    let mut u = c.clone();
-                    u.price = clmm_degross_price(u.side, u.price, fee);
-                    u
-                })
-                .collect();
+            for change in changes {
+                let key = LevelKey::new(change.side, change.price);
+                if let Some(curve) = change.curve.filter(|_| change.qty_after > 0.0) {
+                    let previous = self.clmm_curves.insert(key, curve);
+                    self.level_book.rescale_clmm_bid(
+                        key,
+                        previous.and_then(|c| c.swap_fee_pips),
+                        curve.swap_fee_pips,
+                    );
+                } else {
+                    self.clmm_curves.remove(&key);
+                }
+            }
             self.level_book
-                .apply_changes_at(timestamp, &degrossed, None, |_, _, _| {});
+                .apply_changes_at(timestamp, changes, None, |_, _, _| {});
         } else {
             // The same price can appear repeatedly. Advance its queue in
             // wire order, then evaluate crosses on the complete message.
@@ -327,7 +317,7 @@ impl OrderBookExchangeSimulator {
             for (key, local_order_id) in crossed {
                 while let Some(order) = self.live_orders.get(&local_order_id) {
                     let remaining = order.remaining_size;
-                    let order_price = order.price;
+                    let fill_price = self.passive_fill_price(order, timestamp);
                     let Some((level, available)) =
                         self.level_book.nearest_level_crossing(side, key.price())
                     else {
@@ -336,7 +326,7 @@ impl OrderBookExchangeSimulator {
                     let filled = self.fill_simulated_order(
                         timestamp,
                         &local_order_id,
-                        order_price,
+                        fill_price,
                         available.min(remaining),
                         FillLiquidity::Passive,
                     );
@@ -346,6 +336,16 @@ impl OrderBookExchangeSimulator {
                     self.level_book.aggress(level, filled);
                 }
             }
+        }
+    }
+
+    /// What a resting order trades at when the market moves through it. A pool
+    /// position trades from its range's near edge, which triggers the fill,
+    /// not from the submitted limit it was snapped from.
+    fn passive_fill_price(&self, order: &SimulatedOrder, fill_ts: Timestamp) -> f64 {
+        match self.queue_model {
+            QueueModel::Clmm => order.queue_price,
+            _ => self.pendle_fill_price_at(order, fill_ts),
         }
     }
 
@@ -399,17 +399,17 @@ impl OrderBookExchangeSimulator {
             if remaining <= QTY_EPSILON {
                 break;
             }
-            let Some(order_price) = self
+            let Some(fill_price) = self
                 .live_orders
                 .get(&local_order_id)
-                .map(|order| self.pendle_fill_price_at(order, fill_ts))
+                .map(|order| self.passive_fill_price(order, fill_ts))
             else {
                 continue;
             };
             remaining -= self.fill_simulated_order(
                 timestamp,
                 &local_order_id,
-                order_price,
+                fill_price,
                 remaining,
                 FillLiquidity::Passive,
             );
@@ -577,28 +577,108 @@ impl OrderBookExchangeSimulator {
         }
     }
 
-    /// Walk the pre-fee CLMM tick levels for an IOC swap. The Aggressor's
-    /// `limit_price` is fee-inclusive (matching live `ClmmExecutionVenue::submit_swap`),
-    /// so convert it to a pre-fee pool limit before matching against the
-    /// de-grossed `level_book`.
+    /// Live post-only eligibility depends on the nearest edge of the
+    /// snapped range. Its width extends away from spot and cannot change
+    /// that edge. Use it for passive matching as well as the arrival check.
+    pub(super) fn clmm_maker_edge(&self, side: Side, price: f64) -> Option<(f64, bool)> {
+        use monte_venues::clmm::math::{
+            raw_price_scale, snap_limit_range, sqrt_price, sqrt_price_x96_at_tick, token0_price,
+        };
+        use std::ops::Bound::Unbounded;
+        let levels = |side| {
+            self.clmm_curves
+                .range(LevelKey::range(side, (Unbounded, Unbounded)))
+        };
+        let grid = levels(Side::Buy)
+            .next_back()
+            .and_then(|(_, c)| c.grid)
+            .or_else(|| levels(Side::Sell).next().and_then(|(_, c)| c.grid))?;
+        let (lower, upper) = snap_limit_range(
+            side,
+            price,
+            grid.tick_spacing,
+            1,
+            grid.token0_decimals,
+            grid.token1_decimals,
+            grid.inverted,
+        )
+        .ok()?;
+        let (edge, crosses) = if (side == Side::Buy) ^ grid.inverted {
+            (upper, upper > grid.tick)
+        } else {
+            (lower, lower <= grid.tick)
+        };
+        // The same arithmetic as the drawn book: crossing compares exactly.
+        let edge = token0_price(
+            sqrt_price(&sqrt_price_x96_at_tick(edge)),
+            raw_price_scale(grid.token1_decimals, grid.token0_decimals),
+        );
+        Some((if grid.inverted { 1.0 / edge } else { edge }, crosses))
+    }
+
+    /// The pool fee, in quote, of a swap of ours on `side`. Buys pay in quote
+    /// on top of the curve input. Sells pay in base out of the reported
+    /// quantity, valued at the fill price.
+    pub(super) fn clmm_input_fee(&self, side: Side, notional: f64) -> f64 {
+        let resting = opposite_side(side);
+        let rate = self
+            .clmm_curves
+            .range(LevelKey::new(resting, 0.0)..=LevelKey::new(resting, f64::MAX))
+            .next()
+            .and_then(|(_, curve)| curve.swap_fee_pips)
+            .map_or(self.config.fees.taker_bps() / 10_000.0, |pips| {
+                f64::from(pips) / 1_000_000.0
+            });
+        match side {
+            Side::Buy => notional * rate / (1.0 - rate),
+            Side::Sell => notional * rate,
+        }
+    }
+
+    /// Match the pre-fee far edge and price the consumed stretch of the curve.
     pub(super) fn aggress_clmm_level(
         &mut self,
         side: Side,
         limit_price: f64,
         remaining_size: f64,
     ) -> Option<(f64, f64)> {
-        let fee = self.clmm_fee_rate();
-        let resting_side = match side {
-            Side::Buy => Side::Sell,
-            Side::Sell => Side::Buy,
-        };
-        let pre_fee_limit = clmm_degross_price(resting_side, limit_price, fee);
-        self.level_book
-            .next_crossed_level(side, pre_fee_limit)
-            .map(|(key, available)| {
-                let quantity = available.min(remaining_size);
-                self.level_book.aggress(key, quantity);
-                (quantity, key.price())
-            })
+        let (key, quantity, price) = self.clmm_quote(side, limit_price, remaining_size)?;
+        self.level_book.aggress(key, quantity);
+        Some((quantity, price))
+    }
+
+    /// Post-only checks and swaps must agree even inside a tick.
+    pub(super) fn clmm_quote(
+        &self,
+        side: Side,
+        limit_price: f64,
+        remaining_size: f64,
+    ) -> Option<(LevelKey, f64, f64)> {
+        let bound = if side == Side::Buy { f64::MAX } else { 0.0 };
+        let (key, available) = self.level_book.next_crossed_level(side, bound)?;
+        let mut quantity = available.min(remaining_size);
+        let mut price = key.price();
+        let crosses = limit_price_crosses_resting(side, limit_price, price);
+        if let Some(curve) = self.clmm_curves.get(&key)
+            && let Some(total) = self.level_book.raw_quantity(key)
+        {
+            // Reciprocal square-root price varies linearly in base quantity.
+            // The geometric mean of the marginal prices includes prior IOC impact.
+            let start = 1.0 / curve.near_price.sqrt();
+            let end = 1.0 / curve.far_price.sqrt();
+            let at = |left: f64| end + (start - end) * (left / total);
+            if !crosses {
+                let left = total * (1.0 / limit_price.sqrt() - end) / (start - end);
+                quantity = quantity.min(available - left);
+                if !left.is_finite() || quantity <= QTY_EPSILON {
+                    return None;
+                }
+            }
+            price = 1.0 / (at(available) * at(available - quantity));
+        }
+        if !price.is_finite() || !limit_price_crosses_resting(side, limit_price, price) {
+            return None;
+        }
+        Some((key, quantity, price))
     }
 }

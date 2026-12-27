@@ -31,8 +31,7 @@ pub(super) enum QueueModel {
     /// each cancel.
     Levels(LevelFeed),
     /// Concentrated-liquidity AMM pool (Uniswap v3 / v4): IOC swaps walk the
-    /// drawn tick levels (de-grossing the level's fee so `fee_quote` is not
-    /// double-charged), and resting range orders fill pro-rata / on crossing
+    /// pre-fee tick levels, and resting range orders fill on crossing
     /// with no FIFO queue ahead of them.
     Clmm,
     /// Pendle V2 AMM pool: drawn PT/YT books already include the time-varying
@@ -1246,6 +1245,20 @@ impl LevelBook {
 
     pub(super) fn clear_aggressed(&mut self) {
         self.aggressed.clear();
+    }
+
+    /// A fee change alters gross base per unit of curve liquidity on bids.
+    /// Preserve the net base already consumed before capping to new depth.
+    pub(super) fn rescale_clmm_bid(&mut self, key: LevelKey, old: Option<u32>, new: Option<u32>) {
+        if key.side() == Side::Buy
+            && old != new
+            && let (Some(old), Some(new)) = (old, new)
+            && new < 1_000_000
+            && old < 1_000_000
+            && let Some(taken) = self.aggressed.get_mut(&key)
+        {
+            *taken *= f64::from(1_000_000 - old) / f64::from(1_000_000 - new);
+        }
     }
 
     pub(super) fn aggress(&mut self, key: LevelKey, quantity: f64) {

@@ -21,7 +21,7 @@ mod source_exchange;
 mod stale_orders;
 pub use aftermath_perps::*;
 pub use book_orders::BookOrders;
-pub use curve::{BookCurves, CurveRange, CurveTable, LevelCurve};
+pub use curve::{BookCurves, ClmmGrid, CurveRange, CurveTable, LevelCurve};
 pub use market_data::*;
 pub use scalars::{FeedScalarUpdate, FeedScalars, ScalarUpdate};
 pub use source_exchange::SourceExchange;

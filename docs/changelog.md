@@ -2,6 +2,10 @@
 
 Daily changes to **monte**, grouped by merge date. Each day starts at midnight Pacific time (PT).
 
+<!-- Draft for the merge day under Venues, Features. Add the merge link when published.
+- **[Uniswap v3 and v4](venues/market-data/univ4.md#using-pre-fee-prices)** now use pre-fee prices for books, trades, order limits and fills. Deploy the updated executor to prevent zero-output debits, review Strategy thresholds and regenerate derived samples and simulations from existing recordings.
+-->
+
 ---
 
 ## 2026-12-26

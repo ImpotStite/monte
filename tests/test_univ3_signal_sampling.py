@@ -72,16 +72,13 @@ class Univ3SignalSamplingTests(unittest.TestCase):
             )
             assert_matches_fixture(self, output.read_text(), FIXTURES / f"{STEM}.csv")
 
-    def test_the_touch_is_the_pool_price_either_side_of_its_fee(self):
-        # Best bid and ask sit at the edges of the tick the price is in, net
-        # of the 30 bp fee each way: about 61 bp apart, or 62 when the price
-        # is on a tick's lower edge and that tick shows no bid.
+    def test_the_touch_spans_one_or_two_ticks_before_fees(self):
         rows = read_rows()
         self.assertGreaterEqual(len(rows), 200)
         for row in rows:
             bid, ask = float(row["best_bid_price_0"]), float(row["best_ask_price_0"])
             spread_bps = (ask / bid - 1) * 1e4
-            self.assertTrue(61.0 < spread_bps < 62.3, (row["timestamp"], spread_bps))
+            self.assertTrue(0.9999 < spread_bps < 2.0002, (row["timestamp"], spread_bps))
 
     def test_trades_print_within_the_touch_around_them(self):
         # Each level is priced at its tick's far edge, so a swap inside the
@@ -114,6 +111,7 @@ class Univ3CurveRangeTests(unittest.TestCase):
             self.assertLess(float(row["best_bid_price_0"]), bid_near)
             self.assertLess(ask_near, float(row["best_ask_price_0"]))
             far = float(row["best_ask_far_price_0"])
+            self.assertEqual(float(row["best_ask_price_0"]), far)
             self.assertTrue(0 <= far / ask_near - 1 <= 1.0001e-4, row["timestamp"])
 
 

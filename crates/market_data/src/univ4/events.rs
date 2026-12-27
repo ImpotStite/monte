@@ -74,8 +74,10 @@ impl PoolEvent {
                 sqrt_price_x96,
                 liquidity,
                 tick,
+                fee,
                 ..
             } => PoolChange::Swap {
+                fee_pips: Some(*fee),
                 amount0: *amount0,
                 amount1: *amount1,
                 sqrt_price_x96: sqrt_price_x96.clone(),

@@ -60,7 +60,7 @@ The recorder fetches three PoolManager events filtered to the listed pool IDs, a
 
 - **`Swap`:** what the swapper got and paid of each currency (positive = what the swapper got, the opposite of v3's sign), plus the pool's price, tick, and active liquidity after the swap.
 - **`ModifyLiquidity`:** liquidity added or removed over a tick range. It carries no amounts and no post-state, so the recorder tracks the net liquidity at every tick itself.
-- **`ProtocolFeeUpdated`:** the protocol's cut of the fee changed, which moves every level's price.
+- **`ProtocolFeeUpdated`:** updates the directional input fees and can change bid quantities. Tick prices stay fixed.
 
 `Donate` changes no price or liquidity and is not recorded. The book is drawn at replay from the archived events by the same code that powers the live stream, so drawing logic can change without re-recording.
 
@@ -70,20 +70,16 @@ Unlike a central limit order book (CLOB) with discrete resting orders at explici
 
 A tick `t` covers prices `1.0001^t` to `1.0001^(t+1)` (one basis point), and the liquidity active over it is constant. Each level is keyed by its tick out to 500 ticks (about 5%) either side of the price. Base and quote here are the named base and quote; for a straight pool (`currency0` is base) a tick's price rises with `t`:
 
-- **A tick below the price is a bid:** the base a seller can sell into it, including the fee the seller pays in base, at the tick's lower edge net of the fee.
-- **A tick above the price is an ask:** the base a buyer can buy from it, at the tick's upper edge grossed up by the fee.
+- **A tick below the price is a bid:** the base a seller can sell into it, including the fee the seller pays in base, at the tick's lower edge before fees.
+- **A tick above the price is an ask:** the base a buyer can buy from it, at the tick's upper edge before fees.
 - **The tick the price is in splits at the price:** a bid for the part below and an ask for the part above.
 
 An **inverted pool's** own price is `currency1` per `currency0` (named base per quote, the reciprocal of the book's price). So a tick below the pool's price is an ask in the named base and a tick above it is a bid. Each level's price is the reciprocal, its quantity is the `currency1` the pool trades over the tick, and the fee stays on the input: a seller of the named base pays it in that base, and a buyer pays it in the quote.
 
-![LiveViewer ladder of the MON/USDC 0.05% pool: levels one basis point apart, the best bid and ask 11 bp apart, and smaller quantities at the touch, where the price splits its tick](images/univ4-monusdc-book.webp)
-
-The MON/USDC 0.05% pool (`UNIV4.143.MONUSDC_500`) in LiveViewer: one level per basis point, 11 bp between the best bid and ask, and the tick the price is in split into the smaller bid and ask at the touch.
-
 Properties of the drawn book:
 
 - **Conservative level prices:** every level's price is one a taker gets for all of its quantity. A swap within the touch tick prints up to a basis point inside the touch, never outside it.
-- **Touch spread:** the touch is the pool's price either side of its fee. For a 0.05% pool the best bid and ask are 11 bp apart, or 12 bp when the price sits on a tick's lower edge.
+- **Touch spread** is about one basis point (0.01%) in continuous liquidity, or two at a tick boundary.
 - **Never crosses:** the drawn book cannot cross.
 - **Swap fan-out:** a swap within a tick changes that tick's bid and ask. One that crosses `k` ticks changes about `k + 1` levels on each side, plus `k` ticks entering and `k` leaving the 500-tick depth.
 - **Liquidity-change fan-out:** a liquidity change touches its whole range — a narrow range changes a few dozen levels, while one wider than the depth changes every level shown (on MON/USDC, about 45 of the day's 26,200 transactions on 2026-11-29).
@@ -92,12 +88,12 @@ Properties of the drawn book:
 
 #### Curve Ranges and Exact Prices
 
-A level's price is what a taker pays for all of it; taking part of it costs less because price moves along the curve inside a tick. Each level therefore also carries its stretch of the curve, a `CurveRange`: `near_price` (where a taker starts) and `far_price` (where taking the whole level ends), both before the fee. For the tick the price is in, `near_price` is the pool's exact price.
+A level shows the marginal price at its far edge. The average execution price lies between the two edges. Each level therefore also carries its stretch of the curve, a `CurveRange`: `near_price` (where a taker starts) and `far_price` (where taking the whole level ends), both before the fee. For the tick the price is in, `near_price` is the pool's exact price.
 
 Ranges travel beside the levels rather than on them: each `BookUpdate` carries `curve`, a book snapshot lists every level's range in `BookSnapshot::curves`, and a feed stores each side's ranges in a `CurveTable` (`BuyBook::curves`, `SellBook::curves`) keyed by level price. `FeedBookLevel` stays 32 bytes, and books without ranges allocate no table so other venues pay nothing.
 
-- **Exact pool price:** `BookField(instrument, "ask", "near_price", 0)` (or `"bid"` — both equal the pool's price). Best bid and ask prices sit up to 1 bp further out, net of the fee.
-- **Exact cost of any size:** `PriceForSize`, `PriceForNotional`, and `PriceForRestingQuantity` price levels with a `CurveRange` along their curve (liquidity follows from quantity and range; fee follows from `price / far_price`). On MON/USDC this moved `PriceForNotional` by about 0.5 bp toward the taker compared with pricing every level at its far edge.
+- **Exact pool price:** `BookField(instrument, "ask", "near_price", 0)` (or `"bid"` — both equal the pool's price). Best bid and ask prices sit up to 1 bp further out, before fees.
+- **Pre-fee average price:** `PriceForSize`, `PriceForNotional`, and `PriceForRestingQuantity` price levels with a `CurveRange` along their curve before fees. On MON/USDC this moved `PriceForNotional` by about 0.5 bp toward the taker compared with pricing every level at its far edge.
 - **Level edges:** `BookField` exposes `near_price` and `far_price` at every level.
 - **Fallback for range-unaware readers:** a reader that ignores ranges sees a conservative book where every price is one a taker gets or beats.
 - **Scope:** only UNIV3, UNIV4, and SLIPSTREAM levels carry a range; on every other venue the range is `None` and `near_price` / `far_price` are invalid.
@@ -109,13 +105,43 @@ What replay and live consumers receive (`SourceExchange::Univ4`, a level venue):
 - **Snapshots:** every minute the recorder publishes the full book as `MarketDataUpdate::recorder_book_snapshot`; replay seeds with one, so a feed waits for it before becoming valid.
 - **Live stream subjects:** publishes on `md.univ4.<symbol>.default`, with the symbol's dot written as an underscore (e.g. `md.univ4.143_monusdc_500.default`), and on `.proposed`.
 
+### Using pre-fee prices
+
+On both Uniswap v3 and v4, a buy immediate-or-cancel (IOC) limit of 100 lets the
+pool price reach 100. The same price on a maker order selects a liquidity range
+subject to tick spacing. The book, trades, order limits and fills all use prices
+before fees. Slipstream still includes fees in its displayed prices.
+
+For a liquidity provider (LP) fee of 3,000 millionths and a protocol fee of 500
+millionths in the input direction, v4 charges
+`3000 + 500 − floor(3000 × 500 / 1000000) = 3499` millionths. On v3 the protocol
+takes its share from the LP fee. For an average fill at 100 and a fee fraction
+`f`, buying one unit costs `100 / (1 − f)` in quote. Selling one unit returns
+`100 × (1 − f)` because the fee comes out of the base supplied. The difference
+from 100 is reported as `fee_quote`. Integer rounding at individual swap steps
+can affect the split inferred from aggregate token amounts, especially for dust.
+
+**Upgrade the recorder, consumers and order entry together.** Replay rebuilds
+the book from stored pool snapshots and events, so raw recordings need no
+migration. Regenerate cached samples, charts and simulations. Avoid mixing
+old and new derived prices in research or feeding old book messages to a new bot.
+
+**Review Strategy thresholds before trading.** An Aggressor comparing two
+venues now sees the spread before either leg's fees. Include both costs and
+gas in the required edge. A Quoter using the touch or a book-derived valuation
+can move its quotes even with unchanged settings. Spread, fair value, trade
+Signals, and Microprice markouts inherit the new inputs. Keep fill fees separate
+in profit and loss (PnL) and avoid subtracting them twice.
+
 ### Trades and book alignment
 
 - **Same-packet alignment:** each `Swap` becomes a `TradeUpdate` followed by a `MultiLevelBookUpdate` of the levels it moved, in one packet.
-- **Trade side, size, and price:** the trade's side is the swapper's (a swapper who received the named base bought), its size is the named base's amount, and its price is the swap's average (quote per base in token units, fee included; each amount scaled by its own token's decimals):
-  - **Straight pool:** bought when `amount0 > 0`, size `|amount0|`, price `|amount1| / |amount0|`.
-  - **Inverted pool:** bought when `amount1 > 0`, size `|amount1|`, price `|amount0| / |amount1|`.
-  - A swap that moved nothing of one currency prints no trade.
+- **Trade side, size, and price:** the trade's side is the swapper's (a swapper who received the named base bought), its size is the named base's amount, and its price is the swap's average (quote per base in token units, before fees, after scaling each token by its decimals):
+  - **Straight pool:** bought when `amount0 > 0`, size `|amount0|`, gross price `|amount1| / |amount0|`.
+  - **Inverted pool:** bought when `amount1 > 0`, size `|amount1|`, gross price `|amount0| / |amount1|`.
+  - Let `n` be the input amount in the token’s smallest units and `p` the combined fee in millionths from the v4 `Swap` event. Monte computes `net = floor(n × (1,000,000 − p) / 1,000,000)`. Multiply the gross price by `net / n` for buys or divide by that fraction for sells.
+  - Monte rounds once per swap because the log reports totals. The pool rounds at each swap step. The continuous approximation `1 − p / 1,000,000` can be misleading for small inputs. At 500 millionths, two raw input units leave one after fees, so the fraction is 0.5.
+  - A swap with zero net input or zero output prints no trade.
 - **Dust-swap rounding:** a swap of 0.003 MON moves about 27 raw units of USDC, so integer rounding alone can move its printed price by a few percent.
 
 ### Clock and latency
@@ -151,8 +177,17 @@ unavailable.
 The `Clmm` fill model uses neither a FIFO queue nor a book lead. Each swap prints
 before the updated curve in the same packet. IOC swaps walk the displayed tick
 levels. Resting range orders have no quantity ahead and can fill on a swap or when
-the curve crosses their price. The simulator removes the fixed pool fee from
-recorded prices before applying fees once.
+the curve crosses their price. The simulator prices each consumed part of a tick at
+the geometric mean of its starting and ending prices, up to the submitted limit.
+It reports fees separately. A fee change preserves the net base already
+consumed on bids. The simulator checks post-only submissions and replacements
+against the snapped range, using the pool tick and tick spacing carried by
+the best levels. A passive order fills at the near edge of its range, when price
+reaches that edge. The edge can be better than the submitted limit by up to one
+tick spacing. This approximates a live position, which fills gradually across
+its width, so its average price is further from the market, and which earns fees
+until it is removed.
+See [Uniswap pricing](univ4.md#using-pre-fee-prices).
 
 ## Recording and Development
 

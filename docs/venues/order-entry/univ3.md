@@ -34,12 +34,12 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 - **CLMM, LP, and pips:** a Concentrated Liquidity Market Maker (CLMM) lets liquidity providers (LPs) deposit tokens into a narrow price tick range rather than across all prices; pool fee tiers are expressed in **pips** (`1 pip = 10^-6`, so `_3000` = `0.30%` = `30 bps`).
 - **Single-sided LP range = passive limit order:** placing 100% quote below the current tick (buy) or 100% base above it (sell) acts as a passive maker order — as swaps cross the range, the position converts into the other token and earns the pool's swap fee as a maker rebate.
 - **Why auto-burn is needed:** unlike an order book, an unburned LP position stays active on the curve, so if price crosses through your range and then reverses back before you burn/collect it, the fill unwinds back into your original token.
-- **Pre-fee vs. fee-inclusive prices:** the pool's internal tick curve (`slot0().tick`) is pre-fee while swappers pay effective fee-inclusive prices; live quotes sit on the pre-fee grid, so `QueueModel::Clmm` de-grosses recorded fee-inclusive levels and swaps back to pre-fee prices for simulation parity.
+- **Prices** use the same pre-fee grid for the book, trades, maker orders, immediate-or-cancel (IOC) limits and fills.
 - **Inverted pools:** Uniswap sorts pool tokens by contract address (`token0 < token1`), so when the quote token has the lower address (`token0` = quote, `token1` = base), tick direction and swap flags invert relative to the canonical `<BASE><QUOTE>` pair.
 
 | Order kind | Contract call | Mechanics |
 | --- | --- | --- |
-| **IOC (`Aggressor`)** | `v3Swap` | `Buy` runs `exactOutput` (`amountSpecified < 0` in v3); `Sell` runs `exactInput` (`amountSpecified > 0` in v3) for `quantity` of the named base, capped at `sqrtPriceLimitX96` (from `limit_price` net of pool fee). Inverted pools (`token0` = quote, `token1` = base) flip `zeroForOne` (`Buy` = `true`, `Sell` = `false`) and use reciprocal raw price. Zero-output swaps report `Expired` |
+| **IOC (`Aggressor`)** | `v3Swap` | `Buy` runs `exactOutput` (`amountSpecified < 0` in v3); `Sell` runs `exactInput` (`amountSpecified > 0` in v3) for `quantity` of the named base, capped at `sqrtPriceLimitX96` (from the pre-fee limit). Inverted pools (`token0` = quote, `token1` = base) flip `zeroForOne` (`Buy` = `true`, `Sell` = `false`) and use reciprocal raw price. |
 | **Limit (`Quoter`, `post_only: true`)** | `v3PlaceLimit` | Single-sided LP range of width `range_tick_spacings * tick_spacing` (default `1`) snapped to `tick_spacing`. Straight pools: `Buy` `tickUpper <= price_tick` (`<= currentTick`, 100% `token1` quote), `Sell` `tickLower >= price_tick` (`> currentTick`, 100% `token0` base). Inverted pools reverse tick direction (`Buy` `tickLower > currentTick` depositing `token0` quote, `Sell` `tickUpper <= currentTick` depositing `token1` base, liquidity sized in `token1`, flipped auto-burn far edge). Crossing skips mint and emits `LimitRejected(..., REJECT_POST_ONLY_WOULD_CROSS)` on a confirmed receipt (never reverting) → `PostOnlyWouldCross` |
 | **Modify** | `v3ReplaceLimit` | Atomically burns, collects, and mints at the new tick range; if the new range crosses, keeps the parent resting |
 | **Cancel** | `v3CancelLimit` | `u64` `cloid` assigned before send enables pre-ack cancels; also submitted automatically on full range crossing (auto-burn) |
@@ -47,9 +47,17 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 
 ## Fills and Fees
 
-- **Swaps:** `SwapExecuted` reports exact `(amount0, amount1)`; adapter emits pre-fee average execution price and positive `fee_quote`. If an IOC fills only in part, its unfilled remainder is reported `Expired`.
+**Executor upgrade.** Deploy the updated `MonteClmmExecutor` and point
+`executor_address` at the funded deployment to enable the on-chain guard.
+Monte rejects a sell locally if the known fee would consume the entire input.
+If a swap would debit a token without delivering any output, the executor
+reverts the transaction. A successful swap with both deltas zero expires.
+If an older executor reports a debit without output, Monte stops trading
+so the operator can reconcile balances before restarting.
+
+- **Swaps:** `SwapExecuted` reports exact `(amount0, amount1)`; adapter emits pre-fee average execution price and positive `fee_quote`. If an IOC fills only in part, its unfilled remainder is reported `Expired`. If rounding by one raw token unit alone makes a dust fill look worse than its limit, the adapter reports the limit and moves the difference into `fee_quote`.
 - **LP limit orders:** fills emit on burn/collect (`LimitCanceled` or `LimitReplaced`) using realized `(amount0, amount1, fee0, fee1)`. Accrued LP fees report as a **negative `fee_quote`** (maker rebate).
-- **Default simulation fees:** parsed from the instrument's `_<pips>` suffix (`maker = -pips / 100`, `taker = +pips / 100`, e.g. `-30` / `+30` bps for `UNIV3.143.MONUSDC_3000`; `default_fee_bps` in `crates/venues/src/fees.rs`). `QueueModel::Clmm` de-grosses recorded fee-inclusive levels/swaps to pre-fee pool prices so simulation matches live.
+- **Simulation** uses the directional input fee carried by the curve, falling back to the instrument's LP fee suffix. The maker rebate approximates LP earnings at the suffix rate. Explicit `fees_bps` overrides replace the corresponding side with a flat rate on pre-fee notional. See [Uniswap pricing and migration](../market-data/univ4.md#using-pre-fee-prices).
 
 ## Position and Margin
 

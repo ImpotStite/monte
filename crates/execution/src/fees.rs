@@ -10,12 +10,14 @@ use monte_core::fees::{MAX_FEE_BPS, valid_fee_bps};
 pub struct FeeBps {
     maker: f64,
     taker: f64,
+    pool_input_fee: bool,
 }
 
 impl FeeBps {
     pub const ZERO: Self = Self {
         maker: 0.0,
         taker: 0.0,
+        pool_input_fee: false,
     };
 
     /// Construct a validated `FeeBps` from maker and taker rates in basis points.
@@ -30,7 +32,11 @@ impl FeeBps {
                 "taker fee must be in bps, finite and below {MAX_FEE_BPS} in magnitude, not {taker}"
             ));
         }
-        Ok(Self { maker, taker })
+        Ok(Self {
+            maker,
+            taker,
+            pool_input_fee: false,
+        })
     }
 
     /// Construct a compile-time constant `FeeBps`, panicking at compile time
@@ -38,7 +44,22 @@ impl FeeBps {
     pub const fn from_const_bps(maker: f64, taker: f64) -> Self {
         assert!(maker.is_finite() && maker.abs() < MAX_FEE_BPS);
         assert!(taker.is_finite() && taker.abs() < MAX_FEE_BPS);
-        Self { maker, taker }
+        Self {
+            maker,
+            taker,
+            pool_input_fee: false,
+        }
+    }
+
+    /// Use the recorded directional input fee for Uniswap takers. Explicit
+    /// overrides remain flat basis points of pre-fee quote notional.
+    pub fn with_pool_input_fee(mut self) -> Self {
+        self.pool_input_fee = true;
+        self
+    }
+
+    pub fn uses_pool_input_fee(self) -> bool {
+        self.pool_input_fee
     }
 
     pub const fn maker_bps(self) -> f64 {

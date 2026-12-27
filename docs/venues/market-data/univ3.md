@@ -38,7 +38,7 @@ Shared on-chain recording behavior: [On-chain Recording Engine](../../reference/
 
 ### Book
 
-Pool state and tick math are the same in v3 and v4, so a v3 pool is drawn by the exact same code: one level per tick out to 500 ticks either side, priced at the tick's far edge net of the fee, with each level carrying the `CurveRange` it covers. See [How the Book Is Drawn](univ4.md#how-the-book-is-drawn) and [Curve Ranges and Exact Prices](univ4.md#curve-ranges-and-exact-prices).
+Pool state and tick math are the same in v3 and v4, so a v3 pool is drawn by the exact same code: one level per tick out to 500 ticks either side, priced at the tick's far edge before fees, with each level carrying the `CurveRange` it covers. See [How the Book Is Drawn](univ4.md#how-the-book-is-drawn) and [Curve Ranges and Exact Prices](univ4.md#curve-ranges-and-exact-prices).
 
 What differs from v4 is where the pool lives and what it logs: each v3 pool is its own contract, a swap is signed from the pool's side, liquidity changes are `Mint` and `Burn`, and the protocol's cut comes out of the pool's fee rather than on top of it.
 
@@ -49,7 +49,7 @@ Three pool events change the book:
 
 `Collect` (LP fee withdrawals), `Flash` (intra-transaction flash loans), and the oracle and protocol-fee events change no price or liquidity and are not recorded. A protocol-fee change does not reprice the book because v3 takes the protocol's cut from the pool's fee, so a swapper pays the pool's fee either way.
 
-- **Touch width:** on the 0.3% pool, the touch is about 61 bp wide (the fee on either side plus a tick).
+- **Touch width:** in continuous liquidity the best bid and ask are about one tick apart, or two at a tick boundary.
 - **Snapshots:** the recorder publishes a full book snapshot every minute.
 
 ### Trades and book alignment
@@ -89,8 +89,17 @@ unavailable.
 The `Clmm` fill model uses neither a FIFO queue nor a book lead. Each swap prints
 before the updated curve in the same packet. IOC swaps walk the displayed tick
 levels. Resting range orders have no quantity ahead and can fill on a swap or when
-the curve crosses their price. The simulator removes the fixed pool fee from
-recorded prices before applying fees once.
+the curve crosses their price. The simulator prices each consumed part of a tick at
+the geometric mean of its starting and ending prices, up to the submitted limit.
+It reports fees separately. A fee change preserves the net base already
+consumed on bids. The simulator checks post-only submissions and replacements
+against the snapped range, using the pool tick and tick spacing carried by
+the best levels. A passive order fills at the near edge of its range, when price
+reaches that edge. The edge can be better than the submitted limit by up to one
+tick spacing. This approximates a live position, which fills gradually across
+its width, so its average price is further from the market, and which earns fees
+until it is removed.
+See [Uniswap pricing](univ4.md#using-pre-fee-prices).
 
 ## Recording and Development
 

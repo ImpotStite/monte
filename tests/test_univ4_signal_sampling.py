@@ -73,33 +73,28 @@ class Univ4SignalSamplingTests(unittest.TestCase):
             )
             assert_matches_fixture(self, output.read_text(), FIXTURES / f"{STEM}.csv")
 
-    def test_the_touch_is_the_pool_price_either_side_of_its_fee(self):
-        # Best bid and ask sit at the edges of the tick the price is in, net
-        # of the 5 bp fee each way: 11 bp apart, or 12 when the price is on
-        # a tick's lower edge and that tick shows no bid.
+    def test_the_touch_spans_one_or_two_ticks_before_fees(self):
         rows = read_rows()
         self.assertGreaterEqual(len(rows), 200)
         for row in rows:
             bid, ask = float(row["best_bid_price_0"]), float(row["best_ask_price_0"])
             spread_bps = (ask / bid - 1) * 1e4
-            self.assertTrue(10.9 < spread_bps < 12.1, (row["timestamp"], spread_bps))
+            self.assertTrue(0.9999 < spread_bps < 2.0002, (row["timestamp"], spread_bps))
 
-    def test_trades_print_within_the_touch_around_them(self):
-        # Each level is priced at its tick's far edge, so a swap inside the
-        # touch tick prints up to a basis point inside the touch, never
-        # further. Dust swaps are left out: a swap of 0.01 MON moves about
-        # 100 raw units of USDC, and that rounding alone moves its price.
+    def test_last_trade_average_respects_the_final_pool_price(self):
+        # A second can batch opposing swaps. The previous sample need not
+        # show where the final swap started. Its average cannot be worse
+        # than its last marginal price, allowing one raw USDC of rounding.
         rows = read_rows()
         trades = 0
-        for before, row in zip(rows, rows[1:]):
+        for row in rows:
             quantity = float(row["trade_signed_quantity"])
             if abs(quantity) < 1:
                 continue
             trades += 1
-            low = min(float(before["best_bid_price_0"]), float(row["best_bid_price_0"]))
-            high = max(float(before["best_ask_price_0"]), float(row["best_ask_price_0"]))
+            end = float(row["best_bid_near_price_0"])
             price = float(row["trade_price"])
-            self.assertTrue(low <= price <= high, (row["timestamp"], price, low, high))
+            self.assertLessEqual((price - end) * quantity, 1e-6, row["timestamp"])
         self.assertGreater(trades, 100)
         signed = [float(row["trade_signed_quantity"]) for row in rows]
         self.assertTrue(any(quantity > 0 for quantity in signed))
@@ -115,6 +110,7 @@ class Univ4CurveRangeTests(unittest.TestCase):
             self.assertLess(float(row["best_bid_price_0"]), bid_near)
             self.assertLess(ask_near, float(row["best_ask_price_0"]))
             far = float(row["best_ask_far_price_0"])
+            self.assertEqual(float(row["best_ask_price_0"]), far)
             self.assertTrue(0 <= far / ask_near - 1 <= 1.0001e-4, row["timestamp"])
 
 

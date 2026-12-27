@@ -306,7 +306,10 @@ pub enum ExecutorEvent {
         reason: u8,
     },
     /// A pool `Swap` event (from any trader) reporting the pool's new tick.
-    PoolSwapTick { tick: i32 },
+    PoolSwapTick {
+        tick: i32,
+        fee_pips: Option<u32>,
+    },
 }
 
 pub fn decode_log(
@@ -405,7 +408,16 @@ pub fn decode_log(
         let words = abi_words(&log.data).ok()?;
         // Both v3 and v4 Swap data layout: [amount0, amount1, sqrtPriceX96, liquidity, tick, ...]
         let tick = word_to_i32(words.get(4)?)?;
-        return Some(ExecutorEvent::PoolSwapTick { tick });
+        // PoolManager reports the combined directional fee actually used.
+        let fee_pips = match target {
+            ClmmTarget::V4 { .. } => words
+                .get(5)
+                .and_then(|word| word_to_u64(word))
+                .filter(|fee| *fee < u64::from(crate::univ4::PIPS_DENOMINATOR))
+                .map(|fee| fee as u32),
+            ClmmTarget::V3 { .. } => None,
+        };
+        return Some(ExecutorEvent::PoolSwapTick { tick, fee_pips });
     }
 
     None

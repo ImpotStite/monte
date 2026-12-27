@@ -1204,3 +1204,54 @@ fn signal_lookahead_min_heap_handles_out_of_order_and_equal_targets_with_streami
         )
     );
 }
+
+#[test]
+fn time_lookahead_handles_a_backwards_step_in_replay_order() {
+    let json = r#"{
+        "samplers": [
+            {"id": "TradeSampler:any", "type": "TradeSampler", "instrument": "KURU1.MONUSDC"}
+        ],
+        "signals": [
+            {"id": "TradePacketAccumulatorImpulse:quantity", "type": "TradePacketAccumulatorImpulse",
+             "instrument": "KURU1.MONUSDC", "attr": "quantity"},
+            {"id": "Aggregate:volume", "type": "Aggregate",
+             "input_signal": "TradePacketAccumulatorImpulse:quantity", "mode": "sum", "start_ns": 0}
+        ],
+        "lookaheads": [
+            {"id": "TimeLookahead:volume", "type": "TimeLookahead",
+             "signal": "Aggregate:volume", "seconds": 0.0000001}
+        ],
+        "output_signals": ["Aggregate:volume"],
+        "feeds": [{"instrument": "KURU1.MONUSDC"}],
+        "start_ts": 0,
+        "end_ts": 300,
+        "output_format": "csv"
+    }"#;
+    let config = SignalSamplingConfig::from_json(json).unwrap();
+    let mut market_data = sampling_engine(&config);
+    let mut sampling = SignalSamplingProcess::new(&config, 0, 300).unwrap();
+
+    // The trade at 210 changes volume between the second row's target (200)
+    // and the first row's target (220). CSV rows must stay in replay order.
+    run_sampling_packets_with_event_loop(
+        &config,
+        &mut market_data,
+        &mut sampling,
+        0,
+        300,
+        vec![
+            trade_packet(120, Side::Buy, 1.0),
+            trade_packet(100, Side::Buy, 2.0),
+            trade_packet(210, Side::Buy, 4.0),
+        ],
+    );
+    assert_eq!(
+        sampling.to_csv(),
+        concat!(
+            "timestamp,TradeSampler:any,Aggregate:volume,TimeLookahead:volume\n",
+            "120,1,1,7\n",
+            "100,1,3,3\n",
+            "210,1,7,\n",
+        )
+    );
+}

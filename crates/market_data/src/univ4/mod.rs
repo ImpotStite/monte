@@ -76,6 +76,7 @@ impl Univ4Market {
             instrument: self.instrument.clone(),
             base_decimals: self.base_decimals,
             quote_decimals: self.quote_decimals,
+            tick_spacing: self.tick_spacing,
             fees: Fees::Univ4 {
                 lp_fee: self.lp_fee,
             },

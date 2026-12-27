@@ -64,6 +64,7 @@ pub fn fetch_params(
         base_decimals: def.base_decimals,
         quote_decimals: def.quote_decimals,
         fee_pips: def.fee,
+        protocol_fee: 0,
         tick_spacing: def.tick_spacing,
         range_tick_spacings,
         inverted: def.inverted,

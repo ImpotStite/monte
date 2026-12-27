@@ -173,6 +173,18 @@ pub async fn fetch_definition(
     pool_manager: &str,
     key: &PoolKey,
 ) -> Result<MarketDefinition, String> {
+    fetch_definition_with_slot0(call, chain_id, pool_manager, key)
+        .await
+        .map(|(definition, _)| definition)
+}
+
+/// Order entry also needs the directional fees from the initialization check.
+pub(super) async fn fetch_definition_with_slot0(
+    call: &impl ViewCall,
+    chain_id: u64,
+    pool_manager: &str,
+    key: &PoolKey,
+) -> Result<(MarketDefinition, Slot0), String> {
     let chain = crate::clmm::require_chain(VENUE, chain_id)?;
     let slot0 = fetch_slot0(call, pool_manager, &key.id()).await?;
     if !slot0.is_initialized() {
@@ -195,7 +207,8 @@ pub async fn fetch_definition(
         chain.native_decimals,
     )
     .await?;
-    resolve(chain_id, pool_manager, key, &currency0, &currency1)
+    let definition = resolve(chain_id, pool_manager, key, &currency0, &currency1)?;
+    Ok((definition, slot0))
 }
 
 #[cfg(test)]

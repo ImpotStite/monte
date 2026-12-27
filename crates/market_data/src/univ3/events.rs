@@ -81,6 +81,7 @@ impl PoolEvent {
                 tick,
                 ..
             } => PoolChange::Swap {
+                fee_pips: None,
                 amount0: amount0.checked_neg().context("swap amount0 out of range")?,
                 amount1: amount1.checked_neg().context("swap amount1 out of range")?,
                 sqrt_price_x96: sqrt_price_x96.clone(),

@@ -4,19 +4,8 @@
 //! point, and the liquidity active over it is constant. Its level holds the
 //! base (`currency0`) the pool would trade moving its price across that range:
 //!
-//! - a tick below the price is a bid: what a seller can sell into it, fee
-//!   included, at the tick's lower edge net of the fee;
-//! - a tick above the price is an ask: what a buyer can buy from it, at the
-//!   tick's upper edge grossed up by the fee;
-//! - the tick the price is in splits at the price, into a bid below and an ask
-//!   above.
-//!
-//! Each level also carries the stretch of the curve it covers
-//! ([`CurveRange`]): where a taker starts and where taking all of it ends,
-//! before the fee. The level's price is the far end net of the fee, so every
-//! level's price is one a taker could get for all of its quantity,
-//! the best bid and ask are the pool's price less and plus its fee to within a
-//! basis point, and the book never crosses. Levels are keyed by tick, so a
+//! Uniswap shows the far edge before fees. Bid size includes the seller's
+//! input fee. Slipstream embeds fees in prices too. Levels are keyed by tick, so a
 //! swap within a tick changes only the two levels of the tick it ends in, and
 //! one that crosses `k` ticks changes about `k + 1` on each side. Ticks further
 //! than [`DEPTH_TICKS`] from the pool's tick are left out.
@@ -29,6 +18,7 @@ use monte_feed::{
     BlockchainAttrs, BookCurves, BookUpdate, CurveRange, FeedBookLevel, LevelCurve,
     MultiLevelBookUpdate, TradeUpdate,
 };
+use monte_venues::clmm::math::{raw_price_scale, token0_price};
 use anyhow::Result;
 use std::collections::{BTreeMap, HashMap};
 
@@ -98,13 +88,14 @@ impl PoolBook {
         let mut updates = Vec::new();
         match change {
             PoolChange::Swap {
+                fee_pips,
                 amount0,
                 amount1,
                 sqrt_price_x96,
                 liquidity,
                 tick,
             } => {
-                if let Some(trade) = self.trade(*amount0, *amount1, ctx.timestamp_ns) {
+                if let Some(trade) = self.trade(*amount0, *amount1, *fee_pips, ctx.timestamp_ns) {
                     updates.push(MarketDataUpdate::trade_update(
                         self.market.instrument.as_str(),
                         trade,
@@ -213,20 +204,38 @@ impl PoolBook {
     /// A swap's trade, from the swapper's side: a swapper who got the named
     /// base (`currency0`, or `currency1` when inverted) bought it. `None` for
     /// a swap that moved nothing of one side.
-    fn trade(&self, amount0: i128, amount1: i128, timestamp_ns: u64) -> Option<TradeUpdate> {
+    fn trade(
+        &self,
+        amount0: i128,
+        amount1: i128,
+        fee_pips: Option<u32>,
+        timestamp_ns: u64,
+    ) -> Option<TradeUpdate> {
         if amount0 == 0 || amount1 == 0 {
             return None;
         }
-        if self.market.inverted {
-            let side = if amount1 > 0 { Side::Buy } else { Side::Sell };
-            let base = amount1.unsigned_abs() as f64 / self.quote_scale();
-            let quote = amount0.unsigned_abs() as f64 / self.base_scale();
-            return Some(TradeUpdate::new(timestamp_ns, side, quote / base, base));
-        }
-        let side = if amount0 > 0 { Side::Buy } else { Side::Sell };
-        let base = amount0.unsigned_abs() as f64 / self.base_scale();
-        let quote = amount1.unsigned_abs() as f64 / self.quote_scale();
-        Some(TradeUpdate::new(timestamp_ns, side, quote / base, base))
+        let (base, quote) = if self.market.inverted {
+            (
+                amount1 as f64 / self.quote_scale(),
+                amount0 as f64 / self.base_scale(),
+            )
+        } else {
+            (
+                amount0 as f64 / self.base_scale(),
+                amount1 as f64 / self.quote_scale(),
+            )
+        };
+        let side = if base > 0.0 { Side::Buy } else { Side::Sell };
+        let gross = (quote / base).abs();
+        let price = if matches!(self.market.fees, super::Fees::Slipstream { .. }) {
+            gross
+        } else {
+            let (sell0, sell1) = self.market.fees.swap_fees(self.pool.protocol_fee, None);
+            let fee = fee_pips.unwrap_or(if amount0 < 0 { sell0 } else { sell1 });
+            let input = if amount0 < 0 { amount0 } else { amount1 };
+            monte_venues::clmm::math::pre_fee_swap_price(side, gross, input.unsigned_abs(), fee)?
+        };
+        Some(TradeUpdate::new(timestamp_ns, side, price, base.abs()))
     }
 
     fn base_scale(&self) -> f64 {
@@ -263,8 +272,7 @@ impl PoolBook {
         let pips = f64::from(denominator);
         let bid_keep = 1.0 - f64::from(bid_fee) / pips;
         let ask_keep = 1.0 - f64::from(ask_fee) / pips;
-        let price_scale =
-            10_f64.powi(self.market.base_decimals as i32 - self.market.quote_decimals as i32);
+        let price_scale = raw_price_scale(self.market.quote_decimals, self.market.base_decimals);
         let base_scale = self.base_scale();
         let price = sqrt_price(&self.pool.sqrt_price_x96);
 
@@ -289,8 +297,8 @@ impl PoolBook {
             // from the price for a bid, up from it for an ask.
             let sold = amount0(liquidity, bid_range.0, bid_range.1) / bid_keep / base_scale;
             if show_bids && sold > 0.0 {
-                let far = bid_range.0 * bid_range.0 * price_scale;
-                let near = bid_range.1 * bid_range.1 * price_scale;
+                let far = token0_price(bid_range.0, price_scale);
+                let near = token0_price(bid_range.1, price_scale);
                 bids.insert(
                     tick,
                     Level {
@@ -302,8 +310,8 @@ impl PoolBook {
             }
             let bought = amount0(liquidity, ask_range.0, ask_range.1) / base_scale;
             if show_asks && bought > 0.0 {
-                let near = ask_range.0 * ask_range.0 * price_scale;
-                let far = ask_range.1 * ask_range.1 * price_scale;
+                let near = token0_price(ask_range.0, price_scale);
+                let far = token0_price(ask_range.1, price_scale);
                 asks.insert(
                     tick,
                     Level {
@@ -314,7 +322,37 @@ impl PoolBook {
                 );
             }
         }
-        let (bids, asks) = self.orient(bids, asks);
+        // Inversion uses the input fee to recover the other token's amount.
+        // Publish the pre-fee edge only after both quantities are final.
+        let (mut bids, mut asks) = self.orient(bids, asks);
+        if !matches!(self.market.fees, super::Fees::Slipstream { .. }) {
+            let (sell, buy) = if self.market.inverted {
+                (ask_fee, bid_fee)
+            } else {
+                (bid_fee, ask_fee)
+            };
+            let grid = monte_feed::ClmmGrid {
+                tick: center,
+                tick_spacing: self.market.tick_spacing,
+                token0_decimals: self.market.base_decimals,
+                token1_decimals: self.market.quote_decimals,
+                inverted: self.market.inverted,
+            };
+            for level in bids
+                .values_mut()
+                .next_back()
+                .into_iter()
+                .chain(asks.values_mut().next())
+            {
+                level.curve.grid = Some(grid);
+            }
+            for (levels, fee) in [(&mut bids, sell), (&mut asks, buy)] {
+                for level in levels.values_mut() {
+                    level.price = level.curve.far_price;
+                    level.curve.swap_fee_pips = Some(fee);
+                }
+            }
+        }
         Ok((bids, asks))
     }
 

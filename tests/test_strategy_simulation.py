@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import csv
 import os
 import json
+import math
 import shutil
 from pathlib import Path
 from dataclasses import replace
@@ -2892,7 +2893,7 @@ class StrategySimulationTests(unittest.TestCase):
 
     def test_order_events_between_packets_are_answered_in_time_order(self) -> None:
         """The pool can go minutes without a packet while acks and cancels come due."""
-        name = "univ3_monusdc_3000_2026-11-29_081510_084500"
+        name = "univ3_monusdc_3000_2026-11-29_081510_110000"
         self.assert_batch_matches_fixture(name)
         with (self.FIXTURES / "simulations" / name / "actions.csv").open() as handle:
             times = [int(row["timestamp"]) for row in csv.DictReader(handle)]
@@ -3474,15 +3475,32 @@ class StrategySimulationTests(unittest.TestCase):
         fills = [row for row in responses if row["response_type"] == "fill"]
         self.assertEqual(len(fills), stats["num_fills"])
         self.assertEqual({fill["actor_type"] for fill in fills}, {"Quoter", "Aggressor"})
+        # Both recording windows have zero protocol fee. Buys pay
+        # quote on top of the pre-fee cost, sells pay from gross base.
+        rate = int(instrument.rsplit("_", 1)[1]) / 1_000_000
         filled = Counter()
         for fill in fills:
             order = accepted[fill["internal_order_id"]]
             self.assertEqual(fill["side"], order["side"])
+            price, limit = float(fill["price"]), float(order["price"])
+            notional = price * float(fill["quantity"])
             if fill["actor_type"] == "Quoter":
-                self.assertEqual(fill["price"], order["price"])
-                self.assertLess(float(fill["fee_quote"]), 0.0)
+                # A range order fills at its snapped edge, at or better than
+                # its limit and less than one tick spacing from it.
+                spacing = {3000: 60, 500: 10}[round(rate * 1e6)]
+                gain = (limit / price if fill["side"] == "buy" else price / limit) - 1
+                self.assertGreaterEqual(gain, -1e-9)
+                self.assertLess(gain, 1.0001**spacing - 1)
+                tick = math.log(price * 1e-12) / math.log(1.0001) / spacing
+                self.assertAlmostEqual(tick, round(tick), places=6)
+                expected_fee = -notional * rate
+            elif fill["side"] == "buy":
+                self.assertLessEqual(price, limit)
+                expected_fee = notional * rate / (1 - rate)
             else:
-                self.assertGreater(float(fill["fee_quote"]), 0.0)
+                self.assertGreaterEqual(price, limit)
+                expected_fee = notional * rate
+            self.assertAlmostEqual(float(fill["fee_quote"]), expected_fee, places=12)
             filled[fill["internal_order_id"]] += float(fill["quantity"])
         self.assertLessEqual(max(filled.values()), quantity + 1e-12)
         for reject in (row for row in responses if row["response_type"] == "rejected"):
@@ -3498,17 +3516,20 @@ class StrategySimulationTests(unittest.TestCase):
 
     def test_univ3_monusdc_3000_simulation_matches_fixtures(self) -> None:
         """UNIV3.143.MONUSDC_3000 (0.3% fee tier), post-only modify Quoter
-        plus inventory-flattening IOC Aggressor over 08:15:10-08:45:00 UTC on
-        2026-11-29 with 400 ms block latency.
+        plus inventory-flattening IOC Aggressor over 08:15:10-11:00:00 UTC on
+        2026-11-29 with 400 ms block latency. Orders rest only on the
+        60-tick grid, so maker fills are infrequent and the window is long.
+        prop_skew_exit=10 sends an IOC after a single full maker fill, which
+        exercises IOC fills on both sides.
         """
         stats, _ = self.run_clmm_venue_simulation(
-            "univ3_monusdc_3000_2026-11-29_081510_084500",
+            "univ3_monusdc_3000_2026-11-29_081510_110000",
             "UNIV3.143.MONUSDC_3000",
         )
-        self.assertEqual(stats["num_fills"], 63)
-        self.assertAlmostEqual(stats["pass_volume"], 4500.0)
-        self.assertAlmostEqual(stats["aggr_volume"], 1800.0)
-        self.assertEqual(stats["num_submit_rejects"], 36)
+        self.assertEqual(stats["num_fills"], 43)
+        self.assertAlmostEqual(stats["pass_volume"], 1400.0205710477096)
+        self.assertAlmostEqual(stats["aggr_volume"], 2400.0)
+        self.assertEqual(stats["num_submit_rejects"], 14)
 
     def test_univ4_monusdc_500_simulation_matches_fixtures(self) -> None:
         """UNIV4.143.MONUSDC_500 (0.05% fee tier), post-only modify Quoter
@@ -3519,10 +3540,10 @@ class StrategySimulationTests(unittest.TestCase):
             "univ4_monusdc_500_2026-11-29_074510_080000",
             "UNIV4.143.MONUSDC_500",
         )
-        self.assertEqual(stats["num_fills"], 86)
-        self.assertAlmostEqual(stats["pass_volume"], 6700.0246160216475)
-        self.assertAlmostEqual(stats["aggr_volume"], 1500.0)
-        self.assertEqual(stats["num_submit_rejects"], 46)
+        self.assertEqual(stats["num_fills"], 38)
+        self.assertAlmostEqual(stats["pass_volume"], 2200.031341124327)
+        self.assertAlmostEqual(stats["aggr_volume"], 1000.0)
+        self.assertEqual(stats["num_submit_rejects"], 16)
 
     def test_pendle_lob_monad_pt_and_yt_simulation(self) -> None:
         """PENDLELOB PT (6 decimals, USDat) and YT (18 decimals, sUSDe) over

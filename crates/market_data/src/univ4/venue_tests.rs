@@ -110,7 +110,8 @@ fn logs() -> Vec<RpcLog> {
         log(swap_topic(), OTHER_POOL, "0x".to_owned(), 3),
         swap(TICK - 5, -3_000_000_000_000_000_000_000, 27_000_000, 4),
         modify(TICK - 40, TICK + 40, -2_000_000_000_000_000_000, 5),
-        swap(TICK - 5, -1, 1, 6),
+        // Two raw units in, one goes to the rounded-up input fee.
+        swap(TICK - 5, -2, 1, 6),
     ]
 }
 
@@ -125,12 +126,14 @@ fn replaying_the_archive_publishes_what_recording_did() {
     // The other pool's swap is neither archived nor published.
     assert_eq!(output.rows.len(), 5);
     let live: Vec<MarketDataUpdate> = output.live.into_iter().map(|(_, update)| update).collect();
-    assert!(
-        live.iter()
-            .filter(|update| update.as_trade_update().is_some())
-            .count()
-            == 3
-    );
+    let trades: Vec<_> = live
+        .iter()
+        .filter_map(MarketDataUpdate::as_trade_update)
+        .collect();
+    assert_eq!(trades.len(), 3);
+    assert!((trades[0].price - 0.009 * 0.9995).abs() < 1e-12);
+    assert!((trades[1].price - 0.009 / 0.9995).abs() < 1e-12);
+    assert!((trades[2].price / 1e12 - 1.0).abs() < 1e-12);
 
     let mut from_archive = Vec::new();
     for (_, row) in output.rows {

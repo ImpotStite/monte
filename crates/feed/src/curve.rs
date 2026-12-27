@@ -5,8 +5,8 @@
 //! that draws such a pool as a book of levels gives each level the range it
 //! covers as a [`CurveRange`]: the price a taker starts at (`near_price`) and
 //! the one it ends at having taken the whole level (`far_price`), both before
-//! the pool's fee. The level's `price` stays what a taker pays for all of it,
-//! fee included, so a reader that ignores the range sees a conservative book.
+//! the pool's fee. Uniswap displays the far price and carries the input
+//! fee separately. Slipstream includes the fee in the level price.
 //!
 //! A feed keeps each side's ranges in a [`CurveTable`] beside its levels, a
 //! level update carries its level's range, and a book snapshot lists them in
@@ -14,13 +14,24 @@
 //!
 //! With the range, a level's quantity, and its price, the exact cost of any
 //! part of the level follows: the liquidity from the quantity and the range,
-//! and the fee from `price / far_price`. Prices are in quote per base, and
+//! and any embedded fee from `price / far_price`. Prices are in quote per base, and
 //! quantities in base, as everywhere else in a feed; the curve is the same
 //! shape in those units as in the pool's raw ones.
 use monte_core::Side;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// Pool coordinates used to snap post-only orders. Only the best levels
+/// carry these so a change of current tick does not redraw the entire book.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClmmGrid {
+    pub tick: i32,
+    pub tick_spacing: i32,
+    pub token0_decimals: u32,
+    pub token1_decimals: u32,
+    pub inverted: bool,
+}
 
 /// The stretch of an AMM curve one level covers, before fees.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,6 +41,11 @@ pub struct CurveRange {
     pub near_price: f64,
     /// Where a taker who took the whole level ends.
     pub far_price: f64,
+    /// Input fee in millionths for this direction on pre-fee Uniswap books.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_fee_pips: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<ClmmGrid>,
 }
 
 impl CurveRange {
@@ -37,6 +53,8 @@ impl CurveRange {
         Self {
             near_price,
             far_price,
+            swap_fee_pips: None,
+            grid: None,
         }
     }
 

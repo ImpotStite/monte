@@ -31,14 +31,14 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 
 ### How CLMM limit orders work (and what v4 adds)
 
-Uniswap v4 uses the same Concentrated Liquidity Market Maker (CLMM) limit-order model as [Uniswap v3](univ3.md#how-clmm-limit-orders-work): fee tiers are in **pips** (`10^-6`, e.g. `_500` = `5 bps`), a single-sided LP tick range acts as a passive maker limit order earning swap fees as rebates, an unburned fill unwinds if price reverses (motivating auto-burn), `QueueModel::Clmm` de-grosses fee-inclusive book/swap prices to match the pre-fee pool tick grid, and address-sorted `currency0 < currency1` produces inverted pools when quote sorts first. Two v4-specific mechanics matter here:
+Uniswap v4 uses the same Concentrated Liquidity Market Maker (CLMM) limit-order model as [Uniswap v3](univ3.md#how-clmm-limit-orders-work): fee tiers are in **pips** (`10^-6`, e.g. `_500` = `5 bps`), a single-sided LP tick range acts as a passive maker limit order earning swap fees as rebates, an unburned fill unwinds if price reverses (motivating auto-burn), the simulator matches directly on the pre-fee pool tick grid, and address-sorted `currency0 < currency1` produces inverted pools when quote sorts first. Two v4-specific mechanics matter here:
 
 - **Hooks are refused:** v4 pools can attach arbitrary smart-contract callbacks ("hooks") that alter swap math or charge dynamic fees, so startup refuses hooked and dynamic-fee pools because `MonteClmmExecutor` and `QueueModel::Clmm` assume standard constant-fee AMM math.
 - **Flash accounting:** instead of transferring tokens in and out on every step, `PoolManager` tracks net token deltas inside a single `unlock()` callback — so `v4ReplaceLimit` burns the old LP range and mints the new one, settling only the net token difference in one transfer.
 
 | Order kind | Contract call | Mechanics |
 | --- | --- | --- |
-| **IOC (`Aggressor`)** | `v4Swap` | `Buy` runs `exactOutput` (`amountSpecified > 0`); `Sell` runs `exactInput` (`amountSpecified < 0`) for named base, capped at `sqrtPriceLimitX96` (net of pool fee). Inverted pools (`currency0` = quote) flip `zeroForOne` (`Buy` = `true`, `Sell` = `false`) and use reciprocal raw price |
+| **IOC (`Aggressor`)** | `v4Swap` | `Buy` runs `exactOutput` (`amountSpecified > 0`); `Sell` runs `exactInput` (`amountSpecified < 0`) for named base, capped at `sqrtPriceLimitX96` (from the pre-fee limit). Inverted pools (`currency0` = quote) flip `zeroForOne` (`Buy` = `true`, `Sell` = `false`) and use reciprocal raw price |
 | **Limit (`Quoter`, `post_only: true`)** | `v4PlaceLimit` | Single-sided LP range (`salt = bytes32(uint256(cloid))`, width `range_tick_spacings * tick_spacing`, default `1`). Straight pools: `Buy` `tickUpper <= price_tick` (100% `currency1`), `Sell` `tickLower >= price_tick` (100% `currency0`). Inverted pools reverse tick direction (`Buy` `tickLower > currentTick` in `currency0`, `Sell` `tickUpper <= currentTick` in `currency1`, liquidity sized in `currency1`, flipped auto-burn edge). Crossing skips mint and emits `LimitRejected(..., REJECT_POST_ONLY_WOULD_CROSS)` on a confirmed receipt → `PostOnlyWouldCross` |
 | **Modify** | `v4ReplaceLimit` | Flash-accounting burn + mint in a single `unlock()`, netting token deltas before settling; refused replace keeps parent resting |
 | **Cancel** | `v4CancelLimit` | `u64` `cloid` enables pre-ack cancels; also submitted automatically on full range crossing (auto-burn) |
@@ -46,9 +46,17 @@ Uniswap v4 uses the same Concentrated Liquidity Market Maker (CLMM) limit-order 
 
 ## Fills and Fees
 
-- **Swaps:** `SwapExecuted` reports exact `(amount0, amount1)`; adapter emits pre-fee average execution price and positive `fee_quote`. If an IOC fills only in part, its unfilled remainder is reported `Expired`.
+**Executor upgrade.** Deploy the updated `MonteClmmExecutor` and point
+`executor_address` at the funded deployment to enable the on-chain guard.
+Monte rejects a sell locally if the known fee would consume the entire input.
+If a swap would debit a token without delivering any output, the executor
+reverts the transaction. A successful swap with both deltas zero expires.
+If an older executor reports a debit without output, Monte stops trading
+so the operator can reconcile balances before restarting.
+
+- **Swaps:** `SwapExecuted` reports exact `(amount0, amount1)`; adapter emits pre-fee average execution price and positive `fee_quote`. If an IOC fills only in part, its unfilled remainder is reported `Expired`. If rounding by one raw token unit alone makes a dust fill look worse than its limit, the adapter reports the limit and moves the difference into `fee_quote`. The pool’s `Swap` log supplies the combined LP and protocol fee. If absent, the adapter uses the directional protocol fee read from `slot0` at startup.
 - **LP limit orders:** fills emit on burn/collect (`LimitCanceled` or `LimitReplaced`) using realized `(amount0, amount1, fee0, fee1)`. Accrued LP fees report as a **negative `fee_quote`** (maker rebate).
-- **Default simulation fees:** parsed from the instrument's `_<pips>` suffix (`maker = -pips / 100`, `taker = +pips / 100`, e.g. `-5` / `+5` bps for `UNIV4.143.MONUSDC_500`; `default_fee_bps` in `crates/venues/src/fees.rs`). `QueueModel::Clmm` de-grosses recorded fee-inclusive levels/swaps to pre-fee pool prices so simulation matches live.
+- **Simulation** uses the directional input fee carried by the curve, falling back to the instrument's LP fee suffix. The maker rebate approximates LP earnings at the suffix rate. Explicit `fees_bps` overrides replace the corresponding side with a flat rate on pre-fee notional. See [Uniswap pricing and migration](../market-data/univ4.md#using-pre-fee-prices).
 
 ## Position and Margin
 

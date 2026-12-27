@@ -25,6 +25,7 @@ pub(crate) struct ClmmMarket {
     pub base_decimals: u32,
     pub quote_decimals: u32,
     pub fees: Fees,
+    pub tick_spacing: i32,
     /// The pool's price is `currency1` per `currency0`. The book inverts it
     /// so the named base is `currency1`.
     pub inverted: bool,
@@ -73,6 +74,8 @@ pub(crate) enum PoolChange {
     /// A swap, from the swapper's side: positive amounts are what the
     /// swapper got. Then the pool's state after it.
     Swap {
+        /// PoolManager's actual combined directional fee on v4.
+        fee_pips: Option<u32>,
         amount0: i128,
         amount1: i128,
         sqrt_price_x96: BigUint,

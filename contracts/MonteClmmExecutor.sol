@@ -37,6 +37,7 @@ contract MonteClmmExecutor {
     error DuplicateTickRange();
     error InvalidTickRange();
     error InvalidLiquidity();
+    error ZeroOutputDebit();
     error TransferFailed();
     error ZeroAddress();
 
@@ -229,6 +230,7 @@ contract MonteClmmExecutor {
         // Normalize pool-perspective deltas to caller-perspective (matching v4).
         amount0 = -poolDelta0;
         amount1 = -poolDelta1;
+        _checkSwapOutput(amount0, amount1);
         (sqrtPriceX96, tick,,,,,) = IUniswapV3Pool(pool).slot0();
         emit SwapExecuted(poolHash, cloid, amount0, amount1, sqrtPriceX96, tick);
     }
@@ -497,6 +499,7 @@ contract MonteClmmExecutor {
                 ""
             );
             (int128 d0, int128 d1) = _unpackBalanceDelta(delta);
+            _checkSwapOutput(d0, d1);
             _settleOrTake(key.currency0, d0);
             _settleOrTake(key.currency1, d1);
 
@@ -729,6 +732,12 @@ contract MonteClmmExecutor {
         returns (bool)
     {
         return zeroForOne ? sqrtPriceLimitX96 >= sqrtPriceX96 : sqrtPriceLimitX96 <= sqrtPriceX96;
+    }
+
+    // Both swaps use caller-perspective deltas. Allow a true no-op, but
+    // revert the transaction if input was taken without any output.
+    function _checkSwapOutput(int256 d0, int256 d1) private pure {
+        if ((d0 < 0 && d1 <= 0) || (d1 < 0 && d0 <= 0)) revert ZeroOutputDebit();
     }
 
     function _isPostOnly(int24 currentTick, int24 tickLower, int24 tickUpper, bool isBuy)

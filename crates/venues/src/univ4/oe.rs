@@ -40,10 +40,11 @@ pub fn fetch_params(
         let res = rpc.eth_call(&to, &data).map_err(|e| e.to_string());
         async move { res }
     };
-    let def = definition::fetch_definition(&call, chain_id, pool_manager_address, &key)
-        .now_or_never()
-        .ok_or_else(|| ExecutionError::new("UNIV4 pool definition did not resolve"))?
-        .map_err(ExecutionError::new)?;
+    let (def, slot0) =
+        definition::fetch_definition_with_slot0(&call, chain_id, pool_manager_address, &key)
+            .now_or_never()
+            .ok_or_else(|| ExecutionError::new("UNIV4 pool definition did not resolve"))?
+            .map_err(ExecutionError::new)?;
     if def.instrument != instrument.as_str() {
         return Err(ExecutionError::new(format!(
             "UNIV4 pool {} resolves to {}, not configured {instrument}",
@@ -59,6 +60,7 @@ pub fn fetch_params(
         base_decimals: def.base_decimals,
         quote_decimals: def.quote_decimals,
         fee_pips: def.fee,
+        protocol_fee: slot0.protocol_fee,
         tick_spacing: def.tick_spacing,
         range_tick_spacings,
         inverted: def.inverted,

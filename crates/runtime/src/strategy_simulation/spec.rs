@@ -700,6 +700,12 @@ fn resolve_fees_by_instrument<'a>(
             let maker = side(given.maker, default.map(FeeBps::maker_bps), "maker")?;
             let taker = side(given.taker, default.map(FeeBps::taker_bps), "taker")?;
             let flat = FeeBps::new(maker, taker).map_err(anyhow::Error::msg)?;
+            let flat = if given.taker.is_none() && default.is_some_and(FeeBps::uses_pool_input_fee)
+            {
+                flat.with_pool_input_fee()
+            } else {
+                flat
+            };
             let taker_per_year = given.taker_per_year;
             Ok((
                 instrument.clone(),

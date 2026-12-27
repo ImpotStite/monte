@@ -162,7 +162,7 @@ fn replaying_the_archive_publishes_what_recording_did() {
         [monte_core::Side::Buy, monte_core::Side::Sell]
     );
     assert_eq!((trades[0].size, trades[1].size), (1_000.0, 3_000.0));
-    assert!((trades[0].price - 0.009).abs() < 1e-12);
+    assert!((trades[0].price - 0.009 * 0.997).abs() < 1e-12);
 
     let mut from_archive = Vec::new();
     for (_, row) in output.rows {

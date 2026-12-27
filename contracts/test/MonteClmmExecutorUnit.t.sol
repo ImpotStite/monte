@@ -308,6 +308,24 @@ contract MonteClmmExecutorUnitTest is TestBase {
         vm.stopPrank();
     }
 
+    function test_swapsRevertOnDebitWithoutOutput() public {
+        vm.startPrank(OWNER);
+        for (uint256 i = 0; i < 2; ++i) {
+            bool zeroForOne = i == 0;
+            int128 input0 = zeroForOne ? int128(10) : int128(0);
+            int128 input1 = zeroForOne ? int128(0) : int128(10);
+            v3Pool.setCustomSwap(input0, input1, INIT_SQRT, -323220);
+            vm.expectRevert(MonteClmmExecutor.ZeroOutputDebit.selector);
+            exec.v3Swap(address(v3Pool), zeroForOne, 10, openLimit(zeroForOne), 1);
+            pm.setNextSwapOverride(-input0, -input1, INIT_SQRT, -323220);
+            vm.expectRevert(MonteClmmExecutor.ZeroOutputDebit.selector);
+            exec.v4Swap(v4Erc20Key, zeroForOne, -10, openLimit(zeroForOne), 2);
+        }
+        pm.setNextSwapOverride(0, 0, INIT_SQRT, -323220);
+        exec.v4Swap(v4Erc20Key, true, -10, openLimit(true), 3);
+        vm.stopPrank();
+    }
+
     function test_v3AndV4Swap_deltaSignNormalization_andNativeMon() public {
         vm.startPrank(OWNER);
 

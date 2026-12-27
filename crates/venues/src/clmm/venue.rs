@@ -50,7 +50,11 @@ pub struct ClmmPoolParams {
     pub base_decimals: u32,
     /// `currency1`'s decimals (pool key order).
     pub quote_decimals: u32,
+    /// The pool's LP fee.
     pub fee_pips: u32,
+    /// The protocol's own cut on v4, as `slot0` packs it: one 12-bit fee per
+    /// direction, charged on top of the LP fee. Zero on v3.
+    pub protocol_fee: u32,
     pub tick_spacing: i32,
     pub range_tick_spacings: u32,
     /// When true, `currency1` is the named base and `currency0` is the named quote.
@@ -82,6 +86,21 @@ impl ClmmPoolParams {
             self.quote_decimals
         } else {
             self.base_decimals
+        }
+    }
+
+    /// Whether a trade on `side` sells `currency0` for `currency1`.
+    pub(super) fn zero_for_one(&self, side: Side) -> bool {
+        (side == Side::Sell) ^ self.inverted
+    }
+
+    /// What a taker on `side` pays, in millionths: the pool's fee and, on v4,
+    /// the protocol's cut.
+    pub(super) fn taker_fee_pips(&self, side: Side) -> u32 {
+        if self.zero_for_one(side) {
+            crate::univ4::zero_for_one_fee(self.protocol_fee, self.fee_pips)
+        } else {
+            crate::univ4::one_for_zero_fee(self.protocol_fee, self.fee_pips)
         }
     }
 
@@ -137,7 +156,7 @@ pub struct ClmmExecutionVenue<T> {
     pub(super) pending: HashMap<String, PendingAction>,
     next_cloid: u64,
     next_fill_seq: u64,
-    health: Option<ExecutionError>,
+    pub(super) health: Option<ExecutionError>,
     timings: Vec<TimedActionLifecycle>,
     fatal_sweep: Option<FatalSweep<T>>,
 }
@@ -238,19 +257,24 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
         }
         let raw_qty = human_to_raw(request.quantity, self.params.named_base_decimals())
             .map_err(|e| ExecutionError::rejecting(RejectReason::InvalidSize(e)))?;
+        // Sells specify gross input. A fee change after this check is
+        // protected by the executor's zero-output revert.
+        if request.side == Side::Sell
+            && super::math::net_swap_input(raw_qty, self.params.taker_fee_pips(request.side))
+                .is_none_or(|net| net == 0)
+        {
+            return Err(ExecutionError::rejecting(RejectReason::InvalidSize(
+                "swap fee consumes the entire input".to_owned(),
+            )));
+        }
         let raw_qty_i128 = i128::try_from(raw_qty).map_err(|_| {
             ExecutionError::rejecting(RejectReason::InvalidSize(
                 "quantity overflows i128".to_owned(),
             ))
         })?;
 
-        let fee = f64::from(self.params.fee_pips) / f64::from(crate::univ4::PIPS_DENOMINATOR);
-        let pre_fee_limit = match request.side {
-            Side::Buy => request.price * (1.0 - fee),
-            Side::Sell => request.price / (1.0 - fee),
-        };
         let sqrt_limit = price_to_sqrt_price_x96_word(
-            pre_fee_limit,
+            request.price,
             self.params.base_decimals,
             self.params.quote_decimals,
             self.params.inverted,
@@ -259,7 +283,7 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
 
         // Straight: Sell pays token0 -> token1 (zero_for_one = true).
         // Inverted: Buy pays token0 (quote) -> token1 (base) (zero_for_one = true).
-        let zero_for_one = (request.side == Side::Sell) ^ self.params.inverted;
+        let zero_for_one = self.params.zero_for_one(request.side);
         // v3: positive = exactInput, negative = exactOutput.
         // v4: negative = exactInput, positive = exactOutput.
         // In both orientations, Sell = exactInput of named base and Buy = exactOutput of named base.
@@ -412,12 +436,17 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
         self.record_timings();
         let mut events = Vec::new();
         for receipt in receipts {
+            // The transport hands over each receipt once, so settle the rest of
+            // the batch after a failure. Dropping it would lose real fills.
             if let Err(err) = self.apply_receipt(receipt, &mut events) {
-                self.health = Some(err.clone());
-                return Err(err);
+                self.health.get_or_insert(err);
             }
         }
-        Ok(events)
+        match &self.health {
+            // With events to deliver, `check_health` reports the failure.
+            Some(err) if events.is_empty() => Err(err.clone()),
+            _ => Ok(events),
+        }
     }
 }
 

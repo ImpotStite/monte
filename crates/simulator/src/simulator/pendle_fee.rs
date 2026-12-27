@@ -128,6 +128,9 @@ impl OrderBookExchangeSimulator {
                 fee
             };
         }
+        if liquidity == FillLiquidity::Aggressive && self.config.fees.uses_pool_input_fee() {
+            return self.clmm_input_fee(side, price * quantity);
+        }
         self.config.fees.fee_quote(liquidity, price * quantity)
     }
 }
