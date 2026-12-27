@@ -12,8 +12,7 @@ use monte_market_data::replay::{
 use monte_simulator::{
     DEFAULT_CANCEL_AHEAD_EXPONENT, KrakenFuturesRules, LatencyLeg, LatencyModel, LatencySample,
     LatencyTrace, LevelQueueModel, LighterAccountType, OrderBookExchangeSimulator,
-    OrderBookExchangeSimulatorConfig, PendleSameRateQueue, RequestLatency, SimulatorClock,
-    supports_venue_time,
+    OrderBookExchangeSimulatorConfig, RequestLatency, SimulatorClock, supports_venue_time,
 };
 use monte_strategy::OrderSizeRules;
 use monte_venues::fees::{
@@ -574,12 +573,13 @@ impl SimulationSpec {
             );
         }
         if let Some(simulator) = simulators.iter().find(|simulator| {
-            simulator.timing.pendle_same_rate_queue != PendleSameRateQueue::Behind
-                && SourceExchange::from_instrument(&simulator.instrument)
-                    != SourceExchange::PendleLob
+            !simulator
+                .timing
+                .level_queue_model
+                .supports(&simulator.instrument)
         }) {
             bail!(
-                "{prefix}cannot set pendle_same_rate_queue on {}: it is only supported on PENDLELOB",
+                "{prefix}cannot use level_queue_model pendle_front on {}: it is only supported on PENDLELOB",
                 simulator.instrument
             );
         }
@@ -936,10 +936,6 @@ struct RawSimulatorSpec {
     /// See `OrderBookExchangeSimulatorConfig::level_queue_model`.
     #[serde(default)]
     level_queue_model: LevelQueueModelSpec,
-    /// PENDLELOB only: `"behind"` (the default) or `"front"`; see
-    /// `monte_simulator::PendleSameRateQueue`.
-    #[serde(default)]
-    pendle_same_rate_queue: PendleSameRateQueueSpec,
     /// Lighter only: `"premium"` (default), `"standard"`, or `"plus"`.
     #[serde(default)]
     account_type: Option<AccountTypeSpec>,
@@ -958,8 +954,7 @@ impl TryFrom<RawSimulatorSpec> for SimulatorSpec {
         Ok(Self {
             instrument: raw.instrument,
             timing: OrderBookExchangeSimulatorConfig::with_latency_model(latency_model)
-                .with_level_queue_model(raw.level_queue_model.0)
-                .with_pendle_same_rate_queue(raw.pendle_same_rate_queue.into()),
+                .with_level_queue_model(raw.level_queue_model.0),
             account_type: raw.account_type,
             order_entry_mode: raw.order_entry_mode,
             latency_trace: latency_trace.map(Arc::new),
@@ -993,23 +988,6 @@ impl From<AccountTypeSpec> for LighterAccountType {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum PendleSameRateQueueSpec {
-    #[default]
-    Behind,
-    Front,
-}
-
-impl From<PendleSameRateQueueSpec> for PendleSameRateQueue {
-    fn from(queue: PendleSameRateQueueSpec) -> Self {
-        match queue {
-            PendleSameRateQueueSpec::Behind => Self::Behind,
-            PendleSameRateQueueSpec::Front => Self::Front,
-        }
-    }
-}
-
 /// A `monte_simulator::LevelQueueModel` as configs write it: an object with a
 /// `type` and that model's own parameters.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1031,7 +1009,11 @@ impl<'de> Deserialize<'de> for LevelQueueModelSpec {
         #[serde(deny_unknown_fields)]
         struct RiskAverse {}
 
-        const TYPES: &[&str] = &["power", "risk_averse"];
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct PendleFront {}
+
+        const TYPES: &[&str] = &["power", "risk_averse", "pendle_front"];
         let mut value = Value::deserialize(deserializer)?;
         let object = value.as_object_mut().ok_or_else(|| {
             de::Error::custom("level_queue_model must be an object such as {\"type\": \"power\"}")
@@ -1045,6 +1027,9 @@ impl<'de> Deserialize<'de> for LevelQueueModelSpec {
             }),
             Some("risk_averse") => {
                 RiskAverse::deserialize(value).map(|RiskAverse {}| LevelQueueModel::RiskAverse)
+            }
+            Some("pendle_front") => {
+                PendleFront::deserialize(value).map(|PendleFront {}| LevelQueueModel::PendleFront)
             }
             Some(other) => return Err(de::Error::unknown_variant(other, TYPES)),
             None => return Err(de::Error::custom("level_queue_model.type must be a string")),
@@ -1167,12 +1152,20 @@ mod tests {
                 r#", "level_queue_model": {"type": "risk_averse"}"#,
                 LevelQueueModel::RiskAverse,
             ),
+            (
+                r#", "level_queue_model": {"type": "pendle_front"}"#,
+                LevelQueueModel::PendleFront,
+            ),
         ] {
             assert_eq!(parse(model).unwrap(), expected, "{model}");
         }
         for (model, reason) in [
             (
                 r#", "level_queue_model": {"type": "risk_averse", "cancel_ahead_exponent": 2.0}"#,
+                "unknown field `cancel_ahead_exponent`",
+            ),
+            (
+                r#", "level_queue_model": {"type": "pendle_front", "cancel_ahead_exponent": 2.0}"#,
                 "unknown field `cancel_ahead_exponent`",
             ),
             (
@@ -2166,29 +2159,8 @@ mod tests {
     }
 
     #[test]
-    fn pendle_same_rate_queue_is_behind_by_default_and_only_for_pendle_lob() {
-        let spec = |queue: Option<&str>| {
-            let mut input = serde_json::json!({
-                "instrument": "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C",
-                "latency_model": {
-                    "type": "constant_receive",
-                    "alo_submit_ms": 0,
-                    "non_alo_submit_ms": 0,
-                    "cancel_ms": 0
-                }
-            });
-            if let Some(queue) = queue {
-                input["pendle_same_rate_queue"] = queue.into();
-            }
-            serde_json::from_value::<SimulatorSpec>(input)
-                .map(|spec| spec.timing.pendle_same_rate_queue)
-        };
-        assert_eq!(spec(None).unwrap(), PendleSameRateQueue::Behind);
-        assert_eq!(spec(Some("behind")).unwrap(), PendleSameRateQueue::Behind);
-        assert_eq!(spec(Some("front")).unwrap(), PendleSameRateQueue::Front);
-        assert!(spec(Some("middle")).is_err());
-
-        let dir = test_dir("pendle-same-rate-queue");
+    fn pendle_front_is_only_for_pendle_lob() {
+        let dir = test_dir("pendle-front");
         std::fs::write(dir.join("strategy.json"), minimal_strategy_json()).unwrap();
         let path = dir.join("simulation.json");
         std::fs::write(
@@ -2203,7 +2175,7 @@ mod tests {
               "simulators": [{
                 "instrument": "KURU1.MONUSDC",
                 "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0},
-                "pendle_same_rate_queue": "front"
+                "level_queue_model": {"type": "pendle_front"}
               }],
               "output": {}
             }"#,
@@ -2211,7 +2183,7 @@ mod tests {
         .unwrap();
         let error = format!("{:#}", SimulationSpec::from_path(&path).unwrap_err());
         assert!(
-            error.contains("cannot set pendle_same_rate_queue on KURU1.MONUSDC"),
+            error.contains("cannot use level_queue_model pendle_front on KURU1.MONUSDC"),
             "{error}"
         );
     }
@@ -2583,11 +2555,11 @@ mod tests {
             "{err}"
         );
 
-        // Unsupported pendle_same_rate_queue refused, naming the case.
+        // Unsupported pendle_front refused, naming the case.
         let err = SimulationSpec::from_path(&write_spec(
             "bad_queue",
             serde_json::json!([
-                {"instrument": "KURU1.MONUSDC", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}, "pendle_same_rate_queue": "front"},
+                {"instrument": "KURU1.MONUSDC", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}, "level_queue_model": {"type": "pendle_front"}},
                 {"instrument": "LIGHTER.BTCUSDCP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}}
             ]),
         ))
@@ -2595,7 +2567,7 @@ mod tests {
         .to_string();
         assert!(
             err.contains("case_a")
-                && err.contains("cannot set pendle_same_rate_queue on KURU1.MONUSDC"),
+                && err.contains("cannot use level_queue_model pendle_front on KURU1.MONUSDC"),
             "{err}"
         );
 

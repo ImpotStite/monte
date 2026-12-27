@@ -41,7 +41,20 @@ class RiskAverseQueue:
         return {"type": "risk_averse"}
 
 
-#: Whether quantity canceled from a price level was ahead of a simulated order
-#: or behind it, on a level venue, which shows only each level's total. See
-#: "Cancels" in docs/concepts/simulator-fill-model/level-venues.md.
-LevelQueueModel = PowerQueue | RiskAverseQueue
+@dataclass(frozen=True, kw_only=True)
+class PendleFrontQueue:
+    """PENDLELOB only: the order joins ahead of the quantity its level shows,
+    not behind it as under the other models, so no cancel is ahead of it.
+    Pendle publishes no rule for makers at one rate; compare with
+    :class:`PowerQueue` to see how much the result depends on that place.
+    """
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"type": "pendle_front"}
+
+
+#: How much of a price level is ahead of a simulated order, on a level venue,
+#: which shows only each level's total: where the order joins, and whether
+#: canceled quantity was ahead of it or behind. See "Cancels" and "Pendle LOB"
+#: in docs/concepts/simulator-fill-model/level-venues.md.
+LevelQueueModel = PowerQueue | RiskAverseQueue | PendleFrontQueue

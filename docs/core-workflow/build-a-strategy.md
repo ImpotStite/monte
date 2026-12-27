@@ -479,8 +479,8 @@ print(report.table())
 
 On venues that send price levels (L2), `level_queue_model` can also be varied
 as a scenario: for example `RiskAverseQueue()` alongside the default
-`PowerQueue()`. For Pendle limit orders, compare both values of
-`pendle_same_rate_queue`.
+`PowerQueue()`. For Pendle limit orders, also compare
+`PendleFrontQueue()`, which joins ahead of the quantity shown at the same rate.
 
 The report prints each Strategy's PnL in the `base` scenario, its lowest and
 highest PnL across scenarios, whether the sign flips, how many scenarios it

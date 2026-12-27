@@ -1617,36 +1617,49 @@ fn live_sim_config_accepts_level_queue_models_and_rejects_contradictions() {
             }"#,
         ),
     );
-    // Reject risk_averse with an exponent.
+    // Reject risk_averse with an exponent, and pendle_front off Pendle.
     let mut config = RuntimeConfig::from_json(lighter_runtime_config_json()).unwrap();
     config
         .strategy
         .pnl_monitor_params
         .pnl_mark_resume_delay_seconds = Some(0.0);
     let config = isolate_live_sim_config(&config).unwrap();
-    let sim_path = write_temp_sim_config(
-        "bad-queue-model",
-        r#"{
-            "simulators": [{
-                "instrument": "LIGHTER.ETHUSDCP",
-                "alo_submit_latency_ms": 10, "non_alo_submit_latency_ms": 10,
-                "cancel_latency_ms": 10,
-                "level_queue_model": {"type": "risk_averse", "cancel_ahead_exponent": 2.0}
-            }]
-        }"#,
-    );
-    let sink = open_post_trade_sink(&config, &test_output()).unwrap();
-    let err = match live_sim_runtime(
-        &config,
-        sink,
-        Some(sim_path.as_path()),
-        &SignalRegistry::with_builtins(),
-    ) {
-        Ok(_) => panic!("expected error for risk_averse with explicit exponent"),
-        Err(err) => err.to_string(),
-    };
-    if let Some(dir) = sim_path.parent() {
-        let _ = fs::remove_dir_all(dir);
+    for (model, reason) in [
+        (
+            r#"{"type": "risk_averse", "cancel_ahead_exponent": 2.0}"#,
+            "cancel_ahead_exponent",
+        ),
+        (
+            r#"{"type": "pendle_front"}"#,
+            "LIGHTER.ETHUSDCP.level_queue_model pendle_front is only supported on PENDLELOB",
+        ),
+    ] {
+        let sim_path = write_temp_sim_config(
+            "bad-queue-model",
+            &format!(
+                r#"{{
+                "simulators": [{{
+                    "instrument": "LIGHTER.ETHUSDCP",
+                    "alo_submit_latency_ms": 10, "non_alo_submit_latency_ms": 10,
+                    "cancel_latency_ms": 10,
+                    "level_queue_model": {model}
+                }}]
+            }}"#
+            ),
+        );
+        let sink = open_post_trade_sink(&config, &test_output()).unwrap();
+        let err = match live_sim_runtime(
+            &config,
+            sink,
+            Some(sim_path.as_path()),
+            &SignalRegistry::with_builtins(),
+        ) {
+            Ok(_) => panic!("expected error for {model}"),
+            Err(err) => err.to_string(),
+        };
+        if let Some(dir) = sim_path.parent() {
+            let _ = fs::remove_dir_all(dir);
+        }
+        assert!(err.contains(reason), "{err}");
     }
-    assert!(err.contains("cancel_ahead_exponent"), "{err}");
 }

@@ -29,13 +29,10 @@ class SimulatorConfig:
     # matches on.
     latency_model: LatencyModel
     _: KW_ONLY
-    # Level venues only: whether canceled quantity was ahead of a simulated
-    # order. None keeps the simulator default, PowerQueue().
+    # Level venues only: how much of a level is ahead of a simulated order.
+    # None keeps the simulator default, PowerQueue(). PendleFrontQueue() is for
+    # PENDLELOB only.
     level_queue_model: LevelQueueModel | None = None
-    # PENDLELOB only: whether an order joins "behind" (default) or in "front" of
-    # the orders already resting at its rate. Pendle publishes no rule for that
-    # choice; running both shows how much the result depends on it.
-    pendle_same_rate_queue: Literal["behind", "front"] | None = None
     # Lighter only: "premium" (default), "standard", or "plus". Sets the fee tier.
     account_type: Literal["premium", "standard", "plus"] | None = None
 
@@ -51,8 +48,8 @@ class SimulatorConfig:
             self.level_queue_model, LevelQueueModel
         ):
             raise TypeError(
-                f"{self.instrument}: level_queue_model must be a PowerQueue or "
-                f"RiskAverseQueue, not {self.level_queue_model!r}"
+                f"{self.instrument}: level_queue_model must be a PowerQueue, "
+                f"RiskAverseQueue or PendleFrontQueue, not {self.level_queue_model!r}"
             )
 
     def to_dict(self) -> JsonObject:
@@ -62,8 +59,6 @@ class SimulatorConfig:
         }
         if self.level_queue_model is not None:
             payload["level_queue_model"] = self.level_queue_model.to_dict()
-        if self.pendle_same_rate_queue is not None:
-            payload["pendle_same_rate_queue"] = self.pendle_same_rate_queue
         if self.order_entry_mode is not None:
             payload["order_entry_mode"] = self.order_entry_mode
         if self.account_type is not None:

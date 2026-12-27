@@ -3,7 +3,8 @@
 - **Queue position is an estimate.** A level venue never says which order
   left a level, so a simulated order keeps the real quantity ahead of it
   instead of a place behind a named order. It joins behind the level's whole
-  quantity.
+  quantity, except on Pendle's limit order book with
+  [`PendleFrontQueue`](#pendle-lob-apy-keyed-levels).
 - **A trade at its price takes the quantity ahead first;** only the part past
   it fills the order.
 - **A drop no trade explains is a cancel,** split between ahead of and behind
@@ -126,6 +127,8 @@ SimulatorConfig(
   (`share = 0`). Cancels come strictly from behind first; `ahead` shrinks only
   when the remaining displayed quantity drops below `ahead`. It has no
   parameters.
+- **`PendleFrontQueue`** is for Pendle limit orders only and leaves nothing
+  ahead to cancel: see [Pendle LOB](#pendle-lob-apy-keyed-levels).
 - **Bounded by the queue:** for every model, the quantity canceled ahead is
   clamped to `[max(0, canceled - behind), min(canceled, ahead)]`: no more than
   was ahead, and at least whatever exceeded the quantity behind. A cancel with
@@ -411,14 +414,17 @@ to the shared level-image queue engine:
   within a bucket, it pairs them in price order to allow for clock uncertainty.
 - **Place at one rate:** Pendle's contract fills whatever orders the taker
   passes, and Pendle publishes no rule for how its API picks between makers at
-  the same rate. `pendle_same_rate_queue` sets where our order joins: `"behind"`
-  (the default) all the quantity its level shows, or in `"front"` of it. Run
-  both to see how much the result depends on that place. The two runs are not
-  strict bounds. Pendle shows one level per `0.001%` of APY, which can average
-  makers at slightly different rates, and the simulator compares our rate with
-  that average. An order in the same step at a slightly different rate can fill
-  the same in both runs, even though its real place is unknown. Levels at better
-  rates outside that step and our own older orders go first either way.
+  the same rate. `level_queue_model` sets where our order joins: behind all the
+  quantity its level shows with `PowerQueue` (the default) or `RiskAverseQueue`,
+  or in front of it with `PendleFrontQueue` (`"pendle_front"` in JSON). In
+  front, no cancel is ahead of our order, so there is nothing to split. Run
+  `PowerQueue` and `PendleFrontQueue` to see how much the result depends on that
+  place. The two runs are not strict bounds. Pendle shows one level per `0.001%`
+  of APY, which can average makers at slightly different rates, and the
+  simulator compares our rate with that average. An order in the same step at a
+  slightly different rate can fill the same in both runs, even though its real
+  place is unknown. Levels at better rates outside that step and our own older
+  orders go first either way.
 - **Monotonic canonical key:** the bucket maps to `1 / (1 + apy_q)` on `PT`
   and `apy_q / (1 + apy_q)` on `YT`, strictly preserving price ordering in
   `(0, 1)` on both sides while keeping `LevelBook` invariant across clock

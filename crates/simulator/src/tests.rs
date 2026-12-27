@@ -7714,12 +7714,12 @@ mod pendle_lob_priority {
         }
     }
 
-    fn simulator_joining(queue: PendleSameRateQueue) -> OrderBookExchangeSimulator {
+    fn simulator_joining(queue: LevelQueueModel) -> OrderBookExchangeSimulator {
         OrderBookExchangeSimulator::new(
             PT,
             OrderBookExchangeSimulatorConfig::new(0, 0)
                 .with_fees(monte_execution::FeeBps::new(0.0, 5.0).unwrap())
-                .with_pendle_same_rate_queue(queue),
+                .with_level_queue_model(queue),
         )
     }
 
@@ -7728,8 +7728,9 @@ mod pendle_lob_priority {
     #[test]
     fn an_order_joins_its_rate_behind_or_in_front_as_configured() {
         for (queue, filled) in [
-            (PendleSameRateQueue::Behind, 0.0),
-            (PendleSameRateQueue::Front, 50.0),
+            (LevelQueueModel::default(), 0.0),
+            (LevelQueueModel::RiskAverse, 0.0),
+            (LevelQueueModel::PendleFront, 50.0),
         ] {
             let mut sim = simulator_joining(queue);
             image(&mut sim, T, 0.9946, 0.99475);
@@ -7748,17 +7749,14 @@ mod pendle_lob_priority {
             let total: f64 = fills(&mut sim).iter().map(|(_, quantity)| quantity).sum();
             assert_eq!(total, filled, "{queue:?}");
         }
-        assert_eq!(
-            OrderBookExchangeSimulatorConfig::new(0, 0).pendle_same_rate_queue,
-            PendleSameRateQueue::Behind
-        );
     }
 
     #[test]
     fn an_order_joins_a_level_that_comes_into_view_as_configured() {
         for (queue, filled) in [
-            (PendleSameRateQueue::Behind, 0.0),
-            (PendleSameRateQueue::Front, 50.0),
+            (LevelQueueModel::default(), 0.0),
+            (LevelQueueModel::RiskAverse, 0.0),
+            (LevelQueueModel::PendleFront, 50.0),
         ] {
             let mut sim = simulator_joining(queue);
             image(&mut sim, T, 0.9946, 0.99475);
@@ -7781,7 +7779,7 @@ mod pendle_lob_priority {
     /// Only the place at one rate is in doubt: a better rate always goes first.
     #[test]
     fn control_an_order_in_front_still_waits_for_better_rates_and_older_orders_of_ours() {
-        let mut sim = simulator_joining(PendleSameRateQueue::Front);
+        let mut sim = simulator_joining(LevelQueueModel::PendleFront);
         image(&mut sim, T, 0.9946, 0.99475);
         join(&mut sim, T + 1, "worse", 0.9945);
         join(&mut sim, T + 2, "first", 0.9946);
@@ -7795,12 +7793,12 @@ mod pendle_lob_priority {
     }
 
     #[test]
-    #[should_panic(expected = "pendle_same_rate_queue is only supported on PENDLELOB")]
-    fn pendle_same_rate_queue_is_refused_elsewhere() {
+    #[should_panic(expected = "level_queue_model pendle_front is only supported on PENDLELOB")]
+    fn pendle_front_is_refused_elsewhere() {
         let _ = OrderBookExchangeSimulator::new(
             "KRAKEN.BTCUSDP",
             OrderBookExchangeSimulatorConfig::new(0, 0)
-                .with_pendle_same_rate_queue(PendleSameRateQueue::Front),
+                .with_level_queue_model(LevelQueueModel::PendleFront),
         );
     }
 

@@ -20,7 +20,7 @@ mod venue_time;
 pub use config::{
     DEFAULT_CANCEL_AHEAD_EXPONENT, KrakenFuturesRules, LatencyModel, LevelQueueModel,
     LighterAccountType, OrderBookExchangeSimulatorConfig, OrderBookExchangeSimulatorConfigError,
-    PendleSameRateQueue, RequestLatency, SimulatorClock, SimulatorTimeline,
+    RequestLatency, SimulatorClock, SimulatorTimeline,
 };
 pub use latency_trace::{LatencyLeg, LatencySample, LatencyTrace, LatencyTraceError};
 pub use multi::{GasLimits, MultiInstrumentOrderBookExchangeSimulator, SimulatedGas};

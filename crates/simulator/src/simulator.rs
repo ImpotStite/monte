@@ -6,7 +6,7 @@ pub(crate) use pendle_lob::PendleRest;
 mod traits;
 
 use crate::{
-    config::{OrderBookExchangeSimulatorConfig, PendleSameRateQueue},
+    config::OrderBookExchangeSimulatorConfig,
     latency_trace::{LatencyLeg, LatencyTrace},
     orders::{
         SimulatedCancelRequest, SimulatedExchangeOrder, SimulatedOrder, SimulatedReplaceRequest,
@@ -241,9 +241,9 @@ impl OrderBookExchangeSimulator {
             "lighter_account_type is only supported on Lighter instruments; got {instrument}"
         );
         assert!(
-            exchange == SourceExchange::PendleLob
-                || config.pendle_same_rate_queue == PendleSameRateQueue::Behind,
-            "pendle_same_rate_queue is only supported on PENDLELOB instruments; got {instrument}"
+            config.level_queue_model.supports(&instrument),
+            "level_queue_model pendle_front is only supported on PENDLELOB instruments; got \
+             {instrument}"
         );
         let queue_model =
             QueueModel::for_instrument(&instrument).unwrap_or(QueueModel::OrderByOrder);
@@ -2118,7 +2118,7 @@ impl OrderBookExchangeSimulator {
 
     /// Where a new order at `key` joins: behind the last real order there on
     /// an order-by-order venue, behind the level's quantity on a level venue
-    /// (or ahead of it on PENDLELOB when `pendle_same_rate_queue` says so),
+    /// (or ahead of it under `LevelQueueModel::PendleFront`),
     /// or with no FIFO queue ahead on a CLMM (liquidity fills pro-rata / on
     /// crossing rather than waiting behind earlier orders).
     fn queue_back(
@@ -2140,7 +2140,7 @@ impl OrderBookExchangeSimulator {
                         self.pendle_lob
                             .queue_depth(&self.level_book, model, key.side(), rest)
                     }),
-                    self.config.pendle_same_rate_queue,
+                    self.config.level_queue_model,
                 )),
             ),
             QueueModel::Levels(_) => (

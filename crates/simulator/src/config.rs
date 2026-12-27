@@ -1,5 +1,6 @@
-use monte_core::Timestamp;
 use monte_core::fees::{MAX_FEE_BPS, valid_fee_bps};
+use monte_core::{InstrumentId, Timestamp};
+use monte_engine::SourceExchange;
 use monte_execution::FeeBps;
 use std::{error::Error, fmt};
 
@@ -10,8 +11,9 @@ const NS_PER_MS: Timestamp = 1_000_000;
 /// front half a quarter.
 pub const DEFAULT_CANCEL_AHEAD_EXPONENT: f64 = 2.0;
 
-/// How a level (L2) venue splits an unexplained cancellation between real
-/// quantity ahead of and behind a simulated resting order.
+/// What a level (L2) venue, which shows only each level's total, is assumed to
+/// hold ahead of a simulated resting order: where the order joins, and how an
+/// unexplained cancellation splits between ahead of it and behind.
 ///
 /// See `docs/concepts/simulator-fill-model/level-venues.md`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,6 +25,19 @@ pub enum LevelQueueModel {
     /// advancing `ahead` only when the remaining displayed quantity drops
     /// below it.
     RiskAverse,
+    /// PENDLELOB only: the order joins ahead of the quantity its level shows,
+    /// so no cancel can be ahead of it. The other models join behind. Pendle
+    /// publishes no rule for makers at one rate.
+    PendleFront,
+}
+
+impl LevelQueueModel {
+    /// Whether the model can be used for `instrument`. Other venues fill one
+    /// price in time order, so an order cannot join in front there.
+    pub fn supports(self, instrument: &InstrumentId) -> bool {
+        self != Self::PendleFront
+            || SourceExchange::from_instrument(instrument) == SourceExchange::PendleLob
+    }
 }
 
 impl Default for LevelQueueModel {
@@ -124,29 +139,13 @@ impl LatencyModel {
     }
 }
 
-/// Where an order of ours joins a PENDLELOB level that others already quote at
-/// the same rate. Pendle publishes no rule for that choice, so running both
-/// shows how much the result depends on it. They are not strict bounds: see
-/// `docs/concepts/simulator-fill-model/level-venues.md`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PendleSameRateQueue {
-    /// Behind everything the level shows.
-    #[default]
-    Behind,
-    /// Ahead of everything the level shows.
-    Front,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OrderBookExchangeSimulatorConfig {
     pub kraken_futures: Option<KrakenFuturesRules>,
     pub latency_model: LatencyModel,
-    /// How a level venue splits unexplained cancellations between ahead and
-    /// behind a simulated resting order.
+    /// What a level venue is assumed to hold ahead of a simulated resting
+    /// order. A model that does not support the instrument is rejected.
     pub level_queue_model: LevelQueueModel,
-    /// PENDLELOB only: where an order joins a level at its own rate. Setting
-    /// `Front` on any other venue is rejected.
-    pub pendle_same_rate_queue: PendleSameRateQueue,
     /// The fees each fill pays.
     pub fees: FeeBps,
     /// Lighter tier. Defaults to Premium.
@@ -223,7 +222,6 @@ impl OrderBookExchangeSimulatorConfig {
         Self {
             latency_model,
             level_queue_model: LevelQueueModel::default(),
-            pendle_same_rate_queue: PendleSameRateQueue::Behind,
             fees: FeeBps::ZERO,
             split_maker_taker: false,
             lighter_account_type: None,
@@ -248,11 +246,6 @@ impl OrderBookExchangeSimulatorConfig {
 
     pub fn with_level_queue_model(mut self, model: LevelQueueModel) -> Self {
         self.level_queue_model = model;
-        self
-    }
-
-    pub fn with_pendle_same_rate_queue(mut self, queue: PendleSameRateQueue) -> Self {
-        self.pendle_same_rate_queue = queue;
         self
     }
 

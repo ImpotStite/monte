@@ -29,6 +29,7 @@ from monte.strategy import (
     ConstantVenue,
     LevelQueueModel,
     LinearProjector,
+    PendleFrontQueue,
     PowerQueue,
     Quoter,
     RecordedVenue,
@@ -349,17 +350,6 @@ class StrategySimulationTests(unittest.TestCase):
         )
         self.assertNotIn("account_type", SimulatorConfig("LIGHTER.BTCUSDCP", receive_latency(0)).to_dict())
 
-    def test_pendle_same_rate_queue_is_written_when_set(self) -> None:
-        def payload(queue: str | None) -> dict:
-            return SimulatorConfig(
-                "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C",
-                receive_latency(0),
-                pendle_same_rate_queue=queue,  # type: ignore[arg-type]
-            ).to_dict()
-
-        self.assertNotIn("pendle_same_rate_queue", payload(None))
-        self.assertEqual(payload("front")["pendle_same_rate_queue"], "front")
-
     def test_level_queue_model_is_written_with_its_own_parameters(self) -> None:
         def payload(model: LevelQueueModel | None) -> dict:
             return SimulatorConfig(
@@ -374,9 +364,10 @@ class StrategySimulationTests(unittest.TestCase):
                 {"type": "power", "cancel_ahead_exponent": 3.0},
             ),
             (RiskAverseQueue(), {"type": "risk_averse"}),
+            (PendleFrontQueue(), {"type": "pendle_front"}),
         ):
             self.assertEqual(payload(model)["level_queue_model"], expected)
-        with self.assertRaisesRegex(TypeError, "PowerQueue or RiskAverseQueue"):
+        with self.assertRaisesRegex(TypeError, "RiskAverseQueue or PendleFrontQueue"):
             payload("risk_averse")  # type: ignore[arg-type]
         for exponent in (0.0, -1.0, float("nan"), float("inf"), True):
             with self.assertRaisesRegex(ValueError, "cancel_ahead_exponent"):
