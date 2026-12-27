@@ -1,7 +1,8 @@
 use crate::background_avro_writer::BackgroundAvroWriter;
 use crate::config_refresh::{ConfigRefresh, recv_refresh, spawn_config_watcher};
 use crate::level_events::{
-    Level, LevelChange, LevelPayload, TradeExtra, is_book_trade_type, levels_from_string_pairs,
+    Level, LevelChange, LevelPayload, RPI_TRADE_TYPE, TradeExtra, is_book_trade_type,
+    levels_from_string_pairs,
 };
 use crate::live_publish::{
     BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, LiveMarketDataUpdate,
@@ -963,17 +964,20 @@ impl MarketRuntime {
                 extra,
                 ..
             } => {
-                if crate::level_events::is_print(*price, *size) && extra.is_book_trade() {
+                if crate::level_events::is_print(*price, *size)
+                    && (extra.is_book_trade() || extra.is_rpi_trade())
+                {
                     let ts =
                         monte_core::Timestamp::try_from(event.received_timestamp_ns).unwrap_or(0);
                     let venue_ts =
                         crate::replay::venue_time(event.timestamp_ns, event.received_timestamp_ns);
                     let mut updates = vec![monte_engine::MarketDataUpdate::public_trade_update(
                         self.live.instrument_id().clone(),
-                        monte_feed::PublicTradeUpdate::Binance(monte_feed::BinanceTradeUpdate {
-                            trade_update: monte_feed::TradeUpdate::new(ts, *side, *price, *size),
-                            buyer_is_maker: Some(extra.buyer_is_maker),
-                        }),
+                        crate::replay::binance::public_trade(
+                            monte_feed::TradeUpdate::new(ts, *side, *price, *size),
+                            Some(extra.buyer_is_maker),
+                            extra.is_rpi_trade(),
+                        ),
                     )];
                     crate::replay::mark_venue_time(&mut updates, venue_ts);
                     updates
@@ -1205,6 +1209,12 @@ struct BinanceTradeExtra {
     trade_type: Option<String>,
     /// Spot `M`; `None` on USD-M, which does not send it.
     ignore: Option<bool>,
+}
+
+impl BinanceTradeExtra {
+    fn is_rpi_trade(&self) -> bool {
+        self.trade_type.as_deref() == Some(RPI_TRADE_TYPE)
+    }
 }
 
 impl TradeExtra for BinanceTradeExtra {
@@ -1508,6 +1518,30 @@ mod tests {
                     },
                 },
             },
+            // An RPI trade: real, but the depth streams never showed the order.
+            BinanceEvent {
+                timestamp_ns: 1_000,
+                event_timestamp_ns: Some(1_500),
+                received_timestamp_ns: 2_000,
+                category: BinanceCategory::Usdm,
+                symbol: "MONUSDT".to_string(),
+                source_sequence: Some(45),
+                first_update_id: None,
+                previous_final_update_id: None,
+                st: Some(1),
+                fast_depth: false,
+                payload: BinancePayload::Trade {
+                    side: Side::Sell,
+                    price: 100.2,
+                    size: 3.0,
+                    trade_id: "t5".to_string(),
+                    extra: BinanceTradeExtra {
+                        buyer_is_maker: true,
+                        trade_type: Some("RPI".to_string()),
+                        ignore: None,
+                    },
+                },
+            },
             // Spot: no trade type, no `st`, and `M` in place of `X`.
             BinanceEvent {
                 timestamp_ns: 1_000,
@@ -1558,6 +1592,8 @@ mod tests {
         assert!(!usdm("NA").is_book_trade());
         assert!(!usdm("INSURANCE_FUND").is_book_trade());
         assert!(!usdm("ADL").is_book_trade());
+        assert!(!usdm("RPI").is_book_trade());
+        assert!(usdm("RPI").is_rpi_trade() && !usdm("MARKET").is_rpi_trade());
         // Spot trades carry no trade type, so they all print.
         let spot = trade_extra(ws_trade(
             r#"{"e":"trade","E":1,"s":"BTCUSDT","t":7,"p":"1","q":"1","T":1,"m":false,"M":true}"#,
@@ -1692,15 +1728,20 @@ mod tests {
         .unwrap();
         fs::remove_dir_all(&dir).unwrap();
 
-        // The snapshot, the `MARKET` trade and the spot trade; the `NA` and
+        // The snapshot, the `MARKET`, `RPI` and spot trades; the `NA` and
         // `INSURANCE_FUND` trades print nothing.
-        assert_eq!(updates.len(), 3, "{updates:?}");
+        assert_eq!(updates.len(), 4, "{updates:?}");
         assert!(updates[0].as_book_snapshot().is_some());
         let prices = updates[1..]
             .iter()
             .map(|update| update.as_trade_update().unwrap().price)
             .collect::<Vec<_>>();
-        assert_eq!(prices, vec![100.5, 100.5]);
+        assert_eq!(prices, vec![100.5, 100.2, 100.5]);
+        let rpi = updates.iter().map(|update| match &update.payload {
+            monte_engine::MarketDataUpdatePayload::PublicTrade(trade) => trade.is_rpi_trade(),
+            _ => false,
+        });
+        assert_eq!(rpi.collect::<Vec<_>>(), [false, false, true, false]);
         // Replayed on receive time, with the venue's time beside it for a
         // simulator on venue time.
         for update in &updates {

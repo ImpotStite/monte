@@ -1094,16 +1094,13 @@ fn order_raw_trade_batches(instrument: &InstrumentId, updates: &mut [WireUpdate]
         .split_mut(|row| matches!(row, WireUpdate::Flat(FlatUpdate::RowBoundary)))
         .skip(1)
     {
+        // Bitget sends its trades whole, each with its own venue time.
         let count = rows
             .iter()
-            .take_while(|row| {
-                matches!(
-                    row,
-                    WireUpdate::Flat(FlatUpdate::Trade {
-                        trade_ts_ns: Some(_),
-                        ..
-                    })
-                )
+            .take_while(|row| match row {
+                WireUpdate::Flat(FlatUpdate::Trade { trade_ts_ns, .. }) => trade_ts_ns.is_some(),
+                WireUpdate::Update(update) => update.as_trade_update().is_some(),
+                _ => false,
             })
             .count();
         fn key(row: &WireUpdate) -> (i64, Option<&crate::trade_order::TradeText>) {
@@ -1113,6 +1110,11 @@ fn order_raw_trade_batches(instrument: &InstrumentId, updates: &mut [WireUpdate]
                     trade_ts_ns: Some(ts),
                     ..
                 }) => (*ts, parsed_trade_id.as_ref()),
+                WireUpdate::Update(update) => {
+                    let header = &update.header;
+                    let ts = header.venue_timestamp_ns.unwrap_or(header.timestamp_ns);
+                    (ts as i64, None)
+                }
                 _ => unreachable!("timed trade prefix"),
             }
         }

@@ -59,7 +59,8 @@ Live-only level-book and trade feed for Binance spot and USD-M perpetuals.
 ### Trades and book alignment
 
 - **One message per fill (`@trade`):** carries consecutive per-symbol trade IDs and `m` (buyer is maker → `Sell` aggressor when `true`). We subscribe to `@trade` rather than `@aggTrade` to preserve per-fill timestamps, unbroken trade IDs, and the `X` trade-type field.
-- **Non-book trade filtering:** only `X: MARKET` trades printed on the book reach consumers (`level_events::is_book_trade_type`, shared by replay and live). `X: NA`, `ADL` (auto-deleveraging), and `INSURANCE_FUND` (insolvency/liquidation closeouts settled outside the public order book) trades are archived and consume a `publisher_sequence` (published as an empty envelope so feeds see no gap), but emit no updates.
+- **RPI trades:** on USD-M, `X: RPI` marks a trade that filled a Retail Price Improvement (RPI) order, which the depth streams leave out. It reaches consumers as `PublicTradeUpdate::Rpi`: trade signals see it, the visible book and queues do not change, and it fills only simulated orders [priced better than it](../../concepts/simulator-fill-model/level-venues.md#off-book-trades). Only some symbols have them: in seven minutes on 2026-12-27, 11 of 474 `MONUSDT` trades and 2 of 1,845 `DOGEUSDT` trades were RPI, and none on `BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `XRPUSDT` or `HYPEUSDT`.
+- **Non-book trade filtering:** apart from RPI trades, only `X: MARKET` trades printed on the book reach consumers (`level_events::is_book_trade_type`, shared by replay and live). `X: NA`, `ADL` (auto-deleveraging), and `INSURANCE_FUND` (insolvency/liquidation closeouts settled outside the public order book) trades are archived and consume a `publisher_sequence` (published as an empty envelope so feeds see no gap), but emit no updates.
   - On USD-M, `X: NA` trades appear ~8 times/min per symbol with `price = 0, size = 0` (some with trade IDs interleaved between fills of one taker order). In the perpetual simulation fixture's minute, 9 of 12,644 trades were zero prints.
   - `ADL` and `INSURANCE_FUND` are documented for options and have not appeared on USD-M.
 - **The book leads:** `@bookTicker` shows most trades before they arrive, so the Engine does not subtract them again. Monte's own recordings from before 2026-12-13, and any made with `BINANCE_BOOK_TICKER=false`, have no `@bookTicker`, and trades lead. Set `trades_lead_the_book: true` in `feed_settings` to replay them. This changes only the Engine's book: the simulator keeps its 10 ms book lead. The setting covers a whole run, so split a date range that spans 2026-12-13 into two runs. [Tardis](tardis.md) recordings can include `book_ticker` before that date. See [Handling Leading Trades](../../analysis/leading-trades.md#binance-exact-batch-examples).
@@ -204,7 +205,7 @@ Combined streams (`/stream?streams=...`) wrap each message as `{"stream": "<name
 | `q` | yes | yes | Quantity | `0` on every `X: NA` trade | Archived as `size` |
 | `m` | yes | yes | Buyer is maker | | Archived as `buyerIsMaker` and aggressor `side` (`Sell` when `true`) |
 | `M` | yes | no | Documented as "Ignore" | Always `true` | Archived as `ignore` |
-| `X` | no | yes | Trade type | `MARKET` or `NA` | Archived as `tradeType`; non-`MARKET` normalizes to no updates |
+| `X` | no | yes | Trade type | `MARKET`, `RPI` or `NA` | Archived as `tradeType`; other values than `MARKET` and `RPI` normalize to no updates |
 | `st` | no | yes | Undocumented | Always `1` | Archived as `st` |
 
 #### Diff depth fields (`@depth@100ms`)

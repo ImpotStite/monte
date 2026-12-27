@@ -136,6 +136,10 @@ pub(crate) fn is_print(price: f64, size: f64) -> bool {
 /// value to expect.
 pub(crate) const BOOK_TRADE_TYPE: &str = "MARKET";
 
+/// Binance's `tradeType` for a trade that filled a Retail Price Improvement
+/// (RPI) order: a real trade, but the depth streams never showed the order.
+pub(crate) const RPI_TRADE_TYPE: &str = "RPI";
+
 /// Whether a Binance trade type is an order-book trade. `None`, which spot
 /// sends, is one: see [`BOOK_TRADE_TYPE`].
 pub(crate) fn is_book_trade_type(trade_type: Option<&str>) -> bool {

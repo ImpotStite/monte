@@ -409,6 +409,7 @@ fn extract_aggressor_trade(event: &MarketDataUpdate) -> Option<(u64, TradeUpdate
                 | PublicTradeUpdate::Bybit(_)
                 | PublicTradeUpdate::Okx(_)
                 | PublicTradeUpdate::KalshiBlock(_)
+                | PublicTradeUpdate::Rpi(_)
                 | PublicTradeUpdate::TradeUpdate(_) => {
                     fnv1a_key(0, trade.side, &fallback_ts.to_le_bytes(), &[])
                 }

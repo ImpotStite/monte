@@ -1091,8 +1091,14 @@ fn live_and_replay_match_for_usdm_depth_and_trade_in_one_packet() {
                 "data": {"e":"trade","E":ms+1,"T":ms+1,"s":"BTCUSDT",
                          "t":42,"p":"101","q":"2","m":false,"X":"MARKET"}
             });
+            let rpi = json!({
+                "stream": "btcusdt@trade",
+                "data": {"e":"trade","E":ms+1,"T":ms+1,"s":"BTCUSDT",
+                         "t":43,"p":"100.5","q":"3","m":true,"X":"RPI"}
+            });
             app.handle_text(&depth.to_string(), received).unwrap();
             app.handle_text(&trade.to_string(), received).unwrap();
+            app.handle_text(&rpi.to_string(), received).unwrap();
             app.flush_live().unwrap();
             app.close_writers().unwrap();
 
@@ -1106,8 +1112,14 @@ fn live_and_replay_match_for_usdm_depth_and_trade_in_one_packet() {
                 .unwrap();
             assert_eq!(packets.len(), 1);
             let updates = packets[0].updates();
-            assert_eq!(updates.len(), 2);
+            assert_eq!(updates.len(), 3);
             assert!(updates[0].as_book_snapshot().is_some());
+            let monte_engine::MarketDataUpdatePayload::PublicTrade(rpi) = &updates[2].payload
+            else {
+                panic!("expected the RPI trade last");
+            };
+            assert!(rpi.is_rpi_trade() && !rpi.is_book_trade(), "{rpi:?}");
+            assert_eq!(rpi.trade_update().side, Side::Sell);
             let monte_engine::MarketDataUpdatePayload::PublicTrade(
                 monte_feed::PublicTradeUpdate::Binance(trade),
             ) = &updates[1].payload

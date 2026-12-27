@@ -2259,6 +2259,8 @@ mod aggregate_books_for_tests {
                 ("OKX.BTCUSDT", okx(price, Some(true))),
                 ("BYBIT.BTCUSDTP", bybit(price, None, Some(true))),
                 ("BYBIT.BTCUSDTP", bybit(price, Some(true), None)),
+                ("BINANCE.BTCUSDTP", PublicTradeUpdate::Rpi(trade(price))),
+                ("BITGET.BTCUSDTP", PublicTradeUpdate::Rpi(trade(price))),
                 (
                     "KALSHI.KXTEST",
                     PublicTradeUpdate::KalshiBlock(trade(price)),

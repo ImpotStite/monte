@@ -235,6 +235,10 @@ pub enum PublicTradeUpdate {
     Lighter(LighterTradeUpdate),
     /// A negotiated print visible to signals but outside the resting book.
     KalshiBlock(TradeUpdate),
+    /// A Binance or Bitget trade that filled a Retail Price Improvement order,
+    /// which the recorded book leaves out. Their other trades keep their types,
+    /// so a consumer built before this variant still reads them.
+    Rpi(TradeUpdate),
 }
 
 impl PublicTradeUpdate {
@@ -244,7 +248,7 @@ impl PublicTradeUpdate {
     /// lack flags.
     pub fn is_book_trade(&self) -> bool {
         match self {
-            Self::KalshiBlock(_) => false,
+            Self::KalshiBlock(_) | Self::Rpi(_) => false,
             Self::Bybit(t) => t.block_trade != Some(true) && t.rpi != Some(true),
             Self::Okx(t) => t.rpi != Some(true),
             _ => true,
@@ -258,13 +262,14 @@ impl PublicTradeUpdate {
         match self {
             Self::Bybit(t) => t.rpi == Some(true) && t.block_trade != Some(true),
             Self::Okx(t) => t.rpi == Some(true),
+            Self::Rpi(_) => true,
             _ => false,
         }
     }
 
     pub fn trade_update(&self) -> &TradeUpdate {
         match self {
-            Self::TradeUpdate(update) | Self::KalshiBlock(update) => update,
+            Self::TradeUpdate(update) | Self::KalshiBlock(update) | Self::Rpi(update) => update,
             Self::AftermathPerps(update) => &update.trade_update,
             Self::Binance(update) => &update.trade_update,
             Self::Bybit(update) => &update.trade_update,
@@ -278,7 +283,7 @@ impl PublicTradeUpdate {
 
     pub fn trade_update_mut(&mut self) -> &mut TradeUpdate {
         match self {
-            Self::TradeUpdate(update) | Self::KalshiBlock(update) => update,
+            Self::TradeUpdate(update) | Self::KalshiBlock(update) | Self::Rpi(update) => update,
             Self::AftermathPerps(update) => &mut update.trade_update,
             Self::Binance(update) => &mut update.trade_update,
             Self::Bybit(update) => &mut update.trade_update,
@@ -292,7 +297,7 @@ impl PublicTradeUpdate {
 
     pub fn into_trade_update(self) -> TradeUpdate {
         match self {
-            Self::TradeUpdate(update) | Self::KalshiBlock(update) => update,
+            Self::TradeUpdate(update) | Self::KalshiBlock(update) | Self::Rpi(update) => update,
             Self::AftermathPerps(update) => update.trade_update,
             Self::Binance(update) => update.trade_update,
             Self::Bybit(update) => update.trade_update,

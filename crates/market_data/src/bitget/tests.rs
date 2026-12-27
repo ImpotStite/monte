@@ -396,6 +396,13 @@ fn records_perp_snapshot_and_replays_in_base_units() {
                 "S": "buy",
                 "T": (now_ms + 5).to_string(),
                 "isRPI": "no"
+            }, {
+                "i": "p-0",
+                "p": "50010.2",
+                "v": "0.5",
+                "S": "sell",
+                "T": (now_ms + 4).to_string(),
+                "isRPI": "yes"
             }],
             "ts": now_ms + 6
         }),
@@ -431,8 +438,15 @@ fn records_perp_snapshot_and_replays_in_base_units() {
                 .load_packets(&instrument, before_ns, after_ns)
                 .unwrap();
             let updates: Vec<_> = packets.iter().flat_map(|p| p.updates()).collect();
-            assert_eq!(updates.len(), 2);
+            assert_eq!(updates.len(), 3);
             match &updates[1].payload {
+                MarketDataUpdatePayload::PublicTrade(trade) => {
+                    assert!(!trade.is_book_trade() && trade.is_rpi_trade(), "{trade:?}");
+                    assert_eq!(trade.trade_update().price, 50010.2);
+                }
+                other => panic!("expected RPI trade, got {other:?}"),
+            }
+            match &updates[2].payload {
                 MarketDataUpdatePayload::PublicTrade(PublicTradeUpdate::TradeUpdate(trade)) => {
                     assert_eq!(trade.side, Side::Buy);
                     assert_eq!(trade.price, 50010.5);
@@ -866,8 +880,9 @@ fn records_sbe_books1_over_books50_and_public_trades() {
             -1,
             -4,
             &[
-                (now_us + 24_000, 2002, 500_010, 2_500, 0), // newer buy
-                (now_us + 23_000, 2001, 499_990, 1_000, 1), // older sell
+                (now_us + 24_000, 2002, 500_010, 2_500, 0, false), // newer buy
+                (now_us + 23_000, 2001, 499_990, 1_000, 1, false), // older sell
+                (now_us + 22_000, 2000, 500_005, 4_000, 1, true),  // oldest, RPI
             ],
             "BTCUSDT",
         );
@@ -895,8 +910,8 @@ fn records_sbe_books1_over_books50_and_public_trades() {
                 .load_packets(&InstrumentId::new("BITGET.BTCUSDTP"), before_ns, after_ns)
                 .unwrap();
             let updates: Vec<_> = packets.iter().flat_map(|p| p.updates()).collect();
-            // 1 snapshot (books50) + 1 L2Update (books1) + 2 trades (catch-up suppressed)
-            assert_eq!(updates.len(), 4, "got {} updates", updates.len());
+            // 1 snapshot (books50) + 1 L2Update (books1) + 3 trades (catch-up suppressed)
+            assert_eq!(updates.len(), 5, "got {} updates", updates.len());
             assert!(matches!(
                 updates[0].payload,
                 MarketDataUpdatePayload::Snapshot(SnapshotUpdate::BookSnapshot(_))
@@ -919,6 +934,13 @@ fn records_sbe_books1_over_books50_and_public_trades() {
                 other => panic!("expected books1 L2Update, got {other:?}"),
             }
             match &updates[2].payload {
+                MarketDataUpdatePayload::PublicTrade(trade) => {
+                    assert!(!trade.is_book_trade() && trade.is_rpi_trade(), "{trade:?}");
+                    assert_eq!(trade.trade_update().price, 50000.5);
+                }
+                other => panic!("expected RPI trade, got {other:?}"),
+            }
+            match &updates[3].payload {
                 MarketDataUpdatePayload::PublicTrade(PublicTradeUpdate::TradeUpdate(t)) => {
                     assert_eq!(t.side, Side::Sell);
                     assert_eq!(t.price, 49999.0);
@@ -926,7 +948,7 @@ fn records_sbe_books1_over_books50_and_public_trades() {
                 }
                 other => panic!("expected first trade (sell), got {other:?}"),
             }
-            match &updates[3].payload {
+            match &updates[4].payload {
                 MarketDataUpdatePayload::PublicTrade(PublicTradeUpdate::TradeUpdate(t)) => {
                     assert_eq!(t.side, Side::Buy);
                     assert_eq!(t.price, 50001.0);
@@ -1482,5 +1504,73 @@ fn minute_image_restores_both_depths_after_a_late_join() {
                 published[i + 4].packet.as_ref().unwrap().updates()[0].payload
             );
         }
+    });
+}
+
+/// A flagged RPI trade is off-book on the live stream too, as in replay, and
+/// counts as one order with the ordinary fill it came with.
+#[test]
+fn live_and_replay_match_for_rpi_trades() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let rest_url = runtime.block_on(serve_json(|target, _| rest_response(target)));
+    let (nats_url, payloads) = crate::test_env::capturing_nats();
+    let entries = [json!({"category": "perp", "symbol": "BTCUSDT"})];
+    let env = [
+        ("BITGET_REST_URL", Some(rest_url.as_str())),
+        ("BITGET_CATEGORY", Some("perp")),
+        ("MARKET_DATA_NATS_URL", Some(nats_url.as_str())),
+    ];
+    with_recorder_env("bitget_rpi_live", &entries, &env, |root| {
+        let config = runtime.block_on(Config::from_env()).unwrap();
+        let schema = include_str!("../../schemas/bitget_market_event.avsc");
+        let schema = Box::leak(Box::new(Schema::parse_str(schema).unwrap()));
+        let mut app = CategoryApp::from_config(config, schema).unwrap().remove(0);
+        let received = now_timestamp_ns().unwrap();
+        let ms = received / 1_000_000 - 5;
+        let time = ms.to_string();
+        let book = json!([{
+            "b": [["50010.0", "1.2"]], "a": [["50010.5", "0.5"]],
+            "seq": 500, "pseq": 0, "ts": time
+        }]);
+        // Newest first, as Bitget sends them.
+        let trades = json!([
+            {"i": "2", "p": "50010.0", "v": "0.5", "S": "sell", "T": time, "isRPI": "no"},
+            {"i": "1", "p": "50010.2", "v": "0.5", "S": "sell", "T": time, "isRPI": "yes"}
+        ]);
+        for (action, topic, data) in [
+            ("snapshot", "books50", book),
+            ("update", "publicTrade", trades),
+        ] {
+            let arg = json!({"instType": "usdt-futures", "topic": topic, "symbol": "BTCUSDT"});
+            let frame = json!({"action": action, "arg": arg, "data": data, "ts": ms});
+            app.handle_text(&frame.to_string(), received).unwrap();
+        }
+        app.flush_live().unwrap();
+        app.close_writers().unwrap();
+
+        let instrument = InstrumentId::new("BITGET.BTCUSDTP");
+        let live = crate::test_env::captured_envelopes(&payloads, instrument.as_str(), 1);
+        let reader = HistoricalMarketDataReader::new(Some(root.join("market_data"))).unwrap();
+        let packets = reader
+            .load_packets(&instrument, received as u64, received as u64 + 1)
+            .unwrap();
+        let rpi = packets[0].updates()[1..]
+            .iter()
+            .map(|update| match &update.payload {
+                MarketDataUpdatePayload::PublicTrade(trade) => trade.is_rpi_trade(),
+                other => panic!("expected a trade, got {other:?}"),
+            });
+        assert_eq!(rpi.collect::<Vec<_>>(), [true, false]);
+        let mut signals = crate::test_env::parity_signals(instrument.as_str());
+        signals.push(
+            serde_json::from_value(json!({
+                "id": "AggressorTradeImpulse:count",
+                "type": "AggressorTradeImpulse",
+                "instrument": instrument.as_str(),
+                "attr": "count"
+            }))
+            .unwrap(),
+        );
+        crate::test_env::assert_live_replay_equivalence(instrument, live, packets, &signals);
     });
 }

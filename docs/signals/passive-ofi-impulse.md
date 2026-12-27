@@ -69,8 +69,8 @@ the resulting contributions within the packet.
   zero. Other tracked levels swept by a leading trade remain passive
   cancellations even when the execution price is outside the tracked window.
 - An off-book trade fills an order the visible book never showed, such as a
-  Retail Price Improvement (RPI) order on Bybit or OKX. It takes nothing from
-  visible depth, so it never changes this signal. This relies on the venue
+  Retail Price Improvement (RPI) order on Binance, Bitget, Bybit or OKX. It
+  takes nothing from visible depth, so it never changes this signal. This relies on the venue
   flagging the trade. Recordings made before the flag was archived treat it
   as an ordinary trade.
 - Apply `power` to each transition's signed residual after weighting and

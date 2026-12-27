@@ -467,6 +467,9 @@ impl LevelEvent {
                     SourceExchange::Kalshi if extra.block_trade == Some(true) => {
                         PublicTradeUpdate::KalshiBlock(trade_update)
                     }
+                    SourceExchange::Bitget if extra.rpi == Some(true) => {
+                        PublicTradeUpdate::Rpi(trade_update)
+                    }
                     SourceExchange::Okx => PublicTradeUpdate::Okx(OkxTradeUpdate {
                         trade_update,
                         count: extra.count,

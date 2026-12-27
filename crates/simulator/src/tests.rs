@@ -2816,6 +2816,8 @@ fn off_book_trade(
             count: None,
             rpi: Some(true),
         })
+    } else if !instrument.as_str().starts_with("BYBIT.") {
+        monte_feed::PublicTradeUpdate::Rpi(trade_update)
     } else {
         monte_feed::PublicTradeUpdate::Bybit(monte_feed::BybitTradeUpdate {
             trade_update,
@@ -2830,7 +2832,7 @@ fn off_book_trade(
 /// size, and never one at its own price.
 #[test]
 fn rpi_prints_fill_only_better_priced_orders() {
-    for instrument in [BYBIT, "OKX.BTCUSDTP"] {
+    for instrument in [BYBIT, "OKX.BTCUSDTP", "BINANCE.BTCUSDTP", "BITGET.BTCUSDTP"] {
         for (resting, taker, best, middle, at_print) in [
             (Side::Buy, Side::Sell, 100.75, 100.5, 100.25),
             (Side::Sell, Side::Buy, 100.25, 100.5, 100.75),

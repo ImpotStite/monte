@@ -5,7 +5,7 @@ use super::recorded_markets::find_market_dir;
 use super::segments::Segments;
 use super::{ArchivedSide, collect_packets};
 use crate::avro_files::{discover_avro_files, ensure_partition_covers_end};
-use crate::level_events::{BOOK_TRADE_TYPE, Level, LevelChange, is_print};
+use crate::level_events::{BOOK_TRADE_TYPE, Level, LevelChange, RPI_TRADE_TYPE, is_print};
 use monte_core::{InstrumentId, Side, Timestamp};
 use monte_engine::{MarketDataPacket, MarketDataUpdate};
 use monte_feed::TradeUpdate;
@@ -189,6 +189,7 @@ enum BinanceReplayEventKind {
         price: f64,
         size: f64,
         book_trade: bool,
+        rpi: bool,
         buyer_is_maker: Option<bool>,
     },
     Bbo {
@@ -256,29 +257,48 @@ impl BinanceReplayEvent {
                     price,
                     size,
                     book_trade,
+                    rpi,
                     ..
                 },
                 _,
-            ) if !is_print(price, size) || !book_trade => Vec::new(),
+            ) if !is_print(price, size) || !(book_trade || rpi) => Vec::new(),
             (
                 BinanceReplayEventKind::Trade {
                     side,
                     price,
                     size,
                     buyer_is_maker,
+                    rpi,
                     ..
                 },
                 _,
             ) => vec![MarketDataUpdate::public_trade_update(
                 instrument,
-                monte_feed::PublicTradeUpdate::Binance(monte_feed::BinanceTradeUpdate {
-                    trade_update: TradeUpdate::new(timestamp, side, price, size),
+                public_trade(
+                    TradeUpdate::new(timestamp, side, price, size),
                     buyer_is_maker,
-                }),
+                    rpi,
+                ),
             )],
         };
         super::mark_venue_time(&mut updates, venue_timestamp_ns);
         Ok(updates)
+    }
+}
+
+/// A Binance trade as live and replay both send it.
+pub(crate) fn public_trade(
+    trade_update: TradeUpdate,
+    buyer_is_maker: Option<bool>,
+    rpi: bool,
+) -> monte_feed::PublicTradeUpdate {
+    if rpi {
+        monte_feed::PublicTradeUpdate::Rpi(trade_update)
+    } else {
+        monte_feed::PublicTradeUpdate::Binance(monte_feed::BinanceTradeUpdate {
+            trade_update,
+            buyer_is_maker,
+        })
     }
 }
 
@@ -406,6 +426,9 @@ fn to_event(record: &ArchivedRecord) -> BinanceReplayEvent {
             book_trade: trade_type
                 .as_ref()
                 .is_none_or(|kind| kind.matches(BOOK_TRADE_TYPE)),
+            rpi: trade_type
+                .as_ref()
+                .is_some_and(|kind| kind.matches(RPI_TRADE_TYPE)),
             buyer_is_maker: *buyer_is_maker,
         },
         ArchivedPayload::Bbo {

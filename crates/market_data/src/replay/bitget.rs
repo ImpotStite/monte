@@ -12,7 +12,7 @@ use super::recorded_markets::find_market_dir;
 
 const ARCHIVE: LevelArchive = LevelArchive {
     trade_side: ArchivedTradeSide::Aggressor,
-    // Bitget's publicTrade channel prints order-book trades.
+    // Preserve RPI prints for signals. Their flag excludes book impact.
     book_trade_type: None,
     // The Bitget recorder writes a full book snapshot on subscribe and every minute.
     seeds_from_snapshot: true,

@@ -158,7 +158,13 @@
             { "name": "price", "type": "double" },
             { "name": "size", "type": "double" },
             { "name": "tradeId", "type": "string" },
-            { "name": "batchStart", "type": "boolean", "default": false, "doc": "First retained trade of an exchange message." }
+            { "name": "batchStart", "type": "boolean", "default": false, "doc": "First retained trade of an exchange message." },
+            {
+              "name": "rpi",
+              "type": ["null", "boolean"],
+              "default": null,
+              "doc": "Bitget `isRPI`: the trade filled a Retail Price Improvement order."
+            }
           ]
         }
       ],

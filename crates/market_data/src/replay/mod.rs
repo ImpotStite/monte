@@ -7,7 +7,7 @@
 mod atlas;
 mod avro_layout;
 pub(crate) mod based;
-mod binance;
+pub(crate) mod binance;
 pub(crate) mod binance_book;
 mod bitget;
 mod bybit;

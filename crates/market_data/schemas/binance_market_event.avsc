@@ -168,7 +168,7 @@
               "name": "tradeType",
               "type": ["null", "string"],
               "default": null,
-              "doc": "USD-M `X`. `MARKET` is an order-book trade; `NA`, `INSURANCE_FUND` and `ADL` are not, and replay drops them. Absent on spot, whose trades are all order-book trades."
+              "doc": "USD-M `X`. `MARKET` is an order-book trade. `RPI` filled a Retail Price Improvement order, which the depth streams leave out. Replay drops `NA`, `INSURANCE_FUND` and `ADL`. Absent on spot, whose trades are all order-book trades."
             },
             {
               "name": "ignore",

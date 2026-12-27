@@ -23,7 +23,11 @@ const BOOKS50_MIN_ROOT_V5: usize = 36;
 const BOOKS50_MIN_ROOT_PRE_V5: usize = 27;
 const BOOKS1_MIN_ROOT: usize = 59;
 const TRADE_MIN_ROOT: usize = 11;
-const TRADE_ENTRY_MIN_LEN: usize = 33;
+const TRADE_ENTRY_MIN_LEN_V4: usize = 34;
+const TRADE_ENTRY_MIN_LEN_PRE_V4: usize = 33;
+/// Trades carry `isRPI` since this schema version. Padding keeps the entry
+/// length the same, so only the version tells.
+const TRADE_RPI_VERSION: u16 = 4;
 const LEVEL_ENTRY_MIN_LEN: usize = 16;
 
 struct Cursor<'a> {
@@ -164,7 +168,7 @@ pub(crate) fn parse_sbe_message(data: &[u8]) -> Result<ParsedMessage> {
     match template_id {
         TEMPLATE_BOOKS50 => decode_books50(&mut cur, block_length, root_end, version),
         TEMPLATE_BOOKS1 => decode_books1(&mut cur, block_length, root_end),
-        TEMPLATE_PUBLIC_TRADE => decode_public_trade(&mut cur, block_length, root_end),
+        TEMPLATE_PUBLIC_TRADE => decode_public_trade(&mut cur, block_length, root_end, version),
         other => bail!("unsupported Bitget SBE templateId {other}"),
     }
 }
@@ -293,6 +297,7 @@ fn decode_public_trade(
     cur: &mut Cursor<'_>,
     block_length: usize,
     root_end: usize,
+    version: u16,
 ) -> Result<ParsedMessage> {
     if block_length < TRADE_MIN_ROOT {
         bail!("Bitget SBE publicTrade blockLength {block_length} < {TRADE_MIN_ROOT}");
@@ -305,8 +310,14 @@ fn decode_public_trade(
 
     let entry_bl = usize::from(cur.read_u16("publicTrade.entryBlockLength")?);
     let num = usize::from(cur.read_u16("publicTrade.numInGroup")?);
-    if entry_bl < TRADE_ENTRY_MIN_LEN {
-        bail!("Bitget SBE publicTrade entryBlockLength {entry_bl} < {TRADE_ENTRY_MIN_LEN}");
+    let has_rpi = version >= TRADE_RPI_VERSION;
+    let min_entry = if has_rpi {
+        TRADE_ENTRY_MIN_LEN_V4
+    } else {
+        TRADE_ENTRY_MIN_LEN_PRE_V4
+    };
+    if entry_bl < min_entry {
+        bail!("Bitget SBE publicTrade entryBlockLength {entry_bl} < {min_entry}");
     }
 
     let mut raw_trades = Vec::with_capacity(num);
@@ -321,8 +332,14 @@ fn decode_public_trade(
             1 => Side::Sell,
             other => bail!("unsupported Bitget SBE publicTrade side {other}"),
         };
+        let rpi = if has_rpi {
+            Some(cur.read_u8("publicTrade.isRPI")? == 1)
+        } else {
+            None
+        };
         cur.seek(start + entry_bl, "publicTrade.entry")?;
-        raw_trades.push((u64_us_to_ns(ts_us, "publicTrade.ts")?, trade_id, price, size, side));
+        let timestamp_ns = u64_us_to_ns(ts_us, "publicTrade.ts")?;
+        raw_trades.push((timestamp_ns, trade_id, price, size, side, rpi));
     }
 
     let venue_symbol = cur.read_var_string8("publicTrade.symbol")?;
@@ -334,7 +351,7 @@ fn decode_public_trade(
 
     let trades = raw_trades
         .into_iter()
-        .map(|(timestamp_ns, trade_id, price, size, side)| ParsedTrade {
+        .map(|(timestamp_ns, trade_id, price, size, side, rpi)| ParsedTrade {
             venue_symbol: venue_symbol.clone(),
             timestamp_ns,
             event_timestamp_ns,
@@ -342,6 +359,7 @@ fn decode_public_trade(
             price,
             size,
             trade_id: trade_id.to_string(),
+            rpi,
         })
         .collect();
 
@@ -429,7 +447,7 @@ pub(crate) mod test_encode {
         sts_us: u64,
         price_exp: i8,
         size_exp: i8,
-        trades: &[(u64, u64, i64, i64, u8)],
+        trades: &[(u64, u64, i64, i64, u8, bool)],
         symbol: &str,
     ) -> Vec<u8> {
         let mut buf = Vec::new();
@@ -444,13 +462,14 @@ pub(crate) mod test_encode {
         buf.extend_from_slice(&[0_u8; 5]); // padding to 16 bytes
         buf.extend_from_slice(&40_u16.to_le_bytes());
         buf.extend_from_slice(&(trades.len() as u16).to_le_bytes());
-        for &(ts_us, tid, p, s, side) in trades {
+        for &(ts_us, tid, p, s, side, rpi) in trades {
             buf.extend_from_slice(&ts_us.to_le_bytes());
             buf.extend_from_slice(&tid.to_le_bytes());
             buf.extend_from_slice(&p.to_le_bytes());
             buf.extend_from_slice(&s.to_le_bytes());
             buf.push(side);
-            buf.extend_from_slice(&[0_u8; 7]); // padding to 40 bytes
+            buf.push(rpi.into());
+            buf.extend_from_slice(&[0_u8; 6]); // padding to 40 bytes
         }
         buf.push(symbol.len() as u8);
         buf.extend_from_slice(symbol.as_bytes());
@@ -559,14 +578,21 @@ mod tests {
             -1,
             -4,
             &[
-                (1_797_128_008_614_000, 1_515_830_223_045_410_824, 478_837, 2, 1),
-                (1_797_128_008_614_000, 1_515_830_223_045_410_820, 478_853, 31, 0),
+                (1_797_128_008_614_000, 1_515_830_223_045_410_824, 478_837, 2, 1, true),
+                (1_797_128_008_614_000, 1_515_830_223_045_410_820, 478_853, 31, 0, false),
             ],
             "BTCUSDT",
         );
-        let ParsedMessage::Trades(trades) = parse_sbe_message(&frame).unwrap() else {
-            panic!("expected Trades");
+        let decode = |frame: &[u8]| match parse_sbe_message(frame).unwrap() {
+            ParsedMessage::Trades(trades) => trades,
+            other => panic!("expected Trades, got {other:?}"),
         };
+        let trades = decode(&frame);
+        assert_eq!([trades[0].rpi, trades[1].rpi], [Some(true), Some(false)]);
+        // Before version 4 the same byte is padding.
+        let mut older = frame.clone();
+        older[6..8].copy_from_slice(&3_u16.to_le_bytes());
+        assert!(decode(&older).iter().all(|trade| trade.rpi.is_none()));
         assert_eq!(trades.len(), 2);
         assert_eq!(trades[0].trade_id, "1515830223045410824");
         assert_eq!(trades[0].side, Side::Sell);
@@ -667,7 +693,7 @@ mod tests {
             1_797_128_008_615_296,
             -1,
             -4,
-            &[(1_797_128_008_614_000, 1, 478_853, 31, 2)],
+            &[(1_797_128_008_614_000, 1, 478_853, 31, 2, false)],
             "BTCUSDT",
         );
         assert!(parse_sbe_message(&bad_side).is_err());
@@ -677,9 +703,14 @@ mod tests {
             1_797_128_008_615_296,
             -1,
             -4,
-            &[(1_797_128_008_614_000, 1, 478_853, 31, 0)],
+            &[(1_797_128_008_614_000, 1, 478_853, 31, 0, false)],
             "BTCUSDT",
         );
         assert!(parse_sbe_message(&valid_trade[..valid_trade.len() - 3]).is_err());
+
+        // From version 4 on, a trade entry must have room for `isRPI`
+        let mut short_entry = valid_trade.clone();
+        short_entry[24..26].copy_from_slice(&33_u16.to_le_bytes());
+        assert!(parse_sbe_message(&short_entry).is_err());
     }
 }

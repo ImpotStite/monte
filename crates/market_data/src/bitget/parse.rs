@@ -2,16 +2,53 @@
 //! `books5` / `books50` / `books` and `publicTrade`).
 
 use super::config::BookChannel;
-use crate::level_events::{Level, LevelChange, LevelPayload};
+use crate::level_events::{Level, LevelChange, LevelPayload, TradeExtra};
 use crate::recorder_common::{
-    WsLevel, parse_buy_sell_side, parse_decimal_f64, raw_field, raw_str, timestamp_ms_to_ns,
+    WsLevel, optional_bool_value, parse_buy_sell_side, parse_decimal_f64, raw_field, raw_str,
+    timestamp_ms_to_ns,
 };
 use anyhow::{Context, Result, anyhow, bail};
+use apache_avro::types::Value;
 use monte_core::Side;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-pub(crate) type BitgetPayload = LevelPayload<crate::level_events::TradeBatchStart>;
+pub(crate) type BitgetPayload = LevelPayload<BitgetTradeExtra>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BitgetTradeExtra {
+    /// See [`crate::level_events::TradeBatchStart`].
+    pub(crate) batch_start: bool,
+    /// `isRPI`: the trade filled a Retail Price Improvement order, which no
+    /// recorded book channel shows.
+    pub(crate) rpi: Option<bool>,
+}
+
+impl TradeExtra for BitgetTradeExtra {
+    fn avro_fields(self) -> Vec<(String, Value)> {
+        vec![
+            ("batchStart".to_string(), Value::Boolean(self.batch_start)),
+            ("rpi".to_string(), optional_bool_value(self.rpi)),
+        ]
+    }
+
+    fn starts_batch(&self) -> bool {
+        self.batch_start
+    }
+
+    // One order can fill RPI and ordinary orders. Keep each trade's own header
+    // so live Signals group them as replay does.
+    fn live_public_trade(
+        &self,
+        trade: monte_feed::TradeUpdate,
+    ) -> Option<monte_feed::PublicTradeUpdate> {
+        Some(if self.rpi == Some(true) {
+            monte_feed::PublicTradeUpdate::Rpi(trade)
+        } else {
+            monte_feed::PublicTradeUpdate::TradeUpdate(trade)
+        })
+    }
+}
 
 #[derive(Debug)]
 pub(crate) enum ParsedMessage {
@@ -73,6 +110,7 @@ pub(crate) struct ParsedTrade {
     pub(crate) price: f64,
     pub(crate) size: f64,
     pub(crate) trade_id: String,
+    pub(crate) rpi: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +166,9 @@ struct WsTradeEntry<'a> {
     /// Execution timestamp in milliseconds (`T`).
     #[serde(rename = "T", borrow, deserialize_with = "raw_field")]
     ts: Option<&'a RawValue>,
+    /// `"yes"` or `"no"`.
+    #[serde(rename = "isRPI", default)]
+    is_rpi: Option<&'a str>,
 }
 
 fn parse_ms_raw(raw: &RawValue, field: &str) -> Result<i64> {
@@ -263,6 +304,7 @@ pub(crate) fn parse_message(text: &str) -> Result<ParsedMessage> {
                     price: parse_decimal_f64("Bitget", entry.p, "trade price")?,
                     size: parse_decimal_f64("Bitget", entry.v, "trade size")?,
                     trade_id: entry.i.to_string(),
+                    rpi: entry.is_rpi.map(|flag| flag == "yes"),
                 });
             }
             Ok(ParsedMessage::Trades(trades))

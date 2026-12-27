@@ -22,6 +22,7 @@ mod tests;
 
 use crate::background_avro_writer::{BackgroundAvroWriter, WriterQueue};
 use crate::config_refresh::{ConfigRefresh, recv_refresh, spawn_config_watcher};
+use crate::level_events::ArchivedTradeSide;
 use crate::live_publish::{
     BestEffortNatsPublisher, BookSource, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
 };
@@ -41,7 +42,9 @@ use config::{BookChannel, Config, MarketConfig};
 use dotenvy::dotenv;
 use futures_util::{Sink, SinkExt, StreamExt, future::try_join_all};
 use monte_venues::bitget::{self, Category};
-use parse::{BitgetPayload, BookUpdate, ParsedMessage, ParsedTrade, parse_message};
+use parse::{
+    BitgetPayload, BitgetTradeExtra, BookUpdate, ParsedMessage, ParsedTrade, parse_message,
+};
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -569,7 +572,10 @@ impl CategoryApp {
                     price: trade.price,
                     size: trade.size,
                     trade_id: trade.trade_id,
-                    extra: crate::level_events::TradeBatchStart(first),
+                    extra: BitgetTradeExtra {
+                        batch_start: first,
+                        rpi: trade.rpi,
+                    },
                 },
             )?;
         }
@@ -742,7 +748,13 @@ impl MarketRuntime {
         if payload.starts_trade_batch() {
             self.live.mark_raw_trade_batch(live_received_timestamp_ns);
         }
-        let updates = payload.live_batch_updates(timestamp_ns);
+        // `live_timestamp_ns` is the whole batch's time. Each trade keeps its own.
+        let updates = payload.live_updates_for(
+            ArchivedTradeSide::Aggressor,
+            self.live.instrument_id(),
+            live_received_timestamp_ns,
+            crate::replay::venue_time(timestamp_ns, live_received_timestamp_ns),
+        );
         let sequence_number = self.live.add_with_book_source(
             live_timestamp_ns,
             live_received_timestamp_ns,

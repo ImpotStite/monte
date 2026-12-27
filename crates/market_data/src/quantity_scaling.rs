@@ -107,6 +107,7 @@ pub(crate) fn scale_update(update: &mut MarketDataUpdate, multiplier: f64) {
         MarketDataUpdatePayload::PublicTrade(
             trade @ (PublicTradeUpdate::TradeUpdate(_)
             | PublicTradeUpdate::KalshiBlock(_)
+            | PublicTradeUpdate::Rpi(_)
             | PublicTradeUpdate::Binance(_)
             | PublicTradeUpdate::Bybit(_)
             | PublicTradeUpdate::Okx(_)
