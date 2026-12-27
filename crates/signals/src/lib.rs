@@ -699,8 +699,10 @@ impl SignalGraph {
         }
     }
 
-    /// Swap a precomputed selection in for a packet, then restore it before
-    /// processing the packet tail. None emits every notification.
+    /// Swap in the signals to emit notifications for, leaving the previous
+    /// selection in `filter`. None emits every notification. Install one for a
+    /// whole replay when the caller reads only some signals' notifications, or
+    /// swap it back to restore full output.
     pub fn swap_notification_filter(&mut self, filter: &mut Option<NotificationFilter>) {
         assert!(filter.as_ref().is_none_or(|f| f.graph_id == self.id));
         std::mem::swap(&mut self.notification_filter, filter);

@@ -2899,7 +2899,21 @@ class StrategySimulationTests(unittest.TestCase):
             times = [int(row["timestamp"]) for row in csv.DictReader(handle)]
         self.assertEqual(times, sorted(times))
 
-    def assert_batch_matches_fixture(self, name: str) -> None:
+    def test_batch_ignores_signals_no_case_reads(self) -> None:
+        """Signals that change at the end of most packets and clock ticks, but
+        that no Actor or PnL mark reads, leave a batch's outputs alone."""
+        name = "kuru2_monusdc_20261204"
+        strategy = json.loads((self.FIXTURES / "simulations" / name / "strategy.json").read_text())
+        price = next(s["id"] for s in strategy["signals"] if s["type"] == "PriceForNotional")
+        unread = [
+            {"id": "Aggregate:unread", "type": "Aggregate", "input_signal": price, "mode": "count"},
+            {"id": "Aggregate:unread_last", "type": "Aggregate", "input_signal": price, "mode": "last"},
+        ]
+        self.assert_batch_matches_fixture(name, unread)
+
+    def assert_batch_matches_fixture(
+        self, name: str, extra_signals: list[dict[str, Any]] | None = None
+    ) -> None:
         if not shutil.which("cargo"):
             self.skipTest("cargo is required to run the Rust simulation backend")
         fixture = self.FIXTURES / "simulations" / name
@@ -2909,6 +2923,11 @@ class StrategySimulationTests(unittest.TestCase):
         outputs = config.pop("output")
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
+            if extra_signals:
+                extended = json.loads(strategy.read_text())
+                extended["signals"] += extra_signals
+                strategy = root / "strategy.json"
+                strategy.write_text(json.dumps(extended))
             config["strategy_cases"] = [
                 {
                     "name": name,

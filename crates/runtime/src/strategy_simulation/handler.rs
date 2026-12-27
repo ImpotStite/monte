@@ -805,7 +805,6 @@ pub(crate) struct MultiSimulationReplayHandler {
     pub(super) deferred: BTreeMap<Timestamp, DeferredNotifications>,
     traded_prices: TradedBookPrices,
     packet_notifications: Vec<SignalNotification>,
-    packet_filter: Option<monte_signals::NotificationFilter>,
     warmup_started: bool,
     pending_warmup_marks: Option<BTreeMap<InstrumentId, f64>>,
     // Only replays with one common cutoff can cache this. None disables skipping,
@@ -830,7 +829,7 @@ pub(crate) struct MultiSimulationReplayHandler {
 
 impl MultiSimulationReplayHandler {
     pub(crate) fn new(
-        market_data: MarketDataEngine,
+        mut market_data: MarketDataEngine,
         cases: Vec<SimulationStrategyCase>,
         start_ns: Timestamp,
         profile_enabled: bool,
@@ -842,7 +841,7 @@ impl MultiSimulationReplayHandler {
         let mut profile = SimulationHandlerProfile::default();
         #[cfg(feature = "profiling")]
         profile.set_enabled(profile_enabled);
-        let fair_value_signal_ids = cases
+        let fair_value_signal_ids: Vec<SignalId> = cases
             .iter()
             .flat_map(|case| case.runner.engine.fair_value_signal_ids())
             .cloned()
@@ -860,7 +859,7 @@ impl MultiSimulationReplayHandler {
             && cases.iter().skip(1).all(|case| {
                 case.runner.engine.pnl_mark_signals == cases[0].runner.engine.pnl_mark_signals
             });
-        // Compare exactly the IDs used by the notification filter. A shared
+        // Compare exactly the IDs Actors check notifications for. A shared
         // PnL mark alone does not imply identical Actor valuations.
         fn valuations(case: &SimulationStrategyCase) -> impl Iterator<Item = &SignalId> {
             case.runner
@@ -891,9 +890,16 @@ impl MultiSimulationReplayHandler {
             &market_data,
             cases.iter().flat_map(|case| case.runner.engine.strategy.actors()),
         );
-        let packet_filter = market_data
-            .signal_graph
-            .notification_filter(cases.iter().flat_map(valuations));
+        // Cases read notifications only for Actor valuations and PnL marks.
+        // Without this, a change to any other signal at the packet's end
+        // would run every case and end the quiet state that lets later
+        // packets skip them.
+        let mut filter = Some(
+            market_data
+                .signal_graph
+                .notification_filter(fair_value_signal_ids.iter()),
+        );
+        market_data.signal_graph.swap_notification_filter(&mut filter);
         let has_markouts = cases.iter().any(|case| case.markouts.is_some());
         Self {
             market_data,
@@ -910,7 +916,6 @@ impl MultiSimulationReplayHandler {
             deferred: BTreeMap::new(),
             traded_prices,
             packet_notifications: Vec::new(),
-            packet_filter: Some(packet_filter),
             warmup_started: false,
             pending_warmup_marks: None,
             next_venue_work: shares_cutoff.then_some(0),
@@ -1367,7 +1372,7 @@ impl MultiSimulationReplayHandler {
         let tail_notifications = self
             .valuation_batch
             .actor_notifications(&self.market_data, tail_notifications);
-        if tail_notifications.is_empty() {
+        if !tail_notifications.iter().any(|n| n.update.has_changes()) {
             #[cfg(feature = "profiling")]
             {
                 self.profile.empty_signal_tails += 1;
@@ -1675,13 +1680,7 @@ impl MultiSimulationReplayHandler {
         self.valuation_batch.capture(&self.market_data);
         self.packet_notifications.clear();
         self.market_data
-            .signal_graph
-            .swap_notification_filter(&mut self.packet_filter);
-        self.market_data
             .on_packet_signal_notifications_into(packet, &mut self.packet_notifications);
-        self.market_data
-            .signal_graph
-            .swap_notification_filter(&mut self.packet_filter);
         // An active clock can establish a quiet mark before the next
         // packet. Compare that packet with the last book seen in warmup.
         let mut prices_changed = false;
