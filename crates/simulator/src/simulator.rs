@@ -884,8 +884,13 @@ impl OrderBookExchangeSimulator {
                 | QueueModel::PendleLob(_)
         ) {
             match &update.payload {
-                // Off-book prints neither consume depth nor cross resting orders.
-                MarketDataUpdatePayload::PublicTrade(trade) if !trade.is_book_trade() => return,
+                // Off-book prints never consume visible depth.
+                MarketDataUpdatePayload::PublicTrade(trade) if !trade.is_book_trade() => {
+                    if trade.is_rpi_trade() {
+                        self.fill_orders_better_than_rpi_trade(trade.trade_update());
+                    }
+                    return;
+                }
                 MarketDataUpdatePayload::Level(LevelUpdate::BookUpdate(change)) => {
                     self.apply_level_changes(
                         change.timestamp,
@@ -1049,6 +1054,26 @@ impl OrderBookExchangeSimulator {
             update.size,
         );
         self.fill_front_orders(update.timestamp, resting_side, update.price, remaining);
+    }
+
+    /// A taker that filled an RPI order would have met any better-priced order
+    /// of ours first, and everything resting ahead of it. So nothing is left
+    /// ahead of those orders, even ones the trade had no size left to fill.
+    /// The visible book never showed the RPI order, so its depth stays as is.
+    fn fill_orders_better_than_rpi_trade(&mut self, trade: &TradeUpdate) {
+        let resting_side = opposite_side(trade.side);
+        if self.level_book.awaiting_seed(resting_side) || !(trade.price > 0.0 && trade.size > 0.0) {
+            return;
+        }
+        self.advance_to(trade.timestamp);
+        for (_, id) in self.orders_traded_through(resting_side, trade.price) {
+            if let Some(order) = self.live_orders.get_mut(&id)
+                && let Some(position) = order.level_queue.as_mut()
+            {
+                position.clear_through(None, None);
+            }
+        }
+        self.fill_trade_through_orders(trade.timestamp, resting_side, trade.price, trade.size);
     }
 
     fn on_trade_order_update(&mut self, update: &MarketDataUpdate) -> bool {

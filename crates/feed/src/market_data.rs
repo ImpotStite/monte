@@ -239,13 +239,26 @@ pub enum PublicTradeUpdate {
 
 impl PublicTradeUpdate {
     /// Off-book prints still reach trade signals, but cannot consume visible
-    /// liquidity or fill simulated orders. Older archives may lack flags.
+    /// liquidity. The only simulated orders they can fill are those priced
+    /// better than an RPI trade ([`Self::is_rpi_trade`]). Older archives may
+    /// lack flags.
     pub fn is_book_trade(&self) -> bool {
         match self {
             Self::KalshiBlock(_) => false,
             Self::Bybit(t) => t.block_trade != Some(true) && t.rpi != Some(true),
             Self::Okx(t) => t.rpi != Some(true),
             _ => true,
+        }
+    }
+
+    /// An off-book trade that filled a Retail Price Improvement (RPI) order.
+    /// Its taker could also have matched ordinary resting orders, unlike the
+    /// parties to a negotiated block trade.
+    pub fn is_rpi_trade(&self) -> bool {
+        match self {
+            Self::Bybit(t) => t.rpi == Some(true) && t.block_trade != Some(true),
+            Self::Okx(t) => t.rpi == Some(true),
+            _ => false,
         }
     }
 

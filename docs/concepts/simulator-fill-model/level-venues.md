@@ -35,6 +35,7 @@ trade-through rules. Each venue's measurements:
 - [Book messages that cross our orders](#book-messages-that-cross-our-orders)
 - [Crossing and post-only](#crossing-and-post-only)
 - [Trades and the levels they took](#trades-and-the-levels-they-took)
+- [Off-book trades](#off-book-trades)
 - [Books That Lead Their Trades](#books-that-lead-their-trades)
 - [Pendle LOB (APY-Keyed Levels)](#pendle-lob-apy-keyed-levels)
 
@@ -93,6 +94,9 @@ How they move:
   [Trade-throughs](README.md#trade-throughs)). It also leaves nothing ahead of
   them: the taker took what rested at those prices on the way, whether or not
   it had quantity left to fill ours.
+- **Trade the visible book never showed:** changes neither number and fills
+  nothing, except for orders priced better than a Retail Price Improvement
+  (RPI) trade; see [Off-book trades](#off-book-trades).
 - **Book message, level dropped:** the part trades since the last message do
   not explain was canceled; see [Cancels](#cancels).
 - **Book message, level rose:** orders joined behind ours.
@@ -217,6 +221,31 @@ a venue that sends changes, the next change to that level.
   1 s, the simulator assumes the book had already shown it and restores the
   level to its last shown quantity. Changes follow their trades within 150 ms
   on Bybit, OKX, and Lighter, 4 ms on Kraken spot, and 600 ms on Coinbase.
+
+## Off-book trades
+
+Some trades fill orders the recorded book never showed. When the venue flags
+them, the simulator leaves the visible levels alone. Whether such a trade can
+fill our order, or move it up its queue, depends on its kind:
+
+- **Retail Price Improvement (RPI) trades on Bybit and OKX** fill our orders
+  priced better than the trade, at our own prices, best price first and up to
+  the trade's quantity. An RPI order is a market maker's quote that mainly
+  retail traders can take. That taker could have taken our order too, and the
+  venue would have matched our better price first. The trade also leaves
+  nothing ahead of those orders, as any trade priced through them does.
+- **An RPI trade at exactly our price** does not fill us or move our queue. Venues such as
+  [OKX](https://www.okx.com/help/okx-retail-price-improvement-program-rpi) put
+  ordinary orders ahead of RPI orders at the same price, so this can miss fills.
+- **Block trades on Bybit and Kalshi** fill nothing and move no queue. Two parties negotiated
+  them away from the book, so our order could not have taken part.
+
+For example, the best bid is 99 and we bid 100. A retail trader sells 3 units to
+an RPI bid at 99.5. With our bid in the real market, those units would have
+come to us at 100, so the simulator fills up to 3 units of it.
+
+Recordings made before the venue's flag was archived treat these trades as
+ordinary ones.
 
 ## Books That Lead Their Trades
 

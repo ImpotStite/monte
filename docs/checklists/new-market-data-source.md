@@ -45,7 +45,13 @@ across the transition. Read [Recording](../architecture/recording.md) first.
   through recording and replay and classify them in
   `PublicTradeUpdate::is_book_trade`. Test an off-book print large enough
   to sweep the best level at its price. Trade Signals should see it, while
-  visible depth, simulated queue position and fills stay unchanged.
+  visible depth and simulated queue position stay unchanged. If its taker
+  could also have matched ordinary orders, as with Retail Price Improvement
+  (RPI) trades, classify it in `PublicTradeUpdate::is_rpi_trade` too. It then
+  fills simulated orders priced better than the print and clears the queue
+  ahead of them. Other off-book prints,
+  such as block trades, fill nothing. See
+  [Off-book trades](../concepts/simulator-fill-model/level-venues.md#off-book-trades).
 - If subscribing returns recent trades, test adding a market after the
   recorder starts. Include a print between recorder startup and the new
   market's recording start. Exclude it from both archive and live output.
