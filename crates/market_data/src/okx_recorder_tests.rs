@@ -862,12 +862,14 @@ fn an_rpi_print_leaves_the_visible_book_alone_live_and_in_replay() {
     use crate::test_env::{captured_envelopes, capturing_nats};
     use monte_core::Side;
     let runtime = tokio::runtime::Runtime::new().unwrap();
+    // One order: both fills share a venue time.
+    let ts = chrono::Utc::now().timestamp_millis().to_string();
     let buy = |price: &str, source: &str| {
         json!({
             "arg": {"channel": "trades", "instId": "BTC-USDT"},
             "data": [{
                 "instId": "BTC-USDT", "tradeId": price, "px": price, "sz": "1", "side": "buy",
-                "ts": chrono::Utc::now().timestamp_millis().to_string(),
+                "ts": ts,
                 "count": "1", "source": source
             }]
         })
@@ -911,7 +913,7 @@ fn an_rpi_print_leaves_the_visible_book_alone_live_and_in_replay() {
             let after_ns = now_timestamp_ns().unwrap() + 60_000_000_000;
 
             let instrument = monte_core::InstrumentId::from("OKX.BTCUSDT");
-            let live = captured_envelopes(&payloads, instrument.as_str(), 3)
+            let live: Vec<_> = captured_envelopes(&payloads, instrument.as_str(), 3)
                 .into_iter()
                 .filter_map(|envelope| envelope.packet)
                 .collect();
@@ -921,7 +923,10 @@ fn an_rpi_print_leaves_the_visible_book_alone_live_and_in_replay() {
                     .load_packets(&instrument, before_ns as u64, after_ns as u64)
                     .unwrap();
 
+            // The trades match in full, venue time included.
+            assert_eq!(live[1..], replayed[1..]);
             for packets in [live, replayed] {
+                crate::test_env::assert_one_aggressor_order(&instrument, &packets, 2);
                 let mut engine = monte_engine::MarketDataEngine::from_signal_configs(
                     &[],
                     vec![instrument.clone()],

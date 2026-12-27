@@ -6,7 +6,7 @@ Live-only level-book and per-fill trade feed for Aster USD-M perpetual futures.
 | --- | --- |
 | **Products & IDs** | USD-M perpetuals (`ASTER.BTCUSDTP`) |
 | **Book** | Incremental level diffs (`<symbol>@depth@100ms`, absolute quantities) seeded from a 1,000-level REST snapshot (`/fapi/v3/depth`) + 1-minute full book images. The Engine retains all published depth by default |
-| **Trades vs. book** | **No local cleaning** — `@trade` and `@depth@100ms` race each other with mixed lead/lag (`p10 = -81.7 ms`, `p50 = -28.8 ms`, `p90 = +24.1 ms` on `BTCUSDT`); the Engine applies only depth updates to the book |
+| **Trades vs. book** | **No local cleaning** — `@trade` and `@depth@100ms` race each other with mixed lead/lag (`p10 = -81.7 ms`, `p50 = -28.8 ms`, `p90 = +24.1 ms` on `BTCUSDT`); the Engine applies only depth updates to the book. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none in the venue's API docs on 2026-12-27, and every live trade was `X: MARKET`. The recorder [drops other types](#trades-and-book-alignment), so check again if Aster adds RPI |
 | **Per-event updates** | **No** for book (`@depth@100ms` conflates changes over 100 ms intervals into `[U, u]` batches); **Yes** for trades (`@trade` emits one row per fill with consecutive trade ID `t` and execution type `X`) |
 | **Same-event correlation** | **Book only** — wire diffs chain via `pu == previous u`. Archived depth rows can skip IDs when a diff produces no visible change. Trade IDs (`t`) are independent. |
 | **Venue time ⇒ distinct event** | **No** — both `@depth@100ms` and `@trade` carry millisecond transaction time `T` that repeats across matching-engine batches and can regress across streams; synthetic minute images use `receivedTimestampNs` |

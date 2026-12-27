@@ -6,7 +6,7 @@ Live-only level-book and trade feed for Polymarket CLOB prediction-market outcom
 | --- | --- |
 | **Products & IDs** | Binary and categorical prediction-market outcome tokens (`POLYMARKET.<SLUG>_<OUTCOME>_<HASH8>`, e.g. `POLYMARKET.BTC-UPDOWN-5M-1796977800_UP_6C76E172`) |
 | **Book** | Full `book` snapshots (on subscribe and after trade matches) plus BBO-verified `price_change` deltas and 1-minute book images; **uncapped** (`caps_book_depth == false`) |
-| **Trades vs. book** | **Book leads** (`trades_lead_the_book == false`) — `last_trade_price` trails the matching book update by ~22 ms median |
+| **Trades vs. book** | **Book leads** (`trades_lead_the_book == false`) — `last_trade_price` trails the matching book update by ~22 ms median. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none in the venue's API docs on 2026-12-27 |
 | **Per-event updates** | **Event-driven (not fixed-interval conflated)** — `price_change` fires per book change (multi-frame same-timestamp sweeps are coalesced by the recorder into one `L2Update`), `book` fires after trade matches, and `last_trade_price` fires per trade. |
 | **Same-event correlation** | **Partial (trades only)** — `last_trade_price` archives `transaction_hash` as `tradeId` (grouping prints settled in one tx); no venue sequence or shared ID links `price_change`/`book` updates to `last_trade_price`. |
 | **Venue time ⇒ distinct event** | **No** — `last_trade_price` carries its post-match publish `timestamp` (~24 ms median after the matching book update's `timestamp`), and synthetic minute images use `receivedTimestampNs`. |

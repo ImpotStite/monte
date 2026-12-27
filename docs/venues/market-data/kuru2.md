@@ -7,7 +7,7 @@ On-chain order-by-order spot feed for Kuru's second-generation protocol on Monad
 | **Products & IDs** | Monad spot pairs (`KURU2.MONUSDC`, `KURU2.XAUT0USDC`) |
 | **Chain & finality** | Monad mainnet (chain 143) · `default` records **finalized** blocks (~2 s lag); `proposed` publishes ~0.55 s sooner |
 | **Book** | Full **order-by-order** book plus synthetic passive-band depth; two streams (`incremental` events + 1-minute `snapshot`s); not depth-capped |
-| **Trades vs. book** | **Atomic** — active trades and their depth reduction arrive in the same `TradeOrderUpdate::Kuru2` update |
+| **Trades vs. book** | **Atomic** — active trades and their depth reduction arrive in the same `TradeOrderUpdate::Kuru2` update. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none. Every fill comes from the on-chain book |
 | **Per-event updates** | Yes — each record inside `BookUpdatesPacked`, `TradesPacked`, and `PassiveBandUpdated` emits an update (except silent `minSizeAfterBlock` stale-size caps, which emit no log). |
 | **Same-event correlation** | Yes — `(blockNumber, transactionIndex)` / `transactionHash` (and `logIndex`, `recordIndex`, `operationIndex` in Avro) group records from one transaction/operation; normalized active book/trade updates carry `BlockchainAttrs` (passive fills do not). |
 | **Venue time ⇒ distinct event** | Yes on archived block `timestampNs` (different whole-second block times ⇒ different blocks and transactions; `venue_timestamp_ns` is `None` downstream). |

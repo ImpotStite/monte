@@ -7,7 +7,7 @@ On-chain concentrated-liquidity AMM feed for Aerodrome Slipstream on Base (`8453
 | **Products & IDs** | Multi-chain Slipstream pools (`SLIPSTREAM.<chain ID>.<BASE><QUOTE>_<tick_spacing>`, e.g. `SLIPSTREAM.99901.KNTQHYPE_200`, `SLIPSTREAM.8453.ETHUSDC_100`) |
 | **Chain & finality** | Base (`8453`), Elysium (`99901`) · `default` records **finalized** blocks; `proposed` publishes from proposed blocks |
 | **Book** | **Level** book drawn from pool state (1 level/tick out to 500 ticks either side at far edge net of active fee, with `CurveRange` per level); two streams (`incremental` events + 1-minute `snapshot`s) |
-| **Trades vs. book** | **Same packet** — each `Swap` emits a `TradeUpdate` (signs flipped to swapper's side) followed by a `MultiLevelBookUpdate` |
+| **Trades vs. book** | **Same packet** — each `Swap` emits a `TradeUpdate` (signs flipped to swapper's side) followed by a `MultiLevelBookUpdate`. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none. The pool holds no orders |
 | **Per-event updates** | Yes for price/liquidity-moving pool logs — each `Swap`, `Mint`, and `Burn` archives 1:1 and emits updates when touching the ±500-tick window (non-book logs are omitted; window-boundary `fee()`/`unstakedFee()` changes emit a `MultiLevelBookUpdate`). |
 | **Same-event correlation** | Yes in Avro and on book updates via `(blockNumber, transactionIndex)` / `transactionHash` and `logIndex` (`BlockchainAttrs`); a `Swap`'s `TradeUpdate` carries no `BlockchainAttrs` and is paired positionally right before its `MultiLevelBookUpdate`. |
 | **Venue time ⇒ distinct event** | Yes on archived block `timestampNs` (different whole-second block times ⇒ different blocks and transactions; `venue_timestamp_ns` is `None` downstream). |

@@ -6,7 +6,7 @@ Live-only CRC32-checksummed level-book and trade feed for Kraken spot pairs over
 | --- | --- |
 | **Products & IDs** | Spot pairs (`KRAKEN.BTCUSD`, `KRAKEN.USDCUSD`) |
 | **Book** | CRC32-verified incremental diffs (`book`, depth 500 default) — non-crossed diffs publish live before local `BTreeMap` update + CRC32 (emitting an empty-snapshot unseed marker on mismatch) — plus synthetic removals for displaced levels and 1-minute verified book images; capped at `max_book_depth_bps` (200 bps default) |
-| **Trades vs. book** | **Trades lead** — the Engine applies each trade to the book on arrival |
+| **Trades vs. book** | **Trades lead** — the Engine applies each trade to the book on arrival. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none in the venue's API docs on 2026-12-27 |
 | **Per-event updates** | **Near per-event (not guaranteed 1:1)** for book (`book` sends unthrottled incremental L2 diffs with no sequence numbers); **Aggregated** for trades (average-priced per trade, batched across taker orders in WebSocket frames). |
 | **Same-event correlation** | **No** — book rows have `sourceSequence = null` (Kraken numbers no book messages), trades carry `trade_id`, and no order or match ID links trades to each other or to a book update. |
 | **Venue time ⇒ distinct event** | **No** — `book` and `trade` carry separate channel-level microsecond `timestamp`s (book updates follow trades by ~0.2 ms median, up to 22 ms), and synthetic minute images use `receivedTimestampNs`. |

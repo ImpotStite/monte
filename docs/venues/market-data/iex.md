@@ -6,7 +6,7 @@ US equities market data on IEX recorded via Databento under venue ID `IEXG` (`IE
 | --- | --- |
 | **Products & IDs** | US equities, namespaced under `IEXG.DBMBP1.<symbol>` (e.g. `IEXG.DBMBP1.SPY`) |
 | **Book** | Top-of-book (`MBP-1`) on IEX TOPS (no L2/L3 depth schema available); not depth-capped |
-| **Trades vs. book** | **No local trade cleaning** — the Engine does not apply trades to the book |
+| **Trades vs. book** | **No local trade cleaning** — the Engine does not apply trades to the book. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): IEX has a similar program, in which hidden retail liquidity provider orders fill retail orders at the midpoint. We record no flag for their trades, so they reach Signals as ordinary trades |
 | **Per-event updates** | **No** — `IEXG.TOPS` (`MBP-1` + `Trades`) emits top-of-book changes and prints only; non-BBO book events produce no updates. |
 | **Same-event correlation** | In archive: **partial** (`flags` / `F_LAST` dropped; `sourceSequence` and `tsEventNs` archived on `Bbo` and `Trade` rows). Downstream (`MarketDataUpdate`): **no** (`sourceSequence` is not exposed; packets group by `tsRecvNs`). |
 | **Venue time ⇒ distinct event** | **Yes** on `tsEventNs` (single IEX matching engine). |

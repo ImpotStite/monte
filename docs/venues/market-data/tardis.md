@@ -215,6 +215,7 @@ sizes. Replay scales Gate, KuCoin and OKX perpetual contract counts using
 ### Trades and book alignment
 
 - Trades come from Tardis's `trades` CSV dataset with aggressor `side` (`buy`/`sell`), `price`, `size`, and optional `tradeId`.
+- **No RPI or block flags:** the `trades` dataset does not say which trades bypassed the visible book. Retail Price Improvement (RPI) trades on Binance, Bitget, Bybit, KuCoin and OKX, and Bybit block trades, therefore replay from `trds` as ordinary trades wherever the dataset includes them. In simulation they can fill orders and use up queue that the venue's own recording would leave alone. See [Off-book trades](../../concepts/simulator-fill-model/level-venues.md#off-book-trades).
 - All three CSV streams (`incremental_book_L2`, `book_ticker`, `trades`) are stream-merged in monotonic `(receivedTimestampNs, timestampNs, sort_rank)` order in O(book) memory.
 
 ### Clock and latency

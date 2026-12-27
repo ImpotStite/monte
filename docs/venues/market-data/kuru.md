@@ -7,7 +7,7 @@ Retired on-chain order-by-order spot feed for Kuru's first protocol on Monad (`K
 | **Products & IDs** | Retired Monad spot pairs (archived as `KURU.MONUSDC`, `KURU.XAUT0USDC`; read as `KURU1.*`) |
 | **Chain & finality** | Monad mainnet (chain 143) · **retired** (no live recording; historical backfills still possible) |
 | **Book** | Full **order-by-order** book; two streams (`incremental` events + 1-minute `snapshot`s) built from the same in-memory book |
-| **Trades vs. book** | **Atomic** — `Trade` carries `remainingSizeRaw` for the maker order; payload `side` is the **taker's** side |
+| **Trades vs. book** | **Atomic** — `Trade` carries `remainingSizeRaw` for the maker order; payload `side` is the **taker's** side. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none. Every fill comes from the on-chain book |
 | **Per-event updates** | Yes — every `OrderCreated` / `FlipOrderCreated` / `FlippedOrderCreated`, `OrderCanceled`, and `Trade` log maps 1:1 to an archived row and normalized update. |
 | **Same-event correlation** | Yes — `(blockNumber, transactionIndex)` / `transactionHash` and `logIndex` identify the same transaction/log in both Avro and normalized `BlockchainAttrs`. |
 | **Venue time ⇒ distinct event** | Yes on archived block `timestampNs` (different whole-second block times ⇒ different blocks and transactions; `venue_timestamp_ns` is `None` downstream). |

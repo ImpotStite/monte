@@ -258,7 +258,9 @@ an RPI bid at 99.5. With our bid in the real market, those units would have
 come to us at 100, so the simulator fills up to 3 units of it.
 
 Recordings made before the venue's flag was archived treat these trades as
-ordinary ones.
+ordinary ones. So do [Tardis backfills](../../venues/market-data/tardis.md#trades-and-book-alignment)
+and [Gate](../../venues/market-data/gate.md#trades-and-book-alignment), which
+has RPI trades but does not flag them.
 
 ## Books That Lead Their Trades
 

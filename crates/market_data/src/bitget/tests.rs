@@ -1561,6 +1561,7 @@ fn live_and_replay_match_for_rpi_trades() {
                 other => panic!("expected a trade, got {other:?}"),
             });
         assert_eq!(rpi.collect::<Vec<_>>(), [true, false]);
+        crate::test_env::assert_one_aggressor_order(&instrument, &packets, 2);
         let signals = crate::test_env::parity_signals(instrument.as_str());
         crate::test_env::assert_live_replay_equivalence(instrument, live, packets, &signals);
     });

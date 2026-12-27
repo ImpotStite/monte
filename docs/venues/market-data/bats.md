@@ -6,7 +6,7 @@ US equities market data on Cboe BZX (BATS) recorded via Databento under venue ID
 | --- | --- |
 | **Products & IDs** | US equities, namespaced by subscription: `BATS.DBMBP10.SPY`, `BATS.DBMBO.SPY` |
 | **Book** | 10-level images (`MBP-10`) or full L3 order-by-order (`MBO` + 1-minute snapshots); not depth-capped |
-| **Trades vs. book** | **No local trade cleaning** — the Engine does not apply trades to the book (`MBO` carries trades inline) |
+| **Trades vs. book** | **No local trade cleaning** — the Engine does not apply trades to the book (`MBO` carries trades inline). [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none. Cboe offers RPI orders on BYX and EDGX, not on this exchange (BZX) |
 | **Per-event updates** | **Yes** for `MBO` (full L3 order-by-order on `BATS.PITCH`; `Fill` archived only); **No** for `MBP-10` (top 10 levels + trades only). |
 | **Same-event correlation** | In archive: **yes** for `MBO` (`flags` preserves `F_LAST`, plus `sourceSequence` and `tsEventNs`); **partial** for `MBP-10` (`flags` dropped; `sourceSequence` and `tsEventNs` archived). Downstream (`MarketDataUpdate`): **no** (`flags` and `sourceSequence` are not exposed; packets group by `tsRecvNs`). |
 | **Venue time ⇒ distinct event** | **Yes** on `tsEventNs` (single Cboe BZX matching engine; excludes `F_SNAPSHOT` seed records). |

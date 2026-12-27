@@ -6,7 +6,7 @@ Live-only full-snapshot level book and trade feed for HelloTrade perpetuals on M
 | --- | --- |
 | **Products & IDs** | Perpetuals only (`HELLOTRADE.BTCUSDCP`) |
 | **Book** | Full venue snapshots every message (subscribed 20 levels/side, 100 ms interval; ~10 levels seen on BTC) with order counts; not depth-capped |
-| **Trades vs. book** | **Trades lead** (~50 ms median) — the Engine applies each trade to the book on arrival |
+| **Trades vs. book** | **Trades lead** (~50 ms median) — the Engine applies each trade to the book on arrival. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none in the venue's API docs on 2026-12-27 |
 | **Per-event updates** | **No** for book (`orderbook` sends 20-level snapshots on a 100 ms default interval); **Yes** for trades (`trades` emits one message per trade, plus negative-qty `TradeCorrection`s). |
 | **Same-event correlation** | **No** — neither book nor trade rows carry a venue sequence, trade ID, or order/match ID. |
 | **Venue time ⇒ distinct event** | **No** — `timestampNs` is local receive time (not venue time), and archived `sourceTimestampNs` reflects the 100 ms periodic book snapshot (~50 ms median behind trades), so a trade and the snapshot reflecting it have different timestamps. |

@@ -6,7 +6,7 @@ US equities market data on NASDAQ recorded via Databento under venue ID `XNAS`, 
 | --- | --- |
 | **Products & IDs** | US equities, namespaced by subscription: `XNAS.DBCMBP1.SPY`, `XNAS.DBMBP10.SPY`, `XNAS.DBMBO.SPY` |
 | **Book** | Top-of-book (`CMBP-1`), 10-level images (`MBP-10`), or full L3 order-by-order (`MBO` + 1-minute snapshots); not depth-capped |
-| **Trades vs. book** | **No local trade cleaning** — the Engine does not apply trades to the book (`MBO` carries trades inline) |
+| **Trades vs. book** | **No local trade cleaning** — the Engine does not apply trades to the book (`MBO` carries trades inline). [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none found for the main Nasdaq exchange on 2026-12-27. We record no flag for them |
 | **Per-event updates** | **Yes** for `MBO` (full L3 order-by-order; `Fill` archived only); **No** for `MBP-10` (top 10 levels + trades only) and `CMBP-1` (BBO + trades only). |
 | **Same-event correlation** | In archive: **yes** for `MBO` (`flags` preserves `F_LAST`, plus `sourceSequence` and `tsEventNs`); **partial** for `MBP-10` (`flags` dropped; `sourceSequence` and `tsEventNs` archived); **no** for `CMBP-1` (no `flags` or `sourceSequence`). Downstream (`MarketDataUpdate`): **no** (`flags` and `sourceSequence` are not exposed; packets group by `tsRecvNs`). |
 | **Venue time ⇒ distinct event** | **Yes** on `tsEventNs` for `XNAS.ITCH` (`MBO`, `MBP-10`) and Nasdaq publisher 81 on `XNAS.BASIC` (single matching engine; excludes `F_SNAPSHOT` seed records and archived `XNAS.BASIC` off-exchange publishers 82/83). |

@@ -6,7 +6,7 @@ Databento's blended US equities feed (`EQUS.MINI`), recorded under venue ID `DB`
 | --- | --- |
 | **Products & IDs** | US equities, namespaced under `DB.EQUSM.<symbol>` (e.g. `DB.EQUSM.SPY`) |
 | **Book** | Top-of-book (`MBP-1`), composite of smaller licensed venues (not Nasdaq or NYSE); not depth-capped |
-| **Trades vs. book** | **No local trade cleaning** — the Engine does not apply trades to the book |
+| **Trades vs. book** | **No local trade cleaning** — the Engine does not apply trades to the book. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): the feed blends several exchanges, some of which have RPI orders. We record no flag for their trades, so they reach Signals as ordinary trades |
 | **Per-event updates** | **No** — `EQUS.MINI` (`MBP-1` + `Trades`) is a multi-venue composite of top-of-book changes and anonymized prints across smaller US equity venues; non-BBO events are omitted. |
 | **Same-event correlation** | **No** — `flags` / `F_LAST` is dropped, `sourceSequence` is not exposed downstream (packets group by `tsRecvNs`), and constituent venues are anonymized so even equal `tsEventNs` can come from different venues. |
 | **Venue time ⇒ distinct event** | **Yes** on `tsEventNs` (one atomic event on a constituent venue carries one `ts_event`), though `tsEventNs` is **not** monotonic across the blended stream due to cross-venue clock/latency differences. |

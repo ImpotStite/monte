@@ -6,7 +6,7 @@ US equities market data on Cboe EDGX recorded via Databento under venue ID `EDGX
 | --- | --- |
 | **Products & IDs** | US equities, namespaced by subscription: `EDGX.DBMBP10.SPY`, `EDGX.DBMBO.SPY` |
 | **Book** | 10-level images (`MBP-10`) or full L3 order-by-order (`MBO` + 1-minute snapshots); not depth-capped |
-| **Trades vs. book** | **No local trade cleaning** — the Engine does not apply trades to the book (`MBO` carries trades inline) |
+| **Trades vs. book** | **No local trade cleaning** — the Engine does not apply trades to the book (`MBO` carries trades inline). [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): Cboe EDGX has had hidden RPI orders since 2026-04-10. We record no flag for their trades, so they reach Signals as ordinary trades |
 | **Per-event updates** | **Yes** for `MBO` (full L3 order-by-order on `EDGX.PITCH`; `Fill` archived only); **No** for `MBP-10` (top 10 levels + trades only). |
 | **Same-event correlation** | In archive: **yes** for `MBO` (`flags` preserves `F_LAST` and `F_PUBLISHER_SPECIFIC`, plus `sourceSequence` and `tsEventNs`); **partial** for `MBP-10` (`flags` dropped; `sourceSequence` and `tsEventNs` archived). Downstream (`MarketDataUpdate`): **no** (`flags` and `sourceSequence` are not exposed; packets group by `tsRecvNs`). |
 | **Venue time ⇒ distinct event** | **Yes** on `tsEventNs` (single Cboe EDGX matching engine; excludes `F_SNAPSHOT` seed records). |

@@ -6,7 +6,7 @@ Live-only depth images and aggressor trades for Ondo USD perpetuals over a publi
 | --- | --- |
 | **Products & IDs** | USD perpetuals (`BTC-USD.P` → `ONDO.BTCUSDP`) |
 | **Book** | `depthBooksPerps` replaces the full image of up to 100 aggregate levels per side |
-| **Trades vs. book** | Trades lead. The Feed removes traded liquidity on arrival. |
+| **Trades vs. book** | Trades lead. The Feed removes traded liquidity on arrival. **[RPI trades](../../checklists/new-market-data-source.md#rpi-trades): unknown.** Perpetual orders accept an `rpi` field, but [public trades carry no flag](#trades-and-book-alignment) |
 | **Per-event updates** | One row per print. A depth image can reflect multiple changes. |
 | **Same-event correlation** | No shared sequence between trades and depth. A trade ID identifies one print. |
 | **Venue time ⇒ distinct event** | No. Separate prints can share the same execution time. |
@@ -35,6 +35,8 @@ Each `depthBooksPerps` update replaces both sides. A level omitted from the next
 ### Trades and book alignment
 
 `tradesPerps` uses `numPastTrades: 0` to exclude history on subscribe. Each print carries an ID, aggressor side, size and price. The Feed cleans traded liquidity before the next image. See [queue measurements](../../concepts/simulator-fill-model/level-venue-measurements.md#ondo-perps).
+
+A Retail Price Improvement (RPI) order is a market maker's quote that mainly retail traders can take. Ondo's API docs mention an `rpi` field that only perpetual orders accept, but not whether depth includes these orders or how their trades appear. On 2026-12-27 neither the documented trade fields nor live trades had a flag. If an RPI trade does print at a visible price, the Feed removes visible size it never took until the next image restores it.
 
 ### Clock and latency
 

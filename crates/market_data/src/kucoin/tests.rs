@@ -224,18 +224,19 @@ async fn records_spot_and_perp_binary_frames_and_replays_with_scaling() {
             .await
             .unwrap();
 
+        // The same sell order also filled an RPI bid.
         let rpi_trade = json!({
             "T": "trade.FUTURES",
             "P": now_ns + 26_000_000,
             "d": {
                 "s": "XBTUSDTM",
-                "S": "buy",
+                "S": "sell",
                 "p": "50000.5",
                 "q": "10",
                 "E": 88002,
                 "ti": "88002",
                 "rpi": true,
-                "M": now_ns + 22_000_000
+                "M": now_ns + 21_000_000
             }
         });
         ws.send(Message::Binary(rpi_trade.to_string().into_bytes().into()))
@@ -429,9 +430,14 @@ async fn records_spot_and_perp_binary_frames_and_replays_with_scaling() {
         perp_updates.iter().any(|u| matches!(
             &u.payload,
             MarketDataUpdatePayload::PublicTrade(trade @ PublicTradeUpdate::Rpi(t))
-                if !trade.is_book_trade() && t.side == Side::Buy && (t.size - 0.01).abs() < 1e-9
+                if !trade.is_book_trade() && t.side == Side::Sell && (t.size - 0.01).abs() < 1e-9
         )),
         "expected an off-book RPI trade, got {perp_updates:?}"
+    );
+    crate::test_env::assert_one_aggressor_order(
+        &InstrumentId::from("KUCOIN.BTCUSDTP"),
+        &perp_packets,
+        2,
     );
 
     let _ = fs::remove_dir_all(&root);
@@ -642,6 +648,9 @@ fn live_trades_keep_their_rpi_flag_and_own_venue_time() {
         .packet
         .unwrap();
     assert_eq!(packet.updates().len(), sent.len() + 1);
+    // The first two trades share a venue time, so they are one order.
+    let order = monte_engine::MarketDataPacket::new(packet.updates()[..2].to_vec());
+    crate::test_env::assert_one_aggressor_order(&instrument, &[order], 2);
     for (update, (rpi, venue_time)) in packet.updates().iter().zip(sent) {
         assert_eq!(update.header.timestamp_ns, 1100);
         assert_eq!(update.header.venue_timestamp_ns, Some(venue_time as u64));

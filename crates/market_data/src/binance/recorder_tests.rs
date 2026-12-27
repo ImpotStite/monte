@@ -1091,10 +1091,11 @@ fn live_and_replay_match_for_usdm_depth_and_trade_in_one_packet() {
                 "data": {"e":"trade","E":ms+1,"T":ms+1,"s":"BTCUSDT",
                          "t":42,"p":"101","q":"2","m":false,"X":"MARKET"}
             });
+            // The same buy order also filled an RPI order.
             let rpi = json!({
                 "stream": "btcusdt@trade",
                 "data": {"e":"trade","E":ms+1,"T":ms+1,"s":"BTCUSDT",
-                         "t":43,"p":"100.5","q":"3","m":true,"X":"RPI"}
+                         "t":43,"p":"100.5","q":"3","m":false,"X":"RPI"}
             });
             app.handle_text(&depth.to_string(), received).unwrap();
             app.handle_text(&trade.to_string(), received).unwrap();
@@ -1119,7 +1120,7 @@ fn live_and_replay_match_for_usdm_depth_and_trade_in_one_packet() {
                 panic!("expected the RPI trade last");
             };
             assert!(rpi.is_rpi_trade() && !rpi.is_book_trade(), "{rpi:?}");
-            assert_eq!(rpi.trade_update().side, Side::Sell);
+            assert_eq!(rpi.trade_update().side, Side::Buy);
             let monte_engine::MarketDataUpdatePayload::PublicTrade(
                 monte_feed::PublicTradeUpdate::Binance(trade),
             ) = &updates[1].payload
@@ -1132,6 +1133,8 @@ fn live_and_replay_match_for_usdm_depth_and_trade_in_one_packet() {
                 updates[1].header.venue_timestamp_ns,
                 Some((ms + 1) as u64 * 1_000_000)
             );
+            // The equivalence check below holds live to the same updates.
+            crate::test_env::assert_one_aggressor_order(&instrument, &packets, 2);
             let signals = crate::test_env::parity_signals(instrument.as_str());
             crate::test_env::assert_live_replay_equivalence(instrument, live, packets, &signals);
         },

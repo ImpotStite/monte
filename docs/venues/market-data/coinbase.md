@@ -6,7 +6,7 @@ Live-only incremental whole-book level and trade feed for Coinbase spot products
 | --- | --- |
 | **Products & IDs** | Spot products (`COINBASE.MONUSD`, `COINBASE.BTCUSD`) |
 | **Book** | Whole-book incremental diffs (`level2`) with a single venue snapshot on subscribe and no periodic images; capped at `max_book_depth_bps` (200 bps default) |
-| **Trades vs. book** | **Mostly trades-first (~90%) on Exchange `matches`, ~73% book-first on pre-switch `market_trades`** — local trade book-cleaning is **off** |
+| **Trades vs. book** | **Mostly trades-first (~90%) on Exchange `matches`, ~73% book-first on pre-switch `market_trades`** — local trade book-cleaning is **off**. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none in the venue's API docs on 2026-12-27 |
 | **Per-event updates** | **No** for book (Advanced Trade `level2` batches level changes into conflated updates); **Yes** for trades (Exchange WS `matches` emits one message per fill). |
 | **Same-event correlation** | **Yes for trades; no for book** — Exchange `matches` archives `takerOrderId` and `makerOrderId` UUIDs (`null` in pre-switch `market_trades` archives), so equal `takerOrderId` links all fills of one aggressive taker order; `level2` (`sequence_num`) and `matches` (`sequence`) come from separate endpoints with disjoint sequence spaces and no order IDs on book rows. |
 | **Venue time ⇒ distinct event** | **No** — `level2` updates store `max(envelope.timestamp, max(event_time))` over batched changes while `matches` store microsecond `trade.time`, so the same match routinely has different timestamps across book and trade rows (and microsecond `trade.time` is not guaranteed identical across fills of one sweep). |

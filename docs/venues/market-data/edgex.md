@@ -7,7 +7,7 @@ Live-only incremental level book and public trades for EdgeX V2 USDC perpetuals.
 | **Products & IDs** | USDC perpetuals, e.g. `EDGEX.BTCUSDCP` for contract `30000001` |
 | **Subscribed sources** | `depth.<contractId>.200` and `trades.<contractId>` on one public WebSocket |
 | **Book** | Up to 200 levels per side, absolute size updates and local minute images. The Engine caps depth at `max_book_depth_bps` (200 bps by default) |
-| **Trades vs. book** | **Trades lead**. The Engine applies trade impact on arrival |
+| **Trades vs. book** | **Trades lead**. The Engine applies trade impact on arrival. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none in the venue's API docs on 2026-12-27 |
 | **Per-event updates** | **No** for depth, which can span multiple versions. **Yes** for trades, with one row per ticket |
 | **Same-event correlation** | **Partial**. Maker and taker order IDs link prints involving the same order. No shared ID links a print to a depth change |
 | **Venue time ⇒ distinct event** | **No**. Trades can share a millisecond, and depth carries no venue time |

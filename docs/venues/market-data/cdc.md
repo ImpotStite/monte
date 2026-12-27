@@ -6,7 +6,7 @@ Live-only incremental level-book and trade feed for Crypto.com Exchange spot pai
 | --- | --- |
 | **Products & IDs** | Spot pairs (`CDC.BTCUSD`, `CDC.BTCUSDT`) and linear perpetual swaps (`CDC.BTCUSDP`, `CDC.MONUSDP`) |
 | **Book** | Incremental deltas (`book.<instrument_name>.50`, `SNAPSHOT_AND_UPDATE`, 50 levels/side at 10 ms cadence, `pu`/`u`-sequenced) plus 1-minute full book images; capped at `max_book_depth_bps` (200 bps default) |
-| **Trades vs. book** | **Trades lead** — the Engine applies each trade to the book on arrival |
+| **Trades vs. book** | **Trades lead** — the Engine applies each trade to the book on arrival. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none in the venue's API docs on 2026-12-27 |
 | **Per-event updates** | **No** for book (`book.<instrument>.50` conflates deltas every 10 ms); **Yes** for trades (`trade` emits per-fill entries, batched in WebSocket frames). |
 | **Same-event correlation** | **No** — book rows archive `u` in `sourceSequence` while trades set `sourceSequence = null` and carry `tradeId` (`d`); no order or match ID links trades to each other or to a book diff. |
 | **Venue time ⇒ distinct event** | **No** — 10 ms book diffs carry a single `tt` (falling back to publish `t`; synthetic minute images use `receivedTimestampNs`), so a trade's `t` routinely differs from the book diff reflecting it. |

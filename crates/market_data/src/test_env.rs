@@ -811,6 +811,34 @@ pub(crate) fn assert_live_matches_archive(
     assert_live_replay_equivalence(instrument.into(), live, replay, &parity_signals(instrument));
 }
 
+/// Check that `AggressorTradeImpulse` counts the trades in `packets` as one
+/// taker order with `fills` fills. One order can fill both Retail Price
+/// Improvement (RPI) and ordinary orders.
+pub(crate) fn assert_one_aggressor_order(
+    instrument: &monte_core::InstrumentId,
+    packets: &[monte_engine::MarketDataPacket],
+    fills: usize,
+) {
+    use monte_signals::{SignalGraph, SignalRegistry, SignalValue};
+
+    let config = serde_json::from_value(serde_json::json!({
+        "id": "count",
+        "type": "AggressorTradeImpulse",
+        "instrument": instrument.as_str(),
+        "attr": "count"
+    }))
+    .unwrap();
+    let mut graph = SignalGraph::from_configs(&[config], &SignalRegistry::with_builtins()).unwrap();
+    for update in packets.iter().flat_map(|packet| packet.updates()) {
+        graph.on_market_data_update(update);
+    }
+    assert_eq!(
+        graph.signal_value(&monte_core::SignalId::from("count")),
+        Some(SignalValue::Number(fills as f64)),
+        "fills of one taker order"
+    );
+}
+
 /// Compare a single market's live envelopes with its archived rows.
 /// Flat book updates carry venue time once per envelope, on the last row.
 /// Keep the original packets intact for the Engine comparison.

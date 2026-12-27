@@ -39,6 +39,8 @@ definition is written into every segment's Avro `market_definition` header.
   `price`, `size`, `liquidity_source` (`fifo` or `spline`),
   `trade_sequence_number`, and `is_liquidation`. Multi-level spline sweeps
   report an average execution `price` that can fall between ticks.
+- **[RPI trades](../../checklists/new-market-data-source.md#rpi-trades):** none in the
+  venue's API docs on 2026-12-27.
 - **Causal Ordering & Clock:** Trades are ordered by
   `(slot, slot_index, instruction_index, event_index)` and end-of-slot book
   images sit at `(slot, u32::MAX, u32::MAX, u32::MAX)`, strictly after slot

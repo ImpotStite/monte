@@ -257,9 +257,10 @@ fn reloading_config_does_not_reclaim_the_archive() {
 
 /// What the strategy reads off the live stream is what replay builds from
 /// the archive, packet for packet: the frames of one socket read (two book
-/// deltas and a two-trade message here) are one envelope, so one strategy
+/// deltas and a three-trade message here) are one envelope, so one strategy
 /// cycle, as replay merges them into one packet, and each delta stays its
-/// own level batch inside it.
+/// own level batch inside it. The trades are one order that filled an RPI
+/// order between two ordinary ones.
 #[test]
 fn live_packets_are_the_packets_replay_builds() {
     use crate::test_env::{batched_socket, capturing_nats};
@@ -271,10 +272,10 @@ fn live_packets_are_the_packets_replay_builds() {
             "data": {"s": "DOGEUSDT", "b": bids, "a": asks, "u": update_id, "seq": update_id}
         })
     };
-    let trade = |id: &str, price: &str| {
+    let trade = |id: &str, price: &str, rpi: bool| {
         json!({
             "T": now_ms, "s": "DOGEUSDT", "S": "Buy", "v": "10", "p": price,
-            "L": "PlusTick", "i": id, "BT": false, "seq": 3
+            "L": "PlusTick", "i": id, "BT": false, "RPI": rpi, "seq": 3
         })
     };
     let snapshot = book(
@@ -288,7 +289,11 @@ fn live_packets_are_the_packets_replay_builds() {
         book("delta", 3, json!([["0.2", "4"]]), json!([])),
         json!({
             "topic": "publicTrade.DOGEUSDT", "type": "snapshot", "ts": now_ms,
-            "data": [trade("a", "0.2001"), trade("b", "0.2002")]
+            "data": [
+                trade("a", "0.2001", false),
+                trade("b", "0.20015", true),
+                trade("c", "0.2002", false)
+            ]
         }),
     ];
     let linear = runtime.block_on(batched_socket(1, vec![vec![snapshot], sweep]));
@@ -355,6 +360,7 @@ fn live_packets_are_the_packets_replay_builds() {
                 })
                 .collect();
             assert_eq!(live, replayed);
+            crate::test_env::assert_one_aggressor_order(&instrument, &live, 3);
 
             let sweep = live.last().expect("the sweep's packet").updates();
             assert_eq!(
@@ -370,8 +376,18 @@ fn live_packets_are_the_packets_replay_builds() {
                         }
                     })
                     .collect::<Vec<_>>(),
-                ["levels", "levels", "trade", "trade"],
+                ["levels", "levels", "trade", "trade", "trade"],
                 "one cycle for the read, each delta its own level batch"
+            );
+            let off_book = sweep.iter().filter_map(|update| match &update.payload {
+                monte_engine::MarketDataUpdatePayload::PublicTrade(trade) => {
+                    Some((trade.is_rpi_trade(), trade.is_book_trade()))
+                }
+                _ => None,
+            });
+            assert_eq!(
+                off_book.collect::<Vec<_>>(),
+                [(false, true), (true, false), (false, true)]
             );
         },
     );

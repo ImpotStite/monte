@@ -8,7 +8,7 @@ Kraken Futures streams USD linear perpetual books and aggressor trades over the 
 | --- | --- |
 | Instrument | `KRAKEN.BTCUSDP` for `PF_XBTUSD` |
 | Book | Absolute price levels, 1,000 per side by default |
-| Trades | Base quantity, aggressor side, numeric trade ID |
+| Trades | Base quantity, aggressor side, numeric trade ID. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none in the venue's API docs on 2026-12-27 |
 | Recovery | CRC32, resubscribe and minute images |
 | **Simulation & trading** | `Levels` queue model (53 ms book lead) · [Kraken Futures order entry](../order-entry/kraken-futures.md) |
 

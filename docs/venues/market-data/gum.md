@@ -10,7 +10,7 @@ Use these recordings for replay, signal sampling and live Signals. Monte cannot 
 | --- | --- |
 | **Products & IDs** | USDC perpetuals (`BTC` → `GUM.BTCUSDCP`, `NVDA` → `GUM.NVDAUSDCP`) |
 | **Book** | `orderbook` sends the whole visible book after it changes, up to 100 price levels per side. No sequence numbers. The Engine keeps every level it receives |
-| **Trades vs. book** | **Book leads**. The image that shows a trade usually arrives 1–12 ms before the trade itself, so the Engine never subtracts trades from the book |
+| **Trades vs. book** | **Book leads**. The image that shows a trade usually arrives 1–12 ms before the trade itself, so the Engine never subtracts trades from the book. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none in the venue's API docs on 2026-12-27 |
 | **Per-event updates** | **No** for the book: one image can reflect several changes, about 100 ms apart on active markets. **Yes** for trades: one row per fill |
 | **Same-event correlation** | **Trades only**. Fills from one transaction share a `tradeId`. Nothing links a trade to a book image |
 | **Venue time ⇒ distinct event** | **No**. Chain time has a resolution of one second, so many events share it |

@@ -6,7 +6,7 @@ Live-only incremental L2 order book and real-time public trade stream for Kalshi
 | --- | --- |
 | **Products & IDs** | Binary event markets (`KALSHI.<TICKER>`, e.g. `KALSHI.KXBTC-26DEC31-T100000`) and perpetuals (`KALSHI.PERP.<BASE><QUOTE>P`, e.g. `KALSHI.PERP.BTCUSDP`, `KALSHI.PERP.EURUSDP`, `KALSHI.PERP.BRENTUSDP`) |
 | **Book** | Initial full snapshot (`orderbook_snapshot`) + signed contract deltas (`orderbook_delta`) + 1-minute UTC book images; `caps_book_depth = false` |
-| **Trades vs. book** | **Unmeasured** (`trades_lead_the_book = false` until measured on a live recording) |
+| **Trades vs. book** | **Unmeasured** (`trades_lead_the_book = false` until measured on a live recording). [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none in the venue's API docs on 2026-12-27. Block trades are flagged and leave the book alone |
 | **Per-event updates** | **Yes** — `orderbook_delta` emits per-level signed changes and `trade` emits individual match prints. |
 | **Same-event correlation** | **Partial** — `sourceSequence` (`seq`) is per-subscription (`sid`) monotonic, and event book messages carry `exchangeClock` (`clock`), while `trade` archives `tradeId` and `isBlockTrade`, but no match ID joins a trade print to its book delta. |
 | **Venue time ⇒ distinct event** | **Unmeasured** — clock monotonicity and skew have yet to be measured. |

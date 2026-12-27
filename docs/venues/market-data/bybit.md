@@ -6,7 +6,7 @@ Live-only merged multi-depth level-book and trade feed for Bybit spot and linear
 | --- | --- |
 | **Products & IDs** | Spot (`BYBIT.MONUSDT`) and linear perpetuals (`BYBIT.MONUSDTP`) |
 | **Book** | Merged from 4 depths (`orderbook.1`, `50`, `200`, `1000` at 10 / 20 / 100 / 200 ms) plus 1-minute full book images (since 2026-10-29); capped at `max_book_depth_bps` (200 bps default) |
-| **Trades vs. book** | **Trades lead** — the Engine applies each trade to the book on arrival |
+| **Trades vs. book** | **Trades lead** — the Engine applies each trade except block and RPI prints to the book on arrival. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): flagged on spot and futures, and the recorded book leaves RPI orders out |
 | **Per-event updates** | **No** for book (merges time-conflated depths: `orderbook.1` / SBE `ob.rpi.1.sbe` at 10 ms, `orderbook.50` / SBE `ob.50.sbe` at 20 ms, `orderbook.200` at 100 ms, `orderbook.1000` at 200 ms, suppressing empty merged diffs); **Yes** for trades (`publicTrade` / SBE `publicTrade.sbe` emit one row per fill). |
 | **Same-event correlation** | **Yes for trades; partial for book** — both book depths and trades archive Bybit's cross-sequence `seq` in `sourceSequence`, so equal `seq` links fills from the same matching-engine cross event (and matches book `seq` when not skipped by 10–200 ms conflation, though intermediate trades usually have `trade.seq < book.seq`). |
 | **Venue time ⇒ distinct event** | **No** — conflated book updates carry one `cts` (falling back to publish `ts`; synthetic minute images use receive time), and hybrid SBE-fast (µs) + JSON-deep (ms) modes record different timestamp precisions across lanes. |
@@ -18,7 +18,7 @@ Live-only merged multi-depth level-book and trade feed for Bybit spot and linear
 | **Tardis support** | [Yes](tardis.md) |
 
 ::: warning Watch out
-- Block and RPI prints reach trade signals in live trading and replay. They leave visible depth unchanged. In simulation, an RPI print [fills only orders priced better than it](../../concepts/simulator-fill-model/level-venues.md#off-book-trades) and clears the queue ahead of them; a block print fills nothing and moves no queue. Prints without either flag retain normal book impact.
+- Block and RPI prints reach trade signals in live trading and replay. They leave visible depth unchanged. In simulation, an RPI print [fills only orders priced better than it](../../concepts/simulator-fill-model/level-venues.md#off-book-trades) and clears the queue ahead of them; a block print fills nothing and moves no queue. Prints without either flag retain normal book impact. Every Bybit recording has both flags, except [Tardis backfills](tardis.md#trades-and-book-alignment).
 - **No Retail Price Improvement (RPI) orders:** none of the recorded depths include `orderbook.rpi` (and SBE `ob.rpi.1.sbe` drops its RPI fields, recording only normal bid/ask liquidity). RPI accounts for up to half the best-level size on BTC/ETH spot and most of it on MON, but fills only against retail orders from Bybit's own interface and cannot be taken by API orders.
 - **Pre-2026-10-29 recordings used `orderbook.50` alone with no minute images:** replay outside 15 minutes of a subscribe builds its book from level updates (`LEVEL_UPDATES_TO_SEED`) rather than seeding from a full image.
 - **Live-only:** a stopped recorder leaves a permanent gap that only an independent recording can fill.

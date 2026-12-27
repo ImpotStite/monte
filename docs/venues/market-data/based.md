@@ -6,7 +6,7 @@ Live-only diff-depth and trade feed for **Based** on **Atlas** (LayerZero's Zero
 | --- | --- |
 | **Products & IDs** | Perpetuals (`BASED.BTCUSDTP`, live) and spot (`BASED.BTCUSDT`, wired for when enabled), addressed by `{"category": "perp" \| "spot", "symbol": "BTCUSDT"}` |
 | **Book** | Diff-depth stream `<symbol>@depth@0ms` seeded from REST `GET /fapi/v1/depth?limit=500` (optional `BASED_BOOK_STREAM=partial`); capped at `max_book_depth_bps` |
-| **Trades vs. book** | Not measured; `trades_lead_the_book` is off |
+| **Trades vs. book** | Not measured; `trades_lead_the_book` is off. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): unknown. The venue's docs do not mention them, and the few live trades seen on 2026-12-27 were `X: MARKET`. The recorder archives other types, but they do not reach consumers |
 | **Per-event updates** | **Event-driven (not fixed-interval conflated)** — default `<symbol>@depth@0ms` streams Atlas book diffs as they arrive with chained `pu` → `u` IDs (`U = 2p + 1`, `u = 2q`, `pu = 2p`), and `<symbol>@trade` emits one row per print (whether each `0ms` frame is strictly 1:1 with a matching-engine event vs. batched per block is unmeasured). |
 | **Same-event correlation** | **No** — book diffs archive `sourceSequence` (`u`), `firstUpdateId` (`U`), and `prevUpdateId` (`pu`), while trade rows carry `tradeId` (`t`) and leave book sequence fields `null`; no shared sequence or order ID links trades to each other or to book updates. |
 | **Venue time ⇒ distinct event** | **Unmeasured (assume No)** — both `@depth@0ms` and `@trade` carry millisecond matching-engine time `T` (`timestampNs`) and publish time `E` (`eventTimestampNs`), but clock alignment between the two streams has not been measured. |
