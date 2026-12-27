@@ -40,6 +40,9 @@ struct RawSimulationSpec {
     yield_fee_rate: Option<f64>,
     #[serde(default)]
     include_markouts: bool,
+    /// Replay every case with its drawdown limits off.
+    #[serde(default)]
+    ignore_drawdown_limits: bool,
     #[serde(default)]
     strategy_path: Option<PathBuf>,
     market_data_root: PathBuf,
@@ -101,6 +104,7 @@ pub(crate) struct SimulationSpec {
     pub(crate) include_yield: bool,
     pub(crate) settlements: Schedule,
     pub(crate) include_markouts: bool,
+    pub(crate) ignore_drawdown_limits: bool,
     pub(crate) strategy_cases: Vec<SimulationStrategyCaseSpec>,
     pub(crate) market_data_root: PathBuf,
     pub(crate) instruments: Vec<InstrumentId>,
@@ -165,6 +169,7 @@ impl SimulationSpec {
             include_yield: raw.include_yield,
             settlements: Schedule::new(),
             include_markouts: raw.include_markouts,
+            ignore_drawdown_limits: raw.ignore_drawdown_limits,
             strategy_cases,
             kraken_futures: BTreeMap::new(),
             market_data_root: raw.market_data_root,
@@ -226,6 +231,13 @@ impl SimulationSpec {
             );
         }
         spec.validate_with_registry(validation_registry)?;
+        if spec.ignore_drawdown_limits {
+            for case in &mut spec.strategy_cases {
+                let limits = &mut case.strategy.pnl_monitor_params;
+                limits.drawdown_reduce = None;
+                limits.drawdown_shutdown = None;
+            }
+        }
         spec.fees = resolve_fees(&spec.simulators, &raw.fees_bps)?;
         let order_rules = spec.resolve_order_rules(&futures_sizes)?;
         let simulated: BTreeSet<&InstrumentId> = spec
@@ -1951,6 +1963,55 @@ mod tests {
             &mut records,
         );
         assert_eq!(records[1].mode, runner.engine.strategy.state.mode);
+    }
+
+    #[test]
+    fn ignore_drawdown_limits_turns_off_every_case_after_validation() {
+        let dir = test_dir("ignore-drawdown-limits");
+        let path = dir.join("simulation.json");
+        let strategy: serde_json::Value = serde_json::from_str(minimal_strategy_json()).unwrap();
+        let load = |ignore: Option<bool>, reduce: f64| {
+            let mut strategy = strategy.clone();
+            strategy["pnl_monitor_params"]["drawdown_reduce"] = reduce.into();
+            strategy["pnl_monitor_params"]["pnl_mark_resume_delay_seconds"] = 5.into();
+            std::fs::write(dir.join("strategy.json"), strategy.to_string()).unwrap();
+            let mut spec = serde_json::json!({
+                "strategy_cases": [
+                    {"name": "a", "strategy_path": "strategy.json"},
+                    {"name": "b", "strategy_path": "strategy.json"}
+                ],
+                "market_data_root": dir,
+                "instruments": ["KURU1.MONUSDC"],
+                "start_ns": 1,
+                "end_ns": 2,
+                "default_tick_size": 0.01,
+                "simulator": {
+                    "instrument": "KURU1.MONUSDC",
+                    "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}
+                }
+            });
+            if let Some(ignore) = ignore {
+                spec["ignore_drawdown_limits"] = ignore.into();
+            }
+            std::fs::write(&path, spec.to_string()).unwrap();
+            SimulationSpec::from_path(&path)
+        };
+        for (ignore, expected) in [
+            (None, (Some(1.0), Some(2.0))),
+            (Some(false), (Some(1.0), Some(2.0))),
+            (Some(true), (None, None)),
+        ] {
+            let spec = load(ignore, 1.0).unwrap();
+            assert_eq!(spec.strategy_cases.len(), 2);
+            for case in &spec.strategy_cases {
+                let limits = &case.strategy.pnl_monitor_params;
+                assert_eq!((limits.drawdown_reduce, limits.drawdown_shutdown), expected);
+                assert_eq!(limits.pnl_mark_resume_delay_seconds, Some(5.0));
+            }
+        }
+        // Limits a live run would refuse are still refused.
+        assert!(load(Some(true), 3.0).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn minimal_strategy_json() -> &'static str {

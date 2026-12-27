@@ -270,6 +270,7 @@ fn run_single_simulation(
     let state = &handler.runner.engine.strategy.state;
     summary.funding_quote = spec.include_funding.then_some(state.funding_quote);
     summary.yield_quote = spec.include_yield.then_some(state.yield_quote);
+    summary.ignore_drawdown_limits = spec.ignore_drawdown_limits;
     Ok(summary)
 }
 
@@ -505,6 +506,7 @@ fn run_multi_simulation(
         let state = &case.runner.engine.strategy.state;
         summary.funding_quote = spec.include_funding.then_some(state.funding_quote);
         summary.yield_quote = spec.include_yield.then_some(state.yield_quote);
+        summary.ignore_drawdown_limits = spec.ignore_drawdown_limits;
         summaries.insert(case.name.clone(), summary);
     }
 

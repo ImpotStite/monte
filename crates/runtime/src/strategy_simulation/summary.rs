@@ -27,6 +27,9 @@ pub(crate) struct SimulationSummary {
     pub(crate) pnl: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) max_drawdown: Option<f64>,
+    /// Whether the run turned drawdown limits off. Written only when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) ignore_drawdown_limits: bool,
     pub(crate) closed_usd: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) funding_quote: Option<f64>,
@@ -239,6 +242,7 @@ fn finish_summary(
         num_actions,
         pnl,
         max_drawdown: None,
+        ignore_drawdown_limits: false,
         closed_usd: pnl - ending_mark_value,
         funding_quote: None,
         yield_quote: None,

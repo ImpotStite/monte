@@ -183,6 +183,8 @@ Set in [`pnl_monitor_params`](config.md#actor-signal-and-pnl-monitor-configs):
 - Require `0 <= drawdown_reduce <= drawdown_shutdown`.
 - A zero threshold disables that threshold; both zero disables drawdown
   controls. Set explicit thresholds for production.
+- A simulation can [ignore both](../../core-workflow/build-a-strategy.md#compare-strategies-without-drawdown-limits)
+  to compare Strategies over a whole replay.
 
 ## Strategy State Machine
 

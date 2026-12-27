@@ -345,6 +345,41 @@ marked to. When comparing Strategies by markout, check that it matches: a
 different mark changes the numbers even for identical fills. See
 [Fill Edge vs. Markouts](post-trade-analysis.md#fill-edge-vs-markouts).
 
+### Compare strategies without drawdown limits
+
+A Strategy's [drawdown limits](../concepts/strategies/README.md#drawdown-thresholds)
+are mainly a production safeguard: after a large enough loss from its highest
+PnL, the Strategy only reduces its position, then stops. In production, a
+person can look at what happened and restart it. Nobody does that in a
+simulation, so one early loss can cut short the rest of the replay. Suppose two
+similar Strategies replay the same volatile day, and one touches its limit at
+06:30. It misses the rest of the day, so the results compare 6 hours of trading
+with 24.
+
+Set `ignore_drawdown_limits=True` on `StrategySimulation` or
+`StrategySimulationBatch` to turn both limits off for every case:
+
+```python
+simulation = StrategySimulation(
+    ...,
+    ignore_drawdown_limits=True,
+)
+result = simulation.run(repo)
+print(result.summary["max_drawdown"])
+```
+
+The Strategy JSON files keep their limits, and `max_drawdown` reports the
+largest drawdown over the whole window, so you can still reject a Strategy
+that loses too much. The summary also has `ignore_drawdown_limits: true`, so a
+saved result shows that its limits were off: its PnL can include a recovery
+that a live Strategy would have missed after stopping.
+
+| You want to | `ignore_drawdown_limits` |
+| --- | --- |
+| Compare parameters, valuations, or a new Strategy with the current one | `True` for every Strategy compared |
+| Check the exact Strategy you plan to run live | `False` (the default) |
+| Choose or test the limits themselves | `False` |
+
 ## Compare Parameterizations
 
 Use `StrategySimulationBatch` to replay several Strategies over the same

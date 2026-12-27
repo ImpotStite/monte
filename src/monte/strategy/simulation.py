@@ -309,6 +309,10 @@ class StrategySimulationBatch:
     include_yield: bool = False
     yield_fee_rate: float | None = None
     include_markouts: bool = False
+    #: Replay with every strategy's ``drawdown_reduce`` and
+    #: ``drawdown_shutdown`` off, to compare strategies over the whole window.
+    #: The summary still reports ``max_drawdown``.
+    ignore_drawdown_limits: bool = False
 
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
@@ -334,6 +338,8 @@ class StrategySimulationBatch:
                 payload["yield_fee_rate"] = self.yield_fee_rate
         if self.include_markouts:
             payload["include_markouts"] = True
+        if self.ignore_drawdown_limits:
+            payload["ignore_drawdown_limits"] = True
         _add_simulator_payload(payload, self.simulator)
         if self.init_ns is not None:
             payload["init_ns"] = self.init_ns
@@ -457,6 +463,10 @@ class StrategySimulation:
     include_yield: bool = False
     yield_fee_rate: float | None = None
     include_markouts: bool = False
+    #: Replay with every strategy's ``drawdown_reduce`` and
+    #: ``drawdown_shutdown`` off, to compare strategies over the whole window.
+    #: The summary still reports ``max_drawdown``.
+    ignore_drawdown_limits: bool = False
 
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
@@ -483,6 +493,8 @@ class StrategySimulation:
                 payload["yield_fee_rate"] = self.yield_fee_rate
         if self.include_markouts:
             payload["include_markouts"] = True
+        if self.ignore_drawdown_limits:
+            payload["ignore_drawdown_limits"] = True
         _add_simulator_payload(payload, self.simulator)
         if self.init_ns is not None:
             payload["init_ns"] = self.init_ns
