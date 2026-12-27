@@ -1,6 +1,6 @@
 # Bullet Market Data
 
-Live-only order book updates and trades for Bullet's USDC-settled perpetual futures.
+Order book updates and trades for Bullet's USDC-settled perpetual futures, recorded live or imported from Bullet's public archive.
 
 [Bullet](https://www.bullet.xyz) is a perpetual futures exchange running on a Solana ZK rollup. It lists crypto, equity, commodity, and index perpetuals that quote in USD and settle PnL and funding in USDC. The public WebSocket API (`wss://tradingapi.bullet.xyz/ws`) streams top-100 order book updates (`@depth100`) and real-time aggregate trades (`@aggTrade`).
 
@@ -15,7 +15,7 @@ Use these recordings for replay, signal sampling, strategy simulation, and live 
 | **Same-event correlation** | **None across streams.** Depth uses per-market `u`/`pu`; trades use a global trade ID `a` and transaction hash `th`. Nothing links a trade ID to a depth `u` |
 | **Venue time ⇒ distinct event** | **No.** Chain time `T` is in microseconds, and multiple transactions can share one `T` |
 | **Clock** | Replay on `receivedTimestampNs` or venue chain time `T` (`ConstantVenue`). Venue chain time (`T`, μs → ns) and publish time (`E`, μs → ns) are preserved. `supports_venue_time`: **yes** |
-| **Seeding & backfill** | Live seeds from the initial `mt: "s"` snapshot; replay seeds from venue `mt: "s"` snapshots or 1-minute recorder images. Live-only (Bullet's public Parquet archive at `https://data.bullet.xyz` has no receive timestamps and is not imported by this recorder) |
+| **Seeding & backfill** | Live seeds from the initial `mt: "s"` snapshot; replay seeds from venue `mt: "s"` snapshots or 1-minute recorder images. Historical backfill from `https://data.bullet.xyz` (`v1/l2` + `v1/trades`, from 2026-12-14) via `bullet_backfill`, conflated onto the 100 ms `@depth100` schedule (at most 100 levels/side) with a documented fixed synthetic receive delay |
 | **Simulation & trading** | Strategy simulation (`Levels`, receive time and venue time); no order entry |
 | **Units** | Base units (`0.5` means 0.5 BTC, 1 share, 1 troy ounce, or 1 barrel) across crypto and RWA markets. No `instrument-metadata.json` entry needed (`BASE_UNIT_VENUES`) |
 | **Config hot-reload** | Yes for additions, polled every 60 s by default. Restart to remove markets |
@@ -144,6 +144,22 @@ RUN_SECONDS=60 \
 cargo run -p monte-market-data-recorder --bin bullet_recorder
 ```
 :::
+
+### Backfill (`bullet_backfill`)
+
+`python -m monte.market_data.backfill run --exchange bullet ...` (or `cargo run -p monte-market-data-backfill --bin bullet_backfill`) imports Bullet's free public Parquet archive (`https://data.bullet.xyz`, `v1/l2` and `v1/trades`, closed UTC days from `2026-12-14`) into the same `MARKET_DATA_ROOT/bullet/perp/events/<symbol>/YYYY/MM/DD/<start_ns>_<end_ns>.avro` layout used by `bullet_recorder`:
+
+- **100 ms conflation & depth cap:** Full-depth `v1/l2` updates are conflated onto the 100 ms UTC schedule of the public `@depth100` feed and capped at **100 levels per side** (evicting rank 101+ with `size == 0.0`), with full snapshots at least 8 s apart and UTC-minute quiet-period images. An image waits for the 100 ms update that includes the latest trade, as in the live recorder. In 31-minute live overlaps, **94.2%** (`14,786 / 15,693`) of live `BTC-USD` book timestamps (`2026-12-26 19:20–19:51` UTC) and **85.3%** (`2,101 / 2,464`) of live `GOLD-USD` book timestamps (`2026-12-27 13:30–14:00` UTC) had an exact timestamp match in the 100 ms import, and every matching timestamp agreed identically on all prices and sizes (`0` mismatches; the remaining timestamps reflect slight 100 ms flush-phase differences).
+- **Synthetic receive timestamps (not measured):** The public archive contains only exchange chain timestamps (`ts_event`) and no WebSocket receive timestamps. `bullet_backfill` assigns a fixed synthetic receive delay (`BULLET_BACKFILL_DELAY_MS`, default `106` ms, matching the median `recv - T` of our 2026-12-26 live recordings) and records it in the Avro header (`synthetic_receive_delay_ms`). Do not treat archived `receivedTimestampNs` as a measured network receive time; prefer `ConstantVenue` when simulating on backfilled data.
+- **Archive holes:** Bullet's public `v1/l2` archive contains periodic holes where book updates stop and later resume with a mid-hour snapshot (> 1 s after a UTC hour) or an epoch change. For example, `BTC-USD` on `2026-12-26` has **35** mid-hour recovery snapshots totaling **~3,462 s** of holes (including `22:59:59` to `23:42:34` UTC). `bullet_backfill` writes an empty `Snapshot` invalidation marker right after the last row before each hole, stays invalid until the recovery snapshot, keeps all trades during the hole, and reports the hole count and total duration.
+- **Missing trades & manifest checks:** `v1/manifest.json` is consulted to distinguish unpublished dates from missing files. If `v1/l2` exists for a day while `v1/trades` is missing, `bullet_backfill` stops with an error. A range with no data writes no files.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `BULLET_ARCHIVE_URL` | `https://data.bullet.xyz` | Public archive base URL (or `file:///path` for local testing) |
+| `BULLET_ARCHIVE_CACHE_DIR` | `$MARKET_DATA_ROOT/.backfill_cache/bullet_archive` | Local cache for downloaded daily Parquet files |
+| `BULLET_BACKFILL_DELAY_MS` | `106` | Fixed synthetic receive delay (ms) added to exchange time `T` |
+| `BULLET_BACKFILL_OVERWRITE` | `false` | Set `true` to replace existing Avro segments |
 
 ### Output
 
