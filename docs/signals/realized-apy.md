@@ -38,6 +38,17 @@ The `PT` and `YT` instruments of a market carry the same index. A
 [`PENDLELOB`](../venues/market-data/pendle-lob.md) feed does not carry it, so a
 limit order strategy reads it from the `PENDLE` instrument of the same market.
 
+If your strategy uses a `PENDLE` feed only for `py_index`, set
+[`requires_book: false`](../concepts/strategies/config.md#requires_book) on it.
+By default, an AMM pool with no liquidity at startup, or a crossed AMM book,
+stops the strategy from quoting even though it never uses that book:
+
+```json
+"feed_settings": {
+  "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C": { "requires_book": false }
+}
+```
+
 `input` can be any positive index of what one share is worth, such as a vault's
 share price published on an [external feed](../operations/external-feeds.md).
 
