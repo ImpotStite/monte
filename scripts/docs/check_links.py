@@ -18,12 +18,12 @@ HEADING_RE = re.compile(r"^#{1,6}\s+(.*)$")
 
 
 def slugify(heading: str) -> str:
-    """Match GitHub / VitePress heading slug rules."""
+    """Match GitHub's heading IDs, which `apps/docs/.vitepress/config.mts` also uses."""
     text = re.sub(r"`([^`]*)`", r"\1", heading)
     text = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", text)
     text = text.lower().strip()
     text = re.sub(r"[^\w\s-]", "", text)
-    text = re.sub(r"\s+", "-", text)
+    text = re.sub(r"\s", "-", text)
     return text
 
 

@@ -31,7 +31,7 @@ Related docs:
   - [Strategy Directory](#strategy-directory)
   - [Secrets](#secrets)
   - [Check Before Trading](#check-before-trading)
-- [Startup Safety & Multi-Venue](#startup-safety-multi-venue)
+- [Startup Safety & Multi-Venue](#startup-safety--multi-venue)
   - [Orders Resting At Startup](#orders-resting-at-startup)
   - [Position At Startup](#position-at-startup)
   - [One Wallet Per Strategy](#one-wallet-per-strategy)
@@ -41,7 +41,7 @@ Related docs:
   - [Per-Feed Overrides And Custom Feeds](#per-feed-overrides-and-custom-feeds)
   - [Venues](#venues)
   - [Busy Polling And CPU Pinning](#busy-polling-and-cpu-pinning)
-- [Outputs & Logging](#outputs-logging)
+- [Outputs & Logging](#outputs--logging)
   - [Output Files](#output-files)
   - [Strategy Log File](#strategy-log-file)
 

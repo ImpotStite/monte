@@ -5,10 +5,10 @@ simulation, deployment, and live trading.
 
 ## Contents
 
-- [Local Research & Simulation](#local-research-simulation)
-- [Deployment & Recording](#deployment-recording)
+- [Local Research & Simulation](#local-research--simulation)
+- [Deployment & Recording](#deployment--recording)
 - [Live Trading](#live-trading)
-- [Docs & Local UIs](#docs-local-uis)
+- [Docs & Local UIs](#docs--local-uis)
 
 ## Local Research & Simulation
 

@@ -15,6 +15,16 @@ import {
 } from "./og.mjs";
 import { generateLlmsFiles } from "./llms.mjs";
 
+// Give headings the same IDs as GitHub, so that a link to a heading works in
+// both places. VitePress's own rule turns "1. Ticks" into "_1-ticks", for example.
+// `scripts/docs/check_links.py` checks links against this rule; keep them the same.
+const githubSlug = (heading: string) =>
+  heading
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}_\s-]/gu, "")
+    .replace(/\s/g, "-");
+
 const siteUrl = resolveSiteUrl();
 const ogPages = new Map<
   string,
@@ -44,6 +54,7 @@ const config = withMermaid({
   ignoreDeadLinks: true,
   markdown: {
     html: false,
+    anchor: { slugify: githubSlug },
     config(md) {
       const repoGithubUrl = "https://github.com/monad-xyz/monte";
       const configDir = path.dirname(fileURLToPath(import.meta.url));
