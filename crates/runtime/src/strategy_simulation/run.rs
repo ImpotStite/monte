@@ -462,12 +462,12 @@ fn run_multi_simulation(
                 case.runner.venue.advance_to(spec.end_ns);
             }
             for case in &mut handler.cases {
+                let fair_values = case.seen(&handler.deferred, &final_fair_values);
                 case.poll_venue_and_record_with_context(
                     "at end",
                     spec.end_ns,
-                    &final_fair_values,
+                    fair_values,
                     &final_books,
-                    &handler.market_data,
                 )?;
             }
         }
@@ -569,11 +569,11 @@ fn run_multi_simulation(
     let final_fair_values = handler.fair_value_snapshots();
     let mut summaries = BTreeMap::new();
     for (case_spec, case) in spec.strategy_cases.iter().zip(handler.cases.iter_mut()) {
+        let fair_values = case.seen(&handler.deferred, &final_fair_values);
         #[cfg(feature = "profiling")]
-        let summary =
-            summarize_multi_case(case, case_spec, &final_fair_values, &spec.gas, &mut profile)?;
+        let summary = summarize_multi_case(case, case_spec, fair_values, &spec.gas, &mut profile)?;
         #[cfg(not(feature = "profiling"))]
-        let summary = summarize_multi_case(case, case_spec, &final_fair_values, &spec.gas)?;
+        let summary = summarize_multi_case(case, case_spec, fair_values, &spec.gas)?;
         let mut summary = summary;
         let state = &case.runner.engine.strategy.state;
         summary.funding_quote = spec.include_funding.then_some(state.funding_quote);
@@ -1754,6 +1754,77 @@ mod tests {
         }
 
         std::fs::remove_dir_all(scratch).unwrap();
+    }
+
+    /// Alone, a case does not run at a peer's deadline, so its signals keep the
+    /// values of its last packet until the next one.
+    #[test]
+    fn a_peers_deadline_does_not_move_another_cases_valuation() {
+        use std::path::Path;
+
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let fixture =
+            repo.join("tests/fixtures/simulations/bybit_btcusdtp_2026-10-26_023020_023120");
+        let read = |name: &str| -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(fixture.join(name)).unwrap()).unwrap()
+        };
+        let dir = std::env::temp_dir().join(format!("monte-peer-deadline-{}", std::process::id()));
+
+        let mut lagged = read("strategy.json");
+        let mid = lagged["actors"][0]["valuation"].clone();
+        lagged["signals"].as_array_mut().unwrap().push(
+            json!({"id": "TimeLag:mid", "type": "TimeLag", "input": mid, "lag_seconds": 0.05}),
+        );
+        lagged["actors"][0]["valuation"] = json!("TimeLag:mid");
+        lagged["pnl_mark_signal"] = json!("TimeLag:mid");
+        // An order reply reaches the lagged case between this deadline and the
+        // next packet, while the mid it reads is changing.
+        let mut peer = lagged.clone();
+        peer["trading_hours"] = json!({"time_zone": "UTC", "start": "02:00", "end": "02:30:21"});
+
+        let results = |cases: &[(&str, &serde_json::Value)], end_ns: Option<u64>| {
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut spec = read("simulation.json");
+            if let Some(end_ns) = end_ns {
+                spec["end_ns"] = json!(end_ns);
+            }
+            spec["include_markouts"] = json!(true);
+            let fields = spec.as_object_mut().unwrap();
+            fields.remove("strategy_path");
+            fields.remove("output");
+            let mut simulator = fields.remove("simulator").unwrap();
+            for latency in ["alo_submit_ms", "non_alo_submit_ms", "cancel_ms"] {
+                simulator["latency_model"][latency] = json!(20);
+            }
+            spec["simulators"] = json!([simulator]);
+            spec["market_data_root"] = json!(repo.join("tests/fixtures/market_data"));
+            spec["strategy_cases"] = cases
+                .iter()
+                .map(|(name, strategy)| {
+                    let path = dir.join(format!("{name}.json"));
+                    std::fs::write(&path, strategy.to_string()).unwrap();
+                    json!({"name": name, "strategy_path": path, "output": {
+                        "actions_csv": dir.join(format!("{name}.csv")),
+                        "summary_json": dir.join(format!("{name}.summary.json")),
+                    }})
+                })
+                .collect();
+            let path = dir.join("simulation.json");
+            std::fs::write(&path, spec.to_string()).unwrap();
+            let spec = SimulationSpec::from_path(&path).unwrap();
+            run_simulation(spec, false, &SignalRegistry::with_builtins()).unwrap();
+            let output = ["lagged.csv", "lagged.summary.json"]
+                .map(|name| std::fs::read_to_string(dir.join(name)).unwrap());
+            std::fs::remove_dir_all(&dir).unwrap();
+            output
+        };
+        // The second run ends right after the deadline, while the case waits.
+        for end_ns in [None, Some(1_792_981_821_000_000_001)] {
+            let [actions, summary] = results(&[("lagged", &lagged), ("peer", &peer)], end_ns);
+            let [actions_alone, summary_alone] = results(&[("lagged", &lagged)], end_ns);
+            assert!(actions == actions_alone, "the batch traded differently");
+            assert_eq!(summary, summary_alone);
+        }
     }
 
     #[test]

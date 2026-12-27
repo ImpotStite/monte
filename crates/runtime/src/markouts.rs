@@ -1,6 +1,7 @@
 use monte_core::{InstrumentId, Side, SignalId, Timestamp};
 use monte_engine::MarketDataEngine;
 use monte_execution::OrderEvent;
+use monte_signals::SignalSnapshot;
 use monte_strategy::{StrategyEngine, StrategyEngineOrderEventCycle};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -157,14 +158,14 @@ impl FillMarkouts {
         engine: &StrategyEngine,
         now_ns: Timestamp,
     ) {
-        self.record_cycle_with_market_data(cycle, engine, &engine.market_data, now_ns);
+        self.record_cycle_with_marks(cycle, engine, &engine.market_data, now_ns);
     }
 
-    pub(crate) fn record_cycle_with_market_data(
+    pub(crate) fn record_cycle_with_marks(
         &mut self,
         cycle: &StrategyEngineOrderEventCycle,
         engine: &StrategyEngine,
-        market_data: &MarketDataEngine,
+        marks: &impl PnlMarks,
         now_ns: Timestamp,
     ) {
         let Some(OrderEvent::Filled {
@@ -181,7 +182,7 @@ impl FillMarkouts {
         if let Some(order) = engine.order_manager.live_order(internal_order_id) {
             // One mark lookup per fill, so the 0s horizon is the mark the fill
             // was applied against rather than one up to a timer tick later.
-            let mark = self.markout_mark_from(market_data, &order.instrument);
+            let mark = marks.pnl_mark(self.mark_signals.get(&order.instrument));
             self.record_fill(
                 now_ns,
                 order.instrument.clone(),
@@ -248,7 +249,7 @@ impl FillMarkouts {
         // Taken out for the walk, which borrows the rest mutably.
         let mark_signals = std::mem::take(&mut self.mark_signals);
         self.mark(now_ns, |instrument| {
-            markout_mark_from_market_data(&engine.market_data, mark_signals.get(instrument)?)
+            engine.market_data.pnl_mark(mark_signals.get(instrument))
         });
         self.mark_signals = mark_signals;
     }
@@ -258,13 +259,13 @@ impl FillMarkouts {
     /// the horizon's own time as "now". If the mark is currently invalid, drop
     /// fills whose tolerance already elapsed before `event_ns` and keep the
     /// rest pending so an update at `event_ns` can still recover them.
-    pub(crate) fn mark_before(&mut self, event_ns: Timestamp, market_data: &MarketDataEngine) {
+    pub(crate) fn mark_before(&mut self, event_ns: Timestamp, marks: &impl PnlMarks) {
         if event_ns <= self.next_due_ns {
             return;
         }
         let mark_signals = std::mem::take(&mut self.mark_signals);
         self.mark_before_with(event_ns, |instrument| {
-            markout_mark_from_market_data(market_data, mark_signals.get(instrument)?)
+            marks.pnl_mark(mark_signals.get(instrument))
         });
         self.mark_signals = mark_signals;
     }
@@ -314,17 +315,13 @@ impl FillMarkouts {
     /// horizon was strictly before `now_ns` and was waiting on an invalid mark.
     /// Fills due at exactly `now_ns` wait so any other event at `now_ns` is
     /// included too.
-    pub(crate) fn mark_overdue_after_update(
-        &mut self,
-        now_ns: Timestamp,
-        market_data: &MarketDataEngine,
-    ) {
+    pub(crate) fn mark_overdue_after_update(&mut self, now_ns: Timestamp, marks: &impl PnlMarks) {
         if now_ns <= self.next_due_ns {
             return;
         }
         let mark_signals = std::mem::take(&mut self.mark_signals);
         self.mark_overdue_with(now_ns, |instrument| {
-            markout_mark_from_market_data(market_data, mark_signals.get(instrument)?)
+            marks.pnl_mark(mark_signals.get(instrument))
         });
         self.mark_signals = mark_signals;
     }
@@ -373,10 +370,10 @@ impl FillMarkouts {
     /// At the end of a simulation (`end_ns`), score every horizon due at or
     /// before `end_ns` against the final mark, and count any remaining pending
     /// fills (past `end_ns` or still lacking a valid mark) as unmarked.
-    pub(crate) fn finish_at(&mut self, end_ns: Timestamp, market_data: &MarketDataEngine) {
+    pub(crate) fn finish_at(&mut self, end_ns: Timestamp, marks: &impl PnlMarks) {
         let mark_signals = std::mem::take(&mut self.mark_signals);
         self.finish_at_with(end_ns, |instrument| {
-            markout_mark_from_market_data(market_data, mark_signals.get(instrument)?)
+            marks.pnl_mark(mark_signals.get(instrument))
         });
         self.mark_signals = mark_signals;
     }
@@ -409,14 +406,6 @@ impl FillMarkouts {
             }
         }
         self.next_due_ns = Timestamp::MAX;
-    }
-
-    fn markout_mark_from(
-        &self,
-        market_data: &MarketDataEngine,
-        instrument: &InstrumentId,
-    ) -> Option<f64> {
-        markout_mark_from_market_data(market_data, self.mark_signals.get(instrument)?)
     }
 
     pub(crate) fn per_instrument_summaries(
@@ -541,13 +530,28 @@ impl FillMarkouts {
     }
 }
 
-/// A PnL mark signal's value, if valid.
-fn markout_mark_from_market_data(
-    market_data: &MarketDataEngine,
-    signal_id: &SignalId,
-) -> Option<f64> {
-    let snapshot = market_data.signal_snapshot(signal_id)?;
-    snapshot.is_valid.then(|| snapshot.value.as_f64()).flatten()
+/// Where PnL marks are read: the signals as they are now, or as a batch case
+/// last saw them.
+pub(crate) trait PnlMarks {
+    fn snapshot(&self, signal: &SignalId) -> Option<SignalSnapshot>;
+
+    /// The mark signal's value, if valid.
+    fn pnl_mark(&self, signal: Option<&SignalId>) -> Option<f64> {
+        let snapshot = self.snapshot(signal?)?;
+        snapshot.is_valid.then(|| snapshot.value.as_f64()).flatten()
+    }
+}
+
+impl PnlMarks for MarketDataEngine {
+    fn snapshot(&self, signal: &SignalId) -> Option<SignalSnapshot> {
+        self.signal_snapshot(signal)
+    }
+}
+
+impl PnlMarks for BTreeMap<SignalId, SignalSnapshot> {
+    fn snapshot(&self, signal: &SignalId) -> Option<SignalSnapshot> {
+        self.get(signal).cloned()
+    }
 }
 
 /// Adding zero turns a `-0.0` from a small loss into `0.0`.

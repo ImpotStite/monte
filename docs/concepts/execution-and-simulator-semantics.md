@@ -82,7 +82,8 @@ timestamps of historical market-data packets and scheduled `TimeClock` ticks.
   time this is the venue timestamp. With negative `fill_delta_vs_md_ms` it
   is the receive timestamp minus the lookahead. A fill can then trigger a
   requote before the next trade, even when both public packets arrive later.
-  A deadline belonging to another batch case alone does not run this case.
+  A deadline belonging to another batch case alone does not run this case,
+  and its order events keep reading the Signals as they were before it.
 - The simulator sees each market-data packet before the Strategy does, so a
   fill caused by the packet, if visible at or before the packet timestamp, is
   polled before the Strategy processes that packet's Signal updates.
