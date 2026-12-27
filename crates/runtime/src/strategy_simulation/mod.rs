@@ -9,6 +9,7 @@ mod feed_silence;
 mod gas;
 mod handler;
 mod lookahead;
+mod maker_rewards;
 mod output;
 mod profile;
 mod records;

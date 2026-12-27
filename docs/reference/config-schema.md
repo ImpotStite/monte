@@ -443,6 +443,7 @@ mixed.
 | `funding_root` | no | Where the funding history is. Default: `MONTE_FUNDING_ROOT`, or else the `univ` directory beside `market_data_root`. |
 | `include_yield` | no | Apply [Pendle interest and maturity](../venues/market-data/pendle.md#yield-and-maturity), and add `yield_quote` to the summary. Fails when the `pyIndex` history is missing. Default `false`. |
 | `yield_fee_rate` | no | The share of `YT` (Yield Token) interest Pendle keeps, from 0 to below 1. Default `0.05`. |
+| `maker_rewards` | no | Map of `PENDLELOB` instrument, one per market, to what Pendle pays its makers: `long_per_day` and `short_per_day` in quote (default 0), and `long_range` and `short_range` (default `0.035` and `0.07`). Adds `maker_rewards_quote` to the summary. Fails when the market's `PENDLE` pool was not recorded. See [Maker rewards](../venues/market-data/pendle-lob.md#maker-rewards). Default: none. |
 | `include_markouts` | no | Add **markouts** to the summary: how far the price moved after each fill, a measure of fill quality. They use each traded instrument's PnL mark (`pnl_mark_signal` or its default), at `0`, `1`, `2`, `4`, `8` and `16` seconds after the fill is received. Default `false`. |
 | `ignore_drawdown_limits` | no | Turn `drawdown_reduce` and `drawdown_shutdown` off in every case, to [compare Strategies over the whole replay](../core-workflow/build-a-strategy.md#compare-strategies-without-drawdown-limits). The strategy files keep them, and the summary still reports `max_drawdown`. Default `false`. |
 
@@ -636,6 +637,7 @@ has:
 | `ignore_drawdown_limits` | `true` when the run turned the drawdown limits off; otherwise left out. |
 | `num_actions` | Requests sent, over all instruments. A modify counts once. |
 | `funding_quote`, `yield_quote` | Only with `include_funding` or `include_yield`. |
+| `maker_rewards_quote` | Only with `maker_rewards`. `pnl` itself doesn't include it. |
 | `gas_quote`, `pnl_after_gas` | Only with `gas`. `pnl` itself doesn't include gas. |
 | `instr_stats` | Results per traded instrument, as below. |
 

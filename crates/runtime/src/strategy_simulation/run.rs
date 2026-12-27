@@ -276,6 +276,10 @@ fn run_single_simulation(
     let state = &handler.runner.engine.strategy.state;
     summary.funding_quote = spec.include_funding.then_some(state.funding_quote);
     summary.yield_quote = spec.include_yield.then_some(state.yield_quote);
+    summary.maker_rewards_quote = spec
+        .maker_rewards
+        .as_ref()
+        .map(|rewards| rewards.quote(&handler.runner.venue));
     summary.ignore_drawdown_limits = spec.ignore_drawdown_limits;
     summary.silent_feeds = handler.feed_silence.stats(|_| true);
     Ok(summary)
@@ -578,6 +582,10 @@ fn run_multi_simulation(
         let state = &case.runner.engine.strategy.state;
         summary.funding_quote = spec.include_funding.then_some(state.funding_quote);
         summary.yield_quote = spec.include_yield.then_some(state.yield_quote);
+        summary.maker_rewards_quote = spec
+            .maker_rewards
+            .as_ref()
+            .map(|rewards| rewards.quote(&case.runner.venue));
         summary.ignore_drawdown_limits = spec.ignore_drawdown_limits;
         summary.silent_feeds = handler
             .feed_silence
@@ -842,6 +850,9 @@ fn simulator_from_spec(
         MultiInstrumentOrderBookExchangeSimulator::new(simulator_configs(spec, case))?;
     for (instrument, gas) in &spec.gas {
         simulator = simulator.with_gas_limits(instrument.clone(), gas.limits())?;
+    }
+    if let Some(rewards) = &spec.maker_rewards {
+        simulator = rewards.meter(simulator)?;
     }
     for configured in &case.simulators {
         if let Some(trace) = &configured.latency_trace {

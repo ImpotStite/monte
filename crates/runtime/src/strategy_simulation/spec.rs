@@ -1,4 +1,5 @@
 use super::gas::{Gas, GasSpec, resolve_gas};
+use super::maker_rewards::{MakerRewards, MakerRewardsSpec};
 use super::settlement::{DEFAULT_YIELD_FEE_RATE, Schedule, add_funding, add_yield};
 use monte_config::{StrategyConfig, ValidationRegistry};
 use monte_core::fees::{MAX_FEE_BPS, valid_fee_bps};
@@ -43,6 +44,9 @@ struct RawSimulationSpec {
     /// The share of `YT` interest Pendle keeps, as a fraction.
     #[serde(default)]
     yield_fee_rate: Option<f64>,
+    /// What Pendle pays the makers of the `PENDLELOB` market of each instrument.
+    #[serde(default)]
+    maker_rewards: BTreeMap<InstrumentId, MakerRewardsSpec>,
     #[serde(default)]
     include_markouts: bool,
     /// Replay every case with its drawdown limits off.
@@ -112,6 +116,8 @@ pub(crate) struct SimulationSpec {
     pub(crate) include_funding: bool,
     pub(crate) include_yield: bool,
     pub(crate) settlements: Schedule,
+    /// `None` unless the spec lists `maker_rewards`.
+    pub(crate) maker_rewards: Option<MakerRewards>,
     pub(crate) include_markouts: bool,
     pub(crate) ignore_drawdown_limits: bool,
     pub(crate) strategy_cases: Vec<SimulationStrategyCaseSpec>,
@@ -190,6 +196,7 @@ impl SimulationSpec {
             include_funding: raw.include_funding,
             include_yield: raw.include_yield,
             settlements: Schedule::new(),
+            maker_rewards: None,
             include_markouts: raw.include_markouts,
             ignore_drawdown_limits: raw.ignore_drawdown_limits,
             strategy_cases,
@@ -300,6 +307,17 @@ impl SimulationSpec {
                 raw.yield_fee_rate.unwrap_or(DEFAULT_YIELD_FEE_RATE),
             )?;
         }
+        let maker_rewards = (!raw.maker_rewards.is_empty())
+            .then(|| {
+                MakerRewards::load(
+                    &spec.market_data_root,
+                    &raw.maker_rewards,
+                    &simulated,
+                    spec.start_ns,
+                    spec.end_ns,
+                )
+            })
+            .transpose()?;
         let gas = resolve_gas(&simulated, &raw.gas, |instrument| {
             recorded_base_asset(&spec.market_data_root, instrument.as_str())
                 .with_context(|| format!("failed to read {instrument}'s recorded base asset"))
@@ -308,6 +326,7 @@ impl SimulationSpec {
             order_rules,
             gas,
             settlements,
+            maker_rewards,
             ..spec
         })
     }

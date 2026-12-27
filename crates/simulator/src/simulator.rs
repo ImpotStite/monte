@@ -1,5 +1,6 @@
 mod level_queue;
 mod level_venue;
+mod maker_rewards;
 mod pendle_amm;
 mod pendle_fee;
 mod pendle_lob;
@@ -36,6 +37,7 @@ use monte_feed::{
 };
 pub(crate) use level_queue::LevelQueuePosition;
 use level_queue::{LevelBook, LevelFeed, QueueModel};
+pub use maker_rewards::{QualifyingOrders, RewardRanges, RewardSample};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Bound,
@@ -227,6 +229,8 @@ pub struct OrderBookExchangeSimulator {
     fill_count: usize,
     order_log: Vec<SimulatedOrderLogRecord>,
     fill_log: Vec<SimulatedFillLogRecord>,
+    /// Samples our orders for Pendle's maker rewards, when asked to.
+    reward_meter: Option<maker_rewards::RewardMeter>,
 }
 
 impl OrderBookExchangeSimulator {
@@ -296,6 +300,7 @@ impl OrderBookExchangeSimulator {
             fill_count: 0,
             order_log: Vec::new(),
             fill_log: Vec::new(),
+            reward_meter: None,
         }
     }
 
@@ -771,6 +776,15 @@ impl OrderBookExchangeSimulator {
     }
 
     pub fn advance_to(&mut self, timestamp: Timestamp) {
+        while let Some(at) = self.next_reward_sample(timestamp) {
+            self.run_due_actions(at);
+            self.sample_rewards();
+        }
+        self.run_due_actions(timestamp);
+        self.invalidate_if_pendle_expired(timestamp);
+    }
+
+    fn run_due_actions(&mut self, timestamp: Timestamp) {
         while let Some((due, _)) = self.next_due_action(timestamp) {
             match due {
                 DueAction::Submission(submit_index) => {
@@ -791,7 +805,6 @@ impl OrderBookExchangeSimulator {
                 }
             }
         }
-        self.invalidate_if_pendle_expired(timestamp);
     }
 
     pub fn on_market_data_packet(&mut self, packet: &MarketDataPacket) {

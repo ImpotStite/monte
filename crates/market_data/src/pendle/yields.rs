@@ -67,6 +67,25 @@ fn chain_and_symbol(instrument: &InstrumentId) -> Option<(&str, &str)> {
         .flatten()
 }
 
+/// The `PENDLE` instrument of the same token as `instrument`, which is on
+/// `PENDLE` or `PENDLELOB`.
+pub(super) fn pool_instrument(instrument: &InstrumentId) -> String {
+    instrument.as_str().replacen("PENDLELOB.", "PENDLE.", 1)
+}
+
+/// The `PENDLE` archive of `instrument`'s market, whichever of its two tokens
+/// was recorded.
+pub(super) fn pool_archive(root: &Path, instrument: &InstrumentId) -> Result<PendleMarket> {
+    let token = pool_instrument(instrument);
+    let other = if token.contains(".YT_") {
+        token.replacen(".YT_", ".PT_", 1)
+    } else {
+        token.replacen(".PT_", ".YT_", 1)
+    };
+    resolve_archived_market(root, &token.as_str().into())
+        .or_else(|_| resolve_archived_market(root, &other.as_str().into()))
+}
+
 /// The interest one `YT` earns in `[start_ns, end_ns)`, before Pendle's fee:
 /// each time `pyIndex` rose and by what fraction. Accrual ends at maturity, on
 /// the index of the first later call, as `PostExpiryData.firstPYIndex` does
@@ -80,15 +99,10 @@ pub fn yt_interest(
     start_ns: Timestamp,
     end_ns: Timestamp,
 ) -> Result<Vec<(Timestamp, f64)>> {
-    let (chain, symbol) = chain_and_symbol(instrument)
-        .with_context(|| format!("{instrument} is not a Pendle instrument"))?;
     let (_, maturity) =
         token_and_maturity(instrument).with_context(|| format!("{instrument} has no maturity"))?;
-    let yt = format!("PENDLE.{chain}.{symbol}");
-    let pt = format!("PENDLE.{chain}.{}", symbol.replacen("YT_", "PT_", 1));
     let read = || {
-        let market = resolve_archived_market(root, &yt.as_str().into())
-            .or_else(|_| resolve_archived_market(root, &pt.as_str().into()))?;
+        let market = pool_archive(root, instrument)?;
         let (start, end) = (i64::try_from(start_ns)?, i64::try_from(end_ns)?);
         let maturity = i64::try_from(maturity)?;
         let read_until = if maturity < end {
@@ -102,8 +116,9 @@ pub fn yt_interest(
     read().with_context(|| {
         format!(
             "no complete pyIndex history for {instrument} in [{start_ns},{end_ns}) under {}. \
-             Record or backfill {yt} with pendle_recorder",
-            root.display()
+             Record or backfill {} with pendle_recorder",
+            root.display(),
+            pool_instrument(instrument)
         )
     })
 }

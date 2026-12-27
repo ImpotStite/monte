@@ -32,7 +32,7 @@ use crate::util::{QTY_EPSILON, limit_price_crosses_resting, opposite_side, side_
 use monte_core::{BookLevel, InstrumentId, Side, Timestamp};
 use monte_engine::BookSnapshot;
 use monte_feed::FeedBookLevel;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::RangeInclusive};
 
 /// Seconds per Pendle 365-day year (`MarketMathCore.IMPLIED_RATE_TIME`), in ns.
 const YEAR_NS: f64 = 365.0 * 86_400.0 * 1_000_000_000.0;
@@ -216,6 +216,47 @@ impl PendleLobModel {
             }
         };
         (key > 0.0 && key < 1.0 && key.is_finite()).then_some(key)
+    }
+
+    /// The rate of an [`Self::apy_key`], to the 0.001% Pendle labels levels with.
+    pub(super) fn key_apy(self, key: f64) -> f64 {
+        match self.kind {
+            PendleLobKind::Pt => 1.0 / key - 1.0,
+            PendleLobKind::Yt => key / (1.0 - key),
+        }
+    }
+
+    /// Whether a level Pendle labels `apy` holds orders in `range`. The label is
+    /// rounded up where makers buy PT and down where they sell it, so an order
+    /// right at the edge can show up to one bucket past it. Large makers quote
+    /// there.
+    pub(super) fn label_in_range(self, side: Side, apy: f64, range: &RangeInclusive<f64>) -> bool {
+        const NOISE: f64 = 1e-9;
+        let (below, above) = if self.buys_pt(side) {
+            (NOISE, MIN_QUANTIZED_APY + NOISE)
+        } else {
+            (MIN_QUANTIZED_APY + NOISE, NOISE)
+        };
+        (range.start() - below..=range.end() + above).contains(&apy)
+    }
+
+    /// The `PT` price of an implied APY.
+    pub(super) fn pt_price(self, apy: f64, timestamp: Timestamp) -> f64 {
+        let years = self.expiry_ns.saturating_sub(timestamp) as f64 / YEAR_NS;
+        libm::exp(-libm::log1p(apy) * years)
+    }
+
+    /// The `PT` price and implied APY of `price`, or `None` where it has none.
+    pub(super) fn pt_price_and_apy(self, price: f64, timestamp: Timestamp) -> Option<(f64, f64)> {
+        let pt_price = match self.kind {
+            PendleLobKind::Pt => price,
+            PendleLobKind::Yt => 1.0 - price,
+        };
+        if timestamp >= self.expiry_ns || !(pt_price > 0.0 && pt_price < 1.0) {
+            return None;
+        }
+        let years = (self.expiry_ns - timestamp) as f64 / YEAR_NS;
+        Some((pt_price, libm::expm1(-libm::log(pt_price) / years)))
     }
 
     /// Monotonic queue key for any positive strategy order price, including

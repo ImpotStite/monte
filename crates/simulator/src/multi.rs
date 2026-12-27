@@ -1,6 +1,7 @@
 use crate::{
-    LatencyTrace, OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig, SimulatedFillLogRecord,
-    SimulatedOrderLogRecord, SimulatorClock, SimulatorTimeline, supports_venue_time,
+    LatencyTrace, OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig, RewardRanges,
+    RewardSample, SimulatedFillLogRecord, SimulatedOrderLogRecord, SimulatorClock,
+    SimulatorTimeline, supports_venue_time,
 };
 use monte_core::{InstrumentId, Timestamp};
 use monte_engine::{MarketDataPacket, SourceExchange};
@@ -107,6 +108,24 @@ impl MultiInstrumentOrderBookExchangeSimulator {
     /// The gas each metered instrument's sends have paid so far.
     pub fn gas(&self) -> &BTreeMap<InstrumentId, SimulatedGas> {
         &self.gas
+    }
+
+    /// Sample `instrument`'s orders at each of `ranges`, oldest first, to work
+    /// out Pendle's maker rewards.
+    pub fn with_reward_ranges(
+        mut self,
+        instrument: &InstrumentId,
+        ranges: Arc<[RewardRanges]>,
+    ) -> Result<Self, ExecutionError> {
+        self.simulator_for_mut(instrument)?.meter_rewards(ranges);
+        Ok(self)
+    }
+
+    /// `instrument`'s orders at each reward range reached so far.
+    pub fn reward_samples(&self, instrument: &InstrumentId) -> &[RewardSample] {
+        self.simulators
+            .get(instrument)
+            .map_or(&[], OrderBookExchangeSimulator::reward_samples)
     }
 
     /// Charge each metered instrument for its requests in one `send_batch`,

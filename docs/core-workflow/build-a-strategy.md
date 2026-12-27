@@ -254,6 +254,10 @@ Interest on Pendle Yield Tokens (`YT`) and redemption at maturity are off by
 default. Set `include_yield=True` to count them; see
 [Yield and maturity](../venues/market-data/pendle.md#yield-and-maturity).
 
+Pendle also pays makers for resting limit orders near the market rate. Set
+`maker_rewards` to see what the simulated orders would have earned, beside the
+PnL; see [Maker rewards](../venues/market-data/pendle-lob.md#maker-rewards).
+
 ### Funding in perpetual simulations
 
 Funding is off by default. Set `include_funding=True` on a

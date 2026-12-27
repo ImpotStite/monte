@@ -13,6 +13,7 @@ pub(crate) mod chain;
 pub(crate) mod events;
 pub(crate) mod math;
 pub(crate) mod replay;
+pub mod rates;
 pub(crate) mod run;
 pub(crate) mod store;
 pub(crate) mod venue;

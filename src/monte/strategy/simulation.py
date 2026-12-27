@@ -301,6 +301,12 @@ class StrategySimulationBatch:
     #: ``yield_fee_rate`` of the interest for Pendle (default 0.05).
     include_yield: bool = False
     yield_fee_rate: float | None = None
+    #: Add ``maker_rewards_quote`` to the summary: what Pendle would pay the
+    #: simulated ``PENDLELOB`` orders for resting near the market rate. Give one
+    #: instrument per market, with what the market pays all makers per day in
+    #: quote: ``{"PENDLELOB....": {"long_per_day": 14, "short_per_day": 7}}``.
+    #: Not part of ``pnl``.
+    maker_rewards: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     include_markouts: bool = False
     #: Replay with every strategy's ``drawdown_reduce`` and
     #: ``drawdown_shutdown`` off, to compare strategies over the whole window.
@@ -329,6 +335,11 @@ class StrategySimulationBatch:
             payload["include_yield"] = True
             if self.yield_fee_rate is not None:
                 payload["yield_fee_rate"] = self.yield_fee_rate
+        if self.maker_rewards:
+            payload["maker_rewards"] = {
+                instrument: dict(rewards)
+                for instrument, rewards in self.maker_rewards.items()
+            }
         if self.include_markouts:
             payload["include_markouts"] = True
         if self.ignore_drawdown_limits:
@@ -457,6 +468,12 @@ class StrategySimulation:
     #: ``yield_fee_rate`` of the interest for Pendle (default 0.05).
     include_yield: bool = False
     yield_fee_rate: float | None = None
+    #: Add ``maker_rewards_quote`` to the summary: what Pendle would pay the
+    #: simulated ``PENDLELOB`` orders for resting near the market rate. Give one
+    #: instrument per market, with what the market pays all makers per day in
+    #: quote: ``{"PENDLELOB....": {"long_per_day": 14, "short_per_day": 7}}``.
+    #: Not part of ``pnl``.
+    maker_rewards: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     include_markouts: bool = False
     #: Replay with every strategy's ``drawdown_reduce`` and
     #: ``drawdown_shutdown`` off, to compare strategies over the whole window.
@@ -486,6 +503,11 @@ class StrategySimulation:
             payload["include_yield"] = True
             if self.yield_fee_rate is not None:
                 payload["yield_fee_rate"] = self.yield_fee_rate
+        if self.maker_rewards:
+            payload["maker_rewards"] = {
+                instrument: dict(rewards)
+                for instrument, rewards in self.maker_rewards.items()
+            }
         if self.include_markouts:
             payload["include_markouts"] = True
         if self.ignore_drawdown_limits:
