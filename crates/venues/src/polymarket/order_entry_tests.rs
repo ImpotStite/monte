@@ -6,7 +6,8 @@
 //! and authenticated User WebSocket channel.
 
 use super::live::{
-    PolymarketLiveConfig, PolymarketNetwork, connect_polymarket_live_venue_with_limits,
+    PolymarketBalanceParams, PolymarketLiveConfig, PolymarketNetwork,
+    connect_polymarket_live_venue_with_limits, read_polymarket_wallet_balances,
 };
 use super::signing::{PolymarketApiCredentials, PolymarketSignatureType};
 use crate::live_session::RecoveryLimits;
@@ -307,8 +308,10 @@ fn route_http(
         ("GET", "/balance-allowance") => {
             let bal = if query.contains("COLLATERAL") {
                 st.collateral_balance_atoms
-            } else {
+            } else if query.contains("CONDITIONAL-V2") == query.contains(TEST_TOKEN_ID) {
                 st.conditional_balance_atoms
+            } else {
+                0
             };
             (200, json!({ "balance": bal.to_string() }).to_string())
         }
@@ -595,6 +598,27 @@ fn startup_cancels_resting_orders_before_failing_fee_lookup() {
     let state = server.state.lock().unwrap();
     assert_eq!(state.cancel_market_orders_calls, 1);
     assert!(state.open_orders.is_empty());
+}
+
+#[test]
+fn wallet_balances_read_shares_of_either_protocol_version() {
+    let ctf_token = "63563009510989471204377539732457086916124654411092982704760023438039220215330";
+    let server = FakeClobServer::start(FakeClobState {
+        conditional_balance_atoms: 10_000_000,
+        ..Default::default()
+    });
+    for token_id in [ctf_token, TEST_TOKEN_ID] {
+        let balances = read_polymarket_wallet_balances(&PolymarketBalanceParams {
+            rest_url: server.rest_url.clone(),
+            token_id: token_id.to_owned(),
+            outcome_label: "Up".to_owned(),
+            signer_address: [0; 20],
+            signature_type: PolymarketSignatureType::Eoa,
+            credentials: server.config().credentials,
+        })
+        .unwrap();
+        assert_eq!(balances[0].amount, "10.000000", "{token_id}");
+    }
 }
 
 #[test]

@@ -2,7 +2,8 @@
 //! classification.
 
 use super::signing::{
-    PolymarketApiCredentials, PolymarketSignatureType, PostOrderBody, l2_headers,
+    PolymarketApiCredentials, PolymarketSignatureType, PostOrderBody, decimal_u256_to_word,
+    l2_headers,
 };
 use super::units::{TickRounding, parse_raw_atoms};
 use super::{MarketDefinition, MarketId, fetch_definitions};
@@ -524,6 +525,11 @@ impl PolymarketRestClient {
         token_id: Option<&str>,
         signature_type: PolymarketSignatureType,
     ) -> Result<f64, RestError> {
+        let asset_type = if token_id.is_some_and(is_v2_position_id) {
+            "CONDITIONAL-V2"
+        } else {
+            asset_type
+        };
         let mut params = vec![
             ("asset_type", asset_type.to_owned()),
             ("signature_type", signature_type.as_u8().to_string()),
@@ -637,6 +643,12 @@ impl PolymarketRestClient {
             message: format!("failed to decode Polymarket JSON response: {e}; body={text}"),
         })
     }
+}
+
+/// Whether `token_id` is a Protocol V2 position, by the rule the official SDKs
+/// use. Its shares are reported as `CONDITIONAL-V2` and read as zero otherwise.
+fn is_v2_position_id(token_id: &str) -> bool {
+    decimal_u256_to_word(token_id).is_ok_and(|word| word[19..27] == [0; 8])
 }
 
 fn extract_error_message(body: &str) -> String {
