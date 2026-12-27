@@ -371,7 +371,7 @@ impl CoinbaseOrders {
                         .accept(&order.client_order_id, Stamp::Local(now), &mut events)
                 }
                 CreateOrderReply::Rejected { reason } if !order.live.accepted() => {
-                    order.live.reject(reason, Stamp::Local(now), &mut events)?;
+                    refuse(&mut order.live, &order.client_order_id, reason, Stamp::Local(now), &mut events)?;
                     self.ledger.retire(&order.live);
                 }
                 _ => {}
@@ -593,7 +593,7 @@ impl CoinbaseOrders {
                     .unwrap_or_else(|| "order failed".into());
                 classify_create_failure(&detail, "")
             };
-            order.live.reject(reason, stamp, &mut events)?;
+            refuse(&mut order.live, &order.client_order_id, reason, stamp, &mut events)?;
             self.ledger.retire(&order.live);
             return Ok(events);
         }
@@ -678,6 +678,23 @@ impl CoinbaseOrders {
         Ok(events)
     }
 
+}
+
+/// End an order Coinbase refused. An IOC refused for lack of liquidity
+/// (`INVALID_NO_LIQUIDITY`, `PREVIEW_INVALID_NO_LIQUIDITY`) missed: it
+/// expires, so it does not count toward stopping the strategy.
+fn refuse(
+    live: &mut LiveOrder,
+    client: &str,
+    reason: RejectReason,
+    at: Stamp,
+    events: &mut Vec<VenueEvent>,
+) -> Result<(), ExecutionError> {
+    if live.ioc() && reason.message().contains("INVALID_NO_LIQUIDITY") {
+        live.cancel_refused();
+        return live.report(client, 0, Some(at), None, events);
+    }
+    live.reject(reason, at, events)
 }
 
 /// Classify a Coinbase `CreateOrder` error response (`error` /

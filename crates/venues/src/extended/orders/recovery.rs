@@ -175,12 +175,9 @@ impl OrderTracker {
                 .orders
                 .push((id.clone(), Status::Reported(order.core.fills.reported())));
             let venue = msg.id.to_string().into();
-            let status = match msg.status.as_str() {
+            let status = match msg.outcome(order.core.ioc) {
                 "NEW" | "PARTIALLY_FILLED" | "UNTRIGGERED" => Status::Accepted(venue),
                 "REJECTED" => Status::Rejected,
-                "CANCELLED" if msg.status_reason.as_deref() == Some("POST_ONLY_FAILED") => {
-                    Status::Rejected
-                }
                 "FILLED" | "CANCELLED" | "EXPIRED" => {
                     Status::Closed(venue, order.core.fills.total())
                 }

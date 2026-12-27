@@ -95,6 +95,18 @@ pub(crate) struct WsOrder {
 }
 
 impl WsOrder {
+    /// `status`, corrected where Extended's word for how an order ended is
+    /// not ours: a crossing post-only order is a rejection even when Extended
+    /// cancels it, and an IOC that found no liquidity is not one even when
+    /// Extended rejects it.
+    fn outcome(&self, ioc: bool) -> &str {
+        match (self.status.as_str(), self.status_reason.as_deref()) {
+            ("CANCELLED", Some("POST_ONLY_FAILED")) => "REJECTED",
+            ("REJECTED", Some("NO_LIQUIDITY")) if ioc => "CANCELLED",
+            (status, _) => status,
+        }
+    }
+
     pub(super) fn check_account_status(&self) -> Result<(), ExecutionError> {
         // Account-level liquidation / negative equity is fatal regardless of market.
         if matches!(
@@ -332,12 +344,11 @@ impl OrderTracker {
             }
             self.by_venue_id.insert(msg.id, id.clone());
             order.venue_id = Some(msg.id);
-            if msg.status == "REJECTED"
-                || (msg.status == "CANCELLED" && msg.status_reason.as_deref() == Some("POST_ONLY_FAILED"))
-            {
+            let outcome = msg.outcome(order.core.ioc);
+            if outcome == "REJECTED" {
                 order.core.fills.reject().map_err(ExecutionError::new)?;
             }
-            let reported = match (msg.status.as_str(), msg.filled_qty.as_deref()) {
+            let reported = match (outcome, msg.filled_qty.as_deref()) {
                 ("FILLED", _) => order.core.quantity as f64 * self.size_step,
                 ("PARTIALLY_FILLED", None) => {
                     return Err(ExecutionError::new(format!(
@@ -345,6 +356,8 @@ impl OrderTracker {
                         msg.id
                     )));
                 }
+                // A missed IOC filled nothing, whether or not the report says so.
+                ("CANCELLED", None) if msg.status == "REJECTED" => 0.0,
                 (_, None) => continue,
                 (_, Some(raw)) => raw
                     .parse::<f64>()
@@ -361,7 +374,7 @@ impl OrderTracker {
                         ))
                     })?,
             };
-            let terminal = matches!(msg.status.as_str(), "FILLED" | "CANCELLED" | "EXPIRED");
+            let terminal = matches!(outcome, "FILLED" | "CANCELLED" | "EXPIRED");
             order
                 .core
                 .fills
@@ -424,11 +437,8 @@ impl OrderTracker {
         let stamp = Stamp::from_ms(msg.updated_time.or(msg.created_time), now);
         let venue = VenueOrderId::from(msg.id.to_string());
         let mut actions = vec![];
-        match msg.status.as_str() {
-            "REJECTED" | "CANCELLED"
-                if msg.status == "REJECTED"
-                    || msg.status_reason.as_deref() == Some("POST_ONLY_FAILED") =>
-            {
+        match msg.outcome(order.core.ioc) {
+            "REJECTED" => {
                 if order.core.venue().is_some() {
                     return Err(ExecutionError::new("Extended rejection after acceptance"));
                 }
