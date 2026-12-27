@@ -757,17 +757,34 @@ def build_manifest_export_query_script(
     csv_path: str | Path,
     table_name: str,
     colo: str,
-    date: str,
+    date: str | None = None,
+    updated_days: int | None = None,
     statuses: tuple[str, ...] = REMOTE_READY_STATUSES,
 ) -> str:
+    """Select one UTC `date`, or every past day with a row updated in `updated_days`."""
+    if (date is None) == (updated_days is None):
+        raise ValueError("pass either date or updated_days")
+    if updated_days is not None and updated_days < 1:
+        raise ValueError("updated_days must be at least 1")
     table = quote_table_name(table_name)
     columns = ", ".join(SEGMENT_COLUMNS)
+    ready = (
+        f"colo = {_sql_literal(colo_layout.require_colo(colo))} "
+        f"AND status IN ({sql_in_list(statuses)})"
+    )
+    if date is not None:
+        days = f"date = {_sql_literal(date)}"
+    else:
+        # A manifest lists a whole day, so select all rows of each day.
+        days = (
+            "date < (now() AT TIME ZONE 'UTC')::date AND (instrument_id, date) IN ("
+            f"SELECT instrument_id, date FROM {table} WHERE {ready} "
+            f"AND updated_at >= now() - interval '{int(updated_days)} days')"
+        )
     query = (
         f"SELECT {columns} "
         f"FROM {table} "
-        f"WHERE colo = {_sql_literal(colo_layout.require_colo(colo))} "
-        f"AND date = {_sql_literal(date)} "
-        f"AND status IN ({sql_in_list(statuses)}) "
+        f"WHERE {ready} AND {days} "
         "ORDER BY exchange, instrument_id, stream, segment_start_ns"
     )
     return psql_copy_to_csv_script(query, csv_path)
@@ -778,7 +795,8 @@ def export_manifests_from_database(
     catalog_root: str | Path,
     market_data_root: str | Path,
     database_url: str,
-    date: str,
+    date: str | None = None,
+    updated_days: int | None = None,
     table_name: str = DEFAULT_TABLE_NAME,
     colo: str,
     statuses: tuple[str, ...] = REMOTE_READY_STATUSES,
@@ -791,6 +809,7 @@ def export_manifests_from_database(
             table_name=table_name,
             colo=colo,
             date=date,
+            updated_days=updated_days,
             statuses=statuses,
         ),
         parse_csv=lambda csv_path: write_manifests_from_segments_csv(
@@ -1020,12 +1039,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     if args.command == "export-manifests":
+        if args.updated_days is not None and args.updated_days < 1:
+            parser.error("--updated-days must be at least 1")
         database_url = require_database_url(parser, args.database_url_env)
         summary = export_manifests_from_database(
             catalog_root=args.catalog_root,
             market_data_root=args.market_data_root,
             database_url=database_url,
             date=args.date,
+            updated_days=args.updated_days,
             table_name=args.table_name,
             colo=args.colo,
             statuses=tuple(args.status),
@@ -1100,7 +1122,13 @@ def arg_parser() -> argparse.ArgumentParser:
     )
     export.add_argument("--market-data-root", required=True)
     export.add_argument("--catalog-root", required=True)
-    export.add_argument("--date", required=True)
+    days = export.add_mutually_exclusive_group(required=True)
+    days.add_argument("--date", help="export one UTC day")
+    days.add_argument(
+        "--updated-days",
+        type=int,
+        help="export every past UTC day with a segment indexed or uploaded in this many days",
+    )
     export.add_argument("--database-url-env", default=DEFAULT_DATABASE_URL_ENV)
     export.add_argument("--table-name", default=DEFAULT_TABLE_NAME)
     _add_colo_arg(export)

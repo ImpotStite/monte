@@ -334,9 +334,28 @@ class MarketDataMetadataDbTests(unittest.TestCase):
 
         self.assertIn('FROM "analytics"."market_data_segments"', script)
         # Each colo's manifests list only its own copy of a market.
-        self.assertIn("WHERE colo = 'tok' AND date = '2026-06-20'", script)
-        self.assertIn("status IN ('uploaded', 'verified')", script)
+        ready = "colo = 'tok' AND status IN ('uploaded', 'verified')"
+        self.assertIn(f"WHERE {ready} AND date = '2026-06-20'", script)
         self.assertEqual(script.count("\n"), 1)
+
+    def test_manifest_export_of_updated_days_selects_whole_past_days(self) -> None:
+        def script(**days) -> str:
+            return build_manifest_export_query_script(
+                csv_path="/tmp/export.csv", table_name="segments", colo="tok", **days
+            )
+
+        ready = "colo = 'tok' AND status IN ('uploaded', 'verified')"
+        # Only the inner query looks at the update time. A manifest without the
+        # day's older segments would hide them.
+        self.assertIn(
+            f"WHERE {ready} AND date < (now() AT TIME ZONE 'UTC')::date "
+            'AND (instrument_id, date) IN (SELECT instrument_id, date FROM "segments" '
+            f"WHERE {ready} AND updated_at >= now() - interval '7 days') ORDER BY",
+            script(updated_days=7),
+        )
+        for days in ({}, {"date": "2026-06-20", "updated_days": 7}, {"updated_days": 0}):
+            with self.assertRaises(ValueError):
+                script(**days)
 
     def test_write_manifests_from_segments_csv_exports_uploaded_rows(self) -> None:
         with TemporaryDirectory() as tmp:

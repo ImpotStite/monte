@@ -177,7 +177,8 @@ class DeploymentServicesTests(unittest.TestCase):
             )
             self.assertIn("scripts/market_data/metadata_db.py export-manifests", manifest_script)
             self.assertIn("scripts/market_data/sync.py upload-manifests", manifest_script)
-            self.assertIn("MONTE_MANIFEST_DATE", manifest_script)
+            self.assertIn("DAYS=(--updated-days 7)", manifest_script)
+            self.assertIn('DAYS=(--date "$MONTE_MANIFEST_DATE")', manifest_script)
             self.assertEqual(manifest_script.count("--colo fal"), 2)
             self.assertNotIn("prefix", manifest_script)
             manifest_timer = (

@@ -48,8 +48,9 @@ sudo systemctl start monte-spool-ingest.service
 - The upload service may stay active meanwhile; its current batch does not
   include newly ingested rows, which later upload runs pick up.
 - The daily object-store manifest export (`monte-manifest-export.timer`) is
-  separate and normally exports only yesterday, so new PostgreSQL rows do not
-  immediately update manifests.
+  separate, so new PostgreSQL rows do not immediately update manifests. Each
+  run exports every past UTC day with a segment indexed or uploaded in the last
+  seven days. Set `MONTE_MANIFEST_DATE` to export one day instead.
 
 ## Recorder diagnostics
 
