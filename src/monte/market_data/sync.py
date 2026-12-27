@@ -291,6 +291,8 @@ class DatabaseUploadPlan:
 @dataclass(frozen=True)
 class ManifestUploadPlan:
     actions: tuple[SyncAction, ...]
+    catalog_root: str
+    remote_root: str
 
     def to_dict(self) -> JsonObject:
         return {"actions": [action.to_dict() for action in self.actions]}
@@ -648,7 +650,11 @@ def build_manifest_upload_plan(
         )
         for path in sorted(catalog_root.rglob("manifest.json"))
     ]
-    return ManifestUploadPlan(actions=tuple(actions))
+    return ManifestUploadPlan(
+        actions=tuple(actions),
+        catalog_root=str(catalog_root),
+        remote_root=store.remote_path(store.catalog_prefix),
+    )
 
 
 def execute_manifest_upload_plan(
@@ -656,12 +662,29 @@ def execute_manifest_upload_plan(
     *,
     rclone_bin: str = "rclone",
     runner: Runner | None = None,
-) -> list[subprocess.CompletedProcess[str]]:
+) -> None:
+    """Upload the manifests that differ from the remote ones.
+
+    A catalog holds every past day, so one rclone lists the remote catalog and
+    compares checksums instead of copying each manifest again.
+    """
+    if not plan.actions:
+        return
     runner = runner or _run_checked
-    return [
-        runner([rclone_bin, "copyto", action.local_path, action.remote_path])
-        for action in plan.actions
-    ]
+    runner(
+        [
+            rclone_bin,
+            "copy",
+            "--checksum",
+            "--fast-list",
+            "--transfers",
+            "16",
+            "--include",
+            "manifest.json",
+            plan.catalog_root,
+            plan.remote_root,
+        ]
+    )
 
 
 def query_database_upload_rows(
@@ -993,7 +1016,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.execute:
             execute_manifest_upload_plan(plan, rclone_bin=args.rclone_bin)
-            print(json.dumps({"completed_actions": len(plan.actions)}, indent=2))
+            print(json.dumps({"checked_manifests": len(plan.actions)}, indent=2))
         else:
             print(json.dumps(plan.to_dict(), indent=2))
         return 0
@@ -1104,7 +1127,7 @@ def _arg_parser() -> argparse.ArgumentParser:
 
     upload_manifests = subparsers.add_parser(
         "upload-manifests",
-        help="upload local manifest files without uploading segment files",
+        help="upload new and changed manifests without uploading segment files",
     )
     _add_common_storage_args(upload_manifests)
     upload_manifests.add_argument("--catalog-root", required=True)

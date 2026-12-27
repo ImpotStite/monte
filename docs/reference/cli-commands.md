@@ -384,8 +384,9 @@ PYTHONPATH=src python3 scripts/market_data/sync.py upload-db \
   --execute
 ```
 
-Then write one UTC day's manifests from the index, and upload those, so that other
-machines can find the segments:
+Then write one UTC day's manifests from the index, so that other machines can find
+the segments. `upload-manifests` compares checksums across the whole catalog and
+uploads only new and changed manifests:
 
 ```sh
 PYTHONPATH=src python3 scripts/market_data/metadata_db.py export-manifests \

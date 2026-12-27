@@ -22,6 +22,7 @@ from monte.market_data.sync import (
     build_database_upload_plan,
     build_fetch_partition_plan,
     build_manifest_upload_plan,
+    execute_manifest_upload_plan,
     build_status_update_script,
     build_upload_plan,
     build_upload_candidate_query_script,
@@ -943,6 +944,29 @@ class MarketDataSyncTests(unittest.TestCase):
                 plan.actions[0].remote_path,
                 "hetzner:team-bucket/fal/catalog/v1/COINBASE/MONUSD/default/2026-06-20/manifest.json",
             )
+
+    def test_manifest_upload_copies_the_catalog_in_one_command(self) -> None:
+        with TemporaryDirectory() as tmp:
+            catalog = Path(tmp)
+            store = ObjectStore.for_colo("hetzner:team-bucket", "fal")
+            commands: list[list[str]] = []
+
+            def upload() -> None:
+                plan = build_manifest_upload_plan(catalog_root=catalog, store=store)
+                execute_manifest_upload_plan(plan, runner=commands.append)
+
+            upload()
+            self.assertEqual(commands, [])
+
+            for day in ("2026-06-20", "2026-06-21"):
+                write_manifest(catalog / "COINBASE/MONUSD/default" / day / "manifest.json", [])
+            upload()
+            (command,) = commands
+            self.assertEqual(command[:2], ["rclone", "copy"])
+            self.assertEqual(command[-2:], [tmp, "hetzner:team-bucket/fal/catalog/v1"])
+            # Only manifests, and only those whose contents differ.
+            self.assertIn("--checksum", command)
+            self.assertEqual(command[command.index("--include") + 1], "manifest.json")
 
     def test_fetch_partition_plan_uses_local_manifest_and_missing_segments(self) -> None:
         with TemporaryDirectory() as tmp:
