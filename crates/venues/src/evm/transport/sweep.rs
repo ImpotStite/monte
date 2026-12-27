@@ -18,7 +18,9 @@ use super::{OUTSIDE_SENDER, Result, RpcTransport, SendState, error};
 use crate::evm::hex::{hex_data, parse_contract_address};
 use crate::evm::nonce::{NonceSequence, is_nonce_error};
 use crate::evm::signer::Eip1559Transaction;
-use crate::evm::sync_send::{SYNC_SEND_TIMEOUT_CODE, SignedTransaction, SyncSender};
+use crate::evm::sync_send::{
+    SYNC_SEND_TIMEOUT_CODE, SignedTransaction, SyncSender, is_already_known,
+};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -325,7 +327,12 @@ impl RpcTransport {
                 self.sender.mark_sync_unsupported();
                 self.settle_one_async(tx, &signed)
             }
-            Err(err) if err.may_be_live || err.code == Some(SYNC_SEND_TIMEOUT_CODE) => {
+            // "already known": the node holds this replacement, so it can still mine.
+            Err(err)
+                if err.may_be_live
+                    || err.code == Some(SYNC_SEND_TIMEOUT_CODE)
+                    || is_already_known(&err.message) =>
+            {
                 if self.wait_for_nonce_confirmed(tx.nonce) {
                     self.pending.remove(&tx.hash);
                     Ok(SettledAs::OriginalMined)
@@ -390,7 +397,7 @@ impl RpcTransport {
                     Ok(SettledAs::OriginalMined)
                 }
             }
-            Err(err) if err.may_be_live => {
+            Err(err) if err.may_be_live || is_already_known(&err.message) => {
                 if self.wait_for_nonce_confirmed(tx.nonce) {
                     self.pending.remove(&tx.hash);
                     Ok(SettledAs::OriginalMined)
@@ -786,6 +793,36 @@ mod tests {
         assert_eq!(cancels, 0);
         assert!(client.pending.is_empty());
         assert_eq!(server.join().unwrap().len(), 5);
+    }
+
+    /// A node that answers "already known" holds the replacement, so the sweep
+    /// polls the confirmed nonce for it to mine, on both send methods.
+    #[test]
+    fn sweep_polls_confirmed_nonce_when_replacement_is_already_known() {
+        for method in ["eth_sendRawTransactionSync", "eth_sendRawTransaction"] {
+            let (url, server) = mock_rpc(vec![
+                ("eth_getTransactionReceipt", json!({"result": null})),
+                ("eth_getTransactionCount", json!({"result": "0x5"})),
+                (
+                    method,
+                    json!({"error": {"code": -32000, "message": "already known"}}),
+                ),
+                ("eth_getTransactionCount", json!({"result": "0x5"})),
+                ("eth_getTransactionCount", json!({"result": "0x6"})),
+            ]);
+            let mut client = transport(url);
+            if method == "eth_sendRawTransaction" {
+                client.sender.mark_sync_unsupported();
+            }
+            client
+                .pending
+                .insert("0xorig".into(), unconfirmed(5, 100, 10));
+
+            let cancels = client.sweep_after_fatal(|_| Ok(0)).unwrap();
+            assert_eq!(cancels, 0, "{method}");
+            assert!(client.pending.is_empty(), "{method}");
+            assert_eq!(server.join().unwrap().len(), 5, "{method}");
+        }
     }
 
     /// With unset `FeeCaps::default()`, replacement fees are bounded by

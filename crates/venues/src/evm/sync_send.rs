@@ -396,7 +396,7 @@ impl SyncSender {
 
 /// Whether a node rejected a transaction because it already holds the same one.
 /// That transaction can still land, so this is not a refusal.
-fn is_already_known(message: &str) -> bool {
+pub(crate) fn is_already_known(message: &str) -> bool {
     message.to_ascii_lowercase().contains("already known")
 }
 
