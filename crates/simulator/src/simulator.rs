@@ -1012,6 +1012,13 @@ impl OrderBookExchangeSimulator {
             // MultiLevelBookUpdate updates `level_book` in the same packet.
             return;
         }
+        if matches!(self.queue_model, QueueModel::Clmm) {
+            // The swap's curve follows in the same packet and holds exactly
+            // what traded past each order. Filling from the print as well
+            // counts it twice, and a dust print's rounded price can cross
+            // orders the pool never reached.
+            return;
+        }
         if let QueueModel::PendleLob(model) = &mut self.queue_model {
             model.observe_quantities(std::iter::once(update.size));
             let model = *model;
@@ -1044,7 +1051,7 @@ impl OrderBookExchangeSimulator {
             );
             return;
         }
-        if matches!(self.queue_model, QueueModel::Levels(_) | QueueModel::Clmm) {
+        if matches!(self.queue_model, QueueModel::Levels(_)) {
             let price = self.level_book.feed().matching_price(update.price);
             self.fill_level_trade(
                 update.timestamp,

@@ -88,8 +88,10 @@ unavailable.
 
 The `Clmm` fill model uses neither a FIFO queue nor a book lead. Each swap prints
 before the updated curve in the same packet. IOC swaps walk the displayed tick
-levels. Resting range orders have no quantity ahead and can fill on a swap or when
-the curve crosses their price. The simulator prices each consumed part of a tick at
+levels. Resting range orders have no quantity ahead and fill when the updated curve
+crosses their price, for what traded past it. A swap's print fills nothing and
+removes no level: it covers the whole swap, and rounding to raw units can put a
+tiny swap's price several percent away from the pool's. The simulator prices each consumed part of a tick at
 the geometric mean of its starting and ending prices, up to the submitted limit.
 It reports fees separately. A fee change preserves the net base already
 consumed on bids. The simulator checks post-only submissions and replacements
