@@ -18,7 +18,7 @@ Live-only level-book and trade feed for Travix perpetual markets over public Web
 
 ::: warning Watch out
 - **Book frames carry no venue timestamp:** `v1_orderbook` messages have no exchange timestamp, so archived book rows set `timestampNs = receivedTimestampNs` (trades carry ms `timestamp`).
-- Use receive time for sparse trades. With `clock: "venue"`, untimed book changes between trades inherit the previous trade time, which can move them substantially earlier.
+- Use receive time for sparse trades. With `ConstantVenue`, untimed book changes between trades inherit the previous trade time, which can move them substantially earlier.
 - **Live-only:** a stopped recorder leaves a permanent gap that only an independent recording can fill.
 :::
 

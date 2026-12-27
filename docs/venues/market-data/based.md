@@ -42,7 +42,7 @@ Live-only diff-depth and trade feed for **Based** on **Atlas** (LayerZero's Zero
 ### Clock and latency
 
 - **Replay clock:** recorder receive time (`receivedTimestampNs`). `timestampNs` stores Atlas's matching-engine time `T` (falling back to `E` or receive time); `eventTimestampNs` stores Based API's publish time `E`.
-- Simulation supports `clock: "venue"`. Clock alignment between trades and book updates remains unverified.
+- Simulation supports venue time (`ConstantVenue`). Clock alignment between trades and book updates remains unverified.
 
 ## Gaps and Validity
 

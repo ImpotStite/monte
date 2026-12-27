@@ -22,6 +22,7 @@ from monte.signal_sampling.historical_research import (  # noqa: E402
     RemoteHistoricalResearchConfig,
 )
 from monte.strategy import (  # noqa: E402
+    ConstantReceive,
     SimulationBatchResult,
     SimulationCase,
     SimulationOutput,
@@ -77,9 +78,12 @@ def build_batch(args: argparse.Namespace) -> StrategySimulationBatch:
         init_ns=init_ns,
         simulator=SimulatorConfig(
             TARGET_INSTRUMENT,
-            submit_latency_to_md_ms=args.submit_latency_to_md_ms,
-            cancel_latency_to_md_ms=args.cancel_latency_to_md_ms,
-            fill_delta_vs_md_ms=args.fill_delta_vs_md_ms,
+            ConstantReceive(
+                alo_submit_ms=args.submit_latency_to_md_ms,
+                non_alo_submit_ms=args.submit_latency_to_md_ms,
+                cancel_ms=args.cancel_latency_to_md_ms,
+                fill_delta_vs_md_ms=args.fill_delta_vs_md_ms,
+            ),
         ),
         instruments=[TARGET_INSTRUMENT, *REFERENCE_INSTRUMENTS],
         tick_sizes={TARGET_INSTRUMENT: args.tick_size},

@@ -24,6 +24,7 @@ from monte.strategy import (
     StrategySimulation,
 )
 from monte.strategy.simulation import run_strategy_simulation_binary
+from tests.simulator_latency import receive_latency
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MARKET_DATA_ROOT = REPO_ROOT / "tests" / "fixtures" / "market_data"
@@ -83,8 +84,7 @@ def _run_simulation(
         output=output,
         simulator=SimulatorConfig(
             instrument=INSTRUMENT,
-            submit_latency_to_md_ms=submit_latency_ms,
-            cancel_latency_to_md_ms=cancel_latency_ms,
+            latency_model=receive_latency(submit_latency_ms, cancel_latency_ms),
         ),
         instruments=[INSTRUMENT],
         default_tick_size=0.001,

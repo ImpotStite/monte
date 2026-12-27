@@ -224,7 +224,7 @@ mod tests {
         std::fs::write(dir.join("strategy.json"), strategy.to_string()).unwrap();
         let fixtures =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/market_data");
-        let simulator = |id| json!({"instrument": id, "submit_latency_to_md_ms": 0, "cancel_latency_to_md_ms": 0});
+        let simulator = |id| json!({"instrument": id, "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}});
         let spec = json!({
             "include_yield": true,
             "market_data_root": fixtures,

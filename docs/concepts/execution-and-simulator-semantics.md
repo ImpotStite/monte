@@ -95,64 +95,62 @@ timestamps of historical market-data packets and scheduled `TimeClock` ticks.
 
 ## Latency Parameters
 
-Each simulator config has one executable instrument and these timing fields:
+A request takes time to reach the venue, and its response takes time to come
+back. While a cancel is on its way, for example, a trade can still fill the
+order. Each simulated instrument's `latency_model` says how long these trips
+take, so a simulation shows fills like that one.
 
-Choose exactly one form per instrument. Both require `cancel_latency_ms`.
-Use `submit_latency_ms` alone for shared timing, or set both
-`alo_submit_latency_ms` and `non_alo_submit_latency_ms` for explicit totals.
-Monte rejects mixed or incomplete submit settings.
+```python
+from monte.strategy import ConstantReceive, SimulatorConfig
 
-A modify takes the longer of the replacement’s submit delay and the cancel
-delay, after applying any venue speed bumps. There is no separate modify setting.
+SimulatorConfig(
+    "KURU2.MONUSDC",
+    ConstantReceive(alo_submit_ms=400, non_alo_submit_ms=400, cancel_ms=400),
+)
+```
 
-| Field | Default | Meaning |
+There are two latency models. Each also sets the clock the simulator matches
+orders on, so the choice affects fills as well as delays:
+
+| Model | JSON `type` | Matches on | A request's latency runs to |
+| --- | --- | --- | --- |
+| `ConstantReceive` | `"constant_receive"` | The time the recorder received each update | The market data showing its effect |
+| `ConstantVenue` | `"constant_venue"` | The [venue's own time](#venue-time), where the recording has it | The venue stamping it |
+
+Start with `ConstantReceive`, which works on every simulated venue. Use
+`ConstantVenue` when the recording has reliable venue timestamps and the delay
+from the venue to the recorder varies. [Venue Time](#venue-time) explains what
+to check first.
+
+Measure each request latency from the Strategy sending the request. Use integer
+milliseconds. Every field but `fill_delta_vs_md_ms` is required, so use `0`
+explicitly for no latency.
+
+| Field | Model | Meaning |
 | --- | --- | --- |
-| `submit_latency_ms` | shared form only | Base delay for both submit classes. Monte adds the applicable Lighter speed bump. |
-| `alo_submit_latency_ms` | explicit form only | Total delay for ALO (Add Liquidity Only, `post_only: true`) submits. |
-| `non_alo_submit_latency_ms` | explicit form only | Total delay for IOC and non-ALO GTC submits, including any speed bump. |
-| `cancel_latency_ms` | required | Delay for a cancel. With shared timing only, Lighter adds its tier’s cancel speed bump. |
-| `fill_delta_vs_md_ms` | `0` | Shift of the fill response timestamp relative to the market-data event that caused the fill. May be negative. |
-| `level_queue_model` | `"power"` | On a level venue, how unexplained cancellations are split between ahead and behind a simulated order: `"power"` (default) or `"risk_averse"`. See [Cancels](simulator-fill-model/level-venues.md#cancels). |
-| `level_cancel_ahead_exponent` | `2` | On a level venue, the exponent `k` used by `"power"` (`(ahead / level) ^ k`). Cannot be set with `"risk_averse"`. See [fills](#fills-and-queue-priority). |
-| `clock` | `"receive"` | The clock the simulator matches on: `"receive"`, the recorder's receive time, or `"venue"`, the venue's own time. See [Venue Time](#venue-time). |
-| `response_latency_ms` | `0` | Venue time only: delay from the venue stamping a response (an ack, reject, cancel response, or fill) to the Strategy receiving it. |
-| `account_type` | `"premium"` (Lighter only) | Sets the default fee tier and automatic speed bumps. Explicit ALO and non-ALO timings already include speed bumps. |
-| `order_entry_mode` | `"single_key"` | Use `"split_maker_taker"` on Lighter Premium to simulate separate API keys. |
+| `alo_submit_ms` | both | An ALO (Add Liquidity Only, `post_only: true`) submit. |
+| `non_alo_submit_ms` | both | Any other submit: an IOC (immediate-or-cancel), or a non-ALO GTC (good-til-canceled) even if it rests. |
+| `cancel_ms` | both | A cancel. |
+| `fill_delta_vs_md_ms` | `ConstantReceive` | From the market data that causes a fill to the Strategy receiving the fill. Defaults to `0`, and may be negative. |
+| `response_ms` | `ConstantVenue` | From the venue stamping a response (an ack, reject, cancel response, or fill) to the Strategy receiving it. |
 
-Measure each delay from the Strategy sending the request. On receive time,
-measure to the market data showing its effect. On venue time, measure to
-the venue stamping it. Use integer milliseconds, including explicit zeroes.
+**Include speed bumps.** Some venues hold certain requests back before matching
+them, to protect resting orders. Monte does not add these speed bumps, so
+include them in each latency. For example, with `ConstantVenue` and 50 ms to
+reach the venue:
 
-**Shared base.** Set `submit_latency_ms` and `cancel_latency_ms` to let Monte
-derive the submit delays. With both set to 12 ms, most venues use 12 ms for
-all three requests. Lighter Premium uses 12 ms for ALO, 152 ms for non-ALO
-and 12 ms for cancels. Standard and Plus use 12, 312 and 312 ms respectively.
+| Venue | `alo_submit_ms` | `non_alo_submit_ms` | `cancel_ms` |
+| --- | --- | --- | --- |
+| Lighter Premium (+140 ms on non-ALO) | 50 | 190 | 50 |
+| Lighter Standard or Plus (+300 ms on non-ALO and cancels) | 50 | 350 | 350 |
+| QFEX (+500 ms on non-ALO) | 50 | 550 | 50 |
 
-**Explicit totals.** Set both submit classes and `cancel_latency_ms` to specify
-all three totals, including any speed bumps. For example, with 5 ms ALO,
-50 ms non-ALO and 10 ms cancel, an ALO modify takes 10 ms and a non-ALO
-modify takes 50 ms. A pipelined modify also waits for its parent.
+`ConstantReceive` latencies run on to the market data, so they also include the
+delay from the venue to the recorder. If that delay is 100 ms, add 100 ms to
+every number above: Lighter Premium becomes 150, 290 and 150.
 
-For example, with 50 ms of transport latency and a 500 ms speed bump on
-QFEX non-ALO orders, use `alo_submit_latency_ms: 50`,
-`non_alo_submit_latency_ms: 550` and `cancel_latency_ms: 50`. The simulator
-does not add another delay. A non-ALO GTC pays the same delay as an IOC
-even when it rests.
-
-**Compatibility.** `submit_latency_to_md_ms` and `cancel_latency_to_md_ms`
-remain aliases for `submit_latency_ms` and `cancel_latency_ms`. Use one
-spelling per field. Remove `modify_latency_to_md_ms` from older configs.
-Python arguments after the instrument and the two legacy latencies must
-be passed by keyword.
-
-Lighter enforces FIFO ordering per key with either configuration. In
-`split_maker_taker` mode ALO orders and their cancels can pass an earlier
-IOC. Cancels of non-ALO orders still queue behind them.
-Default fees also follow the tier (`0.4 bps maker / 2.8 bps taker`
-for `"premium"`, `0 / 0 bps` for `"standard"`, `1.5 / 1.5 bps` for `"plus"`)
-unless `fees_bps` overrides them.
-
-`fill_delta_vs_md_ms`:
+**Fill delta.** On receive time nothing says when the venue filled an order, so
+`fill_delta_vs_md_ms` times the fill from the market data that shows it:
 
 - `0`: the fill is visible at the timestamp of the market-data event that
   caused it.
@@ -164,12 +162,33 @@ unless `fees_bps` overrides them.
   `t - fill_delta_vs_md_ms` and releases responses timestamped `<= t`.
   - The Strategy still evaluates Signals and books only at the public replay
     cursor; lookahead packets do not reach it early.
-  - Submit and cancel latency must each be `>= -fill_delta_vs_md_ms`,
+  - Each request latency must be `>= -fill_delta_vs_md_ms`,
     or the simulator rejects the config. This keeps requests sent at public
     time `t` from changing exchange state inside the already-processed
     lookahead window.
   - Fill timestamps are clamped to the order's acceptance timestamp: fills can
     precede public market data, not the order's acceptance.
+
+**A modify** takes the longer of the replacement's submit latency and the cancel
+latency. With 5 ms ALO, 50 ms non-ALO and 10 ms cancel, an ALO modify takes
+10 ms and a non-ALO modify takes 50 ms. A pipelined modify also waits for its
+parent. There is no separate modify setting.
+
+The other simulator settings are:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `level_queue_model` | `"power"` | On a level venue, how unexplained cancellations are split between ahead and behind a simulated order: `"power"` (default) or `"risk_averse"`. See [Cancels](simulator-fill-model/level-venues.md#cancels). |
+| `level_cancel_ahead_exponent` | `2` | On a level venue, the exponent `k` used by `"power"` (`(ahead / level) ^ k`). Cannot be set with `"risk_averse"`. See [fills](#fills-and-queue-priority). |
+| `account_type` | `"premium"` (Lighter only) | Sets the default fee tier. It does not change latency. |
+| `order_entry_mode` | `"single_key"` | Use `"split_maker_taker"` on Lighter Premium to simulate separate API keys. |
+
+Lighter handles each API key's requests in the order they were sent. In
+`split_maker_taker` mode ALO orders and their cancels can pass an earlier
+IOC. Cancels of non-ALO orders still queue behind them.
+Default fees also follow the tier (`0.4 bps maker / 2.8 bps taker`
+for `"premium"`, `0 / 0 bps` for `"standard"`, `1.5 / 1.5 bps` for `"plus"`)
+unless `fees_bps` overrides them.
 
 Choosing values:
 
@@ -178,13 +197,49 @@ Choosing values:
   (arriving later and joining further back in line) and cancellation risk
   (getting filled while a cancel is in flight) on the replay timeline.
 
+### Moving Older Configs
+
+Simulator configs written before `latency_model` are refused. Move each old
+setting as follows:
+
+| Old setting | New setting |
+| --- | --- |
+| `clock: "receive"`, or no `clock` | `ConstantReceive` |
+| `clock: "venue"` | `ConstantVenue` |
+| `submit_latency_ms` or `submit_latency_to_md_ms` | Both `alo_submit_ms` and `non_alo_submit_ms`, plus any Lighter speed bump |
+| `alo_submit_latency_ms`, `non_alo_submit_latency_ms` | `alo_submit_ms`, `non_alo_submit_ms`, with the same values |
+| `cancel_latency_ms` or `cancel_latency_to_md_ms` | `cancel_ms`, plus any Lighter speed bump if the config used a shared submit latency |
+| `fill_delta_vs_md_ms` | The same name, inside `ConstantReceive` |
+| `response_latency_ms` | `response_ms`, inside `ConstantVenue` |
+
+**On Lighter, a shared submit latency used to add the speed bumps for you.**
+Copying the old number across makes simulated orders arrive too early, with no
+error. To keep the same timing on a Premium account, add its 140 ms to non-ALO
+submits:
+
+```python
+# Before: Monte added 140 ms to non-ALO submits.
+SimulatorConfig("LIGHTER.BTCUSDCP", submit_latency_ms=50, cancel_latency_ms=50)
+
+# After: include it yourself.
+SimulatorConfig(
+    "LIGHTER.BTCUSDCP",
+    ConstantReceive(alo_submit_ms=50, non_alo_submit_ms=190, cancel_ms=50),
+)
+```
+
+On Standard and Plus, add 300 ms to both non-ALO submits and cancels.
+
+`--live-sim` does not use `latency_model`, but its `--sim-config` files need
+[a similar change](../operations/live-strategies.md#moving-older-sim-config-files).
+
 ## Venue Time
 
 Most venues stamp each event when their matching engine handles it, then
 publish it, and the recorder receives it some time later. On receive time
-(the default), a request's latency runs to the market data that shows its
-effect, so it carries the noise of the market data path too. On venue time,
-the simulator matches as the venue did:
+(`ConstantReceive`), a request's latency runs to the market data that shows its
+effect, so it carries the noise of the market data path too. On venue time
+(`ConstantVenue`), the simulator matches as the venue did:
 
 - **The simulator matches on the venue's time.** Before the Strategy handles
   anything at time `t`, the simulator has applied every update the venue
@@ -196,13 +251,13 @@ the simulator matches as the venue did:
   updates the venue stamped either side of it. The same goes for cancels and
   modifies. Our clock is taken to agree with the venue's, so any steady
   offset between them is part of the latency.
-- **Every response reaches the Strategy `response_latency_ms` after the venue
+- **Every response reaches the Strategy `response_ms` after the venue
   stamps it.** A fill is stamped when the venue's trade was, so with a
   response latency shorter than the market data's delay the Strategy hears
   of its fill before the public trade, and can requote on a book that does
   not yet show it, as live.
-- **`fill_delta_vs_md_ms` must be 0**, since `response_latency_ms` times
-  every response; a response latency on receive time is refused.
+- **There is no fill delta**, since `response_ms` times fills like every other
+  response.
 
 What "venue time" is depends on the venue. Replay reads it from each
 archived row's `timestampNs` (see the
@@ -252,7 +307,7 @@ Rows without a venue time keep the clock moving rather than jumping it:
   of how trades are ordered against the book messages that show them were
   made in that order.
 
-You can set `clock: "venue"` for any instrument with a simulator fill model
+You can use `ConstantVenue` for any instrument with a simulator fill model
 whose replay can supply `venue_timestamp_ns` on at least one stream
 (`monte_simulator::supports_venue_time`). This check applies to the feed,
 so even a recording with no timed updates can pass it. On-chain replay and

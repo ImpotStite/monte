@@ -151,6 +151,7 @@ from pathlib import Path
 
 from monte.signals import Midpoint
 from monte.strategy import (
+    ConstantReceive,
     Quoter,
     SimulationOutput,
     SimulatorConfig,
@@ -194,9 +195,7 @@ simulation = StrategySimulation(
     output=output,
     simulator=SimulatorConfig(
         "KURU2.MONUSDC",
-        alo_submit_latency_ms=400,
-        non_alo_submit_latency_ms=400,
-        cancel_latency_ms=400,
+        ConstantReceive(alo_submit_ms=400, non_alo_submit_ms=400, cancel_ms=400),
     ),
     instruments=["KURU2.MONUSDC"],
     tick_sizes={"KURU2.MONUSDC": 0.000001},
@@ -216,18 +215,16 @@ print(states)
 - **The same code path as live.** Signals, Actors, and the order manager run
   unchanged; the simulator answers in the same order-event shape a live
   venue does.
-- **Latency is set per instrument** in `SimulatorConfig`:
-  use `submit_latency_ms` and `cancel_latency_ms` for shared timing, or supply
-  `alo_submit_latency_ms`, `non_alo_submit_latency_ms` and `cancel_latency_ms`
-  as totals including venue speed bumps. On receive time these run to market-data arrival.
-  Set all three to `0` explicitly for a zero-latency baseline. In `--live-sim`,
-  provide each value globally or per instrument in `--sim-config`.
-  Modifies take the longer of the replacement’s submit delay and the cancel
-  delay, including speed bumps.
-  When replay supplies venue timestamps, `clock="venue"` matches on
-  the venue's own time instead, with
-  `response_latency_ms` from the venue to the Strategy; see
+- **Latency is set per instrument** by the `latency_model` in `SimulatorConfig`.
+  `ConstantReceive` takes fixed latencies for post-only submits, other submits
+  and cancels, each running to the market data that shows the request's effect.
+  Include any venue speed bump (a delay the venue adds to some requests).
+  Modifies take the longer of the submit and cancel latency. Set all three to
+  `0` for a zero-latency baseline.
+  When replay supplies venue timestamps, `ConstantVenue` matches on the venue's
+  own time instead, with `response_ms` from the venue to the Strategy; see
   [Venue Time](../concepts/execution-and-simulator-semantics.md#venue-time).
+  In `--live-sim`, set latencies in `--sim-config`.
 - **Passive orders queue behind real orders (FIFO queue priority)** at their
   price, and fill from recorded trades: a trade through our price (executing at
   or past our limit price) fills us, up to the trade's size. On a level venue
@@ -397,9 +394,7 @@ batch = StrategySimulationBatch(
     end_ns=1792421820000000000,
     simulator=SimulatorConfig(
         "KURU2.MONUSDC",
-        alo_submit_latency_ms=400,
-        non_alo_submit_latency_ms=400,
-        cancel_latency_ms=400,
+        ConstantReceive(alo_submit_ms=400, non_alo_submit_ms=400, cancel_ms=400),
     ),
     instruments=["KURU2.MONUSDC"],
     tick_sizes={"KURU2.MONUSDC": 0.000001},
@@ -494,13 +489,13 @@ the live host measures, not by fitting simulated volume to live.
 
 ### Hyperliquid
 
-- **Simulate on venue time** (`clock="venue"`).
-- **Request latencies** (`alo_submit_latency_ms`, `non_alo_submit_latency_ms`,
-  `cancel_latency_ms`): the median trip
+- **Simulate on venue time** (`ConstantVenue`).
+- **Request latencies** (`alo_submit_ms`, `non_alo_submit_ms`, `cancel_ms`):
+  the median trip
   from the strategy's host to the venue; see
   [Hyperliquid order entry timestamps](../venues/order-entry/hyperliquid.md#timestamps).
   225 ms from the tok colo.
-- **`response_latency_ms`:** the median from a fill's Hyperliquid time to
+- **`response_ms`:** the median from a fill's Hyperliquid time to
   the strategy receiving it. 230 ms from the tok colo.
 - **Replay the colo the strategy trades from:** the feed's delay differs by
   colo.

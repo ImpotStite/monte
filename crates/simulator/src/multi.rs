@@ -38,7 +38,7 @@ impl MultiInstrumentOrderBookExchangeSimulator {
                     "invalid simulator config for instrument {instrument}: {error}"
                 ))
             })?;
-            if config.clock == SimulatorClock::Venue && !supports_venue_time(&instrument) {
+            if config.clock() == SimulatorClock::Venue && !supports_venue_time(&instrument) {
                 return Err(ExecutionError::new(format!(
                     "simulator for instrument {instrument} cannot run on venue time without a fill model and venue timestamps"
                 )));

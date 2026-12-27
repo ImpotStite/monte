@@ -45,6 +45,7 @@ from monte.strategy import (
     StrategySimulation,
     StrategySimulationBatch,
 )
+from tests.simulator_latency import receive_latency
 
 
 def _as_service_user(command: str, user: str = "monte") -> str:
@@ -950,7 +951,7 @@ class HistoricalResearchTests(unittest.TestCase):
                 start_ns=1782018000000000000,
                 end_ns=1782018300000000000,
                 output=output,
-                simulator=SimulatorConfig("KURU1.MONUSDC", 0, 0),
+                simulator=SimulatorConfig("KURU1.MONUSDC", receive_latency(0)),
                 instruments=["KURU1.MONUSDC", "COINBASE.MONUSD"],
                 tick_sizes={"KURU1.MONUSDC": 0.000001},
             )
@@ -1190,9 +1191,9 @@ class HistoricalResearchTests(unittest.TestCase):
         )
         end_ns = 1782018300000000000
         for simulators, lookahead_ms in (
-            ({"simulator": {"fill_delta_vs_md_ms": -50}}, 50),
-            ({"simulators": [{"fill_delta_vs_md_ms": -20}, {"fill_delta_vs_md_ms": -50}, {}]}, 50),
-            ({"simulator": {"fill_delta_vs_md_ms": 20}}, 0),
+            ({"simulator": {"latency_model": {"fill_delta_vs_md_ms": -50}}}, 50),
+            ({"simulators": [{"latency_model": {"fill_delta_vs_md_ms": -20}}, {"latency_model": {"fill_delta_vs_md_ms": -50}}, {}]}, 50),
+            ({"simulator": {"latency_model": {"fill_delta_vs_md_ms": 20}}}, 0),
         ):
             with self.subTest(simulators=simulators):
                 commands: list[list[str]] = []
@@ -1250,7 +1251,7 @@ class HistoricalResearchTests(unittest.TestCase):
                 market_data_root=Path("/local/market_data"),
                 start_ns=1782018000000000000,
                 end_ns=1782018300000000000,
-                simulator=SimulatorConfig("KURU1.MONUSDC", 0, 0),
+                simulator=SimulatorConfig("KURU1.MONUSDC", receive_latency(0)),
                 instruments=["KURU1.MONUSDC", "COINBASE.MONUSD"],
                 tick_sizes={"KURU1.MONUSDC": 0.000001},
                 config_json=root / "simulation.json",

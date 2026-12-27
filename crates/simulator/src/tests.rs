@@ -387,7 +387,7 @@ fn negative_fill_delta_requires_request_latencies_at_least_lookahead() {
             .validate()
             .unwrap_err()
             .to_string()
-            .contains("submit_latency_ms")
+            .contains("submit_ms")
     );
     assert!(
         OrderBookExchangeSimulatorConfig::new(5, 4)
@@ -395,7 +395,7 @@ fn negative_fill_delta_requires_request_latencies_at_least_lookahead() {
             .validate()
             .unwrap_err()
             .to_string()
-            .contains("cancel_latency_ms")
+            .contains("cancel_ms")
     );
     assert!(
         OrderBookExchangeSimulatorConfig::new(5, 5)
@@ -479,35 +479,6 @@ fn on_venue_time_every_response_reaches_the_strategy_after_the_response_latency(
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].timestamp(), 3_000_010);
     assert!(matches!(events[0], OrderEvent::Filled { .. }));
-}
-
-#[test]
-fn response_latency_is_only_for_venue_time_and_fill_delta_only_for_receive_time() {
-    assert!(
-        OrderBookExchangeSimulatorConfig {
-            response_latency_ms: 3,
-            ..OrderBookExchangeSimulatorConfig::new(0, 0)
-        }
-        .validate()
-        .unwrap_err()
-        .to_string()
-        .contains("response_latency_ms is only for venue time")
-    );
-    assert!(
-        OrderBookExchangeSimulatorConfig::new(5, 5)
-            .with_fill_delta_vs_md_ms(-5)
-            .on_venue_time(3)
-            .validate()
-            .unwrap_err()
-            .to_string()
-            .contains("fill_delta_vs_md_ms must be 0 on venue time")
-    );
-    assert!(
-        OrderBookExchangeSimulatorConfig::new(5, 5)
-            .on_venue_time(3)
-            .validate()
-            .is_ok()
-    );
 }
 
 #[test]
@@ -6401,26 +6372,15 @@ fn pendle_lob_an_older_block_does_not_fill_past_the_limit_of_an_improving_order(
     }
 }
 
-#[test]
-fn only_shared_latency_adds_lighter_speed_bumps() {
-    let premium = Some(LighterAccountType::Premium);
-    let base = OrderBookExchangeSimulatorConfig::new(12, 12);
-    assert_eq!(base.submit_latency_ns(true, premium), 12 * MS);
-    assert_eq!(base.submit_latency_ns(false, premium), 152 * MS);
-    assert_eq!(base.cancel_latency_ns(premium), 12 * MS);
-    assert_eq!(base.submit_latency_ns(false, None), 12 * MS);
-    let explicit = explicit_latencies(12, 312, 12);
-    for tier in [LighterAccountType::Standard, LighterAccountType::Plus] {
-        assert_eq!(base.cancel_latency_ns(Some(tier)), 312 * MS);
-        assert_eq!(explicit.cancel_latency_ns(Some(tier)), 12 * MS);
-        assert_eq!(explicit.submit_latency_ns(false, Some(tier)), 312 * MS);
-    }
-}
-
 fn explicit_latencies(alo_ms: u64, non_alo_ms: u64, cancel_ms: u64) -> OrderBookExchangeSimulatorConfig {
-    OrderBookExchangeSimulatorConfig::with_latencies(
-        SubmitLatency::Explicit { alo_ms, non_alo_ms }, cancel_ms,
-    )
+    OrderBookExchangeSimulatorConfig::with_latency_model(LatencyModel::ConstantReceive {
+        request: RequestLatency {
+            alo_submit_ms: alo_ms,
+            non_alo_submit_ms: non_alo_ms,
+            cancel_ms,
+        },
+        fill_delta_vs_md_ms: 0,
+    })
 }
 
 #[test]
@@ -6485,32 +6445,17 @@ fn a_faster_alo_modify_waits_for_its_non_alo_parent() {
 }
 
 #[test]
-fn modify_uses_the_slower_effective_submit_or_cancel_delay() {
-    let explicit = explicit_latencies(3, 50, 10);
-    for tier in [None, Some(LighterAccountType::Standard)] {
-        assert_eq!(explicit.modify_latency_ns(true, tier), 10 * MS);
-        assert_eq!(explicit.modify_latency_ns(false, tier), 50 * MS);
-    }
-
-    let shared = OrderBookExchangeSimulatorConfig::new(12, 5);
-    let premium = Some(LighterAccountType::Premium);
-    let standard = Some(LighterAccountType::Standard);
-    assert_eq!(shared.modify_latency_ns(true, None), 12 * MS);
-    assert_eq!(shared.modify_latency_ns(false, None), 12 * MS);
-    assert_eq!(shared.modify_latency_ns(true, premium), 12 * MS);
-    assert_eq!(shared.modify_latency_ns(false, premium), 152 * MS);
-    assert_eq!(shared.modify_latency_ns(true, standard), 305 * MS);
-    assert_eq!(shared.modify_latency_ns(false, standard), 312 * MS);
-    // Apply the speed bump before comparing the two delays.
-    let slow_cancel = OrderBookExchangeSimulatorConfig::new(12, 200);
-    assert_eq!(slow_cancel.modify_latency_ns(false, premium), 200 * MS);
+fn modify_uses_the_slower_of_submit_and_cancel() {
+    let config = explicit_latencies(3, 50, 10);
+    assert_eq!(config.modify_latency_ns(true), 10 * MS);
+    assert_eq!(config.modify_latency_ns(false), 50 * MS);
 }
 
 #[test]
 fn request_totals_validate_lookahead() {
     for (alo, non_alo, field) in [
-        (3, 4, "alo_submit_latency_ms"),
-        (4, 3, "non_alo_submit_latency_ms"),
+        (3, 4, "alo_submit_ms"),
+        (4, 3, "non_alo_submit_ms"),
     ] {
         let config = explicit_latencies(alo, non_alo, 4)
             .with_fill_delta_vs_md_ms(-4);
@@ -6527,7 +6472,7 @@ fn lighter_unreported_rejection_routes_cancel_and_replace_on_original_key() {
             INSTRUMENT,
             OrderBookExchangeSimulatorConfig {
                 split_maker_taker,
-                ..OrderBookExchangeSimulatorConfig::new(5, 6)
+                ..explicit_latencies(5, 145, 6)
             },
         );
         simulator.on_book_snapshot(&BookSnapshot {
@@ -6625,7 +6570,7 @@ fn check_lighter_duplicate_route(taker_sent_first: bool) {
         instrument,
         OrderBookExchangeSimulatorConfig {
             split_maker_taker: true,
-            ..OrderBookExchangeSimulatorConfig::new(5, 6)
+            ..explicit_latencies(5, 145, 6)
         },
     );
     simulator.on_book_snapshot(&BookSnapshot::new(
@@ -6676,7 +6621,7 @@ fn lighter_polling_unknown_cancel_does_not_erase_a_later_submit() {
     const MS: Timestamp = 1_000_000;
     let mut simulator = OrderBookExchangeSimulator::new(
         "LIGHTER.BTCUSDCP",
-        OrderBookExchangeSimulatorConfig::new(5, 6),
+        explicit_latencies(5, 145, 6),
     );
     let cancel = GenericCancel::new("later", None);
     simulator.cancel_generic(0, cancel.clone()).unwrap();
@@ -6704,7 +6649,7 @@ fn lighter_split_keys_keep_taker_route_until_delayed_fill_is_delivered() {
         instrument,
         OrderBookExchangeSimulatorConfig {
             split_maker_taker: true,
-            ..OrderBookExchangeSimulatorConfig::new(5, 6).with_fill_delta_vs_md_ms(10)
+            ..explicit_latencies(5, 145, 6).with_fill_delta_vs_md_ms(10)
         },
     );
     simulator.on_book_snapshot(&BookSnapshot::new(
@@ -6742,12 +6687,12 @@ fn lighter_split_keys_keep_taker_route_until_delayed_fill_is_delivered() {
 }
 
 #[test]
-fn lighter_premium_defaults_apply_140ms_taker_speed_bump_and_fifo_blocking() {
+fn lighter_cancel_waits_behind_a_slower_ioc_on_the_same_key() {
     check_lighter_cancel_timing(false);
 }
 
 #[test]
-fn lighter_split_keys_cancel_while_ioc_waits_for_speed_bump() {
+fn lighter_split_keys_cancel_passes_a_slower_ioc() {
     check_lighter_cancel_timing(true);
 }
 
@@ -6759,7 +6704,7 @@ fn lighter_split_keys_pending_taker_gtc_cancel_waits_for_placement() {
         instrument.clone(),
         OrderBookExchangeSimulatorConfig {
             split_maker_taker: true,
-            ..OrderBookExchangeSimulatorConfig::new(50, 50)
+            ..explicit_latencies(50, 190, 50)
         },
     );
     simulator.on_book_snapshot(&BookSnapshot {
@@ -6787,7 +6732,7 @@ fn lighter_split_keys_pending_taker_gtc_cancel_waits_for_placement() {
         })
         .unwrap();
     // The raw cancel time is 60 ms. It must wait for the original
-    // non-post-only placement on the taker key at 50 + 140 ms.
+    // non-post-only placement on the taker key at 190 ms.
     simulator
         .cancel_order(10 * MS, GenericCancel::new(id.clone(), None))
         .unwrap();
@@ -6803,22 +6748,13 @@ fn lighter_split_keys_pending_taker_gtc_cancel_waits_for_placement() {
 }
 
 fn check_lighter_cancel_timing(split_maker_taker: bool) {
-    for config in [
-        OrderBookExchangeSimulatorConfig::new(50, 50),
-        explicit_latencies(50, 190, 50),
-    ] {
-        check_lighter_config_timing(split_maker_taker, config);
-    }
-}
-
-fn check_lighter_config_timing(split_maker_taker: bool, config: OrderBookExchangeSimulatorConfig) {
     const MS: u64 = 1_000_000;
     let instrument = InstrumentId::from("LIGHTER.BTCUSDCP");
     let mut simulator = OrderBookExchangeSimulator::new(
         instrument.clone(),
         OrderBookExchangeSimulatorConfig {
             split_maker_taker,
-            ..config
+            ..explicit_latencies(50, 190, 50)
         },
     );
     simulator.on_book_snapshot(&BookSnapshot {
@@ -6829,7 +6765,7 @@ fn check_lighter_config_timing(split_maker_taker: bool, config: OrderBookExchang
         curves: None,
     });
 
-    // Post-only submit: base 50 ms + 0 ms speed bump -> visible at 50 ms.
+    // Post-only submit: visible at 50 ms.
     let po = InternalOrderId::from("lighter-po-1");
     simulator
         .submit(SubmitOrderRequest {
@@ -6855,7 +6791,7 @@ fn check_lighter_config_timing(split_maker_taker: bool, config: OrderBookExchang
             if *internal_order_id == po && *timestamp == 50 * MS
     ));
 
-    // IOC submit at t = 100 ms: base 50 ms + 140 ms Premium taker speed bump -> 290 ms.
+    // IOC submit at t = 100 ms: 190 ms -> 290 ms.
     let ioc = InternalOrderId::from("lighter-ioc-1");
     simulator
         .submit(SubmitOrderRequest {
@@ -6921,7 +6857,7 @@ fn check_lighter_config_timing(split_maker_taker: bool, config: OrderBookExchang
 }
 
 #[test]
-fn lighter_standard_and_plus_add_300ms_cancel_and_fifo_delay_subsequent_post_only() {
+fn a_slow_lighter_cancel_delays_the_post_only_submit_behind_it() {
     const MS: u64 = 1_000_000;
     let instrument = InstrumentId::from("LIGHTER.BTCUSDCP");
     for account_type in [
@@ -6930,7 +6866,7 @@ fn lighter_standard_and_plus_add_300ms_cancel_and_fifo_delay_subsequent_post_onl
     ] {
         let mut simulator = OrderBookExchangeSimulator::new(
             instrument.clone(),
-            OrderBookExchangeSimulatorConfig::new(50, 50).with_lighter_account_type(account_type),
+            explicit_latencies(50, 350, 350).with_lighter_account_type(account_type),
         );
         simulator.on_book_snapshot(&BookSnapshot {
             instrument: instrument.clone(),
@@ -6940,7 +6876,7 @@ fn lighter_standard_and_plus_add_300ms_cancel_and_fifo_delay_subsequent_post_onl
             curves: None,
         });
 
-        // Initial post-only order lands at 50 ms (no speed bump).
+        // Initial post-only order lands at 50 ms.
         let po1 = InternalOrderId::from("lighter-std-po-1");
         simulator
             .submit(SubmitOrderRequest {
@@ -6964,7 +6900,7 @@ fn lighter_standard_and_plus_add_300ms_cancel_and_fifo_delay_subsequent_post_onl
                 if *internal_order_id == po1 && *timestamp == 50 * MS
         ));
 
-        // Reprice at t = 100 ms: cancel (base 50 + 300 = 450 ms) followed by
+        // Reprice at t = 100 ms: cancel (350 ms, so at 450 ms) followed by
         // post-only submit (raw 150 ms, clamped by FIFO to 450 ms after cancel).
         simulator
             .cancel(CancelOrderRequest {
@@ -7027,7 +6963,7 @@ fn multi_simulator_rejects_lighter_account_type_on_other_venues() {
 }
 
 #[test]
-fn lighter_non_post_only_gtc_pays_taker_speed_bump_and_gone_cancel_does_not_block_fifo() {
+fn lighter_non_post_only_gtc_takes_the_non_alo_latency_and_gone_cancel_does_not_block_fifo() {
     const MS: u64 = 1_000_000;
     let instrument = InstrumentId::from("LIGHTER.BTCUSDCP");
     for (account_type, expected_bump_ms) in [
@@ -7036,7 +6972,7 @@ fn lighter_non_post_only_gtc_pays_taker_speed_bump_and_gone_cancel_does_not_bloc
     ] {
         let mut simulator = OrderBookExchangeSimulator::new(
             instrument.clone(),
-            OrderBookExchangeSimulatorConfig::new(50, 50).with_lighter_account_type(account_type),
+            explicit_latencies(50, 50 + expected_bump_ms, 50).with_lighter_account_type(account_type),
         );
         simulator.on_book_snapshot(&BookSnapshot {
             instrument: instrument.clone(),
@@ -7086,7 +7022,7 @@ fn lighter_non_post_only_gtc_pays_taker_speed_bump_and_gone_cancel_does_not_bloc
                 if *internal_order_id == po && *timestamp == 50 * MS
         ));
 
-        // Non-post-only GTC at t = 100 ms pays base 50 ms + taker speed bump.
+        // Non-post-only GTC at t = 100 ms takes the non-ALO latency.
         let gtc = InternalOrderId::from("non-po-gtc");
         simulator
             .submit(SubmitOrderRequest {

@@ -180,7 +180,7 @@ fn live_runtime_batches_actor_valuations_but_keeps_marks_eager() {
         config["strategy"]["pnl_mark_signal"] = serde_json::json!(mark);
         let mut runtime = build_sim_runtime(
             &config.to_string(),
-            Some(r#"{"default_submit_latency_ms": 12, "default_cancel_latency_ms": 12}"#),
+            Some(r#"{"default_alo_submit_latency_ms": 12, "default_non_alo_submit_latency_ms": 12, "default_cancel_latency_ms": 12}"#),
         );
         let data = &mut runtime.runner.engine.market_data;
         let packet = MarketDataPacket::new(vec![snapshot(100.0), snapshot(101.0)]);
@@ -204,7 +204,7 @@ fn submit_and_cancel_latencies_are_enforced() {
         lighter_runtime_config_json(),
         Some(
             r#"{
-                "default_submit_latency_ms": 50,
+                "default_alo_submit_latency_ms": 50, "default_non_alo_submit_latency_ms": 50,
                 "default_cancel_latency_ms": 0,
                 "simulators": [{"instrument": "LIGHTER.ETHUSDCP", "cancel_latency_ms": 40}]
             }"#,
@@ -288,7 +288,7 @@ fn l2_level_venue_charges_fees_and_disables_own_order_subtraction() {
     let clock = SimulatedClock::install(BASE_NS);
     let mut runtime = build_sim_runtime(
         lighter_runtime_config_json(),
-        Some(r#"{ "default_submit_latency_to_md_ms": 10, "default_cancel_latency_to_md_ms": 10 }"#),
+        Some(r#"{ "default_alo_submit_latency_ms": 10, "default_non_alo_submit_latency_ms": 10, "default_cancel_latency_ms": 10 }"#),
     );
     let comms = strategy_control::StrategyComms::offline("Strategy:l2_test");
     let mut stats = ShadowLiveStats::default();
@@ -397,7 +397,7 @@ fn recorder_clock_skew_does_not_affect_simulated_latencies() {
     let clock = SimulatedClock::install(BASE_NS);
     let mut runtime = build_sim_runtime(
         lighter_runtime_config_json(),
-        Some(r#"{ "default_submit_latency_to_md_ms": 50, "default_cancel_latency_to_md_ms": 50 }"#),
+        Some(r#"{ "default_alo_submit_latency_ms": 50, "default_non_alo_submit_latency_ms": 50, "default_cancel_latency_ms": 50 }"#),
     );
     let inst = InstrumentId::from("LIGHTER.ETHUSDCP");
 
@@ -462,7 +462,7 @@ fn quiet_feed_wakeup_and_graceful_shutdown_via_drive_live() {
     let clock = SimulatedClock::install(BASE_NS);
     let mut runtime = build_sim_runtime(
         runtime_config_json(),
-        Some(r#"{ "default_submit_latency_to_md_ms": 30, "default_cancel_latency_to_md_ms": 20 }"#),
+        Some(r#"{ "default_alo_submit_latency_ms": 30, "default_non_alo_submit_latency_ms": 30, "default_cancel_latency_ms": 20 }"#),
     );
     feed_snapshot(
         &mut runtime,
@@ -618,8 +618,8 @@ fn sim_config_validation_and_cli_parsing() {
             r#"{
                 "simulators": [{
                     "instrument": "LIGHTER.ETHUSDCP",
-                    "submit_latency_to_md_ms": 0,
-                    "cancel_latency_to_md_ms": 0
+                    "alo_submit_latency_ms": 0, "non_alo_submit_latency_ms": 0,
+                    "cancel_latency_ms": 0
                 }],
                 "starting_positions": { "LIGHTER.ETHUSDCP": 1.25 },
                 "fees_bps": { "LIGHTER.ETHUSDCP": { "maker": 0.0, "taker": 2.0 } }
@@ -652,31 +652,21 @@ fn sim_config_validation_and_cli_parsing() {
     // duplicate simulator, and unknown instrument are rejected.
     let config = RuntimeConfig::from_json(lighter_runtime_config_json()).unwrap();
     for (label, body, expected_fragment) in [
+        ("missing_all", "{}", "missing alo_submit_latency_ms"),
         (
-            "missing_both",
-            "{}",
-            "set either submit_latency_ms alone",
-        ),
-        (
-            "mixed_defaults",
-            r#"{"default_submit_latency_ms":10,"default_alo_submit_latency_ms":10}"#,
-            "default_non_alo_submit_latency_ms",
-        ),
-        (
-            "partial_override",
-            r#"{"default_submit_latency_ms":10,"default_cancel_latency_ms":10,
-                "simulators":[{"instrument":"LIGHTER.ETHUSDCP","non_alo_submit_latency_ms":150}]}"#,
-            "set either submit_latency_ms alone",
-        ),
-        (
-            "missing_submit",
-            r#"{"default_cancel_latency_to_md_ms":0}"#,
-            "set either submit_latency_ms alone",
+            "missing_non_alo_submit",
+            r#"{"default_alo_submit_latency_ms":0,"default_cancel_latency_ms":0}"#,
+            "missing non_alo_submit_latency_ms",
         ),
         (
             "missing_cancel",
-            r#"{"default_submit_latency_ms":0}"#,
+            r#"{"default_alo_submit_latency_ms":0,"default_non_alo_submit_latency_ms":0}"#,
             "missing cancel_latency_ms",
+        ),
+        (
+            "replaced_shared_submit",
+            r#"{"default_submit_latency_ms":10}"#,
+            "expected one of `default_alo_submit_latency_ms`, `default_non_alo_submit_latency_ms`",
         ),
         (
             "unknown_field",
@@ -741,8 +731,8 @@ fn fill_delta_vs_md_ms_delays_fill_notification_and_schedules_wakeup() {
         lighter_runtime_config_json(),
         Some(
             r#"{
-                "default_submit_latency_to_md_ms": 10,
-                "default_cancel_latency_to_md_ms": 10,
+                "default_alo_submit_latency_ms": 10, "default_non_alo_submit_latency_ms": 10,
+                "default_cancel_latency_ms": 10,
                 "default_fill_delta_vs_md_ms": 40
             }"#,
         ),
@@ -870,7 +860,7 @@ fn overdue_timer_preempts_busy_feed_without_triggering_feed_silence() {
     let clock = SimulatedClock::install(BASE_NS);
     let mut runtime = build_sim_runtime(
         lighter_runtime_config_json(),
-        Some(r#"{ "default_submit_latency_to_md_ms": 50, "default_cancel_latency_to_md_ms": 50 }"#),
+        Some(r#"{ "default_alo_submit_latency_ms": 50, "default_non_alo_submit_latency_ms": 50, "default_cancel_latency_ms": 50 }"#),
     );
     assert!(runtime.runner.venue.prioritizes_overdue_timers());
 
@@ -945,8 +935,8 @@ fn backlog_recovery_snapshot_venue_gates_cancels_silence_empty_and_quiet_snapsho
         hyperliquid_runtime_config_json(),
         Some(
             r#"{
-                "default_submit_latency_to_md_ms": 10,
-                "default_cancel_latency_to_md_ms": 3000,
+                "default_alo_submit_latency_ms": 10, "default_non_alo_submit_latency_ms": 10,
+                "default_cancel_latency_ms": 3000,
                 "max_feed_age_seconds": 2.0,
                 "starting_positions": { "HYPERLIQUID.BTCUSDCP": 0.75 }
             }"#,
@@ -1152,8 +1142,8 @@ fn backlog_recovery_incremental_venue_resumes_without_snapshot_and_handles_bound
         lighter_runtime_config_json(),
         Some(
             r#"{
-                "default_submit_latency_to_md_ms": 10,
-                "default_cancel_latency_to_md_ms": 10,
+                "default_alo_submit_latency_ms": 10, "default_non_alo_submit_latency_ms": 10,
+                "default_cancel_latency_ms": 10,
                 "max_feed_age_seconds": 2.0,
                 "starting_positions": { "LIGHTER.ETHUSDCP": 0.5 }
             }"#,
@@ -1356,8 +1346,8 @@ fn backlog_recovery_honors_feed_overrides_seeding_watermark_and_stale_age() {
         config_json,
         Some(
             r#"{
-                "default_submit_latency_to_md_ms": 10,
-                "default_cancel_latency_to_md_ms": 10,
+                "default_alo_submit_latency_ms": 10, "default_non_alo_submit_latency_ms": 10,
+                "default_cancel_latency_ms": 10,
                 "max_feed_age_seconds": 2.0
             }"#,
         ),
@@ -1539,7 +1529,7 @@ fn kalshi_live_sim_parent_fill_before_amend_ack_leaves_no_phantom_order() {
         &config.to_string(),
         Some(
             r#"{
-            "default_submit_latency_ms": 0, "default_cancel_latency_ms": 10,
+            "default_alo_submit_latency_ms": 0, "default_non_alo_submit_latency_ms": 0, "default_cancel_latency_ms": 10,
             "fees_bps": {"KALSHI.TEST": {"maker": 0.0, "taker": 0.0}}
         }"#,
         ),
@@ -1606,7 +1596,7 @@ fn live_sim_config_accepts_level_queue_models_and_rejects_contradictions() {
             r#"{
                 "simulators": [{
                     "instrument": "LIGHTER.ETHUSDCP",
-                    "submit_latency_ms": 10,
+                    "alo_submit_latency_ms": 10, "non_alo_submit_latency_ms": 10,
                     "cancel_latency_ms": 10,
                     "level_queue_model": "risk_averse"
                 }]
@@ -1620,7 +1610,7 @@ fn live_sim_config_accepts_level_queue_models_and_rejects_contradictions() {
             r#"{
                 "simulators": [{
                     "instrument": "LIGHTER.ETHUSDCP",
-                    "submit_latency_ms": 10,
+                    "alo_submit_latency_ms": 10, "non_alo_submit_latency_ms": 10,
                     "cancel_latency_ms": 10,
                     "level_queue_model": "power",
                     "level_cancel_ahead_exponent": 3.0
@@ -1640,7 +1630,7 @@ fn live_sim_config_accepts_level_queue_models_and_rejects_contradictions() {
         r#"{
             "simulators": [{
                 "instrument": "LIGHTER.ETHUSDCP",
-                "submit_latency_ms": 10,
+                "alo_submit_latency_ms": 10, "non_alo_submit_latency_ms": 10,
                 "cancel_latency_ms": 10,
                 "level_queue_model": "risk_averse",
                 "level_cancel_ahead_exponent": 2.0

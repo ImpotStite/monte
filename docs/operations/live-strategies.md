@@ -26,6 +26,7 @@ Related docs:
   - [Smoke Test](#smoke-test)
   - [Records](#records)
 - [Live Simulation Mode](#live-simulation-mode)
+  - [Moving Older Sim Config Files](#moving-older-sim-config-files)
 - [Live Mode](#live-mode)
   - [Strategy Directory](#strategy-directory)
   - [Secrets](#secrets)
@@ -178,28 +179,34 @@ target/release/monte_bot \
   --initial-strategy-mode normal
 ```
 
-Pass a JSON file with `--sim-config`. Every simulated instrument requires
-`cancel_latency_ms` and either `submit_latency_ms` or both submit classes.
-Choose one [submit timing form](../concepts/execution-and-simulator-semantics.md#latency-parameters)
-for global defaults using the `default_` prefix. Each instrument under
-`simulators` inherits that entire form or replaces it with a complete form
-of its own. Supplying only one submit class is an error, even with defaults.
-Cancel delay inherits independently. A modify uses the longer of the
-replacement’s submit delay and the cancel delay. Use `0` explicitly for zero latency.
+Pass a JSON file with `--sim-config`. Every simulated instrument needs three
+latencies, in milliseconds: `alo_submit_latency_ms` for ALO (Add Liquidity Only,
+`post_only: true`) submits, `non_alo_submit_latency_ms` for every other submit,
+and `cancel_latency_ms`. Set each for all instruments with the `default_` prefix,
+or for one instrument under `simulators`, which overrides that default. Use `0`
+explicitly for zero latency.
+
+Include any venue [speed bump](../concepts/execution-and-simulator-semantics.md#latency-parameters),
+as Monte adds none. `--live-sim` matches on receive time, so each latency runs
+from sending the request to receiving the market data that shows its effect. A
+modify uses the longer of the replacement's submit latency and the cancel latency.
 
 Fill delta defaults to `0 ms`, backlog recovery is disabled by default, and
 maker/taker fees default to each venue's rates in `bps` from `monte_venues::fees`.
 
+In this example, Lighter's non-ALO submits take 200 ms: the 60 ms default plus
+the 140 ms speed bump on a Premium account.
+
 ```json
 {
-  "default_submit_latency_ms": 60,
+  "default_alo_submit_latency_ms": 60,
+  "default_non_alo_submit_latency_ms": 60,
   "default_cancel_latency_ms": 60,
   "default_fill_delta_vs_md_ms": 20,
   "max_feed_age_seconds": 2.0,
   "simulators": [
     {
       "instrument": "LIGHTER.ETHUSDCP",
-      "alo_submit_latency_ms": 60,
       "non_alo_submit_latency_ms": 200,
       "fill_delta_vs_md_ms": 20
     }
@@ -235,6 +242,20 @@ maker/taker fees default to each venue's rates in `bps` from `monte_venues::fees
   not queried from venue APIs (pass `size_steps` / `min_order_notionals` —
   minimum order value in quote currency, `price × quantity` — in `--sim-config`
   to enforce them).
+
+### Moving Older Sim Config Files
+
+`--sim-config` files that use a shared submit latency or a `*_latency_to_md_ms`
+name are refused. The `default_` form of each setting changes the same way:
+
+| Old setting | New setting |
+| --- | --- |
+| `submit_latency_ms` or `submit_latency_to_md_ms` | Both `alo_submit_latency_ms` and `non_alo_submit_latency_ms` |
+| `cancel_latency_to_md_ms` | `cancel_latency_ms` |
+
+A shared submit latency used to add Lighter's 140 ms Premium speed bump to
+non-ALO submits. Now include it yourself: a shared 60 ms becomes 60 ms for ALO
+and 200 ms for non-ALO on Lighter instruments, and 60 ms for both elsewhere.
 
 ## Live Mode
 

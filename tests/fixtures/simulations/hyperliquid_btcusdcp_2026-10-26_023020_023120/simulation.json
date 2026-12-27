@@ -13,10 +13,14 @@
     "states_csv": "tests/fixtures/simulations/hyperliquid_btcusdcp_2026-10-26_023020_023120/states.csv"
   },
   "simulator": {
-    "cancel_latency_to_md_ms": 50,
-    "fill_delta_vs_md_ms": 0,
     "instrument": "HYPERLIQUID.BTCUSDCP",
-    "submit_latency_to_md_ms": 50
+    "latency_model": {
+      "alo_submit_ms": 50,
+      "cancel_ms": 50,
+      "fill_delta_vs_md_ms": 0,
+      "non_alo_submit_ms": 50,
+      "type": "constant_receive"
+    }
   },
   "start_ns": 1792981820000000000,
   "strategy_path": "strategy.json",

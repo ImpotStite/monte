@@ -401,6 +401,11 @@ else:
         self.config["include_funding"] = False
         self.assertEqual(client._funding_prefetch_commands(self.config, True), [])
 
+    def match_on_venue_time(self, response_ms):
+        model = self.config["simulator"]["latency_model"]
+        model.pop("fill_delta_vs_md_ms", None)
+        model.update(type="constant_venue", response_ms=response_ms)
+
     def test_funding_includes_executed_fill_before_delivery(self):
         # The first buy executes 266 ms into this recording.
         self.config.update(starting_positions={}, end_ns=self.start + 500_000_000)
@@ -409,7 +414,7 @@ else:
         self.segment([(self.start + ms * 1_000_000, 0.001, 100000.0) for ms in (265, 267, 280)])
         for delay in (0, 5):
             with self.subTest(delay=delay):
-                self.config["simulator"].update(clock="venue", response_latency_ms=delay)
+                self.match_on_venue_time(response_ms=delay)
                 self.assertAlmostEqual(self.simulate()["funding_quote"], -0.2)
                 with fills.open() as f:
                     fill = next(csv.DictReader(f))
@@ -540,7 +545,7 @@ else:
         self.assertEqual(issues(status, now), ["funding collection or upload failed"])
 
     def test_settlement_at_start_with_venue_clock(self):
-        self.config["simulator"].update(clock="venue", response_latency_ms=5)
+        self.match_on_venue_time(response_ms=5)
         self.segment([(self.start, -0.0001, 100000.0)])
         self.assertEqual(self.simulate()["funding_quote"], 10.0)
 

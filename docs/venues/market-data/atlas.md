@@ -44,7 +44,7 @@ Live-only level-delta and trade feed for ATLAS perpetual and spot markets, from 
 ### Clock and latency
 
 - **Replay clock:** the recorder's receive time (`receivedTimestampNs`). `timestampNs` is the message's `timestamp` (ms) for `order_book`, `T` (ms) for `bbo`, and the trade's `timestamp` (ms) for `trades`.
-- Simulation supports `clock: "venue"`. Clock alignment between trades and book updates remains unverified.
+- Simulation supports venue time (`ConstantVenue`). Clock alignment between trades and book updates remains unverified.
 - **Transport choice:** the venue offers one market websocket (`/market/ws`); arbitrating `bbo` over `order_book` cuts top-of-book latency by up to ~48 ms.
 
 ## Gaps and Validity

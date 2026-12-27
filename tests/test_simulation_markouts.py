@@ -20,6 +20,7 @@ from monte.strategy import (
     StrategySimulationBatch,
 )
 from monte.strategy.simulation import run_strategy_simulation_binary
+from tests.simulator_latency import receive_latency
 
 
 class SimulationMarkoutsTest(unittest.TestCase):
@@ -72,9 +73,7 @@ class SimulationMarkoutsTest(unittest.TestCase):
             output=output,
             simulator=SimulatorConfig(
                 "KURU2.MONUSDC",
-                alo_submit_latency_ms=400,
-                non_alo_submit_latency_ms=400,
-                cancel_latency_ms=400,
+                receive_latency(400),
             ),
             instruments=["KURU2.MONUSDC"],
             tick_sizes={"KURU2.MONUSDC": 0.000001},
@@ -99,7 +98,7 @@ class SimulationMarkoutsTest(unittest.TestCase):
                 market_data_root=self.MARKET_DATA,
                 start_ns=1_792_421_220_000_000_000,
                 end_ns=1_792_421_820_000_000_000,
-                simulator=SimulatorConfig("KURU2.MONUSDC", 400, 400),
+                simulator=SimulatorConfig("KURU2.MONUSDC", receive_latency(400)),
             )
             self.assertNotIn("include_markouts", batch_default.to_dict())
 
@@ -108,7 +107,7 @@ class SimulationMarkoutsTest(unittest.TestCase):
                 market_data_root=self.MARKET_DATA,
                 start_ns=1_792_421_220_000_000_000,
                 end_ns=1_792_421_820_000_000_000,
-                simulator=SimulatorConfig("KURU2.MONUSDC", 400, 400),
+                simulator=SimulatorConfig("KURU2.MONUSDC", receive_latency(400)),
                 include_markouts=True,
             )
             self.assertIs(batch_enabled.to_dict()["include_markouts"], True)
@@ -226,9 +225,7 @@ class SimulationMarkoutsTest(unittest.TestCase):
                     end_ns=1_792_421_820_000_000_000,
                     simulator=SimulatorConfig(
                         "KURU2.MONUSDC",
-                        alo_submit_latency_ms=400,
-                        non_alo_submit_latency_ms=400,
-                        cancel_latency_ms=400,
+                        receive_latency(400),
                     ),
                     instruments=["KURU2.MONUSDC"],
                     tick_sizes={"KURU2.MONUSDC": 0.000001},

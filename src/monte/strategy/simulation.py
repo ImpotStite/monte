@@ -15,6 +15,7 @@ from monte._cargo import (
     prebuilt_binary_override,
 )
 from monte.market_data.venue_names import canonicalize_payload
+from .latency_model import LatencyModel
 from .strategies import Strategy
 
 JsonObject = dict[str, Any]
@@ -23,58 +24,26 @@ JsonObject = dict[str, Any]
 @dataclass(frozen=True)
 class SimulatorConfig:
     instrument: str
-    # Preserve the original submit and cancel positional arguments.
-    submit_latency_to_md_ms: int | None = None
-    cancel_latency_to_md_ms: int | None = None
-    # Reject old positional modify delays instead of shifting them into fill delta.
+    # How long requests and responses take, and so which clock the simulator
+    # matches on.
+    latency_model: LatencyModel
     _: KW_ONLY
-    fill_delta_vs_md_ms: int = 0
     # Level venue queue cancellation allocation model: "power" (default) or
     # "risk_averse". None keeps the simulator default ("power").
     level_queue_model: Literal["power", "risk_averse"] | None = None
     # On a level venue, the exponent k used by "power" ((ahead / level) ** k);
     # None keeps the simulator default (2).
     level_cancel_ahead_exponent: float | None = None
-    # "receive" matches on the recorder's receive time, as the strategy runs.
-    # "venue" matches on the venue's own time on each update: request
-    # latencies then run to the venue stamping the request, and each response
-    # reaches the strategy response_latency_ms after the venue stamped it.
-    # Requires venue timestamps in replay. See "Venue Time" in
-    # docs/concepts/execution-and-simulator-semantics.md.
-    clock: str = "receive"
-    response_latency_ms: int = 0
-    # Lighter only: "premium" (default), "standard", or "plus". Sets the fee tier and,
-    # for shared submit latency, the speed bumps.
+    # Lighter only: "premium" (default), "standard", or "plus". Sets the fee tier.
     account_type: Literal["premium", "standard", "plus"] | None = None
 
     order_entry_mode: Literal["single_key", "split_maker_taker"] | None = None
 
-    # Use the shared base or both explicit totals, never a mix.
-    submit_latency_ms: int | None = None
-    # Explicit class delays already include speed bumps.
-    alo_submit_latency_ms: int | None = None
-    non_alo_submit_latency_ms: int | None = None
-    cancel_latency_ms: int | None = None
-
     def __post_init__(self) -> None:
-        for action in ("submit", "cancel"):
-            if (
-                getattr(self, f"{action}_latency_ms") is not None
-                and getattr(self, f"{action}_latency_to_md_ms") is not None
-            ):
-                raise ValueError(f"{self.instrument}: duplicate {action} latency")
-        if self.cancel_latency_ms is None and self.cancel_latency_to_md_ms is None:
-            raise ValueError(
-                f"{self.instrument}: cancel_latency_ms (formerly cancel_latency_to_md_ms) is required"
-            )
-        shared = self.submit_latency_ms is not None or self.submit_latency_to_md_ms is not None
-        alo = self.alo_submit_latency_ms is not None
-        non_alo = self.non_alo_submit_latency_ms is not None
-        if (shared, alo, non_alo) not in ((True, False, False), (False, True, True)):
-            raise ValueError(
-                f"{self.instrument}: set either submit_latency_ms alone "
-                "(formerly submit_latency_to_md_ms) or both alo_submit_latency_ms and "
-                "non_alo_submit_latency_ms, without mixing the two forms"
+        if not isinstance(self.latency_model, LatencyModel):
+            raise TypeError(
+                f"{self.instrument}: latency_model must be a ConstantReceive or ConstantVenue, "
+                f"not {self.latency_model!r}"
             )
         if self.level_queue_model is not None and self.level_queue_model not in (
             "power",
@@ -104,24 +73,12 @@ class SimulatorConfig:
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
             "instrument": self.instrument,
-            "fill_delta_vs_md_ms": self.fill_delta_vs_md_ms,
+            "latency_model": self.latency_model.to_dict(),
         }
-        for name in (
-            "submit_latency_to_md_ms", "cancel_latency_to_md_ms",
-            "submit_latency_ms", "alo_submit_latency_ms", "non_alo_submit_latency_ms",
-            "cancel_latency_ms",
-        ):
-            value = getattr(self, name)
-            if value is not None:
-                payload[name] = value
         if self.level_queue_model is not None:
             payload["level_queue_model"] = self.level_queue_model
         if self.level_cancel_ahead_exponent is not None:
             payload["level_cancel_ahead_exponent"] = self.level_cancel_ahead_exponent
-        if self.clock != "receive":
-            payload["clock"] = self.clock
-        if self.response_latency_ms:
-            payload["response_latency_ms"] = self.response_latency_ms
         if self.order_entry_mode is not None:
             payload["order_entry_mode"] = self.order_entry_mode
         if self.account_type is not None:

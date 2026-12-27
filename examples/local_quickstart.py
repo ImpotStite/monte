@@ -48,6 +48,7 @@ from monte.signals import (
     Signal,
 )
 from monte.strategy import (
+    ConstantReceive,
     Quoter,
     SimulationCase,
     SimulationOutput,
@@ -343,9 +344,9 @@ def run_quickstart(out_dir: Path) -> dict[str, object]:
         end_ns=TEST_END_NS,
         simulator=SimulatorConfig(
             instrument=TRADED_INSTRUMENT,
-            alo_submit_latency_ms=400,
-            non_alo_submit_latency_ms=400,
-            cancel_latency_ms=400,
+            latency_model=ConstantReceive(
+                alo_submit_ms=400, non_alo_submit_ms=400, cancel_ms=400
+            ),
         ),
         instruments=[*REFERENCE_INSTRUMENTS.values(), TRADED_INSTRUMENT],
         tick_sizes={TRADED_INSTRUMENT: 0.000001},

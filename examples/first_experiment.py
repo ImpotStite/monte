@@ -41,6 +41,7 @@ from monte.signals import (
     Signal,
 )
 from monte.strategy import (
+    ConstantReceive,
     Quoter,
     SimulationCase,
     SimulationOutput,
@@ -196,9 +197,9 @@ def run_experiment(out_dir: Path) -> None:
         end_ns=END_NS,
         simulator=SimulatorConfig(
             instrument=TRADED,
-            alo_submit_latency_ms=400,
-            non_alo_submit_latency_ms=400,
-            cancel_latency_ms=400,
+            latency_model=ConstantReceive(
+                alo_submit_ms=400, non_alo_submit_ms=400, cancel_ms=400
+            ),
         ),
         instruments=[*REFS, TRADED],
         tick_sizes={TRADED: 0.000001},

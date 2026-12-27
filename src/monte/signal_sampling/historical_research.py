@@ -1905,7 +1905,10 @@ def _simulation_prefetch_end(payload: JsonObject) -> int:
     a negative `fill_delta_vs_md_ms` reads that far past `end_ns`.
     """
     simulators = payload.get("simulators") or [payload.get("simulator") or {}]
-    lookahead_ms = max(-simulator.get("fill_delta_vs_md_ms", 0) for simulator in simulators)
+    lookahead_ms = max(
+        -simulator.get("latency_model", {}).get("fill_delta_vs_md_ms", 0)
+        for simulator in simulators
+    )
     return parse_timestamp_ns(payload["end_ns"]) + max(0, lookahead_ms) * 1_000_000
 
 

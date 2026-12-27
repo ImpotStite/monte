@@ -13,11 +13,14 @@
     "states_csv": "tests/fixtures/simulations/bybit_btcusdtp_venue_time_2026-10-26_023020_023120/states.csv"
   },
   "simulator": {
-    "cancel_latency_to_md_ms": 45,
-    "clock": "venue",
     "instrument": "BYBIT.BTCUSDTP",
-    "response_latency_ms": 5,
-    "submit_latency_to_md_ms": 45
+    "latency_model": {
+      "alo_submit_ms": 45,
+      "cancel_ms": 45,
+      "non_alo_submit_ms": 45,
+      "response_ms": 5,
+      "type": "constant_venue"
+    }
   },
   "start_ns": 1792981820000000000,
   "strategy_path": "strategy.json",

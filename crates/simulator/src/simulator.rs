@@ -6,7 +6,7 @@ pub(crate) use pendle_lob::PendleRest;
 mod traits;
 
 use crate::{
-    config::{LighterAccountType, OrderBookExchangeSimulatorConfig},
+    config::OrderBookExchangeSimulatorConfig,
     orders::{
         SimulatedCancelRequest, SimulatedExchangeOrder, SimulatedOrder, SimulatedReplaceRequest,
     },
@@ -194,8 +194,8 @@ pub struct OrderBookExchangeSimulator {
     /// Whether the venue is order-by-order, so updates remove the real orders
     /// they prove stale, as the strategy's feed does.
     removes_stale_orders: bool,
-    /// Lighter enforces per-key FIFO with both legacy and explicit latencies.
-    lighter_account_type: Option<LighterAccountType>,
+    /// Lighter handles each key's requests in the order they were sent.
+    is_lighter: bool,
     /// Last visibility per key. Single-key traffic uses only slot zero.
     last_fifo_visible_timestamp: [Timestamp; 2],
     next_request_sequence: u64,
@@ -236,8 +236,6 @@ impl OrderBookExchangeSimulator {
             is_lighter || (config.lighter_account_type.is_none() && !config.split_maker_taker),
             "lighter_account_type is only supported on Lighter instruments; got {instrument}"
         );
-        let lighter_account_type =
-            is_lighter.then(|| config.lighter_account_type.unwrap_or(LighterAccountType::Premium));
         let queue_model =
             QueueModel::for_instrument(&instrument).unwrap_or(QueueModel::OrderByOrder);
         Self {
@@ -246,7 +244,7 @@ impl OrderBookExchangeSimulator {
             child_cancel_reaches_parent: child_cancel_reaches_parent(&instrument),
             unreported_refusals: Vec::new(),
             removes_stale_orders: exchange.is_order_by_order(),
-            lighter_account_type,
+            is_lighter,
             last_fifo_visible_timestamp: [0; 2],
             queue_model,
             level_book: LevelBook::new(match queue_model {
@@ -358,7 +356,7 @@ impl OrderBookExchangeSimulator {
         post_only: bool,
     ) -> Timestamp {
         let raw = timestamp.saturating_add(latency_ns);
-        if self.lighter_account_type.is_some() {
+        if self.is_lighter {
             let key = usize::from(self.config.split_maker_taker && !post_only);
             let last = &mut self.last_fifo_visible_timestamp[key];
             *last = raw.max(*last);
@@ -380,7 +378,7 @@ impl OrderBookExchangeSimulator {
         order.price = self.level_book.feed().matching_price(order.price);
         let visible_timestamp = self.schedule_visible_timestamp(
             timestamp,
-            self.config.submit_latency_ns(post_only, self.lighter_account_type),
+            self.config.submit_latency_ns(post_only),
             post_only,
         );
         let exchange_order = SimulatedExchangeOrder {
@@ -417,12 +415,12 @@ impl OrderBookExchangeSimulator {
         timestamp: Timestamp,
         cancel: GenericCancel,
     ) -> Result<SimulatedCancelRequest, ExecutionError> {
-        let latency_ns = self.config.cancel_latency_ns(self.lighter_account_type);
+        let latency_ns = self.config.cancel_latency_ns();
         let refused_parent = self.unreported_refusal_parent(&cancel.local_order_id);
         let route = self.order_post_only(refused_parent.as_ref().unwrap_or(&cancel.local_order_id));
         let reaches_venue = route.is_some()
             || refused_parent.is_some()
-            || (self.lighter_account_type.is_none()
+            || (!self.is_lighter
                 && self
                     .unreported_order_event(&cancel.local_order_id)
                     .is_some());
@@ -498,7 +496,7 @@ impl OrderBookExchangeSimulator {
         replace.order.price = self.level_book.feed().matching_price(replace.order.price);
         // A replace submits a new order, so it counts like any other submit.
         self.submitted_order_count += 1;
-        let latency_ns = self.config.modify_latency_ns(post_only, self.lighter_account_type);
+        let latency_ns = self.config.modify_latency_ns(post_only);
         if self.config.split_maker_taker
             && self
                 .order_post_only(&replace.parent.local_order_id)
@@ -577,7 +575,7 @@ impl OrderBookExchangeSimulator {
     /// Apply executed fills still awaiting delivery to the strategy's position.
     /// On receive time the simulator may already have seen future packets.
     pub(crate) fn venue_position(&self, observed: f64) -> f64 {
-        if self.config.clock != crate::SimulatorClock::Venue {
+        if self.config.clock() != crate::SimulatorClock::Venue {
             return observed;
         }
         self.events
@@ -689,7 +687,7 @@ impl OrderBookExchangeSimulator {
     }
 
     /// The events the strategy has received by `timestamp`, each stamped
-    /// when it was received: on venue time, `response_latency_ms` after the
+    /// when it was received: on venue time, a response latency after the
     /// venue stamped it.
     pub fn poll_events_until(&mut self, timestamp: Timestamp) -> Vec<OrderEvent> {
         let delay = self.config.response_latency_ns();
@@ -2447,7 +2445,9 @@ impl OrderBookExchangeSimulator {
                     .map(|p| p.post_only)
             })
             .or_else(|| {
-                self.lighter_account_type?;
+                if !self.is_lighter {
+                    return None;
+                }
                 self.unreported_order_event(id)?.terminal_post_only
             })
     }
@@ -2464,7 +2464,7 @@ impl OrderBookExchangeSimulator {
             )
             .find(|queued| {
                 queued.event.internal_order_id() == id
-                    && (self.lighter_account_type.is_none() || queued.terminal_post_only.is_some())
+                    && (!self.is_lighter || queued.terminal_post_only.is_some())
             })
     }
 

@@ -13,10 +13,13 @@
   },
   "simulator": {
     "instrument": "QFEX.AAPLUSDP",
-    "alo_submit_latency_ms": 50,
-    "non_alo_submit_latency_ms": 550,
-    "cancel_latency_ms": 50,
-    "fill_delta_vs_md_ms": 0
+    "latency_model": {
+      "type": "constant_receive",
+      "alo_submit_ms": 50,
+      "non_alo_submit_ms": 550,
+      "cancel_ms": 50,
+      "fill_delta_vs_md_ms": 0
+    }
   },
   "output": {
     "actions_csv": "tests/fixtures/simulations/qfex_aaplusdp_2026-12-12/actions.csv",
