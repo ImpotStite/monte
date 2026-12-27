@@ -12,7 +12,7 @@ use super::recorded_markets::find_market_dir;
 
 const ARCHIVE: LevelArchive = LevelArchive {
     trade_side: ArchivedTradeSide::Aggressor,
-    // The venue's trades all printed on the book.
+    // Preserve RPI prints for signals. Their flag excludes book impact.
     book_trade_type: None,
     // It snapshots only on subscribe.
     seeds_from_snapshot: false,

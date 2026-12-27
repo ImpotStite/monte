@@ -455,6 +455,7 @@ impl LevelEvent {
                     SourceExchange::Okx => PublicTradeUpdate::Okx(OkxTradeUpdate {
                         trade_update,
                         count: extra.count,
+                        rpi: extra.rpi,
                     }),
                     SourceExchange::Gum => {
                         let fill = extra.gum.context("missing Gum fill metadata")?;

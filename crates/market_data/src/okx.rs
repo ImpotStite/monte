@@ -9,9 +9,9 @@ use crate::recorded_instruments::{RECORDED_INSTRUMENTS_ENV, load_recorded};
 use crate::recorder_output;
 use crate::recorder_common::{
     AvroCodecChoice, ShutdownSignal, WsLevel, env_var_any, initial_lookback_env,
-    market_data_root_env, now_timestamp_ns, optional_long_value, parse_decimal_f64,
-    parse_segment_duration_env, raw_field, raw_str, rest_client, run_seconds_env,
-    timestamp_ms_to_ns,
+    market_data_root_env, now_timestamp_ns, optional_bool_value, optional_long_value,
+    parse_decimal_f64, parse_segment_duration_env, raw_field, raw_str, rest_client,
+    run_seconds_env, timestamp_ms_to_ns,
 };
 use crate::recorder_websocket::{
     DEFAULT_SILENCE_LIMIT, ReadyFrames, ReceiveClock, RecorderWebSocket, connect_websocket,
@@ -809,6 +809,7 @@ impl CategoryApp {
                     trade_id: trade.trade_id,
                     extra: OkxTradeExtra {
                         count: trade.count.as_deref().map(parse_i64_str).transpose()?,
+                        rpi: trade.source.map(|source| source == "1"),
                     },
                 },
             })?;
@@ -1266,11 +1267,15 @@ type OkxPayload = LevelPayload<OkxTradeExtra>;
 #[derive(Clone)]
 struct OkxTradeExtra {
     count: Option<i64>,
+    rpi: Option<bool>,
 }
 
 impl TradeExtra for OkxTradeExtra {
     fn avro_fields(self) -> Vec<(String, Value)> {
-        vec![("count".to_string(), optional_long_value(self.count))]
+        vec![
+            ("count".to_string(), optional_long_value(self.count)),
+            ("rpi".to_string(), optional_bool_value(self.rpi)),
+        ]
     }
 
     fn live_public_trade(
@@ -1281,6 +1286,7 @@ impl TradeExtra for OkxTradeExtra {
             monte_feed::OkxTradeUpdate {
                 trade_update: trade,
                 count: self.count.and_then(|c| u32::try_from(c).ok()),
+                rpi: self.rpi,
             },
         ))
     }
@@ -1355,6 +1361,8 @@ struct WsTrade {
     timestamp_ms: String,
     #[serde(default)]
     count: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
 }
 
 /// One background rotating writer for a OKX market.
@@ -1677,7 +1685,10 @@ mod tests {
                     price: 100.5,
                     size: 1.5,
                     trade_id: "t1".to_string(),
-                    extra: OkxTradeExtra { count: Some(3) },
+                    extra: OkxTradeExtra {
+                        count: Some(3),
+                        rpi: None,
+                    },
                 },
             },
         ]

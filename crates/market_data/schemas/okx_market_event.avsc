@@ -151,6 +151,12 @@
               "type": ["null", "long"],
               "default": null,
               "doc": "OKX trade count when present."
+            },
+            {
+              "name": "rpi",
+              "type": ["null", "boolean"],
+              "default": null,
+              "doc": "OKX trade `source` is 1: the trade filled a Retail Price Improvement order."
             }
           ]
         }

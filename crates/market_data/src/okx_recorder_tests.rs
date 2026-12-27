@@ -858,6 +858,93 @@ fn live_and_replay_parity_for_merged_books_and_bbo_tbt_swap() {
 }
 
 #[test]
+fn an_rpi_print_leaves_the_visible_book_alone_live_and_in_replay() {
+    use crate::test_env::{captured_envelopes, capturing_nats};
+    use monte_core::Side;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let buy = |price: &str, source: &str| {
+        json!({
+            "arg": {"channel": "trades", "instId": "BTC-USDT"},
+            "data": [{
+                "instId": "BTC-USDT", "tradeId": price, "px": price, "sz": "1", "side": "buy",
+                "ts": chrono::Utc::now().timestamp_millis().to_string(),
+                "count": "1", "source": source
+            }]
+        })
+    };
+    let snapshot = book("BTC-USDT");
+    let trades = [buy("0.1999", "1"), buy("0.2001", "0")];
+    let ws_url = runtime.block_on(interactive_okx_split_socket(
+        move |mut fast_ws, _fast_sub, mut deep_ws, _deep_sub| {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                deep_ws
+                    .send(Message::Text(snapshot.to_string().into()))
+                    .await
+                    .unwrap();
+                until_read(&mut deep_ws).await;
+                for trade in trades {
+                    fast_ws
+                        .send(Message::Text(trade.to_string().into()))
+                        .await
+                        .unwrap();
+                    until_read(&mut fast_ws).await;
+                }
+                deep_ws.send(Message::Close(None)).await.unwrap();
+                while deep_ws.next().await.is_some() {}
+                let _ = fast_ws.send(Message::Close(None)).await;
+            })
+        },
+    ));
+    let (nats_url, payloads) = capturing_nats();
+
+    with_okx_vars(
+        &runtime,
+        "okx_rpi_print",
+        &["BTC-USDT"],
+        &ws_url,
+        Some("spot"),
+        &[("MARKET_DATA_NATS_URL", Some(nats_url.as_str()))],
+        |root| {
+            let before_ns = now_timestamp_ns().unwrap() - 60_000_000_000;
+            run_until_done(&runtime, run_from_env).expect_err("closed");
+            let after_ns = now_timestamp_ns().unwrap() + 60_000_000_000;
+
+            let instrument = monte_core::InstrumentId::from("OKX.BTCUSDT");
+            let live = captured_envelopes(&payloads, instrument.as_str(), 3)
+                .into_iter()
+                .filter_map(|envelope| envelope.packet)
+                .collect();
+            let replayed =
+                crate::replay::HistoricalMarketDataReader::new(Some(root.join("market_data")))
+                    .unwrap()
+                    .load_packets(&instrument, before_ns as u64, after_ns as u64)
+                    .unwrap();
+
+            for packets in [live, replayed] {
+                let mut engine = monte_engine::MarketDataEngine::from_signal_configs(
+                    &[],
+                    vec![instrument.clone()],
+                    &monte_signals::SignalRegistry::new(),
+                )
+                .unwrap();
+                let mut touch = Vec::new();
+                for packet in packets {
+                    for update in packet.into_updates() {
+                        engine.on_update(update);
+                    }
+                    touch.push((
+                        engine.book_quantity_at(&instrument, Side::Buy, 0.2),
+                        engine.book_quantity_at(&instrument, Side::Sell, 0.2001),
+                    ));
+                }
+                assert_eq!(touch, [(2.0, 3.0), (2.0, 3.0), (2.0, 2.0)]);
+            }
+        },
+    );
+}
+
+#[test]
 fn books_sequence_gap_emits_unseed_marker_and_resubscribes_books() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let deep_ops = std::sync::Arc::new(std::sync::Mutex::new(Vec::<JsonValue>::new()));

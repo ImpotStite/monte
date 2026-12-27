@@ -244,6 +244,7 @@ impl PublicTradeUpdate {
         match self {
             Self::KalshiBlock(_) => false,
             Self::Bybit(t) => t.block_trade != Some(true) && t.rpi != Some(true),
+            Self::Okx(t) => t.rpi != Some(true),
             _ => true,
         }
     }
@@ -312,6 +313,8 @@ pub struct OkxTradeUpdate {
     pub trade_update: TradeUpdate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpi: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
