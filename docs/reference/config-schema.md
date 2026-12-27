@@ -83,6 +83,7 @@ warning to delete them; any other value is rejected.
 | `seeding_mode` | Override how the feed becomes valid: `default` (venue default), `immediate` (seed on the first book update or non-empty book snapshot), or `wait_for_snapshot` (require a non-empty book snapshot). |
 | `trades_lead_the_book` | Boolean overriding `SourceExchange::trades_lead_the_book` for this instrument. |
 | `caps_book_depth` | Boolean overriding `SourceExchange::caps_book_depth` (whether `max_book_depth_bps` trimming applies to this instrument). |
+| `requires_book` | Boolean, default `true`: whether an unseeded or crossed book for this instrument holds back the whole strategy. See [`requires_book`](../concepts/strategies/config.md#requires_book). |
 
 In live runs (`--live`, `--shadow-live`, `--live-sim`), `runtime.json` `feed_overrides.<instrument>` merges field-by-field on top of `strategy.json` `feed_settings.<instrument>`, which in turn overrides `SourceExchange` defaults.
 

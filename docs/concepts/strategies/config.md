@@ -1,100 +1,458 @@
 # Strategy Config
 
-- **Strict JSON parsing:** unknown keys are rejected at load time so typos fail
-  immediately.
-- **Python derives `signals` and `feeds`:** build configs with `Strategy(...)`
-  in Python rather than hand-editing the JSON graph.
-- **`feed_settings` sets per-instrument Engine feed policy**
-  (`max_book_depth_bps`, `seeding_mode`, `trades_lead_the_book`,
-  `caps_book_depth`) uniformly across `signal_sampling`, `strategy_simulation`,
-  and `monte_bot`, and says which books a Strategy can quote without
-  (`requires_book`).
-- **`trading_hours` gates quoting** in a named IANA time zone (e.g., US
-  equities market hours) while keeping feeds and signals running.
+A Strategy config is a JSON file that says what a Strategy trades, how it
+prices, and when it must stop. The same file runs in simulation and live. You
+normally write it in Python with `Strategy(...)`, which fills in the parts that
+can be worked out for you.
 
-The keys of a generated Strategy JSON, feed settings, and a full
-two-instrument example. Read [Strategies](README.md) first for what a
-Strategy does; field-level schema is in
+This page covers every top-level key and the options that need more
+explanation. Read [Strategies](README.md) first for how a Strategy behaves. For
+exact types and validation, see the
 [Config Schema](../../reference/config-schema.md).
 
 ## Contents
 
+- [A small example](#a-small-example)
 - [Top-level keys](#top-level-keys)
-- [Example: Two Instruments](#example-two-instruments)
+- [Order reference price](#order-reference-price)
 - [Feed settings](#feed-settings)
 - [Trading hours](#trading-hours)
 - [Actor, Signal, and PnL monitor configs](#actor-signal-and-pnl-monitor-configs)
+- [Example: Two Instruments](#example-two-instruments)
+
+## A small example
+
+This Strategy rests buy and sell orders for MON on KURU2, priced around the
+midpoint of Coinbase's MON-USD book:
+
+```python
+from monte.signals import Midpoint
+from monte.strategy import Quoter, Strategy
+
+fair_value = Midpoint("COINBASE.MONUSD")
+
+strategy = Strategy(
+    actors=[
+        Quoter(
+            instrument="KURU2.MONUSDC",
+            valuation=fair_value,
+            quantity=1_000,
+            baseline_edge_bps=3,
+            iterations_widen=50,
+            iterations_max=100,
+            prop_skew_entry=0.1,
+            prop_skew_exit=0,
+            prop_maintain=0.1,
+        )
+    ],
+    pnl_mark_signal=fair_value,
+    max_short_position=200_000,
+    pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1_000},
+)
+
+print(strategy.to_json())
+```
+
+It generates this JSON, with the Actor's other parameters left out here:
+
+```json
+{
+  "actors": [
+    {
+      "id": "Quoter:70b6a628ca4b5c84",
+      "type": "Quoter",
+      "instrument": "KURU2.MONUSDC",
+      "valuation": "Midpoint:28a51140ae0ab274"
+    }
+  ],
+  "signals": [
+    {
+      "id": "Midpoint:28a51140ae0ab274",
+      "type": "Midpoint",
+      "instrument": "COINBASE.MONUSD"
+    }
+  ],
+  "feeds": [
+    { "instrument": "COINBASE.MONUSD" },
+    { "instrument": "KURU2.MONUSDC" }
+  ],
+  "pnl_mark_signal": "Midpoint:28a51140ae0ab274",
+  "max_short_position": 200000,
+  "pnl_monitor_params": {
+    "drawdown_reduce": 500,
+    "drawdown_shutdown": 1000
+  }
+}
+```
+
+Python worked out `signals` and `feeds` from the Actor and the PnL mark, and
+generated the IDs that connect them. That is why it is safer to change the
+Python than to edit the JSON.
 
 ## Top-level keys
 
-The generated Strategy JSON fully specifies the Strategy. Top-level keys:
+Only `pnl_monitor_params` must be in the JSON, though a Strategy with no Actors
+never trades. In Python, `actors` is required too.
 
-| Key | Meaning |
-| --- | --- |
-| `actors` | List of Actor configs. |
-| `signals` | Includes dependencies of Actor valuations, the PnL mark and the order reference price. |
-| `feeds` | Generated feed subscriptions. |
-| `feed_settings` | Optional instrument-to-settings map; see [Feed settings](#feed-settings). |
-| `max_short_position` | Optional absolute maximum short exposure in base units, per instrument; see [Position Model](README.md#position-model). |
-| `max_order_price_deviation_bps` | Optional per-instrument price collar around the order reference price, in basis points. |
-| `order_reference_price` | Optional Signal ID or instrument-to-Signal-ID map for the price collar and maximum order notional. |
-| `global_position_projectors` | Optional position conversion definitions. |
-| `pnl_mark_signal` | Optional Signal ID, or instrument-to-Signal-ID map. Without it, each traded instrument is marked to its own `Microprice` with `exclude_own_orders: true`. See [Default PnL mark](README.md#default-pnl-mark). |
-| `pnl_monitor_params` | [PnL monitor](README.md#pnl-monitor) parameters. |
-| `trading_hours` | Optional daily window in which the Strategy may place orders; see [Trading hours](#trading-hours). |
+| Key | What it does | If left out |
+| --- | --- | --- |
+| `actors` | The [Actors](../actors/README.md) that decide which orders to place. | No Actors |
+| `signals` | Every Signal the Strategy uses, including the ones other Signals depend on. | Python generates it |
+| `feeds` | The instruments whose market data the Strategy reads. | Python generates it |
+| `pnl_monitor_params` | The losses at which the Strategy reduces its position or stops. See [PnL monitor](#pnl-monitor). | Not allowed |
+| `pnl_mark_signal` | The price used to value open positions: one Signal for every instrument, or one per instrument. | Each traded instrument's own `Microprice`; see [Default PnL mark](README.md#default-pnl-mark) |
+| `max_short_position` | The furthest any one instrument's position may go below zero, in base units (MON in `KURU2.MONUSDC`). See [Short limit](README.md#short-limit). | No limit |
+| `max_order_price_deviation_bps` | A price collar: the furthest an order's price may be from the [order reference price](#order-reference-price), in basis points (bps; 1 bp is 0.01%), per instrument. | No collar |
+| `order_reference_price` | The Signal that order prices are checked against: one for every instrument, or one per instrument. See [Order reference price](#order-reference-price). | The instrument's own book |
+| `global_position_projectors` | How to combine positions in several instruments into one, so Actors can react to the total. See [Global Position](../actors/global-position.md). | Each Actor sees only its own instrument |
+| `feed_settings` | How each instrument's market data is handled. See [Feed settings](#feed-settings). | Defaults for each venue |
+| `trading_hours` | The daily window in which the Strategy may place orders. See [Trading hours](#trading-hours). | Any time |
 
-A Strategy config, each Actor, and `pnl_monitor_params` take only their own
-keys. Any other key, or a value of the wrong type, fails when the config
-loads, naming the key and where it is: `max_short_postion` fails with
-"unknown field `max_short_postion`" rather than running with no short limit.
-An Actor takes only its `type`'s keys, so `post_only` on an Aggressor fails
-too.
+**Unknown keys are errors.** If `max_short_position` is misspelled as
+`max_short_postion`, the config fails to load with "unknown field
+`max_short_postion`" rather than running with no short limit. The same goes for
+a value of the wrong type, and for the keys inside each Actor, `feed_settings`
+and `pnl_monitor_params`. Each Actor takes only the keys for its `type`, so
+`post_only` on an Aggressor fails too.
 
-In Python, pass a Signal directly as `order_reference_price` or use a map
-such as `order_reference_price={"KURU2.MONUSDC": reference}`. The Strategy
-includes the Signal's dependencies and infers its feeds unless you supply
-`feeds` explicitly. You can use the same Signal for `pnl_mark_signal` and
-`order_reference_price`. Setting either field alone leaves the other unchanged.
-See
-[Build A Strategy](../../core-workflow/build-a-strategy.md#configure-actors-and-strategy)
-for a full example.
+A starting position isn't part of the config. See
+[Position Model](README.md#position-model).
 
 ## Order reference price
 
-Choose a reliable price in the traded instrument's quote currency. For a
-thin book, a liquid external market can provide a better reference. The
-price collar checks the order price against this reference. The live
-notional cap uses `quantity × max(order price, reference price)`.
-The reference does not set an Actor's order price.
+The order reference price guards against sending an order at a bad price, for
+example when a valuation goes wrong. It never sets an Actor's price. It is
+used in two checks:
 
-If a configured Signal is missing at evaluation time, invalid, nonnumeric,
-nonfinite or nonpositive, the Strategy cancels working orders for that
-instrument and blocks new ones until the reference recovers. When a reference
-becomes usable or unusable at the end of a packet or during cleanup, the
-Strategy rechecks that instrument at the next decision, even if its valuation
-and traded book stay unchanged. Other trading and feed checks still apply.
+- **Price collar:** with `max_order_price_deviation_bps`, an order priced too
+  far from the reference is blocked. With a reference of $1.00 and a limit of
+  500 bps (5%), a buy at $1.06 is blocked.
+- **Live maximum order notional:** the order's value counts as
+  `quantity × max(order price, reference price)`.
 
-All entries in `order_reference_price` for the same instrument must specify
-the same Signal ID. Python and Rust reject conflicting entries that use
-different names for a renamed venue. The Rust config loaders also check
-repeated instrument keys in JSON, including in the bot's `--strategy` file.
+By default the reference is the instrument's own `Microprice` without the
+Strategy's own orders, or the best available price if only one side of the book
+has orders. On a thin book that price is easy to move, so choose a Signal from
+a more liquid market, in the same quote currency:
 
-Instruments without a configured reference use their own book's Microprice
-excluding own resting orders, or the best available price on a one-sided
-book. A configured Signal never falls back to that book.
+```python
+Strategy(
+    ...,
+    order_reference_price={"KURU2.MONUSDC": Midpoint("COINBASE.MONUSD")},
+    max_order_price_deviation_bps={"KURU2.MONUSDC": 500},
+)
+```
+
+Pass a single Signal instead of a map to use it for every traded instrument.
+You can use the same Signal for `pnl_mark_signal`, but setting one doesn't set
+the other.
+
+**If the Signal you chose has no usable price, the Strategy stops quoting that
+instrument.** It cancels the instrument's working orders and blocks new ones
+until the Signal recovers. It never falls back to the instrument's own book. A
+price is unusable if it is missing, invalid, not a finite number, or not above
+zero.
+
+Two details matter less often:
+
+- When the reference becomes usable or unusable, the Strategy rechecks the
+  instrument at its next decision, even if nothing else changed. Its other
+  trading and feed checks still apply.
+- A map can't give one instrument two different Signals, including through a
+  venue's old and new names or a repeated JSON key. Such a config is rejected.
+
+## Feed settings
+
+A feed is one instrument's stream of market data, from which the Engine builds
+an order book. `feed_settings` changes how it does that for one instrument:
+how much of the book to keep, when to trust it, and which recording to replay.
+Most Strategies need none of these. The usual reason to add one is a Signal
+that reads deep into the book.
+
+Settings go under the instrument they apply to, which must be one of the
+Strategy's feeds:
+
+```json
+"feed_settings": {
+  "COINBASE.ETHUSD": { "max_book_depth_bps": 500 },
+  "KURU2.MONUSDC": { "requires_book": false }
+}
+```
+
+In Python, pass the same mapping to `Strategy(feed_settings={...})`. To sample
+Signals under the same settings, pass it to `SignalSamplingSpec` too.
+
+These are all the keys. Each is optional, and any other key is rejected:
+
+| Key | What it controls | Default | Applies to | Change it when |
+| --- | --- | --- | --- | --- |
+| [`max_book_depth_bps`](#max_book_depth_bps) | How far from the midpoint to keep book levels, in basis points | `200` on venues whose books are trimmed; no effect on others | Live and replay | A Signal reads deeper than 200 bps |
+| [`caps_book_depth`](#caps_book_depth) | Whether that trimming happens at all | Per venue | Live and replay | Rarely; to keep every level, use `max_book_depth_bps: 0` |
+| [`seeding_mode`](#seeding_mode) | When a new feed's book is complete enough to use | `"default"`: per venue | Live and simulation | A custom feed starts differently from the venue's own |
+| [`trades_lead_the_book`](#trades_lead_the_book) | Whether a trade reduces the book before the venue's book update arrives | Per venue | Live and replay | A custom feed orders trades and book updates differently |
+| [`requires_book`](#requires_book) | Whether the whole Strategy waits for this book | `true` | Live and simulation | The Strategy can quote without this book |
+| [`archive_source`](#archive_source-and-archive_channel) | Which kind of recording to replay | Per instrument | Replay only | You recorded the feed yourself |
+| [`archive_channel`](#archive_source-and-archive_channel) | Which channel of an external recording to replay | None | Replay only | An external recording has several channels |
+
+"Replay" means both signal sampling and simulation.
+
+In live runs, `feed_overrides` in `runtime.json` takes precedence over
+`seeding_mode`, `trades_lead_the_book` and `caps_book_depth` here, one key at a
+time. Set them in `feed_settings` when live and replay should match, and in
+`feed_overrides` for a change to one deployment. See
+[Per-Feed Overrides And Custom Feeds](../../operations/live-strategies.md#per-feed-overrides-and-custom-feeds).
+
+### `max_book_depth_bps`
+
+Some venues send far more book than a Strategy prices against. A Coinbase
+ETH-USD book runs to about 19,500 levels, the furthest more than a hundred
+times the midpoint. Keeping them all slows down every book update and read, so
+the Engine drops levels further than `max_book_depth_bps` from the midpoint.
+The default is `200`; `0` keeps every level.
+
+**Raise it when a Signal reads deeper than it.** `PriceForNotional` and
+`PriceForSize` walk the book until they fill their target. With a large target
+and no `max_depth_bps` of their own, they can run past the last level kept.
+That raises no error. By default the Signal becomes invalid. With
+`invalid_if_out_of_size=False`, it is priced as if the last level kept held the
+rest of the size. A Signal that sets `max_depth_bps`, as
+`PriceForRestingQuantity` must, needs the book kept at least that deep.
+
+So **the same Signal, with the same ID, can have different values under
+different depths**. For example, a `PriceForNotional` for $250,000 on Coinbase
+MON-USD can need more than 400 bps of book. Use the same `feed_settings` when
+you compare a Signal between sampling, simulation and live. Choose a depth
+wider than the deepest read, then raise it again and check that the results
+don't change.
+
+Trimming has some limits:
+
+- It applies only to venues with deep books, such as Binance, Coinbase and OKX,
+  and to Uniswap and Slipstream pools. On other venues this setting does
+  nothing. See
+  [How Much Book The Engine Keeps](../market-data.md#how-much-book-the-engine-keeps)
+  for venues.
+- A dropped level comes back only when the venue sends it again, so leave some
+  room beyond the deepest read for the price to move.
+- A side with 20 levels or fewer is never trimmed. Nor is a book with only one
+  side, which has no midpoint, or a crossed book, whose best bid is above its
+  best ask.
+
+### `caps_book_depth`
+
+`true` or `false` turns trimming on or off, replacing the venue's default. When
+it is off, `max_book_depth_bps` has no effect.
+
+To keep a whole book, prefer `max_book_depth_bps: 0`. Don't turn trimming on for
+an order-by-order venue such as KURU2, whose book lists individual orders: the
+levels it drops hold orders that later updates refer to.
+
+### `seeding_mode`
+
+A feed is **seeded** once its book is complete enough to use. Until then the
+Strategy runs no Actor, unless the feed sets
+[`requires_book: false`](#requires_book). Signals don't wait: they read
+whatever the book holds so far.
+
+| Value | The feed is seeded by |
+| --- | --- |
+| `"default"` | A book snapshot with levels in it. On ATLAS, Bybit, Coinbase, Lighter and OKX, 30 book updates also do. |
+| `"immediate"` | The first book update or snapshot with levels in it. |
+| `"wait_for_snapshot"` | Only a snapshot with levels in it. |
+
+Use `"immediate"` for a feed that sends only the best bid and ask, where one
+message is the whole book. On a deep book it is risky: the Strategy may price
+against only the few levels that have changed so far. See
+[Not yet seeded](../../architecture/feed-validity.md#not-yet-seeded).
+
+### `trades_lead_the_book`
+
+On some venues a trade arrives before the book update that removes the
+quantity it took, so the book briefly shows quantity that is gone. With `true`,
+the Engine removes it as soon as the trade arrives. With `false`, it waits for
+the book update.
+
+The defaults were measured from recorded data; see
+[Per-Venue Decisions](../../analysis/leading-trades.md#per-venue-decisions). A
+wrong `true` can remove the same quantity twice. On ATLAS, leaving the key out
+adjusts the book only when sequence numbers show it doesn't include the trade
+yet, while `true` always adjusts it.
+
+### `requires_book`
+
+Whether the Strategy needs the feed's book. Default `true`: while the book is
+unseeded or crossed the Strategy runs no Actor, and a newly crossed book
+cancels every order ([Feed Validity](../../architecture/feed-validity.md)).
+
+Set `false` for a book the Strategy can quote without:
+
+- its own venue's book when it is the only maker there, which is empty
+  before its first quote and again whenever it cancels them all;
+- a reference book its Signals fall back from when it has none or it is
+  crossed, such as consolidated equity quotes.
+
+```json
+"feed_settings": {
+  "KURU2.MONUSDC": { "requires_book": false }
+}
+```
+
+When an Actor trades that instrument, also set `pnl_mark_signal`. The
+[default PnL mark](README.md#default-pnl-mark) reads the same book, so the
+Strategy refuses to start without one.
+
+Such a book never holds the Strategy back or cancels its orders for being
+unseeded or crossed. An Actor quoting its instrument runs while it has no
+levels, against an empty book, once the feed has shown some book, even a
+snapshot with no levels; until then that Actor alone waits, so it never
+quotes a book it has not seen. A stale or gapped feed still holds the
+Strategy. See [A book the strategy does not
+need](../../architecture/feed-validity.md#a-book-the-strategy-does-not-need).
+
+Signal sampling accepts this setting but ignores it, because it holds nothing
+back for feed validity.
+
+### `archive_source` and `archive_channel`
+
+These choose which recording a replay reads. They don't affect live runs.
+
+- `archive_source`: `"native"` reads the venue's own archive. `"external"`
+  reads a feed you recorded with `envelope_archiver`, under
+  `MARKET_DATA_ROOT/external/`. Without it, `EXT*` instruments read from
+  `external/` and all others from their venue's archive.
+- `archive_channel`: the channel directory to read, such as `"bbo"`, in
+  `MARKET_DATA_ROOT/external/<exchange>/<symbol>/<channel>/`. Setting it
+  implies `"external"`, and it can't be combined with `"native"`.
+
+See [External Feeds & Archiving](../../operations/external-feeds.md) for
+recording and replaying your own feeds.
+
+### Feed settings in batch simulations
+
+Cases in a batch simulation share one book per instrument. When their settings
+for an instrument they share differ:
+
+| Key | What happens |
+| --- | --- |
+| `max_book_depth_bps` | The shared book keeps the widest depth any case asks for. A case that sets none counts as `200`. |
+| `seeding_mode`, `trades_lead_the_book`, `caps_book_depth` | The batch fails before replay starts. |
+| `archive_source`, `archive_channel` | The batch fails before replay starts. |
+| `requires_book` | Each case follows its own setting. It decides what a Strategy waits for, not how the book is built. |
+
+**Different depths can change a case's results without a warning.** A case
+that asks for 5 bps, batched with one that sets none, reads a 200 bps book, so
+a Signal that would be invalid alone may have a value. To compare depths, run
+each one separately.
+
+## Trading hours
+
+`trading_hours` limits order placement to a daily window, for example while US
+stock markets are open. Outside it, the Strategy cancels its resting orders and
+places none, but its feeds and Signals keep running, so it is ready when the
+window opens. It keeps any position it holds.
+
+```python
+from monte.strategy import Strategy, TradingHours
+
+Strategy(
+    actors=[quoter],
+    pnl_monitor_params={...},
+    trading_hours=TradingHours(
+        "America/New_York", "09:30", "16:00",
+        days=("Mon", "Tue", "Wed", "Thu", "Fri"),
+    ),
+)
+```
+
+This generates:
+
+```json
+"trading_hours": {
+  "time_zone": "America/New_York",
+  "start": "09:30",
+  "end": "16:00",
+  "days": ["Mon", "Tue", "Wed", "Thu", "Fri"]
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `time_zone` | Required. An IANA time zone name, such as `America/New_York`. |
+| `start` | Required. When the window opens, as 24-hour local time: `HH:MM` or `HH:MM:SS`. |
+| `end` | Required. When it closes, in the same format. The window doesn't include this moment, and it can't equal `start`. |
+| `days` | Optional. The days the window opens, from `Mon` to `Sun`. Without it, every day. |
+
+- **Overnight windows:** if `end` is earlier than `start`, the window closes the
+  next day. `22:00` to `02:00` with `days: ["Fri"]` closes at 02:00 on Saturday.
+- **Holidays:** there is no holiday calendar.
+- **Daylight saving time:** the window follows local time, so 09:00 in New York
+  is 14:00 UTC in winter and 13:00 UTC in summer. If the clocks skip a time, the
+  first moment after the gap is used. If a time happens twice, the first one is.
+- **Simulation:** the window applies to the replayed timestamps.
+- **Status:** outside the window, the Strategy reports
+  `NormalOutsideTradingHours` or `ReducePositionOutsideTradingHours`. See the
+  [Strategy State Machine](README.md#strategy-state-machine).
+
+## Actor, Signal, and PnL monitor configs
+
+### Actors
+
+Each entry in `actors` has an `id`, which Python generates, and a `type`:
+
+- **[`Quoter`](../actors/quoter.md)** rests buy and sell orders around fair
+  value.
+- **[`Aggressor`](../actors/aggressor.md)** takes orders already in the book
+  when they are priced well enough.
+
+Their other parameters are listed on the Actor pages:
+
+| Parameters | Where |
+| --- | --- |
+| Both types: `instrument`, `valuation`, `quantity`, `baseline_edge_bps`, `iterations_max`, `prop_skew_entry`, `prop_skew_exit` | [Shared Parameters](../actors/README.md#shared-parameters) |
+| Quoter only, such as `iterations_widen`, `prop_maintain`, `price_change_mode`, `post_only` and `num_levels` | [Quoter](../actors/quoter.md#parameters) |
+| Aggressor only: `iterations_max_with_inflights` | [Aggressor](../actors/aggressor.md#parameters) |
+| Either type, to react to a combined position | [Global Position](../actors/global-position.md#parameters) |
+
+### Signals
+
+Each entry in `signals` has:
+
+- `id`: `SignalName:<hash>`, generated from the Signal's own parameters. Two
+  identical Signals share an ID and are computed once.
+- `type`: the kind of Signal, such as `Midpoint`.
+- The Signal's own parameters. See the
+  [Signal Library](../../signals/README.md).
+
+An ID doesn't cover `feed_settings`, so the same ID can have different values
+under different settings. See [`max_book_depth_bps`](#max_book_depth_bps).
+
+### PnL monitor
+
+The PnL monitor limits losses. It watches **drawdown**: how far PnL has fallen
+from its highest point since launch, or since an operator last reset that high.
+If PnL rises to $300 and then falls to -$200, the drawdown is $500.
+
+| Key | Meaning |
+| --- | --- |
+| `drawdown_reduce` | Required. The drawdown, in the quote currency, at which the Strategy may only reduce its position. |
+| `drawdown_shutdown` | Required. The drawdown, in the quote currency, at which it stops. It can't be less than `drawdown_reduce`. |
+| `pnl_mark_resume_delay_seconds` | How long the PnL mark must stay valid before a Strategy that paused for an invalid mark places orders again. Default `10`; `0` resumes at once. |
+
+**A drawdown threshold of `0` turns that check off**; it doesn't mean "allow no
+loss". See [PnL Monitor](README.md#pnl-monitor) for how PnL is calculated.
 
 ## Example: Two Instruments
 
-Both Quoters use the Coinbase midpoint for valuation, the PnL mark and the
-order reference price. A single `order_reference_price` applies to both
-instruments. Each has a 500 basis point (5%) price collar. This example
-assumes USD and USDC trade at parity. The Quoters also share a
-[global position projector](../actors/global-position.md).
+One Strategy can trade the same asset in two places. Here, one Quoter trades
+MON on KURU2 and another on Crystal:
 
-- Simulate it with one `SimulatorConfig` per instrument.
-- Run it live with one runtime `venues` entry per instrument. Venues share a
-  signing key only where their nonces cannot collide; see
-  [Several Venues](../../operations/live-strategies.md#several-venues).
+- **Both price from Coinbase.** Its midpoint is the valuation, the PnL mark and
+  the order reference price for both instruments. This assumes that 1 USDC is
+  worth 1 USD.
+- **Each has a price collar** of 500 bps (5%).
+- **They share a [global position projector](../actors/global-position.md)**,
+  which adds the two positions together. If one Quoter buys, both become less
+  eager to buy.
 
 ```python
 from monte.signals import Midpoint
@@ -163,217 +521,7 @@ strategy = Strategy(
 strategy_json = strategy.to_dict()
 ```
 
-## Feed settings
-
-`feed_settings` maps an instrument to what its feed does with market data,
-beyond subscribing to it. The feeds themselves stay generated.
-
-```json
-"feed_settings": {
-  "COINBASE.ETHUSD": { "max_book_depth_bps": 200 }
-}
-```
-
-### `max_book_depth_bps`
-
-Venues that stream absolute level quantities (Binance, Bybit, Coinbase, Gate,
-Kraken, Lighter, OKX), and SLIPSTREAM, UNIV3, and UNIV4 pools, whose drawn books run to 501
-levels a side, can send far more book than a Strategy prices against.
-Holding it is not free: every change near the BBO (top of book) shifts the
-side, and every read of the book copies it.
-
-- A Coinbase ETH-USD book runs to about 19,500 levels, the furthest beyond a
-  hundred times the midpoint.
-- A Binance book from the diff-depth recorder runs to thousands of levels. One
-  recorded from the 20-level partial stream, until 2026-10-28, is too shallow
-  for the cap to reach.
-
-Rules:
-
-- Levels further than `max_book_depth_bps` from the midpoint are dropped as
-  they fall out of range. Default `200`; `0` keeps every level.
-- Order-by-order venues keep every level regardless: their levels carry the
-  venue order ids the simulator queues against.
-- A side is left whole when it holds 20 levels or fewer, when the book is
-  one-sided (no midpoint), or when the book is crossed (distance from the
-  midpoint no longer grows steadily down a side).
-
-**Raise it when the Strategy's Signals read deeper than it.**
-`PriceForNotional`, `PriceForSize` and `PriceForRestingQuantity` walk the book
-until they fill their target; one with a large `target_notional` and no
-`max_depth_bps` walks as far as it needs, which no venue bounds. Reading past
-the kept depth is not an error, it is a different answer.
-
-For scale: on Coinbase ETH-USD, 25 bps of depth was about 170 levels, while a
-Strategy marking a $250,000 notional on Coinbase MON-USD reaches past 400 bps.
-Set it wider than the deepest read and confirm against the simulation fixtures,
-which will show any price that moved.
-
-`Strategy` and `SignalSamplingSpec` both take `feed_settings`, so a sample is
-taken against the same book depth the Strategy prices against:
-
-```python
-Strategy(
-    actors=[tight_quoter, depth_quoter],
-    pnl_monitor_params={...},
-    feed_settings={"COINBASE.ETHUSD": {"max_book_depth_bps": 200}},
-)
-```
-
-### Feed policy overrides (live-to-replay parity)
-
-`feed_settings.<instrument>` also accepts three Engine feed policy overrides so
-offline `signal_sampling` and `strategy_simulation` replay with the same feed
-semantics as live `monte_bot`:
-
-| Field | Values | Meaning |
-| --- | --- | --- |
-| `seeding_mode` | `"default"`, `"immediate"`, `"wait_for_snapshot"` | Override how the feed becomes valid (`"immediate"` seeds on the first book update or non-empty snapshot; `"wait_for_snapshot"` requires a non-empty book snapshot). |
-| `trades_lead_the_book` | `true` / `false` | Override `SourceExchange::trades_lead_the_book` (whether arriving trades adjust the local book). On ATLAS, omit to gate adjustments by sequence, set `false` to disable them, or `true` to apply them unconditionally. |
-| `caps_book_depth` | `true` / `false` | Override `SourceExchange::caps_book_depth` (whether `max_book_depth_bps` trimming applies). |
-
-Precedence and batch rules:
-
-- **Live runs (`--live`, `--shadow-live`, `--live-sim`):** `runtime.json`
-  `feed_overrides.<instrument>` merges field-by-field on top of `strategy.json`
-  `feed_settings.<instrument>`, which overrides `SourceExchange` defaults.
-- **Multi-case batch simulations:** every strategy case sharing a feed
-  instrument must resolve to the same effective `seeding_mode`,
-  `trades_lead_the_book`, and `caps_book_depth` policy because cases share one
-  `MarketDataEngine`; conflicting policies fail before replay starts.
-  `max_book_depth_bps` may differ: the shared book keeps the widest depth any
-  case reading it asked for, counting a case that sets none as `200`.
-
-### `archive_source` and `archive_channel`
-
-When replaying feeds archived by `envelope_archiver` under
-`MARKET_DATA_ROOT/external/`, `feed_settings` can also select which historical
-archive a feed reads from:
-
-- `archive_source`: `"native"` (built-in venue archive only) or `"external"`
-  (canonical live-envelope archive under `MARKET_DATA_ROOT/external/`). Omit to
-  use the default routing (`EXT*` instruments resolve from `external/`, built-in
-  venues from their native archives).
-- `archive_channel`: lowercase channel directory (`[a-z0-9_-]`, for example
-  `"bbo"`) inside `MARKET_DATA_ROOT/external/<exchange>/<symbol>/<channel>/`.
-  Valid only when `archive_source` is `"external"` (or omitted, which implies
-  `"external"`).
-
-See [External Feeds & Archiving](../../operations/external-feeds.md) for the
-full external ingest, archiving, and replay workflow.
-
-### `requires_book`
-
-Whether the Strategy needs the feed's book. Default `true`: while the book is
-unseeded or crossed the Strategy runs no Actor, and a newly crossed book
-cancels every order ([Feed Validity](../../architecture/feed-validity.md)).
-
-Set `false` for a book the Strategy can quote without:
-
-- its own venue's book when it is the only maker there, which is empty
-  before its first quote and again whenever it cancels them all;
-- a reference book its Signals fall back from when it has none or it is
-  crossed, such as consolidated equity quotes.
-
-```json
-"feed_settings": {
-  "KURU2.MONUSDC": { "requires_book": false }
-}
-```
-
-When an Actor trades that instrument, also set `pnl_mark_signal`. The
-[default PnL mark](README.md#default-pnl-mark) reads the same book, so the
-Strategy refuses to start without one.
-
-Such a book never holds the Strategy back or cancels its orders for being
-unseeded or crossed. An Actor quoting its instrument runs while it has no
-levels, against an empty book, once the feed has shown some book, even a
-snapshot with no levels; until then that Actor alone waits, so it never
-quotes a book it has not seen. A stale or gapped feed still holds the
-Strategy. See [A book the strategy does not
-need](../../architecture/feed-validity.md#a-book-the-strategy-does-not-need).
-
-Unlike the feed policy overrides above, cases in a batch simulation may set
-`requires_book` differently for a shared feed: it decides what each Strategy
-waits for, not how the shared `MarketDataEngine` builds the book.
-
-A sample takes the setting but ignores it: signal sampling holds nothing for
-feed validity.
-
-## Trading hours
-
-`trading_hours` confines order placement to a daily window of local
-wall-clock time in an IANA time zone, so it follows daylight saving time:
-09:00 in `America/New_York` is 14:00 UTC in winter and 13:00 UTC in summer.
-
-```json
-"trading_hours": {
-  "time_zone": "America/New_York",
-  "start": "09:30",
-  "end": "16:00",
-  "days": ["Mon", "Tue", "Wed", "Thu", "Fri"]
-}
-```
-
-```python
-from monte.strategy import Strategy, TradingHours
-
-Strategy(
-    actors=[quoter],
-    pnl_monitor_params={...},
-    trading_hours=TradingHours(
-        "America/New_York", "09:30", "16:00",
-        days=("Mon", "Tue", "Wed", "Thu", "Fri"),
-    ),
-)
-```
-
-Rules:
-
-- `start` and `end` are 24-hour local times, `HH:MM` or `HH:MM:SS`. A window
-  includes `start` and excludes `end`.
-- An `end` at or before `start` closes the next day, so a window can run
-  overnight; `days` then names the day it opens. `start` and `end` must
-  differ.
-- `days` is any of `Mon`..`Sun`; without it, every day has a window. There is
-  no holiday calendar.
-- A local time skipped by a spring-forward change resolves to the first time
-  after the gap; one repeated by a fall-back change, to its first occurrence.
-- Outside the window, `Normal` and `ReducePosition` become
-  `NormalOutsideTradingHours` and `ReducePositionOutsideTradingHours`: resting
-  orders are canceled and none are placed. Inside it, they trade as usual. See
-  the [Strategy State Machine](README.md#strategy-state-machine).
-- It applies in simulation too, against the replayed timestamps.
-
-## Actor, Signal, and PnL monitor configs
-
-Actor config:
-
-- `id`: unique, generated by the Python helpers.
-- `type`: `Quoter` or `Aggressor`.
-- `valuation`: ID of the fair-value Signal.
-- `instrument`, `quantity`, `iterations_max`, `baseline_edge_bps`,
-  `prop_skew_entry`, `prop_skew_exit`: see
-  [Actors](../actors/README.md#shared-parameters).
-- Quoter only: `iterations_widen` and `prop_maintain` (required), and optional
-  `prop_skew_entry_widen`, `prop_improve`,
-  `price_change_mode`, `post_only`, `num_levels`, `level_spacing`,
-  `bid_valuation`, `ask_valuation`; see [Actors](../actors/quoter.md).
-- Aggressor only: optional `iterations_max_with_inflights`; see
-  [Actors](../actors/aggressor.md).
-- Either type: optional global-position parameters; see
-  [Actors](../actors/global-position.md).
-
-Signal config:
-
-- `id`: `SignalName:<deterministic_identifier>`.
-- `type`: the Signal family.
-- Signal-specific parameters passed to Signal initialization.
-
-`pnl_monitor_params`:
-
-| Field | Meaning |
-| --- | --- |
-| `drawdown_reduce` | Drawdown, in the quote currency, that moves the Strategy to `ReducePosition`. |
-| `drawdown_shutdown` | Drawdown, in the quote currency, that moves it to `Stopped`. |
-| `pnl_mark_resume_delay_seconds` | Seconds the PnL mark must stay valid before a paused Strategy resumes placing non-cancel orders. Default `10`; `0` resumes immediately. |
+To simulate it, give one `SimulatorConfig` per instrument. To run it live, give
+one entry per instrument in the runtime config's `venues`. Two venues can share
+a signing key only if their transaction numbers (nonces) can't collide; see
+[Several Venues](../../operations/live-strategies.md#several-venues).
