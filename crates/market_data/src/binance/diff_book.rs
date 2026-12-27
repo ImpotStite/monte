@@ -62,10 +62,37 @@ impl FastDepthTracker {
     }
 }
 
+/// Limits how often one market's `@depth@0ms` gaps are logged. A busy market can
+/// have several a second.
+#[derive(Default)]
+struct FastGapLog {
+    unlogged: u64,
+    last_logged_ns: Option<i64>,
+}
+
+impl FastGapLog {
+    const INTERVAL_NS: i64 = 60_000_000_000;
+
+    /// Count a gap at `now_ns`. Returns the gaps since the last log line when
+    /// another is due: at the first gap, then at most once a minute.
+    fn record(&mut self, now_ns: i64) -> Option<u64> {
+        self.unlogged += 1;
+        if self
+            .last_logged_ns
+            .is_some_and(|last| now_ns.saturating_sub(last) < Self::INTERVAL_NS)
+        {
+            return None;
+        }
+        self.last_logged_ns = Some(now_ns);
+        Some(std::mem::take(&mut self.unlogged))
+    }
+}
+
 /// One market's diff-depth state.
 pub(super) struct DiffBook {
     sync: BookSync<BinanceEvent>,
     fast_depth: FastDepthTracker,
+    fast_gap_log: FastGapLog,
     request: SnapshotRequest,
     /// When the next minute image is due, once the book is in sync.
     next_image_ns: Option<i64>,
@@ -82,6 +109,7 @@ impl DiffBook {
         (stream == BookStream::Diff).then(|| Self {
             sync: BookSync::new(sequencing),
             fast_depth: FastDepthTracker::default(),
+            fast_gap_log: FastGapLog::default(),
             request: SnapshotRequest::default(),
             next_image_ns: None,
             last_book_received_ns: None,
@@ -178,12 +206,15 @@ impl CategoryApp {
         }
         if data.previous_final_update_id != Some(expected_pu) {
             diff_book.fast_depth.broken = true;
-            eprintln!(
-                "{VENUE} {} {symbol} @depth@0ms gap (pu={:?}, expected={expected_pu}); \
-                 falling back to @depth@100ms until next canonical diff",
-                self.category.as_str(),
-                data.previous_final_update_id
-            );
+            if let Some(gaps) = diff_book.fast_gap_log.record(received_timestamp_ns) {
+                eprintln!(
+                    "{VENUE} {} {symbol} @depth@0ms gaps={gaps} since last logged (latest \
+                     pu={:?}, expected={expected_pu}); each falls back to @depth@100ms until \
+                     the next canonical diff",
+                    self.category.as_str(),
+                    data.previous_final_update_id
+                );
+            }
             return Ok(());
         }
         diff_book.fast_depth.fast_u = Some(final_update_id);
@@ -463,6 +494,18 @@ mod tests {
         tracker.on_canonical(108);
         assert_eq!(tracker.fast_u, Some(108));
         assert!(!tracker.broken);
+    }
+
+    #[test]
+    fn fast_gaps_are_logged_at_most_once_a_minute() {
+        let minute = FastGapLog::INTERVAL_NS;
+        let mut log = FastGapLog::default();
+        assert_eq!(log.record(1), Some(1));
+        assert_eq!(log.record(2), None);
+        assert_eq!(log.record(minute), None);
+        // Counts the two held back as well as this one.
+        assert_eq!(log.record(minute + 1), Some(3));
+        assert_eq!(log.record(minute + 2), None);
     }
 
     #[test]
