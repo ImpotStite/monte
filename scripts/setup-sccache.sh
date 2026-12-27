@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
-# Install mold + sccache (with S3 support), start the sccache daemon against
-# the shared Hetzner Object Storage cache, and configure ~/.cargo/config.toml
-# so every subsequent cargo invocation in this VM uses mold + sccache
-# automatically without needing per-shell env vars.
+# Install sccache (with S3 support), start its daemon against the shared Hetzner
+# Object Storage cache, and configure ~/.cargo/config.toml so every later cargo
+# command in this VM uses it without per-shell env vars.
+#
+# Incremental compilation stays on: without it, rebuilding the tests after an
+# edit to monte-venues takes about four times as long. sccache cannot cache
+# crates compiled incrementally, so it serves the third-party ones.
+#
+# The linker is left alone: Rust already links with LLD on x86_64 Linux, and
+# changing linker flags recompiles every dependency once.
 #
 # Usage:
 #   ./scripts/setup-sccache.sh
 #
-# Requires AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the environment for
-# remote S3 caching. If missing or unauthorized, falls back safely to mold only.
+# Requires AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the environment.
+# Without them, or if the cache is unreachable, Cargo keeps its defaults.
 set -euo pipefail
 
 SCCACHE_VERSION="${SCCACHE_VERSION:-v0.21.0}"
@@ -25,10 +31,19 @@ if [[ "$(uname -s)" != "Linux" || "$(uname -m)" != "x86_64" ]]; then
     exit 1
 fi
 
-if ! command -v mold >/dev/null 2>&1; then
-    echo "==> Installing mold"
-    sudo apt-get update -qq
-    sudo apt-get install -y -qq mold
+CONFIG_MARKER="# Managed by monte scripts/setup-sccache.sh"
+
+# Go back to Cargo's defaults, leaving alone a config this script did not write.
+remove_cargo_config() {
+    if grep -qxF "$CONFIG_MARKER" "$CARGO_CONFIG" 2>/dev/null; then
+        rm "$CARGO_CONFIG"
+    fi
+}
+
+if [[ -z "${AWS_ACCESS_KEY_ID:-}" || -z "${AWS_SECRET_ACCESS_KEY:-}" ]]; then
+    echo "scripts/setup-sccache.sh: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY not set; not enabling sccache" >&2
+    remove_cargo_config
+    exit 0
 fi
 
 if [[ ! -x "$SCCACHE_BIN" ]]; then
@@ -44,34 +59,6 @@ if [[ ! -x "$SCCACHE_BIN" ]]; then
     rm -rf "$tmp_dir"
 fi
 
-write_cargo_config() {
-    local use_sccache="$1"
-    mkdir -p "${HOME}/.cargo"
-    if [[ "$use_sccache" == "1" ]]; then
-        cat > "$CARGO_CONFIG" <<EOF
-# Managed by monte scripts/setup-sccache.sh
-[build]
-rustc-wrapper = "${SCCACHE_BIN}"
-incremental = false
-
-[target.x86_64-unknown-linux-gnu]
-rustflags = ["-C", "link-arg=-fuse-ld=mold"]
-EOF
-    else
-        cat > "$CARGO_CONFIG" <<EOF
-# Managed by monte scripts/setup-sccache.sh
-[target.x86_64-unknown-linux-gnu]
-rustflags = ["-C", "link-arg=-fuse-ld=mold"]
-EOF
-    fi
-}
-
-if [[ -z "${AWS_ACCESS_KEY_ID:-}" || -z "${AWS_SECRET_ACCESS_KEY:-}" ]]; then
-    echo "scripts/setup-sccache.sh: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY not set; enabling mold only" >&2
-    write_cargo_config 0
-    exit 0
-fi
-
 "$SCCACHE_BIN" --stop-server >/dev/null 2>&1 || true
 if SCCACHE_IDLE_TIMEOUT=0 \
     SCCACHE_BUCKET="$SCCACHE_BUCKET" \
@@ -79,10 +66,15 @@ if SCCACHE_IDLE_TIMEOUT=0 \
     SCCACHE_REGION="$SCCACHE_REGION" \
     SCCACHE_S3_KEY_PREFIX="$SCCACHE_S3_KEY_PREFIX" \
     "$SCCACHE_BIN" --start-server; then
-    write_cargo_config 1
-    echo "==> Configured ${CARGO_CONFIG} with mold + sccache (s3://${SCCACHE_BUCKET}/${SCCACHE_S3_KEY_PREFIX}/)"
+    mkdir -p "${HOME}/.cargo"
+    cat > "$CARGO_CONFIG" <<EOF
+${CONFIG_MARKER}
+[build]
+rustc-wrapper = "${SCCACHE_BIN}"
+EOF
+    echo "==> Configured ${CARGO_CONFIG} with sccache (s3://${SCCACHE_BUCKET}/${SCCACHE_S3_KEY_PREFIX}/)"
     "$SCCACHE_BIN" --show-stats | grep -E "Cache location|Version \(client\)"
 else
-    echo "scripts/setup-sccache.sh: sccache failed to connect to s3://${SCCACHE_BUCKET}; falling back to mold only" >&2
-    write_cargo_config 0
+    echo "scripts/setup-sccache.sh: sccache failed to connect to s3://${SCCACHE_BUCKET}; not enabling it" >&2
+    remove_cargo_config
 fi

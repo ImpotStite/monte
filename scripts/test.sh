@@ -15,6 +15,9 @@ if [[ "${MONTE_CARGO_PROFILE:-dev}" != "dev" ]]; then
     exit 1
 fi
 
+# Make room for the build; a failure here must not stop the tests.
+python3 scripts/prune_target.py --if-below 25 || true
+
 echo "==> Rust workspace tests"
 if command -v cargo-nextest >/dev/null 2>&1; then
     cargo nextest run --workspace --locked

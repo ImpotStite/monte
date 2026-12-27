@@ -47,6 +47,17 @@
   case instead, such as "a Quoter in `modify` mode on KURU2" rather than
   "strategy N".
 
+## Disk Space And Build Speed
+
+- Before a `cargo` build or test, run
+  `python3 scripts/prune_target.py --if-below 25`. When less than 25 GB is
+  free, it deletes superseded builds, which Cargo never does itself. Claude
+  Code does this through a hook, so skip it there.
+- Do not delete `target/debug/incremental` or set `CARGO_INCREMENTAL=0`
+  locally: rebuilding the tests after an edit then takes about 4x as long.
+- If space is still short, delete `target/release` before `target/debug`, unless
+  services run from this checkout: they use the binaries in `target/release`.
+
 ## Running Tests
 
 - Before opening a PR, run the full Rust and Python suites sequentially (never
