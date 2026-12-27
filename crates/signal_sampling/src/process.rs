@@ -893,7 +893,9 @@ impl SignalSamplingProcess {
         if tick.has_time_clock() {
             let notifications =
                 engine.on_time_clock(tick.timestamp_ns, &tick.time_clock_intervals_ns);
-            self.record_signal_notifications(&notifications);
+            if self.has_signal_lookaheads {
+                self.record_signal_notifications(&notifications);
+            }
             run_before_end_of_packet_sampling(engine, self);
             self.update_end_of_packet_samplers(&mut sampler_fired, engine);
         } else {
