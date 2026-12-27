@@ -2674,6 +2674,51 @@ fn a_filled_report_with_quantity_remaining_keeps_the_order_open() {
 }
 
 #[test]
+fn a_filled_report_states_what_traded_not_the_order_size() {
+    let (mut tracker, cid) = recovery_order();
+    let mut row = order_resp("V", &cid, "ACK", "BUY", 200., 2., false, None, 100.);
+    tracker.on_order_response(&row, 2).unwrap();
+    row.status = "FILLED".into();
+    for (trade, quantity, left) in [("T1", 0.5, 1.5), ("T2", 1.5, 0.)] {
+        (row.quantity, row.quantity_remaining) = (Some(quantity), Some(left));
+        assert!(tracker.on_order_response(&row, 3).unwrap().is_empty());
+        let mut fill = QfexFillResponse::from(&history_fill("BUY"));
+        (fill.trade_id, fill.quantity) = (trade.into(), quantity);
+        fill.remaining_quantity = Some(left);
+        let event = only_event(tracker.on_fill(&fill, 4).unwrap());
+        assert!(matches!(event, OrderEvent::Filled { left_book, .. } if left_book == (left == 0.)));
+    }
+    assert!(!tracker.has_open_orders());
+    assert_eq!(tracker.position_lots(), 2_000);
+
+    for (quantity, left) in [(2.5, Some(0.)), (0.5, None)] {
+        (row.quantity, row.quantity_remaining) = (Some(quantity), left);
+        assert!(tracker.on_order_response(&row, 5).is_err());
+    }
+}
+
+#[test]
+fn recovery_reads_a_filled_report_that_states_what_traded() {
+    let (mut tracker, cid) = recovery_order();
+    let mut recovery = Recovery::start(&tracker, RecoveryLimits::default()).unwrap();
+    recovery.episode.reply(Reply::Connected).unwrap();
+    let mut active = order_resp("V", &cid, "ACK", "BUY", 200., 2., false, None, 100.);
+    active.quantity_remaining = Some(1.5);
+    let frame = json!({"order_response":{"order_id":"V","client_order_id":cid,"status":"FILLED","quantity":0.5,"quantity_remaining":1.5}});
+    let events = recovery
+        .reconcile(
+            &mut tracker,
+            Some(vec![active]),
+            Some(vec![history_fill("BUY")]),
+            vec![frame.to_string()],
+            2,
+        )
+        .unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(tracker.has_open_orders());
+}
+
+#[test]
 fn a_filled_report_with_nothing_remaining_closes_the_order() {
     for left in [0., 1e-17] {
         let (mut tracker, cid) = recovery_order();
