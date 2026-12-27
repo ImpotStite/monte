@@ -840,6 +840,66 @@ fn usdm_book_ticker_and_fast_depth_arbitrate_and_survive_fast_gap() {
     );
 }
 
+/// The fast and canonical streams split updates at different ids, so a fast
+/// frame often starts before the canonical diff it follows. Only a frame that
+/// starts after the last update held is a gap.
+#[test]
+fn a_fast_depth_frame_overlapping_the_canonical_diff_is_applied() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    with_binance_vars(
+        &runtime,
+        "binance_fast_depth_overlap",
+        &[("perp", "BTCUSDT")],
+        ("ws://unused", "ws://unused"),
+        Some("perp"),
+        None,
+        &[("BINANCE_BOOK_STREAM", Some("diff"))],
+        |root| {
+            let config = runtime.block_on(Config::from_env()).unwrap();
+            let schema = Box::leak(Box::new(
+                Schema::parse_str(include_str!("../../schemas/binance_market_event.avsc")).unwrap(),
+            ));
+            let mut app = CategoryApp::from_config(config, schema)
+                .unwrap()
+                .pop()
+                .unwrap();
+            // The first diff asks for a REST snapshot on this runtime.
+            let _runtime = runtime.enter();
+            let send = |app: &mut CategoryApp, stream: &str, ids: [i64; 3], size: &str| {
+                let received = now_timestamp_ns().unwrap();
+                let ms = received / 1_000_000;
+                let [first, last, previous] = ids;
+                let message = json!({"stream": format!("btcusdt@{stream}"), "data": {
+                    "e": "depthUpdate", "E": ms, "T": ms, "s": "BTCUSDT",
+                    "U": first, "u": last, "pu": previous, "b": [["100.5", size]], "a": []
+                }});
+                app.handle_text(&message.to_string(), received).unwrap();
+            };
+            send(&mut app, "depth@100ms", [100, 105, 99], "1");
+            app.handle_depth_snapshot(SnapshotResult {
+                symbol: "BTCUSDT".to_string(),
+                snapshot: Ok(depth_snapshot::DepthSnapshot {
+                    last_update_id: 100,
+                    event_time_ms: None,
+                    transaction_time_ms: None,
+                    bids: vec![Level { price: 100.0, size: 5.0 }],
+                    asks: vec![Level { price: 101.0, size: 6.0 }],
+                }),
+            })
+            .unwrap();
+            // Overlaps 103 to 105, then one that continues it.
+            send(&mut app, "depth@0ms", [103, 108, 102], "2");
+            send(&mut app, "depth@0ms", [109, 110, 108], "3");
+            // 111 is missing, so this and the frame after it are dropped.
+            send(&mut app, "depth@0ms", [112, 113, 111], "9");
+            send(&mut app, "depth@0ms", [114, 115, 113], "9");
+            app.close_writers().unwrap();
+            let best_bid = replayed_best_bid(&root.join("market_data"), "BINANCE.BTCUSDTP");
+            assert_eq!(best_bid, (100.5, 3.0));
+        },
+    );
+}
+
 /// `@bookTicker` often shows a fill before its trade arrives, so the trade must
 /// not come off the book again.
 #[test]

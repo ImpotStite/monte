@@ -812,6 +812,7 @@ enum BinanceRootFieldOp {
     ReceivedTimestampNs,
     TimestampNs,
     SourceSequence(NullableKind),
+    PreviousFinalUpdateId(NullableKind),
     FastDepth(NullableKind),
     Payload,
     Skip(SkipOp),
@@ -871,6 +872,13 @@ impl BinancePlan {
                 "sourceSequence" => root_fields.push(BinanceRootFieldOp::SourceSequence(
                     compile_nullable(plan, *field_node, is_int_or_long)?,
                 )),
+                "previousFinalUpdateId" => {
+                    root_fields.push(BinanceRootFieldOp::PreviousFinalUpdateId(compile_nullable(
+                        plan,
+                        *field_node,
+                        is_int_or_long,
+                    )?))
+                }
                 "fastDepth" => root_fields.push(BinanceRootFieldOp::FastDepth(compile_nullable(
                     plan,
                     *field_node,
@@ -918,6 +926,7 @@ impl BinancePlan {
         let mut received_timestamp_ns = 0i64;
         let mut timestamp_ns = 0i64;
         let mut source_sequence = None;
+        let mut previous_final_update_id = None;
         let mut fast_depth = None;
         let mut payload = None;
         for op in &self.root_fields {
@@ -928,6 +937,9 @@ impl BinancePlan {
                 BinanceRootFieldOp::TimestampNs => timestamp_ns = read_long(input)?,
                 BinanceRootFieldOp::SourceSequence(kind) => {
                     source_sequence = read_nullable(*kind, input, read_long)?;
+                }
+                BinanceRootFieldOp::PreviousFinalUpdateId(kind) => {
+                    previous_final_update_id = read_nullable(*kind, input, read_long)?;
                 }
                 BinanceRootFieldOp::FastDepth(kind) => {
                     fast_depth = read_nullable(*kind, input, read_bool)?;
@@ -940,6 +952,7 @@ impl BinancePlan {
             received_timestamp_ns,
             timestamp_ns,
             source_sequence,
+            previous_final_update_id,
             fast_depth,
             payload: payload.expect("compiled schema has payload field"),
         })

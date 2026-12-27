@@ -10,9 +10,9 @@
 //!   became known, so they replay in one packet after the snapshot. Their own
 //!   `E` and `T` are kept. Diffs the snapshot already holds are not archived.
 //! - each canonical diff that continues the book, as an `L2Update` record.
-//! - on USD-M Futures with `BINANCE_USDM_FAST_DEPTH=true`, contiguous
-//!   `@depth@0ms` fast diffs are arbitrated ahead of `@depth@100ms` by update
-//!   ID (`u`/`pu`); any `@depth@0ms` gap or stall falls back seamlessly to
+//! - on USD-M Futures with `BINANCE_USDM_FAST_DEPTH=true`, `@depth@0ms`
+//!   fast diffs that continue or overlap the book are arbitrated ahead of
+//!   `@depth@100ms` by update ID (`u`/`pu`); any `@depth@0ms` gap or stall falls back seamlessly to
 //!   `@depth@100ms` without clearing the book or requesting a REST snapshot.
 //! - after a lost canonical diff, an empty `Snapshot` record: the book is
 //!   unknown until the next REST snapshot, and a consumer sees no prices rather
@@ -175,9 +175,12 @@ impl CategoryApp {
     }
 
     /// Arbitrate an unofficial USD-M `@depth@0ms` fast diff alongside canonical
-    /// `@depth@100ms`. Only strictly contiguous frames (`pu == expected_u`,
-    /// `u > expected_u`) are emitted; any gap or stall falls back seamlessly to
-    /// `@depth@100ms` without disturbing `BookSync` or requesting a REST snapshot.
+    /// `@depth@100ms`. A frame is emitted when it starts at or before the last
+    /// update held and ends after it (`pu <= expected_u < u`). The two streams
+    /// split updates at different ids, so frames often overlap a canonical diff;
+    /// sizes are absolute, so applying one again is safe. Any gap
+    /// (`pu > expected_u`) or stall falls back seamlessly to `@depth@100ms`
+    /// without disturbing `BookSync` or requesting a REST snapshot.
     pub(super) fn handle_fast_depth_diff(
         &mut self,
         symbol: String,
@@ -204,7 +207,7 @@ impl CategoryApp {
         if final_update_id <= expected_pu {
             return Ok(());
         }
-        if data.previous_final_update_id != Some(expected_pu) {
+        if data.previous_final_update_id.is_none_or(|pu| pu > expected_pu) {
             diff_book.fast_depth.broken = true;
             if let Some(gaps) = diff_book.fast_gap_log.record(received_timestamp_ns) {
                 eprintln!(

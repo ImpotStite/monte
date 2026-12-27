@@ -172,6 +172,7 @@ struct BinanceReplayEvent {
     timestamp_ns: i64,
     venue_timestamp_ns: Option<i64>,
     source_sequence: Option<i64>,
+    previous_final_update_id: Option<i64>,
     fast_depth: bool,
     kind: BinanceReplayEventKind,
 }
@@ -218,7 +219,13 @@ impl BinanceReplayEvent {
             (BinanceReplayEventKind::L2Update { changes }, Some(book_state)) => {
                 if self.fast_depth {
                     if let Some(u) = self.source_sequence {
-                        book_state.apply_fast_l2_update_replay(timestamp, instrument, u, &changes)
+                        book_state.apply_fast_l2_update_replay(
+                            timestamp,
+                            instrument,
+                            u,
+                            self.previous_final_update_id,
+                            &changes,
+                        )
                     } else {
                         Vec::new()
                     }
@@ -309,6 +316,8 @@ pub(super) struct ArchivedRecord {
     pub(super) timestamp_ns: i64,
     #[serde(default)]
     pub(super) source_sequence: Option<i64>,
+    #[serde(default)]
+    pub(super) previous_final_update_id: Option<i64>,
     #[serde(default)]
     pub(super) fast_depth: Option<bool>,
     pub(super) payload: ArchivedPayload,
@@ -447,6 +456,7 @@ fn to_event(record: &ArchivedRecord) -> BinanceReplayEvent {
         timestamp_ns,
         venue_timestamp_ns: super::venue_time(record.timestamp_ns, timestamp_ns),
         source_sequence: record.source_sequence,
+        previous_final_update_id: record.previous_final_update_id,
         fast_depth: record.fast_depth.unwrap_or(false),
         kind,
     }

@@ -899,7 +899,11 @@ impl MarketRuntime {
     fn append_fast_l2_event(&mut self, update_id: i64, event: BinanceEvent) -> Result<()> {
         let updates = match &event.payload {
             BinancePayload::L2Update { changes } => {
-                self.book_state.apply_fast_l2_update_live(update_id, changes)
+                self.book_state.apply_fast_l2_update_live(
+                    update_id,
+                    event.previous_final_update_id,
+                    changes,
+                )
             }
             _ => Vec::new(),
         };
@@ -1897,6 +1901,93 @@ mod tests {
         );
         // Before any snapshot, replay starts where it was asked to.
         assert_eq!(times(load(segment + 5 * SECOND, false))[..2], [10, 20]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A minute image holds only the canonical book, so a replay seeded from it
+    /// lacks the fast diffs the recorder had already applied. It must wait for
+    /// the canonical stream rather than apply the fast diffs that follow.
+    #[test]
+    fn a_replay_seeded_behind_the_fast_stream_waits_for_canonical_depth() {
+        const SECOND: i64 = 1_000_000_000;
+        let segment = 1_792_972_800 * SECOND;
+        let root = std::env::temp_dir().join(format!(
+            "binance-seed-fast-{}-{}",
+            std::process::id(),
+            now_timestamp_ns().unwrap()
+        ));
+        let book = |second: i64| {
+            let level = |price, size| Level { price, size };
+            let mut event = event_at(
+                segment + second * SECOND,
+                BinancePayload::Snapshot {
+                    bids: vec![level(100.0, 5.0), level(99.0, 1.0)],
+                    asks: vec![level(101.0, 6.0)],
+                },
+            );
+            event.source_sequence = Some(105);
+            event
+        };
+        let diff = |second: i64, fast: bool, pu: i64, u: i64, bids: &[(f64, f64)]| {
+            let changes = bids
+                .iter()
+                .map(|&(price, size)| LevelChange { side: Side::Buy, price, size })
+                .collect();
+            let mut event =
+                event_at(segment + second * SECOND, BinancePayload::L2Update { changes });
+            event.source_sequence = Some(u);
+            event.previous_final_update_id = Some(pu);
+            event.fast_depth = fast;
+            event
+        };
+        write_segment(
+            &root,
+            segment,
+            segment + 900 * SECOND,
+            vec![
+                book(10),
+                // The fast stream removes 100 before the image at 20 s is written.
+                diff(15, true, 105, 110, &[(100.0, 0.0)]),
+                book(20),
+                diff(31, true, 110, 112, &[(99.0, 2.0)]),
+                // Ends on the same id as the last fast diff.
+                diff(32, false, 105, 112, &[(100.0, 0.0), (99.0, 2.0)]),
+                // The fast stream continues from there.
+                diff(33, true, 112, 114, &[(99.0, 3.0)]),
+            ],
+        );
+        let instrument = monte_core::InstrumentId::from("BINANCE.MONUSDTP");
+        let best_bid = |start: i64, end: i64| {
+            let mut engine = monte_engine::MarketDataEngine::from_signal_configs(
+                &[],
+                vec![instrument.clone()],
+                &monte_signals::SignalRegistry::new(),
+            )
+            .unwrap();
+            let packets = crate::replay::load_binance_test_packets(
+                &root,
+                &instrument,
+                (segment + start * SECOND) as u64,
+                (segment + end * SECOND) as u64,
+                false,
+            )
+            .unwrap();
+            for update in packets.into_iter().flat_map(|packet| packet.into_updates()) {
+                engine.on_update(update);
+            }
+            let bid = engine.feeds[&instrument].best_bid().unwrap();
+            (bid.price, bid.quantity)
+        };
+
+        // Seeded at 20 s: the image until canonical depth catches up at 32 s,
+        // then fast diffs apply again.
+        assert_eq!(best_bid(25, 32), (100.0, 5.0));
+        assert_eq!(best_bid(25, 33), (99.0, 2.0));
+        assert_eq!(best_bid(25, 34), (99.0, 3.0));
+        // Seeded at 10 s, a replay sees every fast diff and never waits.
+        assert_eq!(best_bid(12, 31), (99.0, 1.0));
+        assert_eq!(best_bid(12, 32), (99.0, 2.0));
+        assert_eq!(best_bid(12, 34), (99.0, 3.0));
         fs::remove_dir_all(&root).unwrap();
     }
 }
