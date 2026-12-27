@@ -47,5 +47,10 @@ monte-post-trade.workspace = true
 monte-simulator.workspace = true
 monte-strategy.workspace = true
 
+# Cargo builds examples without running their tests unless told to.
+[[example]]
+name = "queue_calibration"
+test = true
+
 [lints]
 workspace = true

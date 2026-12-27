@@ -8,6 +8,7 @@ enabling a new one; the model itself is in [Level Venues](level-venues.md).
 
 - [Summary](#summary)
 - [How trades were matched](#how-trades-were-matched)
+- [Queue position calibration](#queue-position-calibration)
 - [Per venue](#per-venue)
 - [Enabling another venue](#enabling-another-venue)
 
@@ -86,6 +87,106 @@ We tried windows from 0 to 300 ms in 5 ms steps, counting two cases equally:
 
 The second count estimates the risk of treating a cancel as a fill.
 These counts measure timing, not realized order fills or PnL.
+
+## Queue position calibration
+
+To measure how accurately Monte's level-venue cancellation models (`power`
+across exponents and `risk_averse`) track real queue position, run the
+calibration example on any order-by-order archive:
+
+```sh
+cargo run -p monte-market-data --example queue_calibration -- \
+    --market-data-root tests/fixtures/market_data \
+    --instrument KURU2.MONUSDC \
+    --start-ns 1796395500000000000 \
+    --end-ns 1796397300000000000
+```
+
+The tool places hypothetical orders, called probes, at the back of the best
+levels on both sides every `--every` seconds (default `2`). It follows each one
+in the real order-by-order book and through Monte's own `LevelQueueEstimate`,
+which sees only level totals and trades. Results come in three modes:
+
+- **Per packet** (`--batch-ms 0`): the models see each packet's final totals.
+- **Batched** (`--batch-ms`, default `0` and `100`): they see totals at most
+  that often, and a probe starts from the total last published, less the
+  trades since.
+- **`--per-event`**: they see every order event. No level feed gives this; it
+  shows how much error comes from changes that cancel out within a packet.
+
+**Queue error** is measured on **usable orders**: probes no trade has filled,
+that saw at least one cancel and still have real quantity both ahead and behind.
+It is a share of the quantity at the price when the probe joined.
+
+**Fill outcomes** cover all probes. A fill is `caught` when the model and the
+real queue agree, `false` when only the model fills, and `missed` when only the
+real queue does. Two cases are kept apart:
+
+- **Crossed by the book first.** An opposite order came to rest at or through
+  the probe's price. A real order there might have traded with it, or the
+  venue might have refused it as post-only. The probe counts as it stood then.
+- **Left out.** A trade hit an order missing from the recorded book, so nobody
+  can say whether it was ahead of the probe, and no later trade settled it. The
+  tool prints how many.
+
+The archive needs a book snapshot at or before the start; without one the tool
+stops with an error. It does not model KURU2
+[passive bands](../../venues/market-data/kuru2.md#book), and these fixtures
+contain none.
+
+### Reproducible KURU2 fixture results
+
+#### December 2026 (`2026-12-04`, 30.0 min)
+
+`4,252` packets, `60,896` order events, `82` trades and `30,399` cancels.
+
+**10 s hold (`5,370` probes, `86` filled by trades, `207` crossed first, `112`
+usable):**
+
+| Model | Per packet avg error (bias) | 100 ms batched avg error (bias) | Per packet fills (`caught / false / missed`) | Batched fills |
+| --- | ---: | ---: | ---: | ---: |
+| `power, exponent 1` | 9.2% (-9.2%) | 9.2% (-9.2%) | 85 / 0 / 1 | 85 / 3 / 1 |
+| `power, exponent 2` (default) | 0.9% (-0.9%) | 0.9% (-0.9%) | 85 / 0 / 1 | 85 / 3 / 1 |
+| `power, exponent 3` | 0.1% (-0.1%) | 0.1% (-0.1%) | 85 / 0 / 1 | 85 / 3 / 1 |
+| `risk_averse` | 0.0% (+0.0%) | 0.0% (+0.0%) | 85 / 0 / 1 | 85 / 3 / 1 |
+
+- The default's error exceeds that of `risk_averse` by `+0.5%` to `+1.3%` (90%
+  block bootstrap, block length `max(60 s, hold)`), but every model fills the
+  same probes.
+- With `--per-event`, every model's error is `0.1%` or less. Fills match the
+  per packet column.
+- No probe was usable at `60 s`. Trades filled `293` of `5,220`; per packet,
+  every model caught `292`, missed `1` and had no false fills.
+
+#### October 2026 (`2026-10-19`, 15.0 min)
+
+```sh
+cargo run -p monte-market-data --example queue_calibration -- \
+    --market-data-root tests/fixtures/market_data \
+    --instrument KURU2.MONUSDC \
+    --start-ns 1792421100000000000 \
+    --end-ns 1792422000000000000 \
+    --batch-ms 0 \
+    --per-event
+```
+
+Read this one as an illustration, not a measurement: its `44` usable orders
+overlap and span too few separate periods for a confidence interval.
+
+It shows what no level model can see. A cancel and a same-size requote inside
+one packet leave the level's total unchanged, though the queue moved. This
+fixture has whole-second timestamps, so `98` of its `485` packets hold two or
+three blocks and much of its activity cancels out this way.
+
+**10 s hold (`2,670` probes, `128` filled by trades, `164` crossed first, `44`
+usable):**
+
+| Model | Per packet avg error (bias) | Per packet fills (`caught / false / missed`) | Per-event avg error (bias) | Per-event fills |
+| --- | ---: | ---: | ---: | ---: |
+| `power, exponent 1` | 21.0% (+21.0%) | 104 / 0 / 24 | 0.7% (+0.3%) | 125 / 0 / 3 |
+| `power, exponent 2` (default) | 21.5% (+21.5%) | 104 / 0 / 24 | 0.8% (+0.7%) | 125 / 0 / 3 |
+| `power, exponent 3` | 21.6% (+21.6%) | 104 / 0 / 24 | 0.8% (+0.8%) | 125 / 0 / 3 |
+| `risk_averse` | 21.6% (+21.6%) | 104 / 0 / 24 | 0.8% (+0.8%) | 125 / 0 / 3 |
 
 ## Per venue
 
