@@ -590,6 +590,25 @@ class SignalSamplingSpecTests(unittest.TestCase):
             BollingerBand(*inputs, "percent_b").id, BollingerBand(*inputs, "upper").id
         )
 
+    def test_bollinger_band_min_std_is_optional(self) -> None:
+        inputs = (Midpoint("COINBASE.MONUSD"), TimeClock(1), Constant(20.0), Constant(2.0))
+        default = BollingerBand(*inputs, "percent_b")
+        self.assertIsNone(default.min_std)
+        self.assertNotIn("min_std", default.params)
+        self.assertNotIn("min_std", default._readable_str())
+        self.assertEqual(default.id, BollingerBand(*inputs, "percent_b", min_std=None).id)
+
+        floor = Midpoint("BINANCE.MONUSDTP")
+        floored = BollingerBand(*inputs, "percent_b", min_std=floor)
+        self.assertIs(floored.min_std, floor)
+        self.assertNotEqual(default.id, floored.id)
+        self.assertIn("min_std=", floored._readable_str())
+        self.assertEqual(
+            floored.required_instruments, {"COINBASE.MONUSD", "BINANCE.MONUSDTP"}
+        )
+        with self.assertRaisesRegex(TypeError, "min_std"):
+            BollingerBand(*inputs, "percent_b", min_std=1.0)
+
     def test_signal_id_is_deterministic_for_same_params(self) -> None:
         first = Signal(
             name="PriceForSize",

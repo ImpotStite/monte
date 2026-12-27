@@ -111,6 +111,47 @@ class BollingerBandSignalSamplingTests(unittest.TestCase):
         # The window has breakouts, so the sampler and `percent_b` both matter.
         self.assertGreater(breakouts, 0)
 
+    def test_min_std_floors_band_width_and_keeps_percent_b_valid(self):
+        floor = Constant(10.0)
+        floored = {
+            output: BollingerBand(MIDPOINT_TICKS, CLOCK, LENGTH, NUM_STD, output, min_std=floor)
+            for output in ("middle", "upper", "lower", "percent_b")
+        }
+        # Distinct IDs from unfloored bands, and min_std=None matches omitted default.
+        self.assertNotEqual(floored["percent_b"].id, BANDS["percent_b"].id)
+        self.assertEqual(
+            BollingerBand(MIDPOINT_TICKS, CLOCK, LENGTH, NUM_STD, "percent_b", min_std=None).id,
+            BANDS["percent_b"].id,
+        )
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / "floored.csv"
+            fields = [MIDPOINT_TICKS, *floored.values()]
+            spec = SignalSamplingSpec(
+                signals=fields,
+                output_signals=fields,
+                samplers=[ClockSampler(interval_ms=2000)],
+                start_ts="2026-06-23T09:00:00 GMT",
+                end_ts="2026-06-23T09:05:00 GMT",
+                output_path=str(output),
+                output_format="csv",
+            )
+            SignalSampling.run(spec, env={"MARKET_DATA_ROOT": FIXTURES / "market_data"})
+            with output.open() as handle:
+                rows = list(csv.DictReader(handle))
+        self.assertGreaterEqual(len(rows), 100)
+        checked = 0
+        for row in rows:
+            mid = row[floored["middle"].id]
+            if mid in ("", "nan"):
+                continue
+            upper = float(row[floored["upper"].id])
+            lower = float(row[floored["lower"].id])
+            pct_b = float(row[floored["percent_b"].id])
+            self.assertGreaterEqual(upper - lower, 40.0 - 1e-6)
+            self.assertTrue(math.isfinite(pct_b))
+            checked += 1
+        self.assertGreaterEqual(checked, 100)
+
 
 if __name__ == "__main__":
     unittest.main()

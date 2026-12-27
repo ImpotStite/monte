@@ -716,9 +716,9 @@ class BollingerBand(Signal):
 
     Samples ``input`` exactly when ``EMA(input, clock, length)`` would, so
     ``output="middle"`` equals that EMA. ``upper`` and ``lower`` are the middle
-    plus and minus ``num_std`` exponentially weighted standard deviations, and
-    ``percent_b`` places the last sampled input within the band (0 at
-    ``lower``, 1 at ``upper``).
+    plus and minus ``num_std`` standard deviations (floored at ``min_std`` when
+    provided), and ``percent_b`` places the last sampled input within the band
+    (0 at ``lower``, 1 at ``upper``).
     """
 
     def __init__(
@@ -728,11 +728,13 @@ class BollingerBand(Signal):
         length: Signal,
         num_std: Signal,
         output: str,
+        min_std: Signal | None = None,
     ) -> None:
         _require_signal("input", input)
         _require_signal("clock", clock)
         _require_signal("length", length)
         _require_signal("num_std", num_std)
+        _require_optional_signal("min_std", min_std)
         if output not in _BOLLINGER_BAND_OUTPUTS:
             raise ValueError(
                 "output must be 'middle', 'upper', 'lower', or 'percent_b'"
@@ -745,6 +747,8 @@ class BollingerBand(Signal):
                 "length": length,
                 "num_std": num_std,
                 "output": output,
+                # Omit the default to preserve existing Signal IDs.
+                **({} if min_std is None else {"min_std": min_std}),
             },
         )
 
@@ -765,27 +769,28 @@ class BollingerBand(Signal):
         return self.params["num_std"]
 
     @property
+    def min_std(self) -> Signal | None:
+        return self.params.get("min_std")
+
+    @property
     def output(self) -> str:
         return str(self.params["output"])
 
     def _readable_str(self) -> str:
-        return (
+        label = (
             f"BollingerBand.{self.output}("
             f"input={_readable_ref(self.input)}, "
             f"length={_readable_ref(self.length)}, "
             f"num_std={_readable_ref(self.num_std)}, "
             f"clock={_readable_ref(self.clock)}"
-            ")"
         )
+        if self.min_std is not None:
+            label += f", min_std={_readable_ref(self.min_std)}"
+        return f"{label})"
 
     @property
     def required_instruments(self) -> set[str]:
-        return set.union(
-            *[
-                signal.required_instruments
-                for signal in [self.input, self.clock, self.length, self.num_std]
-            ]
-        )
+        return _find_instruments(self.params)
 
 
 @dataclass(frozen=True)

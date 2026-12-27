@@ -62,6 +62,7 @@ class SignalDependencyTests(unittest.TestCase):
             EWCovariance(price, weight, clock),
             WeightedEMA(price, weight, clock, length),
             BollingerBand(price, clock, length, weight, "upper"),
+            BollingerBand(price, clock, length, weight, "percent_b", min_std=weight),
             RollingRank(price, clock, 20),
             VolumeClockedEMA(price, weight, length),
             ImpliedApy(price, expiry_s=1_900_000_000),
