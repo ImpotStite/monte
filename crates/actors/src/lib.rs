@@ -2185,6 +2185,25 @@ mod tests {
     }
 
     #[test]
+    fn quoter_levels_are_venue_prices_when_the_spacing_has_no_whole_inverse() {
+        let quoter = sample_quoter().with_levels(3, Some(0.03));
+        let mut context = ctx(0.0, StrategyMode::Normal, true, vec![]);
+        context.fair_value.value = SignalValue::Number(90.14);
+
+        assert_eq!(
+            quoter.on_signal_update(&context),
+            vec![
+                submit_limit(Side::Buy, 90.12),
+                submit_limit(Side::Buy, 90.09),
+                submit_limit(Side::Buy, 90.06),
+                submit_limit(Side::Sell, 90.18),
+                submit_limit(Side::Sell, 90.21),
+                submit_limit(Side::Sell, 90.24),
+            ]
+        );
+    }
+
+    #[test]
     fn quoter_levels_move_outward_by_canceling_the_innermost_order() {
         let quoter = sample_quoter().with_levels(3, Some(0.05));
         let buys = level_orders(Side::Buy, &[1999.0, 1998.0, 1997.0]);

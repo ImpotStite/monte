@@ -261,15 +261,23 @@ pub(crate) fn snap_to_grid_index(price: f64, spacing: f64, round: fn(f64) -> f64
 }
 
 /// Converts a whole grid index `ticks` back to a price on `spacing`, dividing
-/// by the whole-number inverse when `1 / spacing` is an integer so `9999`
-/// ticks of `0.01` is `99.99` rather than `99.99000000000001`.
+/// by a whole number so `9999` ticks of `0.01` is `99.99` rather than
+/// `99.99000000000001`, and `3004` of `0.03` is `90.12` rather than
+/// `90.11999999999999`.
 pub(crate) fn grid_index_to_price(ticks: f64, spacing: f64) -> f64 {
     let per_unit = (1.0 / spacing).round();
     if per_unit >= 1.0 && (per_unit * spacing - 1.0).abs() <= 1e-12 {
-        ticks / per_unit
-    } else {
-        ticks * spacing
+        return ticks / per_unit;
     }
+    let mut scale = 1.0;
+    while scale <= 1e15 {
+        let steps = (spacing * scale).round();
+        if steps >= 1.0 && (spacing * scale - steps).abs() <= 1e-12 * steps {
+            return ticks * steps / scale;
+        }
+        scale *= 10.0;
+    }
+    ticks * spacing
 }
 
 /// `price` rounded onto the tick by `round`, snapping a price already on the
