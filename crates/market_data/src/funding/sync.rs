@@ -8,6 +8,7 @@ use monte_venues::{
     hellotrade::{self, HelloTradeNetwork},
     hyperliquid, kalshi, kucoin, lighter, okx, qfex, travix,
 };
+mod forward_fill;
 mod history;
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -487,18 +488,6 @@ fn uncovered_days(
     Ok(gaps)
 }
 
-// QFEX emits hourly buckets with the preceding observation carried
-// forward, including across outages. An unchanged nonzero rate could
-// charge a position repeatedly. Withhold the ambiguous day even though
-// the rate could also have rounded to the same value twice.
-fn withhold_forward_fills(rows: &[Settlement], gaps: &mut BTreeSet<u64>) {
-    for pair in rows.windows(2) {
-        if pair[0].funding_rate != 0. && pair[0].funding_rate == pair[1].funding_rate {
-            gaps.insert(pair[1].timestamp_ns / DAY * DAY);
-        }
-    }
-}
-
 fn publish(
     dir: &Path,
     definition: &Value,
@@ -661,7 +650,11 @@ impl Job {
                 uncovered_days(fixed_hours, &rows, day, until)?
             };
             if market.venue == "QFEX" {
-                withhold_forward_fills(&rows, &mut gaps);
+                let has_rate = |hour| async move {
+                    let rows = market.history(&self.http, &Value::Null, hour, hour + HOUR);
+                    Ok(!rows.await?.is_empty())
+                };
+                gaps.extend(forward_fill::carried_days(&rows, day, to, has_rate).await?);
             }
             // A rolling history limit can cut through the first UTC day.
             // Do not attest coverage of the hours preceding the first rate.

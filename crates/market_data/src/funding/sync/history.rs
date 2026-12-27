@@ -656,22 +656,6 @@ mod tests {
     }
 
     #[test]
-    fn qfex_missing_hours_must_not_repeat_a_payment() {
-        let rows = [0., 0., 0.0001, 0.0001, -0.0001]
-            .into_iter()
-            .enumerate()
-            .map(|(i, rate)| Settlement {
-                timestamp_ns: DAY + (21 + i as u64) * HOUR,
-                funding_rate: rate,
-                reference_price: None,
-            })
-            .collect::<Vec<_>>();
-        let mut gaps = BTreeSet::new();
-        withhold_forward_fills(&rows, &mut gaps);
-        assert_eq!(gaps, BTreeSet::from([2 * DAY]));
-    }
-
-    #[test]
     fn backward_page_bounds_use_venue_units() -> Result<()> {
         let http = Client::new();
         for (venue, id, expected) in [

@@ -388,10 +388,11 @@ days after the exchange stops serving them. When a rolling history starts
 partway through a UTC day, the initial day may be withheld.
 
 [QFEX history](https://docs.qfex.com/api-reference/rest/2026-10-29/market-data/funding-historic)
-can carry a previous rate forward through missing hours. The collector
-withholds a day if a nonzero hourly rate repeats from the preceding hour.
-This can reject legitimate repeated rates. A run of zero rates has no
-cash flow. The archive cannot distinguish all missing observations.
+can carry a previous rate forward through missing hours. It also rounds
+rates, so real ones often repeat. When a nonzero rate repeats, the collector
+requests that hour alone. QFEX then returns nothing if it has no rate for the
+hour, and the collector withholds the day. A run of zero rates has no cash
+flow, so missing hours within one are not detected.
 
 The collector withholds days with missing or overdue settlements. For Kalshi
 it uses the market asset class. Crypto settles every eight hours and other
