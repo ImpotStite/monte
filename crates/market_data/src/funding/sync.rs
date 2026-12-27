@@ -14,9 +14,9 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, env, fs, time::Duration};
 
 const MS: u64 = 1_000_000;
-// How long after a regular Binance settlement a stock's dividend may settle.
-// A closer or later row is more likely a repeated settlement.
-const BINANCE_DIVIDEND_DELAY: std::ops::RangeInclusive<u64> = 250 * MS..=10 * SECOND;
+// How far apart a stock's dividend and the regular Binance settlement may be.
+// They were 1 to 11 ms apart through June 2026 and about a second since.
+const BINANCE_DIVIDEND_MAX_DELAY: u64 = 10 * SECOND;
 
 #[derive(Debug, Deserialize)]
 struct Market {
@@ -608,11 +608,13 @@ impl Job {
             }
             let mut scheduled = rows.clone();
             if market.venue == "BINANCE" {
-                // A stock's dividend is a second settlement about a second
-                // after a regular one. It is not part of the schedule.
+                // A stock's dividend settles next to a regular payment and is
+                // not part of the schedule. A second row with the same rate is
+                // more likely a repeated settlement.
                 scheduled.dedup_by(|next, kept| {
                     let delay = next.timestamp_ns.saturating_sub(kept.timestamp_ns);
-                    BINANCE_DIVIDEND_DELAY.contains(&delay)
+                    delay <= BINANCE_DIVIDEND_MAX_DELAY
+                        && next.funding_rate != kept.funding_rate
                 });
             }
             let mut gaps = uncovered_days(fixed_hours, &scheduled, day, until)?;
@@ -991,23 +993,33 @@ mod tests {
             read(&day, "BINANCE.AAPLUSDTP", 2 * DAY, 3 * DAY)?,
             rows[3..7]
         );
-        // Only a row 250 ms to 10 s after the regular one can be a dividend.
-        // Any other second row is still an error.
-        for (delay_ms, accepted) in [
-            (0, false),
-            (2, false),
-            (249, false),
-            (250, true),
-            (10_000, true),
-            (10_001, false),
-            (20 * 60 * 1000, false),
+        // Only a row with another rate up to 10 s after the first can be a
+        // dividend. Any other second row is still an error, and an archive
+        // cannot hold two rows at one timestamp.
+        let dividend = -0.00239112;
+        for (delay_ms, rate, accepted) in [
+            (0, dividend, false),
+            (1, dividend, true),
+            (8, dividend, true),
+            (1001, dividend, true),
+            (10_000, dividend, true),
+            (10_001, dividend, false),
+            (20 * 60 * 1000, dividend, false),
+            (0, rows[0].funding_rate, false),
+            (8, rows[0].funding_rate, false),
+            (1001, rows[0].funding_rate, false),
         ] {
             let mut repeated = rows.to_vec();
             let mut second = rows[0].clone();
             second.timestamp_ns += delay_ms * MS;
+            second.funding_rate = rate;
             repeated.insert(1, second);
-            let result = sync(&format!("DELAY{delay_ms}"), repeated).await;
-            assert_eq!(result.is_ok(), accepted, "{delay_ms} ms: {result:?}");
+            let result = sync(&format!("DELAY{delay_ms}_{rate}"), repeated).await;
+            assert_eq!(
+                result.is_ok(),
+                accepted,
+                "{delay_ms} ms at {rate}: {result:?}"
+            );
         }
         fs::remove_dir_all(root)?;
         Ok(())
