@@ -2,7 +2,7 @@
 use super::{REST, signing::Fields};
 use crate::{signing::hmac, wallet_balances::WalletBalance, worker::now_timestamp_ns};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use reqwest::{Client, Request};
+use reqwest::{Client, Request, StatusCode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::Sha256;
 use std::time::Duration;
@@ -168,18 +168,22 @@ impl Rest {
             .header("X-edgeX-Timestamp", ts)
     }
     pub async fn execute<T: DeserializeOwned>(&self, request: Request) -> Result<Reply<T>, String> {
+        let create = request.url().path().ends_with("/createOrder");
         let response = self
             .http
             .execute(request)
             .await
             .map_err(|e| e.to_string())?;
-        if !response.status().is_success() {
-            return Err(format!("EdgeX HTTP {}", response.status()));
+        let status = response.status();
+        // A refused create is a 400 whose body names the reason in `code`.
+        let refused = create && status == StatusCode::BAD_REQUEST;
+        if !status.is_success() && !refused {
+            return Err(format!("EdgeX HTTP {status}"));
         }
         response
             .json()
             .await
-            .map_err(|e| format!("invalid EdgeX response: {e}"))
+            .map_err(|e| format!("invalid EdgeX response, HTTP {status}: {e}"))
     }
     pub async fn get<T: DeserializeOwned>(
         &self,

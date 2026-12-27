@@ -77,8 +77,8 @@ On shutdown, the strategy waits up to `shutdown_grace_secs` for cancels. Allow a
 | Failure | Handling | Action |
 | --- | --- | --- |
 | Off-grid price, invalid size or post-only IOC | Local reject | Report the specific validation error before sending |
-| Recognized create refusal | Venue reject | Classify the reply, including `POST_ONLY_WOULD_CROSS` and `RATE_LIMITED` |
-| HTTP error, including HTTP 429, transport loss or ambiguous create | Fatal | Stop trading and attempt a verified sweep. Never resubmit an uncertain create |
+| Recognized create refusal, also in an HTTP 400 | Venue reject | Classify the code: a post-only cross, a rate limit, a price outside the band, too little balance or margin, a position or order limit, a closed market |
+| Any other HTTP error, including HTTP 429, transport loss or ambiguous create | Fatal | Stop trading and attempt a verified sweep. Never resubmit an uncertain create |
 | Incomplete status, stale or disjoint fill history, unknown fill or forced close | Fatal | Stop and sweep the contract |
 | Position mismatch on three consecutive polls | Fatal | Stop and reconcile the account before restarting |
 | Order still open more than five seconds after a successful cancel request | Fatal | Stop and attempt contract cancel-all |

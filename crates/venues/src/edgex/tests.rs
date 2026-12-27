@@ -61,7 +61,9 @@ enum Scenario {
     Stale,
     MissingPartials,
     CancelTimeout,
+    CancelRefused,
     Cancel,
+    Refused(&'static str, &'static str),
 }
 fn fake(scenario: Scenario) -> (rest::Rest, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -196,6 +198,9 @@ fn fake(scenario: Scenario) -> (rest::Rest, Arc<AtomicUsize>) {
                             if scenario == Scenario::Gateway {
                                 status = "504 Gateway Timeout";
                                 json!(null)
+                            } else if let Scenario::Refused(http, _) = scenario {
+                                status = http;
+                                json!(null)
                             } else {
                                 json!({"orderId":"3"})
                             }
@@ -208,6 +213,9 @@ fn fake(scenario: Scenario) -> (rest::Rest, Arc<AtomicUsize>) {
                         state.canceled = true;
                         if scenario == Scenario::CancelTimeout {
                             status = "504 Gateway Timeout";
+                        }
+                        if scenario == Scenario::CancelRefused {
+                            status = "400 Bad Request";
                         }
                         json!({})
                     } else if first.contains("getOrderById")
@@ -227,7 +235,9 @@ fn fake(scenario: Scenario) -> (rest::Rest, Arc<AtomicUsize>) {
                     } else if first.contains("getOrderById") && scenario == Scenario::Stale {
                         state.filled = true;
                         json!([{"id":"3","contractId":"30000001","status":"PARTIALLY_FILLED","cumFillSize":"0.001","updatedTime":"1700000000001"}])
-                    } else if first.contains("getOrderById") && scenario == Scenario::Cancel {
+                    } else if first.contains("getOrderById")
+                        && matches!(scenario, Scenario::Cancel | Scenario::CancelRefused)
+                    {
                         json!([{"id":"3","contractId":"30000001","status":if state.canceled{"CANCELED"}else{"OPEN"},"cumFillSize":"0","updatedTime":"1700000000001"}])
                     } else if first.contains("getOrderById") {
                         state.filled = true;
@@ -245,6 +255,11 @@ fn fake(scenario: Scenario) -> (rest::Rest, Arc<AtomicUsize>) {
                     };
                     if status.starts_with("504") {
                         json!({"code":"TIMEOUT"})
+                    } else if scenario == Scenario::CancelRefused && status.starts_with("400") {
+                        json!({"code":"INVALID_PARAMETER"})
+                    } else if let (true, Scenario::Refused(_, code)) = (data.is_null(), scenario) {
+                        // Words that name other reasons must not change the class.
+                        json!({"code":code,"data":null,"msg":"post only order size over rate limit","errorParam":{}})
                     } else if data.is_null() {
                         json!({"code":"POST_ONLY_WOULD_CROSS"})
                     } else {
@@ -368,6 +383,56 @@ fn submit(id: &str, price: f64) -> SubmitOrderRequest {
     }
 }
 #[test]
+fn refused_creates_keep_trading_and_unknown_codes_stop() {
+    for (http, code, reason) in [
+        ("400 Bad Request", "INSUFFICIENT_BALANCE", "venue_error"),
+        (
+            "400 Bad Request",
+            "ORDER_LEAD_TO_POSITION_EXCEED_MAX_SIZE",
+            "venue_error",
+        ),
+        (
+            "400 Bad Request",
+            "ORDER_LIMIT_PRICE_EXCEED_MAX_BUY_PRICE",
+            "venue_error",
+        ),
+        (
+            "400 Bad Request",
+            "MARKET_CLOSED_PRICE_OUT_OF_RANGE",
+            "venue_error",
+        ),
+        ("400 Bad Request", "INVALID_PRICE", "invalid_price"),
+        ("200 OK", "CREATE_ORDER_RATE_LIMIT_EXCEED", "rate_limited"),
+    ] {
+        let (rest, _) = fake(Scenario::Refused(http, code));
+        let (mut venue, _) = live::start(rest, "11".repeat(32), 0.1).unwrap();
+        venue.submit(submit("refused", 45000.)).unwrap();
+        let mut events = vec![];
+        for _ in 0..100 {
+            events.extend(venue.poll());
+            if !events.is_empty() {
+                break;
+            }
+            venue.check_health().unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            matches!(&events[..], [OrderEvent::Rejected { reason: r, .. }] if r.code() == reason),
+            "{code}: {events:?}"
+        );
+        venue.verify_shutdown().unwrap();
+    }
+    let (rest, _) = fake(Scenario::Refused(
+        "400 Bad Request",
+        "ORDER_IDEMPOTENT_DATA_CONFLICT",
+    ));
+    let (mut venue, _) = live::start(rest, "11".repeat(32), 0.1).unwrap();
+    venue.submit(submit("conflict", 45000.)).unwrap();
+    let err = wait_for_fault(&mut venue);
+    assert!(err.contains("ORDER_IDEMPOTENT_DATA_CONFLICT"), "{err}");
+}
+
+#[test]
 fn ambiguous_write_stops_and_sweeps_without_resubmitting() {
     let (rest, n) = fake(Scenario::Lost);
     let (mut venue, _) = live::start(rest, "11".repeat(32), 0.1).unwrap();
@@ -440,6 +505,26 @@ fn missing_offsetting_partial_fills_stop_trading_even_when_position_matches() {
         venue.submit(order).unwrap();
     }
     assert!(wait_for_fault(&mut venue).contains("fills missing from history"));
+}
+
+#[test]
+fn a_refused_cancel_stops() {
+    let (rest, _) = fake(Scenario::CancelRefused);
+    let (mut venue, _) = live::start(rest, "11".repeat(32), 0.1).unwrap();
+    let order = submit("cancel", 45000.);
+    venue.submit(order.clone()).unwrap();
+    wait_for_timings(&mut venue, 1);
+    venue
+        .cancel(monte_execution::CancelOrderRequest {
+            internal_order_id: order.internal_order_id,
+            actor_id: order.actor_id,
+            instrument: order.instrument,
+            side: order.side,
+            timestamp: 0,
+            venue_order_id: Some("3".into()),
+        })
+        .unwrap();
+    assert!(wait_for_fault(&mut venue).contains("400"));
 }
 
 #[test]
