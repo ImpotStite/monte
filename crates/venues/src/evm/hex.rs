@@ -6,6 +6,7 @@
 //! otherwise be printed nearly whole.
 
 use super::EvmError;
+use zeroize::Zeroizing;
 
 /// The digits after an optional `0x`/`0X` prefix.
 pub fn hex_body(value: &str) -> &str {
@@ -52,8 +53,10 @@ pub fn decode_hex_data(value: &str) -> Result<Vec<u8>, EvmError> {
 }
 
 /// [`decode_hex_data`] for secret input, such as a private key: an error
-/// gives the problem and the length, never any of the input.
-pub(crate) fn decode_secret_hex(value: &str) -> Result<Vec<u8>, EvmError> {
+/// gives the problem and the length, never any of the input. The bytes are
+/// erased on drop, and decoded in place: `hex::decode` grows its buffer, which
+/// would leave part of the secret in the memory it frees.
+pub(crate) fn decode_secret_hex(value: &str) -> Result<Zeroizing<Vec<u8>>, EvmError> {
     let body = hex_body(value);
     if !body.len().is_multiple_of(2) {
         return Err(EvmError::new(format!(
@@ -61,7 +64,8 @@ pub(crate) fn decode_secret_hex(value: &str) -> Result<Vec<u8>, EvmError> {
             body.len()
         )));
     }
-    hex::decode(body).map_err(|error| {
+    let mut bytes = Zeroizing::new(vec![0u8; body.len() / 2]);
+    hex::decode_to_slice(body, &mut bytes).map_err(|error| {
         EvmError::new(match error {
             // The hex crate's own message quotes the offending character.
             hex::FromHexError::InvalidHexCharacter { index, .. } => format!(
@@ -70,7 +74,8 @@ pub(crate) fn decode_secret_hex(value: &str) -> Result<Vec<u8>, EvmError> {
             ),
             other => format!("invalid hex data ({} digits): {other}", body.len()),
         })
-    })
+    })?;
+    Ok(bytes)
 }
 
 pub fn hex_data(bytes: impl AsRef<[u8]>) -> String {

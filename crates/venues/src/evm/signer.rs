@@ -26,13 +26,13 @@ impl EvmLocalSigner {
     pub(crate) fn from_private_key_hex(private_key_hex: &str) -> Result<Self, EvmError> {
         // Never quote the key in an error.
         let private_key = decode_secret_hex(private_key_hex)?;
-        let bytes: [u8; 32] = private_key.as_slice().try_into().map_err(|_| {
+        let bytes: &[u8; 32] = private_key.as_slice().try_into().map_err(|_| {
             EvmError::new(format!(
                 "invalid EVM private key: {} bytes, not 32",
                 private_key.len()
             ))
         })?;
-        let secret_key = SecretKey::from_byte_array(bytes)
+        let secret_key = SecretKey::from_byte_array(*bytes)
             .map_err(|error| EvmError::new(format!("invalid EVM private key: {error}")))?;
         let point = PublicKey::from_secret_key(SECP256K1, &secret_key).serialize_uncompressed();
         let hash = Keccak256::digest(&point[1..]);
