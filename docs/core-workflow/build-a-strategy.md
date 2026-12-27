@@ -135,7 +135,12 @@ next to the requested outputs, and runs the `strategy_simulation` binary from
   an optional earlier `init_ns` for warm-up).
 - The executable instrument (`SimulatorConfig`) with its
   [latency parameters](../concepts/execution-and-simulator-semantics.md#latency-parameters),
-  and tick sizes.
+  and optional `tick_sizes` overrides. When `tick_sizes` is omitted for a
+  simulated instrument whose recording carries a single fixed tick for the
+  replay window, the simulator uses that recorded tick instead of
+  `default_tick_size` (and rejects any configured tick that is not a positive
+  whole multiple of it); if no tick is recorded and none is configured, it
+  falls back to `default_tick_size` with a warning.
 - Which of the action, response, fill, and state CSVs to write, and where;
   a run writes only the ones it names (see [Outputs](#outputs)).
 

@@ -1157,7 +1157,7 @@ fn historical_feed_source_from_settings(settings: &FeedSettings) -> Option<Histo
     }
 }
 
-fn combined_feed_sources(
+pub(super) fn combined_feed_sources(
     cases: &[SimulationStrategyCaseSpec],
     instruments: &[InstrumentId],
 ) -> Result<BTreeMap<InstrumentId, HistoricalFeedSource>> {

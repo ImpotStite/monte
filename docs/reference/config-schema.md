@@ -433,8 +433,8 @@ mixed.
 | `simulators` | one of `simulator`, `simulators` | A list of them, one per traded instrument. |
 | `output` | no | Which result files to write. See [Outputs](#outputs). |
 | `starting_positions` | no | Map of instrument to position, in base units, that every case starts with, such as `{"KURU2.MONUSDC": -50000}`. Default: zero. |
-| `default_tick_size` | yes | The price step for instruments not in `tick_sizes`. Must be positive. |
-| `tick_sizes` | no | Map of instrument to price step. |
+| `default_tick_size` | yes | Positive fallback price step for simulated instruments with neither `tick_sizes` nor a recorded tick for the replay window (emits a warning). |
+| `tick_sizes` | no | Map of instrument to price step. Must be a positive whole multiple of every recorded tick in `[start_ns, end_ns]`; when omitted, uses the recorded tick if available, else `default_tick_size` with a warning. See [Tick sizes](#tick-sizes). |
 | `size_steps` | no | Map of instrument to quantity step. An Actor's orders that reduce a position are rounded to it. Default: [from the recording](#order-rules-from-the-recording). |
 | `min_order_notionals` | no | Map of instrument to the smallest order value allowed (`price × quantity`), in the quote currency. Default: [from the recording](#order-rules-from-the-recording). |
 | `fees_bps` | no | Map of instrument to fees in bps of the order's value, such as `{"KURU2.MONUSDC": {"maker": 0, "taker": 1}}`. `maker` applies when a resting order fills, `taker` when an order trades at once, and a negative fee is a rebate paid to you. Default: the venue's lowest-volume tier, in `crates/venues/src/fees.rs`. Leaving out one side keeps its default. An instrument with no default must give both. Each must be under 100 bps, and name a simulated instrument. |
@@ -464,6 +464,39 @@ as live trading without any config.
 A rule that is in neither isn't applied. Older recordings may lack some.
 [`size_rules.rs`](../../crates/market_data/src/replay/size_rules.rs) shows which
 recorded field each venue uses.
+
+### Tick sizes
+
+For each simulated instrument, the simulator checks segments overlapping
+`[start_ns, end_ns]` for a recorded tick size (falling back to
+`legacy-market.json` when a segment predates `market_definition` headers).
+Signal-only instruments are not checked. If the recorded tick changes inside
+the replay window, `tick_sizes` must be set to a common multiple.
+
+Only the archive being replayed is checked. `external` archives
+(`archive_source: "external"`) and [Tardis](../venues/market-data/tardis.md)
+archives record no tick, so they use `tick_sizes`, or `default_tick_size` with
+a warning. If only part of the window has a recorded tick, because older
+segments lack one or Tardis fallback fills a gap, that tick is used for the
+whole window with a warning. Set `tick_sizes` if the venue changed its tick
+in between.
+
+Recorded ticks are read from:
+
+- `tick_size`: ATLAS, Aster (read from its definition, though unused for now because Aster cannot be simulated yet), Based, Binance, Bitget, Bullet (read from its definition, though unused for now because Bullet cannot be simulated yet), Bybit, EdgeX, Kraken, OKX, Ondo
+- `price_tick`: Extended, Phoenix, QFEX, Travix
+- `quote_increment`: Coinbase
+- `10^-price_decimals`: Lighter
+- `10^-price_precision`: HelloTrade
+- `tick_size / price_precision`: KURU2
+- `tick_size / 10^price_decimals`: Aftermath Perps
+
+Venues without a single fixed recorded tick here fall back to
+`default_tick_size` with a warning when `tick_sizes` is unset: Hyperliquid
+(price-level-dependent grid), Polymarket (tick can change mid-recording),
+Kalshi (multiple price-range steps), Uniswap and other AMMs, Crystal, Kuru v1
+(no fixed tick in recorded definitions), and Gate, Crypto.com, KuCoin, Upbit
+(not in the recorded-rules table).
 
 ### Gas
 
