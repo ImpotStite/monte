@@ -1184,7 +1184,8 @@ impl HyperliquidOrders {
                 update.raw
             )));
         }
-        if kind == EndKind::Filled && remaining != 0 {
+        // A partly filled IOC also ends as `filled`, its remainder dropped.
+        if kind == EndKind::Filled && remaining != 0 && !self.orders[&cloid].core.ioc {
             return Err(fatal(format!(
                 "Hyperliquid filled order has remaining size: {}",
                 update.raw
