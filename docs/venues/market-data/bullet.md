@@ -4,7 +4,7 @@ Live-only order book updates and trades for Bullet's USDC-settled perpetual futu
 
 [Bullet](https://www.bullet.xyz) is a perpetual futures exchange running on a Solana ZK rollup. It lists crypto, equity, commodity, and index perpetuals that quote in USD and settle PnL and funding in USDC. The public WebSocket API (`wss://tradingapi.bullet.xyz/ws`) streams top-100 order book updates (`@depth100`) and real-time aggregate trades (`@aggTrade`).
 
-Use these recordings for replay, signal sampling, and live Signals. Monte does not yet support strategy simulation or order entry on Bullet. See [Simulation](#simulation).
+Use these recordings for replay, signal sampling, strategy simulation, and live Signals. Monte does not yet support order entry on Bullet. See [Simulation](#simulation).
 
 | | |
 | --- | --- |
@@ -14,9 +14,9 @@ Use these recordings for replay, signal sampling, and live Signals. Monte does n
 | **Per-event updates** | **No** for the book: `@depth100` batches net changes on a 100 ms tick, so changes that reverse within 100 ms never appear. **Yes** for trades: `@aggTrade` streams real-time fills |
 | **Same-event correlation** | **None across streams.** Depth uses per-market `u`/`pu`; trades use a global trade ID `a` and transaction hash `th`. Nothing links a trade ID to a depth `u` |
 | **Venue time ⇒ distinct event** | **No.** Chain time `T` is in microseconds, and multiple transactions can share one `T` |
-| **Clock** | Replay on `receivedTimestampNs`. Venue chain time (`T`, μs → ns) and publish time (`E`, μs → ns) are preserved. `supports_venue_time`: **no** |
+| **Clock** | Replay on `receivedTimestampNs` or venue chain time `T` (`ConstantVenue`). Venue chain time (`T`, μs → ns) and publish time (`E`, μs → ns) are preserved. `supports_venue_time`: **yes** |
 | **Seeding & backfill** | Live seeds from the initial `mt: "s"` snapshot; replay seeds from venue `mt: "s"` snapshots or 1-minute recorder images. Live-only (Bullet's public Parquet archive at `https://data.bullet.xyz` has no receive timestamps and is not imported by this recorder) |
-| **Simulation & trading** | Signals only. No simulator queue model and no order entry |
+| **Simulation & trading** | Strategy simulation (`Levels`, receive time and venue time); no order entry |
 | **Units** | Base units (`0.5` means 0.5 BTC, 1 share, 1 troy ounce, or 1 barrel) across crypto and RWA markets. No `instrument-metadata.json` entry needed (`BASE_UNIT_VENUES`) |
 | **Config hot-reload** | Yes for additions, polled every 60 s by default. Restart to remove markets |
 | **Tardis support** | No |
@@ -97,7 +97,10 @@ We recorded `BTC-USD`, `SOL-USD`, and `ZEC-USD` for 31 minutes with `bullet_reco
 
 ## Simulation
 
-[Strategy simulation](../../concepts/simulator-fill-model/README.md) is **not supported** for Bullet on receive time or on [venue time](../../concepts/execution-and-simulator-semantics.md#venue-time). The simulator rejects `BULLET` instruments (`QueueModel::for_exchange` returns `None`, `supports_venue_time` is `false`). Bullet can still be used as a Signal in a simulation trading on another venue.
+[Strategy simulation](../../concepts/simulator-fill-model/README.md) is supported for Bullet on receive time (`ConstantReceive`) and on [venue time](../../concepts/execution-and-simulator-semantics.md#venue-time) (`ConstantVenue`). The simulator uses the level-based fill model with incremental level changes and zero book lead (`levels(false, 0)`), because real-time `@aggTrade` prints arrive before the 100 ms conflated `@depth100` updates (see [Level Venue Measurements](../../concepts/simulator-fill-model/level-venue-measurements.md#bullet)). Periodic ~8-second full snapshots preserve resting queue positions when a level is unchanged.
+
+- **Maker priority:** Bullet prioritizes maker cancels and post-only orders ahead of orders that take liquidity ([Orderbook](https://docs.bullet.xyz/exchange/trading/orderbook.md)), without publishing the mechanism or a millisecond offset. The simulator does not model maker priority separately, so a race between a cancel and an incoming taker can look worse in simulation than live; model any latency advantage in `latency_model`.
+- **Same-price priority:** Bullet does not publish its matching rule for orders resting at the same price. The simulator assumes first come, first served (FIFO).
 
 Default fees are recorded in `crates/venues/src/fees.rs` as **0 bps maker / 0 bps taker** (from `GET /fapi/v1/exchangeInfo` and [Bullet Fees](https://docs.bullet.xyz/exchange/trading/fees.md), 2026-12-26). Bullet separately charges a 5% funding spread on each side of hourly funding payments. Perpetual funding is not archived in this integration.
 

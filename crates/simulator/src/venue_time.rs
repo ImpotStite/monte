@@ -141,6 +141,7 @@ mod tests {
             "BINANCE.BTCUSDTP",
             "BITGET.BTCUSDTP",
             "BITGET.BTCUSDT",
+            "BULLET.BTCUSDCP",
             "BYBIT.BTCUSDTP",
             "BYBIT.BTCUSDT",
             "LIGHTER.BTCUSDCP",
@@ -169,7 +170,6 @@ mod tests {
         for instrument in [
             "HELLOTRADE.BTCUSDCP",
             "ASTER.BTCUSDTP",
-            "BULLET.BTCUSDCP",
             "GUM.BTCUSDCP",
             "AFPERPS.BTCUSDCP",
             "KURU1.MONUSDC",

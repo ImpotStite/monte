@@ -56,7 +56,7 @@ between images on spot and perpetual markets.
 | Kind | Venues | Each book message |
 | --- | --- | --- |
 | Images | Based (partial depth), Binance (20-level partial stream), HelloTrade, Hyperliquid, PENDLELOB (APY-keyed), QFEX, Upbit | Every level the venue shows |
-| Changes | ATLAS, Based (diff-depth stream), Binance (diff-depth stream), Bitget, Bybit, CDC, Coinbase, Extended, Gate, Hyperliquid (spot and perpetual BBO), Kalshi, Kraken, Kraken Futures, KuCoin, Lighter, OKX, Polymarket, Travix | The new quantity of each level that moved, after the whole book once on subscribe. Based, Binance, Bitget, Bybit, CDC, Extended, Gate, Kalshi, Kraken, Kraken Futures, KuCoin, Polymarket, and Travix also send an image every minute. |
+| Changes | ATLAS, Based (diff-depth stream), Binance (diff-depth stream), Bitget, Bullet, Bybit, CDC, Coinbase, Extended, Gate, Hyperliquid (spot and perpetual BBO), Kalshi, Kraken, Kraken Futures, KuCoin, Lighter, OKX, Polymarket, Travix | The new quantity of each level that moved, after the whole book once on subscribe. Bullet also sends a full snapshot on the first change ≥ 8 s after the previous snapshot; Based, Binance, Bitget, Bullet, Bybit, CDC, Extended, Gate, Kalshi, Kraken, Kraken Futures, KuCoin, Polymarket, and Travix also write a recorder image every minute. |
 
 Binance's recorder has used the diff-depth stream since 2026-10-28; older
 recordings are images. The simulator reads a Binance feed as images until its
@@ -233,6 +233,17 @@ a venue that sends changes, the next change to that level.
   1 s, the simulator assumes the book had already shown it and restores the
   level to its last shown quantity. Changes follow their trades within 150 ms
   on Bybit, OKX, and Lighter, 4 ms on Kraken spot, and 600 ms on Coinbase.
+- **On Bullet, an update can include a trade without naming its level.** Say a
+  trade takes all 10 units at 100 and another maker adds 10 back before the
+  next 100 ms update. The level's net change is zero, so the update leaves it
+  out. The simulator therefore compares Bullet's chain times: an update at or
+  after the trade's time ends the deduction at every level, named or not, and a
+  new order of ours joins behind the 10. An update from before the trade can
+  arrive after it, and leaves the deduction in place. Full snapshots follow the
+  same rule. The recorder's own one-minute images only repeat the book it
+  holds, so they leave every deduction in place. The recorder writes no
+  row for an update with no changes at all, so the level then waits for the
+  next update that has some, or for the 1 s limit.
 
 ## Off-book trades
 

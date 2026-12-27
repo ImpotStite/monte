@@ -483,7 +483,7 @@ in between.
 
 Recorded ticks are read from:
 
-- `tick_size`: ATLAS, Aster (read from its definition, though unused for now because Aster cannot be simulated yet), Based, Binance, Bitget, Bullet (read from its definition, though unused for now because Bullet cannot be simulated yet), Bybit, Crypto.com, EdgeX, Gate, Kraken, KuCoin, OKX, Ondo
+- `tick_size`: ATLAS, Aster (read from its definition, though unused for now because Aster cannot be simulated yet), Based, Binance, Bitget, Bullet, Bybit, Crypto.com, EdgeX, Gate, Kraken, KuCoin, OKX, Ondo
 - `price_tick`: Extended, Phoenix, QFEX, Travix
 - `quote_increment`: Coinbase
 - `10^-price_decimals`: Lighter

@@ -1,6 +1,7 @@
 //! What the simulator does with a level venue's book messages and trades.
 //! See `docs/concepts/simulator-fill-model/level-venues.md`.
 
+use super::level_queue::Matching;
 use super::pendle_amm::CurveChange;
 use super::pendle_lob::{PendleLobKind, PendleLobState};
 use super::{LevelKey, LevelQueuePosition, OrderBookExchangeSimulator, QueueModel};
@@ -490,9 +491,13 @@ impl OrderBookExchangeSimulator {
         // first eligible part of the print.
         let mut batches = self.level_book.matching_batches(key, batch, timestamp);
         let mut matched_batch = batches.next().flatten();
+        let trade_batch = batch;
         // Only Kraken has trade-through supersession and trade-first
         // accounting by engine timestamp. A block can contain many sweeps.
-        let batch = batch.filter(|_| self.level_book.feed().is_kraken_futures);
+        let feed = self.level_book.feed();
+        let batch = trade_batch.filter(|_| feed.is_kraken_futures);
+        let book_batch =
+            trade_batch.filter(|_| feed.is_kraken_futures || feed.matching == Matching::NetChanges);
         let mut remaining = quantity;
         while remaining > QTY_EPSILON {
             let (shown, matched) =
@@ -573,7 +578,7 @@ impl OrderBookExchangeSimulator {
                 .apply_print_depth(timestamp, resting_side, price, depletion, batch);
         } else {
             self.level_book
-                .apply_trade(timestamp, resting_side, price, remaining, batch);
+                .apply_trade(timestamp, resting_side, price, remaining, book_batch);
         }
     }
 

@@ -4047,6 +4047,73 @@ class StrategySimulationTests(unittest.TestCase):
             with self.assertRaisesRegex(Exception, f"no complete pyIndex history for {yt}"):
                 single.run(self.REPO_ROOT, cargo=cargo or "cargo")
 
+    def test_bullet_btcusdcp_simulation_receive_and_venue_time(self) -> None:
+        """BULLET.BTCUSDCP runs end-to-end on its synthetic recording under
+        both receive time (ConstantReceive) and venue time (ConstantVenue)."""
+        cargo = shutil.which("cargo")
+        if cargo is None and not os.environ.get("MONTE_STRATEGY_SIMULATION_BINARY"):
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        instrument = "BULLET.BTCUSDCP"
+        start_ns = 1_797_768_000_000_000_000
+        end_ns = 1_797_768_022_000_000_000
+        mid = Midpoint(instrument)
+        strategy = Strategy(
+            actors=[
+                Quoter(
+                    instrument=instrument,
+                    valuation=mid,
+                    quantity=0.01,
+                    baseline_edge_bps=0.1,
+                    iterations_widen=10,
+                    iterations_max=10,
+                    prop_skew_entry=0.1,
+                    prop_skew_exit=0,
+                    prop_maintain=0.1,
+                    price_change_mode="cancel_and_submit",
+                ),
+            ],
+            pnl_mark_signal=mid,
+            pnl_monitor_params={
+                "drawdown_reduce": 1000,
+                "drawdown_shutdown": 2000,
+                "pnl_mark_resume_delay_seconds": 0,
+            },
+            max_short_position=1.0,
+        )
+        for label, latency_model in (
+            (
+                "receive",
+                ConstantReceive(alo_submit_ms=10, non_alo_submit_ms=10, cancel_ms=10),
+            ),
+            (
+                "venue",
+                ConstantVenue(
+                    alo_submit_ms=10,
+                    non_alo_submit_ms=10,
+                    cancel_ms=10,
+                    response_ms=10,
+                ),
+            ),
+        ):
+            with self.subTest(clock=label), TemporaryDirectory() as tmp:
+                sim = StrategySimulation(
+                    strategy=strategy,
+                    market_data_root=self.FIXTURES / "market_data",
+                    start_ns=start_ns,
+                    end_ns=end_ns,
+                    output=SimulationOutput(Path(tmp), SIMULATION_CSVS),
+                    simulator=SimulatorConfig(
+                        instrument,
+                        latency_model=latency_model,
+                    ),
+                    instruments=[instrument],
+                )
+                result = sim.run(self.REPO_ROOT, cargo=cargo or "cargo")
+                stats = result.summary["instr_stats"][instrument]
+                self.assertGreater(stats["num_submit_attempts"], 0, label)
+                self.assertGreater(stats["num_submit_successes"], 0, label)
+                self.assertGreater(stats["num_fills"], 0, label)
+
 
 if __name__ == "__main__":
     unittest.main()

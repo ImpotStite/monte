@@ -29,6 +29,7 @@ than deeper prices. See `QueueModel::for_instrument` in
 | HelloTrade | Image of visible levels, every message | Trades first | none |
 | Binance (spot, perpetual) | Real-time BBO and 100 ms changes (image of 20 levels before 2026-10-28) | Book usually first | 10 ms |
 | Bitget (spot, perpetual) | Real-time BBO and 20 ms changes | Mixed | 10 ms |
+| Bullet | Changes every 100 ms + ~8 s full snapshots | Trades first | none |
 | Bybit (spot, perpetual) | Changes every 20 ms | Trades first | none |
 | Coinbase | Changes | Book usually first | 100 ms |
 | Extended (spot, perpetual) | Changes (100 ms full + 10 ms BBO) | Mixed (7/9 trades first, 2/9 book first up to 3.2 ms) | 5 ms |
@@ -187,6 +188,36 @@ cancel risk came from the busiest hour, 14:00 UTC.
   12,644 in the perpetual fixture's minute. The simulator ignores them rather
   than read one as a print through everything better, which is a whole side
   of the book.
+
+### Bullet
+
+- **Trades first.** Real-time `@aggTrade` prints arrive before the 100 ms
+  conflated `@depth100` updates. Across two public recordings on 2026-12-26:
+  - 35 minutes across BTC, ETH, SOL, ZEC, and HYPE (2,548 trades): 1,336
+    matched an exact level drop, of which **1,314 (98.4%)** arrived trade-first
+    (median 49 ms, p95 98 ms, p99 294 ms) and 22 (1.6%, spread from 0 to 263 ms)
+    looked book-first. Any positive book-lead allowance increases total errors
+    (0 ms: 22 late + 0 cancel = 22; 5 ms: 20 + 15 = 35; 20 ms: 18 + 49 = 67;
+    100 ms: 9 + 307 = 316).
+  - 31 minutes across BTC, SOL, and ZEC (1,475 trades): 874 matched an exact
+    drop, of which **863 (98.7%)** arrived trade-first (median 53.7 ms, p95
+    98.1 ms, p99 102.1 ms) and 11 (1.3%, 42.5–253.5 ms, with 0 trades stamped
+    at or before the preceding book `T`) looked book-first. Again 0 ms minimizes
+    mismatches (0 ms: 11; 5 ms: 21; 20 ms: 37; 100 ms: 159).
+- **Setting:** `levels(false, 0)` (incremental changes with ~8 s full snapshots
+  and zero book lead). Both book updates and trades carry microsecond chain time
+  `T`, so venue time (`ConstantVenue`) is supported.
+- **Updates include trades by chain time.** In 12 minutes across 31 markets on
+  2026-12-27, 1,256 trades hit a visible level. For 32 of them (2.5%), the first
+  update from after the trade did not name the level, because it had been
+  refilled. In 84 cases that update had the same `T` as the trade, and it named
+  the level every time. So an update whose `T` is at or after a trade's
+  [ends the trade's deduction](level-venues.md#trades-and-the-levels-they-took).
+- **Maker priority and same-price priority:** Bullet prioritizes maker cancels
+  and post-only orders ahead of taker orders without publishing the mechanism
+  or delay, and does not document its same-price queue priority rule. The
+  simulator assumes FIFO and does not model maker priority separately; see
+  [Bullet Market Data](../../venues/market-data/bullet.md#simulation).
 
 ### Bitget (spot and perpetual)
 
