@@ -66,7 +66,7 @@ Live-only incremental L2 order book and real-time public trade stream for Kalshi
 
 ## Gaps and Validity
 
-- **Per-subscription sequence tracking:** Kalshi assigns monotonic `seq` per subscription `sid`. On any gap (`seq > prev + 1`), `kalshi_recorder` clears and unseeds the affected local books, emits an empty `Snapshot` unseed marker (so downstream consumers mark the book unseeded), and sends `update_subscription` with `action: "get_snapshot"` to reseed.
+- **Per-subscription sequence tracking:** Kalshi assigns monotonic `seq` per subscription `sid`. On any gap (`seq > prev + 1`), `kalshi_recorder` clears and unseeds the affected local books, emits an empty `Snapshot` unseed marker (so downstream consumers mark the book unseeded), and sends `update_subscription` with `action: "get_snapshot"` to reseed. It logs the first gap, then at most one line a minute with a count. A message with `seq <= prev` is a repeat: the recorder ignores it and logs a count at most once a minute. There are two exceptions. An old snapshot still seeds an empty book, unless that market has since missed a change; the recorder then requests another. After 10 old deltas with no new `seq` in between, the recorder assumes the numbering restarted and handles it like a gap.
 - **Seeding:** `feed_waits_for_a_snapshot` is `true`; consumers seed on the first non-empty `Snapshot`.
 - **Heartbeats & disconnects:** sends WebSocket pings every 15 s and exits on close, read error, or silence beyond `DEFAULT_SILENCE_LIMIT` so systemd restarts it.
 - After a live publisher sequence gap, Kalshi waits for both the 10-second hold and an accepted nonempty snapshot. A venue snapshot or the recorder's minute image can restore the book. A delta alone cannot.

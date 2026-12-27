@@ -82,7 +82,7 @@ mod diff_book;
 mod sbe;
 
 use config::{BinanceCategory, BookStream, Config, MarketConfig, market_streams};
-pub(crate) use diff_book::level_changes;
+pub(crate) use diff_book::{FastGapLog, level_changes};
 use crate::binance::depth_snapshot::{SnapshotFetcher, SnapshotResult};
 use diff_book::DiffBook;
 use sbe::SbeStreamEvent;
