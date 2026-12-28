@@ -3545,8 +3545,8 @@ class StrategySimulationTests(unittest.TestCase):
             "univ3_monusdc_3000_2026-11-29_081510_110000",
             "UNIV3.143.MONUSDC_3000",
         )
-        self.assertEqual(stats["num_fills"], 43)
-        self.assertAlmostEqual(stats["pass_volume"], 1400.0205710477096)
+        self.assertEqual(stats["num_fills"], 40)
+        self.assertAlmostEqual(stats["pass_volume"], 1400.0)
         self.assertAlmostEqual(stats["aggr_volume"], 2400.0)
         self.assertEqual(stats["num_submit_rejects"], 14)
 
@@ -3559,8 +3559,8 @@ class StrategySimulationTests(unittest.TestCase):
             "univ4_monusdc_500_2026-11-29_074510_080000",
             "UNIV4.143.MONUSDC_500",
         )
-        self.assertEqual(stats["num_fills"], 38)
-        self.assertAlmostEqual(stats["pass_volume"], 2200.031341124327)
+        self.assertEqual(stats["num_fills"], 32)
+        self.assertAlmostEqual(stats["pass_volume"], 2200.0)
         self.assertAlmostEqual(stats["aggr_volume"], 1000.0)
         self.assertEqual(stats["num_submit_rejects"], 16)
 

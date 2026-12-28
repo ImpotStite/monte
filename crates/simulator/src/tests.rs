@@ -4777,7 +4777,8 @@ fn clmm_ioc_separates_fee_and_resting_limit_fills_without_queue_ahead() {
     );
 
     // Resting post-only buy at pre-fee 99.0 joins with zero FIFO queue ahead
-    // and fills on a sell swap at the displayed bid,
+    // and fills once a sell swap takes the pool below it: from the book that
+    // follows the swap's print, not from the print,
     // booking price=99.0 and fee_quote=-5 bps (no double-counting).
     let lim = InternalOrderId::from("clmm-lim-1");
     simulator
@@ -4802,6 +4803,15 @@ fn clmm_ioc_separates_fee_and_resting_limit_fills_without_queue_ahead() {
         &InstrumentId::from(instrument),
         &TradeUpdate::new(5, Side::Sell, bid_price, 5.0),
     );
+    let print_events = simulator.poll_order_events();
+    assert!(print_events.is_empty(), "{print_events:?}");
+    simulator.on_book_snapshot(&BookSnapshot {
+        instrument: InstrumentId::from(instrument),
+        timestamp: 5,
+        bids: vec![monte_core::BookLevel::new(98.0, 50.0).into()],
+        asks: vec![monte_core::BookLevel::new(bid_price, 5.0).into()],
+        curves: None,
+    });
     let lim_events = simulator.poll_order_events();
     assert!(
         matches!(
