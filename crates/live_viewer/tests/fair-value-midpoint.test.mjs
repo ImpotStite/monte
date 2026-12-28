@@ -66,3 +66,18 @@ test("equal actors share a display; different actor histories stay distinct", ()
   context.updateFairValueMidpointEmas(10000);
   assert.equal((context.renderFairValueMidpointEma(strategy).match(/<div/g) || []).length, 2);
 });
+
+test("the ladder shows the fair value of the one strategy still running", () => {
+  const {context, strategy} = page();
+  for (const [start, end] of [
+    ["function strategyInstruments(", "function strategyLaddersVisible("],
+    ["function renderLadderFairValue(", "function renderOrderTotals("],
+    ["function formatPrice(", "function initialMaxLevels("],
+  ]) vm.runInContext(source.slice(source.indexOf(start), source.indexOf(end)), context);
+  context.strategyTelemetryStatus = s => ({label: s.online ? "Online" : "Offline"});
+  const stopped = {...strategy, strategy_id: "two", online: false};
+  context.strategies.set("two", stopped);
+  assert.match(context.renderLadderFairValue("TEST.USD"), /101/);
+  stopped.online = true;
+  assert.equal(context.renderLadderFairValue("TEST.USD"), "");
+});

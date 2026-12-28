@@ -259,12 +259,16 @@ class MarketChartHistory {
     const activeByInst = new Map();   // inst -> Map<strategyId, Map<orderId, order>>
     const filledByInst = new Map();   // inst -> Map<strategyId, Map<orderId, order>>
     const stratMeta = new Map();      // strategyId -> { timestampNs }
+    const stale = new Set();          // strategies whose status is late
 
     for (const strategy of strategies.values()) {
       const sId = strategy.strategy_id;
-      const online = strategyTelemetryStatus(strategy).label === "Online";
-      if (!online) continue;
+      const { label } = strategyTelemetryStatus(strategy);
+      if (label === "Stale") stale.add(sId);
+      if (label !== "Online") continue;
       stratMeta.set(sId, { timestampNs: Number(strategy.timestamp_ns) });
+      // A restarted strategy reuses order IDs, so the session is part of the key.
+      const orderKey = order => `${strategy.session_id}|${order.internal_order_id}`;
 
       for (const actor of strategy.actors || []) {
         const inst = canonicalInstrument(actor.instrument);
@@ -283,7 +287,7 @@ class MarketChartHistory {
         if (!byStrat) { byStrat = new Map(); activeByInst.set(inst, byStrat); }
         let map = byStrat.get(sId);
         if (!map) { map = new Map(); byStrat.set(sId, map); }
-        map.set(order.internal_order_id, order);
+        map.set(orderKey(order), order);
       }
 
       for (const order of strategy.recently_filled_orders || []) {
@@ -294,7 +298,7 @@ class MarketChartHistory {
         if (!byStrat) { byStrat = new Map(); filledByInst.set(inst, byStrat); }
         let map = byStrat.get(sId);
         if (!map) { map = new Map(); byStrat.set(sId, map); }
-        map.set(order.internal_order_id, order);
+        map.set(orderKey(order), order);
       }
     }
 
@@ -318,6 +322,8 @@ class MarketChartHistory {
         ...(filledByInst.get(inst)?.keys() || []),
       ]);
       for (const sId of stratIds) {
+        // A late status says nothing about the orders, so they stay as they are.
+        if (stale.has(sId)) continue;
         let store = entry.orders.get(sId);
         if (!store) {
           store = { active: new Map(), history: [] };

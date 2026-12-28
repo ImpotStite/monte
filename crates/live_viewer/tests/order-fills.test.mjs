@@ -114,3 +114,17 @@ test('full fills keep their price row and do not fade a replacement order', () =
   assert.doesNotMatch(render(context), /order-full-fill|order-filled-qty/);
   assert.equal(levels(context).get('buy|10').quantity, 4000);
 });
+
+test('the expanded ladder keeps the prices of an uneven book', () => {
+  const {context, strategy} = page();
+  context.marketChartHistory = {byInstrument: new Map([['TEST.USD', {tickSize: 0.0029}]])};
+  const book = {
+    asks: [{price: 1.0021, quantity: 5}, {price: 1.0052, quantity: 5}],
+    bids: [{price: 0.9991, quantity: 5}, {price: 0.9962, quantity: 5}],
+  };
+  strategy.active_orders = [order({price: 0.9962})];
+  const html = context.renderBookRows(book, levels(context), 'TEST.USD', {contiguousTicks: true});
+  const shown = [...html.matchAll(/class="(?:ask|bid)-row" data-price="([^"]+)"/g)].map(match => Number(match[1]));
+  assert.deepEqual(shown, [1.0052, 1.0021, 0.9991, 0.9962]);
+  assert.match(html, /order-qty[^>]*>.*4000/);
+});

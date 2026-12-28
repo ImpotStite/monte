@@ -1927,7 +1927,7 @@ function renderLadder(instrument) {
 function renderLadderFairValue(instrument) {
   const canonical = canonicalInstrument(instrument);
   const matching = Array.from(strategies.values()).filter(strategy =>
-    strategyInstruments(strategy).includes(canonical));
+    strategyTelemetryStatus(strategy).label !== "Offline" && strategyInstruments(strategy).includes(canonical));
   if (matching.length !== 1) return "";
   const actorsByLabel = new Map();
   for (const actor of matching[0].actors || []) {
@@ -2006,14 +2006,14 @@ function renderBookRows(book, orderLevels, instrument = null, { contiguousTicks 
       const k = bestAskTick + i;
       const px = Number((k * tickSize).toPrecision(10));
       const found = askByTick.get(k);
-      upper.push(found ? { ...found, price: px, cls: "ask-row" } : { price: px, quantity: 0, cls: "emptied-row" });
+      upper.push(found ? { ...found, cls: "ask-row" } : { price: px, quantity: 0, cls: "emptied-row" });
     }
     lower = [];
     for (let i = 0; i < depth; i++) {
       const k = bestBidTick - i;
       const px = Number((k * tickSize).toPrecision(10));
       const found = bidByTick.get(k);
-      lower.push(found ? { ...found, price: px, cls: "bid-row" } : { price: px, quantity: 0, cls: "emptied-row" });
+      lower.push(found ? { ...found, cls: "bid-row" } : { price: px, quantity: 0, cls: "emptied-row" });
     }
   } else {
     const normalRows = ladderRows(asks, bids, depth, [
