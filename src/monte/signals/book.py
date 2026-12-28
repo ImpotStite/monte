@@ -168,6 +168,7 @@ class PriceForSize(Signal):
         metric: str = "mean",
         invalid_if_out_of_size: bool = True,
         max_depth_bps: int | float | None = None,
+        exclude_own_orders: bool = False,
     ) -> None:
         if metric not in {"bid", "ask", "mean"}:
             raise ValueError("metric must be 'bid', 'ask', or 'mean'")
@@ -179,9 +180,11 @@ class PriceForSize(Signal):
             "metric": metric,
             "invalid_if_out_of_size": invalid_if_out_of_size,
         }
-        # Omitted when None so existing signal ids are unchanged.
+        # Omitted when unset so existing signal ids are unchanged.
         if max_depth_bps is not None:
             params["max_depth_bps"] = _validated_depth_bps(max_depth_bps)
+        if exclude_own_orders:
+            params["exclude_own_orders"] = True
         super().__init__(name="PriceForSize", params=params)
 
     @property
@@ -204,10 +207,16 @@ class PriceForSize(Signal):
     def max_depth_bps(self) -> int | float | None:
         return self.params.get("max_depth_bps")
 
+    @property
+    def exclude_own_orders(self) -> bool:
+        return bool(self.params.get("exclude_own_orders", False))
+
     def _readable_str(self) -> str:
         suffix = "" if self.invalid_if_out_of_size else ", invalid_if_out_of_size=False"
         if self.max_depth_bps is not None:
             suffix += f", max_depth_bps={self.max_depth_bps}"
+        if self.exclude_own_orders:
+            suffix += ", exclude_own_orders"
         return (
             "PriceForSize("
             f"{self.instrument}, qty={self.target_qty}, metric={self.metric}{suffix}"
@@ -220,6 +229,8 @@ class PriceForSize(Signal):
             parts.append(f"metric={self.metric}")
         if self.max_depth_bps is not None:
             parts.append(f"max_depth_bps={self.max_depth_bps}")
+        if self.exclude_own_orders:
+            parts.append("exclude_own_orders")
         return f"PriceForSize({', '.join(parts)})"
 
     @property
@@ -238,6 +249,7 @@ class PriceForNotional(Signal):
         metric: str = "mean",
         invalid_if_out_of_size: bool = True,
         max_depth_bps: int | float | None = None,
+        exclude_own_orders: bool = False,
     ) -> None:
         if metric not in {"bid", "ask", "mean"}:
             raise ValueError("metric must be 'bid', 'ask', or 'mean'")
@@ -249,9 +261,11 @@ class PriceForNotional(Signal):
             "metric": metric,
             "invalid_if_out_of_size": invalid_if_out_of_size,
         }
-        # Omitted when None so existing signal ids are unchanged.
+        # Omitted when unset so existing signal ids are unchanged.
         if max_depth_bps is not None:
             params["max_depth_bps"] = _validated_depth_bps(max_depth_bps)
+        if exclude_own_orders:
+            params["exclude_own_orders"] = True
         super().__init__(name="PriceForNotional", params=params)
 
     @property
@@ -274,10 +288,16 @@ class PriceForNotional(Signal):
     def max_depth_bps(self) -> int | float | None:
         return self.params.get("max_depth_bps")
 
+    @property
+    def exclude_own_orders(self) -> bool:
+        return bool(self.params.get("exclude_own_orders", False))
+
     def _readable_str(self) -> str:
         suffix = "" if self.invalid_if_out_of_size else ", invalid_if_out_of_size=False"
         if self.max_depth_bps is not None:
             suffix += f", max_depth_bps={self.max_depth_bps}"
+        if self.exclude_own_orders:
+            suffix += ", exclude_own_orders"
         return (
             "PriceForNotional("
             f"{self.instrument}, notional={self.target_notional}, "
@@ -291,6 +311,8 @@ class PriceForNotional(Signal):
             parts.append(f"metric={self.metric}")
         if self.max_depth_bps is not None:
             parts.append(f"max_depth_bps={self.max_depth_bps}")
+        if self.exclude_own_orders:
+            parts.append("exclude_own_orders")
         return f"PriceForNotional({', '.join(parts)})"
 
     @property
@@ -309,6 +331,7 @@ class PriceForRestingQuantity(Signal):
         metric: str = "mean",
         levels: int = 1,
         max_size: int | float | None = None,
+        exclude_own_orders: bool = False,
     ) -> None:
         if metric not in {"bid", "ask", "mean"}:
             raise ValueError("metric must be 'bid', 'ask', or 'mean'")
@@ -334,6 +357,8 @@ class PriceForRestingQuantity(Signal):
         }
         if max_size is not None:
             params["max_size"] = max_size
+        if exclude_own_orders:
+            params["exclude_own_orders"] = True
         super().__init__(
             name="PriceForRestingQuantity",
             params=params,
@@ -360,12 +385,18 @@ class PriceForRestingQuantity(Signal):
         value = self.params.get("max_size")
         return None if value is None else value
 
+    @property
+    def exclude_own_orders(self) -> bool:
+        return bool(self.params.get("exclude_own_orders", False))
+
     def _readable_str(self) -> str:
-        max_size = "" if self.max_size is None else f", max_size={self.max_size}"
+        suffix = "" if self.max_size is None else f", max_size={self.max_size}"
+        if self.exclude_own_orders:
+            suffix += ", exclude_own_orders"
         return (
             "PriceForRestingQuantity("
             f"{self.instrument}, metric={self.metric}, levels={self.levels}, "
-            f"max_depth_bps={self.max_depth_bps}{max_size}"
+            f"max_depth_bps={self.max_depth_bps}{suffix}"
             ")"
         )
 

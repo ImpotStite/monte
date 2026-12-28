@@ -85,7 +85,13 @@ fn valuation_signals<'a>(
 fn counts_own_orders(signal: &SignalConfig, quoted: &BTreeSet<&InstrumentId>) -> bool {
     let param = |name| signal.params.get(name).and_then(Value::as_str);
     let can_exclude = match signal.signal_type.as_deref() {
-        Some("Midpoint" | "Microprice") => true,
+        Some(
+            "Midpoint"
+            | "Microprice"
+            | "PriceForSize"
+            | "PriceForNotional"
+            | "PriceForRestingQuantity",
+        ) => true,
         Some("BookField") => matches!(param("field"), Some("price" | "quantity")),
         _ => false,
     };
@@ -143,6 +149,28 @@ mod tests {
             warnings[0].starts_with("Quoter:q is valued with Midpoint:own, which"),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn names_the_depth_prices_that_count_our_quotes() {
+        for (kind, params) in [
+            ("PriceForSize", r#""target_qty": 1000"#),
+            ("PriceForNotional", r#""target_notional": 1000"#),
+            ("PriceForRestingQuantity", r#""max_depth_bps": 25"#),
+        ] {
+            let signal = |exclude: &str| {
+                format!(
+                    r#"{{"id": "{kind}:own", "type": "{kind}",
+                    "instrument": "KURU2.MONUSDC", {params}{exclude}}}"#
+                )
+            };
+            let id = format!("{kind}:own");
+            let counted = warnings(&strategy(&id, &signal("")));
+            assert_eq!(counted.len(), 1, "{counted:?}");
+            assert!(counted[0].contains(&id), "{counted:?}");
+            let excluding = signal(r#", "exclude_own_orders": true"#);
+            assert!(warnings(&strategy(&id, &excluding)).is_empty());
+        }
     }
 
     #[test]

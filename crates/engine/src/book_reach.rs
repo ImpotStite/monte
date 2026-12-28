@@ -215,6 +215,13 @@ mod tests {
             assert_eq!(check(excluding(json!({"type": kind})), json!({})), Ok(()));
         }
         assert_eq!(check(field(4), json!({})), Ok(()));
+        let resting = |levels: usize| {
+            excluding(json!({
+                "type": "PriceForRestingQuantity", "levels": levels, "max_depth_bps": 25,
+            }))
+        };
+        assert_eq!(check(resting(5), json!({})), Ok(()));
+        assert!(check(resting(6), json!({})).is_err());
         assert_eq!(
             check(field(5), json!({})).unwrap_err(),
             "signal Signal:x reads the COINBASE.BTCUSD book 21 levels deep (up to 15 of them in \
@@ -223,6 +230,34 @@ mod tests {
              feed_settings.COINBASE.BTCUSD.max_book_depth_bps (0 keeps every level)"
         );
         assert_eq!(check(field(5), json!({"max_book_depth_bps": 0})), Ok(()));
+    }
+
+    /// Leaving our orders out does not change how far a depth price may read.
+    #[test]
+    fn excluding_our_orders_keeps_the_depth_limit_of_a_depth_price() {
+        for (kind, target) in [
+            ("PriceForSize", "target_qty"),
+            ("PriceForNotional", "target_notional"),
+        ] {
+            for bps in [Some(0.0), Some(25.0), Some(200.0), Some(300.0), None] {
+                let signal = |exclude: bool| {
+                    let mut signal = json!({
+                        "type": kind, "instrument": "COINBASE.BTCUSD",
+                        "exclude_own_orders": exclude,
+                    });
+                    signal[target] = json!(1000.0);
+                    if let Some(bps) = bps {
+                        signal["max_depth_bps"] = json!(bps);
+                    }
+                    signal
+                };
+                let excluding = check(signal(true), json!({}));
+                assert_eq!(excluding, check(signal(false), json!({})));
+                assert_eq!(excluding.is_ok(), bps.is_some_and(|bps| bps <= 200.0));
+                let uncapped = json!({"max_book_depth_bps": 0});
+                assert_eq!(check(signal(true), uncapped), Ok(()));
+            }
+        }
     }
 
     #[test]

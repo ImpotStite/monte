@@ -82,8 +82,42 @@ impl OwnRestingOrders {
             .find(|level| same_price(level.price, price))
             .map_or(0.0, |level| level.quantity)
     }
+
+    /// What other traders rest of a book level's `quantity` at `price`, or
+    /// `None` when the level is entirely ours.
+    ///
+    /// A walk down `side` reads both books in step: it starts `next_own` at 0
+    /// and passes it back for each worse price, so our orders are gone through
+    /// once per walk rather than once per level.
+    #[inline]
+    pub(crate) fn others_quantity(
+        &self,
+        side: Side,
+        price: f64,
+        quantity: f64,
+        next_own: &mut usize,
+    ) -> Option<f64> {
+        let own = self.levels(side);
+        while let Some(ours) = own.get(*next_own) {
+            if same_price(ours.price, price) {
+                let others = quantity - ours.quantity;
+                // Ignore rounding residue after removing our whole quantity.
+                return (others > quantity * 1e-9).then_some(others);
+            }
+            let ahead = match side {
+                Side::Buy => ours.price > price,
+                Side::Sell => ours.price < price,
+            };
+            if !ahead {
+                break;
+            }
+            *next_own += 1;
+        }
+        Some(quantity)
+    }
 }
 
+#[inline]
 pub(crate) fn same_price(a: f64, b: f64) -> bool {
     (a - b).abs() <= SAME_PRICE_RELATIVE_TOLERANCE * a.abs().max(b.abs())
 }
@@ -132,11 +166,10 @@ impl CachedSide {
         self.adjusted.clear();
         // Preserve the original per-reader cutoff, even when another
         // subscriber requests a much deeper level on this side.
-        let mut skipped = 0;
+        let (mut skipped, mut next_own) = (0, 0);
         for level in &self.raw {
-            let quantity = level.quantity - own.quantity_at(side, level.price);
-            // Ignore rounding residue after removing our whole quantity.
-            if quantity > level.quantity * 1e-9 {
+            let others = own.others_quantity(side, level.price, level.quantity, &mut next_own);
+            if let Some(quantity) = others {
                 self.adjusted.push(KeptLevel {
                     price: level.price,
                     quantity,

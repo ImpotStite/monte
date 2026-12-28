@@ -11,10 +11,11 @@ const WHOLE: &str = "Microprice:whole";
 const WITHOUT_OURS: &str = "Microprice:without_ours";
 const MIDPOINT_WITHOUT_OURS: &str = "Midpoint:without_ours";
 const BEST_BID_WITHOUT_OURS: &str = "BookField:best_bid_without_ours";
+const DEPTH_PRICE_WITHOUT_OURS: &str = "PriceForNotional:without_ours";
 
 /// A quoter on KURU valued off REF's midpoint, with two microprices of
-/// KURU's book, one whole and one without our orders, and the midpoint and
-/// best bid without them.
+/// KURU's book, one whole and one without our orders, and the midpoint, best
+/// bid and depth price without them.
 fn engine(feeds_show_own_orders: bool) -> StrategyEngine {
     let config = StrategyConfig::from_json(&format!(
         r#"
@@ -56,6 +57,13 @@ fn engine(feeds_show_own_orders: bool) -> StrategyEngine {
               "side": "bid",
               "field": "price",
               "level": 0,
+              "exclude_own_orders": true
+            }},
+            {{
+              "id": "{DEPTH_PRICE_WITHOUT_OURS}",
+              "type": "PriceForNotional",
+              "instrument": "{QUOTED}",
+              "target_notional": 100000,
               "exclude_own_orders": true
             }}
           ],
@@ -151,17 +159,18 @@ fn live_microprice_prices_the_book_without_our_resting_bid() {
 }
 
 #[test]
-fn our_best_bid_moves_neither_the_midpoint_nor_the_best_bid_read_without_it() {
+fn our_best_bid_moves_no_price_read_without_it() {
     let mut live = engine(true);
     rest_our_bid_alone_at_the_best_bid(&mut live);
     assert_eq!(value(&live, MIDPOINT_WITHOUT_OURS), 100.0);
     assert_eq!(value(&live, BEST_BID_WITHOUT_OURS), 99.0);
+    assert!((value(&live, DEPTH_PRICE_WITHOUT_OURS) - 100.0).abs() < 1e-9);
 }
 
 #[test]
 fn our_cancelled_bid_counts_again_as_soon_as_the_cancel_is_confirmed() {
     let mut engine = engine(true);
-    rest_our_bid_alone_at_the_best_bid(&mut engine);
+    let bid = rest_our_bid_alone_at_the_best_bid(&mut engine);
     let cycle = engine.request_shutdown_cancels(4).unwrap();
     let cancel = cycle
         .order_requests
@@ -196,6 +205,9 @@ fn our_cancelled_bid_counts_again_as_soon_as_the_cancel_is_confirmed() {
         )
         .unwrap();
     assert!((value(&engine, WITHOUT_OURS) - value(&engine, WHOLE)).abs() < 1e-12);
+    // Our 1,000 at the bid are worth the whole 100,000 it sells.
+    let depth_price = (bid + 101.0) / 2.0;
+    assert!((value(&engine, DEPTH_PRICE_WITHOUT_OURS) - depth_price).abs() < 1e-9);
 }
 
 #[test]

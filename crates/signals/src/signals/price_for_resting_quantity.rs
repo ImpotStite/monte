@@ -8,6 +8,7 @@
 //! - `max_depth_bps`: required maximum depth, in basis points, from the
 //!   resting-side average price. Remaining size is priced at the depth cap.
 //! - `max_size`: optional cap on resting quantity.
+//! - `exclude_own_orders`: see `book_price`.
 //!
 //! Behavior:
 //! - Subscribes to book updates for `instrument`.
@@ -22,12 +23,11 @@
 
 use monte_config::SignalConfig;
 use monte_core::Side;
-use monte_feed::Feed;
 
 use super::book_price::{BookPriceSignal, BookSidePricer, book_price_metric};
+use crate::book_pricing::{BookPricingCache, PricedBook};
 use crate::{
-    BookReach, BuildError, Signal, SignalContext, optional_f64_param, optional_usize_param,
-    required_f64_param,
+    BookReach, BuildError, Signal, optional_f64_param, optional_usize_param, required_f64_param,
 };
 
 #[derive(Clone, Debug)]
@@ -40,13 +40,18 @@ struct RestingQuantityPricer {
 impl BookSidePricer for RestingQuantityPricer {
     /// The bid prices a sale of the quantity resting on the asks, and the ask
     /// a purchase of the quantity resting on the bids.
-    fn price(&self, ctx: &SignalContext, feed: &Feed, side: Side) -> Option<f64> {
+    fn price(
+        &self,
+        cache: &mut BookPricingCache,
+        book: &impl PricedBook,
+        side: Side,
+    ) -> Option<f64> {
         let resting_side = match side {
             Side::Buy => Side::Sell,
             Side::Sell => Side::Buy,
         };
-        ctx.price_for_resting_quantity(
-            feed,
+        cache.price_for_resting_quantity(
+            book,
             resting_side,
             self.levels,
             self.max_size,

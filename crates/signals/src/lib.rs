@@ -275,8 +275,10 @@ pub trait Signal {
         &[]
     }
 
-    /// Number of external levels needed on each own-order subscription,
-    /// in [bid, ask] order.
+    /// Number of external levels the graph keeps for this signal on each
+    /// own-order subscription, in [bid, ask] order. Zero for a signal that
+    /// walks the feed itself, through
+    /// [`Self::on_own_resting_orders_update_with_feed`].
     fn adjusted_depth(&self) -> [usize; 2] {
         [0, 0]
     }
@@ -378,6 +380,18 @@ pub trait Signal {
         _instrument: &InstrumentId,
     ) -> SignalUpdate {
         SignalUpdate::none()
+    }
+
+    /// What the graph calls when our orders on `instrument` change. Override
+    /// it instead of [`Self::on_own_resting_orders_update`] to read the book
+    /// as it stands; `feed` is `None` before the instrument has one.
+    fn on_own_resting_orders_update_with_feed(
+        &mut self,
+        ctx: &SignalContext,
+        instrument: &InstrumentId,
+        _feed: Option<&Feed>,
+    ) -> SignalUpdate {
+        self.on_own_resting_orders_update(ctx, instrument)
     }
 
     fn value(&self) -> SignalValue;
@@ -634,6 +648,9 @@ impl SignalGraph {
             signal.resolve_dependencies(&context);
             // Topological order: every input's type is already known.
             context.push_value_type(signal.value_type(&context));
+            if signal.adjusted_depth() == [0, 0] {
+                continue;
+            }
             for instrument in signal.own_resting_order_subscriptions() {
                 context
                     .adjusted_books
@@ -1292,10 +1309,12 @@ impl SignalGraph {
     /// and when they changed, calls the signals that read them. Only a live
     /// strategy calls this: the books signal sampling and simulation replay
     /// were recorded without its orders, so there is nothing to take off.
+    /// `feed` is `instrument`'s, if it has one yet: a depth price walks it.
     pub fn set_own_resting_orders(
         &mut self,
         instrument: &InstrumentId,
         orders: OwnRestingOrders,
+        feed: Option<&Feed>,
     ) -> Vec<SignalNotification> {
         if !self.context.set_own_resting_orders(instrument, orders) {
             return Vec::new();
@@ -1307,7 +1326,7 @@ impl SignalGraph {
                     .own_resting_order_subscriptions()
                     .contains(instrument)
                 {
-                    signal.on_own_resting_orders_update(ctx, instrument)
+                    signal.on_own_resting_orders_update_with_feed(ctx, instrument, feed)
                 } else {
                     SignalUpdate::none()
                 }

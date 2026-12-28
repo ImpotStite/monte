@@ -154,7 +154,7 @@ mod tests {
     fn excludes_our_quantity_and_skips_a_level_we_are_alone_on() {
         let mut graph = graph();
         let instrument = InstrumentId::from("EX.A");
-        graph.set_own_resting_orders(&instrument, own(&[(Side::Buy, 100.0, 4.0)]));
+        graph.set_own_resting_orders(&instrument, own(&[(Side::Buy, 100.0, 4.0)]), None);
         // We are the whole best bid; the market's best bid is a level below.
         apply_book_from_levels(
             &mut graph,
@@ -193,6 +193,7 @@ mod tests {
         let notifications = graph.set_own_resting_orders(
             &instrument,
             own(&[(Side::Buy, 100.0, 4.0), (Side::Sell, 102.0, 2.0)]),
+            None,
         );
         assert_notification(&notifications, EXCLUDING, true, false);
         assert!(
@@ -208,11 +209,12 @@ mod tests {
         let notifications = graph.set_own_resting_orders(
             &instrument,
             own(&[(Side::Buy, 100.0, 4.0), (Side::Sell, 102.0, 2.0)]),
+            None,
         );
         assert!(notifications.is_empty(), "{notifications:?}");
 
         // Once they are gone, the book is priced whole again.
-        let notifications = graph.set_own_resting_orders(&instrument, own(&[]));
+        let notifications = graph.set_own_resting_orders(&instrument, own(&[]), None);
         assert_notification(&notifications, EXCLUDING, true, false);
         assert_close(value(&graph, EXCLUDING), 608.0 / 6.0);
     }
@@ -226,8 +228,11 @@ mod tests {
             vec![(100.0, 4.0), (99.0, 6.0)],
             vec![(102.0, 2.0)],
         );
-        let notifications = graph
-            .set_own_resting_orders(&InstrumentId::from("EX.B"), own(&[(Side::Buy, 100.0, 4.0)]));
+        let notifications = graph.set_own_resting_orders(
+            &InstrumentId::from("EX.B"),
+            own(&[(Side::Buy, 100.0, 4.0)]),
+            None,
+        );
         assert!(notifications.is_empty(), "{notifications:?}");
         assert_close(value(&graph, EXCLUDING), 608.0 / 6.0);
     }
@@ -236,7 +241,7 @@ mod tests {
     fn a_side_holding_only_our_orders_is_empty() {
         let mut graph = graph();
         let instrument = InstrumentId::from("EX.A");
-        graph.set_own_resting_orders(&instrument, own(&[(Side::Buy, 100.0, 4.0)]));
+        graph.set_own_resting_orders(&instrument, own(&[(Side::Buy, 100.0, 4.0)]), None);
         apply_book_from_levels(&mut graph, "EX.A", vec![(100.0, 4.0)], vec![(102.0, 2.0)]);
         assert_eq!(value(&graph, EXCLUDING), None);
         assert_close(value(&graph, ID), 608.0 / 6.0);

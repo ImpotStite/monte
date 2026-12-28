@@ -1710,7 +1710,9 @@ impl MarketDataEngine {
         instrument: &InstrumentId,
         orders: OwnRestingOrders,
     ) -> Vec<SignalNotification> {
-        self.signal_graph.set_own_resting_orders(instrument, orders)
+        let feed = self.feeds.get(instrument);
+        self.signal_graph
+            .set_own_resting_orders(instrument, orders, feed)
     }
 
     /// Updates this strategy's orders the venue's book shows on `instrument`

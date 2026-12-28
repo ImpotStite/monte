@@ -1,4 +1,4 @@
-use crate::book_pricing::BookPricingCache;
+use crate::book_pricing::{BookPricingCache, BookWithoutOwn};
 use crate::own_orders::{AdjustedBook, OwnRestingOrders};
 use monte_core::{InstrumentId, Side, SignalId};
 use monte_feed::Feed;
@@ -163,6 +163,8 @@ pub struct SignalContext {
     /// `SignalGraph::set_own_resting_orders`. Empty outside a live strategy.
     own_resting_orders: BTreeMap<InstrumentId, OwnRestingOrders>,
     book_pricing_cache: RefCell<BookPricingCache>,
+    /// The same for books priced without this strategy's own orders.
+    adjusted_pricing_cache: RefCell<BookPricingCache>,
 }
 
 impl Clone for SignalContext {
@@ -178,6 +180,7 @@ impl Clone for SignalContext {
             adjusted_books: self.adjusted_books.clone(),
             own_resting_orders: self.own_resting_orders.clone(),
             book_pricing_cache: RefCell::new(BookPricingCache::default()),
+            adjusted_pricing_cache: RefCell::new(BookPricingCache::default()),
         }
     }
 }
@@ -195,6 +198,7 @@ impl SignalContext {
             adjusted_books: BTreeMap::new(),
             own_resting_orders: BTreeMap::new(),
             book_pricing_cache: RefCell::new(BookPricingCache::default()),
+            adjusted_pricing_cache: RefCell::new(BookPricingCache::default()),
         }
     }
 
@@ -249,6 +253,7 @@ impl SignalContext {
         if let Some(book) = self.adjusted_books.get_mut(instrument) {
             book.refresh(Some(&orders));
         }
+        self.clear_book_pricing();
         if orders.is_empty() {
             self.own_resting_orders.remove(instrument);
         } else {
@@ -361,11 +366,37 @@ impl SignalContext {
 
     #[inline]
     pub(crate) fn prepare_book_update(&mut self, feed: &Feed) {
-        self.book_pricing_cache.get_mut().clear();
+        self.clear_book_pricing();
         // Keep the instrument lookup off the path for graphs that read only the feed.
         if !self.adjusted_books.is_empty() {
             self.capture_book(feed);
         }
+    }
+
+    #[inline]
+    fn clear_book_pricing(&mut self) {
+        self.book_pricing_cache.get_mut().clear();
+        self.adjusted_pricing_cache.get_mut().clear();
+    }
+
+    /// Prices `feed`'s book through the cache its signals share.
+    pub(crate) fn price_book(
+        &self,
+        feed: &Feed,
+        price: impl FnOnce(&mut BookPricingCache, &Feed) -> Option<f64>,
+    ) -> Option<f64> {
+        price(&mut self.book_pricing_cache.borrow_mut(), feed)
+    }
+
+    /// The same for `feed`'s book without `own`, this strategy's orders in it.
+    pub(crate) fn price_adjusted_book(
+        &self,
+        feed: &Feed,
+        own: &OwnRestingOrders,
+        price: impl FnOnce(&mut BookPricingCache, &BookWithoutOwn) -> Option<f64>,
+    ) -> Option<f64> {
+        let book = BookWithoutOwn { feed, own };
+        price(&mut self.adjusted_pricing_cache.borrow_mut(), &book)
     }
 
     pub fn price_for_size(

@@ -95,7 +95,7 @@ mod tests {
 
         // We join above the best bid, alone.
         let ours = || OwnRestingOrders::from_orders([(Side::Buy, 100.0, 4.0)]);
-        graph.set_own_resting_orders(&instrument, ours());
+        graph.set_own_resting_orders(&instrument, ours(), None);
         apply_book_from_levels(
             &mut graph,
             "EX.A",
@@ -123,6 +123,7 @@ mod tests {
         let notifications = graph.set_own_resting_orders(
             &instrument,
             OwnRestingOrders::from_orders([(Side::Buy, 100.0, 4.0)]),
+            None,
         );
         assert_notification(&notifications, EXCLUDING, true, false);
         assert_eq!(value(&graph, EXCLUDING), Some(100.5));
@@ -132,6 +133,7 @@ mod tests {
         graph.set_own_resting_orders(
             &instrument,
             OwnRestingOrders::from_orders([(Side::Sell, 102.0, 2.0)]),
+            None,
         );
         assert_eq!(value(&graph, EXCLUDING), None);
     }

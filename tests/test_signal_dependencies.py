@@ -17,6 +17,9 @@ from monte.signals import (
     LinearCombination,
     Midpoint,
     PreviousPacket,
+    PriceForNotional,
+    PriceForRestingQuantity,
+    PriceForSize,
     Signal,
     TimeClock,
     TreeEnsemble,
@@ -34,6 +37,12 @@ class SignalDependencyTests(unittest.TestCase):
             (
                 BookField(name, "bid", "price"),
                 BookField(name, "bid", "price", exclude_own_orders=True),
+            ),
+            (PriceForSize(name, 1), PriceForSize(name, 1, exclude_own_orders=True)),
+            (PriceForNotional(name, 1000), PriceForNotional(name, 1000, exclude_own_orders=True)),
+            (
+                PriceForRestingQuantity(name, 25),
+                PriceForRestingQuantity(name, 25, exclude_own_orders=True),
             ),
         ):
             with self.subTest(signal=plain.name):

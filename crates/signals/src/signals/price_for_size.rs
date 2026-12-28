@@ -8,6 +8,7 @@
 //!   the signal invalid. Defaults to `true`.
 //! - `max_depth_bps`: optional non-negative limit, in basis points from the
 //!   best level on the walked side. Omitted walks the whole displayed book.
+//! - `exclude_own_orders`: see `book_price`.
 //!
 //! Behavior:
 //! - Subscribes to book updates for `instrument`.
@@ -27,12 +28,11 @@
 
 use monte_config::SignalConfig;
 use monte_core::Side;
-use monte_feed::Feed;
 
 use super::book_price::{BookPriceSignal, BookSidePricer, book_price_metric};
+use crate::book_pricing::{BookPricingCache, PricedBook};
 use crate::{
-    BookReach, BuildError, Signal, SignalContext, optional_bool_param, optional_f64_param,
-    required_f64_param,
+    BookReach, BuildError, Signal, optional_bool_param, optional_f64_param, required_f64_param,
 };
 
 #[derive(Clone, Debug)]
@@ -43,9 +43,14 @@ struct SizePricer {
 }
 
 impl BookSidePricer for SizePricer {
-    fn price(&self, ctx: &SignalContext, feed: &Feed, side: Side) -> Option<f64> {
-        ctx.price_for_size(
-            feed,
+    fn price(
+        &self,
+        cache: &mut BookPricingCache,
+        book: &impl PricedBook,
+        side: Side,
+    ) -> Option<f64> {
+        cache.price_for_size(
+            book,
             side,
             self.target_qty,
             self.invalid_if_out_of_size,
