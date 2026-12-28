@@ -1,4 +1,5 @@
 use super::feed_silence::ReplayFeedSilence;
+use super::idle_cases::IdleCases;
 use super::lookahead::LookaheadReplayHandler;
 use super::output::SimulationPostTradeSink;
 #[cfg(feature = "profiling")]
@@ -733,43 +734,6 @@ fn idle_cycle(case: &SimulationStrategyCase) -> StrategyEngineCycle {
     }
 }
 
-const GROUP_SIZE: usize = 8;
-
-struct BatchHold {
-    range: std::ops::RangeInclusive<f64>,
-    prune_at: Option<Timestamp>,
-}
-
-impl BatchHold {
-    fn intersect<'a>(
-        ranges: impl Iterator<Item = Option<(&'a std::ops::RangeInclusive<f64>, Option<Timestamp>)>>,
-    ) -> Option<Self> {
-        let mut hold = Self {
-            range: f64::NEG_INFINITY..=f64::INFINITY,
-            prune_at: None,
-        };
-        for entry in ranges {
-            let (range, prune) = entry?;
-            if range.is_empty() {
-                return None;
-            }
-            hold.range =
-                hold.range.start().max(*range.start())..=hold.range.end().min(*range.end());
-            if hold.range.is_empty() {
-                return None;
-            }
-            if let Some(at) = prune {
-                hold.prune_at = Some(hold.prune_at.map_or(at, |old| old.min(at)));
-            }
-        }
-        Some(hold)
-    }
-
-    fn contains(&self, timestamp: Timestamp, fair: f64) -> bool {
-        self.prune_at.is_none_or(|at| timestamp < at) && self.range.contains(&fair)
-    }
-}
-
 /// Cases that first deferred the same deadline share the starting values
 /// and all intervening notifications until their next evaluation.
 struct DeferredNotifications {
@@ -849,7 +813,6 @@ pub(super) struct CaseGroup {
     actor_instruments: Vec<InstrumentId>,
     // Case configuration stays fixed for the lifetime of a replay.
     share_pnl_marks: bool,
-    share_actor_notifications: bool,
     valuation_batch: ValuationBatch,
     deferred: BTreeMap<Timestamp, DeferredNotifications>,
     traded_prices: TradedBookPrices,
@@ -859,12 +822,8 @@ pub(super) struct CaseGroup {
     // zero forces a scan, and MAX means idle until a packet or request arrives.
     next_venue_work: Option<Timestamp>,
     next_case_deadline: Option<Timestamp>,
-    // Only valid after a full cycle with one shared mark and no signal tail.
-    batch_hold: Option<BatchHold>,
-    group_holds: Vec<Option<BatchHold>>,
-    quiet_mark: Option<u64>,
+    idle: IdleCases,
     shared_mark_index: Option<usize>,
-    shared_fair_index: Option<usize>,
     last_wakeup_ns: Timestamp,
     has_markouts: bool,
     pub(super) packets_in_window: usize,
@@ -903,31 +862,11 @@ impl CaseGroup {
             && cases.iter().skip(1).all(|case| {
                 case.runner.engine.pnl_mark_signals == cases[0].runner.engine.pnl_mark_signals
             });
-        // Compare exactly the IDs Actors check notifications for. A shared
-        // PnL mark alone does not imply identical Actor valuations.
-        fn valuations(case: &SimulationStrategyCase) -> impl Iterator<Item = &SignalId> {
-            case.runner
-                .engine
-                .strategy
-                .actors()
-                .iter()
-                .flat_map(|actor| actor.valuations())
-        }
-        let share_actor_notifications = cases.len() > 1
-            && cases
-                .iter()
-                .skip(1)
-                .all(|case| valuations(case).eq(valuations(&cases[0])));
         // Graph order and case configuration are fixed throughout replay.
         let shared_mark_index = cases
             .first()
             .filter(|case| share_pnl_marks && case.runner.engine.pnl_mark_signals.len() == 1)
             .and_then(|case| case.runner.engine.pnl_mark_signals.values().next())
-            .and_then(|id| market_data.signal_index(id));
-        let shared_fair_index = cases
-            .first()
-            .filter(|_| share_actor_notifications)
-            .and_then(|case| valuations(case).next())
             .and_then(|id| market_data.signal_index(id));
         let traded_prices = TradedBookPrices::new(market_data, actor_instruments.iter());
         let valuation_batch = ValuationBatch::for_actors(
@@ -938,14 +877,10 @@ impl CaseGroup {
         Self {
             scope,
             next_case_deadline: Self::earliest_deadline(&cases),
-            batch_hold: None,
-            group_holds: Vec::new(),
-            quiet_mark: None,
+            idle: IdleCases::new(market_data, &cases),
             shared_mark_index,
-            shared_fair_index,
             cases,
             share_pnl_marks,
-            share_actor_notifications,
             valuation_batch,
             deferred: BTreeMap::new(),
             traded_prices,
@@ -1075,12 +1010,12 @@ impl CaseGroup {
         if events_by_case.is_empty() {
             return Ok(());
         }
-        self.quiet_mark = None;
         self.flush_warmup_marks();
 
         let fair_values = self.snapshots(shared);
         let books = self.books(shared);
         for (index, events) in events_by_case {
+            self.idle.disturb(index);
             let case = &mut self.cases[index];
             let fair_values = case.seen(&self.deferred, &fair_values);
             let cycles =
@@ -1180,9 +1115,9 @@ impl CaseGroup {
             .any(|instrument| self.cases.iter().any(|case| case.reads_feed(instrument)))
     }
 
-    /// A quiet batch would skip the cycle that sees a feed's validity change.
+    /// An idle case would skip the cycle that sees a feed's validity change.
     pub(super) fn end_quiet(&mut self) {
-        self.quiet_mark = None;
+        self.idle.disturb_all();
     }
 
     /// Hold each case that reads a feed in `held`, which has gone silent, and
@@ -1262,7 +1197,7 @@ impl CaseGroup {
         if !due.contains(&true) {
             return Ok(false);
         }
-        self.quiet_mark = None;
+        self.idle.disturb_all();
         self.flush_warmup_marks();
         self.invalidate_venue_work();
         if let Some(rows) = &wakeup.settled {
@@ -1360,11 +1295,13 @@ impl CaseGroup {
         Ok(())
     }
 
+    /// Record the cycles of the cases that ran. The others' records would not
+    /// change.
     fn record_strategy_cycles(
         &mut self,
         shared: &mut SharedReplay,
         timestamp: Timestamp,
-        cycles: &mut [StrategyEngineCycle],
+        cycles: &mut [Option<StrategyEngineCycle>],
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         shared_marks: Option<&BTreeMap<InstrumentId, f64>>,
     ) {
@@ -1374,13 +1311,22 @@ impl CaseGroup {
         // a boundary at this exact tick). With none pending, only trading
         // hours and a paused strategy's mark recovery can create one here.
         let mut refresh = self.next_case_deadline.is_some();
-        let mut stable = shared_marks.is_some_and(|marks| marks.len() == 1);
-        for (case, cycle) in self.cases.iter_mut().zip(cycles.iter_mut()) {
-            let state = &case.runner.engine.strategy.state;
-            stable = stable
+        let mark = shared_marks
+            .filter(|marks| marks.len() == 1)
+            .and_then(|marks| marks.values().next())
+            .map(|price| price.to_bits());
+        for (index, (case, cycle)) in self.cases.iter_mut().zip(cycles).enumerate() {
+            let Some(cycle) = cycle else {
+                continue;
+            };
+            let engine = &case.runner.engine;
+            let settled = mark.is_some()
                 && cycle.metrics.is_some()
                 && cycle.order_requests.is_empty()
-                && case.runner.engine.stable_after_batch_cycle();
+                && engine.stable_after_batch_cycle()
+                && engine.next_deadline_ns().is_none();
+            self.idle.record(index, case, settled);
+            let state = &case.runner.engine.strategy.state;
             refresh |= state.mode.is_paused() || state.trading_hours.is_some();
             #[cfg(feature = "profiling")]
             let record_start = profile_start(shared.profile.enabled());
@@ -1394,40 +1340,15 @@ impl CaseGroup {
         if refresh {
             self.next_case_deadline = Self::earliest_deadline(&self.cases);
         }
-        self.quiet_mark = shared_marks
-            .filter(|_| stable && self.next_case_deadline.is_none())
-            .and_then(|marks| marks.values().next())
-            .map(|price| price.to_bits());
-        // Same lifetime as quiet_mark. Only single-Actor cases with
-        // identical valuation IDs can share the fair value lookup.
-        self.group_holds.clear();
-        self.batch_hold = if self.quiet_mark.is_some() && self.share_actor_notifications {
-            self.group_holds
-                .extend(self.cases.chunks(GROUP_SIZE).map(|cases| {
-                    BatchHold::intersect(
-                        cases
-                            .iter()
-                            .map(|case| case.runner.engine.batch_hold_range()),
-                    )
-                }));
-            BatchHold::intersect(
-                self.group_holds
-                    .iter()
-                    .map(|group| group.as_ref().map(|g| (&g.range, g.prune_at))),
-            )
-        } else {
-            None
-        };
+        self.idle.set_mark(mark);
     }
 
     fn finish_strategy_cycles(
         &mut self,
         shared: &mut SharedReplay,
         timestamp: Timestamp,
-        trigger: ActionTriggerType,
-        tail_context: &str,
         packet_trigger: Option<&ReplayTrigger>,
-        cycles: Option<Vec<StrategyEngineCycle>>,
+        mut cycles: Vec<Option<StrategyEngineCycle>>,
         shared_marks: Option<&BTreeMap<InstrumentId, f64>>,
         fair_values: BTreeMap<SignalId, SignalSnapshot>,
     ) -> Result<()> {
@@ -1441,16 +1362,22 @@ impl CaseGroup {
             {
                 shared.profile.empty_signal_tails += 1;
             }
-            if let Some(mut cycles) = cycles {
+            // Every case sat out this event, so nothing changed.
+            if !cycles.is_empty() {
                 self.record_strategy_cycles(shared, timestamp, &mut cycles, &fair_values, shared_marks);
             }
         } else {
-            // Late signals still run for every case. A quiet main cycle would
-            // have produced only the same metrics and no actions.
-            let mut cycles = cycles.unwrap_or_else(|| self.cases.iter().map(idle_cycle).collect());
+            // Late signals still run for every case. An idle case's main cycle
+            // would have produced only the same metrics and no actions.
+            cycles.resize_with(self.cases.len(), || None);
+            let (trigger, tail_context) = match packet_trigger {
+                Some(_) => (ActionTriggerType::EndOfPacket, "packet tail"),
+                None => (ActionTriggerType::TimeClock, "time clock tail"),
+            };
             let tail_fair_values = self.snapshots(shared);
             let tail_books = self.books(shared);
             for (case, cycle) in self.cases.iter_mut().zip(cycles.iter_mut()) {
+                let cycle = cycle.get_or_insert_with(|| idle_cycle(case));
                 case.runner
                     .on_shared_signal_tail(
                         timestamp,
@@ -1479,77 +1406,28 @@ impl CaseGroup {
 }
 
 impl CaseGroup {
-    fn batch_feeds<'a>(
-        data: &'a MarketDataEngine,
-        cases: &[SimulationStrategyCase],
-        share_actor_notifications: bool,
-        notifications: &[SignalNotification],
-        marks: Option<&'a BTreeMap<InstrumentId, f64>>,
-    ) -> SharedFeeds<'a> {
-        let mut feeds = SharedFeeds::for_batch(data);
-        if share_actor_notifications {
-            feeds = feeds.with_actor_notifications(&cases[0].runner.engine.strategy, notifications);
-        }
-        if let Some(marks) = marks {
-            feeds = feeds.with_pnl_marks(marks);
-        }
-        feeds
-    }
-
-    // The same invariant that permits skipping the entire strategy cycle
-    // also permits reusing just its mark when an Actor needs to run.
+    /// Whether the shared mark is still the one the settled cases have.
     fn unchanged_mark(&self, marks: Option<&BTreeMap<InstrumentId, f64>>) -> bool {
-        self.quiet_mark.is_some_and(|bits| {
+        self.idle.mark().is_some_and(|bits| {
             marks
                 .and_then(|m| m.values().next())
                 .is_some_and(|v| v.to_bits() == bits)
         })
     }
 
-    // Check the two relevant Signals directly before materializing maps.
-    // A full cycle is still needed after events, deadlines and late Signals,
-    // all of which invalidate quiet_mark.
-    fn can_skip_batch(
-        &self,
-        shared: &SharedReplay,
-        timestamp: Timestamp,
-        notifications: &[SignalNotification],
-    ) -> bool {
-        let Some(bits) = self.quiet_mark else {
+    /// Whether the shared mark and feeds would let a settled case sit out.
+    /// Reads the mark's Signal directly, before any map is built.
+    fn unchanged_inputs(&self, shared: &SharedReplay) -> bool {
+        let Some(bits) = self.idle.mark() else {
             return false;
         };
-        let value = |index: Option<usize>| {
-            shared.market_data
-                .signal_snapshot_by_index(index?)
-                .filter(|snapshot| snapshot.is_valid)
-                .and_then(|snapshot| snapshot.value.as_f64())
-        };
-        if value(self.shared_mark_index).map(f64::to_bits) != Some(bits) {
-            return false;
-        }
-        let feeds = Self::batch_feeds(
-            &shared.market_data,
-            &self.cases,
-            self.share_actor_notifications,
-            notifications,
-            None,
-        );
-        feeds.quiet_inputs()
-            || (feeds.shared_valuation_changed()
-                && self.batch_hold.as_ref().is_some_and(|hold| {
-                    value(self.shared_fair_index).is_some_and(|fair| hold.contains(timestamp, fair))
-                }))
-    }
-
-    fn group_fair(&self, shared: &SharedReplay, reuse: bool, feeds: SharedFeeds<'_>) -> Option<f64> {
-        if !reuse || !feeds.shared_valuation_changed() || self.group_holds.is_empty() {
-            return None;
-        }
-        shared.market_data
-            .signal_snapshot_by_index(self.shared_fair_index?)
-            .filter(|s| s.is_valid)?
-            .value
-            .as_f64()
+        let mark = self
+            .shared_mark_index
+            .and_then(|index| shared.market_data.signal_snapshot_by_index(index))
+            .filter(|snapshot| snapshot.is_valid)
+            .and_then(|snapshot| snapshot.value.as_f64());
+        mark.map(f64::to_bits) == Some(bits)
+            && SharedFeeds::for_batch(&shared.market_data).all_valid()
     }
 
     fn shared_marks(
@@ -1613,23 +1491,23 @@ impl CaseGroup {
             .valuation_batch
             .changed_order_references(&shared.market_data)
         {
-            // A quiet batch would skip the next decision before the cases
-            // can consume their instrument wakeups.
-            for case in &mut self.cases {
+            // An idle case would skip the next decision before it can consume
+            // its instrument wakeups.
+            for (index, case) in self.cases.iter_mut().enumerate() {
                 if case
                     .runner
                     .engine
                     .strategy
                     .wake_order_reference(id, usability_changed)
                 {
-                    self.quiet_mark = None;
+                    self.idle.disturb(index);
                 }
             }
         }
         for id in self.valuation_batch.changed_edges(&shared.market_data) {
-            for case in &mut self.cases {
+            for (index, case) in self.cases.iter_mut().enumerate() {
                 if case.runner.engine.strategy.wake_edge(id) {
-                    self.quiet_mark = None;
+                    self.idle.disturb(index);
                 }
             }
         }
@@ -1653,89 +1531,7 @@ impl CaseGroup {
             self.skipped_warmup = true;
             return Ok(());
         }
-        let signal_notifications = self
-            .valuation_batch
-            .actor_notifications(&shared.market_data, signal_notifications);
-        if self.can_skip_batch(shared, tick.timestamp_ns, &signal_notifications) {
-            self.finish_strategy_cycles(
-                shared,
-                tick.timestamp_ns,
-                ActionTriggerType::TimeClock,
-                "time clock tail",
-                None,
-                None,
-                None,
-                BTreeMap::new(),
-            )?;
-        } else {
-            let fair_values = self.snapshots(shared);
-            let books = self.books(shared);
-            let marks = self.shared_marks(&fair_values);
-            let reuse_metrics = self.unchanged_mark(marks.as_ref());
-            let feeds = Self::batch_feeds(
-                &shared.market_data,
-                &self.cases,
-                self.share_actor_notifications,
-                &signal_notifications,
-                marks.as_ref(),
-            );
-            let mut cycles = Vec::with_capacity(self.cases.len());
-            for batch in self.deferred.values_mut() {
-                batch.finish(&shared.market_data, &signal_notifications);
-            }
-            let group_fair = self.group_fair(shared, reuse_metrics, feeds);
-            for (i, cases) in self.cases.chunks_mut(GROUP_SIZE).enumerate() {
-                if group_fair.is_some_and(|fair| {
-                    self.group_holds[i]
-                        .as_ref()
-                        .is_some_and(|hold| hold.contains(tick.timestamp_ns, fair))
-                }) {
-                    cycles.extend(cases.iter().map(idle_cycle));
-                    continue;
-                }
-                for case in cases {
-                    let (notifications, feeds) = case.with_pending_notifications(
-                        &signal_notifications,
-                        &self.deferred,
-                        feeds,
-                    );
-                    let feeds = if reuse_metrics {
-                        feeds.with_cached_metrics(case.last_metrics.as_ref())
-                    } else {
-                        feeds
-                    };
-                    let cycle = case
-                        .runner
-                        .on_shared_time_clock_cycle(
-                            tick.timestamp_ns,
-                            shared.start_ns,
-                            notifications,
-                            &fair_values,
-                            &books,
-                            feeds,
-                        )
-                        .map_err(|error| {
-                            anyhow!(
-                                "failed to process time clock for strategy case {}: {error:?}",
-                                case.name
-                            )
-                        })?;
-                    cycles.push(cycle);
-                }
-            }
-            self.deferred.clear();
-            self.finish_strategy_cycles(
-                shared,
-                tick.timestamp_ns,
-                ActionTriggerType::TimeClock,
-                "time clock tail",
-                None,
-                Some(cycles),
-                marks.as_ref(),
-                fair_values,
-            )?;
-        }
-        Ok(())
+        self.run_cycles(shared, tick.timestamp_ns, None, signal_notifications, false)
     }
 
     /// Runs the strategies on a packet the shared engine has applied.
@@ -1756,90 +1552,108 @@ impl CaseGroup {
             self.skipped_warmup = true;
             return Ok(());
         }
+        self.run_cycles(
+            shared,
+            timestamp,
+            Some(packet_trigger),
+            signal_notifications,
+            prices_changed,
+        )
+    }
+
+    /// Runs every case that a packet, or without a `packet_trigger` a clock
+    /// tick, could make act or mark its PnL again.
+    fn run_cycles(
+        &mut self,
+        shared: &mut SharedReplay,
+        timestamp: Timestamp,
+        packet_trigger: Option<&ReplayTrigger>,
+        signal_notifications: &[SignalNotification],
+        prices_changed: bool,
+    ) -> Result<()> {
         let signal_notifications = self
             .valuation_batch
             .actor_notifications(&shared.market_data, signal_notifications);
-        if !prices_changed && self.can_skip_batch(shared, timestamp, &signal_notifications) {
-            self.finish_strategy_cycles(
+        self.idle.note_changes(&self.cases, &signal_notifications);
+        let unchanged = !prices_changed && self.unchanged_inputs(shared);
+        if self
+            .idle
+            .find_idle(&shared.market_data, timestamp, unchanged)
+        {
+            return self.finish_strategy_cycles(
                 shared,
                 timestamp,
-                ActionTriggerType::EndOfPacket,
-                "packet tail",
-                Some(packet_trigger),
-                None,
+                packet_trigger,
+                Vec::new(),
                 None,
                 BTreeMap::new(),
-            )?;
-        } else {
-            let fair_values = self.snapshots(shared);
-            let books = self.books(shared);
-            let marks = self.shared_marks(&fair_values);
-            let reuse_metrics = self.unchanged_mark(marks.as_ref());
-            let feeds = Self::batch_feeds(
-                &shared.market_data,
-                &self.cases,
-                self.share_actor_notifications,
-                &signal_notifications,
-                marks.as_ref(),
             );
-            let mut cycles = Vec::with_capacity(self.cases.len());
-            for batch in self.deferred.values_mut() {
-                batch.finish(&shared.market_data, &signal_notifications);
-            }
-            let group_fair = self.group_fair(shared, reuse_metrics && !prices_changed, feeds);
-            for (i, cases) in self.cases.chunks_mut(GROUP_SIZE).enumerate() {
-                if group_fair.is_some_and(|fair| {
-                    self.group_holds[i]
-                        .as_ref()
-                        .is_some_and(|hold| hold.contains(timestamp, fair))
-                }) {
-                    cycles.extend(cases.iter().map(idle_cycle));
-                    continue;
-                }
-                for case in cases {
-                    let (notifications, feeds) = case.with_pending_notifications(
-                        &signal_notifications,
-                        &self.deferred,
-                        feeds,
-                    );
-                    let feeds = if reuse_metrics {
-                        feeds.with_cached_metrics(case.last_metrics.as_ref())
-                    } else {
-                        feeds
-                    };
-                    let cycle = case
-                        .runner
-                        .on_shared_market_data_cycle(
-                            timestamp,
-                            shared.start_ns,
-                            notifications,
-                            &fair_values,
-                            &books,
-                            feeds,
-                            packet_trigger,
-                        )
-                        .map_err(|error| {
-                            anyhow!(
-                                "failed to process strategy packet for strategy case {}: {error:?}",
-                                case.name
-                            )
-                        })?;
-                    cycles.push(cycle);
-                }
-            }
-            self.deferred.clear();
-            self.finish_strategy_cycles(
-                shared,
-                timestamp,
-                ActionTriggerType::EndOfPacket,
-                "packet tail",
-                Some(packet_trigger),
-                Some(cycles),
-                marks.as_ref(),
-                fair_values,
-            )?;
         }
-        Ok(())
+        let fair_values = self.snapshots(shared);
+        let books = self.books(shared);
+        let marks = self.shared_marks(&fair_values);
+        let reuse_metrics = self.unchanged_mark(marks.as_ref());
+        let mut shared_feeds = SharedFeeds::for_batch(&shared.market_data);
+        if let Some(marks) = &marks {
+            shared_feeds = shared_feeds.with_pnl_marks(marks);
+        }
+        for batch in self.deferred.values_mut() {
+            batch.finish(&shared.market_data, &signal_notifications);
+        }
+        let mut cycles = Vec::with_capacity(self.cases.len());
+        for (index, case) in self.cases.iter_mut().enumerate() {
+            if self.idle.is_idle(index) {
+                cycles.push(None);
+                continue;
+            }
+            let feeds = shared_feeds.with_valuation_changed(self.idle.signals_changed(index));
+            let (notifications, feeds) =
+                case.with_pending_notifications(&signal_notifications, &self.deferred, feeds);
+            let feeds = if reuse_metrics && self.idle.is_settled(index) {
+                feeds.with_cached_metrics(case.last_metrics.as_ref())
+            } else {
+                feeds
+            };
+            let runner = &mut case.runner;
+            let cycle = match packet_trigger {
+                Some(trigger) => runner
+                    .on_shared_market_data_cycle(
+                        timestamp,
+                        shared.start_ns,
+                        notifications,
+                        &fair_values,
+                        &books,
+                        feeds,
+                        trigger,
+                    )
+                    .map_err(|error| ("strategy packet", error)),
+                None => runner
+                    .on_shared_time_clock_cycle(
+                        timestamp,
+                        shared.start_ns,
+                        notifications,
+                        &fair_values,
+                        &books,
+                        feeds,
+                    )
+                    .map_err(|error| ("time clock", error)),
+            };
+            cycles.push(Some(cycle.map_err(|(event, error)| {
+                anyhow!(
+                    "failed to process {event} for strategy case {}: {error:?}",
+                    case.name
+                )
+            })?));
+        }
+        self.deferred.clear();
+        self.finish_strategy_cycles(
+            shared,
+            timestamp,
+            packet_trigger,
+            cycles,
+            marks.as_ref(),
+            fair_values,
+        )
     }
 }
 
@@ -2002,24 +1816,5 @@ fn count_order_event(
         Some(OrderEvent::CancelAccepted { .. }) => *cancelled_orders += 1,
         Some(OrderEvent::Filled { .. }) => *filled_orders += 1,
         _ => {}
-    }
-}
-
-#[cfg(test)]
-mod batch_hold_tests {
-    use super::BatchHold;
-
-    #[test]
-    fn all_cases_must_hold_until_first_cleanup() {
-        let left = Some((&(1.0..=2.0), Some(12)));
-        let right = Some((&(2.0..=3.0), Some(10)));
-        let hold = BatchHold::intersect([left, right].into_iter()).unwrap();
-        assert!(hold.contains(9, 2.0));
-        assert!(!hold.contains(9, 1.9));
-        assert!(!hold.contains(9, 2.1));
-        assert!(!hold.contains(10, 2.0));
-        assert!(!hold.contains(9, f64::NAN));
-        assert!(BatchHold::intersect([left, None].into_iter()).is_none());
-        assert!(BatchHold::intersect([left, Some((&(3.0..=4.0), None))].into_iter()).is_none());
     }
 }

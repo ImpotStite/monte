@@ -21,6 +21,7 @@ from monte.signals import (
     AggressorTradeImpulse,
     Constant,
     EMA,
+    Expression,
     ExternalScalar,
     ImpliedApy,
     LinearCombination,
@@ -66,6 +67,7 @@ def strategy(
     quantity: float = 2000,
     aggressor: bool = False,
     edge: float | Signal = 0.5,
+    quoter: Mapping[str, Any] | None = None,
     **settings: Any,
 ) -> Strategy:
     common: dict[str, Any] = dict(
@@ -80,7 +82,9 @@ def strategy(
     actor = (
         Aggressor(**common)
         if aggressor
-        else Quoter(iterations_widen=3, prop_maintain=0.1, **common)
+        else Quoter(
+            **{"iterations_widen": 3, "prop_maintain": 0.1, **common, **(quoter or {})}
+        )
     )
     return Strategy(
         actors=[actor],
@@ -172,6 +176,37 @@ class BatchCaseIsolationTest(unittest.TestCase):
         )
         self.assertEqual(changed, {})
 
+    def test_cases_with_different_side_valuations_match_their_solo_runs(self) -> None:
+        """Most cases sit out most packets here, each for its own reasons."""
+        mid, micro = Midpoint(COINBASE), Microprice(COINBASE)
+        below = Expression("s0 - 2 * abs(s0 - s1)", [mid, micro])
+        above = Expression("s0 + 2 * abs(s0 - s1)", [mid, micro])
+        # Each is invalid while the microprice is on the other side.
+        rising = Expression("s0 / (s1 >= s0)", [mid, micro])
+        falling = Expression("s0 / (s1 <= s0)", [mid, micro])
+        policies: dict[str, tuple[Signal, dict[str, Any]]] = {
+            "mid": (mid, {}),
+            "micro": (micro, {}),
+            "both": (mid, {"bid_valuation": below, "ask_valuation": above}),
+            # These two read the same Signals, for opposite sides.
+            "bid": (mid, {"bid_valuation": below}),
+            "ask": (mid, {"ask_valuation": below}),
+            "gated": (mid, {"bid_valuation": rising, "ask_valuation": falling}),
+            "gated_main": (rising, {"bid_valuation": below, "ask_valuation": above}),
+        }
+        modes: dict[str, dict[str, Any]] = {
+            "replace": {"price_change_mode": "cancel_and_submit"},
+            "modify": {"price_change_mode": "modify", "post_only": True},
+        }
+        cases = {
+            f"{policy}_{mode}": strategy(
+                valuation, edge=3, quoter={"prop_maintain": 0.5, **sides, **settings}
+            )
+            for policy, (valuation, sides) in policies.items()
+            for mode, settings in modes.items()
+        }
+        self.assertEqual(self.changed_by_batching(cases, [COINBASE, KURU2]), {})
+
     def test_cases_with_the_same_clock_match_their_solo_runs(self) -> None:
         average = EMA(Midpoint(COINBASE), TimeClock(0.3), Constant(5))
         cases = {
@@ -242,6 +277,20 @@ class BatchCaseIsolationTest(unittest.TestCase):
                 rows = list(csv.DictReader(file))
         prices = [float(row["price"]) for row in rows if row["action_type"] == "submit"]
         self.assertEqual(prices, [79_984, 80_016, 79_920, 80_080], rows)
+
+    def test_an_edge_that_moves_in_cleanup_wakes_a_case_that_sat_out(self) -> None:
+        """The edge takes each Coinbase price once that packet is over, and
+        nothing else the first case reads moves then. The peer reads the same
+        feeds, so that both can sit out packets."""
+        coinbase, own = Midpoint(COINBASE), Midpoint(KURU2)
+        edge = Expression(
+            "5 + 20000 * abs(s0 / s1 - 1)", [PreviousPacket(coinbase), Constant(0.0081)]
+        )
+        cases = {
+            "edge": strategy(own, edge=edge),
+            "peer": strategy(coinbase, edge=5),
+        }
+        self.assertEqual(self.changed_by_batching(cases, [COINBASE, KURU2]), {})
 
     def test_a_feed_only_the_run_lists_does_not_run_a_case(self) -> None:
         cases = {

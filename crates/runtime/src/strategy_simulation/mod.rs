@@ -11,6 +11,7 @@ mod feed_silence;
 mod gas;
 mod handler;
 mod holder_rewards;
+mod idle_cases;
 mod lookahead;
 mod maker_rewards;
 mod output;

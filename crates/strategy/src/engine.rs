@@ -8,7 +8,7 @@ use crate::{
     StrategyMetrics, StrategyRuntime, rate_limit_backoff::RateLimitBackoff,
     submit_reject_policy::SubmitRejectPolicy,
 };
-use monte_actors::{ActorOrderEvent, ActorOrderEventKind, OrderIntent, StrategyMode};
+use monte_actors::{ActorOrderEvent, ActorOrderEventKind, HoldRange, OrderIntent, StrategyMode};
 use monte_config::{PnlMarkSignalConfig, StrategyConfig};
 use monte_core::venue_capabilities::venue_capabilities_for_instrument;
 use monte_core::{ActorId, BookEvent, InstrumentId, SignalId, Timestamp};
@@ -39,13 +39,9 @@ pub struct SharedFeeds<'a> {
 }
 
 impl<'a> SharedFeeds<'a> {
-    pub fn shared_valuation_changed(&self) -> bool {
-        self.all_valid && self.actor_valuation_changed == Some(true)
-    }
-
-    /// The batch has no valuation wakeup and no invalid or crossed feed.
-    pub fn quiet_inputs(&self) -> bool {
-        self.all_valid && self.actor_valuation_changed == Some(false)
+    /// Whether no feed is invalid or crossed.
+    pub fn all_valid(&self) -> bool {
+        self.all_valid
     }
 
     pub fn for_batch(data: &'a MarketDataEngine) -> Self {
@@ -59,21 +55,25 @@ impl<'a> SharedFeeds<'a> {
         }
     }
 
-    /// Compute the batch wake-up check once. Only use for cycles with the
-    /// same notifications and Actor valuation IDs (including both sides).
+    /// Check once whether `notifications` wake `strategy`'s Actors.
     /// Individual Actors still receive the original notifications.
     pub fn with_actor_notifications(
-        mut self,
+        self,
         strategy: &StrategyRuntime,
         notifications: &[SignalNotification],
     ) -> Self {
-        self.actor_valuation_changed =
-            Some(strategy.actor_valuation_notifications_changed(notifications));
+        self.with_valuation_changed(strategy.actor_valuation_notifications_changed(notifications))
+    }
+
+    /// Reuse that check among cycles with the same notifications whose Actors
+    /// read the same signals.
+    pub fn with_valuation_changed(mut self, changed: bool) -> Self {
+        self.actor_valuation_changed = Some(changed);
         self
     }
 
     /// Reuse only this case's previous metrics for an unchanged shared mark.
-    /// The batch must still be eligible for quiet-cycle reuse: no intervening
+    /// The case must still be eligible for quiet-cycle reuse: no intervening
     /// orders, deadlines, mode changes, signal tail or accounting changes.
     pub fn with_cached_metrics(mut self, metrics: Option<&'a StrategyMetrics>) -> Self {
         self.cached_metrics = metrics;
@@ -438,7 +438,7 @@ impl StrategyEngine {
 
     /// Only for stable batch cycles with unchanged metrics. A normal hold
     /// still synchronizes resting orders, retries cancels and prunes history.
-    pub fn batch_hold_range(&self) -> Option<(&std::ops::RangeInclusive<f64>, Option<Timestamp>)> {
+    pub fn batch_hold_range(&self) -> Option<(&HoldRange, Option<Timestamp>)> {
         if !matches!(self.resting_order_sync, RestingOrderSync::Clean)
             || !self.cancel_recovery.is_empty()
         {

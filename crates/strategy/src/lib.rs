@@ -1,4 +1,4 @@
-pub use monte_actors::{OrderSizeRules, StrategyMode};
+pub use monte_actors::{HoldRange, OrderSizeRules, SideFairValues, StrategyMode};
 mod cancel_identifier;
 mod cancel_recovery;
 pub mod engine;

@@ -74,6 +74,15 @@ event, such as `TimeLag`, are computed once per group. For example, with one
 case reading Coinbase and another Binance, a Binance packet neither runs the
 first case nor makes its `TimeLag` take a sample.
 
+Within a group, a case also sits out an event that could not change anything for
+it. For example, a Quoter whose bid and ask would both stay where they are does
+not run when its valuation ticks. `idle_cases.rs` decides this for each case.
+
+- [ ] When something other than a packet or clock tick can change what a case
+  would do next, such as an order event, call `IdleCases::disturb` for that case,
+  or `disturb_all` if it can affect every case.
+- [ ] When changing how a Quoter decides to reprice, change `Quoter::hold_range`
+  to match. It must never cover a fair value at which the Quoter would act.
 - [ ] Let nothing a group reads depend on an event it does not take. State that
   every packet or tick updates belongs to the group (`CaseGroup`), not to the
   shared engine.

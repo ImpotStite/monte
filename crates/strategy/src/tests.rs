@@ -8917,8 +8917,7 @@ fn shared_actor_notifications_match_per_case_decisions() {
         let cached = feeds
             .with_actor_notifications(&ordinary.strategy, &notifications)
             .with_cached_metrics(last_metrics.as_ref());
-        assert!(!feeds.quiet_inputs());
-        assert_eq!(cached.quiet_inputs(), time == 10);
+        assert!(feeds.all_valid());
         let expected = ordinary
             .on_shared_market_data_cycle(time, 0, &notifications, &snapshots, &books, feeds)
             .unwrap();
@@ -9856,6 +9855,19 @@ fn batch_quote_hold_requires_current_orders_position_mode_and_valuation() {
         true,
         vec![order(Side::Buy, 99.98), order(Side::Sell, 100.02)],
     );
+    assert!(runtime.holds_quotes(&values));
+    // Each side holds against its own valuation, and only while it is valid.
+    let ask = SignalId::from("Midpoint:ask");
+    for (value, is_valid, holds) in [
+        (100.001, true, true),
+        (100.001, false, false),
+        (101.0, true, false),
+        (100.0, true, true),
+    ] {
+        values.insert(ask.clone(), fair_value(value, is_valid));
+        assert_eq!(runtime.holds_quotes(&values), holds, "{value} {is_valid}");
+    }
+    values.remove(&ask);
     assert!(!runtime.holds_quotes(&values));
     runtime.actors_mut()[0].ask_valuation = None;
     assert!(runtime.holds_quotes(&values));

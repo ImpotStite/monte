@@ -3,9 +3,9 @@ use crate::{
     SubmitRejectPolicyConfig,
 };
 use monte_actors::{
-    Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, InFlightIoc,
-    ModifyGroup, OrderIntent, OrderSizeRules, QuoterPriceChangeMode, RestingOrder, StrategyMode,
-    preferred_resting_order,
+    Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, HoldRange,
+    InFlightIoc, ModifyGroup, OrderIntent, OrderSizeRules, QuoterPriceChangeMode, RestingOrder,
+    SideFairValues, StrategyMode, preferred_resting_order,
 };
 use monte_config::{
     ActorConfig, ActorFields, GlobalPositionProjectorConfig, IterationConfig, PnlMonitorParams,
@@ -114,6 +114,24 @@ impl ActorSlot {
     /// Signals that must wake the Actor, including its order checks.
     pub fn valuations(&self) -> impl Iterator<Item = &SignalId> {
         std::iter::once(&self.valuation).chain(self.additional_signals())
+    }
+
+    /// The values the Actor prices each side against, or `None` unless it
+    /// could quote both sides. A side valuation missing from `snapshot_for`
+    /// counts as invalid, never as a request for `valuation`.
+    pub fn side_fair_values<'a>(
+        &self,
+        snapshot_for: impl Fn(&SignalId) -> Option<&'a SignalSnapshot>,
+    ) -> Option<SideFairValues> {
+        let side = |id: &Option<SignalId>| match id {
+            Some(id) => snapshot_for(id).map(Some),
+            None => Some(None),
+        };
+        SideFairValues::new(
+            snapshot_for(&self.valuation)?,
+            side(&self.bid_valuation)?,
+            side(&self.ask_valuation)?,
+        )
     }
 
     fn additional_signals(&self) -> impl Iterator<Item = &SignalId> {
@@ -240,7 +258,7 @@ pub struct StrategyRuntime {
     actors: Vec<ActorSlot>,
     order_reference_price: Option<PriceSignalConfig>,
     pub(crate) reference_wakeups: Vec<InstrumentId>,
-    quote_hold: Option<(f64, std::ops::RangeInclusive<f64>)>,
+    quote_hold: Option<(f64, HoldRange)>,
     positions_by_instrument: BTreeMap<InstrumentId, f64>,
     starting_positions_by_instrument: BTreeMap<InstrumentId, f64>,
     global_position_projectors: BTreeMap<String, GlobalPositionProjector>,
@@ -654,7 +672,7 @@ impl StrategyRuntime {
             .find(|slot| slot.actor.id() == actor_id && &slot.instrument == instrument)
     }
 
-    pub(crate) fn cached_hold_range(&self) -> Option<&std::ops::RangeInclusive<f64>> {
+    pub(crate) fn cached_hold_range(&self) -> Option<&HoldRange> {
         if self.is_held() {
             return None;
         }
@@ -673,25 +691,19 @@ impl StrategyRuntime {
             return false;
         };
         if self.effective_mode() != StrategyMode::Normal
-            || slot.bid_valuation.is_some()
-            || slot.ask_valuation.is_some()
             || slot.edge_signal.is_some()
             || slot.order_reference_price.is_some()
             || slot.global_position_projector.is_some()
         {
             return false;
         }
-        let Some(fair) = fair_values
-            .get(&slot.valuation)
-            .filter(|snapshot| snapshot.is_valid)
-            .and_then(|snapshot| snapshot.value.as_f64())
-        else {
+        let Some(fair) = slot.side_fair_values(|id| fair_values.get(id)) else {
             return false;
         };
         let position = self.position_for_instrument(&slot.instrument);
         if let Some((prior, range)) = &self.quote_hold
             && position == *prior
-            && range.contains(&fair)
+            && range.contains(fair)
         {
             return true;
         }
@@ -842,7 +854,8 @@ impl StrategyRuntime {
         intents
     }
 
-    pub(crate) fn actor_valuation_notifications_changed(
+    /// Whether any of `signal_notifications` changes a signal an Actor reads.
+    pub fn actor_valuation_notifications_changed(
         &self,
         signal_notifications: &[SignalNotification],
     ) -> bool {

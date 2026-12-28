@@ -298,9 +298,18 @@ def random_case(
     traded_instruments: Sequence[str],
     silence_s: Mapping[str, float],
     bookless: str | None,
+    shared: Mapping[str, tuple[s.Signal, str]],
 ) -> Case:
+    """`shared` holds a valuation of each traded instrument that several cases
+    may use, as the cases of a sweep do."""
     traded = rng.choice(traded_instruments)
-    valuation, described = random_valuation(rng, market, traded, bookless)
+
+    def pick_valuation() -> tuple[s.Signal, str]:
+        if rng.random() < 0.4:
+            return shared[traded]
+        return random_valuation(rng, market, traded, bookless)
+
+    valuation, described = pick_valuation()
     edge, edge_label = random_edge(rng, market, traded)
     actor_types = ["quoter", "quoter", "aggressor"]
     if traded.startswith("KURU2."):
@@ -320,7 +329,19 @@ def random_case(
     else:
         modify = dict(price_change_mode="modify", post_only=True)
         mode: dict[str, Any] = modify if actor_type == "modifying quoter" else {}
-        actor = Quoter(iterations_widen=3, prop_maintain=0.1, **common, **mode)
+        # A wider band than the edge step leaves quotes alone on more packets.
+        maintain = rng.choice([0.1, 0.5, 0.9])
+        described += f", maintain {maintain}"
+        for side in ("bid_valuation", "ask_valuation"):
+            if rng.random() < 0.3:
+                mode[side], side_described = pick_valuation()
+                if rng.random() < 0.5:
+                    # Invalid while the traded book's microprice is below its midpoint.
+                    prices = [mode[side], s.Microprice(traded), s.Midpoint(traded)]
+                    mode[side] = s.Expression("s0 / (s1 >= s2)", prices)
+                    side_described = f"gated {side_described}"
+                described += f", {side} {side_described}"
+        actor = Quoter(iterations_widen=3, prop_maintain=maintain, **common, **mode)
     hours = rng.choice([None, None, None, (7, 20), (10, 40)])
     drawdown = rng.choice([500, 500, 0.02])
     resume_s = rng.choice([0, 0, 2])
@@ -449,8 +470,11 @@ def check_seed(seed: int, seconds: int, scratch: Path) -> tuple[Counter[str], li
         # shows only when no case reads its book. Chance rarely gives such a batch.
         # The other scalar feed's venue refuses to mix these cases.
         bookless = "EXT_SYNTH.FAIR" if market.scalars and rng.random() < 0.4 else None
+        shared = {x: random_valuation(rng, market, x, bookless) for x in traded}
         cases = {
-            f"case{i}": random_case(rng, market, timeline, traded, silence_s, bookless)
+            f"case{i}": random_case(
+                rng, market, timeline, traded, silence_s, bookless, shared
+            )
             for i in range(rng.choice([2, 2, 3, 4]))
         }
         batch: dict[str, dict[str, bytes]] = {}
