@@ -3,7 +3,7 @@ use crate::{
     ActionRecord, ActionTriggerType, ActionType, BboRecord, FillRecord, PostTradeRecord,
     PostTradeSink,
 };
-use monte_core::{OrderType, ResponseLifecycleTimestamps, TimeInForce, Timestamp};
+use monte_core::{OrderType, ResponseLifecycleTimestamps, Side, TimeInForce, Timestamp};
 use monte_execution::OrderEvent;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -134,6 +134,20 @@ pub enum PostTradeResponseRecord {
         timing: ResponseLifecycleTimestamps,
     },
     Fill(FillRecord),
+    /// A cancelled trade, with the original fill's side, price, quantity and
+    /// fee.
+    FillReversed {
+        timestamp: Timestamp,
+        prod_strategy_id: u64,
+        internal_order_id: String,
+        fill_id: String,
+        side: Side,
+        price: f64,
+        quantity: f64,
+        fee_quote: f64,
+        bbo: Option<BboRecord>,
+        timing: ResponseLifecycleTimestamps,
+    },
 }
 
 impl PostTradeResponseRecord {
@@ -231,6 +245,26 @@ impl PostTradeResponseRecord {
                 prod_strategy_id,
                 internal_order_id: internal_order_id.to_string(),
                 transaction_hash: transaction_hash.clone(),
+                bbo,
+                timing,
+            }),
+            OrderEvent::FillReversed {
+                timestamp,
+                internal_order_id,
+                fill_id,
+                side,
+                price,
+                quantity,
+                fee_quote,
+            } => Some(Self::FillReversed {
+                timestamp: *timestamp,
+                prod_strategy_id,
+                internal_order_id: internal_order_id.to_string(),
+                fill_id: fill_id.clone(),
+                side: *side,
+                price: *price,
+                quantity: *quantity,
+                fee_quote: *fee_quote,
                 bbo,
                 timing,
             }),
@@ -567,6 +601,7 @@ impl PostTradeCsvContext {
             } => {
                 self.finish_cancel(internal_order_id);
             }
+            PostTradeResponseRecord::FillReversed { .. } => {}
             PostTradeResponseRecord::Fill(record) => {
                 if record.remaining_quantity <= 0.0 {
                     self.submit_actions
@@ -772,6 +807,48 @@ pub(crate) fn write_response_csv_row(
             bbo.as_ref(),
             context,
         ),
+        PostTradeResponseRecord::FillReversed {
+            timestamp,
+            prod_strategy_id,
+            internal_order_id,
+            fill_id,
+            side,
+            price,
+            quantity,
+            fee_quote,
+            bbo,
+            timing,
+        } => {
+            // The order's submit may be long gone, so what names the Strategy,
+            // Actor and instrument is filled in only while it is known.
+            let action = context.submit_action(internal_order_id);
+            row.field_u64(*timestamp)?;
+            write_response_lifecycle_timestamps(row, *timing)?;
+            row.field_str("fill_reversed")?;
+            row.empty_field()?;
+            row.field_option_str(action.map(|action| action.strategy_id.as_str()))?;
+            row.field_u64(*prod_strategy_id)?;
+            row.field_option_str(action.map(|action| action.actor_id.as_str()))?;
+            row.field_option_str(action.map(|action| action.actor_type.as_str()))?;
+            context.write_internal_order_id(row, internal_order_id)?;
+            row.empty_field()?;
+            row.field_str(fill_id)?;
+            row.empty_field()?;
+            row.field_option_str(action.map(|action| action.instrument.as_str()))?;
+            row.field_str(side.as_str())?;
+            row.field_f64(*price)?;
+            row.field_f64(*quantity)?;
+            row.empty_field()?;
+            row.field_f64(*fee_quote)?;
+            // position_instr_after_fill through fill_edge_bps.
+            for _ in 0..5 {
+                row.empty_field()?;
+            }
+            row.field_option_f64(bbo.as_ref().and_then(|bbo| bbo.best_bid_price))?;
+            row.field_option_f64(bbo.as_ref().and_then(|bbo| bbo.best_bid_quantity))?;
+            row.field_option_f64(bbo.as_ref().and_then(|bbo| bbo.best_ask_price))?;
+            row.field_option_f64(bbo.as_ref().and_then(|bbo| bbo.best_ask_quantity))
+        }
         PostTradeResponseRecord::Fill(record) => {
             row.field_u64(record.timestamp)?;
             write_response_lifecycle_timestamps(row, record.response_lifecycle_timestamps)?;
@@ -914,6 +991,7 @@ fn trigger_type_text(trigger_type: ActionTriggerType) -> &'static str {
         ActionTriggerType::CancelAccepted => "cancel_accepted",
         ActionTriggerType::CancelRejected => "cancel_rejected",
         ActionTriggerType::Fill => "fill",
+        ActionTriggerType::FillReversed => "fill_reversed",
         ActionTriggerType::Expired => "expired",
     }
 }
@@ -943,7 +1021,34 @@ mod tests {
             })
             .unwrap();
 
+        let reversal = OrderEvent::FillReversed {
+            timestamp: 2,
+            internal_order_id: "Strategy:s|Quoter:q|buy|1".into(),
+            fill_id: "77".to_owned(),
+            side: Side::Buy,
+            price: 99.5,
+            quantity: 2.0,
+            fee_quote: 0.25,
+        };
+        // Once without the order's submit and once with it.
+        writer.write_order_response(&reversal, None, 42).unwrap();
+        writer.write_action(&submit_action()).unwrap();
+        writer.write_order_response(&reversal, None, 42).unwrap();
+
         let (_, responses) = writer.into_strings();
+        let last: Vec<&str> = responses.lines().last().unwrap().split(',').collect();
+        for (column, value) in [
+            ("response_type", "fill_reversed"),
+            ("instrument", "KURU1.MONUSDC"),
+            ("fill_id", "77"),
+            ("side", "buy"),
+            ("price", "99.5"),
+            ("quantity", "2"),
+            ("fee_quote", "0.25"),
+        ] {
+            let index = RESPONSES_CSV_HEADER.iter().position(|name| *name == column);
+            assert_eq!(last[index.unwrap()], value, "{column}");
+        }
         for line in responses.lines() {
             assert_eq!(
                 line.split(',').count(),

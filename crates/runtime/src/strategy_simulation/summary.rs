@@ -316,7 +316,9 @@ fn response_stats_update(response: &SimulationResponseRecord) -> Option<(&str, S
         } => Some((internal_order_id.as_str(), |builder| {
             builder.num_cancel_rejects += 1;
         })),
-        SimulationResponseRecord::Expired { .. } | SimulationResponseRecord::Fill(_) => None,
+        SimulationResponseRecord::Expired { .. }
+        | SimulationResponseRecord::Fill(_)
+        | SimulationResponseRecord::FillReversed { .. } => None,
     }
 }
 

@@ -1121,7 +1121,10 @@ impl StrategyEngine {
                 }
             };
             if let Some(applied_order_event) = &cycle.applied_order_event {
-                if matches!(applied_order_event, OrderEvent::Filled { .. }) {
+                if matches!(
+                    applied_order_event,
+                    OrderEvent::Filled { .. } | OrderEvent::FillReversed { .. }
+                ) {
                     last_fill = Some(applied_order_event.clone());
                 }
                 last_applied = Some(applied_order_event.clone());
@@ -1304,6 +1307,28 @@ impl StrategyEngine {
                     &order.instrument,
                     Fill::new(*side, *price, *quantity, *fee_quote),
                 );
+            }
+            if let OrderEvent::FillReversed {
+                side,
+                price,
+                quantity,
+                fee_quote,
+                ..
+            } = applied_order_event
+            {
+                // The opposite trade at the same price, with the fee returned.
+                let opposite = match side {
+                    monte_core::Side::Buy => monte_core::Side::Sell,
+                    monte_core::Side::Sell => monte_core::Side::Buy,
+                };
+                self.strategy.apply_fill(
+                    &order.instrument,
+                    Fill::new(opposite, *price, *quantity, -*fee_quote),
+                );
+                // Before the marks, so a drawdown limit still stops it.
+                self.strategy
+                    .state
+                    .resume_reducing_after_reversal(timestamp);
             }
             fill_record = self.fill_record_for(applied_order_event, &order, fair_values, books);
             debug_assert!(
@@ -2433,6 +2458,9 @@ fn actor_order_event_kind(event: &OrderEvent) -> ActorOrderEventKind {
             price: *price,
             quantity: *quantity,
             fee_quote: *fee_quote,
+        },
+        OrderEvent::FillReversed { fill_id, .. } => ActorOrderEventKind::FillReversed {
+            fill_id: fill_id.clone(),
         },
         OrderEvent::GroupFill { .. } => unreachable!("manager normalizes group fills"),
         OrderEvent::Expired { .. } => ActorOrderEventKind::Expired,

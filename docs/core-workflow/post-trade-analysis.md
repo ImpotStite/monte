@@ -111,8 +111,10 @@ Each response row includes:
   [Latency Timestamps](#latency-timestamps)). In simulation it is when the
   Strategy receives the response.
 - Response type: `accepted`, `rejected`, `cancel_accepted`, `cancel_rejected`,
-  `expired`, or `fill`. A modify is answered by the old order's cancel response
-  and the new order's accept or reject.
+  `expired`, `fill`, or `fill_reversed`. A modify is answered by the old order's
+  cancel response and the new order's accept or reject. A `fill_reversed` row
+  (live HelloTrade only) names an earlier `fill` row by `fill_id`: the venue
+  cancelled that trade, so leave both out when adding up fills.
 - `response_detail` reason for rejects, when available.
 - Strategy, Actor, internal order, venue order, and transaction identifiers.
 - Instrument, side, price, quantity, and remaining quantity, when known from

@@ -70,6 +70,8 @@ pub struct LiveOrder {
     /// Numeric suffix assigned at submit, used to index resting orders oldest first.
     pub(crate) nonce: u64,
     pub(crate) fill_ids: BTreeSet<String>,
+    /// The members of `fill_ids` the venue has since cancelled.
+    pub(crate) reversed_fill_ids: BTreeSet<String>,
 }
 
 impl LiveOrder {

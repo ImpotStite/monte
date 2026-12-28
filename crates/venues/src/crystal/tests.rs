@@ -150,6 +150,7 @@ fn ids(events: &[OrderEvent]) -> Vec<(&'static str, &str)> {
                 OrderEvent::CancelRejected { .. } => "cancel_rejected",
                 OrderEvent::Filled { .. } => "filled",
                 OrderEvent::Expired { .. } => "expired",
+                OrderEvent::FillReversed { .. } => "fill_reversed",
                 OrderEvent::GroupFill { .. } => "group_fill",
             };
             (kind, event.internal_order_id().as_str())

@@ -1827,6 +1827,65 @@ fn engine_stops_reduce_position_after_its_reducing_fill() {
             .collect::<Vec<_>>(),
         vec!["strategy mode ReducePosition -> Stopped: flat in ReducePosition"],
     );
+
+    // The venue takes the closing fill back, so there is a long to sell again.
+    let cycle = engine
+        .on_order_event(OrderEvent::FillReversed {
+            timestamp: 9,
+            internal_order_id: sell.internal_order_id.clone(),
+            fill_id: "fill-1".to_owned(),
+            side: Side::Sell,
+            price: sell.price,
+            quantity: 400.0,
+            fee_quote: 0.0,
+        })
+        .unwrap();
+    assert_eq!(engine.strategy.state.mode, StrategyMode::ReducePosition);
+    assert_eq!(cycle.metrics.unwrap().mode, StrategyMode::ReducePosition);
+    let [OrderRequest::Submit(again)] = cycle.order_requests.as_slice() else {
+        panic!("expected one submit, got {:?}", cycle.order_requests);
+    };
+    assert_eq!((again.side, again.quantity), (Side::Sell, 400.0));
+}
+
+/// Only a stop for being flat is undone by a reversed fill, and only into the
+/// reducing mode the PnL marks and trading hours allow.
+#[test]
+fn a_reversed_fill_resumes_reducing_only_after_a_flat_stop() {
+    let stopped = |marks_valid_since| {
+        let mut state =
+            flat_state(DrawdownParams::new(10.0, 20.0).with_pnl_mark_resume_delay_seconds(1.0));
+        state.set_mode(StrategyMode::ReducePosition, "operator");
+        state.pnl_marks_valid_since = marks_valid_since;
+        state.stop_when_flat("flat".to_owned());
+        state
+    };
+    let now = 5_000_000_000;
+    for (marks_valid_since, expected) in [
+        (Some(1), StrategyMode::ReducePosition),
+        (Some(now - 1), StrategyMode::ReducePositionPaused),
+        (None, StrategyMode::ReducePositionPaused),
+    ] {
+        let mut state = stopped(marks_valid_since);
+        // Cycles in between leave the reason for the stop alone.
+        state.mark_to_position_value_at(100.0, 0.0, 0.0, now);
+        state.pnl_marks_valid_since = marks_valid_since;
+        state.apply_trading_hours(now);
+        state.resume_reducing_after_reversal(now);
+        assert_eq!(state.mode, expected);
+    }
+
+    // An operator, or a shutdown, confirming the stop makes it final.
+    let mut state = stopped(Some(1));
+    state.set_mode(StrategyMode::Stopped, "operator");
+    state.resume_reducing_after_reversal(now);
+    assert_eq!(state.mode, StrategyMode::Stopped);
+
+    // So does drawdown past the shutdown limit.
+    let mut state = stopped(Some(1));
+    state.mark_to_position_value_at(100.0, -30.0, 0.0, now);
+    state.resume_reducing_after_reversal(now);
+    assert_eq!(state.mode, StrategyMode::Stopped);
 }
 
 #[test]
@@ -6883,7 +6942,7 @@ fn engine_applies_order_events_to_execution_and_strategy_state() {
     let stale_cancel_reject_cycle = engine
         .on_order_event(OrderEvent::CancelRejected {
             timestamp: 9,
-            internal_order_id: buy_order_id,
+            internal_order_id: buy_order_id.clone(),
             reason: RejectReason::OrderAlreadyFilled,
             transaction_hash: Some("0xcancel".to_owned()),
         })
@@ -6896,6 +6955,31 @@ fn engine_applies_order_events_to_execution_and_strategy_state() {
     ));
     assert!(stale_cancel_reject_cycle.order_intents.is_empty());
     assert!(stale_cancel_reject_cycle.order_requests.is_empty());
+
+    // The venue cancels the trade: position, cash and fee go back, once.
+    for applied in [true, false] {
+        let cycle = engine
+            .on_order_event(OrderEvent::FillReversed {
+                timestamp: 9,
+                internal_order_id: buy_order_id.clone(),
+                fill_id: "fill-1".to_owned(),
+                side: Side::Buy,
+                price: buy_price,
+                quantity: 100.0,
+                fee_quote: 0.10,
+            })
+            .unwrap();
+        assert_eq!(cycle.applied_order_event.is_some(), applied);
+        assert!(cycle.fill_record.is_none());
+        assert_close(cycle.metrics.unwrap().pnl, 0.0);
+        assert_close(engine.strategy.state.quote_pnl, 0.0);
+        assert_eq!(
+            engine
+                .strategy
+                .position_for_instrument(&InstrumentId::from("KURU1.MONUSDC")),
+            0.0
+        );
+    }
 }
 
 #[test]

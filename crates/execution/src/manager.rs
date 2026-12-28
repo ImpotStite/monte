@@ -1,6 +1,7 @@
 use crate::transitions::{
     add_better_price_shares, apply_accepted, apply_cancel_accepted, apply_cancel_rejected,
-    apply_expired, apply_fill, apply_left_book, apply_rejected, validate_positive_finite,
+    apply_expired, apply_fill, apply_fill_reversed, apply_left_book, apply_rejected,
+    validate_positive_finite,
 };
 use crate::{
     CancelOrderIdentifier, CancelOrderRequest, LiveOrder, OrderEvent, OrderManagerError,
@@ -530,6 +531,10 @@ impl OrderManager {
                     quantity,
                 });
             }
+            // Its fill still counts in the position, so it cannot be skipped.
+            if matches!(event, OrderEvent::FillReversed { .. }) {
+                return Err(OrderManagerError::UnknownOrder(internal_order_id));
+            }
             return Ok(None);
         }
         let index_update = {
@@ -587,6 +592,14 @@ impl OrderManager {
                     }
                     filled
                 }
+                OrderEvent::FillReversed {
+                    timestamp,
+                    fill_id,
+                    side,
+                    quantity,
+                    fee_quote,
+                    ..
+                } => apply_fill_reversed(order, *timestamp, fill_id, *side, *quantity, *fee_quote)?,
                 OrderEvent::Expired { timestamp, .. } => apply_expired(order, *timestamp)?,
             };
             if !was_ended_unfilled && is_pruned_status(order.status) {
@@ -856,6 +869,7 @@ impl OrderManager {
             replaced_by: None,
             group_members: None,
             fill_ids: BTreeSet::new(),
+            reversed_fill_ids: BTreeSet::new(),
         };
         self.index_resting_order(&order);
         if order.is_open_ioc() {

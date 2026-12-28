@@ -217,6 +217,10 @@ Transitions:
     removes it.
   - Its orders have all ended, cancels and IOCs included, so a late fill
     cannot move a strategy in `Stopped` mode off flat.
+  - A venue can still void an earlier trade, which reopens the position it
+    closed. The Strategy then returns to `ReducePosition` to close it again,
+    but only if being flat is why it is in `Stopped`: a stop by an operator,
+    drawdown, or shutdown stands.
   - This includes entering `ReducePosition` while already flat, by drawdown
     or by an operator. The paused and outside-trading-hours modes wait until
     they return to `ReducePosition`.

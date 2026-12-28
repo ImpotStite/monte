@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 impl StrategyRuntime {
     /// Move `ReducePosition` to `Stopped` once it is flat and no order can
     /// still fill, so a late fill never moves a strategy in `Stopped` mode
-    /// off flat. `marks` are the PnL marks, which value a leftover position
+    /// off flat. A venue reversing an earlier fill still can, which returns the
+    /// strategy to `ReducePosition`. `marks` are the PnL marks, which value a leftover position
     /// against the venue's minimum order value.
     pub(crate) fn stop_reduce_position_when_flat(
         &mut self,
@@ -28,7 +29,7 @@ impl StrategyRuntime {
             } else {
                 format!("flat in ReducePosition: {}", leftovers.join("; "))
             };
-            self.state.set_mode(StrategyMode::Stopped, reason);
+            self.state.stop_when_flat(reason);
         }
     }
 

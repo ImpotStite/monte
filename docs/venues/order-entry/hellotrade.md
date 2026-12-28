@@ -43,6 +43,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 ## Fills and Fees
 
 - **Execution reports:** `Add` (or first fill) accepts the order; `Executed` reports fills; `Cancelled` ends it (unrequested cancels such as STP — self-trade prevention — map to `Expired`).
+- **Cancelled trades:** a fill is not final when it is reported. HelloTrade settles trades on chain, and [cancels a trade whose settlement fails](https://docs.hello.trade/developer-tools/websocket-api/execution-reports), usually seconds later. For example, if a 0.01 BTC sell fills and is then cancelled, the position goes back up by 0.01 BTC. The order book does not change: an order still open keeps resting with the quantity it had left. The reversal is a `fill_reversed` row in `responses.csv` and a warning in the strategy log. The original `fill` row stays, and so do its fill count, volume, and markouts.
 - **Fees:** execution reports carry no fee (`fills_report_fees: false`). Each fill's `fee_quote` is computed from `maker_fee_bps` (default `0`) and `taker_fee_bps` (default `4`), matching tier 0 (`default_fee_bps` in `crates/venues/src/fees.rs`). Higher-tier next-day rebates do not show in post-trade.
 - **Legacy keys refused:** `maker_fee_rate` and `taker_fee_rate` are rejected (rename to `*_bps` and multiply by 10,000).
 
@@ -79,7 +80,8 @@ Shutdown:
 | **Insufficient margin** (`4100`) | Reject | Order rejection when notional exceeds `free collateral * leverage` (not enough free collateral to reserve `notional / leverage`) |
 | **Auth `4015` / `region_restricted`** | Startup failure | Missing invite code on wallet / disallowed host region |
 | **Lost or silent connection** | Recoverable | Rejects unsent placements, refuses new submits as `Reconnecting`, reconnects (retrying for up to 60 s), sends `cancelAll`, settles each open order from `historic/orders`, and verifies the position. Fatal if any of that fails |
-| **Unknown or busted fill** (voided/reversed trade) | Fatal | Sends `cancelAll` for the instrument and stops |
+| **Cancelled trade** (`TradeCancel`: a trade already reported as a fill failed to settle) | Handled | Takes the fill back out of position, PnL, and fees, like an opposite fill, and trades on. Fatal if the trade is not a fill this run reported, or its side or quantity does not fit that fill |
+| **Unknown fill** (of an order this run did not place) | Fatal | Sends `cancelAll` for the instrument and stops |
 | **Liquidation** | Fatal | Sends `cancelAll` for the instrument and stops |
 | **Orderless error** (a WS error frame with no `trader_order_id` tying it to an order) | Fatal | Sends `cancelAll` for the instrument and stops |
 

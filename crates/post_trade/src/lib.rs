@@ -128,6 +128,8 @@ pub enum ActionTriggerType {
     CancelAccepted,
     CancelRejected,
     Fill,
+    /// Live only: the venue cancelled a trade it had reported as a fill.
+    FillReversed,
     Expired,
 }
 
@@ -139,6 +141,7 @@ impl ActionTriggerType {
             OrderEvent::CancelAccepted { .. } => Self::CancelAccepted,
             OrderEvent::CancelRejected { .. } => Self::CancelRejected,
             OrderEvent::GroupFill { .. } | OrderEvent::Filled { .. } => Self::Fill,
+            OrderEvent::FillReversed { .. } => Self::FillReversed,
             OrderEvent::Expired { .. } => Self::Expired,
         }
     }

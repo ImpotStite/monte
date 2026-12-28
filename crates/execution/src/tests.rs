@@ -46,6 +46,80 @@ fn maker_rebate_is_a_negative_fee_but_nonfinite_fees_are_rejected() {
 }
 
 #[test]
+fn a_cancelled_trade_takes_its_fill_back_once() {
+    let id = InternalOrderId::from("Strategy:test|Quoter:q1|buy|1");
+    let mut manager = manager_with_live_bid();
+    let fill = |fill_id: &str| OrderEvent::Filled {
+        timestamp: 200,
+        internal_order_id: id.clone(),
+        fill_id: fill_id.into(),
+        liquidity: FillLiquidity::Passive,
+        side: Side::Buy,
+        price: 99.5,
+        quantity: 1.0,
+        fee_quote: 0.25,
+        transaction_hash: None,
+        left_book: false,
+    };
+    let reversal = |fill_id: &str, side| OrderEvent::FillReversed {
+        timestamp: 300,
+        internal_order_id: id.clone(),
+        fill_id: fill_id.into(),
+        side,
+        price: 99.5,
+        quantity: 1.0,
+        fee_quote: 0.25,
+    };
+    manager.apply_order_event(fill("a")).unwrap();
+    manager.apply_order_event(fill("b")).unwrap();
+    let before = manager.live_order(&id).unwrap().clone();
+
+    // Neither a fill that never happened nor the wrong side is taken back.
+    assert!(manager.apply_order_event(reversal("c", Side::Buy)).is_err());
+    assert!(manager.apply_order_event(reversal("a", Side::Sell)).is_err());
+    assert_eq!(manager.live_order(&id).unwrap(), &before);
+
+    assert!(manager.apply_order_event(reversal("a", Side::Buy)).unwrap().is_some());
+    let order = manager.live_order(&id).unwrap();
+    assert_eq!((order.filled_quantity, order.fee_quote), (1.0, 0.25));
+    assert_eq!(order.status, before.status);
+    assert_eq!(order.remaining_quantity, before.remaining_quantity);
+
+    // Repeats of the cancellation or of the original fill change nothing.
+    assert_eq!(manager.apply_order_event(reversal("a", Side::Buy)), Ok(None));
+    assert_eq!(manager.apply_order_event(fill("a")), Ok(None));
+    assert_eq!(manager.live_order(&id).unwrap().filled_quantity, 1.0);
+}
+
+#[test]
+fn a_cancelled_trade_of_a_dropped_order_is_an_error() {
+    let id = InternalOrderId::from("Strategy:test|Quoter:q1|buy|1");
+    let mut manager = manager_with_live_bid();
+    manager
+        .apply_order_event(OrderEvent::Expired {
+            timestamp: 200,
+            internal_order_id: id.clone(),
+            transaction_hash: None,
+        })
+        .unwrap();
+    manager.prune_ended_unfilled(200 + PRUNED_ORDER_RETENTION_NS);
+    assert!(manager.live_order(&id).is_none());
+    assert!(
+        manager
+            .apply_order_event(OrderEvent::FillReversed {
+                timestamp: 300,
+                internal_order_id: id,
+                fill_id: "a".into(),
+                side: Side::Buy,
+                price: 99.5,
+                quantity: 1.0,
+                fee_quote: 0.0,
+            })
+            .is_err()
+    );
+}
+
+#[test]
 fn reused_order_ids_follow_actor_side_and_nonce_across_failed_batches() {
     let mut manager = OrderManager::new("Strategy:α");
     let submit = |actor: &str, side, quantity| OrderIntent::SubmitLimit {

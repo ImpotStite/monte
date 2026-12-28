@@ -267,6 +267,10 @@ pub enum ActorOrderEventKind {
         quantity: f64,
         fee_quote: f64,
     },
+    /// The venue cancelled an earlier fill, so the position moved back.
+    FillReversed {
+        fill_id: String,
+    },
     Expired,
 }
 

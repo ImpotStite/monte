@@ -33,6 +33,7 @@ pub(super) fn brief(event: &OrderEvent) -> String {
         OrderEvent::CancelAccepted { .. } => "cancelled".to_owned(),
         OrderEvent::CancelRejected { reason, .. } => format!("uncancelled {}", why(reason)),
         OrderEvent::Expired { .. } => "expired".to_owned(),
+        OrderEvent::FillReversed { .. } => "fill reversed".to_owned(),
         OrderEvent::GroupFill { .. } => "group fill".to_owned(),
         OrderEvent::Filled {
             side,

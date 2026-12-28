@@ -219,6 +219,28 @@ pub(crate) fn order_event_entry(
                 reject_reason: None,
             });
         }
+        OrderEvent::FillReversed {
+            timestamp,
+            internal_order_id,
+            fill_id,
+            side,
+            price,
+            quantity,
+            ..
+        } => {
+            return Some(StrategyLogEntry {
+                timestamp_ns: *timestamp,
+                kind: StrategyLogKind::Warn,
+                internal_order_id: Some(internal_order_id.to_string()),
+                instrument: order.map(|order| order.instrument.to_string()),
+                side: Some(side.as_str()),
+                price: Some(*price),
+                quantity: Some(*quantity),
+                message: Some(format!("the venue cancelled fill {fill_id}")),
+                transaction_hash: None,
+                reject_reason: None,
+            });
+        }
         OrderEvent::GroupFill { .. } | OrderEvent::Expired { .. } => return None,
     };
     // A rejected cancel leaves what was still resting. An accepted cancel has
