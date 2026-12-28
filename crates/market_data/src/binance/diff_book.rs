@@ -63,9 +63,9 @@ impl FastDepthTracker {
 }
 
 /// Limits how often one market's `@depth@0ms` gaps are logged. A busy market can
-/// have several a second.
+/// have several a second. The Kalshi recorder uses it for its own gaps.
 #[derive(Default)]
-struct FastGapLog {
+pub(crate) struct FastGapLog {
     unlogged: u64,
     last_logged_ns: Option<i64>,
 }
@@ -75,7 +75,7 @@ impl FastGapLog {
 
     /// Count a gap at `now_ns`. Returns the gaps since the last log line when
     /// another is due: at the first gap, then at most once a minute.
-    fn record(&mut self, now_ns: i64) -> Option<u64> {
+    pub(crate) fn record(&mut self, now_ns: i64) -> Option<u64> {
         self.unlogged += 1;
         if self
             .last_logged_ns

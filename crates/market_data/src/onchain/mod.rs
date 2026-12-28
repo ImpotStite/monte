@@ -304,6 +304,17 @@ pub(crate) trait OnchainVenue {
         timestamp_ns: i64,
     ) -> Option<MarketDataUpdate>;
 
+    /// Feed scalars that go with [`Self::live_snapshot`], published after it in
+    /// the same packet. Seeded consumers skip the snapshot but keep these.
+    fn live_scalars(
+        &self,
+        _state: &Self::State,
+        _market: usize,
+        _timestamp_ns: i64,
+    ) -> Vec<MarketDataUpdate> {
+        Vec::new()
+    }
+
     /// Compare the book with the chain after block `at` and repair drift.
     /// Called once per window, but not while any market is held (see
     /// [`HeldMarkets`]), whose book is ahead of `at`; the default does

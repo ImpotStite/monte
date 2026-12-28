@@ -1980,6 +1980,82 @@ fn cumulative_fill_above_terminal_total_is_invalid_in_either_order() {
     }
 }
 
+/// An IOC that finds no liquidity missed, so it expires whichever way
+/// Extended ends it. The same rejection of a resting order is a reject.
+#[test]
+fn an_ioc_that_finds_no_liquidity_expires() {
+    for status in ["REJECTED", "CANCELLED"] {
+        for filled in [None, Some("0")] {
+            for (order_type, time_in_force) in [
+                (OrderType::Ioc, TimeInForce::Ioc),
+                (OrderType::Limit, TimeInForce::Ioc),
+                (OrderType::Limit, TimeInForce::Gtc),
+            ] {
+                let ioc = time_in_force == TimeInForce::Ioc;
+                if status == "CANCELLED" && (filled.is_none() || !ioc) {
+                    continue;
+                }
+                let mut tracker = super::orders::OrderTracker::new("BTC-USD".into(), 0.1);
+                let mut req = submit_req("a", Side::Buy, 1.0, 2.0, false);
+                req.order_type = order_type;
+                req.time_in_force = time_in_force;
+                let ext = tracker.register_submit(&req).unwrap();
+                let report = serde_json::from_value(json!({
+                    "id": 1, "externalId": ext, "market": "BTC-USD", "status": status,
+                    "statusReason": "NO_LIQUIDITY", "filledQty": filled
+                }))
+                .unwrap();
+                let events: Vec<_> = tracker
+                    .on_order_update(&report, 1)
+                    .unwrap()
+                    .into_iter()
+                    .map(|e| e.event)
+                    .collect();
+                let expected = if ioc {
+                    matches!(events.last(), Some(OrderEvent::Expired { .. }))
+                        && !events.iter().any(|e| matches!(e, OrderEvent::Rejected { .. }))
+                } else {
+                    matches!(events.as_slice(), [OrderEvent::Rejected { .. }])
+                };
+                assert!(expected, "{status} {filled:?} {time_in_force:?}: {events:?}");
+                assert!(!tracker.has_live_orders());
+            }
+        }
+    }
+}
+
+/// The report of a missed IOC can also arrive while recovery settles orders
+/// after an ambiguous submit.
+#[test]
+fn recovery_expires_an_ioc_that_found_no_liquidity() {
+    let server = FakeServer::start(FakeState {
+        reject_next_place: Some((503, String::new())),
+        ..Default::default()
+    });
+    let (mut venue, _) = connect_extended_live_venue(server.config()).unwrap();
+    let mut ioc = submit_req("missed", Side::Buy, 46700.0, 0.001, false);
+    ioc.order_type = OrderType::Ioc;
+    ioc.time_in_force = TimeInForce::Ioc;
+    venue.submit(ioc).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while server.state.lock().unwrap().history_reads == 0 {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ext = server.state.lock().unwrap().failed_place_id.clone().unwrap();
+    server.push_ws(json!({"type":"ORDER", "data":{"orders":[{
+        "id": 77, "externalId": ext, "market":"BTC-USD", "status":"REJECTED",
+        "statusReason":"NO_LIQUIDITY"
+    }]}}));
+    let mut events = Vec::new();
+    while !matches!(events.last(), Some(OrderEvent::Expired { .. })) {
+        assert!(std::time::Instant::now() < deadline, "{events:?}");
+        events.extend(poll_events(&mut venue, 1));
+    }
+    assert!(!events.iter().any(|e| matches!(e, OrderEvent::Rejected { .. })), "{events:?}");
+    venue.check_health().unwrap();
+}
+
 #[test]
 fn rejection_before_reconnect_rules_out_later_fill_reports() {
     for status in ["REST", "REJECTED", "CANCELLED"] {

@@ -6,7 +6,7 @@ Live-only level-book and per-fill trade feed for Aster USD-M perpetual futures.
 | --- | --- |
 | **Products & IDs** | USD-M perpetuals (`ASTER.BTCUSDTP`) |
 | **Book** | Incremental level diffs (`<symbol>@depth@100ms`, absolute quantities) seeded from a 1,000-level REST snapshot (`/fapi/v3/depth`) + 1-minute full book images. The Engine retains all published depth by default |
-| **Trades vs. book** | **No local cleaning** — `@trade` and `@depth@100ms` race each other with mixed lead/lag (`p10 = -81.7 ms`, `p50 = -28.8 ms`, `p90 = +24.1 ms` on `BTCUSDT`); the Engine applies only depth updates to the book. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none in the venue's API docs on 2026-12-27, and every live trade was `X: MARKET`. The recorder [drops other types](#trades-and-book-alignment), so check again if Aster adds RPI |
+| **Trades vs. book** | **No local cleaning** — trades came first on 96–100% of matched trades by market, but subtracting them made the book worse on 7 of 10 markets, so the Engine applies only depth updates. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none in the venue's API docs on 2026-12-27, and every live trade was `X: MARKET`. The recorder [drops other types](#trades-and-book-alignment), so check again if Aster adds RPI |
 | **Per-event updates** | **No** for book (`@depth@100ms` conflates changes over 100 ms intervals into `[U, u]` batches); **Yes** for trades (`@trade` emits one row per fill with consecutive trade ID `t` and execution type `X`) |
 | **Same-event correlation** | **Book only** — wire diffs chain via `pu == previous u`. Archived depth rows can skip IDs when a diff produces no visible change. Trade IDs (`t`) are independent. |
 | **Venue time ⇒ distinct event** | **No** — both `@depth@100ms` and `@trade` carry millisecond transaction time `T` that repeats across matching-engine batches and can regress across streams; synthetic minute images use `receivedTimestampNs` |
@@ -19,7 +19,7 @@ Live-only level-book and per-fill trade feed for Aster USD-M perpetual futures.
 
 ::: warning Watch out
 - **Per-fill `@trade` is undocumented in the futures V3 markdown spec:** Aster's futures V3 documentation lists `<symbol>@aggTrade` and `GET /fapi/v3/trades` (while `<symbol>@trade` is documented under spot). Live observation across 1 hour and 8 perpetuals confirmed `<symbol>@trade` emits unbroken per-fill prints (`9,721` fills, `0` ID gaps, `100%` reconciliation with all `6,543` `@aggTrade` `[f..l]` ranges, `X: "MARKET"`) with `142 ms` lower publish latency (`E - T` p50 `38 ms` vs `180 ms` for `@aggTrade`).
-- **Mixed trade vs. book arrival order:** `@trade` and `@depth@100ms` arrive on separate streams with overlapping receive-time distributions (`p10 = -81.7 ms` to `p90 = +24.1 ms` on `BTCUSDT`), so local trade cleaning and execution simulation remain disabled pending a dedicated fill-timing study.
+- **Trades arrive before the book shows them:** a trade usually reaches us up to 150 ms before the `@depth@100ms` update that includes it. The Engine does not subtract trades in between, because that made its book worse on most markets (see [Trades and book alignment](#trades-and-book-alignment)).
 - **1,000-level snapshot depth ceiling:** REST `/fapi/v3/depth?limit=1000` bounds initial completeness to 1,000 levels per side. For each side that reached the limit, the recorder checks sequencing but excludes changes beyond the snapshot edge from live depth, archives and minute images. If either side runs out of known levels, the recorder emits an empty `Snapshot` and reseeds.
 - **Live-only:** a stopped recorder leaves a permanent gap in the archive.
 :::
@@ -44,8 +44,8 @@ Live-only level-book and per-fill trade feed for Aster USD-M perpetual futures.
 ### Trades and book alignment
 
 - **Per-fill trades (`<symbol>@trade`):** each message carries consecutive per-symbol trade ID `t`, price `p`, quantity `q`, execution type `X` (archived as `tradeType`), transaction time `T`, publish time `E`, and `m` (buyer is maker → `Sell` aggressor when `true`, `Buy` when `false`). We subscribe to `@trade` rather than `@aggTrade` to preserve per-fill granularity (21.3% of `@aggTrade` messages compress multiple fills), unbroken trade IDs, execution type `X`, and ~142 ms lower publish latency.
-- **Filtering & deduplication:** non-book execution types (`X` other than `"MARKET"`, checked via `level_events::is_book_trade_type`) and duplicate/stale trade IDs (`t <= last`) are dropped. Forward ID jumps (`t > last + 1`) are logged and preserved. The recorder archives and publishes valid trades during startup and book recovery. Trade IDs remain deduplicated across book resets. Only a nonempty snapshot can seed the book.
-- **Empirical trade vs. book timing:** on `BTCUSDT`, matched `@trade` vs. `@depth@100ms` receive times showed `trade_first = 91`, `depth_first = 59` (`p10 = -81.7 ms`, `p50 = -28.8 ms`, `p90 = +24.1 ms`). Because depth frequently arrives before the trade print, `SourceExchange::trades_lead_the_book` is `false`.
+- **Filtering & deduplication:** non-book execution types (`X` other than `"MARKET"`, checked via `level_events::is_book_trade_type`) and duplicate/stale trade IDs (`t <= last`) are dropped. Forward ID jumps (`t > last + 1`) are logged and preserved. Dropped execution types still count toward `last`, so they do not cause a false jump. The recorder archives and publishes valid trades during startup and book recovery. Trade IDs remain deduplicated across book resets. Only a nonempty snapshot can seed the book.
+- **Trade vs. book timing:** in the Tokyo recordings of 2026-12-23 and 2026-12-26, trades came first on 96–100% of exact-size matches, by market. A second check, without exact-size matching, agrees: of 2,824 `BTCUSDT` trades in 30 minutes, only 21 (0.7%) had their level drop in the book update before the trade but not in the one after. An earlier sample of 150 trades had suggested a mix (91 trades first, 59 book first), which the larger samples do not support. Subtracting trades still left the best bid or ask wrong for longer on 7 of 10 markets, and we do not know why yet, so `SourceExchange::trades_lead_the_book` is `false`; see the [December 2026 recheck](../../analysis/leading-trades.md#december-2026-recheck).
 
 ### Clock and latency
 
@@ -69,7 +69,7 @@ Live-only level-book and per-fill trade feed for Aster USD-M perpetual futures.
 
 Execution simulation is **not supported** for Aster on either receive time or [venue time](../../concepts/execution-and-simulator-semantics.md#venue-time) (`QueueModel` returns `None`, `supports_venue_time` is `false`, and `default_fee_bps` returns `None`).
 
-On `BTCUSDT`, `@trade` and `@depth@100ms` arrive with overlapping receive-time distributions (`p10 = -81.7 ms`, `p50 = -28.8 ms`, `p90 = +24.1 ms`), so enabling a queue model without calibrated book-lead parameters risks distorting fill timing. Aster is enabled for market-data recording, replay, and Signal research only.
+Aster has no calibrated queue model yet. It is enabled for market-data recording, replay, and Signal research only.
 
 ## Recording and Development
 

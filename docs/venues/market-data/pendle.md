@@ -63,7 +63,8 @@ Each instrument ID follows the form `PENDLE.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYY
 2. **Deep book:** 100 steps × `5.0 bp` (`0.0005`) implied APY per side (out to ±5.50% APY), capped by Pendle's hard contract limits (`MAX_MARKET_PROPORTION = 0.96` when selling PT, and `postFeeExchangeRate >= 1.0` when buying PT).
 3. **Marginal telescoping prices:** each slice `[Q_{k-1}, Q_k]` carries `ΔC_k / ΔQ_k` (asks) or `ΔR_k / ΔQ_k` (bids) so walking to a grid point reproduces the continuous single-swap cost. Partial slices interpolate between grid points. Token rounding and the V7 minimum LP fee can make small swaps unavailable on chain, particularly near maturity. Above 1000% spot implied APY (near maturity or on distressed pools), `PendlePoolBook` switches from fixed APY steps to a dimensionless 2-tier logit grid so depth does not collapse under floating-point precision or `expm1` overflow. Exact PT/YT duality (`P_YT_bid = 1 - P_PT_ask`, `P_YT_ask = 1 - P_PT_bid`) holds at every level when the books use the same pool state and effective fee; near maturity, any sub-`1e-9` prefix slices on `YT` asks (and zero-fee top-of-book collisions on `YT` bids) merge into the first valid level to keep both telescoping and strict `best_bid < best_ask`. Separate PT and YT entries may use different routers. If their fees differ, opposite-side prices need not sum to one.
 4. **Time decay and `pyIndex`:** `YT.NewInterestIndex` updates `pyIndex` on the exact block it occurs; minute snapshots and `PendleReplay::refresh_on_continue` redraw the book across 1-minute continuation windows as `timeToExpiry` shrinks and whenever `verify()` picks up updated `pyIndex` or router fee overrides.
-5. **Live stream subjects:** publishes on `md.pendle.<symbol>.default` (with `.` replaced by `_`, e.g. `md.pendle.143_pt_susde_28jan2027_9bf15c.default`) and on `.proposed`.
+5. **`pyIndex` for Signals:** both instruments carry the index as the scalar `py_index`, what one `SY` is worth in the accounting asset in whole tokens. It comes with the first book and each time it changes, and live also with every minute snapshot. Read it with [`ExternalScalar`](../../signals/external-scalar.md), or get the yield it implies with [`RealizedApy`](../../signals/realized-apy.md).
+6. **Live stream subjects:** publishes on `md.pendle.<symbol>.default` (with `.` replaced by `_`, e.g. `md.pendle.143_pt_susde_28jan2027_9bf15c.default`) and on `.proposed`.
 
 ### Trades and book alignment
 
@@ -209,7 +210,8 @@ it, and the strategy receives 4.75 in the `accountingAsset`.
   `instruments` so that it is fetched. The run fails if more than an hour
   passes without a reading.
 
-Reward tokens and points are not counted. Interest is booked as cash when the
+Reward tokens are counted only if you give their rate, as
+[below](#rewards-for-holding-pt-or-yt), and points never are. Interest is booked as cash when the
 index rises, so it does not itself earn interest before being claimed. On
 chain, a claim also uses the index at the exact purchase block, while a
 simulation uses the last archived one, at most 15 minutes old while the
@@ -218,6 +220,77 @@ recorder follows the chain.
 Simulate with a submit latency above zero. At zero, an order sent on the same
 snapshot that shows a rise can fill before the interest is paid, and so earn
 interest it did not hold the `YT` for.
+
+### Rewards for holding PT or YT
+
+Some markets pay an extra reward, often in another token such as MON, to
+whoever holds their `YT`. `pyIndex` does not include it, and Monte does not
+record it. Give its rate in `holder_rewards` instead:
+
+```python
+YT = "PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8"
+StrategySimulation(
+    ...,
+    holder_rewards={
+        YT: [
+            {"apr": 0.0285},  # 3% in USDC, minus Pendle's 5% fee
+            {"apr": 0.0401, "end_ns": 1_798_416_000_000_000_000},  # MON, until 28 December
+        ]
+    },
+)
+```
+
+Holding 10,000 `YT` for a day earns `10000 * (0.0285 + 0.0401) / 365 = 1.88`
+in the `accountingAsset`. The summary reports the total as
+`holder_rewards_quote`.
+
+- **Rate.** `apr` is the yearly reward per token held, divided by one
+  `accountingAsset`, not by the token's price. Sites that divide by the price
+  of a `YT` show hundreds of percent for the same reward.
+- **Dates.** A reward applies from `start_ns` to `end_ns`, by default the whole
+  run, and always stops at maturity. Rewards on the same token add up. When a
+  rate changes during the run, list one entry per period.
+- **Position.** Each position earns for exactly as long as it is held. A short
+  position earns and pays nothing.
+- **Outside `pnl`.** The reward changes no order, `pnl` or drawdown. Add
+  `holder_rewards_quote` to `pnl` for the total. It values the reward token at
+  the price behind your `apr`, and ignores any later move.
+
+**Where to find today's rate:**
+
+- **Pendle's API.** `underlyingRewardApyBreakdown` in a market's
+  [data](https://api-v2.pendle.finance/core/v1/143/markets/0x88c5d8a908834e44b421cb67aec9a931782f9538)
+  lists each reward as `absoluteApy`:
+
+  | Entry | Who earns it |
+  | --- | --- |
+  | `lpExclusive: true` | Liquidity providers only: leave it out |
+  | `ytExclusive: true` | `YT` holders |
+  | `source: "DYNAMIC_INCENTIVE"` without `ytExclusive` | `PT` holders ([Dynamic Incentives](https://docs.pendle.finance/pendle-v2/ProtocolMechanics/Mechanisms/DynamicIncentives)) |
+  | `source: "EXTERNAL_REWARD"` | `YT` holders, minus Pendle's 5% fee: multiply by 0.95 |
+
+- **[Merkl](https://app.merkl.xyz/protocols/pendle)**, which pays some of these
+  rewards. Its APR for a `YT` is divided by the `YT` price, so use
+  `daily rewards / YT supply / accountingAsset price * 365` instead, with the
+  rewards and the price in dollars. In December 2026 it showed 354% for `YT`
+  earnAUSD on Monad, which is 2.3% by this measure. The same campaign can also
+  be in Pendle's API: count it once.
+
+Do not skip the `accountingAsset` price unless it is about $1. If it is ETH at
+$3,000, a reward of $0.30 a year per `YT` is an `apr` of `0.30 / 3000 = 0.0001`.
+Entering `0.30` would pass the 0 to 1 check and count 3,000 times too much.
+
+**For a past period**, Pendle publishes most of what it paid, usually week by
+week, in
+[merkle-distributions](https://github.com/pendle-finance/merkle-distributions/tree/main/external-rewards).
+Since mid-September 2026, each entry of a `campaign.json` names the market
+(`assetId`), who was paid (`position`: `PT`, `YT` or `LP`), the dates and the
+total (`sumAmount`, in the token's smallest unit). The rate is then
+`tokens paid * token price / PT or YT supply / accountingAsset price * 365 / days`,
+with both prices in dollars. For example, 3,292,900 MON at $0.00914 over 14 days,
+shared by 19.5 million `YT` whose `accountingAsset` is worth $1, is 4.0% a year.
+The total is often fixed, so the rate falls as more `YT` is minted.
+Rewards paid through Merkl are not in that repository.
 
 ## Recording and Development
 

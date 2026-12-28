@@ -404,6 +404,7 @@ const config = withMermaid({
             items: [
               { text: "Expression", link: "/signals/expression" },
               { text: "ImpliedApy", link: "/signals/implied-apy" },
+              { text: "RealizedApy", link: "/signals/realized-apy" },
               { text: "LinearCombination", link: "/signals/linear-combination" },
               { text: "TreeEnsemble", link: "/signals/tree-ensemble" },
               { text: "Cond", link: "/signals/cond" },

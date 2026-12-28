@@ -9,6 +9,7 @@ use super::{
     csv::write_state_csv_log,
     feed_silence::{ReplayFeedSilence, silence_limit_ns},
     handler::{MultiSimulationReplayHandler, SimulationReplayHandler, SimulationStrategyCase},
+    holder_rewards::HolderRewards,
     lookahead::{
         LookaheadReplayHandler, SimulatorLookaheadCursor, run_replay_with_simulator_lookahead,
         run_streaming_replay_with_venue_time,
@@ -114,7 +115,7 @@ fn run_single_simulation(
     let timelines = simulator_timelines(spec);
     let mut simulator = simulator_from_spec(spec, case, &engine)?;
     simulator.set_log_retention(false);
-    let post_trade_sink = SimulationPostTradeSink::create(&case.output, &engine)
+    let mut post_trade_sink = SimulationPostTradeSink::create(&case.output, &engine)
         .with_context(|| "failed to open simulation post-trade CSV logs")?;
     // The engine has no feed for an instrument the strategy does not read.
     let instruments: Vec<_> = spec
@@ -123,6 +124,7 @@ fn run_single_simulation(
         .filter(|&instrument| engine.market_data.feeds.contains_key(instrument))
         .cloned()
         .collect();
+    post_trade_sink.holder_rewards = HolderRewards::new(spec, &case.starting_positions)?;
     let runner = StrategyRunner::new(engine, simulator, post_trade_sink);
     let replay =
         replay_for_instruments(spec, &instruments, init_ns, replay_end_ns(spec, &timelines))?;
@@ -280,6 +282,8 @@ fn run_single_simulation(
         .maker_rewards
         .as_ref()
         .map(|rewards| rewards.quote(&handler.runner.venue));
+    let rewards = &handler.runner.post_trade_sink.holder_rewards;
+    summary.holder_rewards_quote = rewards.as_ref().map(HolderRewards::total_quote);
     summary.ignore_drawdown_limits = spec.ignore_drawdown_limits;
     summary.silent_feeds = handler.feed_silence.stats(|_| true);
     Ok(summary)
@@ -399,8 +403,9 @@ fn run_multi_simulation(
             .then(|| FillMarkouts::for_engine(&engine));
         let mut simulator = simulator_from_spec(spec, case, &engine)?;
         simulator.set_log_retention(false);
-        let post_trade_sink = SimulationPostTradeSink::create(&case.output, &engine)
+        let mut post_trade_sink = SimulationPostTradeSink::create(&case.output, &engine)
             .with_context(|| format!("failed to open post-trade CSV logs for {}", case.name))?;
+        post_trade_sink.holder_rewards = HolderRewards::new(spec, &case.starting_positions)?;
         let runner = StrategyRunner::new(engine, simulator, post_trade_sink);
         cases.push(SimulationStrategyCase::new(
             case.name.clone(),
@@ -586,6 +591,8 @@ fn run_multi_simulation(
             .maker_rewards
             .as_ref()
             .map(|rewards| rewards.quote(&case.runner.venue));
+        let rewards = &case.runner.post_trade_sink.holder_rewards;
+        summary.holder_rewards_quote = rewards.as_ref().map(HolderRewards::total_quote);
         summary.ignore_drawdown_limits = spec.ignore_drawdown_limits;
         summary.silent_feeds = handler
             .feed_silence

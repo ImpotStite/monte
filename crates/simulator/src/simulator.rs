@@ -1,4 +1,5 @@
 mod level_queue;
+pub(crate) mod level_queue_probe;
 mod level_venue;
 mod maker_rewards;
 mod pendle_amm;

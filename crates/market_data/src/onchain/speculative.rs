@@ -492,6 +492,8 @@ impl<V: OnchainVenue, S: LiveSink> Speculator<V, S> {
             at.div_euclid(self.snapshot_ns) * self.snapshot_ns + self.snapshot_ns;
         for (index, market) in venue.markets().iter().enumerate() {
             if let Some(update) = venue.live_snapshot(&book.state, index, at) {
+                let mut updates = vec![update];
+                updates.extend(venue.live_scalars(&book.state, index, at));
                 let received_ns = receive_now(&mut self.last_received_ns);
                 self.sink.publish(
                     venue.exchange(),
@@ -499,7 +501,7 @@ impl<V: OnchainVenue, S: LiveSink> Speculator<V, S> {
                     market,
                     at,
                     received_ns,
-                    vec![update],
+                    updates,
                 );
             }
         }

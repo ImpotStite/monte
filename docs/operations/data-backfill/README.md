@@ -3,13 +3,13 @@
 - **A backfill writes the same segments a recorder would,** so replay,
   signal sampling, and simulation read it like live recording.
 - **Live-only venues without a historical backfill source** (ATLAS, Based,
-  Bullet, Extended, Gum, HelloTrade, QFEX, Travix) cannot be backfilled directly. The 13
+  Extended, Gum, HelloTrade, QFEX, Travix) cannot be backfilled directly. The 13
   Tardis-covered crypto venues (Binance, Bitget, Bybit, CDC, Coinbase, Gate,
   Hyperliquid, Kraken, KuCoin, Lighter, OKX, Polymarket, Upbit) cannot be
   backfilled directly into live colos (`fal`/`tok`), but can be backfilled into
   colo `trds` via `--exchange tardis`.
-- **On-chain backfills run by block; Databento, Pyth Pro, and Tardis by timestamp.**
-  `backfill.py` covers Databento, Pyth Pro, Tardis, and Kuru; KURU2,
+- **On-chain backfills run by block; Databento, Pyth Pro, Tardis, and Bullet by timestamp.**
+  `backfill.py` covers Databento, Pyth Pro, Tardis, Bullet, and Kuru; KURU2,
   Crystal, PENDLE, SLIPSTREAM, UNIV3, and UNIV4 run their recorder with `END_BLOCK`
   (and Aftermath Perps on Sui runs with `END_CHECKPOINT`).
 - **Every run needs `MARKET_DATA_RECORDED_INSTRUMENTS`,** listing markets by
@@ -109,6 +109,7 @@ day's remote manifest, the list of segments that downloads read:
 
 | Venue | Entry point | Range given by | Book seed for a bounded run | Repair procedures |
 | --- | --- | --- | --- | --- |
+| Bullet (UTC days from 2026-12-14) | `backfill.py --exchange bullet` | Timestamps | An archive snapshot from up to 1 hour before `WRITE_START_NS` | None |
 | Crystal | `crystal_recorder` with `END_BLOCK` | Blocks | Chain walk at `START_BLOCK - 1` | None |
 | Databento | `backfill.py --exchange db\|xnas\|arcx\|bats\|xnys\|iexg\|edgx` | Timestamps | None for `mbp-1`/`cmbp-1`/`mbp-10`; most recent `20:30 America/New_York` (or `DATABENTO_MBO_SEED_START_NS`) for `mbo` | None |
 | Pyth Pro | `backfill.py --exchange pyth` | Timestamps | None: every fresh quote is a full image | None |
@@ -122,7 +123,7 @@ day's remote manifest, the list of segments that downloads read:
 - **Other on-chain venues**, such as KURU2, backfill by running their recorder
   with `END_BLOCK` (or `END_CHECKPOINT` for Aftermath Perps).
 - **Live-only colos (`fal`/`tok`)** cannot be backfilled directly (and ATLAS,
-  Based, Bullet, Extended, Gum, HelloTrade, QFEX, Travix have no external backfill source).
+  Based, Extended, Gum, HelloTrade, QFEX, Travix have no external backfill source).
   For the 13 Tardis-covered crypto venues, backfill into `trds` (and for the 11
   venues with a known Tardis recording colo — all except Crypto.com and KuCoin —
   enable `fallback_colos=["trds"]` for replay gap filling). See

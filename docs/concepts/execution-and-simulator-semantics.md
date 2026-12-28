@@ -636,6 +636,9 @@ of each order.
   and Signal evaluation are shared across cases. Each case has its own Strategy
   state, `OrderManager`, and simulator copy, so one case cannot consume another
   case's simulated liquidity.
+- Each case should match its solo run exactly. This does not yet hold when
+  cases read different feeds or use different `TimeClock` intervals; see
+  [known violations](../checklists/simulator-invariants.md#does-each-batch-case-match-its-solo-run).
 
 ## Outputs
 

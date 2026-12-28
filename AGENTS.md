@@ -113,8 +113,10 @@
 
 ## Exchange Simulator
 
-- When enabling a venue in strategy simulation or changing the exchange
-  simulator's fill rules, read and follow
+- Simulating strategies together in a batch must give each the same result as
+  simulating it alone with the same settings. Treat any difference as a bug.
+- When enabling a venue in strategy simulation, changing the exchange
+  simulator's fill rules, or changing what batch cases share, read and follow
   `docs/checklists/simulator-invariants.md` before writing code. Use
   "Which checks apply?" to scope testing. A venue using an unchanged
   queue model can rely on shared tests for behavior they already cover.

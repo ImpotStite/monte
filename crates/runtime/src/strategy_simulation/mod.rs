@@ -8,6 +8,7 @@ mod csv;
 mod feed_silence;
 mod gas;
 mod handler;
+mod holder_rewards;
 mod lookahead;
 mod maker_rewards;
 mod output;

@@ -1,4 +1,5 @@
 use super::{
+    holder_rewards::HolderRewards,
     records::SimulationResponseRecord,
     spec::OutputSpec,
     summary::{SimulationSummary, SimulationSummaryBuilder},
@@ -31,6 +32,7 @@ pub(crate) struct SimulationPostTradeSink {
     writer: SimulationCsvWriter<BufWriter<File>>,
     summary: SimulationSummaryBuilder,
     counts: SimulationOutputCounts,
+    pub(crate) holder_rewards: Option<HolderRewards>,
     instruments_by_internal_order_id: BTreeMap<String, InstrumentId>,
 }
 
@@ -44,6 +46,7 @@ impl SimulationPostTradeSink {
             )?,
             summary: SimulationSummaryBuilder::from_engine(engine),
             counts: SimulationOutputCounts::default(),
+            holder_rewards: None,
             instruments_by_internal_order_id: BTreeMap::new(),
         })
     }
@@ -106,6 +109,9 @@ impl SimulationPostTradeSink {
     fn record_fill(&mut self, record: &FillRecord) {
         self.counts.post_trade_fills += 1;
         self.summary.record_fill(record);
+        if let Some(rewards) = &mut self.holder_rewards {
+            rewards.record_fill(record);
+        }
     }
 
     fn record_response(&mut self, record: &SimulationResponseRecord) -> Result<()> {

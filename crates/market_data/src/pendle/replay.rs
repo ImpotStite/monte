@@ -73,6 +73,11 @@ impl OnchainReplay for PendleReplay {
         })
     }
 
+    fn seed_scalars(book: &PendlePoolBook, timestamp_ns: i64) -> Result<Vec<MarketDataUpdate>> {
+        let timestamp_ns = u64::try_from(timestamp_ns)?;
+        Ok(Vec::from_iter(book.index_update(timestamp_ns)))
+    }
+
     fn empty_book(&self) -> PendlePoolBook {
         PendlePoolBook::new(self.market.book_market(), PendlePoolState::empty(), 0)
     }
@@ -123,15 +128,16 @@ impl OnchainReplay for PendleReplay {
             let seeded = self.seed(snapshot.clone())?;
             *book = seeded.book;
             *last_position = Some(seeded.position);
-            return Ok(Some(MarketDataPacket::new(vec![seeded.snapshot])));
+            let mut updates = vec![seeded.snapshot];
+            updates.extend(book.index_update(u64::try_from(start_ns)?));
+            return Ok(Some(MarketDataPacket::new(updates)));
         }
         let snap_state = from_stored_snapshot(snapshot)?;
         let emit_ts = u64::try_from(start_ns)?;
         let snap_pos = (snap_block, u64::MAX);
         *last_position = Some(last_position.map_or(snap_pos, |prev| prev.max(snap_pos)));
-        Ok(book
-            .refresh(snap_state, emit_ts, snap_block)
-            .map(|update| MarketDataPacket::new(vec![update])))
+        let updates = book.reconcile(snap_state, emit_ts, snap_block);
+        Ok((!updates.is_empty()).then(|| MarketDataPacket::new(updates)))
     }
 }
 
@@ -238,6 +244,7 @@ mod tests {
             instrument: "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C".into(),
             token_kind: PendleTokenKind::Pt,
             pt_decimals: 18,
+            sy_decimals: 18,
         };
         let state = PendlePoolState {
             expiry: 1_801_094_400,

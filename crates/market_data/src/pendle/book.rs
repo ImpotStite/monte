@@ -20,7 +20,8 @@ use anyhow::Result;
 use monte_core::Side;
 use monte_engine::{BookSnapshot, MarketDataUpdate};
 use monte_feed::{
-    BlockchainAttrs, BookUpdate, FeedBookLevel, MultiLevelBookUpdate, PendleRedraw, TradeUpdate,
+    BlockchainAttrs, BookUpdate, FeedBookLevel, MultiLevelBookUpdate, PendleRedraw, ScalarUpdate,
+    TradeUpdate,
 };
 use monte_venues::pendle::definition::PendleTokenKind;
 use std::collections::BTreeMap;
@@ -44,6 +45,10 @@ const STEP_FINE_LOGIT: f64 = 0.01;
 /// Deep logit spacing for the high-APY / near-maturity fallback grid.
 const STEP_COARSE_LOGIT: f64 = 0.1;
 
+/// Key of the feed scalar that carries `pyIndex`: the accounting asset one `SY`
+/// is worth.
+pub(crate) const PY_INDEX_KEY: &str = "py_index";
+
 /// Minimum quantity delta to emit a level or level diff.
 const QTY_EPSILON: f64 = 1e-12;
 /// Minimum valid level price (guards against zero-priced YT bids at `E == feeRate`).
@@ -55,6 +60,7 @@ pub(crate) struct PendleBookMarket {
     pub instrument: String,
     pub token_kind: PendleTokenKind,
     pub pt_decimals: u8,
+    pub sy_decimals: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -114,6 +120,7 @@ impl PendlePoolBook {
     ) -> Result<Vec<MarketDataUpdate>> {
         let mut updates = Vec::new();
         let old_pt = self.pool.total_pt;
+        let old_index = self.pool.py_index;
         match *event {
             PendleEvent::Swap {
                 net_pt_out,
@@ -199,7 +206,43 @@ impl PendlePoolBook {
             _ => None,
         };
         updates.extend(self.redraw(ctx.timestamp_ns, attrs, cause, pt_out));
+        updates.extend(self.index_change(old_index, ctx.timestamp_ns));
         Ok(updates)
+    }
+
+    /// `pyIndex` as a feed scalar, for signals. `None` before the pool is read.
+    pub(crate) fn index_update(&self, timestamp_ns: u64) -> Option<MarketDataUpdate> {
+        if self.pool.py_index == 0 {
+            return None;
+        }
+        // The contract scales the index by 1e18 between raw token units.
+        let decimals = f64::from(self.market.sy_decimals) - f64::from(self.market.pt_decimals);
+        let index = self.pool.py_index as f64 / super::math::WAD * libm::pow(10.0, decimals);
+        Some(MarketDataUpdate::scalar_update(ScalarUpdate::new(
+            timestamp_ns,
+            self.market.instrument.as_str(),
+            PY_INDEX_KEY,
+            Some(index),
+        )))
+    }
+
+    fn index_change(&self, old_index: u128, timestamp_ns: u64) -> Option<MarketDataUpdate> {
+        (self.pool.py_index != old_index)
+            .then(|| self.index_update(timestamp_ns))
+            .flatten()
+    }
+
+    /// [`Self::refresh`], followed by `pyIndex` if it changed.
+    pub(crate) fn reconcile(
+        &mut self,
+        pool: PendlePoolState,
+        timestamp_ns: u64,
+        block_number: u64,
+    ) -> Vec<MarketDataUpdate> {
+        let old_index = self.pool.py_index;
+        let mut updates = Vec::from_iter(self.refresh(pool, timestamp_ns, block_number));
+        updates.extend(self.index_change(old_index, timestamp_ns));
+        updates
     }
 
     /// Replace the complete pool and reconcile against the last published levels.
@@ -749,6 +792,7 @@ mod tests {
             instrument: "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C".to_owned(),
             token_kind: PendleTokenKind::Pt,
             pt_decimals: 18,
+            sy_decimals: 18,
         }
     }
 
@@ -757,6 +801,7 @@ mod tests {
             instrument: "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C".to_owned(),
             token_kind: PendleTokenKind::Yt,
             pt_decimals: 18,
+            sy_decimals: 18,
         }
     }
 
@@ -773,6 +818,31 @@ mod tests {
         }
         assert!(rem <= 1e-9, "book lacked depth: remaining {rem}");
         cost
+    }
+
+    #[test]
+    fn index_scalar_is_in_whole_tokens() {
+        // X Layer sUSDat: 18-decimal SY, 6-decimal PT. The raw index is 1.0534e6.
+        let mut state = monad_susde_state();
+        state.py_index = 1_053_400;
+        let market = PendleBookMarket {
+            pt_decimals: 6,
+            ..pt_market()
+        };
+        let mut book = PendlePoolBook::new(market, state.clone(), TS_NS);
+        let index = |update: MarketDataUpdate| update.as_scalar_update().unwrap().value.unwrap();
+        assert!((index(book.index_update(TS_NS).unwrap()) - 1.0534).abs() < 1e-12);
+
+        // Only a change is published, after the book.
+        let quiet = book.reconcile(state.clone(), TS_NS, 1);
+        assert!(quiet.iter().all(|update| update.as_scalar_update().is_none()));
+        state.py_index = 1_053_500;
+        let last = book.reconcile(state, TS_NS, 2).pop().unwrap();
+        assert!((index(last) - 1.0535).abs() < 1e-12);
+
+        // A pool that was never read has no index.
+        let empty = PendlePoolBook::new(pt_market(), PendlePoolState::empty(), 0);
+        assert!(empty.index_update(TS_NS).is_none());
     }
 
     #[test]

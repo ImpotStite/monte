@@ -255,11 +255,6 @@ impl Book {
                     t >= 0 && time > 0 && event > 0,
                     "invalid Aster {s} trade {t}"
                 );
-                if !crate::level_events::is_book_trade_type(trade_type.as_deref()) {
-                    return Ok(None);
-                }
-                let price = parse_positive_decimal_f64(VENUE, &p, "trade price")?;
-                let size = parse_positive_decimal_f64(VENUE, &q, "trade size")?;
                 if let Some(last) = self.last_trade {
                     if t == last {
                         return Ok(None);
@@ -273,6 +268,12 @@ impl Book {
                     }
                 }
                 self.last_trade = Some(t);
+                // Filtered after its ID is counted, or the next trade looks like a jump.
+                if !crate::level_events::is_book_trade_type(trade_type.as_deref()) {
+                    return Ok(None);
+                }
+                let price = parse_positive_decimal_f64(VENUE, &p, "trade price")?;
+                let size = parse_positive_decimal_f64(VENUE, &q, "trade size")?;
                 // Trade IDs are independent of depth. A print never seeds the book.
                 Ok(Some(Row {
                     payload: LevelPayload::Trade {
@@ -814,6 +815,8 @@ mod tests {
             .unwrap()
             .is_none()
         );
+        // Their IDs still count, so trade 17 is not logged as a jump.
+        assert_eq!(book.last_trade, Some(16));
     }
 
     #[test]

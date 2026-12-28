@@ -32,7 +32,7 @@ from .component import (
     WeightedEMA,
 )
 from .market_update import BlockchainAttr, CandleField, ExternalScalar, MarketDataCounter
-from .rates import ImpliedApy, TimeToExpiry
+from .rates import ImpliedApy, RealizedApy, TimeToExpiry
 from .serde import (
     SIGNAL_MODULES_ENV,
     deserialize_signal,
@@ -66,6 +66,7 @@ __all__ = [
     "ExternalScalar",
     "Hold",
     "ImpliedApy",
+    "RealizedApy",
     "Invalid",
     "JsonObject",
     "LinearCombination",

@@ -1,8 +1,9 @@
 # Simulator Invariants
 
 Use this checklist for every venue enabled in strategy simulation and every
-change to how the exchange simulator fills orders. Link the tests in the
-change description and explain any venue-specific exceptions.
+change to how the exchange simulator fills orders, or to how a batch (several
+Strategies simulated in one run) replays data. Link the tests in the change
+description and explain any venue-specific exceptions.
 
 ## Which checks apply?
 
@@ -17,6 +18,8 @@ change description and explain any venue-specific exceptions.
 - **Change to an existing fill rule.** Test the affected invariants and
   check for regressions on other venues that use the rule. If the change
   also enables a venue, run its integration checks too.
+- **Change to replay, clocks, deadlines, feed state or anything else batch
+  cases share.** Run the [batch checks](#does-each-batch-case-match-its-solo-run).
 
 ## Venue integration checks
 
@@ -35,6 +38,37 @@ to establish how trades and book updates are ordered.
 - [ ] For each feed behavior the shared tests do not cover, exercise the
   relevant checks below. For example, if snapshots truncate depth, check
   what happens when a resting order's level leaves the snapshot and returns.
+
+## Does each batch case match its solo run?
+
+**Invariant:** simulating Strategies A and B in one batch gives each the same
+result as simulating it alone with the same run settings, including
+`instruments`. The summary and every CSV must match byte for byte. A batch may
+refuse cases that cannot share a run, but must never change their results.
+
+A batch shares one replay and one Signal graph, so a peer (another case in the
+batch) can leak into a case through more than fills. Comparing PnL alone misses
+this: an order can move by milliseconds and leave PnL unchanged.
+
+- [ ] Run `PYTHONPATH=src python3 -m unittest tests.test_batch_case_isolation`.
+  For new shared state, add a test there with a peer that exercises it.
+- [ ] Make the peer different. Two copies of one Strategy need the same things
+  from the shared state, so they can agree with each other and both be wrong.
+  Vary the feeds read, `TimeClock` intervals, trading hours, latency and
+  subscription type (book, trade or scalar).
+- [ ] Include a Signal that changes with time alone, such as `TimeLag`. It
+  exposes a case that runs when only a peer should.
+- [ ] On a mismatch, find the first differing row in `actions.csv` or
+  `states.csv`. Its timestamp usually matches the packet, clock tick or
+  deadline that leaked.
+
+Known violations, each recorded by a test in that file:
+
+| A case's result changes when | Why | Until fixed |
+| --- | --- | --- |
+| The run replays a feed the case does not read | Every case runs on every packet. A solo run skips feeds its Strategy does not read | Batch only cases that read the same feeds, and list only those in `instruments` |
+| A peer has a `TimeClock` interval the case lacks | Every case runs on every clock tick | Batch only cases with the same intervals |
+| It reads only scalars from a feed whose book or trades a peer reads | The peer's subscription makes the shared feed wait for a book before it counts as valid | Run the two separately |
 
 ## Can the same liquidity fill twice?
 

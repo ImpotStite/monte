@@ -120,6 +120,18 @@ EXCHANGES: dict[str, ExchangeBackfillDefinition] = {
         writer_finalizes_segments=True,
         package=BACKFILL_PACKAGE,
     ),
+    # Bullet public archive (`https://data.bullet.xyz`, `v1/l2` + `v1/trades`),
+    # conflated onto Bullet's 100 ms `@depth100` schedule (max 100 levels/side)
+    # with a documented fixed synthetic receive delay.
+    "bullet": ExchangeBackfillDefinition(
+        exchange="bullet",
+        binary="bullet_backfill",
+        data_subdir="bullet",
+        extra_env={},
+        block_based=False,
+        writer_finalizes_segments=True,
+        package=BACKFILL_PACKAGE,
+    ),
     # Phoenix Eternal flat `history/v1/` Parquet exports
     # (`trades` + end-of-slot top-50 unified FIFO + Spline `l2_book` images).
     "phoenix": ExchangeBackfillDefinition(

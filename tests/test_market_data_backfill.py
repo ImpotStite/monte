@@ -675,6 +675,36 @@ class MarketDataBackfillTests(unittest.TestCase):
             self.assertIn("tardis_backfill", payload["writer_command"])
             self.assertIsNone(payload["end_block"])
 
+    def test_bullet_plan_uses_timestamp_only_backfill(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            request = BackfillRequest(
+                exchange="bullet",
+                write_start_ns=100,
+                write_end_ns=200,
+                market_data_root=root / "market_data",
+                staging_root=root / "staging",
+                repo_root=Path("/repo"),
+                binary_dir=Path("/repo/target/release"),
+                avro_codec="null",
+                segment_seconds=900,
+                skip_catalog=True,
+            )
+
+            plan = build_backfill_plan(request)
+
+            self.assertEqual(plan.writer_command, ("/repo/target/release/bullet_backfill",))
+            self.assertIsNone(plan.replay_start_block)
+            self.assertIsNone(plan.end_block)
+            self.assertEqual(plan.writer_env["MARKET_DATA_ROOT"], str(plan.staging_market_data_root))
+            self.assertEqual(plan.writer_env["WRITE_START_NS"], "100")
+            self.assertEqual(plan.writer_env["WRITE_END_NS"], "200")
+            self.assertEqual(plan.writer_env["AVRO_CODEC"], "null")
+            self.assertEqual(plan.writer_env["SEGMENT_SECONDS"], "900")
+            self.assertTrue(plan.definition.writer_finalizes_segments)
+            self.assertNotIn("START_BLOCK", plan.writer_env)
+            self.assertNotIn("END_BLOCK", plan.writer_env)
+
 
 if __name__ == "__main__":
     unittest.main()
