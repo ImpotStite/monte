@@ -165,6 +165,7 @@ Counters overlap. The largest costs included comparisons and Avro schema parsing
 - **Accounting-asset prices externally:** the `Feed`, strategy orders, passive fill prices, aggressive crossing fills, and PnL marks remain in `accountingAsset` prices. Within each APY bucket, executable depth is preserved per exact `accountingAsset` price slice; only an IOC takes them, and only those its exact price reaches. A limit order that crosses the book, post-only or not, rests until a taker fills it: posting on Pendle only signs an offer. A maker arriving through a resting order does not fill it, since Pendle never matches two makers. An order rests at an implied rate, so a passive fill pays the price of that rate at the trade's block time, which drifts from the submitted price as maturity nears. A resting order needs a price strictly between 0 and 1, and is rejected as `price_out_of_range` otherwise. The Quoter does not send such a price: near maturity, it stops asking for `PT` once its ask rounds to 1. IOC orders walk exact-price slices at each slice's own `accountingAsset` price.
 - **Expiry:** as soon as simulated time reaches or passes the maturity timestamp encoded in the instrument ID (`T <= 0`), snapshots, trades, and pending submissions or replacements invalidate the book and clear simulated liquidity even without another snapshot arriving.
 - **Yield and maturity:** `include_yield=True` counts `YT` interest and redemption at maturity. It needs the same market recorded on `PENDLE`; see [Yield and maturity](pendle.md#yield-and-maturity). Rewards paid for holding a token, such as MON, are counted with [`holder_rewards`](pendle.md#rewards-for-holding-pt-or-yt).
+- **Maker rewards:** `maker_rewards` reports what Pendle would have paid the simulated orders; see [Maker rewards](#maker-rewards).
 - **Whole token units:** when PT and YT have 6 decimals, amounts and fees settle in whole units of 0.000001, as in the contract. A seller's proceeds are rounded down, and a buyer pays the next unit, so a fill price can differ from its rate by up to `0.000001 / quantity`. The contract rounds in units of the market's `SY`, so where one `SY` is not worth exactly 1 `accountingAsset`, a simulated fill can be about one unit off the real one, and the fee of a `YT` purchase up to `0.000001 / yt_price` off. Tokens with 18 decimals are not rounded, because `f64` cannot hold their last units.
 - **Taker fee:** makers pay nothing. Takers pay a fee on the PT value of the fill, even when they trade YT, and it falls with the time left. YT costs little, so the fee can be several percent of what a YT trade costs: on 24 December 2026, buying 518 YT-USDat on Monad for 1.93 USDat cost 0.058 more in fees (3%). Set `fees_bps` to the market's annual rate, for example `{"PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8": {"taker_per_year": 20.16}}`. The current rate is `feeRate` in Pendle's [market list](https://api-v2.pendle.finance/core/v1/143/markets/active) times 10,000. Pendle sets it per market and changes it every few days: this market moved between 13.8 and 23.6 bps from August to December 2026. For a past period, call `getLnFeeRateRoot(<YT address>)` on the limit router at a block of that period, then `feeRate = exp(result / 1e18) - 1`. A flat `taker` also works, but `fees_bps` must stay below 100 bps, too little for most YT. With `f = (1 + feeRate)^(years left)`, the fee is `pt_price * size` times:
   - `1 - 1/f` when the taker sells PT or buys YT.
@@ -172,6 +173,109 @@ Counters overlap. The largest costs included comparisons and Avro schema parsing
 - **Receive time only:** `supports_venue_time` is `false` because Socket.IO snapshots have no venue timestamp. Block time determines the APY of a fill. Receive time determines when the simulator processes it.
 
 See [Pendle LOB (APY-Keyed Levels)](../../concepts/simulator-fill-model/level-venues.md#pendle-lob-apy-keyed-levels) for details.
+
+## Maker rewards
+
+Pendle pays makers in its own token, PENDLE, for keeping limit orders close to
+the market's implied APY, filled or not. On some markets this is worth more
+than the spread, so a backtest without it can undervalue a maker. By default a
+simulation leaves it out. Set `maker_rewards` on a `StrategySimulation` or
+`StrategySimulationBatch` to add `maker_rewards_quote` to the summary, in the
+`accountingAsset`:
+
+```python
+simulation = replace(
+    simulation,
+    maker_rewards={
+        "PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8": {
+            "long_per_day": 14.5,   # what Pendle pays all makers on this side
+            "short_per_day": 6.8,
+        }
+    },
+)
+summary = simulation.run(".").summary
+print(summary["pnl"], summary["maker_rewards_quote"])
+```
+
+`maker_rewards_quote` is **not part of `pnl`**. It never changes what the
+Strategy does, its positions or its drawdown.
+
+### How Pendle splits the rewards
+
+Each side of a market pays a fixed amount per day. The long side is makers who
+sell `PT` or buy `YT`, the short side makers who buy `PT` or sell `YT`. An order
+qualifies while its implied APY is within the side's range around the market's
+current one. Makers share the side's amount by the `PT` value of their
+qualifying orders:
+
+```text
+share   = ours / (ours + others)          (PT value = size * pt_price)
+rewards = min(side amount * share, 100% a year of our capital)
+```
+
+**Our own orders lower the rate.** Pendle's website shows the return for the
+makers already there. For example, a side pays 7 a day and holds 3.4 million of
+qualifying orders. Adding 3 million earns `7 * 3 / 6.4 = 3.3` a day, not the `6.2`
+that the displayed rate suggests. The simulator counts our orders in the total,
+on top of the recorded ones.
+
+The capital is what the orders commit: `size * price`, for a buy or a sell. The
+limit applies to all our orders on one side together, `PT` and `YT`. `YT` costs
+little, so a `YT` order reaches it first.
+
+### Where the numbers come from
+
+Nothing new is recorded. You give the amounts, and the rest is already in the
+archive:
+
+| Input | Source |
+| --- | --- |
+| Amount per day of each side | `long_per_day` and `short_per_day`, in quote. Default 0. |
+| Width of each range | `long_range` and `short_range`, as a fraction of the market's implied APY. Default `0.035` and `0.07`, and never under 0.2 percentage points either way, as on Pendle. A few markets use other widths. |
+| The market's implied APY | The market's recorded [`PENDLE`](pendle.md) pool, which a backfill can also provide. The run fails without it. |
+| The other makers' orders | The recorded `PENDLELOB` book. |
+
+List each market once, by its `PT` or its `YT`. When a simulation trades both,
+their orders share the rewards.
+
+Today's amounts and ranges are at
+[`/v1/limit-orders/incentive/configs`](https://api-v2.pendle.finance/core/v1/limit-orders/incentive/configs).
+A side pays `amountPerSec * 86400` PENDLE a day, so multiply by the PENDLE price
+in the `accountingAsset`. Pendle changes the amounts often. For a past week, add up
+what every maker received on that side in the
+[leaderboard](https://api-v2.pendle.finance/core/docs)
+(`/v1/limit-orders/incentive/leaderboard`, with `epochStart` the Unix time in
+seconds of that week's Friday 00:00 UTC) and divide by 7.
+
+### What the simulator does
+
+Once a minute it checks which of our orders are resting and in range, counting
+only their unfilled size, and applies the formula until the next check.
+
+- **Orders are assumed funded.** Pendle ignores the part of an order the
+  wallet cannot cover, but the simulator does not know the wallet's balance.
+- **Amounts are constant over a run.** Split a long replay if they changed.
+- **Pendle's reaction is not simulated.** A large new maker could lead Pendle to
+  change a market's amounts over the following weeks.
+- **Selling PENDLE is not modeled.** Lower the amounts if you expect to sell it
+  for less.
+
+::: details How the formula was checked
+
+On 27 December 2026 we compared the formula with Pendle's public API:
+
+- **Real payouts.** Over one hour and five markets, makers earned 14.06 PENDLE
+  and the formula gave 14.07. Of 66 maker and side pairs, 52 were within 2%. We
+  read the orders every four minutes and only for the last 44 minutes, so an
+  order changed in the hour explains a larger gap.
+- **Effect of our own size.** `/v1/limit-orders/incentive/estimate` gave the same
+  rewards for eight sizes, including one that nearly doubled its side.
+- **The other makers.** On 252 book sides, the levels in range add up to the
+  quantity Pendle marks as qualifying, to the last unit.
+
+Pendle's documentation gives a limit of 200% a year on the short side. Its API
+applied 100% on both sides, which is what the simulator uses.
+:::
 
 ## Recording and Development
 

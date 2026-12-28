@@ -36,6 +36,9 @@ pub(crate) struct SimulationSummary {
     pub(crate) funding_quote: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) yield_quote: Option<f64>,
+    /// Pendle's maker rewards, in quote. Not part of `pnl`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) maker_rewards_quote: Option<f64>,
     /// Rewards from the spec's `holder_rewards`, not part of `pnl`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) holder_rewards_quote: Option<f64>,
@@ -253,6 +256,7 @@ fn finish_summary(
         closed_usd: pnl - ending_mark_value,
         funding_quote: None,
         yield_quote: None,
+        maker_rewards_quote: None,
         holder_rewards_quote: None,
         gas_quote: None,
         pnl_after_gas: None,

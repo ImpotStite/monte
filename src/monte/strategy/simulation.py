@@ -301,6 +301,12 @@ class StrategySimulationBatch:
     #: ``yield_fee_rate`` of the interest for Pendle (default 0.05).
     include_yield: bool = False
     yield_fee_rate: float | None = None
+    #: Add ``maker_rewards_quote`` to the summary: what Pendle would pay the
+    #: simulated ``PENDLELOB`` orders for resting near the market rate. Give one
+    #: instrument per market, with what the market pays all makers per day in
+    #: quote: ``{"PENDLELOB....": {"long_per_day": 14, "short_per_day": 7}}``.
+    #: Not part of ``pnl``.
+    maker_rewards: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     #: Rewards for holding a Pendle PT or YT on top of its yield, such as a MON
     #: campaign: ``{"PENDLELOB.143.YT_...": [{"apr": 0.04, "end_ns": ...}]}``.
     #: Reported as ``holder_rewards_quote``, outside ``pnl``.
@@ -335,6 +341,11 @@ class StrategySimulationBatch:
             payload["include_yield"] = True
             if self.yield_fee_rate is not None:
                 payload["yield_fee_rate"] = self.yield_fee_rate
+        if self.maker_rewards:
+            payload["maker_rewards"] = {
+                instrument: dict(rewards)
+                for instrument, rewards in self.maker_rewards.items()
+            }
         if self.holder_rewards:
             payload["holder_rewards"] = {
                 instrument: [dict(reward) for reward in rewards]
@@ -468,6 +479,12 @@ class StrategySimulation:
     #: ``yield_fee_rate`` of the interest for Pendle (default 0.05).
     include_yield: bool = False
     yield_fee_rate: float | None = None
+    #: Add ``maker_rewards_quote`` to the summary: what Pendle would pay the
+    #: simulated ``PENDLELOB`` orders for resting near the market rate. Give one
+    #: instrument per market, with what the market pays all makers per day in
+    #: quote: ``{"PENDLELOB....": {"long_per_day": 14, "short_per_day": 7}}``.
+    #: Not part of ``pnl``.
+    maker_rewards: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     #: Rewards for holding a Pendle PT or YT on top of its yield, such as a MON
     #: campaign: ``{"PENDLELOB.143.YT_...": [{"apr": 0.04, "end_ns": ...}]}``.
     #: Reported as ``holder_rewards_quote``, outside ``pnl``.
@@ -503,6 +520,11 @@ class StrategySimulation:
             payload["include_yield"] = True
             if self.yield_fee_rate is not None:
                 payload["yield_fee_rate"] = self.yield_fee_rate
+        if self.maker_rewards:
+            payload["maker_rewards"] = {
+                instrument: dict(rewards)
+                for instrument, rewards in self.maker_rewards.items()
+            }
         if self.holder_rewards:
             payload["holder_rewards"] = {
                 instrument: [dict(reward) for reward in rewards]
