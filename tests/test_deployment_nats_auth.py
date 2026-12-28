@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import redirect_stderr
+import io
 import json
 from pathlib import Path
 import shutil
@@ -9,8 +11,9 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
-from monte.deployment import nats_auth
+from monte.deployment import nats_auth, nats_auth_rollout
 from monte.deployment.recorded_instruments import NATIVE_ID_RECORDERS
 from monte.deployment.services import (
     DATABENTO_DATASETS,
@@ -296,6 +299,54 @@ class TestNatsAuthUnit(unittest.TestCase):
         ok_report = nats_auth.check_connz_auth(all_auth)
         self.assertTrue(ok_report.ok)
         self.assertEqual(len(ok_report.authenticated), 2)
+
+    def test_enforce_refuses_to_disconnect_a_user_missing_from_the_new_config(self) -> None:
+        config = _sample_config()
+        strategy = nats_auth.StrategyAuthSpec(
+            strategy_id="alpha", unit_name="monte-strategy-alpha.service"
+        )
+        connz = {
+            "connections": [
+                {"cid": cid, "name": spec.user, "authorized_user": spec.user}
+                for cid, spec in enumerate(nats_auth.users_for_deployment(config, [strategy]))
+            ]
+        }
+        with patch.object(nats_auth_rollout, "fetch_connz", return_value=connz):
+            with self.assertRaisesRegex(RuntimeError, "strategy-alpha is not in the new config"):
+                nats_auth_rollout.enforce_rollout(config)
+            for kwargs in ({"strategies": [strategy]}, {"force": True}):
+                with redirect_stderr(io.StringIO()):
+                    summary = nats_auth_rollout.enforce_rollout(config, **kwargs)
+                self.assertTrue(summary["connz"]["ok"])
+                self.assertEqual(
+                    [c["authorized_user"] for c in summary["would_disconnect"]],
+                    ["strategy-alpha"] if "force" in kwargs else [],
+                )
+
+    def test_enforce_reports_every_client_it_would_disconnect(self) -> None:
+        users = [None, "strategy-alpha", "dev-readonly", "recorder-old", "live-viewer"]
+        connz = {
+            "connections": [
+                {"cid": cid, "name": user or "stray", "authorized_user": user}
+                for cid, user in enumerate(users)
+            ]
+        }
+        expected = (
+            r"(?s)1 connection\(s\) unauthenticated .*\(stray\): restart"
+            r".*dev-readonly .*--include-dev-readonly"
+            r".*recorder-old .*--services-config"
+            r".*strategy-alpha .*--discover-strategies"
+        )
+        with patch.object(nats_auth_rollout, "fetch_connz", return_value=connz):
+            with self.assertRaisesRegex(RuntimeError, expected) as caught:
+                nats_auth_rollout.enforce_rollout(_sample_config())
+            self.assertNotIn("live-viewer", str(caught.exception))
+            with redirect_stderr(io.StringIO()) as stderr:
+                summary = nats_auth_rollout.enforce_rollout(_sample_config(), force=True)
+        self.assertRegex(stderr.getvalue(), expected)
+        self.assertEqual(
+            [c["authorized_user"] for c in summary["would_disconnect"]], users[:-1]
+        )
 
 
 class TestNatsAuthLiveServerRollout(unittest.TestCase):

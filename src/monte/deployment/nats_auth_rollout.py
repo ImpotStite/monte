@@ -22,6 +22,9 @@ from monte.deployment.nats_auth import (
     DEFAULT_NATS_HTTP,
     DEFAULT_NO_AUTH_USER,
     DEFAULT_SYSTEMD_DIR,
+    DEV_READONLY_USER,
+    ConnzAuthReport,
+    ConnzConnection,
     NatsUserSpec,
     StrategyAuthSpec,
     check_connz_auth,
@@ -224,6 +227,28 @@ def prepare_rollout(
     return summary
 
 
+def _describe_disconnects(
+    report: ConnzAuthReport, unlisted: Sequence[ConnzConnection]
+) -> str:
+    """List the clients that enabling authorization disconnects, and how to keep each."""
+    lines = ["the reload would disconnect these clients:"]
+    if report.unauthenticated:
+        names = ", ".join(sorted({c.name or f"cid {c.cid}" for c in report.unauthenticated}))
+        lines.append(
+            f"  {len(report.unauthenticated)} connection(s) unauthenticated or using "
+            f"{report.no_auth_user!r} ({names}): restart those units"
+        )
+    for user in sorted({c.authorized_user or "" for c in unlisted}):
+        if user == DEV_READONLY_USER:
+            advice = "pass --include-dev-readonly"
+        elif user.startswith("strategy-"):
+            advice = "pass --discover-strategies or --strategy, or stop its unit"
+        else:
+            advice = "add its unit to --services-config, or stop it"
+        lines.append(f"  {user} is not in the new config: {advice}")
+    return "\n".join(lines)
+
+
 def enforce_rollout(
     config: DeploymentConfig,
     *,
@@ -247,11 +272,18 @@ def enforce_rollout(
         "conf_path": conf_path,
         "connz": report.to_dict(),
     }
-    if not report.ok and not force:
-        raise RuntimeError(
-            f"{len(report.unauthenticated)} connection(s) are still unauthenticated "
-            f"or using {no_auth_user!r}; restart those units first (or pass --force)"
-        )
+    # The reload also disconnects every user the new config doesn't list.
+    listed = {spec.user for spec in users}
+    unlisted = [c for c in report.authenticated if c.authorized_user not in listed]
+    summary["would_disconnect"] = [
+        {"cid": c.cid, "name": c.name, "authorized_user": c.authorized_user}
+        for c in (*report.unauthenticated, *unlisted)
+    ]
+    if summary["would_disconnect"]:
+        problems = _describe_disconnects(report, unlisted)
+        if not force:
+            raise RuntimeError(f"{problems}\nFix these first (or pass --force)")
+        print(f"warning: {problems}", file=sys.stderr)
     if not execute:
         return summary
 
@@ -403,7 +435,7 @@ def build_parser() -> argparse.ArgumentParser:
     enforce_parser.add_argument(
         "--force",
         action="store_true",
-        help="Enable enforcement even if unauthenticated connections are present",
+        help="Enable enforcement even if it disconnects clients",
     )
     enforce_parser.add_argument(
         "--execute",

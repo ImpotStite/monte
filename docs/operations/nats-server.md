@@ -268,8 +268,15 @@ authorization {
        --services-config /etc/monte/production-services.json \
        --discover-strategies --execute
      ```
-     This re-verifies `/connz?auth=1`, writes `/etc/nats-server.conf` (`0640
-     root:nats`), validates with `nats-server -t`, runs
+     This re-verifies `/connz?auth=1` and refuses if the reload would disconnect
+     any client, because it is unauthenticated or its user is missing from the
+     new configuration. The error lists every such client and how to keep it
+     connected. `--force` continues anyway, with the same list as a warning and
+     under `would_disconnect` in the output. If you provisioned `dev-readonly`,
+     pass `--include-dev-readonly` here too.
+
+     The command then writes `/etc/nats-server.conf` (`0640 root:nats`),
+     validates with `nats-server -t`, runs
      `systemctl reload nats-server` (keeping all credentialed clients connected
      and enforcing their subject permissions immediately), and probes that an
      unauthenticated connection is rejected with `Authorization Violation`.
