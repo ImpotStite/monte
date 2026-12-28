@@ -6,6 +6,7 @@ See ``docs/operations/nats-server.md`` and ``monte.deployment.nats_auth``.
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import grp
 import json
 import os
@@ -14,7 +15,7 @@ import pwd
 import subprocess
 import sys
 import tempfile
-from typing import Any, Sequence
+from typing import Any, Collection, Sequence
 
 from monte.deployment.nats_auth import (
     DEFAULT_ENV_DIR,
@@ -92,13 +93,13 @@ def _load_or_generate_passwords(
     users: Sequence[NatsUserSpec],
     *,
     env_dir: str,
-    rotate: bool,
+    rotate_users: Collection[str] = (),
     require_existing: bool = False,
 ) -> dict[str, str]:
     passwords: dict[str, str] = {}
     for spec in users:
         existing: str | None = None
-        if spec.env_var and not rotate:
+        if spec.env_var and spec.user not in rotate_users:
             env_file = Path(user_env_path(spec, env_dir))
             if env_file.is_file():
                 existing = parse_env_file_password(
@@ -127,7 +128,8 @@ def prepare_rollout(
     env_dir: str = DEFAULT_ENV_DIR,
     systemd_dir: str = DEFAULT_SYSTEMD_DIR,
     include_dev_readonly: bool = False,
-    rotate: bool = False,
+    rotate_non_strategies: bool = False,
+    rotate_strategies: bool = False,
     restart_non_strategies: bool = False,
     execute: bool = False,
 ) -> dict[str, Any]:
@@ -148,15 +150,18 @@ def prepare_rollout(
         for s in strategies
         if s.has_cli_nats_url
     ]
+    # Not by name: `--strategy` accepts units outside `monte-strategy-*`.
+    strategy_unit_names = {s.unit_name for s in strategies}
     non_strategy_units = [
         spec.unit
         for spec in users
-        if spec.unit is not None and not spec.unit.startswith("monte-strategy-")
+        if spec.unit is not None and spec.unit not in strategy_unit_names
     ]
-    strategy_units = [
-        spec.unit
+    strategy_units = [spec.unit for spec in users if spec.unit in strategy_unit_names]
+    rotate_users = [
+        spec.user
         for spec in users
-        if spec.unit is not None and spec.unit.startswith("monte-strategy-")
+        if (rotate_strategies if spec.unit in strategy_unit_names else rotate_non_strategies)
     ]
 
     summary: dict[str, Any] = {
@@ -179,12 +184,15 @@ def prepare_rollout(
         ],
         "non_strategy_units": non_strategy_units,
         "strategy_units": strategy_units,
+        "rotate_users": rotate_users,
         "warnings": warnings,
     }
     if not execute:
         return summary
 
-    passwords = _load_or_generate_passwords(users, env_dir=env_dir, rotate=rotate)
+    passwords = _load_or_generate_passwords(
+        users, env_dir=env_dir, rotate_users=rotate_users
+    )
     password_hashes = {user: hash_password(pw) for user, pw in passwords.items()}
     target_conf = render_nats_server_conf(
         users,
@@ -288,7 +296,7 @@ def enforce_rollout(
         return summary
 
     passwords = _load_or_generate_passwords(
-        users, env_dir=env_dir, rotate=False, require_existing=True
+        users, env_dir=env_dir, require_existing=True
     )
     password_hashes = {user: hash_password(pw) for user, pw in passwords.items()}
     conf_text = render_nats_server_conf(
@@ -319,17 +327,37 @@ def enforce_rollout(
 
 
 def _collect_strategies(args: argparse.Namespace) -> list[StrategyAuthSpec]:
-    strategies: list[StrategyAuthSpec] = []
-    if getattr(args, "discover_strategies", False):
-        strategies.extend(discover_strategy_units(args.systemd_dir))
-    if getattr(args, "strategies_json", None):
+    """Combine discovered units with explicit ones, whose subjects win for the same unit."""
+    explicit: list[StrategyAuthSpec] = []
+    if args.strategies_json:
         raw = json.loads(Path(args.strategies_json).read_text(encoding="utf-8"))
         if not isinstance(raw, list):
             raise ValueError("--strategies-json must contain a JSON array")
-        strategies.extend(StrategyAuthSpec.from_dict(item) for item in raw)
-    for item in getattr(args, "strategy", None) or []:
-        strategies.append(_parse_strategy_flag(item))
-    return strategies
+        explicit.extend(StrategyAuthSpec.from_dict(item) for item in raw)
+    explicit.extend(_parse_strategy_flag(item) for item in args.strategy)
+    if not args.discover_strategies:
+        return explicit
+
+    discovered = {
+        spec.unit_name: spec
+        for spec in discover_strategy_units(
+            args.systemd_dir,
+            strategy_ids={spec.unit_name: spec.strategy_id for spec in explicit},
+        )
+    }
+    strategies: list[StrategyAuthSpec] = []
+    for spec in explicit:
+        unit = discovered.pop(spec.unit_name, None)
+        if unit is not None:
+            # Keep what the explicit entry leaves out, such as custom subjects.
+            spec = replace(
+                unit,
+                strategy_id=spec.strategy_id,
+                status_subject=spec.status_subject or unit.status_subject,
+                control_subject=spec.control_subject or unit.control_subject,
+            )
+        strategies.append(spec)
+    return [*discovered.values(), *strategies]
 
 
 def _add_common_config_args(parser: argparse.ArgumentParser) -> None:
@@ -342,7 +370,7 @@ def _add_common_config_args(parser: argparse.ArgumentParser) -> None:
         "--strategy",
         action="append",
         default=[],
-        help="Strategy unit and ID as UNIT.service:STRATEGY_ID (repeatable)",
+        help="Strategy unit and ID as UNIT.service:STRATEGY_ID, for a unit that discovery misses or whose config has no readable ID (repeatable)",
     )
     parser.add_argument(
         "--strategies-json",
@@ -350,8 +378,9 @@ def _add_common_config_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--discover-strategies",
-        action="store_true",
-        help="Discover monte-strategy-*.service units under --systemd-dir",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Include every monte-strategy-*.service unit under --systemd-dir (default: on)",
     )
     parser.add_argument(
         "--conf-path",
@@ -392,9 +421,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_config_args(prepare_parser)
     prepare_parser.add_argument(
-        "--rotate",
+        "--rotate-non-strategies",
         action="store_true",
-        help="Rotate passwords even if /etc/monte/nats-<unit>.env already exists",
+        help="Replace the passwords of recorders, LiveViewer, and dev-readonly. Once auth is enforced, NATS rejects them until 'enforce' runs, so stop live strategies first",
+    )
+    prepare_parser.add_argument(
+        "--rotate-strategies",
+        action="store_true",
+        help="Replace the password of every included strategy. Stop the strategies first, and start them again after 'enforce'",
     )
     prepare_parser.add_argument(
         "--restart-non-strategies",
@@ -458,25 +492,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if report.ok else 1
 
     config = DeploymentConfig.from_file(args.services_config)
-    strategies = _collect_strategies(args)
-
-    if args.command == "prepare":
-        result = prepare_rollout(
-            config,
-            strategies=strategies,
-            conf_path=args.conf_path,
-            env_dir=args.env_dir,
-            systemd_dir=args.systemd_dir,
-            include_dev_readonly=args.include_dev_readonly,
-            rotate=args.rotate,
-            restart_non_strategies=args.restart_non_strategies,
-            execute=args.execute,
-        )
-        print(json.dumps(result, indent=2))
-        return 0
-
-    if args.command == "enforce":
-        try:
+    try:
+        strategies = _collect_strategies(args)
+        if args.command == "prepare":
+            result = prepare_rollout(
+                config,
+                strategies=strategies,
+                conf_path=args.conf_path,
+                env_dir=args.env_dir,
+                systemd_dir=args.systemd_dir,
+                include_dev_readonly=args.include_dev_readonly,
+                rotate_non_strategies=args.rotate_non_strategies,
+                rotate_strategies=args.rotate_strategies,
+                restart_non_strategies=args.restart_non_strategies,
+                execute=args.execute,
+            )
+        else:
             result = enforce_rollout(
                 config,
                 strategies=strategies,
@@ -488,11 +519,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 force=args.force,
                 execute=args.execute,
             )
-        except RuntimeError as error:
-            print(f"error: {error}", file=sys.stderr)
-            return 1
-        print(json.dumps(result, indent=2))
-        return 0
-
-    parser.error(f"unknown command: {args.command}")
-    return 2
+    except (RuntimeError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0

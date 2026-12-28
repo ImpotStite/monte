@@ -264,6 +264,194 @@ class TestNatsAuthUnit(unittest.TestCase):
             self.assertEqual(spec.control_subject, "custom.demo.control")
             self.assertTrue(spec.has_cli_nats_url)
 
+    def test_collect_strategies_discovers_by_default_and_explicit_entries_win(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "alpha.json").write_text('{"strategy_id": "alpha"}', encoding="utf-8")
+            alpha, broken = "monte-strategy-alpha.service", "monte-strategy-broken.service"
+            (root / alpha).write_text(
+                f"[Service]\nExecStart=/bin/monte_bot --config {root}/alpha.json\n",
+                encoding="utf-8",
+            )
+
+            def collect(*flags: str) -> dict[str, nats_auth.StrategyAuthSpec]:
+                args = nats_auth_rollout.build_parser().parse_args(
+                    ["enforce", "--services-config", "unused", "--systemd-dir", tmp, *flags]
+                )
+                strategies = nats_auth_rollout._collect_strategies(args)
+                nats_auth.users_for_deployment(_sample_config(), strategies)
+                return {spec.unit_name: spec for spec in strategies}
+
+            self.assertEqual(collect()[alpha].strategy_id, "alpha")
+            self.assertEqual(collect("--no-discover-strategies"), {})
+            # The bot uses its config's ID, so a different one can't be right.
+            self.assertEqual(set(collect("--strategy", f"{alpha}:alpha")), {alpha})
+            with self.assertRaisesRegex(ValueError, f"{alpha}: .*'renamed'.*'alpha'"):
+                collect("--strategy", f"{alpha}:renamed")
+            self.assertEqual(
+                set(collect("--strategy", "other.service:other")), {alpha, "other.service"}
+            )
+            with self.assertRaisesRegex(ValueError, f"duplicate systemd unit '{alpha}'"):
+                collect("--strategy", f"{alpha}:alpha", "--strategy", f"{alpha}:alpha")
+
+            # An unreadable ID can be supplied, and the unit's other settings are kept.
+            (root / broken).write_text(
+                "[Service]\nExecStart=/bin/monte_bot --config /missing.json "
+                "--strategy-status-subject custom.status --nats-url nats://127.0.0.1:4222\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, f"pass --strategy {broken}"):
+                collect()
+            specs = collect("--strategy", f"{broken}:fixed")
+            self.assertEqual(set(specs), {alpha, broken})
+            self.assertEqual(specs[broken].strategy_id, "fixed")
+            self.assertEqual(specs[broken].status_subject, "custom.status")
+            self.assertTrue(specs[broken].has_cli_nats_url)
+
+            overrides = root / "strategies.json"
+            overrides.write_text(
+                json.dumps(
+                    [{"unit_name": broken, "strategy_id": "x", "status_subject": "json.status"}]
+                ),
+                encoding="utf-8",
+            )
+            specs = collect("--strategies-json", str(overrides))
+            self.assertEqual(specs[broken].status_subject, "json.status")
+
+            with (
+                patch.object(
+                    nats_auth_rollout.DeploymentConfig, "from_file", return_value=_sample_config()
+                ),
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                code = nats_auth_rollout.main(
+                    ["prepare", "--services-config", "unused", "--systemd-dir", tmp]
+                )
+            self.assertEqual(code, 1)
+            self.assertIn(f"error: {broken}", stderr.getvalue())
+
+    def test_unusable_strategy_units_are_named_without_a_traceback(self) -> None:
+        first, second = "monte-strategy-a.service", "monte-strategy-b.service"
+
+        def same_id(root: Path) -> None:
+            (root / "same.json").write_text('{"strategy_id": "same"}', encoding="utf-8")
+            for unit in (first, second):
+                (root / unit).write_text(
+                    f"[Service]\nExecStart=/bin/monte_bot --config {root}/same.json\n",
+                    encoding="utf-8",
+                )
+
+        def dangling_symlink(root: Path) -> None:
+            (root / first).symlink_to(root / "missing")
+
+        def unbalanced_quote(root: Path) -> None:
+            (root / first).write_text("[Service]\nExecStart=/bin/x 'oops\n", encoding="utf-8")
+
+        for setup, units in (
+            (same_id, (first, second)),
+            (dangling_symlink, (first,)),
+            (unbalanced_quote, (first,)),
+        ):
+            for command in ("prepare", "enforce"):
+                with (
+                    self.subTest(setup=setup.__name__, command=command),
+                    tempfile.TemporaryDirectory() as tmp,
+                    patch.object(
+                        nats_auth_rollout.DeploymentConfig,
+                        "from_file",
+                        return_value=_sample_config(),
+                    ),
+                    redirect_stderr(io.StringIO()) as stderr,
+                ):
+                    setup(Path(tmp))
+                    code = nats_auth_rollout.main(
+                        [command, "--services-config", "unused", "--systemd-dir", tmp]
+                    )
+                    self.assertEqual(code, 1)
+                    self.assertTrue(stderr.getvalue().startswith("error: "))
+                    for unit in units:
+                        self.assertIn(unit, stderr.getvalue())
+
+    def test_prepare_rotates_only_the_requested_group(self) -> None:
+        # The second unit's name doesn't mark it as a strategy.
+        strategies = [
+            nats_auth.StrategyAuthSpec(strategy_id="a", unit_name="monte-strategy-a.service"),
+            nats_auth.StrategyAuthSpec(strategy_id="b", unit_name="other.service"),
+        ]
+        strategy_users = {"strategy-a", "strategy-b"}
+        other_users = {
+            "recorder-binance-spot", "recorder-databento-xnas", "live-viewer", "dev-readonly"
+        }
+        ran: list[list[str]] = []
+
+        def fake_run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            ran.append(command)
+            return subprocess.CompletedProcess(command, 0)
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(nats_auth_rollout, "validate_nats_conf"),
+            patch.object(nats_auth_rollout, "hash_password", return_value="$2b$" + "x" * 56),
+            patch.object(nats_auth_rollout.subprocess, "run", side_effect=fake_run),
+            patch.object(nats_auth_rollout.os, "geteuid", return_value=1000),
+        ):
+            def prepare(**kwargs: bool) -> tuple[dict[str, str], list[str]]:
+                summary = nats_auth_rollout.prepare_rollout(
+                    _sample_config(),
+                    strategies=strategies,
+                    env_dir=f"{tmp}/env",
+                    systemd_dir=f"{tmp}/systemd",
+                    include_dev_readonly=True,
+                    execute=True,
+                    **kwargs,
+                )
+                contents = {
+                    u["user"]: Path(u["env_file"]).read_text(encoding="utf-8")
+                    for u in summary["users"]
+                }
+                return contents, summary["rotate_users"]
+
+            before, _ = prepare()
+            self.assertEqual(set(before), strategy_users | other_users)
+            for kwargs, expected in (
+                ({}, set()),
+                ({"rotate_non_strategies": True}, other_users),
+                ({"rotate_strategies": True}, strategy_users),
+                (
+                    {"rotate_non_strategies": True, "rotate_strategies": True},
+                    strategy_users | other_users,
+                ),
+            ):
+                with self.subTest(**kwargs):
+                    after, reported = prepare(**kwargs)
+                    self.assertEqual({u for u in after if after[u] != before[u]}, expected)
+                    self.assertEqual(set(reported), expected)
+                    before = after
+
+            ran.clear()
+            prepare(restart_non_strategies=True)
+            restarted = {command[2] for command in ran if command[1] == "restart"}
+            self.assertEqual(len(restarted), 3)
+            self.assertTrue(restarted.isdisjoint({s.unit_name for s in strategies}))
+
+    def test_prepare_passes_each_rotate_flag_and_rejects_the_old_one(self) -> None:
+        argv = ["prepare", "--services-config", "unused", "--no-discover-strategies"]
+        for flag in ("--rotate-non-strategies", "--rotate-strategies"):
+            with (
+                self.subTest(flag=flag),
+                patch.object(nats_auth_rollout.DeploymentConfig, "from_file"),
+                patch.object(nats_auth_rollout, "prepare_rollout", return_value={}) as prepare,
+                patch("builtins.print"),
+            ):
+                self.assertEqual(nats_auth_rollout.main([*argv, flag]), 0)
+                for name in ("rotate_non_strategies", "rotate_strategies"):
+                    self.assertEqual(
+                        prepare.call_args.kwargs[name], f"--{name}".replace("_", "-") == flag
+                    )
+        with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
+            nats_auth_rollout.main([*argv, "--rotate"])
+        self.assertIn("--rotate-strategies", stderr.getvalue())
+
     def test_discover_strategy_units_refuses_unit_without_readable_strategy_id(
         self,
     ) -> None:

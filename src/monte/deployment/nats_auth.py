@@ -336,16 +336,19 @@ def users_for_deployment(
             )
         )
 
-    seen_users: set[str] = set()
+    seen_users: dict[str, str | None] = {}
     seen_units: set[str] = set()
     for spec in users:
-        if spec.user in seen_users:
-            raise ValueError(f"duplicate NATS user {spec.user!r}")
-        seen_users.add(spec.user)
         if spec.unit is not None:
             if spec.unit in seen_units:
                 raise ValueError(f"duplicate systemd unit {spec.unit!r}")
             seen_units.add(spec.unit)
+        if spec.user in seen_users:
+            raise ValueError(
+                f"duplicate NATS user {spec.user!r}: {seen_users[spec.user]} and {spec.unit} "
+                "have the same ID; change one, or remove the unit that is no longer used"
+            )
+        seen_users[spec.user] = spec.unit
 
     return users
 
@@ -652,14 +655,22 @@ def probe_unauthenticated_rejected(
 
 def discover_strategy_units(
     systemd_dir: str | Path = DEFAULT_SYSTEMD_DIR,
+    *,
+    strategy_ids: Mapping[str, str] | None = None,
 ) -> list[StrategyAuthSpec]:
-    """Discover ``monte-strategy-*.service`` units and parse their subjects."""
+    """Discover ``monte-strategy-*.service`` units and parse their subjects.
+
+    ``strategy_ids`` maps a unit name to the strategy ID to use when the unit's
+    config is missing or unreadable. An ID that contradicts the config is an
+    error: the bot always uses its config's ID, so it would get permissions for
+    the wrong subjects.
+    """
     root = Path(systemd_dir)
     if not root.is_dir():
         return []
     specs: list[StrategyAuthSpec] = []
     for unit_path in sorted(root.glob("monte-strategy-*.service")):
-        spec = _parse_strategy_unit(unit_path)
+        spec = _parse_strategy_unit(unit_path, (strategy_ids or {}).get(unit_path.name))
         if spec is not None:
             specs.append(spec)
     return specs
@@ -699,7 +710,7 @@ def _read_strategy_id_from_json(path_str: str | None) -> str | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
     if isinstance(data, dict):
         raw = data.get("strategy_id")
@@ -708,8 +719,15 @@ def _read_strategy_id_from_json(path_str: str | None) -> str | None:
     return None
 
 
-def _parse_strategy_unit(unit_path: Path) -> StrategyAuthSpec | None:
-    text = unit_path.read_text(encoding="utf-8")
+def _parse_strategy_unit(
+    unit_path: Path, strategy_id: str | None = None
+) -> StrategyAuthSpec | None:
+    try:
+        text = unit_path.read_text(encoding="utf-8")
+    except (OSError, ValueError) as error:
+        raise ValueError(
+            f"{unit_path.name}: could not read the unit file ({error}); repair or remove it"
+        ) from error
     exec_start: str | None = None
     for line in _unfold_systemd_lines(text):
         stripped = line.strip()
@@ -717,7 +735,12 @@ def _parse_strategy_unit(unit_path: Path) -> StrategyAuthSpec | None:
             exec_start = stripped[len("ExecStart=") :].strip()
     if not exec_start:
         return None
-    tokens = shlex.split(exec_start)
+    try:
+        tokens = shlex.split(exec_start)
+    except ValueError as error:
+        raise ValueError(
+            f"{unit_path.name}: could not parse ExecStart= ({error}); repair or remove the unit"
+        ) from error
     config_json_path: str | None = None
     strategy_json_path: str | None = None
     status_subject: str | None = None
@@ -757,8 +780,14 @@ def _parse_strategy_unit(unit_path: Path) -> StrategyAuthSpec | None:
 
     # Matches `crates/runtime/src/bot/mod.rs::strategy_id_for_config`:
     # `strategy_id` comes from `--config <RUNTIME_JSON>` (never `--prod-strategy-id`).
-    strategy_id = _read_strategy_id_from_json(config_json_path) or _read_strategy_id_from_json(
-        strategy_json_path
+    config_id = _read_strategy_id_from_json(config_json_path)
+    if strategy_id and config_id and subject_token(strategy_id) != subject_token(config_id):
+        raise ValueError(
+            f"{unit_path.name}: strategy ID {strategy_id!r} was passed, but its config "
+            f"{config_json_path!r} says {config_id!r}, which the bot uses; pass that ID or none"
+        )
+    strategy_id = (
+        strategy_id or config_id or _read_strategy_id_from_json(strategy_json_path)
     )
     if not strategy_id:
         raise ValueError(
