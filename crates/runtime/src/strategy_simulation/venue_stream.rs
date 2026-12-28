@@ -3,10 +3,13 @@
 
 use super::lookahead::LookaheadReplayHandler;
 use anyhow::Result;
-use monte_core::Timestamp;
+use monte_core::{InstrumentId, Timestamp};
 use monte_engine::MarketDataPacket;
 use monte_market_data::replay::{CONTINUOUS_REPLAY_WINDOW_NS, HistoricalReplayRun};
 use monte_simulator::{SimulatorTimeline, VenueTimeClock};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, VecDeque};
+use std::rc::Rc;
 
 type Window = Vec<(Timestamp, MarketDataPacket)>;
 type FeedPacket = (usize, Timestamp, MarketDataPacket);
@@ -109,22 +112,87 @@ fn merge_feeds<I: Iterator<Item = Result<FeedPacket>>>(
     })
 }
 
+/// One feed's packets, read once for all the cursors that match on it. Cursors
+/// keep to the replay's time, so only the packets between the slowest and the
+/// fastest are held.
+struct SharedFeed<I> {
+    packets: I,
+    held: VecDeque<FeedPacket>,
+    /// The number of packets read before those in `held`.
+    dropped: usize,
+    /// How many packets each reader has taken.
+    taken: Vec<usize>,
+}
+
+impl<I: Iterator<Item = Result<FeedPacket>> + 'static> SharedFeed<I> {
+    /// `count` iterators, each over every packet. The first to reach an error
+    /// gets it, and the run ends there.
+    fn readers(packets: I, count: usize) -> Vec<FeedReader> {
+        if count == 1 {
+            return vec![Box::new(packets)];
+        }
+        let feed = Rc::new(RefCell::new(Self {
+            packets,
+            held: VecDeque::new(),
+            dropped: 0,
+            taken: vec![0; count],
+        }));
+        (0..count)
+            .map(|reader| -> FeedReader {
+                let feed = feed.clone();
+                Box::new(std::iter::from_fn(move || feed.borrow_mut().next_for(reader)))
+            })
+            .collect()
+    }
+
+    fn next_for(&mut self, reader: usize) -> Option<Result<FeedPacket>> {
+        let index = self.taken[reader] - self.dropped;
+        if index == self.held.len() {
+            match self.packets.next()? {
+                Ok(packet) => self.held.push_back(packet),
+                Err(error) => return Some(Err(error)),
+            }
+        }
+        self.taken[reader] += 1;
+        // The last reader to want the oldest packet takes it.
+        if index == 0 && self.taken.iter().all(|&taken| taken > self.dropped) {
+            self.dropped += 1;
+            return self.held.pop_front().map(Ok);
+        }
+        Some(Ok(self.held[index].clone()))
+    }
+}
+
+type FeedReader = Box<dyn Iterator<Item = Result<FeedPacket>>>;
+
 pub(super) struct VenueTimeCursor {
     next_packet: Option<MarketDataPacket>,
     packets: Box<dyn Iterator<Item = Result<MarketDataPacket>>>,
 }
 
 impl VenueTimeCursor {
-    pub(super) fn new(replays: Vec<HistoricalReplayRun>) -> Result<Self> {
-        let feeds = replays
-            .into_iter()
-            .map(|replay| {
-                stamped_feed(move || {
-                    replay.load_continuous_feed_windows(CONTINUOUS_REPLAY_WINDOW_NS)
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Self::from_packets(merge_feeds(feeds))
+    /// A cursor for each of `groups`, over the feeds it matches on. `replays`
+    /// has each feed once, in the order that breaks ties.
+    pub(super) fn for_groups(
+        replays: Vec<(InstrumentId, HistoricalReplayRun)>,
+        groups: &[&BTreeSet<InstrumentId>],
+    ) -> Result<Vec<Self>> {
+        let mut feeds: Vec<Vec<FeedReader>> = groups.iter().map(|_| Vec::new()).collect();
+        for (instrument, replay) in replays {
+            let packets = stamped_feed(move || {
+                replay.load_continuous_feed_windows(CONTINUOUS_REPLAY_WINDOW_NS)
+            })?;
+            let reading: Vec<_> = (feeds.iter_mut().zip(groups))
+                .filter(|(_, group)| group.contains(&instrument))
+                .collect();
+            let readers = SharedFeed::readers(packets, reading.len());
+            for ((feeds, _), reader) in reading.into_iter().zip(readers) {
+                feeds.push(reader);
+            }
+        }
+        (feeds.into_iter())
+            .map(|feeds| Self::from_packets(merge_feeds(feeds)))
+            .collect()
     }
 
     pub(super) fn from_packets(
@@ -220,6 +288,26 @@ mod tests {
         // Backfill the untimed update received at 25 from the next window.
         assert_eq!(streamed[0].timestamp(), 20);
         assert_eq!(streamed, buffered);
+    }
+
+    #[test]
+    fn readers_share_one_pass_over_a_feed() {
+        let reads = Rc::new(Cell::new(0));
+        let counted = reads.clone();
+        let packets = (1..=4).map(move |i| {
+            counted.set(counted.get() + 1);
+            match i {
+                4 => anyhow::bail!("late failure"),
+                _ => Ok((0, i, trade("BYBIT.BTCUSDTP", i, Some(i)))),
+            }
+        });
+        let mut readers = SharedFeed::readers(packets, 2);
+        let mut next = |reader: usize| readers[reader].next().unwrap().map(|packet| packet.1);
+        assert_eq!([next(0).unwrap(), next(0).unwrap()], [1, 2]);
+        assert_eq!([next(1).unwrap(), next(1).unwrap(), next(1).unwrap()], [1, 2, 3]);
+        assert_eq!(next(0).unwrap(), 3);
+        assert_eq!(reads.get(), 3);
+        assert_eq!(next(1).unwrap_err().to_string(), "late failure");
     }
 
     #[test]

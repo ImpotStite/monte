@@ -399,6 +399,8 @@ Use `StrategySimulationBatch` to replay several Strategies over the same
 window. It reads market data and evaluates the union of all Signals once, then
 fans the signal context out to each case; each case has its own order manager
 and simulator copy, so cases do not take each other's simulated liquidity.
+Each case gets the same result as running it alone, even when the others read
+different feeds or clocks.
 
 ```python
 from monte.strategy import SimulationCase, StrategySimulationBatch

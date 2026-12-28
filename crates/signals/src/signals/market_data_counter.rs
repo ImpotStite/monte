@@ -65,6 +65,11 @@ impl Signal for MarketDataCounterSignal {
         self.mode == MarketDataCounterMode::Packets
     }
 
+    /// The reset after a packet does nothing the second time.
+    fn sees_every_event(&self) -> bool {
+        false
+    }
+
     fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
         if event.is_synthetic {
             return SignalUpdate::none();

@@ -738,6 +738,26 @@ impl OrderBookExchangeSimulator {
             .min()
     }
 
+    /// The first [`Self::next_work_timestamp`] past `after`. Work at or before
+    /// it can stay queued, and must not hide what comes next.
+    pub(crate) fn next_work_after(&self, after: Timestamp) -> Option<Timestamp> {
+        let events = self
+            .events
+            .iter()
+            .map(|queued| self.response_arrival(queued.event.timestamp()));
+        let submissions = self.pending_submissions.iter().map(|p| p.visible_timestamp);
+        let cancels = self.pending_cancels.iter().map(|p| p.visible_timestamp);
+        let replaces = self.pending_replaces.iter().map(|p| p.visible_timestamp);
+        let order_events = self.pending_order_events.iter().map(|p| p.visible_timestamp);
+        events
+            .chain(submissions)
+            .chain(cancels)
+            .chain(replaces)
+            .chain(order_events)
+            .filter(|&timestamp| timestamp > after)
+            .min()
+    }
+
     /// Earliest pending request or event timestamp, or `Some(0)` if events are queued.
     pub fn next_event_timestamp(&self) -> Option<Timestamp> {
         if !self.events.is_empty() {

@@ -1,11 +1,24 @@
 use super::venue_stream::VenueTimeCursor;
 use anyhow::Result;
-use monte_core::Timestamp;
+use monte_core::{InstrumentId, Timestamp};
 use monte_engine::{
     ClockTick, EventLoopHandler, EventLoopRunSummary, MarketDataPacket, VenueEventLoop,
 };
 use monte_simulator::SimulatorTimeline;
+use std::collections::BTreeSet;
 
+/// An event replay is about to run.
+#[derive(Clone, Copy)]
+pub(crate) enum ReplayEvent<'a> {
+    Packet(&'a MarketDataPacket),
+    Clock(&'a ClockTick),
+    /// A wakeup, with the time each group's simulators next see a packet of
+    /// their own.
+    Deadline(Timestamp, &'a [Option<Timestamp>]),
+}
+
+/// The simulator calls address the group last `select`ed. A handler with one
+/// group, the default, runs every event for it.
 pub(crate) trait LookaheadReplayHandler {
     fn on_simulator_market_data_packet(
         &mut self,
@@ -17,9 +30,18 @@ pub(crate) trait LookaheadReplayHandler {
     fn on_public_clock_tick(&mut self, tick: ClockTick) -> Result<()>;
     fn on_public_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<()>;
 
-    /// See `EventLoopHandler::next_deadline_ns`.
-    fn next_deadline_ns(&self) -> Option<Timestamp> {
-        None
+    /// Note the event the calls up to the next `begin_event` are for.
+    fn begin_event(&mut self, _event: ReplayEvent<'_>) {}
+
+    /// Address the simulators of `group`. Returns whether it takes the event.
+    fn select(&mut self, _group: usize) -> bool {
+        true
+    }
+
+    /// See `EventLoopHandler::next_deadline_ns`. `private_ns` is as in
+    /// `ReplayEvent::Deadline`.
+    fn next_wakeup_ns(&self, private_ns: &[Option<Timestamp>]) -> Option<Timestamp> {
+        private_ns.iter().flatten().copied().min()
     }
 
     /// Restrict a wakeup to the cases due at it, and those that simulate a
@@ -40,11 +62,33 @@ pub(crate) trait LookaheadReplayHandler {
 pub(crate) struct SimulatorLookaheadCursor {
     groups: Vec<SimulatorLookaheadGroupCursor>,
     venue_time_packets: Vec<MarketDataPacket>,
+    /// The feeds whose packets the simulators see on receive time: every one
+    /// when `None`.
+    feeds: Option<BTreeSet<InstrumentId>>,
 }
 
 struct SimulatorLookaheadGroupCursor {
     timeline: SimulatorTimeline,
     next_packet_index: usize,
+    /// The group matches nothing received from this time on.
+    end_ns: Timestamp,
+}
+
+/// The index of the first packet in `packets` from `from` on that is of `feeds`
+/// and was received before `end_ns`. Later ones can come between, since a feed
+/// replays in file order and its receive times can step back.
+fn next_index(
+    feeds: Option<&BTreeSet<InstrumentId>>,
+    end_ns: Timestamp,
+    packets: &[MarketDataPacket],
+    from: usize,
+) -> usize {
+    (packets[from..].iter())
+        .position(|packet| {
+            packet.timestamp() < end_ns
+                && feeds.is_none_or(|feeds| feeds.contains(packet.instrument()))
+        })
+        .map_or(packets.len(), |skipped| from + skipped)
 }
 
 impl SimulatorLookaheadCursor {
@@ -62,9 +106,45 @@ impl SimulatorLookaheadCursor {
                 .map(|timeline| SimulatorLookaheadGroupCursor {
                     timeline,
                     next_packet_index: 0,
+                    end_ns: Timestamp::MAX,
                 })
                 .collect(),
             venue_time_packets,
+            feeds: None,
+        }
+    }
+
+    /// Match only what a run ending at `end_ns` loads for each timeline alone.
+    /// A longer lookahead makes replay load more, which the others must not see.
+    /// `venue_time_packets` must already leave out what is received later.
+    pub(crate) fn ending_at(mut self, end_ns: Timestamp, packets: &[MarketDataPacket]) -> Self {
+        for group in &mut self.groups {
+            if let SimulatorTimeline::Receive { lookahead_ns } = group.timeline {
+                group.end_ns = end_ns.saturating_add(lookahead_ns);
+            }
+        }
+        self.start(packets);
+        self
+    }
+
+    /// Follow only the packets of `feeds`, of all those in `packets`.
+    pub(crate) fn with_feeds(
+        mut self,
+        feeds: BTreeSet<InstrumentId>,
+        packets: &[MarketDataPacket],
+    ) -> Self {
+        self.feeds = Some(feeds);
+        self.start(packets);
+        self
+    }
+
+    /// Put each receive-time group at the first packet it matches.
+    fn start(&mut self, packets: &[MarketDataPacket]) {
+        for group in &mut self.groups {
+            if group.timeline != SimulatorTimeline::Venue {
+                group.next_packet_index =
+                    next_index(self.feeds.as_ref(), group.end_ns, packets, 0);
+            }
         }
     }
 
@@ -117,7 +197,12 @@ impl SimulatorLookaheadCursor {
                             break;
                         }
                         handler.on_simulator_market_data_packet(group.timeline, packet);
-                        group.next_packet_index += 1;
+                        group.next_packet_index = next_index(
+                            self.feeds.as_ref(),
+                            group.end_ns,
+                            packets,
+                            group.next_packet_index + 1,
+                        );
                     }
                 }
                 // Everything the venue had done by the strategy's time,
@@ -146,65 +231,142 @@ impl SimulatorLookaheadCursor {
     }
 }
 
+/// Where one group's simulators are in the packets they match.
+trait SimulatorCursor {
+    fn next_packet_ns(&self) -> Option<Timestamp>;
+
+    /// Hand over what the simulators see by `timestamp`, and advance them.
+    fn advance<H: LookaheadReplayHandler>(
+        &mut self,
+        timestamp: Timestamp,
+        handler: &mut H,
+    ) -> Result<()>;
+}
+
+impl SimulatorCursor for VenueTimeCursor {
+    fn next_packet_ns(&self) -> Option<Timestamp> {
+        self.next_timestamp()
+    }
+
+    fn advance<H: LookaheadReplayHandler>(
+        &mut self,
+        timestamp: Timestamp,
+        handler: &mut H,
+    ) -> Result<()> {
+        self.advance_to(timestamp, handler)
+    }
+}
+
+/// A `SimulatorLookaheadCursor` over the packets it reads.
+struct BufferedCursor<'a> {
+    packets: &'a [MarketDataPacket],
+    cursor: &'a mut SimulatorLookaheadCursor,
+    /// How far into `packets` the strategies are.
+    public_packets: usize,
+    /// The strategies are given nothing received from this time on.
+    end_ns: Timestamp,
+}
+
+impl SimulatorCursor for BufferedCursor<'_> {
+    fn next_packet_ns(&self) -> Option<Timestamp> {
+        self.cursor.next_private_packet_ns(self.packets)
+    }
+
+    fn advance<H: LookaheadReplayHandler>(
+        &mut self,
+        timestamp: Timestamp,
+        handler: &mut H,
+    ) -> Result<()> {
+        self.cursor.advance_simulator_to_public_time(
+            self.packets,
+            timestamp,
+            self.public_packets,
+            handler,
+        )
+    }
+}
+
+/// Replay with one cursor for each of the handler's groups.
 pub(crate) fn run_replay_with_simulator_lookahead<H>(
     event_loop: &mut VenueEventLoop,
     packets: &[MarketDataPacket],
-    cursor: &mut SimulatorLookaheadCursor,
+    cursors: &mut [SimulatorLookaheadCursor],
     handler: &mut H,
 ) -> Result<EventLoopRunSummary>
 where
     H: LookaheadReplayHandler,
 {
-    let mut adapter = SimulatorLookaheadAdapter {
-        packets,
-        cursor,
+    let end_ns = event_loop.end_ns();
+    let mut cursors: Vec<_> = cursors
+        .iter_mut()
+        .map(|cursor| BufferedCursor {
+            packets,
+            cursor,
+            public_packets: 0,
+            end_ns,
+        })
+        .collect();
+    let mut adapter = LookaheadAdapter {
+        cursors: &mut cursors,
         handler,
-        public_packet_index: 0,
+        on_packet: |cursors| {
+            for cursor in cursors {
+                let from = cursor.public_packets;
+                cursor.public_packets = next_index(None, cursor.end_ns, cursor.packets, from) + 1;
+            }
+        },
     };
-    event_loop.run_replay(packets.iter().cloned(), &mut adapter)
+    // The loop stops at the first packet past its end, and earlier ones can
+    // follow it.
+    let public = packets.iter().filter(|packet| packet.timestamp() < end_ns);
+    event_loop.run_replay(public.cloned(), &mut adapter)
 }
 
+/// Replay with one cursor for each of the handler's groups.
 pub(super) fn run_streaming_replay_with_venue_time<I, H>(
     event_loop: &mut VenueEventLoop,
     packets: I,
-    cursor: &mut VenueTimeCursor,
+    cursors: &mut [VenueTimeCursor],
     handler: &mut H,
 ) -> Result<EventLoopRunSummary>
 where
     I: IntoIterator<Item = MarketDataPacket>,
     H: LookaheadReplayHandler,
 {
-    let mut adapter = VenueTimeStreamingAdapter { cursor, handler };
+    let mut adapter = LookaheadAdapter {
+        cursors,
+        handler,
+        on_packet: |_| {},
+    };
     event_loop.run_replay(packets, &mut adapter)
 }
 
-/// Only the cases that would wake at `timestamp` alone should advance, including
-/// the poll after the strategy responds: those with work due, and those that
-/// simulate a private packet `advance` hands over.
-fn run_deadline<H: LookaheadReplayHandler>(
-    handler: &mut H,
-    timestamp: Timestamp,
-    mut advance: impl FnMut(&mut H) -> Result<()>,
-) -> Result<()> {
-    handler.set_case_deadline(Some(timestamp));
-    advance(handler)?;
-    handler.poll_simulator_until("before deadline", timestamp)?;
-    handler.on_public_deadline(timestamp)?;
-    advance(handler)?;
-    handler.poll_simulator_until("after deadline", timestamp)?;
-    handler.set_case_deadline(None);
-    Ok(())
-}
-
-struct VenueTimeStreamingAdapter<'a, H> {
-    cursor: &'a mut VenueTimeCursor,
+/// Runs each event for the handler's groups that take it: their simulators
+/// catch up to it before the strategies see it, and take what those sent after.
+struct LookaheadAdapter<'a, C, H> {
+    cursors: &'a mut [C],
     handler: &'a mut H,
+    /// Called for each packet before the simulators catch up to it.
+    on_packet: fn(&mut [C]),
 }
 
-impl<H> EventLoopHandler for VenueTimeStreamingAdapter<'_, H>
-where
-    H: LookaheadReplayHandler,
-{
+impl<C: SimulatorCursor, H: LookaheadReplayHandler> LookaheadAdapter<'_, C, H> {
+    fn run_simulators(&mut self, context: &str, timestamp: Timestamp) -> Result<()> {
+        for (group, cursor) in self.cursors.iter_mut().enumerate() {
+            if self.handler.select(group) {
+                cursor.advance(timestamp, self.handler)?;
+                self.handler.poll_simulator_until(context, timestamp)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn private_packets_ns(&self) -> Vec<Option<Timestamp>> {
+        self.cursors.iter().map(C::next_packet_ns).collect()
+    }
+}
+
+impl<C: SimulatorCursor, H: LookaheadReplayHandler> EventLoopHandler for LookaheadAdapter<'_, C, H> {
     type Error = anyhow::Error;
 
     fn on_clock_tick(&mut self, tick: ClockTick) -> Result<()> {
@@ -212,124 +374,44 @@ where
             return self.handler.on_public_clock_tick(tick);
         }
         let timestamp = tick.timestamp_ns;
-        self.cursor.advance_to(timestamp, self.handler)?;
-        self.handler
-            .poll_simulator_until("before time clock", timestamp)?;
+        self.handler.begin_event(ReplayEvent::Clock(&tick));
+        self.run_simulators("before time clock", timestamp)?;
         self.handler.on_public_clock_tick(tick)?;
-        self.cursor.advance_to(timestamp, self.handler)?;
-        self.handler
-            .poll_simulator_until("after time clock", timestamp)
+        self.run_simulators("after time clock", timestamp)
     }
 
     fn next_deadline_ns(&self) -> Option<Timestamp> {
-        self.handler
-            .next_deadline_ns()
-            .into_iter()
-            .chain(self.cursor.next_timestamp())
-            .min()
-    }
-
-    fn on_deadline(&mut self, timestamp: Timestamp) -> Result<()> {
-        run_deadline(
-            self.handler,
-            timestamp,
-            |handler| self.cursor.advance_to(timestamp, handler),
-        )
-    }
-
-    fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<()> {
-        let timestamp = packet.timestamp();
-        self.cursor.advance_to(timestamp, self.handler)?;
-        self.handler
-            .poll_simulator_until("before packet", timestamp)?;
-        self.handler.on_public_market_data_packet(packet)?;
-        self.cursor.advance_to(timestamp, self.handler)?;
-        self.handler.poll_simulator_until("after packet", timestamp)
-    }
-}
-
-struct SimulatorLookaheadAdapter<'a, H> {
-    packets: &'a [MarketDataPacket],
-    cursor: &'a mut SimulatorLookaheadCursor,
-    handler: &'a mut H,
-    public_packet_index: usize,
-}
-
-impl<H> EventLoopHandler for SimulatorLookaheadAdapter<'_, H>
-where
-    H: LookaheadReplayHandler,
-{
-    type Error = anyhow::Error;
-
-    fn on_clock_tick(&mut self, tick: ClockTick) -> Result<()> {
-        if !tick.has_time_clock() {
-            return self.handler.on_public_clock_tick(tick);
+        // The usual single group needs no allocation on every event.
+        match &*self.cursors {
+            [cursor] => self.handler.next_wakeup_ns(&[cursor.next_packet_ns()]),
+            _ => self.handler.next_wakeup_ns(&self.private_packets_ns()),
         }
-        let timestamp = tick.timestamp_ns;
-        self.cursor.advance_simulator_to_public_time(
-            self.packets,
-            timestamp,
-            self.public_packet_index,
-            self.handler,
-        )?;
-        self.handler
-            .poll_simulator_until("before time clock", timestamp)?;
-        self.handler.on_public_clock_tick(tick)?;
-        self.cursor.advance_simulator_to_public_time(
-            self.packets,
-            timestamp,
-            self.public_packet_index,
-            self.handler,
-        )?;
-        self.handler
-            .poll_simulator_until("after time clock", timestamp)
     }
 
-    fn next_deadline_ns(&self) -> Option<Timestamp> {
-        self.handler
-            .next_deadline_ns()
-            .into_iter()
-            .chain(self.cursor.next_private_packet_ns(self.packets))
-            .min()
-    }
-
-    /// Like a clock tick: the simulator catches up to the deadline before the
-    /// strategy runs, and takes what it sent after.
+    /// Like a clock tick, but only for the cases that would wake at
+    /// `timestamp` alone, including the poll after the strategy responds:
+    /// those with work due, and those that simulate a private packet the
+    /// cursors hand over.
     fn on_deadline(&mut self, timestamp: Timestamp) -> Result<()> {
-        run_deadline(
-            self.handler,
-            timestamp,
-            |handler| {
-                self.cursor.advance_simulator_to_public_time(
-                    self.packets,
-                    timestamp,
-                    self.public_packet_index,
-                    handler,
-                )
-            },
-        )
+        let private_ns = self.private_packets_ns();
+        self.handler
+            .begin_event(ReplayEvent::Deadline(timestamp, &private_ns));
+        self.handler.set_case_deadline(Some(timestamp));
+        self.run_simulators("before deadline", timestamp)?;
+        self.handler.on_public_deadline(timestamp)?;
+        self.run_simulators("after deadline", timestamp)?;
+        self.handler.set_case_deadline(None);
+        Ok(())
     }
 
     fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<()> {
         let timestamp = packet.timestamp();
-        let public_packet_limit = self.public_packet_index.saturating_add(1);
-        self.cursor.advance_simulator_to_public_time(
-            self.packets,
-            timestamp,
-            public_packet_limit,
-            self.handler,
-        )?;
-        self.handler
-            .poll_simulator_until("before packet", timestamp)?;
+        self.handler.begin_event(ReplayEvent::Packet(&packet));
+        // Simulators may match this packet, but none after it at the same time.
+        (self.on_packet)(self.cursors);
+        self.run_simulators("before packet", timestamp)?;
         self.handler.on_public_market_data_packet(packet)?;
-        self.public_packet_index = public_packet_limit;
-        self.cursor.advance_simulator_to_public_time(
-            self.packets,
-            timestamp,
-            self.public_packet_index,
-            self.handler,
-        )?;
-        self.handler.poll_simulator_until("after packet", timestamp)
+        self.run_simulators("after packet", timestamp)
     }
 }
 
@@ -376,6 +458,36 @@ mod tests {
         }
     }
 
+    /// A peer's lookahead loads packets from after the run, and one of them can
+    /// come before a packet from within it.
+    #[test]
+    fn packets_received_after_the_end_are_skipped_wherever_they_come() {
+        let run = |received: &[Timestamp]| {
+            let packets: Vec<_> = received.iter().copied().map(trade_packet).collect();
+            let mut event_loop =
+                VenueEventLoop::new(0, 200, EventLoopClockConfig::default()).unwrap();
+            let mut cursor =
+                SimulatorLookaheadCursor::new(vec![receive(0), receive(40)], Vec::new())
+                    .ending_at(200, &packets);
+            let mut handler = RecordingHandler::default();
+            run_replay_with_simulator_lookahead(
+                &mut event_loop,
+                &packets,
+                std::slice::from_mut(&mut cursor),
+                &mut handler,
+            )
+            .unwrap();
+            cursor
+                .advance_simulator_to_public_time(&packets, 200, packets.len(), &mut handler)
+                .unwrap();
+            handler.events
+        };
+        let alone = run(&[100, 190, 195]);
+        assert!(alone.contains(&"public:195".to_owned()));
+        assert_eq!(run(&[100, 190, 500, 195, 240, 600]), alone);
+        assert!(run(&[100, 190, 195, 239]).contains(&"sim:40:239".to_owned()));
+    }
+
     #[test]
     fn simulator_cursor_processes_future_packets_before_public_packet() {
         let packets = vec![trade_packet(100), trade_packet(140), trade_packet(180)];
@@ -383,8 +495,13 @@ mod tests {
         let mut cursor = SimulatorLookaheadCursor::new(vec![receive(40)], Vec::new());
         let mut handler = RecordingHandler::default();
 
-        run_replay_with_simulator_lookahead(&mut event_loop, &packets, &mut cursor, &mut handler)
-            .unwrap();
+        run_replay_with_simulator_lookahead(
+            &mut event_loop,
+            &packets,
+            std::slice::from_mut(&mut cursor),
+            &mut handler,
+        )
+        .unwrap();
 
         assert_eq!(
             handler.events,
@@ -484,8 +601,13 @@ mod tests {
             SimulatorLookaheadCursor::new(vec![SimulatorTimeline::Venue], venue_time_packets);
         let mut handler = RecordingHandler::default();
 
-        run_replay_with_simulator_lookahead(&mut event_loop, &packets, &mut cursor, &mut handler)
-            .unwrap();
+        run_replay_with_simulator_lookahead(
+            &mut event_loop,
+            &packets,
+            std::slice::from_mut(&mut cursor),
+            &mut handler,
+        )
+        .unwrap();
 
         assert_eq!(
             handler.events,
@@ -556,7 +678,7 @@ mod tests {
         run_replay_with_simulator_lookahead(
             &mut buffered_loop,
             &packets,
-            &mut buffered_cursor,
+            std::slice::from_mut(&mut buffered_cursor),
             &mut buffered_handler,
         )
         .unwrap();
@@ -569,7 +691,7 @@ mod tests {
         run_streaming_replay_with_venue_time(
             &mut streaming_loop,
             packets,
-            &mut streaming_cursor,
+            std::slice::from_mut(&mut streaming_cursor),
             &mut streaming_handler,
         )
         .unwrap();

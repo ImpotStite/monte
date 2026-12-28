@@ -1245,8 +1245,15 @@ impl Feed {
     /// seen) seed once at least one finite scalar update has arrived; a leading
     /// `None` invalidation never seeds the feed.
     pub fn is_valid(&self) -> bool {
+        self.is_valid_for(self.seed_on_scalar)
+    }
+
+    /// [`Self::is_valid`] for a reader that lets a scalar seed the feed or
+    /// not, whatever the feed's own `seed_on_scalar` says. Strategies sharing
+    /// a feed can differ on it: only one of them may read the feed's book.
+    pub fn is_valid_for(&self, seed_on_scalar: bool) -> bool {
         self.valid
-            || (self.seed_on_scalar
+            || (seed_on_scalar
                 && !self.seen_book_snapshot
                 && self.level_updates == 0
                 && self.seen_finite_scalar)

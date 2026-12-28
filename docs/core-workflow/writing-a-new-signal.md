@@ -471,6 +471,13 @@ fn on_before_end_of_packet(&mut self, ctx: &SignalContext) -> SignalUpdate {
 - **Elapsed time, not callback counts.** A value that changes per
   `on_now_changed` call diverges between signal sampling and the strategy; see
   [Event Time](../concepts/signal-callbacks.md#event-time).
+- **Changes with no input behind them.** Strategies simulated in one batch
+  share a Signal unless `sees_every_event()` says a packet or clock tick can
+  change it without changing its inputs, as each new time does to `TimeLag`.
+  The default covers `now_subscribed()`, `before_end_of_packet_subscribed()`
+  and an `on_after_packet` that runs on every packet. Return `false` from it
+  only if that cleanup does nothing when it runs twice, as when it resets an
+  impulse to `0`.
 - **Platform `libm` transcendentals.** Calling `f64`/`f32` methods such as
   `exp`, `exp_m1`, `ln`, `powf`, or trig/hyperbolic functions delegates to the
   OS C `libm`, which can round differently between Linux and macOS and break

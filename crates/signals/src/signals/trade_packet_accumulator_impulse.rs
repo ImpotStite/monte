@@ -148,6 +148,11 @@ impl Signal for TradePacketAccumulatorImpulseSignal {
         true
     }
 
+    /// The reset after a packet does nothing the second time.
+    fn sees_every_event(&self) -> bool {
+        false
+    }
+
     fn on_trade_update(&mut self, ctx: &SignalContext, event: &FeedTradeUpdate) -> SignalUpdate {
         self.published = true;
         let next = {

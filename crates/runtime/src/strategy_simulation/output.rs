@@ -1,14 +1,15 @@
 use super::{
+    event_groups::{OriginalIds, original_id},
     holder_rewards::HolderRewards,
     records::SimulationResponseRecord,
     spec::OutputSpec,
     summary::{SimulationSummary, SimulationSummaryBuilder},
 };
-use monte_core::{BookEvent, InstrumentId};
+use monte_core::{BookEvent, InstrumentId, SignalId};
 use monte_execution::OrderEvent;
 use monte_post_trade::{
     ActionRecord, BboRecord, FillRecord, PostTradeRecord, PostTradeResponseRecord,
-    PostTradeSink, SimulationCsvWriter,
+    PostTradeSink, SignalRecord, SimulationCsvWriter,
 };
 use monte_strategy::StrategyEngine;
 use anyhow::{Context, Result};
@@ -34,10 +35,17 @@ pub(crate) struct SimulationPostTradeSink {
     counts: SimulationOutputCounts,
     pub(crate) holder_rewards: Option<HolderRewards>,
     instruments_by_internal_order_id: BTreeMap<String, InstrumentId>,
+    original_ids: OriginalIds,
 }
 
 impl SimulationPostTradeSink {
-    pub(crate) fn create(output: &OutputSpec, engine: &StrategyEngine) -> io::Result<Self> {
+    /// `original_ids` gives the strategy's own ID for each signal the run
+    /// renamed.
+    pub(crate) fn create(
+        output: &OutputSpec,
+        engine: &StrategyEngine,
+        original_ids: OriginalIds,
+    ) -> io::Result<Self> {
         Ok(Self {
             writer: SimulationCsvWriter::create(
                 output.actions_csv.as_deref(),
@@ -48,6 +56,7 @@ impl SimulationPostTradeSink {
             counts: SimulationOutputCounts::default(),
             holder_rewards: None,
             instruments_by_internal_order_id: BTreeMap::new(),
+            original_ids,
         })
     }
 
@@ -61,6 +70,14 @@ impl SimulationPostTradeSink {
         let Some(event) = event else {
             return Ok(());
         };
+        let renamed = fill_record
+            .filter(|_| !self.original_ids.is_empty())
+            .map(|record| {
+                let mut record = record.clone();
+                self.restore_ids(&mut record.fair_value_signal_id, &mut record.top_level_signals);
+                record
+            });
+        let fill_record = renamed.as_ref().or(fill_record);
         let Some(record) = PostTradeResponseRecord::from_order_event_with_bbo(
             event,
             fill_record,
@@ -92,6 +109,13 @@ impl SimulationPostTradeSink {
         self.summary
             .clone()
             .finish(engine, self.counts.actions, ending_mark_prices)
+    }
+
+    fn restore_ids(&self, fair_value: &mut SignalId, top_level: &mut [SignalRecord]) {
+        original_id(&self.original_ids, fair_value);
+        for signal in top_level {
+            original_id(&self.original_ids, &mut signal.signal_id);
+        }
     }
 
     fn record_action(&mut self, record: &ActionRecord) {
@@ -141,7 +165,8 @@ impl PostTradeSink for SimulationPostTradeSink {
 
     fn write_record(&mut self, record: PostTradeRecord) -> Result<(), Self::Error> {
         match record {
-            PostTradeRecord::Action(record) => {
+            PostTradeRecord::Action(mut record) => {
+                self.restore_ids(&mut record.fair_value_signal_id, &mut record.top_level_signals);
                 self.record_action(&record);
                 self.writer.write_action(&record)?;
             }

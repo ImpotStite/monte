@@ -236,6 +236,11 @@ impl Signal for PassiveOfiImpulseSignal {
         true
     }
 
+    /// The reset after a packet does nothing the second time.
+    fn sees_every_event(&self) -> bool {
+        false
+    }
+
     fn on_book_update(&mut self, ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
         if event.is_synthetic && self.passive_only {
             return self.apply_book_transition(ctx, event.feed, None, OfiEvent::Sync);

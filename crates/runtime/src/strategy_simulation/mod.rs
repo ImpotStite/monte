@@ -3,8 +3,10 @@
 //! Downstream crates with custom signals can register them on a
 //! [`SignalRegistry`] and call [`run_cli`] from a thin binary wrapper.
 
+mod batch;
 mod cli;
 mod csv;
+mod event_groups;
 mod feed_silence;
 mod gas;
 mod handler;

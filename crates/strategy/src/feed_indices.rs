@@ -4,16 +4,33 @@
 use crate::{MarketDataEngine, StrategyEngine};
 use monte_core::{BookEvent, InstrumentId, Timestamp};
 use monte_engine::{FeedIndex, Feeds};
+use monte_feed::Feed;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// What a strategy needs of one of its feeds.
+#[derive(Clone, Copy)]
+struct FeedNeeds {
+    /// Its `requires_book` setting.
+    book: bool,
+    /// Whether a scalar seeds the feed in the strategy's own engine. A batch's
+    /// shared engine may say otherwise when another case reads the book.
+    seed_on_scalar: bool,
+}
+
+impl FeedNeeds {
+    fn seeded(self, feed: &Feed) -> bool {
+        feed.is_valid_for(self.seed_on_scalar)
+    }
+}
 
 /// Whether the feed at `index` in `feeds` lets the strategy's Actors run: a
 /// valid book when the strategy needs it, otherwise a feed neither stale nor
 /// gapped. A feed the engine lacks never does.
-fn lets_actors_run(requires_book: bool, feeds: &Feeds, index: Option<FeedIndex>) -> bool {
+fn lets_actors_run(needs: FeedNeeds, feeds: &Feeds, index: Option<FeedIndex>) -> bool {
     index.is_some_and(|index| {
-        if requires_book {
-            feeds.is_valid_at(index)
+        if needs.book {
+            feeds.is_valid_for_at(index, needs.seed_on_scalar)
         } else {
             !feeds.is_stale_at(index) && !feeds.is_gapped_at(index)
         }
@@ -69,9 +86,8 @@ impl TradedBookPrices {
 pub(crate) struct FeedIndices {
     own_engine: u64,
     own: Box<[Option<FeedIndex>]>,
-    /// Whether the strategy needs each feed's book, in `own` order: its
-    /// `requires_book` setting.
-    requires_book: Box<[bool]>,
+    /// In `own` order.
+    needs: Box<[FeedNeeds]>,
     /// Whether each feed whose book the strategy does not need has shown
     /// book data in an engine a cycle ran against, in `own` order. A feed
     /// never stops having shown it, so a noted feed stays noted.
@@ -114,20 +130,24 @@ impl FeedIndices {
     /// `own`'s feeds, each needing its book when `requires_book` says so of
     /// its instrument.
     pub(crate) fn new(own: &MarketDataEngine, requires_book: impl Fn(&InstrumentId) -> bool) -> Self {
-        let requires_book: Box<[bool]> = own
+        let needs: Box<[FeedNeeds]> = own
             .feeds
             .indices()
-            .map(|index| requires_book(own.feeds.at(index).instrument()))
+            .map(|index| own.feeds.at(index))
+            .map(|feed| FeedNeeds {
+                book: requires_book(feed.instrument()),
+                seed_on_scalar: feed.seed_on_scalar(),
+            })
             .collect();
         Self {
             own_engine: own.id(),
             own: own.feeds.indices().map(Some).collect(),
-            waiting: (0..requires_book.len()).filter(|&i| !requires_book[i]).collect(),
+            waiting: (0..needs.len()).filter(|&i| !needs[i].book).collect(),
             first_books: Vec::new(),
             instrument_wakeups: Vec::new(),
             traded_prices: Default::default(),
             price_source: None,
-            requires_book,
+            needs,
             shown_book_data: own.feeds.indices().map(|_| false).collect(),
             missing_since: own.feeds.indices().map(|_| None).collect(),
             any_missing: false,
@@ -136,10 +156,16 @@ impl FeedIndices {
         }
     }
 
-    /// Whether the strategy needs `instrument`'s book; a feed outside `own`,
-    /// the strategy's own engine, counts as needed.
-    fn requires_book_of(&self, own: &MarketDataEngine, instrument: &InstrumentId) -> bool {
-        (own.feeds.index_of(instrument)).is_none_or(|index| self.requires_book[index.get()])
+    /// What the strategy needs of `instrument`'s feed; the book of one outside
+    /// `own`, the strategy's own engine, counts as needed.
+    fn needs_of(&self, own: &MarketDataEngine, instrument: &InstrumentId) -> FeedNeeds {
+        own.feeds.index_of(instrument).map_or(
+            FeedNeeds {
+                book: true,
+                seed_on_scalar: false,
+            },
+            |index| self.needs[index.get()],
+        )
     }
 
     /// Whether each feed, in index order, is crossed in `market_data` and the
@@ -150,9 +176,9 @@ impl FeedIndices {
         market_data: &'a MarketDataEngine,
     ) -> impl Iterator<Item = bool> + 'a {
         (self.in_engine(market_data).iter())
-            .zip(&self.requires_book)
-            .map(|(index, &requires_book)| {
-                requires_book
+            .zip(&self.needs)
+            .map(|(index, needs)| {
+                needs.book
                     && index.is_some_and(|index| market_data.feeds.at(index).is_crossed())
             })
     }
@@ -161,9 +187,9 @@ impl FeedIndices {
     /// `market_data`: unseeded, as at startup or after an empty snapshot.
     pub(crate) fn needed_book_unseeded(&self, market_data: &MarketDataEngine) -> bool {
         (self.in_engine(market_data).iter())
-            .zip(&self.requires_book)
-            .any(|(index, &requires_book)| {
-                requires_book && index.is_some_and(|index| !market_data.feeds.at(index).is_valid())
+            .zip(&self.needs)
+            .any(|(index, &needs)| {
+                needs.book && index.is_some_and(|index| !needs.seeded(market_data.feeds.at(index)))
             })
     }
 
@@ -171,8 +197,8 @@ impl FeedIndices {
     /// strategy's own engine or the shared engine `index_in` last mapped.
     pub(crate) fn needs_met(&self, market_data: &MarketDataEngine) -> bool {
         (self.in_engine(market_data).iter())
-            .zip(&self.requires_book)
-            .all(|(&index, &requires_book)| lets_actors_run(requires_book, &market_data.feeds, index))
+            .zip(&self.needs)
+            .all(|(&index, &needs)| lets_actors_run(needs, &market_data.feeds, index))
     }
 
     /// The instruments of `own`'s feeds that hold the Actors in
@@ -185,7 +211,7 @@ impl FeedIndices {
         (own.feeds.keys())
             .filter(|instrument| {
                 let index = market_data.feeds.index_of(instrument);
-                !lets_actors_run(self.requires_book_of(own, instrument), &market_data.feeds, index)
+                !lets_actors_run(self.needs_of(own, instrument), &market_data.feeds, index)
             })
             .collect()
     }
@@ -200,11 +226,12 @@ impl FeedIndices {
     ) -> Vec<&'a InstrumentId> {
         (own.feeds.keys())
             .filter(|instrument| {
-                self.requires_book_of(own, instrument)
+                let needs = self.needs_of(own, instrument);
+                needs.book
                     && market_data
                         .feeds
                         .get(instrument)
-                        .is_none_or(|feed| !feed.is_valid() || feed.is_crossed())
+                        .is_none_or(|feed| !needs.seeded(feed) || feed.is_crossed())
             })
             .collect()
     }
@@ -226,13 +253,13 @@ impl FeedIndices {
         }
         let indices = indices_in(self.own_engine, &self.own, &self.shared, market_data);
         self.any_missing = false;
-        for ((index, &requires_book), since) in
-            (indices.iter().zip(&self.requires_book)).zip(&mut self.missing_since)
+        for ((index, needs), since) in
+            (indices.iter().zip(&self.needs)).zip(&mut self.missing_since)
         {
-            let missing = requires_book
+            let missing = needs.book
                 && index.is_none_or(|index| {
                     let feed = market_data.feeds.at(index);
-                    !feed.is_valid() || feed.is_crossed()
+                    !needs.seeded(feed) || feed.is_crossed()
                 });
             *since = missing.then(|| since.unwrap_or(timestamp));
             self.any_missing |= missing;
@@ -322,7 +349,7 @@ impl FeedIndices {
 impl StrategyEngine {
     /// Whether an unseeded or crossed book holds this strategy.
     pub fn feed_requires_book(&self, instrument: &InstrumentId) -> bool {
-        self.feed_indices.requires_book_of(&self.market_data, instrument)
+        self.feed_indices.needs_of(&self.market_data, instrument).book
     }
 
     /// An empty book for each instrument an Actor quotes that has none in

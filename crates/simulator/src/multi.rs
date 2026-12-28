@@ -169,6 +169,14 @@ impl MultiInstrumentOrderBookExchangeSimulator {
             .min()
     }
 
+    /// The first [`Self::next_work_timestamp`] past `after`.
+    pub fn next_work_after(&self, after: Timestamp) -> Option<Timestamp> {
+        self.simulators
+            .values()
+            .filter_map(|simulator| simulator.next_work_after(after))
+            .min()
+    }
+
     /// Earliest scheduled timestamp across all simulated instruments, or
     /// `Some(0)` if any instrument already has an event ready to poll.
     pub fn next_event_timestamp(&self) -> Option<Timestamp> {

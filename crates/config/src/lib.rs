@@ -13,6 +13,7 @@ mod feed_overrides;
 mod iteration_validation;
 pub mod phoenix;
 mod price_collar;
+mod signal_rename;
 mod signal_runner;
 mod trading_hours;
 mod validation;

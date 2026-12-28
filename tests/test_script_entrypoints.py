@@ -52,6 +52,7 @@ class ScriptEntrypointTests(unittest.TestCase):
             "scripts/market_data/hourly_market_stats_db.py",
             "scripts/market_data/metadata_db.py",
             "scripts/signal_sampling/signal_viewer_sim.py",
+            "scripts/simulation/fuzz_batch_isolation.py",
         ):
             with self.subTest(script=script):
                 result = self._run([script, "--help"])

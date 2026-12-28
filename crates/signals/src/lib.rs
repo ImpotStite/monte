@@ -33,6 +33,7 @@ mod book_pricing;
 mod candles;
 mod context;
 mod dependents;
+mod event_scope;
 mod own_orders;
 mod packet;
 pub use packet::PacketFormula;
@@ -238,6 +239,20 @@ pub trait Signal {
 
     fn before_end_of_packet_subscribed(&self) -> bool {
         false
+    }
+
+    /// Whether an event that changes none of this signal's inputs can still
+    /// change what it publishes, then or later, as `TimeLag` samples its input
+    /// whenever `now_ns` advances. Strategies simulated in one batch share a
+    /// signal only when it cannot, or when they take exactly the same events.
+    ///
+    /// The default says it can for every signal called on such events. Override
+    /// it only when those calls do nothing, such as a reset of a value already
+    /// reset.
+    fn sees_every_event(&self) -> bool {
+        self.now_subscribed()
+            || self.before_end_of_packet_subscribed()
+            || (self.after_packet_subscribed() && !self.after_packet_only_when_updated())
     }
 
     /// The interval, in nanoseconds, of the time clock this signal pulses
@@ -527,6 +542,8 @@ pub struct SignalGraph {
     before_end_of_packet_subscribers: Vec<usize>,
     time_clock_subscribers: Vec<usize>,
     now_subscribers: Vec<usize>,
+    /// Set only when strategies that take different events share this graph.
+    event_scopes: Option<event_scope::EventScopes>,
     candle_subscribers: Vec<usize>,
     own_resting_order_subscribers: Vec<usize>,
     feed_subscriptions: BTreeMap<InstrumentId, FeedSubscriptions>,
@@ -646,6 +663,7 @@ impl SignalGraph {
             before_end_of_packet_subscribers,
             time_clock_subscribers,
             now_subscribers,
+            event_scopes: None,
             candle_subscribers,
             own_resting_order_subscribers,
             feed_subscriptions,
@@ -1055,6 +1073,11 @@ impl SignalGraph {
         let mut always_pos = 0usize;
         let always_len = self.always_after_packet_subscribers.len();
         loop {
+            while always_pos < always_len
+                && !self.event_reaches(self.always_after_packet_subscribers[always_pos])
+            {
+                always_pos += 1;
+            }
             let next_always = (always_pos < always_len)
                 .then(|| self.always_after_packet_subscribers[always_pos]);
             let next_dirty = dirty_after_packet.first();
@@ -1148,6 +1171,9 @@ impl SignalGraph {
 
         for subscriber_index in 0..self.before_end_of_packet_subscribers.len() {
             let index = self.before_end_of_packet_subscribers[subscriber_index];
+            if !self.event_reaches(index) {
+                continue;
+            }
             // Flush pending dependency updates up through this subscriber's
             // topological index so it sees settled inputs from earlier EOP
             // callbacks and their non-EOP dependents, without eagerly running
@@ -1206,15 +1232,17 @@ impl SignalGraph {
         now_ns: u64,
         notifications: &mut Vec<SignalNotification>,
     ) {
-        if now_ns == self.context.now_ns() {
-            return;
-        }
+        let advances = match &mut self.event_scopes {
+            Some(scopes) => scopes.advance(now_ns),
+            None => now_ns != self.context.now_ns(),
+        };
         self.context.set_now_ns(now_ns);
-        if self.now_subscribers.is_empty() {
+        if !advances || self.now_subscribers.is_empty() {
             return;
         }
         self.process_subscriber_callbacks_into(
             |graph| &graph.now_subscribers,
+            Self::now_advances,
             notifications,
             |signal, ctx| signal.on_now_changed(ctx),
         );
@@ -1354,13 +1382,19 @@ impl SignalGraph {
         callback: impl FnMut(&mut dyn Signal, &SignalContext) -> SignalUpdate,
     ) -> Vec<SignalNotification> {
         let mut notifications = Vec::new();
-        self.process_subscriber_callbacks_into(subscribers, &mut notifications, callback);
+        self.process_subscriber_callbacks_into(
+            subscribers,
+            Self::event_reaches,
+            &mut notifications,
+            callback,
+        );
         notifications
     }
 
     fn process_subscriber_callbacks_into(
         &mut self,
         subscribers: fn(&Self) -> &Vec<usize>,
+        reaches: fn(&Self, usize) -> bool,
         notifications: &mut Vec<SignalNotification>,
         mut callback: impl FnMut(&mut dyn Signal, &SignalContext) -> SignalUpdate,
     ) {
@@ -1368,6 +1402,9 @@ impl SignalGraph {
 
         for subscriber_index in 0..subscribers(self).len() {
             let index = subscribers(self)[subscriber_index];
+            if !reaches(self, index) {
+                continue;
+            }
             let update = {
                 let signal = self.signals[index].as_mut();
                 callback(signal, &self.context)
