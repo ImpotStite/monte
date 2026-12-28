@@ -481,6 +481,7 @@ const config = withMermaid({
             ],
           },
           { text: "Tardis.dev Replay Fallback", link: "/venues/market-data/tardis" },
+          { text: "CryptoHFTData (Aster Backfill)", link: "/venues/market-data/cryptohftdata" },
           {
             text: "Order Entry by Venue",
             link: "/venues/order-entry/",

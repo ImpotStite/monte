@@ -44,7 +44,7 @@ pub(crate) fn recorded_instruments_path() -> Result<PathBuf> {
 
 /// The entries of this recorder's recorded instruments file, which must list
 /// at least one.
-pub(crate) fn load_recorded<T: DeserializeOwned>() -> Result<Vec<T>> {
+pub fn load_recorded<T: DeserializeOwned>() -> Result<Vec<T>> {
     let path = recorded_instruments_path()?;
     let raw = fs::read_to_string(&path).with_context(|| {
         format!(

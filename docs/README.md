@@ -98,7 +98,7 @@ and process layout.
 | Databento blended markets (`EQUS.MINI`) | [✓](venues/market-data/databento.md) |  | Off-chain | US equities | Top of book |
 | Pyth Pro (price feed) | [✓](venues/market-data/pyth.md) |  | Off-chain | Metals, FX, US equities, crypto | Top of book (aggregate, no sizes) |
 
-[Tardis.dev](venues/market-data/tardis.md) provides historical backfills for 13 crypto venues. Replay can use its archive to fill gaps in primary recordings for 11 of them.
+[Tardis.dev](venues/market-data/tardis.md) provides historical backfills for 13 crypto venues. Replay can use its archive to fill gaps in primary recordings for 11 of them. [CryptoHFTData](venues/market-data/cryptohftdata.md) provides separate historical backfills for Aster USD-M perpetuals (no automatic fallback).
 
 ## Concepts
 

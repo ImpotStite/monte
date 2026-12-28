@@ -73,7 +73,7 @@ pub mod recorder_common;
 mod recorder_output;
 mod recorder_websocket;
 pub mod replay;
-mod rotating_writer;
+pub mod rotating_writer;
 pub mod segment_compaction;
 mod sequenced_obu;
 pub mod slipstream;

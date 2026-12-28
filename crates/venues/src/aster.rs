@@ -53,7 +53,11 @@ struct Symbol {
     filters: Vec<serde_json::Value>,
 }
 
-fn resolve(ids: &[MarketId], info: &ExchangeInfo) -> Result<Vec<MarketDefinition>, String> {
+fn resolve(
+    ids: &[MarketId],
+    info: &ExchangeInfo,
+    require_trading: bool,
+) -> Result<Vec<MarketDefinition>, String> {
     let mut names = DistinctNames::new("Aster markets");
     ids.iter()
         .map(|id| {
@@ -66,7 +70,7 @@ fn resolve(ids: &[MarketId], info: &ExchangeInfo) -> Result<Vec<MarketDefinition
             if rows.next().is_some() {
                 return Err(format!("Aster lists {symbol} more than once"));
             }
-            if row.status != "TRADING"
+            if (require_trading && row.status != "TRADING")
                 || row.contract_type != "PERPETUAL"
                 || row.margin_asset != row.quote_asset
                 || row.base_asset.is_empty()
@@ -74,8 +78,11 @@ fn resolve(ids: &[MarketId], info: &ExchangeInfo) -> Result<Vec<MarketDefinition
                 || *symbol != format!("{}{}", row.base_asset, row.quote_asset)
             {
                 return Err(format!(
-                    "Aster {symbol} is not a trading linear perpetual ({}, {}, margin {})",
-                    row.status, row.contract_type, row.margin_asset
+                    "Aster {symbol} is not a {}linear perpetual ({}, {}, margin {})",
+                    if require_trading { "trading " } else { "" },
+                    row.status,
+                    row.contract_type,
+                    row.margin_asset
                 ));
             }
             let instrument = format!("{VENUE}.{symbol}P");
@@ -102,10 +109,23 @@ fn resolve(ids: &[MarketId], info: &ExchangeInfo) -> Result<Vec<MarketDefinition
 }
 
 /// Resolve the configured markets in order from a single public listing.
+/// Requires `status == "TRADING"` (used by the live recorder).
 pub fn resolve_markets(ids: &[MarketId], body: &[u8]) -> Result<Vec<MarketDefinition>, String> {
     let info =
         serde_json::from_slice(body).map_err(|err| format!("bad Aster exchangeInfo: {err}"))?;
-    resolve(ids, &info)
+    resolve(ids, &info, true)
+}
+
+/// Resolve configured markets for historical backfill, accepting perpetuals
+/// whose current status is not `"TRADING"` (e.g. paused or settled) while
+/// preserving all contract-type, margin-asset, symbol, and grid checks.
+pub fn resolve_historical_markets(
+    ids: &[MarketId],
+    body: &[u8],
+) -> Result<Vec<MarketDefinition>, String> {
+    let info =
+        serde_json::from_slice(body).map_err(|err| format!("bad Aster exchangeInfo: {err}"))?;
+    resolve(ids, &info, false)
 }
 
 #[cfg(test)]
@@ -146,7 +166,7 @@ mod tests {
             ("EWYUSDT", "ASTER.EWYUSDTP"),
         ] {
             let (id, info) = listing(symbol);
-            let market = resolve(&[id], &info).unwrap().remove(0);
+            let market = resolve(&[id], &info, true).unwrap().remove(0);
             assert_eq!(market.instrument, instrument);
             assert!(monte_core::is_perp_instrument(instrument));
             assert_eq!(market.symbol, symbol);
@@ -158,20 +178,55 @@ mod tests {
     #[test]
     fn refuses_missing_duplicate_inactive_or_unsupported_markets() {
         let (id, mut info) = listing("BTCUSDT");
-        assert!(resolve(&[id.clone(), id.clone()], &info).is_err());
+        assert!(resolve(&[id.clone(), id.clone()], &info, true).is_err());
         let ids = [id];
         info.symbols[0].status = "SETTLING".into();
-        assert!(resolve(&ids, &info).is_err());
+        assert!(resolve(&ids, &info, true).is_err());
         info.symbols[0].status = "TRADING".into();
         info.symbols[0].contract_type = "CURRENT_QUARTER".into();
-        assert!(resolve(&ids, &info).is_err());
+        assert!(resolve(&ids, &info, true).is_err());
         info.symbols[0].contract_type = "PERPETUAL".into();
         info.symbols[0].margin_asset = "BTC".into();
-        assert!(resolve(&ids, &info).is_err());
+        assert!(resolve(&ids, &info, true).is_err());
         info.symbols[0].margin_asset = "USDT".into();
         info.symbols[0].filters[0]["tickSize"] = json!("0");
-        assert!(resolve(&ids, &info).is_err());
+        assert!(resolve(&ids, &info, true).is_err());
         info.symbols.clear();
-        assert!(resolve(&ids, &info).is_err());
+        assert!(resolve(&ids, &info, true).is_err());
+    }
+
+    #[test]
+    fn historical_resolution_accepts_non_trading_status_only() {
+        let row = json!({
+            "symbol": "BTCUSDT", "contractType": "PERPETUAL", "status": "SETTLING",
+            "baseAsset": "BTC", "quoteAsset": "USDT", "marginAsset": "USDT",
+            "pricePrecision": 4, "quantityPrecision": 5,
+            "filters": [
+                {"filterType": "PRICE_FILTER", "tickSize": "0.10"},
+                {"filterType": "MARKET_LOT_SIZE", "stepSize": "1"},
+                {"filterType": "LOT_SIZE", "stepSize": "0.001"}
+            ]
+        });
+        let body = serde_json::to_vec(&json!({"symbols": [row]})).unwrap();
+        let ids = [MarketId {
+            symbol: "BTCUSDT".to_owned(),
+        }];
+        // Live recorder still rejects non-TRADING markets.
+        assert!(resolve_markets(&ids, &body).is_err());
+        // Historical backfill accepts non-TRADING perpetuals.
+        let defs = resolve_historical_markets(&ids, &body).unwrap();
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0].instrument, "ASTER.BTCUSDTP");
+        // Historical backfill still enforces all other checks.
+        let bad_contract = serde_json::to_vec(&json!({"symbols": [{
+            "symbol": "BTCUSDT", "contractType": "CURRENT_QUARTER", "status": "SETTLING",
+            "baseAsset": "BTC", "quoteAsset": "USDT", "marginAsset": "USDT",
+            "filters": [
+                {"filterType": "PRICE_FILTER", "tickSize": "0.10"},
+                {"filterType": "LOT_SIZE", "stepSize": "0.001"}
+            ]
+        }]}))
+        .unwrap();
+        assert!(resolve_historical_markets(&ids, &bad_contract).is_err());
     }
 }

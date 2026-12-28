@@ -1,6 +1,6 @@
 # Aster Market Data
 
-Live-only level-book and per-fill trade feed for Aster USD-M perpetual futures.
+Level-book and per-fill trade feed for Aster USD-M perpetual futures.
 
 | | |
 | --- | --- |
@@ -11,7 +11,7 @@ Live-only level-book and per-fill trade feed for Aster USD-M perpetual futures.
 | **Same-event correlation** | **Book only** — wire diffs chain via `pu == previous u`. Archived depth rows can skip IDs when a diff produces no visible change. Trade IDs (`t`) are independent. |
 | **Venue time ⇒ distinct event** | **No** — both `@depth@100ms` and `@trade` carry millisecond transaction time `T` that repeats across matching-engine batches and can regress across streams; synthetic minute images use `receivedTimestampNs` |
 | **Clock** | Replay on `receivedTimestampNs`; venue `T` (`timestampNs`) and `E` (`eventTimestampNs`) preserved (`supports_venue_time`: **no**, simulator disabled) |
-| **Seeding & backfill** | Seeds from 1-minute book images (live ≤ 60 s, replay ≤ 15 min lookback); **live-only** (no backfill) |
+| **Seeding & backfill** | Seeds from 1-minute book images (live ≤ 60 s, replay ≤ 15 min lookback); historical backfill available via [CryptoHFTData](cryptohftdata.md) into a separate archive (e.g. colo `chft`, no automatic fallback) |
 | **Simulation & trading** | Signals only — no simulator queue model (`QueueModel` is `None`) and no order entry |
 | **Units** | Base units (no `instrument-metadata.json` entry needed) |
 | **Config hot-reload** | No — changing `MARKET_DATA_RECORDED_INSTRUMENTS` requires a recorder restart |
@@ -21,7 +21,7 @@ Live-only level-book and per-fill trade feed for Aster USD-M perpetual futures.
 - **Per-fill `@trade` is undocumented in the futures V3 markdown spec:** Aster's futures V3 documentation lists `<symbol>@aggTrade` and `GET /fapi/v3/trades` (while `<symbol>@trade` is documented under spot). Live observation across 1 hour and 8 perpetuals confirmed `<symbol>@trade` emits unbroken per-fill prints (`9,721` fills, `0` ID gaps, `100%` reconciliation with all `6,543` `@aggTrade` `[f..l]` ranges, `X: "MARKET"`) with `142 ms` lower publish latency (`E - T` p50 `38 ms` vs `180 ms` for `@aggTrade`).
 - **Trades arrive before the book shows them:** a trade usually reaches us up to 150 ms before the `@depth@100ms` update that includes it. The Engine does not subtract trades in between, because that made its book worse on most markets (see [Trades and book alignment](#trades-and-book-alignment)).
 - **1,000-level snapshot depth ceiling:** REST `/fapi/v3/depth?limit=1000` bounds initial completeness to 1,000 levels per side. For each side that reached the limit, the recorder checks sequencing but excludes changes beyond the snapshot edge from live depth, archives and minute images. If either side runs out of known levels, the recorder emits an empty `Snapshot` and reseeds.
-- **Live-only:** a stopped recorder leaves a permanent gap in the archive.
+- **Separate historical archive:** a stopped live recorder leaves a gap in its live archive. Historical Aster USD-M perpetual data (from Sept 29, 2025) can be imported into a separate archive via [CryptoHFTData](cryptohftdata.md), but it uses `@depth@0ms` recorded in Europe and is never mixed with live recordings.
 :::
 
 ## How the Feed Works

@@ -1,6 +1,6 @@
 //! Aster USD-M perpetual depth and per-fill trades recorder.
 
-mod book;
+pub mod book;
 mod rest_budget;
 #[cfg(test)]
 mod session_tests;
@@ -41,7 +41,7 @@ const MAX_SNAPSHOT_FAILURES: u32 = 5;
 const HEARTBEAT_PERIOD: Duration = Duration::from_secs(20);
 const DEPTH_SILENCE_LIMIT: Duration = Duration::from_secs(120);
 
-fn avro_schema() -> Result<&'static Schema> {
+pub fn avro_schema() -> Result<&'static Schema> {
     static SCHEMA: OnceLock<Schema> = OnceLock::new();
     if let Some(schema) = SCHEMA.get() {
         return Ok(schema);

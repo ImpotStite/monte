@@ -168,6 +168,17 @@ EXCHANGES: dict[str, ExchangeBackfillDefinition] = {
         writer_finalizes_segments=True,
         package=BACKFILL_PACKAGE,
     ),
+    # CryptoHFTData historical hourly Parquet files (Aster USD-M perpetuals),
+    # written in Monte's Aster archive format under a separate colo (e.g. `chft`).
+    "cryptohftdata": ExchangeBackfillDefinition(
+        exchange="cryptohftdata",
+        binary="cryptohftdata_backfill",
+        data_subdir="aster",
+        extra_env={},
+        block_based=False,
+        writer_finalizes_segments=True,
+        package=BACKFILL_PACKAGE,
+    ),
     "kuru": ExchangeBackfillDefinition(
         exchange="kuru",
         binary="kuru_recorder",

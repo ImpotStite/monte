@@ -8,8 +8,8 @@
   Hyperliquid, Kraken, KuCoin, Lighter, OKX, Polymarket, Upbit) cannot be
   backfilled directly into live colos (`fal`/`tok`), but can be backfilled into
   colo `trds` via `--exchange tardis`.
-- **On-chain backfills run by block; Databento, Pyth Pro, Tardis, and Bullet by timestamp.**
-  `backfill.py` covers Databento, Pyth Pro, Tardis, Bullet, and Kuru; KURU2,
+- **On-chain backfills run by block; Databento, Pyth Pro, Tardis, Bullet, and CryptoHFTData by timestamp.**
+  `backfill.py` covers Databento, Pyth Pro, Tardis, Bullet, CryptoHFTData, and Kuru; KURU2,
   Crystal, PENDLE, SLIPSTREAM, UNIV3, and UNIV4 run their recorder with `END_BLOCK`
   (and Aftermath Perps on Sui runs with `END_CHECKPOINT`).
 - **Every run needs `MARKET_DATA_RECORDED_INSTRUMENTS`,** listing markets by
@@ -38,6 +38,7 @@ Read [Recording](../../architecture/recording.md) first. Fixtures:
 - [Databento](#databento)
 - [Pyth Pro](#pyth-pro)
 - [Tardis](#tardis)
+- [CryptoHFTData](#cryptohftdata)
 - [Perpetual Funding](#perpetual-funding)
 - [References](#references)
 
@@ -45,7 +46,7 @@ Read [Recording](../../architecture/recording.md) first. Fixtures:
 
 | Task | Entry point |
 | --- | --- |
-| Backfill Databento, Pyth Pro, Tardis, or Kuru | `scripts/market_data/backfill.py` |
+| Backfill Databento, Pyth Pro, Tardis, CryptoHFTData, or Kuru | `scripts/market_data/backfill.py` |
 | Backfill or record Crystal | `crystal_recorder`; see [Crystal](crystal.md) |
 | Generate checked-in fixtures | `scripts/market_data/fixture.py` |
 | Refresh the catalog | `scripts/market_data/catalog.py` |
@@ -73,6 +74,7 @@ markets to record, by native ID. There is no "all".
 | Databento | `{"instruments": [{"raw_symbol": "SPY"}]}` |
 | Pyth Pro | `{"instruments": [{"pyth_lazer_id": 346}]}` |
 | Tardis | `{"instruments": [{"exchange": "binance-futures", "symbol": "BTCUSDT"}]}` |
+| CryptoHFTData | `{"instruments": [{"exchange": "aster_futures", "symbol": "BTCUSDT"}]}` |
 
 - **No recorder reads a market config**, so `backfill.py` takes none.
 - **`backfill.py` passes its own environment through** to the recorder, so
@@ -114,6 +116,7 @@ day's remote manifest, the list of segments that downloads read:
 | Databento | `backfill.py --exchange db\|xnas\|arcx\|bats\|xnys\|iexg\|edgx` | Timestamps | None for `mbp-1`/`cmbp-1`/`mbp-10`; most recent `20:30 America/New_York` (or `DATABENTO_MBO_SEED_START_NS`) for `mbo` | None |
 | Pyth Pro | `backfill.py --exchange pyth` | Timestamps | None: every fresh quote is a full image | None |
 | Tardis (13 crypto venues, colo `trds`) | `backfill.py --exchange tardis` | Timestamps | Streams `incremental_book_L2` from `00:00 UTC` and writes a seed snapshot at `WRITE_START_NS` + 1-minute periodic snapshots | None |
+| CryptoHFTData (Aster USD-M, colo `chft`) | `backfill.py --exchange cryptohftdata` | Timestamps | Streams hourly `orderbook` Parquet from the start of the opening hour, writes a seed snapshot at `WRITE_START_NS` + 1-minute periodic snapshots | None |
 | Kuru (retired) | `backfill.py --exchange kuru` | Blocks | See the storage contract in [the market data spec](../../venues/market-data/kuru.md) | None |
 
 - **Kuru (the first protocol) is retired:** nothing records or trades it, and
@@ -216,6 +219,31 @@ PYTHONPATH=src python3 scripts/market_data/backfill.py run \
   --start 2026-12-01T00:00:00Z \
   --end 2026-12-01T01:00:00Z \
   --market-data-root /data/market_data/trds \
+  --segment-seconds 900
+```
+
+## CryptoHFTData
+
+- **Range:** timestamps. No block, RPC, or checkpoint options.
+- **Data:** CryptoHFTData hourly Parquet files (`orderbook` and `trades`) for
+  Aster USD-M perpetuals (available from midday UTC on September 29, 2025),
+  written in Monte's existing Aster archive format (`aster_market_event.avsc`)
+  under `{MARKET_DATA_ROOT}/aster/events/<SYMBOL>/` with `data_source = cryptohftdata`
+  in each segment header and 1-minute periodic book images. Store in a separate
+  archive (suggested colo `chft`) and never mix with live recordings. Automatic
+  replay fallback is not supported. See [CryptoHFTData](../../venues/market-data/cryptohftdata.md).
+- **License:** personal and internal company use only; redistribution is
+  prohibited ([terms](https://www.cryptohftdata.com/terms)). Each user downloads
+  their own files.
+- **Recorded instruments entry shape:** `{"instruments": [{"exchange": "aster_futures", "symbol": "BTCUSDT"}]}`.
+
+```bash
+MARKET_DATA_RECORDED_INSTRUMENTS=/path/to/cryptohftdata-instruments.json \
+PYTHONPATH=src python3 scripts/market_data/backfill.py run \
+  --exchange cryptohftdata \
+  --start 2026-12-23T03:00:00Z \
+  --end 2026-12-23T04:00:00Z \
+  --market-data-root /data/market_data/chft \
   --segment-seconds 900
 ```
 

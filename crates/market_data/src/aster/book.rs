@@ -21,7 +21,7 @@ pub(super) const LIMIT: usize = 1000;
 pub(super) const LIMIT_STR: &str = "1000";
 
 #[derive(Deserialize)]
-pub(super) struct Snapshot {
+pub struct Snapshot {
     #[serde(rename = "lastUpdateId")]
     id: i64,
     bids: Vec<[String; 2]>,
@@ -30,7 +30,7 @@ pub(super) struct Snapshot {
 
 #[derive(Deserialize)]
 #[serde(tag = "e")]
-pub(super) enum Event<'a> {
+pub enum Event<'a> {
     #[serde(rename = "depthUpdate")]
     Depth {
         #[serde(borrow)]
@@ -67,15 +67,77 @@ pub(super) enum Event<'a> {
     },
 }
 
-impl Event<'_> {
-    pub(super) fn symbol(&self) -> &str {
+impl<'a> Event<'a> {
+    pub fn symbol(&self) -> &str {
         match self {
             Self::Depth { s, .. } | Self::Trade { s, .. } => s,
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn depth(
+        symbol: &'a str,
+        event_ms: i64,
+        time_ms: i64,
+        first_update_id: i64,
+        final_update_id: i64,
+        prev_final_update_id: i64,
+        bids: Vec<[&'a str; 2]>,
+        asks: Vec<[&'a str; 2]>,
+    ) -> Self {
+        Self::Depth {
+            s: WsStr(std::borrow::Cow::Borrowed(symbol)),
+            event: event_ms,
+            time: time_ms,
+            first: first_update_id,
+            u: final_update_id,
+            pu: prev_final_update_id,
+            b: bids
+                .into_iter()
+                .map(|[p, q]| {
+                    [
+                        WsStr(std::borrow::Cow::Borrowed(p)),
+                        WsStr(std::borrow::Cow::Borrowed(q)),
+                    ]
+                })
+                .collect(),
+            a: asks
+                .into_iter()
+                .map(|[p, q]| {
+                    [
+                        WsStr(std::borrow::Cow::Borrowed(p)),
+                        WsStr(std::borrow::Cow::Borrowed(q)),
+                    ]
+                })
+                .collect(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn trade(
+        symbol: &'a str,
+        event_ms: i64,
+        time_ms: i64,
+        trade_id: i64,
+        price: &'a str,
+        quantity: &'a str,
+        trade_type: Option<&'a str>,
+        is_buyer_maker: bool,
+    ) -> Self {
+        Self::Trade {
+            s: WsStr(std::borrow::Cow::Borrowed(symbol)),
+            event: event_ms,
+            time: time_ms,
+            t: trade_id,
+            p: WsStr(std::borrow::Cow::Borrowed(price)),
+            q: WsStr(std::borrow::Cow::Borrowed(quantity)),
+            trade_type: trade_type.map(|v| WsStr(std::borrow::Cow::Borrowed(v))),
+            m: is_buyer_maker,
+        }
+    }
 }
 
-pub(super) struct TradeType(Option<String>);
+pub struct TradeType(Option<String>);
 
 impl TradeExtra for TradeType {
     fn avro_fields(self) -> Vec<(String, Value)> {
@@ -83,7 +145,16 @@ impl TradeExtra for TradeType {
     }
 }
 
-pub(super) struct Row {
+/// Why a previously seeded [`Book`] became unseeded during [`Book::apply`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvalidationReason {
+    /// A depth diff broke the `pu == previous u` update chain.
+    SequenceGap,
+    /// The book became empty on one side or crossed/locked (`best_bid >= best_ask`).
+    BookInvariant,
+}
+
+pub struct Row {
     pub(super) payload: LevelPayload<TradeType>,
     pub(super) sequence: Option<i64>,
     pub(super) time: Option<i64>,
@@ -93,7 +164,7 @@ pub(super) struct Row {
 }
 
 impl Row {
-    pub(super) fn avro(self, symbol: &str, received_ns: i64, sequence_number: i64) -> Value {
+    pub fn avro(self, symbol: &str, received_ns: i64, sequence_number: i64) -> Value {
         Value::Record(vec![
             ("eventType".into(), self.payload.event_type()),
             ("sequenceNumber".into(), Value::Long(sequence_number)),
@@ -113,9 +184,28 @@ impl Row {
             ("payload".into(), self.payload.to_avro()),
         ])
     }
+
+    pub fn is_snapshot(&self) -> bool {
+        matches!(self.payload, LevelPayload::Snapshot { .. })
+    }
+
+    pub fn is_empty_snapshot(&self) -> bool {
+        matches!(
+            &self.payload,
+            LevelPayload::Snapshot { bids, asks } if bids.is_empty() && asks.is_empty()
+        )
+    }
+
+    pub fn is_l2_update(&self) -> bool {
+        matches!(self.payload, LevelPayload::L2Update { .. })
+    }
+
+    pub fn is_trade(&self) -> bool {
+        matches!(self.payload, LevelPayload::Trade { .. })
+    }
 }
 
-pub(super) struct Book {
+pub struct Book {
     sync: BookSync<Vec<LevelChange>>,
     levels: LocalBook,
     // Beyond either edge a 1000-level snapshot cannot prove completeness.
@@ -123,6 +213,7 @@ pub(super) struct Book {
     highest_ask: Option<f64>,
     last_trade: Option<i64>,
     pub(super) seeded: bool,
+    last_invalidation_reason: Option<InvalidationReason>,
 }
 
 impl Default for Book {
@@ -134,6 +225,7 @@ impl Default for Book {
             highest_ask: None,
             last_trade: None,
             seeded: false,
+            last_invalidation_reason: None,
         }
     }
 }
@@ -158,9 +250,95 @@ fn levels(raw: Vec<[String; 2]>, bid: bool) -> Result<Vec<Level>> {
     Ok(levels)
 }
 
+fn parse_sorted_levels(raw: Vec<[String; 2]>, bid: bool) -> Result<Vec<Level>> {
+    ensure!(!raw.is_empty(), "empty Aster snapshot side");
+    let mut levels = Vec::with_capacity(raw.len());
+    for [p, q] in raw {
+        let price = parse_positive_decimal_f64(VENUE, &p, "price")?;
+        let size = parse_positive_decimal_f64(VENUE, &q, "size")?;
+        levels.push(Level { price, size });
+    }
+    if bid {
+        levels.sort_by(|a, b| b.price.total_cmp(&a.price));
+    } else {
+        levels.sort_by(|a, b| a.price.total_cmp(&b.price));
+    }
+    for pair in levels.windows(2) {
+        ensure!(
+            if bid {
+                pair[0].price > pair[1].price
+            } else {
+                pair[0].price < pair[1].price
+            },
+            "duplicate Aster snapshot price level"
+        );
+    }
+    Ok(levels)
+}
+
 impl Book {
+    pub fn is_seeded(&self) -> bool {
+        self.seeded
+    }
+
+    pub fn last_update_id(&self) -> Option<i64> {
+        self.sync.last_update_id()
+    }
+
+    /// Read-only lookahead: whether the next depth diff would break the
+    /// update chain against the current seeded book.
+    pub fn would_gap(&self, first_update_id: i64, final_update_id: i64, prev_id: i64) -> bool {
+        self.seeded
+            && self
+                .sync
+                .would_gap(first_update_id, final_update_id, Some(prev_id))
+    }
+
+    pub fn take_invalidation_reason(&mut self) -> Option<InvalidationReason> {
+        self.last_invalidation_reason.take()
+    }
+
     pub(super) fn needs_snapshot(&self) -> bool {
         self.sync.awaiting_snapshot()
+    }
+
+    /// Seed the book directly from a historical archive snapshot (for example
+    /// CryptoHFTData) whose bids and asks may arrive in arbitrary order and
+    /// whose next diff links via `pu == id` or `U <= id <= u`.
+    pub fn seed_historical_snapshot(
+        &mut self,
+        id: i64,
+        raw_bids: Vec<[String; 2]>,
+        raw_asks: Vec<[String; 2]>,
+        time_ns: i64,
+        event_ns: Option<i64>,
+    ) -> Result<Row> {
+        ensure!(id > 0, "invalid Aster snapshot ID");
+        let bids = parse_sorted_levels(raw_bids, true)?;
+        let asks = parse_sorted_levels(raw_asks, false)?;
+        ensure!(
+            bids[0].price < asks[0].price,
+            "crossed or locked Aster snapshot"
+        );
+        self.sync.seed_snapshot(id);
+        // No depth limits, unlike a live REST snapshot. A historical feed may
+        // hold only one real snapshot per connection, so its book fills in from
+        // updates as the price moves: dropping those beyond the snapshot's
+        // outer prices would lose the levels the book then needs. A level
+        // outside the snapshot stays missing until it changes.
+        self.lowest_bid = None;
+        self.highest_ask = None;
+        self.levels.reset(&bids, &asks);
+        self.seeded = true;
+        self.last_invalidation_reason = None;
+        Ok(Row {
+            payload: LevelPayload::Snapshot { bids, asks },
+            sequence: Some(id),
+            time: Some(time_ns),
+            event: event_ns,
+            first: None,
+            previous: None,
+        })
     }
 
     fn clear_local(&mut self) {
@@ -219,14 +397,14 @@ impl Book {
 
     /// Clear local book state and reset sequencing. Returns an empty `Snapshot`
     /// invalidation row if the book was previously seeded.
-    pub(super) fn invalidate(&mut self) -> Option<Row> {
+    pub fn invalidate(&mut self) -> Option<Row> {
         let was_seeded = self.seeded;
         self.sync.reset();
         self.clear_local();
         was_seeded.then(|| self.image())
     }
 
-    pub(super) fn image(&self) -> Row {
+    pub fn image(&self) -> Row {
         let (bids, asks) = self.levels.image();
         Row {
             payload: LevelPayload::Snapshot { bids, asks },
@@ -238,7 +416,7 @@ impl Book {
         }
     }
 
-    pub(super) fn apply(&mut self, data: Event<'_>) -> Result<Option<Row>> {
+    pub fn apply(&mut self, data: Event<'_>) -> Result<Option<Row>> {
         match data {
             Event::Trade {
                 s,
@@ -338,6 +516,9 @@ impl Book {
                         eprintln!("Aster {s} depth gap U={first} u={u} pu={pu}, reseeding");
                         let was_seeded = self.seeded;
                         self.clear_local();
+                        if was_seeded {
+                            self.last_invalidation_reason = Some(InvalidationReason::SequenceGap);
+                        }
                         return Ok(was_seeded.then(|| self.image()));
                     }
                     DiffOutcome::Skip => {
@@ -368,6 +549,10 @@ impl Book {
                         }
                         if let Err(err) = self.check_invariants() {
                             eprintln!("Aster {s} invalid book ({err}), reseeding");
+                            if self.seeded {
+                                self.last_invalidation_reason =
+                                    Some(InvalidationReason::BookInvariant);
+                            }
                             return Ok(self.invalidate());
                         }
                         if !self.seeded {

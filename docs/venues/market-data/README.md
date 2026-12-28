@@ -16,7 +16,7 @@ recorder.
 | [Crystal](crystal.md) | Monad | N/A | Order by order | Atomic | Yes (RPC) | Yes (OrderByOrder) | [Yes](../order-entry/crystal.md) |
 | [Aero Slipstream](slipstream.md) | Base, Elysium | N/A | Levels (AMM curve) | Atomic | Yes (RPC) | Signals only | No |
 | [Aftermath Perps](aftermath-perps.md) | Sui | N/A | Order by order | Atomic | Yes (gRPC / GraphQL) | Yes (OrderByOrder) | [Yes](../order-entry/aftermath-perps.md) |
-| [Aster](aster.md) | Off-chain | Unknown | Levels (diffs) | No local cleaning | Live-only | Signals only | No |
+| [Aster](aster.md) | Off-chain | Unknown | Levels (diffs) | No local cleaning | Yes ([CryptoHFTData](cryptohftdata.md)) | Signals only | No |
 | [ATLAS](atlas.md) | Off-chain (Zero) | Tokyo | Levels (diffs + BBO) | Sequence-gated | Live-only | Yes (Levels) | [Yes](../order-entry/atlas.md) |
 | [Based (Atlas)](based.md) | Off-chain (Zero) | Tokyo | Levels (diffs) | No local cleaning | Live-only | Yes (Levels) | [Yes](../order-entry/based.md) |
 | [Binance](binance.md) | CEX | Tokyo (AWS `ap-northeast-1`) | Levels (diffs + BBO) | Book leads | Yes ([Tardis](tardis.md)) | Yes (Levels) | [Yes](../order-entry/binance.md) |
@@ -56,7 +56,7 @@ recorder.
 | [Pyth Pro](pyth.md) *(price feed)* | Off-chain | N/A | Top of book (aggregate, no sizes) | No trades | Yes (Pyth Pro) | Signals only | No |
 | [Kuru](kuru.md) *(retired; archived data only)* | Monad | N/A | Order by order | Atomic | Archived only | Yes (OrderByOrder) | No |
 
-[Tardis.dev](tardis.md) provides historical backfills for 13 crypto venues. Replay can use its archive to fill gaps in primary recordings for 11 of them.
+[Tardis.dev](tardis.md) provides historical backfills for 13 crypto venues. Replay can use its archive to fill gaps in primary recordings for 11 of them. [CryptoHFTData](cryptohftdata.md) provides separate historical backfills for Aster USD-M perpetuals (no automatic fallback).
 
 *Matching engine locations reflect public venue documentation, AWS IP ranges, or latency probes and can change when venues migrate infrastructure. `N/A` marks on-chain venues, multi-venue composites, and price-feed aggregators.*
 

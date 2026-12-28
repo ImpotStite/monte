@@ -705,6 +705,44 @@ class MarketDataBackfillTests(unittest.TestCase):
             self.assertNotIn("START_BLOCK", plan.writer_env)
             self.assertNotIn("END_BLOCK", plan.writer_env)
 
+    def test_cryptohftdata_cli_plan_and_timestamp_only_validation(self) -> None:
+        with TemporaryDirectory() as tmp:
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = main(
+                    [
+                        "plan",
+                        "--exchange",
+                        "cryptohftdata",
+                        "--start",
+                        "2026-12-23T03:00:00Z",
+                        "--end",
+                        "2026-12-23T04:00:00Z",
+                        "--market-data-root",
+                        str(Path(tmp) / "chft"),
+                    ]
+                )
+
+            self.assertEqual(rc, 0)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["exchange"], "cryptohftdata")
+            self.assertIn("cryptohftdata_backfill", payload["writer_command"])
+            self.assertTrue(payload["writer_finalizes_segments"])
+            self.assertIsNone(payload["end_block"])
+
+            bad_request = BackfillRequest(
+                exchange="cryptohftdata",
+                write_start_ns=100,
+                write_end_ns=200,
+                market_data_root=Path(tmp) / "chft",
+                staging_root=Path(tmp) / "staging",
+                repo_root=Path("."),
+                replay_start_block=10,
+                skip_catalog=True,
+            )
+            with self.assertRaisesRegex(ValueError, "timestamp-based"):
+                build_backfill_plan(bad_request)
+
 
 if __name__ == "__main__":
     unittest.main()

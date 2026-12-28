@@ -82,7 +82,7 @@ pub fn env_var_any(keys: &[&str]) -> Option<String> {
 }
 
 /// `MARKET_DATA_ROOT` (or `DATA_DIR`), defaulting to `data`.
-pub(crate) fn market_data_root_env() -> PathBuf {
+pub fn market_data_root_env() -> PathBuf {
     env_var_any(&["MARKET_DATA_ROOT", "DATA_DIR"])
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("data"))
@@ -213,7 +213,7 @@ const DEFAULT_SEGMENT_SECONDS: u64 = 900;
 
 /// `SEGMENT_SECONDS` (or `SEGMENT_INTERVAL_SECONDS`); unset means
 /// [`DEFAULT_SEGMENT_SECONDS`].
-pub(crate) fn parse_segment_duration_env() -> Result<Option<Duration>> {
+pub fn parse_segment_duration_env() -> Result<Option<Duration>> {
     let Ok(value) = env::var("SEGMENT_SECONDS").or_else(|_| env::var("SEGMENT_INTERVAL_SECONDS"))
     else {
         return Ok(Some(Duration::from_secs(DEFAULT_SEGMENT_SECONDS)));
@@ -359,7 +359,7 @@ pub(crate) fn side_avro_enum(side: Side) -> Value {
 /// straight from its text into these, rather than through a
 /// `serde_json::Value` into `String`s, spares two allocations per book level.
 #[derive(Clone)]
-pub(crate) struct WsStr<'a>(pub Cow<'a, str>);
+pub struct WsStr<'a>(pub Cow<'a, str>);
 
 impl std::ops::Deref for WsStr<'_> {
     type Target = str;

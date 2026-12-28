@@ -85,8 +85,10 @@ Binance, Bybit, OKX, Coinbase, Kraken, Hyperliquid, and Lighter segments
 and the Kraken messages come from
 `tests/fixtures/synthetic_market_data/`, the Databento segments from
 `tests/fixtures/market_data/db/generate_synthetic.py`, the Upbit segment
-from `tests/fixtures/market_data/upbit/generate_synthetic.py`, and the Bullet
-segments from `tests/fixtures/market_data/bullet/generate_synthetic.py`. A new recording
+from `tests/fixtures/market_data/upbit/generate_synthetic.py`, the Bullet
+segments from `tests/fixtures/market_data/bullet/generate_synthetic.py`, and
+the CryptoHFTData Parquet inputs from the in-test synthetic generator in
+`crates/market_data_backfill/src/bin/cryptohftdata_backfill/tests.rs`. A new recording
 from one of these venues goes through the generator (see its docstring);
 never check in the recording itself.
 
