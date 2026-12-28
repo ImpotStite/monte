@@ -3,10 +3,12 @@
   "instr_stats": {
     "OKX.BTCUSDTP": {
       "aggr_volume": 0.0,
+      "book_cross_volume": 0.004,
       "ending_mark_price": 79597.7184473806,
       "ending_position": -0.003000000000000001,
       "max_position": 0.0,
       "min_position": -0.005000000000000001,
+      "num_book_cross_fills": 8,
       "num_cancel_attempts": 242,
       "num_cancel_rejects": 0,
       "num_cancel_successes": 233,

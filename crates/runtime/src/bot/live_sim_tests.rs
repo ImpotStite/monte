@@ -1630,7 +1630,7 @@ fn kalshi_live_sim_parent_fill_before_amend_ack_leaves_no_phantom_order() {
 
 #[test]
 fn live_sim_config_accepts_level_queue_models_and_rejects_contradictions() {
-    // Valid risk_averse without exponent.
+    // Valid risk_averse without exponent, and no fills on book crosses.
     let _runtime = build_sim_runtime(
         lighter_runtime_config_json(),
         Some(
@@ -1639,7 +1639,8 @@ fn live_sim_config_accepts_level_queue_models_and_rejects_contradictions() {
                     "instrument": "LIGHTER.ETHUSDCP",
                     "alo_submit_latency_ms": 10, "non_alo_submit_latency_ms": 10,
                     "cancel_latency_ms": 10,
-                    "level_queue_model": {"type": "risk_averse"}
+                    "level_queue_model": {"type": "risk_averse"},
+                    "fill_on_book_cross": false
                 }]
             }"#,
         ),

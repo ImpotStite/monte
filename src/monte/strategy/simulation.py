@@ -33,6 +33,9 @@ class SimulatorConfig:
     # None keeps the simulator default, PowerQueue(). PendleFrontQueue() is for
     # PENDLELOB only.
     level_queue_model: LevelQueueModel | None = None
+    # Level venues only: whether a book message showing the other side at or
+    # through a resting order fills it before any trade reaches it.
+    fill_on_book_cross: bool = True
     # Lighter only: "premium" (default), "standard", or "plus". Sets the fee tier.
     account_type: Literal["premium", "standard", "plus"] | None = None
 
@@ -52,6 +55,9 @@ class SimulatorConfig:
                 f"RiskAverseQueue or PendleFrontQueue, not {self.level_queue_model!r}"
             )
 
+        if not isinstance(self.fill_on_book_cross, bool):
+            raise TypeError(f"{self.instrument}: fill_on_book_cross must be a bool")
+
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
             "instrument": self.instrument,
@@ -59,6 +65,8 @@ class SimulatorConfig:
         }
         if self.level_queue_model is not None:
             payload["level_queue_model"] = self.level_queue_model.to_dict()
+        if not self.fill_on_book_cross:
+            payload["fill_on_book_cross"] = False
         if self.order_entry_mode is not None:
             payload["order_entry_mode"] = self.order_entry_mode
         if self.account_type is not None:

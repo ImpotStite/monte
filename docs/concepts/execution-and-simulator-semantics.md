@@ -184,6 +184,7 @@ The other simulator settings are:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `level_queue_model` | `PowerQueue()` | On a level venue, how much of a level is ahead of a simulated order. `PowerQueue` and `RiskAverseQueue` join behind the quantity shown and split unexplained cancellations; see [Cancels](simulator-fill-model/level-venues.md#cancels). `PendleFrontQueue`, on PENDLELOB only, joins in front of it; see [Pendle LOB](simulator-fill-model/level-venues.md#pendle-lob-apy-keyed-levels). |
+| `fill_on_book_cross` | `True` | On a level venue, whether a book message showing the other side at or through a resting order fills it before any trade reaches it. See [Turning book cross fills off](simulator-fill-model/level-venues.md#turning-book-cross-fills-off). |
 | `account_type` | `"premium"` (Lighter only) | Sets the default fee tier. It does not change latency. |
 | `order_entry_mode` | `"single_key"` | Use `"split_maker_taker"` on Lighter Premium to simulate separate API keys. |
 

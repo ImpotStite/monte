@@ -3,10 +3,12 @@
   "instr_stats": {
     "BINANCE.BTCUSDTP": {
       "aggr_volume": 0.0,
+      "book_cross_volume": 0.0,
       "ending_mark_price": 81839.94826399749,
       "ending_position": 0.005,
       "max_position": 0.005,
       "min_position": -0.002,
+      "num_book_cross_fills": 0,
       "num_cancel_attempts": 871,
       "num_cancel_rejects": 0,
       "num_cancel_successes": 847,

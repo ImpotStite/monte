@@ -3,10 +3,12 @@
   "instr_stats": {
     "BINANCE.BTCUSDT": {
       "aggr_volume": 0.0,
+      "book_cross_volume": 0.0,
       "ending_mark_price": 80471.3923328916,
       "ending_position": 0.0030000000000000005,
       "max_position": 0.0030000000000000005,
       "min_position": 0.0,
+      "num_book_cross_fills": 0,
       "num_cancel_attempts": 262,
       "num_cancel_rejects": 0,
       "num_cancel_successes": 259,

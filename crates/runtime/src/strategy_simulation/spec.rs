@@ -1013,6 +1013,9 @@ struct RawSimulatorSpec {
     /// See `OrderBookExchangeSimulatorConfig::level_queue_model`.
     #[serde(default)]
     level_queue_model: LevelQueueModelSpec,
+    /// See `OrderBookExchangeSimulatorConfig::fill_on_book_cross`.
+    #[serde(default)]
+    fill_on_book_cross: Option<bool>,
     /// Lighter only: `"premium"` (default), `"standard"`, or `"plus"`.
     #[serde(default)]
     account_type: Option<AccountTypeSpec>,
@@ -1031,7 +1034,8 @@ impl TryFrom<RawSimulatorSpec> for SimulatorSpec {
         Ok(Self {
             instrument: raw.instrument,
             timing: OrderBookExchangeSimulatorConfig::with_latency_model(latency_model)
-                .with_level_queue_model(raw.level_queue_model.0),
+                .with_level_queue_model(raw.level_queue_model.0)
+                .with_fill_on_book_cross(raw.fill_on_book_cross.unwrap_or(true)),
             account_type: raw.account_type,
             order_entry_mode: raw.order_entry_mode,
             latency_trace: latency_trace.map(Arc::new),
@@ -1204,6 +1208,22 @@ pub(crate) fn build_order_rules(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn a_book_cross_fills_orders_unless_the_spec_says_not_to() {
+        for (field, expected) in [
+            ("", true),
+            (r#", "fill_on_book_cross": true"#, true),
+            (r#", "fill_on_book_cross": false"#, false),
+        ] {
+            let spec: SimulatorSpec = serde_json::from_str(&format!(
+                r#"{{"instrument": "BYBIT.BTCUSDTP", "latency_model": {{"type": "constant_receive",
+                "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}}{field}}}"#
+            ))
+            .unwrap();
+            assert_eq!(spec.timing.fill_on_book_cross, expected);
+        }
+    }
 
     /// From text, as a config is read: a parsed `Value` hides numbers that
     /// `arbitrary_precision` keeps from reading as an f64.

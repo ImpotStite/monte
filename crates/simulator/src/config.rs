@@ -150,6 +150,11 @@ pub struct OrderBookExchangeSimulatorConfig {
     /// What a level venue is assumed to hold ahead of a simulated resting
     /// order. A model that does not support the instrument is rejected.
     pub level_queue_model: LevelQueueModel,
+    /// On a plain level venue, whether a book message showing the other side at
+    /// or through a resting order of ours fills it before any trade reaches it.
+    /// True by default. False leaves the order waiting for a trade. CLMM pool orders
+    /// always fill from the pool's curve when a swap crosses them.
+    pub fill_on_book_cross: bool,
     /// The fees each fill pays.
     pub fees: FeeBps,
     /// On `PENDLELOB`, the market's annual taker fee rate. It replaces the
@@ -236,6 +241,7 @@ impl OrderBookExchangeSimulatorConfig {
         Self {
             latency_model,
             level_queue_model: LevelQueueModel::default(),
+            fill_on_book_cross: true,
             fees: FeeBps::ZERO,
             taker_fee_per_year_bps: None,
             split_maker_taker: false,
@@ -261,6 +267,11 @@ impl OrderBookExchangeSimulatorConfig {
 
     pub fn with_level_queue_model(mut self, model: LevelQueueModel) -> Self {
         self.level_queue_model = model;
+        self
+    }
+
+    pub fn with_fill_on_book_cross(mut self, fill: bool) -> Self {
+        self.fill_on_book_cross = fill;
         self
     }
 

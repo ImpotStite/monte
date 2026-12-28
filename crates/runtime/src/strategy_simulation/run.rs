@@ -719,6 +719,11 @@ fn summarize_case(
         .post_trade_sink
         .summary(&runner.engine, &ending_mark_prices)?;
     add_gas_to_summary(&mut summary, gas, runner.venue.gas(), &ending_mark_prices)?;
+    for (instrument, stats) in &mut summary.instr_stats {
+        let fills = runner.venue.book_cross_fills(instrument);
+        stats.num_book_cross_fills = fills.map(|fills| fills.count);
+        stats.book_cross_volume = fills.map(|fills| fills.quantity);
+    }
     #[cfg(feature = "profiling")]
     record_profile_counter(&mut profile.summary_generation, summary_start);
     Ok(summary)

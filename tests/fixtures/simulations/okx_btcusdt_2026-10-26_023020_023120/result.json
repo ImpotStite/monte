@@ -3,10 +3,12 @@
   "instr_stats": {
     "OKX.BTCUSDT": {
       "aggr_volume": 0.0,
+      "book_cross_volume": 0.012,
       "ending_mark_price": 79633.38793936875,
       "ending_position": -0.001,
       "max_position": 0.0,
       "min_position": -0.004,
+      "num_book_cross_fills": 18,
       "num_cancel_attempts": 53,
       "num_cancel_rejects": 0,
       "num_cancel_successes": 41,

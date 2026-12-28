@@ -3,10 +3,12 @@
   "instr_stats": {
     "HYPERLIQUID.MONUSDCP": {
       "aggr_volume": 0.0,
+      "book_cross_volume": 2000.0,
       "ending_mark_price": 0.007449,
       "ending_position": -2000.0,
       "max_position": 0.0,
       "min_position": -2000.0,
+      "num_book_cross_fills": 1,
       "num_cancel_attempts": 15,
       "num_cancel_rejects": 0,
       "num_cancel_successes": 15,
@@ -19,10 +21,12 @@
     },
     "LIGHTER.MONUSDCP": {
       "aggr_volume": 22000.0,
+      "book_cross_volume": 0.0,
       "ending_mark_price": 0.007449,
       "ending_position": 22000.0,
       "max_position": 22000.0,
       "min_position": 0.0,
+      "num_book_cross_fills": 0,
       "num_cancel_attempts": 0,
       "num_cancel_rejects": 0,
       "num_cancel_successes": 0,

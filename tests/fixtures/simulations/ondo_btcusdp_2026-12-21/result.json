@@ -3,10 +3,12 @@
   "instr_stats": {
     "ONDO.BTCUSDP": {
       "aggr_volume": 0.0,
+      "book_cross_volume": 0.010599999999999998,
       "ending_mark_price": 45527.65387666787,
       "ending_position": -0.0023999999999999994,
       "max_position": 0.002,
       "min_position": -0.0048,
+      "num_book_cross_fills": 13,
       "num_cancel_attempts": 193,
       "num_cancel_rejects": 0,
       "num_cancel_successes": 193,

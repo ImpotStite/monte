@@ -530,6 +530,7 @@ Each simulator stands in for the venue of one instrument:
 | `instrument` | required | The instrument whose orders it fills. |
 | `latency_model` | required | How long requests and responses take. See [Simulator Timing](#simulator-timing). |
 | `level_queue_model` | `{"type": "power"}` | Level venues only. How much of a price level is assumed to be ahead of your order: see below. |
+| `fill_on_book_cross` | `true` | Level venues only. Whether your resting order fills when the book shows the other side at or through its price, before any trade reaches it. See [Turning book cross fills off](../concepts/simulator-fill-model/level-venues.md#turning-book-cross-fills-off). |
 | `account_type` | `"premium"` | Lighter only: `"premium"`, `"standard"` or `"plus"`. Sets the default fees, not the latency. |
 | `order_entry_mode` | `"single_key"` | `"split_maker_taker"` simulates separate maker and taker keys, on Lighter Premium only. |
 
@@ -651,7 +652,11 @@ Each instrument in `instr_stats` has:
   `ending_mark_price`. Positions are never added across instruments, which can
   trade in different units.
 - **Fills:** `num_fills`, and `volume` in base units, split into `pass_volume`
-  (as maker) and `aggr_volume` (as taker).
+  (as maker) and `aggr_volume` (as taker). On a level venue,
+  `num_book_cross_fills` and `book_cross_volume` are the part that came from
+  [the book crossing an order](../concepts/simulator-fill-model/level-venues.md#turning-book-cross-fills-off)
+  before any trade reached it. Where the book leads its trades, they are an
+  upper bound on the fills no trade explains.
 - **Requests:** `num_submit_attempts`, `num_submit_successes` and
   `num_submit_rejects`, and the same three for cancels. A modify counts as one
   submit attempt and one cancel attempt.

@@ -298,9 +298,12 @@ impl OrderBookExchangeSimulator {
     /// move would have rested there to meet it, and fills.
     ///
     /// Pendle never matches two resting orders. Both wait for a taker, whose
-    /// fills are printed on chain, so its books fill nothing here.
+    /// fills are printed on chain, so its books fill nothing here. On a plain
+    /// level book the config can turn these fills off. A CLMM pool has no trade
+    /// fills, so the switch does not apply to its resting range orders.
     pub(super) fn fill_level_crosses(&mut self, timestamp: Timestamp) {
-        if matches!(self.queue_model, QueueModel::PendleLob(_))
+        if (!self.config.fill_on_book_cross && matches!(self.queue_model, QueueModel::Levels(_)))
+            || matches!(self.queue_model, QueueModel::PendleLob(_))
             || self.live_orders.is_empty()
             || self.level_book.crosses_itself()
         {
@@ -324,12 +327,13 @@ impl OrderBookExchangeSimulator {
                     else {
                         break;
                     };
-                    let filled = self.fill_simulated_order(
+                    let filled = self.fill_order(
                         timestamp,
                         &local_order_id,
                         fill_price,
                         available.min(remaining),
                         FillLiquidity::Passive,
+                        true,
                     );
                     if filled <= QTY_EPSILON {
                         break;

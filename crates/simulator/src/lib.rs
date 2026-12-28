@@ -29,8 +29,10 @@ pub use orders::{
 };
 pub use records::{SimulatedFillLogRecord, SimulatedOrderLogRecord};
 pub use reject_reason::RejectReason;
-pub use simulator::{OrderBookExchangeSimulator, QualifyingOrders, RewardRanges, RewardSample};
 pub use simulator::level_queue_probe::LevelQueueEstimate;
+pub use simulator::{
+    BookCrossFills, OrderBookExchangeSimulator, QualifyingOrders, RewardRanges, RewardSample,
+};
 pub use venue_time::{VenueTimeClock, supports_venue_time, venue_time_packets};
 
 #[cfg(test)]

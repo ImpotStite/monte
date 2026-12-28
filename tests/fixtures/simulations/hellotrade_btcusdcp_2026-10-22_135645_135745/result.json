@@ -3,10 +3,12 @@
   "instr_stats": {
     "HELLOTRADE.BTCUSDCP": {
       "aggr_volume": 0.0,
+      "book_cross_volume": 0.0,
       "ending_mark_price": 81667.48918487594,
       "ending_position": -0.0012300000000000002,
       "max_position": 0.0,
       "min_position": -0.0012300000000000002,
+      "num_book_cross_fills": 0,
       "num_cancel_attempts": 108,
       "num_cancel_rejects": 0,
       "num_cancel_successes": 107,

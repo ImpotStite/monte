@@ -211,7 +211,10 @@ class StrategySimulationTests(unittest.TestCase):
             for stats in instr_stats.values()
         )
         for stats in instr_stats.values():
-            self.assertEqual(set(stats), expected_stat_fields)
+            # Both on a level venue, neither elsewhere.
+            book_cross_fields = {"num_book_cross_fills", "book_cross_volume"}
+            self.assertIn(book_cross_fields & set(stats), (set(), book_cross_fields))
+            self.assertEqual(set(stats) - book_cross_fields, expected_stat_fields)
             self.assertGreaterEqual(
                 stats["num_submit_attempts"],
                 stats["num_submit_successes"] + stats["num_submit_rejects"],
@@ -378,6 +381,72 @@ class StrategySimulationTests(unittest.TestCase):
         for exponent in (0.0, -1.0, float("nan"), float("inf"), True):
             with self.assertRaisesRegex(ValueError, "cancel_ahead_exponent"):
                 PowerQueue(cancel_ahead_exponent=exponent)
+
+    def test_book_cross_fills_can_be_turned_off(self) -> None:
+        """Fills from the book moving through our quotes, with no trade, are
+        counted in the summary, and gone with the setting off, alone and in a
+        batch."""
+        traded = "BYBIT.BTCUSDTP"
+        on = SimulatorConfig(traded, receive_latency(50))
+        off = replace(on, fill_on_book_cross=False)
+        self.assertNotIn("fill_on_book_cross", on.to_dict())
+        self.assertIs(off.to_dict()["fill_on_book_cross"], False)
+        with self.assertRaisesRegex(TypeError, "fill_on_book_cross must be a bool"):
+            replace(on, fill_on_book_cross=0)  # type: ignore[arg-type]
+
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        fixture = self.FIXTURES / "simulations/bybit_btcusdtp_2026-10-26_023020_023120"
+        window = json.loads((fixture / "simulation.json").read_text())
+        midpoint = Midpoint(traded)
+        strategy = Strategy(
+            actors=[
+                Quoter(
+                    valuation=midpoint,
+                    instrument=traded,
+                    quantity=0.01,
+                    iterations_widen=5,
+                    iterations_max=10,
+                    baseline_edge_bps=0,
+                    prop_skew_entry=0,
+                    prop_skew_exit=0,
+                    prop_maintain=0,
+                )
+            ],
+            pnl_mark_signal=midpoint,
+            pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1000},
+        )
+        with TemporaryDirectory() as tmp:
+            batch = StrategySimulationBatch(
+                cases=[
+                    SimulationCase(
+                        name, strategy, SimulationOutput(Path(tmp, name)), simulator=simulator
+                    )
+                    for name, simulator in (("on", on), ("off", off))
+                ],
+                market_data_root=self.FIXTURES / "market_data",
+                start_ns=window["start_ns"],
+                end_ns=window["end_ns"],
+                simulator=on,
+                instruments=[traded],
+                tick_sizes=window["tick_sizes"],
+                config_json=Path(tmp, "simulation.json"),
+            )
+            strategies = batch.run(self.REPO_ROOT, cargo=cargo).summary["strategies"]
+            alone = replace(
+                batch, cases=batch.cases[1:], config_json=Path(tmp, "alone.json")
+            ).run(self.REPO_ROOT, cargo=cargo)
+        self.assertEqual(alone.summary, strategies["off"])
+        crossed, traded_only = (
+            strategies[name]["instr_stats"][traded] for name in ("on", "off")
+        )
+        self.assertGreater(crossed["num_book_cross_fills"], 0)
+        self.assertLess(crossed["num_book_cross_fills"], crossed["num_fills"])
+        self.assertLess(crossed["book_cross_volume"], crossed["volume"])
+        self.assertGreater(traded_only["num_fills"], 0)
+        self.assertEqual(traded_only["num_book_cross_fills"], 0)
+        self.assertEqual(traded_only["book_cross_volume"], 0)
 
     def test_level_queue_models_change_when_a_quote_fills(self) -> None:
         """The more cancels a model takes from ahead of our quotes, the sooner

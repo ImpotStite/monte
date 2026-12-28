@@ -3,10 +3,12 @@
   "instr_stats": {
     "BITGET.BTCUSDTP": {
       "aggr_volume": 0.0,
+      "book_cross_volume": 0.0076,
       "ending_mark_price": 47560.77486990029,
       "ending_position": -0.002,
       "max_position": 0.0,
       "min_position": -0.0030000000000000005,
+      "num_book_cross_fills": 12,
       "num_cancel_attempts": 52,
       "num_cancel_rejects": 0,
       "num_cancel_successes": 33,

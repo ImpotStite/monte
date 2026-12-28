@@ -3,10 +3,12 @@
   "instr_stats": {
     "COINBASE.BTCUSD": {
       "aggr_volume": 0.0,
+      "book_cross_volume": 0.013314610000000004,
       "ending_mark_price": 79517.35983061946,
       "ending_position": 0.00131461,
       "max_position": 0.00331461,
       "min_position": -0.002,
+      "num_book_cross_fills": 14,
       "num_cancel_attempts": 61,
       "num_cancel_rejects": 0,
       "num_cancel_successes": 60,

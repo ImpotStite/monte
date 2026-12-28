@@ -75,6 +75,13 @@ pub(crate) fn missing_books(engine: &StrategyEngine) -> BTreeMap<InstrumentId, M
 pub(crate) struct InstrumentStats {
     pub(crate) ending_position: f64,
     pub(crate) num_fills: usize,
+    /// On a level venue, the fills and volume from book messages crossing our
+    /// orders before any trade reached them. A trade can still print later
+    /// where the book leads its trades.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) num_book_cross_fills: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) book_cross_volume: Option<f64>,
     pub(crate) volume: f64,
     pub(crate) pass_volume: f64,
     pub(crate) aggr_volume: f64,
@@ -246,6 +253,8 @@ fn finish_summary(
             InstrumentStats {
                 ending_position,
                 num_fills: builder.num_fills,
+                num_book_cross_fills: None,
+                book_cross_volume: None,
                 volume: builder.volume,
                 pass_volume: builder.pass_volume,
                 aggr_volume: builder.aggr_volume,

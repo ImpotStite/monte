@@ -3,10 +3,12 @@
   "instr_stats": {
     "HYPERLIQUID.BTCUSDCP": {
       "aggr_volume": 0.0,
+      "book_cross_volume": 0.005,
       "ending_mark_price": 79587.10024476559,
       "ending_position": -0.001,
       "max_position": 0.0,
       "min_position": -0.005,
+      "num_book_cross_fills": 5,
       "num_cancel_attempts": 82,
       "num_cancel_rejects": 0,
       "num_cancel_successes": 77,

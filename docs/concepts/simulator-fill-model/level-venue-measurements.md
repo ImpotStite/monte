@@ -325,6 +325,19 @@ cancel risk came from the busiest hour, 14:00 UTC.
   or delay, and does not document its same-price queue priority rule. The
   simulator assumes FIFO and does not model maker priority separately; see
   [Bullet Market Data](../../venues/market-data/bullet.md#simulation).
+- **Most of a Quoter's fills are book crosses.** We quoted one level a side,
+  0.6 bps from the midpoint with 50 ms delays, on Bullet's public archive for
+  2026-12-15 and 2026-12-23. In BTC, ETH and SOL, 94–96% of the fills came from
+  [the book crossing a quote](level-venues.md#book-messages-that-cross-our-orders)
+  with no trade printed. On SOL on 2026-12-15 the Quoter filled $11.5M in a
+  market that traded $4.4M. With `fill_on_book_cross=False` it filled $0.36M.
+  - **What real orders did:** over the same days we took every level the other
+    side had reached or passed by the end of a 100 ms update. A trade had
+    printed at 1–4% of them. Their owners may have canceled in time where a
+    slower Quoter would not, so this does not say how often ours would fill.
+  - **Lighter's rule would not help much.** Sparing orders with a cancel in
+    flight removed 1–2% of the fills on 2026-12-15, because updates 100 ms
+    apart usually cross a quote before the strategy tries to move it.
 
 ### Bitget (spot and perpetual)
 

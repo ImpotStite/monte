@@ -3,10 +3,12 @@
   "instr_stats": {
     "KRAKEN.BTCUSDP": {
       "aggr_volume": 0.0,
+      "book_cross_volume": 0.013000000000000005,
       "ending_mark_price": 46612.2962962963,
       "ending_position": 0.001,
       "max_position": 0.001,
       "min_position": -0.004,
+      "num_book_cross_fills": 13,
       "num_cancel_attempts": 36,
       "num_cancel_rejects": 0,
       "num_cancel_successes": 18,
