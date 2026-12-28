@@ -2402,6 +2402,10 @@ fn order_manager_from_options(options: &RuntimeBuildOptions) -> OrderManager {
 fn actor_order_event_kind(event: &OrderEvent) -> ActorOrderEventKind {
     match event {
         OrderEvent::Accepted { .. } => ActorOrderEventKind::Accepted,
+        OrderEvent::Rejected {
+            reason: monte_execution::RejectReason::OrderNotLive(_),
+            ..
+        } => ActorOrderEventKind::ModifyParentNotLive,
         OrderEvent::Rejected { reason, .. } => ActorOrderEventKind::Rejected {
             reason: reason.to_string(),
         },

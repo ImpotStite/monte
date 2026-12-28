@@ -994,6 +994,39 @@ fn blocked_modifies_requote_after_reference_recovers() {
 }
 
 #[test]
+fn a_modify_refused_as_not_live_waits_for_the_next_input() {
+    // The answers for a modify's two orders can arrive in separate polls.
+    for poll_size in [1, 2] {
+        let mut engine = resting_reference_engine("modify");
+        let modifies = move_reference_engine_fair(&mut engine, 5, 102.).order_requests;
+        assert_eq!(modifies.len(), 2);
+        for request in &modifies {
+            let OrderRequest::Replace(replace) = request else {
+                panic!("{request:?}")
+            };
+            let reason = RejectReason::OrderNotLive("not sent yet".into());
+            let events = replace.replacement().rejected(6, reason, None);
+            for poll in events.chunks(poll_size) {
+                for cycle in engine.on_order_events(poll.to_vec()).unwrap() {
+                    assert!(
+                        cycle.order_requests.is_empty(),
+                        "poll size {poll_size}: {:?}",
+                        cycle.order_requests
+                    );
+                }
+            }
+        }
+        let next = move_reference_engine_fair(&mut engine, 7, 102.).order_requests;
+        assert!(next.is_empty(), "nothing changed: {next:?}");
+        let next = move_reference_engine_fair(&mut engine, 8, 102.5).order_requests;
+        assert!(
+            next.len() == 2 && next.iter().all(|r| matches!(r, OrderRequest::Replace(_))),
+            "{next:?}"
+        );
+    }
+}
+
+#[test]
 fn recovered_reference_requotes_each_side_after_its_cancel_ack() {
     for mode in ["modify", "cancel_and_submit"] {
         for rollback in [false, true] {

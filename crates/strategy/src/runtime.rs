@@ -3,8 +3,9 @@ use crate::{
     SubmitRejectPolicyConfig,
 };
 use monte_actors::{
-    Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, InFlightIoc, ModifyGroup, OrderIntent,
-    OrderSizeRules, QuoterPriceChangeMode, RestingOrder, StrategyMode, preferred_resting_order,
+    Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, InFlightIoc,
+    ModifyGroup, OrderIntent, OrderSizeRules, QuoterPriceChangeMode, RestingOrder, StrategyMode,
+    preferred_resting_order,
 };
 use monte_config::{
     ActorConfig, ActorFields, GlobalPositionProjectorConfig, IterationConfig, PnlMonitorParams,
@@ -933,13 +934,7 @@ impl StrategyRuntime {
                     // pending. Recheck both an absent quote and a surviving
                     // one, including after a retry or a collar-blocked modify.
                     || (slot.order_reference_price.is_some()
-                        && owned.iter().any(|event| {
-                            matches!(
-                                event.event,
-                                ActorOrderEventKind::CancelAccepted
-                                    | ActorOrderEventKind::CancelRejected { .. }
-                            )
-                        }))
+                        && cancel_answer_needs_recheck(&owned, &slot.resting_orders))
                     || owned
                         .iter()
                         .any(|event| event.event == ActorOrderEventKind::ModifyOvertaken)
@@ -1428,6 +1423,25 @@ fn starting_positions(
         }
     }
     Ok(options.starting_positions.clone())
+}
+
+/// Whether a cancel answer leaves a side to decide again. A modify answers
+/// for its parent too, and rechecking after some of those would resend a
+/// refused modify at once, over and over, until the reject limit stops the
+/// strategy. So this leaves out a side whose modify was refused because its
+/// parent is not live, and a parent whose new order is still unanswered.
+fn cancel_answer_needs_recheck(events: &[&ActorOrderEvent], orders: &[RestingOrder]) -> bool {
+    events.iter().any(|answer| {
+        matches!(
+            answer.event,
+            ActorOrderEventKind::CancelAccepted | ActorOrderEventKind::CancelRejected { .. }
+        ) && !events.iter().any(|event| {
+            event.side == answer.side && event.event == ActorOrderEventKind::ModifyParentNotLive
+        }) && !orders.iter().any(|order| {
+            order.status == ActorOrderStatus::PendingSubmit
+                && order.parent_internal_order_id.as_ref() == Some(&answer.internal_order_id)
+        })
+    })
 }
 
 fn build_actor_slot(

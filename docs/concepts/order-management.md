@@ -349,6 +349,9 @@ How the rules relate:
 - **`ReplacedOrderGone` and `OrderNotLive`** skip both cooldowns. A modify
   can receive either when its parent has already left the book or has yet
   to reach the venue. Both count toward the run of 50 expected rejects.
+  An `OrderNotLive` refusal alone does not make the Actor send the modify
+  again. The Actor rechecks its quotes on its next input, such as a
+  fair-value change or an answer to another of its orders.
 - **`Reconnecting`** means the venue worker refused a new request locally
   during connection recovery. These submit rejects trigger both cooldowns
   and neither advance nor clear either stop counter. Once recovery succeeds

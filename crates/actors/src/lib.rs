@@ -234,6 +234,9 @@ pub enum ActorOrderEventKind {
     Rejected {
         reason: String,
     },
+    /// A modify was refused because its parent is not live on the venue. No
+    /// cooldown holds back the next one, unlike after other rejects.
+    ModifyParentNotLive,
     CancelAccepted,
     CancelRejected {
         reason: String,
