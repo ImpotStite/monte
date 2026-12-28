@@ -1,4 +1,5 @@
 use crate::{ActorSlot, MarketDataEngine, price_collar::valid_reference};
+use monte_actors::usable_edge_bps;
 use monte_core::SignalId;
 use monte_signals::{SignalNotification, SignalSnapshot, SignalUpdate};
 use std::borrow::Cow;
@@ -15,6 +16,9 @@ pub struct ValuationBatch {
     values: Vec<Valuation>,
     // Positions in values, once per distinct order reference in this graph.
     order_references: Vec<usize>,
+    // Once per distinct edge Signal. Unlike `values`, captured after the
+    // end-of-packet decision, which has already acted on earlier changes.
+    edges: Vec<Valuation>,
 }
 
 #[derive(Clone)]
@@ -43,6 +47,7 @@ impl ValuationBatch {
             slots: slots.into(),
             values,
             order_references: Vec::new(),
+            edges: Vec::new(),
         }
     }
 
@@ -51,6 +56,11 @@ impl ValuationBatch {
         actors: impl Iterator<Item = &'a ActorSlot> + Clone,
     ) -> Self {
         let mut batch = Self::new(data, actors.clone().flat_map(ActorSlot::valuations));
+        batch.edges = Self::new(
+            data,
+            actors.clone().filter_map(|actor| actor.edge_signal.as_ref()),
+        )
+        .values;
         for id in actors.filter_map(|actor| actor.order_reference_price.as_ref()) {
             if let Some(index) = data.signal_index(id) {
                 batch.order_references.push(batch.slots[index]);
@@ -83,7 +93,32 @@ impl ValuationBatch {
     }
 
     pub fn capture(&mut self, data: &MarketDataEngine) {
-        for value in &mut self.values {
+        Self::capture_values(&mut self.values, data);
+    }
+
+    /// Call after the end-of-packet decision and before any cleanup,
+    /// including `on_time_clock_cleanup`.
+    pub fn capture_edges(&mut self, data: &MarketDataEngine) {
+        Self::capture_values(&mut self.edges, data);
+    }
+
+    /// Edge Signals whose usable value cleanup changed. The next packet starts
+    /// from the new value, so it would not notice the change itself.
+    pub fn changed_edges<'a>(
+        &'a self,
+        data: &'a MarketDataEngine,
+    ) -> impl Iterator<Item = &'a SignalId> {
+        self.edges
+            .iter()
+            .filter(|edge| {
+                let after = data.signal_snapshot_by_index(edge.index);
+                usable_edge_bps(&edge.before) != after.and_then(usable_edge_bps)
+            })
+            .map(|edge| &data.signal_graph.topological_order()[edge.index])
+    }
+
+    fn capture_values(values: &mut [Valuation], data: &MarketDataEngine) {
+        for value in values {
             let snapshot = data
                 .signal_snapshot_by_index(value.index)
                 .expect("valuation index");

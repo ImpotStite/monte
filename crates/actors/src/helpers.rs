@@ -14,7 +14,7 @@ pub(crate) struct EdgePair {
 }
 
 /// One position's contribution to each side's edge, as a proportion of the
-/// baseline edge.
+/// unskewed edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SkewTerm {
     buy: f64,
@@ -81,11 +81,12 @@ fn skew_term(
     }
 }
 
-/// Each side's edge: the baseline, skewed by the instrument position and,
+/// Each side's edge: the current edge, skewed by the instrument position and,
 /// with a global position projector, by the global position. The two terms
 /// are independent, so their entry sides can differ.
 pub(crate) fn skewed_edges(
     params: &ActorParams,
+    unskewed_edge_bps: f64,
     position: f64,
     global_position: Option<f64>,
 ) -> EdgePair {
@@ -107,9 +108,9 @@ pub(crate) fn skewed_edges(
     });
 
     EdgePair {
-        buy_edge_bps: params.baseline_edge_bps
+        buy_edge_bps: unskewed_edge_bps
             * (1.0 + local.buy + global.map_or(0.0, |global| global.buy)),
-        sell_edge_bps: params.baseline_edge_bps
+        sell_edge_bps: unskewed_edge_bps
             * (1.0 + local.sell + global.map_or(0.0, |global| global.sell)),
     }
 }

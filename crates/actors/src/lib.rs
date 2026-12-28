@@ -24,6 +24,15 @@ pub enum ActorOrderStatus {
     Expired,
 }
 
+/// The edge an Actor can price from, in basis points: `None` while the Signal
+/// is invalid, not finite or negative.
+pub fn usable_edge_bps(snapshot: &SignalSnapshot) -> Option<f64> {
+    snapshot
+        .value
+        .as_f64()
+        .filter(|value| snapshot.is_valid && value.is_finite() && *value >= 0.0)
+}
+
 /// The order an actor treats as its resting order on `side`: a live or
 /// pending-submit order first, then one pending cancel, then any other.
 pub fn preferred_resting_order(
@@ -127,6 +136,10 @@ pub struct ActorContext<'a> {
     pub bid_fair_value: Option<SignalSnapshot>,
     /// The Quoter's `ask_valuation`, if it has one; see `bid_fair_value`.
     pub ask_fair_value: Option<SignalSnapshot>,
+    /// The edge per side in basis points, before position skew, if the
+    /// Actor's `baseline_edge_bps` is a Signal rather than a number. While it
+    /// is invalid or negative, the Actor does not trade.
+    pub edge_signal: Option<SignalSnapshot>,
     pub book: Cow<'a, BookEvent>,
     pub tick_size: f64,
     /// The venue's size rules, which a reducing order is sized by.
@@ -161,6 +174,13 @@ impl ActorContext<'_> {
             return None;
         }
         self.fair_value.value.as_f64()
+    }
+
+    /// The `edge_signal`'s value. `None` while it is invalid, not finite or
+    /// negative, or if the Actor has none. A negative edge would bid above
+    /// fair value and offer below it.
+    pub fn edge_signal_number(&self) -> Option<f64> {
+        self.edge_signal.as_ref().and_then(usable_edge_bps)
     }
 
     /// The value one side is priced against: its own valuation where the
@@ -328,7 +348,9 @@ pub struct ActorParams {
     /// Where the instrument position, counted in iterations (`|position| /
     /// quantity`), stops the entry side and, for a Quoter, widens it.
     pub limits: IterationLimits,
-    pub baseline_edge_bps: f64,
+    /// The edge per side before position skew, or `None` when a Signal gives
+    /// it; see [`ActorContext::edge_signal`].
+    pub baseline_edge_bps: Option<f64>,
     pub prop_skew_entry: f64,
     pub prop_skew_exit: f64,
     pub global_skew: Option<GlobalSkewParams>,
@@ -410,12 +432,19 @@ pub struct GlobalSkewParams {
 }
 
 impl ActorParams {
+    /// The edge before position skew: the configured number, or the Signal's
+    /// value. `None` while that Signal is unusable, which stops trading just
+    /// like an invalid valuation.
+    fn unskewed_edge_bps(&self, ctx: &ActorContext) -> Option<f64> {
+        self.baseline_edge_bps.or_else(|| ctx.edge_signal_number())
+    }
+
     pub fn new(
         id: impl Into<ActorId>,
         instrument: impl Into<InstrumentId>,
         quantity: f64,
         limits: IterationLimits,
-        baseline_edge_bps: f64,
+        baseline_edge_bps: impl Into<Option<f64>>,
         prop_skew_entry: f64,
         prop_skew_exit: f64,
     ) -> Self {
@@ -424,7 +453,7 @@ impl ActorParams {
             instrument: instrument.into(),
             quantity,
             limits,
-            baseline_edge_bps,
+            baseline_edge_bps: baseline_edge_bps.into(),
             prop_skew_entry,
             prop_skew_exit,
             global_skew: None,
@@ -455,7 +484,8 @@ mod tests {
 
     /// (buy edge, sell edge) in bps, rounded to stay clear of float noise.
     fn edges(params: &ActorParams, position: f64, global_position: Option<f64>) -> (f64, f64) {
-        let edges = skewed_edges(params, position, global_position);
+        let baseline = params.baseline_edge_bps.unwrap();
+        let edges = skewed_edges(params, baseline, position, global_position);
         let round = |edge: f64| (edge * 1e9).round() / 1e9;
         (round(edges.buy_edge_bps), round(edges.sell_edge_bps))
     }
@@ -636,6 +666,96 @@ mod tests {
         orders.pop();
         orders[1].status = ActorOrderStatus::PendingCancel;
         assert!(hold(rules, &orders).is_none());
+    }
+
+    #[test]
+    fn edge_signal_is_skewed_and_sets_the_zero_edge_band() {
+        let mut params = sample_actor_params("Quoter:q1");
+        params.baseline_edge_bps = None;
+        let quoter = Quoter::new(params.clone(), 0.5);
+        let mut context = ctx(50_000.0, StrategyMode::Normal, true, vec![]);
+        for (value, bid, ask) in [
+            (2.0, 99.97, 100.02),
+            (4.0, 99.94, 100.03),
+            (8.0, 99.88, 100.06),
+        ] {
+            context.edge_signal = Some(SignalSnapshot {
+                value: SignalValue::Number(value),
+                is_valid: true,
+            });
+            assert_eq!(
+                quoter.on_signal_update(&context),
+                vec![submit_limit(Side::Buy, bid), submit_limit(Side::Sell, ask)]
+            );
+        }
+
+        // A negative edge would quote through fair value, so it pulls quotes.
+        context.edge_signal.as_mut().unwrap().value = SignalValue::Number(-1.0);
+        assert!(matches!(
+            quoter.on_signal_update(&context).as_slice(),
+            [OrderIntent::CancelAllForActor { .. }]
+        ));
+        context.edge_signal.as_mut().unwrap().value = SignalValue::Number(8.0);
+
+        // With zero exit edge, both boundaries use the Signal's 8 bps.
+        // Orders 3 bps either side of fair would move with a 2 bps scale.
+        params.prop_skew_exit = 1.0;
+        context.instrument_position = 100_000.0;
+        let quoter = Quoter::with_price_change_mode_prop_improve_and_post_only(
+            params,
+            0.5,
+            0.5,
+            QuoterPriceChangeMode::CancelAndSubmit,
+            false,
+        );
+        for price in [99.97, 100.03] {
+            context.resting_orders = Cow::Owned(vec![resting_order(Side::Sell, price, 1000.0)]);
+            assert!(quoter.on_signal_update(&context).is_empty());
+        }
+        context.resting_orders = Cow::Owned(vec![
+            resting_order(Side::Sell, 100.03, 1000.0),
+            resting_order(Side::Sell, 100.04, 1000.0),
+        ]);
+        assert!(
+            quoter
+                .with_levels(2, Some(0.01))
+                .on_signal_update(&context)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn aggressor_requires_a_valid_finite_edge_even_when_the_book_crosses() {
+        let mut params = sample_actor_params("Aggressor:a1");
+        params.limits = IterationLimits::aggressor(100.0);
+        params.baseline_edge_bps = None;
+        let actor = Aggressor::new(params);
+        let mut context = ctx(0.0, StrategyMode::Normal, true, vec![]);
+        context.fair_value.value = SignalValue::Number(102.0);
+        for (value, is_valid) in [
+            (3.0, false),
+            (f64::NAN, true),
+            (f64::INFINITY, true),
+            (f64::NEG_INFINITY, true),
+            (-1.0, true),
+        ] {
+            context.edge_signal = Some(SignalSnapshot {
+                value: SignalValue::Number(value),
+                is_valid,
+            });
+            assert!(actor.on_signal_update(&context).is_empty());
+        }
+        context.edge_signal = Some(SignalSnapshot {
+            value: SignalValue::Number(4.0),
+            is_valid: true,
+        });
+        assert!(matches!(
+            actor.on_signal_update(&context).as_slice(),
+            [OrderIntent::SubmitIoc {
+                limit_price: 101.95,
+                ..
+            }]
+        ));
     }
 
     #[test]
@@ -1640,7 +1760,7 @@ mod tests {
             (SubmitThenCancel, 2),
         ] {
             let mut params = sample_actor_params("Quoter:q1");
-            params.baseline_edge_bps = 10.0;
+            params.baseline_edge_bps = Some(10.0);
             let tick_size = 1e-10;
             let quoter = Quoter::with_price_change_mode(params, 0.1, mode)
                 .with_levels(num_levels, Some(tick_size));
@@ -1665,7 +1785,7 @@ mod tests {
     #[test]
     fn quoter_modify_mode_preserves_a_one_tick_reprice_on_small_prices() {
         let mut params = sample_actor_params("Quoter:q1");
-        params.baseline_edge_bps = 1.0;
+        params.baseline_edge_bps = Some(1.0);
         let quoter = Quoter::with_price_change_mode(params, 0.0, QuoterPriceChangeMode::Modify);
         let mut context = ctx(
             0.0,
@@ -1698,7 +1818,7 @@ mod tests {
     #[test]
     fn quoter_modify_mode_skips_noop_same_quote_reprice() {
         let mut params = sample_actor_params("Quoter:q1");
-        params.baseline_edge_bps = 1.0;
+        params.baseline_edge_bps = Some(1.0);
         let quoter = Quoter::with_price_change_mode(
             params,
             0.0, // cancel_outward_edge_bps == submit_edge_bps == 1.0 bps
@@ -1819,7 +1939,7 @@ mod tests {
         // fair value a few ULPs below a tick up onto the resting tick.
         for mode in modes {
             let mut params = sample_actor_params("Quoter:q1");
-            params.baseline_edge_bps = 0.0;
+            params.baseline_edge_bps = Some(0.0);
             let quoter = Quoter::with_price_change_mode(params, 0.0, mode);
             let mut context = ctx(
                 0.0,
@@ -1842,7 +1962,7 @@ mod tests {
         // edge_bps(100.03, 100.0) = 2.99999999999967 < 3.0.
         for mode in modes {
             let mut params = sample_actor_params("Quoter:q1");
-            params.baseline_edge_bps = 3.0;
+            params.baseline_edge_bps = Some(3.0);
             let quoter = Quoter::with_price_change_mode(params, 0.0, mode);
             let mut context = ctx(
                 0.0,
@@ -1874,7 +1994,7 @@ mod tests {
             QuoterPriceChangeMode::CancelAndSubmit,
         ] {
             let mut params = sample_actor_params("Quoter:q1");
-            params.baseline_edge_bps = 3.0;
+            params.baseline_edge_bps = Some(3.0);
             let quoter = Quoter::with_price_change_mode_prop_improve_and_post_only(
                 params, 0.0, 0.0, mode, true,
             );
@@ -2612,7 +2732,7 @@ mod tests {
 
         // Near-zero positive float residue (e.g. +1e-15) must also use the
         // baseline_edge_bps band width rather than collapsing to ~1e-15 bps.
-        let (outward, inward) = zero_quoter.maintain_band_bps(1e-15);
+        let (outward, inward) = zero_quoter.maintain_band_bps(1e-15, 2.0);
         assert!(
             outward < -0.99 && inward > 0.99,
             "expected non-collapsed band around 1e-15, got ({outward}, {inward})"
@@ -2646,7 +2766,7 @@ mod tests {
         // 1 bp off 100.0 is 99.99 / 100.01; float error must snap onto 99.99 / 100.01
         // rather than rounding a full tick away to 99.98 / 100.02.
         let mut params = sample_actor_params("Quoter:q1");
-        params.baseline_edge_bps = 1.0;
+        params.baseline_edge_bps = Some(1.0);
         let quoter = Quoter::new(params, 0.5);
         assert_eq!(
             quoter.on_signal_update(&ctx(0.0, StrategyMode::Normal, true, vec![])),
@@ -2658,7 +2778,7 @@ mod tests {
 
         // A buy price <= 0.0 (e.g. edge >= 10_000 bps) must not submit and must cancel resting.
         let mut huge_edge = sample_actor_params("Quoter:q1");
-        huge_edge.baseline_edge_bps = 10_000.0;
+        huge_edge.baseline_edge_bps = Some(10_000.0);
         let huge_edge_quoter = Quoter::new(huge_edge, 0.5);
         let resting_buy = RestingOrder {
             internal_order_id: InternalOrderId::from("buy-1"),
@@ -3269,6 +3389,7 @@ mod tests {
             },
             bid_fair_value: None,
             ask_fair_value: None,
+            edge_signal: None,
             book: Cow::Owned(BookEvent::new(
                 "KURU1.MONUSDC",
                 vec![BookLevel::new(99.0, 1000.0)],

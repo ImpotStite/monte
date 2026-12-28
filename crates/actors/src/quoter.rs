@@ -137,6 +137,7 @@ impl Actor for Quoter {
         {
             return None;
         }
+        let baseline = self.params.baseline_edge_bps?;
         let grid = self.level_spacing.unwrap_or(tick);
         if !(grid > 0.0 && grid.is_finite()) {
             return None;
@@ -155,7 +156,7 @@ impl Actor for Quoter {
                 return None;
             }
         }
-        let edges = skewed_edges(&self.params, position, None);
+        let edges = skewed_edges(&self.params, baseline, position, None);
         let sides = [
             (Side::Buy, bid, edges.buy_edge_bps),
             (Side::Sell, ask, edges.sell_edge_bps),
@@ -189,7 +190,7 @@ impl Actor for Quoter {
                     Side::Sell => round_up_to_tick(value * (1.0 + edge / 10_000.0), grid),
                 };
                 let current = edge_bps(side, price, value);
-                let (outward, inward) = self.maintain_band_bps(edge);
+                let (outward, inward) = self.maintain_band_bps(edge, baseline);
                 self.can_rest_at(desired)
                     && desired.is_finite()
                     && tradable(self.params.quantity, desired, &rules) > 0.0
@@ -231,9 +232,17 @@ impl Actor for Quoter {
         }
 
         let mut intents = Vec::new();
-        let edges = skewed_edges(&self.params, ctx.instrument_position, ctx.global_position);
-        self.quote_side(ctx, Side::Buy, edges.buy_edge_bps, &mut intents);
-        self.quote_side(ctx, Side::Sell, edges.sell_edge_bps, &mut intents);
+        let Some(edge) = self.params.unskewed_edge_bps(ctx) else {
+            return self.cancel_all();
+        };
+        let edges = skewed_edges(
+            &self.params,
+            edge,
+            ctx.instrument_position,
+            ctx.global_position,
+        );
+        self.quote_side(ctx, Side::Buy, edges.buy_edge_bps, edge, &mut intents);
+        self.quote_side(ctx, Side::Sell, edges.sell_edge_bps, edge, &mut intents);
         intents
     }
 
@@ -317,6 +326,7 @@ impl Quoter {
         ctx: &ActorContext,
         side: Side,
         edge_bps: f64,
+        unskewed_edge_bps: f64,
         intents: &mut Vec<OrderIntent>,
     ) {
         let fair_value = match ctx.side_fair_value_number(side) {
@@ -326,12 +336,13 @@ impl Quoter {
                 return;
             }
         };
+        let band = self.maintain_band_bps(edge_bps, unskewed_edge_bps);
         let raw_price = match side {
             Side::Buy => fair_value * (1.0 - edge_bps / 10_000.0),
             Side::Sell => fair_value * (1.0 + edge_bps / 10_000.0),
         };
         if self.num_levels > 1 {
-            self.sync_levels(ctx, side, raw_price, edge_bps, intents);
+            self.sync_levels(ctx, side, raw_price, band, intents);
             return;
         }
         let price = match side {
@@ -353,7 +364,7 @@ impl Quoter {
             price,
             &ctx.order_rules,
         );
-        self.sync_limit_side(ctx, side, price, quantity, edge_bps, intents);
+        self.sync_limit_side(ctx, side, price, quantity, band, intents);
     }
 
     fn cancel_all(&self) -> Vec<OrderIntent> {
@@ -369,7 +380,7 @@ impl Quoter {
         side: Side,
         desired_price: f64,
         desired_quantity: f64,
-        submit_edge_bps: f64,
+        band: (f64, f64),
         intents: &mut Vec<OrderIntent>,
     ) {
         if desired_quantity <= 0.0 {
@@ -429,8 +440,7 @@ impl Quoter {
         };
 
         let resting_edge_bps = edge_bps(side, resting.price, fair_value);
-        let (cancel_outward_edge_bps, cancel_inward_edge_bps) =
-            self.maintain_band_bps(submit_edge_bps);
+        let (cancel_outward_edge_bps, cancel_inward_edge_bps) = band;
         if resting_edge_bps < cancel_outward_edge_bps
             || (resting_edge_bps > cancel_inward_edge_bps
                 && improves_quote(side, resting.price, desired_price))
@@ -450,9 +460,13 @@ impl Quoter {
     /// `(cancel_outward_edge_bps, cancel_inward_edge_bps)` around
     /// `submit_edge_bps`. For positive edges, the band scales with
     /// `submit_edge_bps`; for zero, near-zero float residue, or negative edges
-    /// (aggressive exit skew), the band width scales with `baseline_edge_bps`
+    /// (aggressive exit skew), the band width scales with the current unskewed edge
     /// so it never inverts or collapses to zero.
-    pub(super) fn maintain_band_bps(&self, submit_edge_bps: f64) -> (f64, f64) {
+    pub(super) fn maintain_band_bps(
+        &self,
+        submit_edge_bps: f64,
+        unskewed_edge_bps: f64,
+    ) -> (f64, f64) {
         const ZERO_EDGE_EPSILON: f64 = 1e-9;
         if submit_edge_bps > ZERO_EDGE_EPSILON {
             (
@@ -460,7 +474,7 @@ impl Quoter {
                 submit_edge_bps * (1.0 + self.prop_improve),
             )
         } else {
-            let scale = self.params.baseline_edge_bps.abs();
+            let scale = unskewed_edge_bps.abs();
             (
                 submit_edge_bps - scale * self.prop_maintain,
                 submit_edge_bps + scale * self.prop_improve,

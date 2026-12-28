@@ -1409,6 +1409,7 @@ impl MultiSimulationReplayHandler {
             // A tail can change or invalidate the mark. Never reuse the pre-tail value.
             self.record_strategy_cycles(timestamp, &mut cycles, &tail_fair_values, None);
         }
+        self.valuation_batch.capture_edges(&self.market_data);
         Ok(())
     }
 }
@@ -1548,6 +1549,13 @@ impl MultiSimulationReplayHandler {
                     .strategy
                     .wake_order_reference(id, usability_changed)
                 {
+                    self.quiet_mark = None;
+                }
+            }
+        }
+        for id in self.valuation_batch.changed_edges(&self.market_data) {
+            for case in &mut self.cases {
+                if case.runner.engine.strategy.wake_edge(id) {
                     self.quiet_mark = None;
                 }
             }

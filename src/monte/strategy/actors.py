@@ -80,6 +80,10 @@ class Actor:
     `prop_skew_entry_widen`, default 0) and at `iterations_max` for an Aggressor.
     A Quoter with `iterations_widen == iterations_max` behaves like the old
     `max_position = iterations_max * quantity`.
+
+    `baseline_edge_bps` is a number, or a Signal (or its id) for an edge that
+    changes over time. Nothing bounds a Signal's edge, so clamp it with an
+    `Expression`.
     """
 
     type: str
@@ -87,7 +91,7 @@ class Actor:
     instrument: str
     quantity: int | float
     iterations_max: int | float
-    baseline_edge_bps: int | float
+    baseline_edge_bps: int | float | Signal | str
     prop_skew_entry: int | float
     prop_skew_exit: int | float
     global_iterations_max: int | float | None = field(default=None, init=False)
@@ -109,9 +113,11 @@ class Actor:
         return {"id": self.id, "type": self.type, **self._params_for_hash()}
 
     def signal_closure(self) -> list[Signal]:
-        if isinstance(self.valuation, Signal):
-            return self.valuation.closure()
-        return []
+        signals = []
+        for signal in (self.valuation, self.baseline_edge_bps):
+            if isinstance(signal, Signal):
+                signals.extend(signal.closure())
+        return signals
 
     def projector_closure(self) -> list[GlobalPositionProjector]:
         if isinstance(self.global_position_projector, GlobalPositionProjector):
@@ -124,7 +130,7 @@ class Actor:
             "instrument": self.instrument,
             "quantity": self.quantity,
             "iterations_max": self.iterations_max,
-            "baseline_edge_bps": self.baseline_edge_bps,
+            "baseline_edge_bps": _json_value(self.baseline_edge_bps),
             "prop_skew_entry": self.prop_skew_entry,
             "prop_skew_exit": self.prop_skew_exit,
         }
@@ -152,13 +158,17 @@ class Actor:
         instrument: str,
         quantity: int | float,
         iterations_max: int | float,
-        baseline_edge_bps: int | float,
+        baseline_edge_bps: int | float | Signal | str,
         prop_skew_entry: int | float,
         prop_skew_exit: int | float,
         global_params: _GlobalParams,
     ) -> None:
         if not quantity > 0:
             raise ValueError("quantity must be positive")
+        if isinstance(baseline_edge_bps, bool) or not isinstance(
+            baseline_edge_bps, Signal | str | int | float
+        ):
+            raise TypeError("baseline_edge_bps must be a number, a Signal or a Signal id")
         object.__setattr__(self, "type", type)
         object.__setattr__(self, "valuation", valuation)
         object.__setattr__(self, "instrument", canonical_instrument_id(instrument))
@@ -272,7 +282,7 @@ class Quoter(Actor):
         quantity: int | float,
         iterations_widen: int | float,
         iterations_max: int | float,
-        baseline_edge_bps: int | float,
+        baseline_edge_bps: int | float | Signal | str,
         prop_skew_entry: int | float,
         prop_skew_exit: int | float,
         prop_maintain: int | float,
@@ -405,7 +415,7 @@ class Aggressor(Actor):
         instrument: str,
         quantity: int | float,
         iterations_max: int | float,
-        baseline_edge_bps: int | float,
+        baseline_edge_bps: int | float | Signal | str,
         prop_skew_entry: int | float,
         prop_skew_exit: int | float,
         global_iterations_max: int | float | None = None,

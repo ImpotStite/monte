@@ -27,7 +27,8 @@ pub use aftermath_perps::{
     AftermathPerpsVenueConfig, DEFAULT_AFPERPS_MAX_GAS_BUDGET_MIST,
 };
 pub use actor_config::{
-    ActorConfig, ActorFields, AggressorConfig, IterationConfig, PriceChangeMode, QuoterConfig,
+    ActorConfig, ActorFields, AggressorConfig, EdgeConfig, IterationConfig, PriceChangeMode,
+    QuoterConfig,
 };
 pub use atlas::AtlasVenueConfig;
 pub use based::{

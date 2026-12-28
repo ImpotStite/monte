@@ -1626,6 +1626,9 @@ impl StrategyEngine {
         {
             self.strategy.wake_order_reference(id, usability_changed);
         }
+        for id in self.valuation_batch.changed_edges(&self.market_data) {
+            self.strategy.wake_edge(id);
+        }
     }
 
     fn collect_end_of_packet_cycle(
@@ -1641,6 +1644,7 @@ impl StrategyEngine {
             CycleNotifications::Store(signal_notifications),
             ActionTriggerType::EndOfPacket,
         )?;
+        self.valuation_batch.capture_edges(&self.market_data);
         self.finish_packet_cleanup();
         Ok(())
     }
@@ -1658,6 +1662,7 @@ impl StrategyEngine {
             CycleNotifications::Store(signal_notifications),
             ActionTriggerType::TimeClock,
         )?;
+        self.valuation_batch.capture_edges(&self.market_data);
         self.market_data.on_time_clock_cleanup();
         self.finish_packet_cleanup();
         Ok(())

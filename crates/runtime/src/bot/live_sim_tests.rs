@@ -152,6 +152,47 @@ fn feed_trade(
 }
 
 #[test]
+fn live_sim_quotes_at_the_constant_edge_signal() {
+    let _clock = SimulatedClock::install(BASE_NS);
+    let mut config: serde_json::Value =
+        serde_json::from_str(lighter_runtime_config_json()).unwrap();
+    let strategy = &mut config["strategy"];
+    strategy["signals"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "Constant:edge", "type": "Constant", "value": 5.0
+        }));
+    strategy["actors"][0]["baseline_edge_bps"] = serde_json::json!("Constant:edge");
+    let mut runtime = build_sim_runtime(
+        &config.to_string(),
+        Some(r#"{ "default_alo_submit_latency_ms": 10, "default_non_alo_submit_latency_ms": 10, "default_cancel_latency_ms": 10 }"#),
+    );
+    feed_snapshot(
+        &mut runtime,
+        "LIGHTER.ETHUSDCP",
+        BASE_NS,
+        BASE_NS,
+        1999.5,
+        2000.5,
+    );
+    let prices: Vec<_> = runtime
+        .runner
+        .engine
+        .order_manager
+        .orders()
+        .values()
+        .filter(|order| order.is_open())
+        .map(|order| order.price)
+        .collect();
+    assert_eq!(prices.len(), 2);
+    assert!(
+        prices.contains(&1999.0) && prices.contains(&2001.0),
+        "{prices:?}"
+    );
+}
+
+#[test]
 fn live_runtime_batches_actor_valuations_but_keeps_marks_eager() {
     let _clock = SimulatedClock::install(BASE_NS);
     let mut config: serde_json::Value =

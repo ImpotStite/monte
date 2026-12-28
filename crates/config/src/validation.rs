@@ -453,10 +453,22 @@ pub(crate) fn validate_actors(
             }
         }
 
+        if let Some(signal) = fields.baseline_edge_bps.signal()
+            && !signal_ids.contains(signal)
+        {
+            errors.push(ValidationError::new(
+                format!("{path}.baseline_edge_bps"),
+                format!("unknown signal {signal}"),
+            ));
+        }
+
         // Iterations divide by the quantity, so it must be positive.
         validate_positive_option(Some(fields.quantity), &format!("{owner}.quantity"), errors);
+        if let Some(edge) = fields.baseline_edge_bps.fixed() {
+            let path = format!("{owner}.baseline_edge_bps");
+            validate_non_negative_option(Some(edge), &path, errors);
+        }
         for (field, value) in [
-            ("baseline_edge_bps", fields.baseline_edge_bps),
             ("prop_skew_entry", fields.prop_skew_entry),
             ("prop_skew_exit", fields.prop_skew_exit),
         ] {

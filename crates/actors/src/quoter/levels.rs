@@ -37,10 +37,10 @@ impl Quoter {
         ctx: &ActorContext,
         side: Side,
         raw_price: f64,
-        submit_edge_bps: f64,
+        band: (f64, f64),
         intents: &mut Vec<OrderIntent>,
     ) {
-        let levels = self.desired_levels(ctx, side, raw_price, submit_edge_bps);
+        let levels = self.desired_levels(ctx, side, raw_price, band);
         let live: Vec<&RestingOrder> = side_orders(ctx, side)
             .filter(|order| active_replacement_status(order.status))
             .collect();
@@ -174,7 +174,7 @@ impl Quoter {
         ctx: &ActorContext,
         side: Side,
         raw_price: f64,
-        submit_edge_bps: f64,
+        band: (f64, f64),
     ) -> Vec<Level> {
         let base_quantity = order_quantity(
             side,
@@ -193,7 +193,7 @@ impl Quoter {
             Side::Sell => (snap_to_grid_index(raw_price, spacing, f64::ceil), 1.0),
         };
         let inner_index = self
-            .maintained_inner_index(ctx, side, spacing, submit_index, submit_edge_bps)
+            .maintained_inner_index(ctx, side, spacing, submit_index, band)
             .unwrap_or(submit_index);
 
         if ctx.mode == StrategyMode::ReducePosition {
@@ -242,7 +242,7 @@ impl Quoter {
         side: Side,
         spacing: f64,
         submit_index: f64,
-        submit_edge_bps: f64,
+        band: (f64, f64),
     ) -> Option<f64> {
         let fair_value = ctx.side_fair_value_number(side)?;
         let inner = side_orders(ctx, side)
@@ -257,8 +257,7 @@ impl Quoter {
         }
 
         let resting_edge_bps = edge_bps(side, inner.price, fair_value);
-        let (cancel_outward_edge_bps, cancel_inward_edge_bps) =
-            self.maintain_band_bps(submit_edge_bps);
+        let (cancel_outward_edge_bps, cancel_inward_edge_bps) = band;
         if resting_edge_bps < cancel_outward_edge_bps
             || (resting_edge_bps > cancel_inward_edge_bps
                 && improves_quote(side, inner.price, grid_index_to_price(submit_index, spacing)))

@@ -974,6 +974,52 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertTrue(all(",fill," in row for row in fills[1:]))
         self.assertNotIn(",fill,", written["responses"][0])
 
+    def test_constant_edge_reproduces_fixed_fills(self) -> None:
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+
+        level = self.FIXTURES / "simulations/binance_btcusdt_2026-10-25_222220_222320"
+        for case in ("level", "order_by_order", "aggressor"):
+            with self.subTest(case=case), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                if case == "level":
+                    config = json.loads((level / "simulation.json").read_text())
+                    strategy = json.loads((level / "strategy.json").read_text())
+                else:
+                    output = SimulationOutput(root, {"fills"})
+                    simulation = (
+                        self._aggressor_simulation(output)
+                        if case == "aggressor"
+                        else self._simulation(output, latency_model=receive_latency(400))
+                    )
+                    config = simulation.to_dict()
+                    strategy = json.loads(simulation.strategy.to_json())
+
+                # Keep the actor ID fixed because it is included in every fill.
+                (actor,) = strategy["actors"]
+                edge = 0.25 if case == "aggressor" else actor["baseline_edge_bps"]
+                actor["baseline_edge_bps"] = edge
+                config["market_data_root"] = str(self.FIXTURES / "market_data")
+                config["strategy_path"] = "strategy.json"
+                path = root / "simulation.json"
+
+                def fills(name: str, root: Path, config: dict, path: Path, strategy: dict) -> bytes:
+                    target = root / name
+                    config["output"] = {"fills_csv": str(target)}
+                    path.write_text(json.dumps(config))
+                    (root / "strategy.json").write_text(json.dumps(strategy))
+                    result = run_strategy_simulation_binary(path, self.REPO_ROOT, cargo=cargo)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    return target.read_bytes()
+
+                fixed = fills("fixed.csv", root, config, path, strategy)
+                self.assertGreater(len(fixed.splitlines()), 1)
+                signal = Constant(edge)
+                strategy["signals"].append(signal.to_json())
+                actor["baseline_edge_bps"] = signal.id
+                self.assertEqual(fills("signal.csv", root, config, path, strategy), fixed)
+
     def test_kuru2_coinbase_quoter_simulation_matches_fixtures(self) -> None:
         cargo = shutil.which("cargo")
         if cargo is None:

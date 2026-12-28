@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
@@ -25,6 +26,20 @@ def _quoter(valuation: Signal, **overrides: Any) -> Quoter:
         "prop_maintain": 0.3,
     }
     return Quoter(valuation=valuation, **(params | overrides))
+
+
+def _edge_actor_cases() -> Iterator[tuple[type[Quoter] | type[Aggressor], dict[str, Any], str]]:
+    common = dict(
+        valuation=Midpoint("COINBASE.MONUSD"),
+        instrument="KURU1.MONUSDC",
+        quantity=1000,
+        iterations_max=10,
+        baseline_edge_bps=2,
+        prop_skew_entry=0.5,
+        prop_skew_exit=0.25,
+    )
+    yield Quoter, dict(common, iterations_widen=10, prop_maintain=0.3), "Quoter:06c6f972ecf33f1c"
+    yield Aggressor, common, "Aggressor:a43219bcaec8ba5c"
 
 
 class StrategyDefinitionTests(unittest.TestCase):
@@ -182,6 +197,36 @@ class StrategyDefinitionTests(unittest.TestCase):
             {fair_value.id, okx.id, ask_valuation.id},
         )
         self.assertIn({"instrument": "OKX.MONUSDT"}, payload["feeds"])
+
+    def test_baseline_edge_takes_a_number_or_a_signal(self) -> None:
+        source = Midpoint("OKX.MONUSDT")
+        edge = LinearCombination(weights=[0.1], signals=[source])
+        for actor, params, fixed_id in _edge_actor_cases():
+            with self.subTest(actor=actor.__name__):
+                fixed = actor(**params)
+                self.assertEqual(fixed.id, fixed_id)
+                self.assertEqual(fixed.to_json()["baseline_edge_bps"], 2)
+
+                dynamic = actor(**(params | {"baseline_edge_bps": edge}))
+                self.assertNotEqual(dynamic.id, fixed.id)
+                self.assertEqual(dynamic.to_json()["baseline_edge_bps"], edge.id)
+                by_id = actor(**(params | {"baseline_edge_bps": edge.id}))
+                self.assertEqual(dynamic.to_json(), by_id.to_json())
+
+                strategy = Strategy(
+                    actors=[dynamic],
+                    pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1500},
+                )
+                payload = json.loads(strategy.to_json())
+                self.assertEqual(
+                    {signal["id"] for signal in payload["signals"]},
+                    {params["valuation"].id, source.id, edge.id},
+                )
+                self.assertIn({"instrument": "OKX.MONUSDT"}, payload["feeds"])
+
+                for invalid in (None, True, [2]):
+                    with self.assertRaisesRegex(TypeError, "baseline_edge_bps"):
+                        actor(**(params | {"baseline_edge_bps": invalid}))
 
     def test_feed_settings_serialize_only_when_set(self) -> None:
         valuation = Midpoint("COINBASE.MONUSD")

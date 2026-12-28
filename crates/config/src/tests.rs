@@ -1,6 +1,34 @@
 use super::*;
 use std::collections::BTreeSet;
 
+#[test]
+fn baseline_edge_takes_a_number_or_a_known_signal_on_both_actor_types() {
+    let with_edge = |edge: &str| {
+        let json = VALID_STRATEGY
+            .replace(r#""baseline_edge_bps": 1"#, &format!(r#""baseline_edge_bps": {edge}"#))
+            .replace(r#""baseline_edge_bps": 2"#, &format!(r#""baseline_edge_bps": {edge}"#));
+        StrategyConfig::from_json(&json)
+    };
+    for (edge, expected) in [
+        ("3", EdgeConfig::Fixed(3.0)),
+        ("1e-05", EdgeConfig::Fixed(1e-5)),
+        (
+            r#""Midpoint:okx""#,
+            EdgeConfig::Signal(SignalId::from("Midpoint:okx")),
+        ),
+    ] {
+        let config = with_edge(edge).unwrap();
+        assert_eq!(config.actors.len(), 2);
+        for actor in &config.actors {
+            assert_eq!(actor.fields().baseline_edge_bps, &expected);
+        }
+    }
+    for edge in ["-1", r#""Midpoint:missing""#, "true", "null", "[2]"] {
+        let error = with_edge(edge).unwrap_err().to_string();
+        assert!(error.contains("baseline_edge_bps"), "{edge}: {error}");
+    }
+}
+
 const VALID_STRATEGY: &str = r#"
     {
       "actors": [

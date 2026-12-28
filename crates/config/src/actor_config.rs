@@ -53,6 +53,47 @@ pub enum PriceChangeMode {
     Modify,
 }
 
+/// The edge per side in basis points, before position skew: a number, or the
+/// ID of a Signal that gives it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EdgeConfig {
+    Fixed(f64),
+    Signal(SignalId),
+}
+
+impl EdgeConfig {
+    pub fn fixed(&self) -> Option<f64> {
+        match self {
+            Self::Fixed(bps) => Some(*bps),
+            Self::Signal(_) => None,
+        }
+    }
+
+    pub fn signal(&self) -> Option<&SignalId> {
+        match self {
+            Self::Fixed(_) => None,
+            Self::Signal(signal) => Some(signal),
+        }
+    }
+}
+
+/// Not `#[serde(untagged)]`, which cannot read `1e-05`; see [`ActorConfig`].
+impl<'de> Deserialize<'de> for EdgeConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        match Value::deserialize(deserializer)? {
+            Value::String(signal) => Ok(Self::Signal(signal.into())),
+            Value::Number(number) => (number.as_f64().map(Self::Fixed))
+                .ok_or_else(|| de::Error::custom("baseline_edge_bps is out of range")),
+            _ => Err(de::Error::custom(
+                "baseline_edge_bps must be a number or a signal id",
+            )),
+        }
+    }
+}
+
 /// One set of position limits, local or global, in iterations of the
 /// Actor's quantity. Validation decides which fields the Actor's type takes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,7 +128,7 @@ pub struct ActorFields<'a> {
     pub ask_valuation: Option<&'a SignalId>,
     pub instrument: &'a InstrumentId,
     pub quantity: f64,
-    pub baseline_edge_bps: f64,
+    pub baseline_edge_bps: &'a EdgeConfig,
     pub prop_skew_entry: f64,
     pub prop_skew_exit: f64,
     pub iterations: IterationConfig,
@@ -131,7 +172,7 @@ macro_rules! actor_config {
             pub ask_valuation: Option<SignalId>,
             pub instrument: InstrumentId,
             pub quantity: f64,
-            pub baseline_edge_bps: f64,
+            pub baseline_edge_bps: EdgeConfig,
             pub prop_skew_entry: f64,
             pub prop_skew_exit: f64,
             #[serde(default)]
@@ -171,7 +212,7 @@ macro_rules! actor_config {
                     ask_valuation: self.ask_valuation.as_ref(),
                     instrument: &self.instrument,
                     quantity: self.quantity,
-                    baseline_edge_bps: self.baseline_edge_bps,
+                    baseline_edge_bps: &self.baseline_edge_bps,
                     prop_skew_entry: self.prop_skew_entry,
                     prop_skew_exit: self.prop_skew_exit,
                     iterations: IterationConfig {

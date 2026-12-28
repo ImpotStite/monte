@@ -30,7 +30,15 @@ impl Actor for Aggressor {
             return Vec::new();
         };
 
-        let edges = skewed_edges(&self.params, ctx.instrument_position, ctx.global_position);
+        let Some(edge) = self.params.unskewed_edge_bps(ctx) else {
+            return Vec::new();
+        };
+        let edges = skewed_edges(
+            &self.params,
+            edge,
+            ctx.instrument_position,
+            ctx.global_position,
+        );
         // An IOC the venue has not answered can still fill. Entering stops at
         // iterations_max_with_inflights of the position plus that side's
         // in-flight quantity (local and global), and a reduce-only size counts

@@ -7,6 +7,7 @@ docs/checklists/simulator-invariants.md.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import csv
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
@@ -19,6 +20,7 @@ from monte.signals import (
     ExternalScalar,
     Microprice,
     Midpoint,
+    PreviousPacket,
     Signal,
     TimeClock,
     TimeLag,
@@ -53,6 +55,7 @@ def strategy(
     instrument: str = KURU2,
     quantity: float = 2000,
     aggressor: bool = False,
+    edge: float | Signal = 0.5,
     **settings: Any,
 ) -> Strategy:
     common: dict[str, Any] = dict(
@@ -60,7 +63,7 @@ def strategy(
         instrument=instrument,
         quantity=quantity,
         iterations_max=3,
-        baseline_edge_bps=0.5,
+        baseline_edge_bps=edge,
         prop_skew_entry=0.1,
         prop_skew_exit=0.1,
     )
@@ -163,6 +166,69 @@ class BatchCaseIsolationTest(unittest.TestCase):
             "lagged": strategy(TimeLag(average, 0.7)),
         }
         self.assertEqual(self.changed_by_batching(cases, [COINBASE, KURU2]), {})
+
+    def test_an_edge_that_changes_in_cleanup_reprices_a_quiet_batch(self) -> None:
+        """Only the edge moves, 15 seconds in, so nothing else can wake the
+        Quoter or end the state that lets the batch skip packets."""
+        traded, scalars = "BYBIT.BTCUSDTP", "EXT_SYNTH.FAIR"
+        start = 1_792_981_820 * SECOND
+        init, end = start - 10 * SECOND, start + 30 * SECOND
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for instrument, payload in (
+                (traded, lambda i: _book_snapshot([(79_000, 1)], [(81_000, 1)])),
+                (scalars, lambda i: _scalar_update("edge", 2.0 if i < 25 else 10.0)),
+            ):
+                venue, symbol = instrument.split(".")
+                day = root / f"external/{venue}/{symbol}/default/2026/10/26".lower()
+                rows = [
+                    _canonical_row(
+                        init + i * SECOND + 1, venue, instrument, "default", i, [payload(i)]
+                    )
+                    for i in range(41)
+                ]
+                _write_avro_ocf(day / f"{init}_{end + SECOND}.avro", {}, rows)
+
+            def case(edge: float | Signal) -> Strategy:
+                return strategy(
+                    Constant(80_000),
+                    traded,
+                    0.001,
+                    edge=edge,
+                    feed_settings={traded: {"archive_source": "external"}},
+                )
+
+            cases = {
+                "signal": case(PreviousPacket(ExternalScalar(scalars, "edge"))),
+                "fixed": case(2),
+            }
+            settings: dict[str, Any] = dict(
+                market_data_root=root,
+                start_ns=start,
+                end_ns=end,
+                init_ns=init,
+                tick_sizes={traded: 0.1, scalars: 0.1},
+            )
+            self.assertEqual(
+                self.changed_by_batching(cases, [traded, scalars], **settings), {}
+            )
+            output = SimulationOutput(root / "out", {"actions"})
+            peer = SimulationOutput(root / "peer", {"actions"})
+            simulator = SimulatorConfig(traded, latency_model=receive_latency(50))
+            StrategySimulationBatch(
+                cases=[
+                    SimulationCase("signal", cases["signal"], output, simulator=simulator),
+                    SimulationCase("fixed", cases["fixed"], peer, simulator=simulator),
+                ],
+                instruments=[traded, scalars],
+                simulator=simulator,
+                config_json=root / "simulation.json",
+                **settings,
+            ).run(self.REPO_ROOT)
+            with (root / "out/actions.csv").open() as file:
+                rows = list(csv.DictReader(file))
+        prices = [float(row["price"]) for row in rows if row["action_type"] == "submit"]
+        self.assertEqual(prices, [79_984, 80_016, 79_920, 80_080], rows)
 
     # The tests below record known violations, so that a fix has to update
     # them: change assertIn to assertEqual(changed, {}), and remove the row

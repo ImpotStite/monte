@@ -359,8 +359,10 @@ Consumers:
 
 - **Strategy**:
   `StrategyRuntime::collect_actor_intents_from_end_of_packet_updates`. Actors
-  whose valuation changed in this phase receive
-  `on_end_of_packet_signal_changed`. Returned intents go through the same
+  whose edge Signal changed in this phase receive `on_signal_update`, so
+  they reprice at the new edge. Other Actors whose valuation changed receive
+  `on_end_of_packet_signal_changed`, which the Quoter and Aggressor ignore.
+  Returned intents go through the same
   gating and `OrderManager` path as market-update intents.
 - **Signal sampling**:
   `SignalSamplingProcess::on_market_data_before_end_of_packet` records dirty
