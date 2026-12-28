@@ -188,6 +188,12 @@ def download_candles(
     ):
         raise ValueError("expected an aligned, nonempty range of closed candles in UTC nanoseconds")
 
+    base = match[1]
+    if venue == "HYPERLIQUID" and base.startswith("K"):
+        # Markets in thousands are listed with a lower-case k, such as kPEPE.
+        listed = _request("https://api.hyperliquid.xyz/info", body={"type": "meta"})["universe"]
+        base = next((coin["name"] for coin in listed if coin["name"].upper() == base), base)
+
     path = Path(path)
     header = dict(instrument=instrument, interval_ns=interval_ns, start_ns=start_ns, end_ns=end_ns)
     step = interval_ns // _NS_PER_MS
@@ -199,7 +205,7 @@ def download_candles(
             end = min(first + page_ns, end_ns) // _NS_PER_MS
             count = (end - start) // step
             rows = sorted(
-                _page(venue, match[1], symbol.endswith("P"), interval, start, end, count), key=lambda row: row[0]
+                _page(venue, base, symbol.endswith("P"), interval, start, end, count), key=lambda row: row[0]
             )
             if [t for t, _ in rows] != list(range(start, end, step)):
                 hint = " (only the latest 5000 candles are available)" if venue == "HYPERLIQUID" else ""

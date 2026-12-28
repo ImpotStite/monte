@@ -58,8 +58,9 @@ names and avoid the simulation column names below.
 | [Hyperliquid](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint#candle-snapshot) | `HYPERLIQUID.BTCUSDCP` | Main-dex perpetual volume |
 
 The importer accepts USDT spot pairs and linear USDT perpetuals on the first
-three venues, and Hyperliquid main-dex USDC perpetuals whose coin matches the
-uppercase base symbol. Hyperliquid only serves the most recent 5,000 candles.
+three venues, and Hyperliquid main-dex USDC perpetuals. Write the coin in upper
+case: Hyperliquid's `kPEPE`, which is priced per thousand PEPE, is
+`HYPERLIQUID.KPEPEUSDCP`. Hyperliquid only serves the most recent 5,000 candles.
 Choose a longer interval for a longer history.
 
 Intervals are `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `12h` and
