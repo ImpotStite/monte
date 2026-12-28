@@ -141,9 +141,40 @@ fn recover_unfinalized_avro_file_with_spool(
         return Ok(None);
     };
     if readable.torn {
-        rewrite_readable_rows(path, readable.rows, codec)?;
+        rewrite_readable_rows(path, path, readable.rows, codec)?;
     }
     finalize_to(path, start_ns, stop_ns, spool)
+}
+
+/// Save the readable rows of a damaged segment set aside at `source` as a new
+/// segment beside it, named `start_ns` to its last readable row. `source` is
+/// kept. Returns the new segment and its end, or `None` if no row is readable.
+///
+/// Repeating this after an interruption gives the same segment. A different
+/// file already under that name is an error, never overwritten.
+pub(crate) fn salvage_readable_rows(
+    source: &Path,
+    start_ns: i64,
+    codec: Codec,
+) -> Result<Option<(PathBuf, i64)>> {
+    let readable = readable_rows(source)?;
+    let Some(stop_ns) = readable.last_timestamp_ns else {
+        return Ok(None);
+    };
+    let salvaged = finalized_avro_file_path(source, start_ns, stop_ns)?;
+    if salvaged.exists() {
+        let existing = readable_rows(&salvaged)?;
+        if existing.torn || existing.rows != readable.rows {
+            bail!(
+                "refusing to replace {} with rows salvaged from {}",
+                salvaged.display(),
+                source.display()
+            );
+        }
+    } else {
+        rewrite_readable_rows(source, &salvaged, readable.rows, codec)?;
+    }
+    Ok(Some((salvaged, stop_ns)))
 }
 
 struct ReadableRows {
@@ -154,8 +185,10 @@ struct ReadableRows {
 }
 
 fn readable_rows(path: &Path) -> Result<ReadableRows> {
-    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-    let Ok(reader) = Reader::new(file) else {
+    // Read whole before decoding, so a disk error is returned rather than
+    // taken for the end of the readable rows.
+    let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    let Ok(reader) = Reader::new(bytes.as_slice()) else {
         // Not even the header made it to disk.
         return Ok(ReadableRows {
             rows: 0,
@@ -181,14 +214,15 @@ fn readable_rows(path: &Path) -> Result<ReadableRows> {
     Ok(readable)
 }
 
-/// Replace `path` with its first `rows` rows, same schema and metadata.
-fn rewrite_readable_rows(path: &Path, rows: usize, codec: Codec) -> Result<()> {
+/// Write the first `rows` rows of `path` to `target`, which may be `path`
+/// itself, with the same schema and metadata.
+fn rewrite_readable_rows(path: &Path, target: &Path, rows: usize, codec: Codec) -> Result<()> {
     let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let reader = Reader::new(file).with_context(|| format!("failed to read {}", path.display()))?;
     let schema = reader.writer_schema().clone();
     let metadata = reader.user_metadata().clone();
     // A recovery interrupted before its rename leaves this behind; start over.
-    let rewritten = path.with_extension("avro.recovering");
+    let rewritten = target.with_extension("avro.recovering");
     let output = OpenOptions::new()
         .create(true)
         .truncate(true)
@@ -212,10 +246,10 @@ fn rewrite_readable_rows(path: &Path, rows: usize, codec: Codec) -> Result<()> {
         .into_inner()
         .map_err(|error| error.into_error())?
         .sync_all()?;
-    fs::rename(&rewritten, path).with_context(|| {
+    fs::rename(&rewritten, target).with_context(|| {
         format!(
             "failed to replace {} with {}",
-            path.display(),
+            target.display(),
             rewritten.display()
         )
     })

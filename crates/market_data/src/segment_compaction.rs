@@ -18,8 +18,21 @@
 //!   two forwards it again, and ingestion's upsert takes the repeat.
 //! - **A segment that is gone** is forwarded as it is: ingestion already
 //!   keeps a missing segment's event aside for an operator.
+//! - **A damaged segment is set aside**, renamed to `<name>.avro.corrupt`,
+//!   which nothing reads as a segment. A segment is final before it
+//!   is announced, so reading it again cannot help. The rows before the damage
+//!   become a segment named for the last of them, so the gap shows in its
+//!   name, and the event is forwarded naming that segment. Other failures,
+//!   such as a full disk, leave the event queued to try again.
+//! - **A damaged on-chain segment is left in place**, its event queued. Its
+//!   recorder refuses to resume from a segment that ends partway through a
+//!   window, and replay does not notice a missing one, so it would build a
+//!   wrong book where the damaged file makes it fail.
+use crate::avro_files::salvage_readable_rows;
 use anyhow::{Context, Result, bail, ensure};
-use apache_avro::Reader;
+use apache_avro::{Codec, Reader, ZstandardSettings};
+use monte_core::InstrumentId;
+use monte_feed::SourceExchange;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -27,6 +40,16 @@ use std::time::Duration;
 
 /// Header key recording the zstd level a segment was compacted to.
 pub const ARCHIVE_LEVEL_KEY: &str = "archive_zstd_level";
+
+/// Marks an error as damage to the segment's own bytes, which no retry fixes.
+#[derive(Debug)]
+struct CorruptSegment;
+
+impl std::fmt::Display for CorruptSegment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the segment is corrupt")
+    }
+}
 
 /// What [`compact_segment`] did.
 #[derive(Debug, PartialEq, Eq)]
@@ -48,8 +71,9 @@ pub enum Compaction {
 /// bytes before the new file replaces the old.
 pub fn compact_segment(path: &Path, level: u8) -> Result<Compaction> {
     let input = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
-    let container =
-        Container::parse(&input).with_context(|| format!("failed to parse {}", path.display()))?;
+    let container = Container::parse(&input)
+        .context(CorruptSegment)
+        .with_context(|| format!("failed to parse {}", path.display()))?;
     if container.archive_level() == Some(level) {
         return Ok(Compaction::Unchanged);
     }
@@ -84,9 +108,20 @@ pub fn compact_segment(path: &Path, level: u8) -> Result<Compaction> {
         file.sync_all()?;
     }
     // The header and framing must read back as Avro before the rename.
-    if let Err(error) = readable(&compacted) {
+    let read_back = File::open(&compacted)
+        .map_err(anyhow::Error::from)
+        .and_then(|file| readable(BufReader::new(file)))
+        .with_context(|| format!("failed to read back {}", compacted.display()));
+    if let Err(error) = read_back {
         let _ = fs::remove_file(&compacted);
-        return Err(error);
+        // Only rows that do not decode from the segment's own bytes, already
+        // in memory, are its damage. Otherwise the new copy is at fault.
+        return Err(match readable(input.as_slice()) {
+            Ok(()) => error,
+            Err(damage) => damage
+                .context(CorruptSegment)
+                .context(format!("failed to decode {}", path.display())),
+        });
     }
     fs::rename(&compacted, path).with_context(|| {
         format!(
@@ -182,7 +217,7 @@ impl<'a> Container<'a> {
 
     fn decompress(&self, data: &[u8]) -> Result<Vec<u8>> {
         match self.value(CODEC_KEY).unwrap_or(b"null") {
-            b"zstandard" => Ok(zstd::stream::decode_all(data)?),
+            b"zstandard" => zstd::stream::decode_all(data).context(CorruptSegment),
             b"null" => Ok(data.to_vec()),
             other => bail!("cannot recompress codec {}", String::from_utf8_lossy(other)),
         }
@@ -254,14 +289,11 @@ fn write_bytes(output: &mut Vec<u8>, value: &[u8]) {
     output.extend_from_slice(value);
 }
 
-/// Read every row of `path` back, which checks its header, codec, and
+/// Read every row of a segment back, which checks its header, codec, and
 /// framing as a reader will see them.
-fn readable(path: &Path) -> Result<()> {
-    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-    let reader = Reader::new(BufReader::new(file))
-        .with_context(|| format!("failed to read {}", path.display()))?;
-    for row in reader {
-        row.with_context(|| format!("failed to decode {}", path.display()))?;
+fn readable(source: impl std::io::Read) -> Result<()> {
+    for row in Reader::new(source)? {
+        row?;
     }
     Ok(())
 }
@@ -287,8 +319,9 @@ pub struct CompactorConfig {
 }
 
 /// Compact every segment queued in the input spool and forward its event.
-/// Returns how many events were forwarded. A segment that fails stays queued
-/// for the next pass, so one bad file does not hold up the rest.
+/// Returns how many events left the queue. A segment that fails stays queued
+/// for the next pass, so one bad file does not hold up the rest. A corrupt
+/// off-chain one is set aside instead, and what it still holds is forwarded.
 pub fn compact_queued(config: &CompactorConfig) -> Result<usize> {
     let events = queued_events(&config.input_spool)?;
     let workers = config.workers.max(1);
@@ -349,38 +382,120 @@ fn queued_events(spool: &Path) -> Result<Vec<PathBuf>> {
 }
 
 fn compact_event(config: &CompactorConfig, event_path: &Path) -> Result<()> {
-    let bytes =
+    let mut bytes =
         fs::read(event_path).with_context(|| format!("failed to read {}", event_path.display()))?;
-    let event: serde_json::Value = serde_json::from_slice(&bytes)
+    let mut event: serde_json::Value = serde_json::from_slice(&bytes)
         .with_context(|| format!("invalid segment event {}", event_path.display()))?;
     let local_path = event
         .get("local_path")
         .and_then(|value| value.as_str())
-        .with_context(|| format!("{} has no local_path", event_path.display()))?;
-    let segment = match Path::new(local_path) {
+        .with_context(|| format!("{} has no local_path", event_path.display()))?
+        .to_string();
+    let segment = match Path::new(&local_path) {
         path if path.is_absolute() => path.to_path_buf(),
         path => config.market_data_root.join(path),
     };
-    if segment.exists() {
-        let started = std::time::Instant::now();
-        if let Compaction::Rewritten {
-            before_bytes,
-            after_bytes,
-        } = compact_segment(&segment, config.level)?
-        {
+    let salvageable = is_offchain_segment(&config.market_data_root, &segment);
+    let corrupt = segment.with_extension("avro.corrupt");
+    if segment.exists()
+        && let Err(error) = compact_and_log(&segment, config.level)
+    {
+        if !salvageable || error.downcast_ref::<CorruptSegment>().is_none() {
+            return Err(error);
+        }
+        ensure!(
+            !corrupt.exists(),
+            "{error:#}, and {} already exists",
+            corrupt.display()
+        );
+        // A rename needs no space, so this works on the full disk that may
+        // have damaged the segment.
+        fs::rename(&segment, &corrupt)
+            .with_context(|| format!("failed to set {} aside", segment.display()))?;
+        sync_parent(&corrupt)?;
+        eprintln!(
+            "segment compactor: CORRUPT segment set aside as {}: {error:#}",
+            corrupt.display()
+        );
+    }
+    // Also where a pass interrupted after the rename picks up again.
+    if salvageable && !segment.exists() && corrupt.exists() {
+        let start_ns = event
+            .get("segment_start_ns")
+            .and_then(|value| value.as_i64())
+            .with_context(|| format!("{} has no segment_start_ns", event_path.display()))?;
+        let codec = Codec::Zstandard(ZstandardSettings::new(config.level));
+        if let Some((salvaged, end_ns)) = salvage_readable_rows(&corrupt, start_ns, codec)? {
+            compact_and_log(&salvaged, config.level)?;
+            sync_parent(&salvaged)?;
+            let name = salvaged
+                .file_name()
+                .context("salvaged segment has no name")?;
+            let salvaged_path = Path::new(&local_path).with_file_name(name);
+            event["local_path"] = salvaged_path.to_string_lossy().into();
+            event["segment_end_ns"] = end_ns.into();
             eprintln!(
-                "segment compactor: {} {before_bytes} -> {after_bytes} bytes in {:.1}s",
-                segment.display(),
-                started.elapsed().as_secs_f64()
+                "segment compactor: salvaged the rows before the damage in {} as {}",
+                corrupt.display(),
+                salvaged.display()
             );
+            bytes = serde_json::to_vec(&event)?;
+            bytes.push(b'\n');
+        } else {
+            eprintln!(
+                "segment compactor: no readable rows in {}, nothing to register",
+                corrupt.display()
+            );
+            return remove_event(event_path);
         }
     }
     forward(&config.output_spool, event_path, &bytes)?;
+    remove_event(event_path)
+}
+
+/// Whether `segment` is known to be from an off-chain venue, read off its
+/// venue directory under `root` because a damaged segment's own header may be
+/// unreadable. A segment outside `root` is not known to be.
+fn is_offchain_segment(root: &Path, segment: &Path) -> bool {
+    let Some(directory) = segment
+        .strip_prefix(root)
+        .ok()
+        .and_then(|relative| relative.iter().next())
+        .and_then(|name| name.to_str())
+    else {
+        return false;
+    };
+    // Venue directories are the instrument prefix in lower case, but for KURU1.
+    let venue = match directory {
+        "kuru" => "KURU1".to_owned(),
+        other => other.to_ascii_uppercase(),
+    };
+    let instrument = InstrumentId::from(format!("{venue}."));
+    !SourceExchange::from_instrument(&instrument).is_onchain()
+}
+
+fn compact_and_log(segment: &Path, level: u8) -> Result<()> {
+    let started = std::time::Instant::now();
+    if let Compaction::Rewritten {
+        before_bytes,
+        after_bytes,
+    } = compact_segment(segment, level)?
+    {
+        eprintln!(
+            "segment compactor: {} {before_bytes} -> {after_bytes} bytes in {:.1}s",
+            segment.display(),
+            started.elapsed().as_secs_f64()
+        );
+    }
+    Ok(())
+}
+
+fn remove_event(event_path: &Path) -> Result<()> {
     fs::remove_file(event_path)
         .with_context(|| format!("failed to remove {}", event_path.display()))
 }
 
-/// Write the event, unchanged and under its own name, into `spool`.
+/// Write the event under its own name into `spool`.
 fn forward(spool: &Path, event_path: &Path, bytes: &[u8]) -> Result<()> {
     fs::create_dir_all(spool).with_context(|| format!("failed to create {}", spool.display()))?;
     let name = event_path
