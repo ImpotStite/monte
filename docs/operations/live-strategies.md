@@ -750,7 +750,8 @@ Shadow and live runs write one set of files per run into `--output-dir`
 ```text
 <output dir>/<session_id>-post_trade.jsonl    action and fill records
 <output dir>/<session_id>-actions.csv         actions, as CSV
-<output dir>/<session_id>-responses.csv       acks, rejects, and fills, as CSV
+<output dir>/<session_id>-responses.csv       acks, rejects, and every other response but fills, as CSV
+<output dir>/<session_id>-fills.csv           fills, as CSV
 <output dir>/<session_id>-strategy_log.jsonl  durable strategy log (below)
 ```
 
@@ -758,6 +759,13 @@ Shadow and live runs write one set of files per run into `--output-dir`
   (`<strategy name>-<UTC start>-<pid>`, e.g.
   `kuru2_monusdc-20261123T153012Z-4242`), so restarts never overwrite prior
   runs and files sort chronologically.
+- **Fills** have the same columns as responses. The file is created with its
+  header at startup, so one with only a header means nothing has filled. Runs
+  from older builds have no fills file: their fills are `fill` rows in the
+  responses file.
+- **Totalling fills:** subtract the `fill_reversed` rows in the responses file,
+  which are trades the venue cancelled after reporting them. See
+  [Reversed fills](../core-workflow/post-trade-analysis.md#reversed-fills).
 - Dry runs write nothing.
 - Even under `UMask=0077`, the process adds group-read bits on output files (and
   group-traverse on the output dir) so operators in the service group can

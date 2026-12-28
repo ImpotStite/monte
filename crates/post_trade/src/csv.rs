@@ -151,6 +151,17 @@ pub enum PostTradeResponseRecord {
 }
 
 impl PostTradeResponseRecord {
+    /// Picks the file this record's row belongs in, for live and simulation
+    /// alike: a fill goes to the fills file and every other response,
+    /// `fill_reversed` included, to the responses file.
+    pub(crate) fn route<T>(&self, responses: T, fills: T) -> T {
+        if matches!(self, Self::Fill(_)) {
+            fills
+        } else {
+            responses
+        }
+    }
+
     pub fn from_order_event(
         event: &OrderEvent,
         fill_record: Option<&FillRecord>,
@@ -278,27 +289,56 @@ impl PostTradeResponseRecord {
     }
 }
 
+/// Writes a live or shadow-live run's actions, responses, and fills to their
+/// own CSVs, flushing after every row. Responses and fills have the same
+/// columns.
 pub struct CsvPostTradeWriter<A, R> {
     actions_csv: CsvFile<A>,
     responses_csv: CsvFile<R>,
+    fills_csv: CsvFile<R>,
     context: PostTradeCsvContext,
 }
 
 impl CsvPostTradeWriter<BufWriter<File>, BufWriter<File>> {
-    pub fn create(actions_path: &Path, responses_path: &Path) -> io::Result<Self> {
-        Ok(Self {
-            actions_csv: CsvFile::create(actions_path, ACTIONS_CSV_HEADER)?,
-            responses_csv: CsvFile::create(responses_path, RESPONSES_CSV_HEADER)?,
-            context: PostTradeCsvContext::default(),
-        })
+    pub fn create(
+        actions_path: &Path,
+        responses_path: &Path,
+        fills_path: &Path,
+    ) -> io::Result<Self> {
+        Self::with_headers_on_disk(
+            CsvFile::create(actions_path, ACTIONS_CSV_HEADER)?,
+            CsvFile::create(responses_path, RESPONSES_CSV_HEADER)?,
+            CsvFile::create(fills_path, RESPONSES_CSV_HEADER)?,
+        )
     }
 
-    pub fn append(actions_path: &Path, responses_path: &Path) -> io::Result<Self> {
-        Ok(Self {
-            actions_csv: CsvFile::append(actions_path, ACTIONS_CSV_HEADER)?,
-            responses_csv: CsvFile::append(responses_path, RESPONSES_CSV_HEADER)?,
+    pub fn append(
+        actions_path: &Path,
+        responses_path: &Path,
+        fills_path: &Path,
+    ) -> io::Result<Self> {
+        Self::with_headers_on_disk(
+            CsvFile::append(actions_path, ACTIONS_CSV_HEADER)?,
+            CsvFile::append(responses_path, RESPONSES_CSV_HEADER)?,
+            CsvFile::append(fills_path, RESPONSES_CSV_HEADER)?,
+        )
+    }
+
+    /// Flushes the headers now, not with each file's first row: a run that has
+    /// not filled, even one that is killed, leaves a fills file that says so.
+    fn with_headers_on_disk(
+        actions_csv: CsvFile<BufWriter<File>>,
+        responses_csv: CsvFile<BufWriter<File>>,
+        fills_csv: CsvFile<BufWriter<File>>,
+    ) -> io::Result<Self> {
+        let mut writer = Self {
+            actions_csv,
+            responses_csv,
+            fills_csv,
             context: PostTradeCsvContext::default(),
-        })
+        };
+        writer.flush()?;
+        Ok(writer)
     }
 }
 
@@ -311,15 +351,16 @@ impl<A: Write, R: Write> CsvPostTradeWriter<A, R> {
     }
 
     pub fn write_response(&mut self, record: &PostTradeResponseRecord) -> io::Result<()> {
-        self.responses_csv
-            .write_row(|row| write_response_csv_row(row, record, &self.context))?;
+        let csv = record.route(&mut self.responses_csv, &mut self.fills_csv);
+        csv.write_row(|row| write_response_csv_row(row, record, &self.context))?;
         self.context.finish_response(record);
-        self.responses_csv.flush()
+        csv.flush()
     }
 
     pub fn flush(&mut self) -> io::Result<()> {
         self.actions_csv.flush()?;
-        self.responses_csv.flush()
+        self.responses_csv.flush()?;
+        self.fills_csv.flush()
     }
 }
 
@@ -395,10 +436,15 @@ pub struct PostTradeLogWriter<J, A, R> {
 }
 
 impl PostTradeLogWriter<BufWriter<File>, BufWriter<File>, BufWriter<File>> {
-    pub fn open(jsonl_path: &Path, actions_path: &Path, responses_path: &Path) -> io::Result<Self> {
+    pub fn open(
+        jsonl_path: &Path,
+        actions_path: &Path,
+        responses_path: &Path,
+        fills_path: &Path,
+    ) -> io::Result<Self> {
         Ok(Self {
             jsonl: crate::JsonlPostTradeWriter::new(open_append_file(jsonl_path)?),
-            csv: CsvPostTradeWriter::append(actions_path, responses_path)?,
+            csv: CsvPostTradeWriter::append(actions_path, responses_path, fills_path)?,
         })
     }
 }
@@ -1035,7 +1081,7 @@ mod tests {
         writer.write_action(&submit_action()).unwrap();
         writer.write_order_response(&reversal, None, 42).unwrap();
 
-        let (_, responses) = writer.into_strings();
+        let [_, responses, _] = writer.into_strings();
         let last: Vec<&str> = responses.lines().last().unwrap().split(',').collect();
         for (column, value) in [
             ("response_type", "fill_reversed"),
@@ -1192,7 +1238,7 @@ mod tests {
             )
             .unwrap();
 
-        let (actions, responses) = writer.into_strings();
+        let [actions, responses, _] = writer.into_strings();
         assert!(actions.contains("timestamp,source_event_ts,feed_receive_ts,packet_publish_ts"));
         let post_only = ACTIONS_CSV_HEADER
             .iter()
@@ -1284,7 +1330,7 @@ mod tests {
                 .unwrap();
         }
 
-        let (actions, responses) = writer.into_strings();
+        let [actions, responses, _] = writer.into_strings();
         let ids = |csv: &str| {
             csv.lines()
                 .skip(1)
@@ -1321,7 +1367,7 @@ mod tests {
             ))
             .unwrap();
 
-        let (_actions, responses) = writer.into_strings();
+        let [_, responses, _] = writer.into_strings();
         assert!(responses.contains(
             "101,,,,,,accepted,,Strategy:s,42,Quoter:q,Quoter,1,venue-1,,0xsubmit,KURU1.MONUSDC,buy,99.98,1000,1000,0,0,Midpoint:fair,100,true,,98.5,9,100.5,19"
         ));
@@ -1384,7 +1430,7 @@ mod tests {
             ))
             .unwrap();
 
-        let (actions, responses) = writer.into_strings();
+        let [actions, responses, _] = writer.into_strings();
         assert!(actions.contains("100,1,2,3,4,5,6,7,8,9,Strategy:s"));
         assert!(actions.lines().next().unwrap().ends_with(
             "trigger_exchange,trigger_instrument,trigger_channel,trigger_publisher_session_id,trigger_publisher_sequence,trigger_source_sequence"
@@ -1400,21 +1446,26 @@ mod tests {
     }
 
     impl CsvPostTradeWriter<Vec<u8>, Vec<u8>> {
-        fn create_in_memory() -> io::Result<Self> {
+        pub(crate) fn create_in_memory() -> io::Result<Self> {
             let actions_csv = CsvFile::with_header(Vec::new(), ACTIONS_CSV_HEADER)?;
             let responses_csv = CsvFile::with_header(Vec::new(), RESPONSES_CSV_HEADER)?;
+            let fills_csv = CsvFile::with_header(Vec::new(), RESPONSES_CSV_HEADER)?;
             Ok(Self {
                 actions_csv,
                 responses_csv,
+                fills_csv,
                 context: PostTradeCsvContext::default(),
             })
         }
 
-        fn into_strings(self) -> (String, String) {
-            (
-                String::from_utf8(self.actions_csv.into_inner()).unwrap(),
-                String::from_utf8(self.responses_csv.into_inner()).unwrap(),
-            )
+        /// The actions, responses, and fills files.
+        pub(crate) fn into_strings(self) -> [String; 3] {
+            [
+                self.actions_csv.into_inner(),
+                self.responses_csv.into_inner(),
+                self.fills_csv.into_inner(),
+            ]
+            .map(|bytes| String::from_utf8(bytes).unwrap())
         }
     }
 }

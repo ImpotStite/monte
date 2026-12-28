@@ -577,9 +577,9 @@ outstanding restrictions before starting a new session.
 ## Post-Trade Records
 
 - Post-trade output is runtime data, not strategy definition. The strategy
-  process writes `<session>-post_trade.jsonl`, `<session>-actions.csv`, and
-  `<session>-responses.csv` under `--output-dir` (default
-  `/data/post_trade/<name>`); `runtime.json` sets only the writer's
+  process writes `<session>-post_trade.jsonl`, `<session>-actions.csv`,
+  `<session>-responses.csv`, and `<session>-fills.csv` under `--output-dir`
+  (default `/data/post_trade/<name>`); `runtime.json` sets only the writer's
   `async_queue_capacity`.
 - The writer is off-thread, so a slow or broken disk shows up in counters
   instead of stalling the strategy loop. The main status line includes

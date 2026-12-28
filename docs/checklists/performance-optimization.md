@@ -23,8 +23,8 @@
 
 ## Live Tick-to-Trade
 
-- Start from production's incremental hop timestamps in `actions.csv` and
-  `responses.csv` (`docs/core-workflow/post-trade-analysis.md#latency-timestamps`),
+- Start from production's incremental hop timestamps in `actions.csv`,
+  `responses.csv`, and `fills.csv` (`docs/core-workflow/post-trade-analysis.md#latency-timestamps`),
   computing p50, p90, p99, and max per hop to locate where latency actually
   concentrates before changing code:
   - `feed_receive_ts` -> `packet_publish_ts`: recorder parsing, normalization,

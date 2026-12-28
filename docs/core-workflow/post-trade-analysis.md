@@ -22,10 +22,13 @@ Key rules:
   response and the new order's accept or reject.
 - **Fill edge is positive when the fill beat fair value,** with the same sign
   convention as order-generation edge.
-- **Simulation writes fills to their own `fills.csv`;** live writes them as
-  `fill` rows in `responses.csv`, and a JSONL log. A simulation writes each of
-  `actions.csv`, `responses.csv`, and `fills.csv` only when its output names
-  it.
+- **Fills have their own `fills.csv`,** in simulation and live, with the same
+  columns as `responses.csv`, which holds every other response. A live run
+  always writes both, plus `actions.csv` and a JSONL log; a simulation writes
+  each CSV only when its output names it.
+- **Subtract `fill_reversed` rows when adding up fills.** They are in
+  `responses.csv`, not `fills.csv`, so a total from `fills.csv` alone counts
+  trades the venue later cancelled. See [Reversed fills](#reversed-fills).
 
 Simulation outputs: [Build A Strategy](build-a-strategy.md#outputs). Order
 states: [Order Management](../concepts/order-management.md).
@@ -43,16 +46,34 @@ states: [Order Management](../concepts/order-management.md).
 | Run | Records |
 | --- | --- |
 | Strategy simulation | Whichever of `actions.csv`, `responses.csv`, and `fills.csv` the simulation output names; fills are in `fills.csv`, with the same columns as `responses.csv`. See [Build A Strategy](build-a-strategy.md#outputs). |
-| Live | Per run, `<session_id>-post_trade.jsonl`, `<session_id>-actions.csv`, and `<session_id>-responses.csv` in the output dir, `/data/post_trade/<strategy name>` unless `--output-dir` says otherwise. See [Output Files](../operations/live-strategies.md#output-files). |
+| Live | Per run, `<session_id>-post_trade.jsonl`, `<session_id>-actions.csv`, `<session_id>-responses.csv`, and `<session_id>-fills.csv` in the output dir, `/data/post_trade/<strategy name>` unless `--output-dir` says otherwise. See [Output Files](../operations/live-strategies.md#output-files). |
+
+A live `fills.csv` with only its header means nothing filled. If the file is
+missing, the run is from an older build that wrote fills as `fill` rows in
+`responses.csv`. To read runs of either age, use `fills.csv` if it exists and
+otherwise the `fill` rows in `responses.csv`.
+
+To follow every response in order, concatenate `responses.csv` and `fills.csv`,
+then sort:
+
+- **Live:** by `response_apply_ts`, when the Strategy applied each response. Do
+  not sort by `timestamp`: it mixes the venue's clock with the local one, so a
+  fill can appear to come before its own order's accept.
+- **Simulation:** by `timestamp`, since `response_apply_ts` is empty. When a row
+  in each file has the same `timestamp`, the files do not say which came first.
+
+`internal_order_id` names the same order in `actions.csv`, `responses.csv`, and
+`fills.csv`.
 
 ### Which file answers which question?
 
 | Question | Where to look |
 | --- | --- |
 | Why did the strategy submit, modify, or cancel an order (and what fair value / BBO (best bid and offer) / position did it see)? | `actions.csv` |
-| Why was an order rejected, or did a cancel race with a fill? | `responses.csv` |
-| What fills occurred, at what price/fee, and how much edge did they capture? | `fills.csv` (simulation) or `fill` rows in `responses.csv` (live) |
-| Where is live tick-to-trade latency spent (recorder → NATS → decision → send → venue)? | Hop timestamps in `actions.csv` and `responses.csv` ([Latency Timestamps](#latency-timestamps)) |
+| Why was an order rejected? | `responses.csv` |
+| Did a cancel race with a fill? | The `cancel_rejected` row in `responses.csv` and the order's rows in `fills.csv`, joined on `internal_order_id` |
+| What fills occurred, at what price/fee, and how much edge did they capture? | `fills.csv`, less any `fill_reversed` rows in `responses.csv` ([Reversed fills](#reversed-fills)) |
+| Where is live tick-to-trade latency spent (recorder → NATS → decision → send → venue)? | Hop timestamps in `actions.csv`, `responses.csv`, and `fills.csv` ([Latency Timestamps](#latency-timestamps)) |
 | Full human-readable history of mode changes, rejects, and errors (live) | `<session_id>-strategy_log.jsonl` ([Strategy Log File](../operations/live-strategies.md#strategy-log-file)) |
 
 ## Action Data
@@ -111,10 +132,9 @@ Each response row includes:
   [Latency Timestamps](#latency-timestamps)). In simulation it is when the
   Strategy receives the response.
 - Response type: `accepted`, `rejected`, `cancel_accepted`, `cancel_rejected`,
-  `expired`, `fill`, or `fill_reversed`. A modify is answered by the old order's
-  cancel response and the new order's accept or reject. A `fill_reversed` row
-  (live HelloTrade only) names an earlier `fill` row by `fill_id`: the venue
-  cancelled that trade, so leave both out when adding up fills.
+  `expired`, `fill`, or `fill_reversed`. `fill` rows are in `fills.csv` and the
+  rest in `responses.csv`. A modify is answered by the old order's cancel
+  response and the new order's accept or reject.
 - `response_detail` reason for rejects, when available.
 - Strategy, Actor, internal order, venue order, and transaction identifiers.
 - Instrument, side, price, quantity, and remaining quantity, when known from
@@ -122,6 +142,18 @@ Each response row includes:
 - Fair value and best bid/offer at response time, when available.
 - Live only: when the venue's answer was observed and applied; see
   [Latency Timestamps](#latency-timestamps).
+
+### Reversed fills
+
+A venue can cancel a trade after reporting it as a fill; today only live
+HelloTrade does. The `fill` row stays in `fills.csv`, and a `fill_reversed` row
+in `responses.csv` names it by `fill_id`.
+
+Anyone totalling fills has to subtract these. For example, if `fills.csv` has
+buys of 2 and 3 and `responses.csv` has a `fill_reversed` row for the buy of 3,
+the run bought 2, not 5. Drop each fill whose `fill_id` has a `fill_reversed`
+row for the same `internal_order_id`, or subtract the reversal's `quantity` and
+`fee_quote`.
 
 ## Fill Data
 
@@ -199,9 +231,9 @@ epoch, and live and shadow-live runs fill them; simulation leaves them empty.
 | 7 | The send to the venue starts | `send_start_ts` | Venue sender |
 | 8 | The send returns | `send_done_ts` | Venue sender |
 | 9 | Receipt polling starts | `receipt_poll_start_ts` | Venue receipt poller |
-| 10 | The venue's answer is observed | `answer_observed_ts` in `responses.csv` | Venue client or worker |
-| 11 | The venue's own time for the answer: the time in its message off chain, the block's on chain (whole seconds); empty where it gave none | `venue_ts` in `responses.csv` | Venue or chain |
-| 12 | Strategy applies the answer | `response_apply_ts` in `responses.csv` | Strategy |
+| 10 | The venue's answer is observed | `answer_observed_ts` in `responses.csv` and `fills.csv` | Venue client or worker |
+| 11 | The venue's own time for the answer: the time in its message off chain, the block's on chain (whole seconds); empty where it gave none | `venue_ts` in `responses.csv` and `fills.csv` | Venue or chain |
+| 12 | Strategy applies the answer | `response_apply_ts` in `responses.csv` and `fills.csv` | Strategy |
 
 Columns 4 to 9 are in `actions.csv`. Where #1 to #3 come from is in
 [Timestamps](../concepts/timestamps.md) and

@@ -251,7 +251,7 @@ separately to attribute time across `signal_graph`, `signals`, and
 ## Live Tick-to-Trade Latency
 
 For live latency work, do not rely on offline profiles alone: start from
-production's incremental hop timestamps in `actions.csv` and `responses.csv`
+production's incremental hop timestamps in `actions.csv`, `responses.csv`, and `fills.csv`
 ([Latency Timestamps](post-trade-analysis.md#latency-timestamps)) and the live
 status line's per-window `envelope_*`, `delivery_*`, and `busy_*` percentiles
 ([Envelope Timing](../architecture/prod-strategy-architecture.md#envelope-timing)).

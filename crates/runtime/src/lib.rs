@@ -705,13 +705,17 @@ impl RunOutput {
         self.file("responses.csv")
     }
 
+    pub fn fills_csv(&self) -> PathBuf {
+        self.file("fills.csv")
+    }
+
     pub fn strategy_log(&self) -> PathBuf {
         self.file("strategy_log.jsonl")
     }
 }
 
-/// Opens a run's post-trade output: its JSONL log and its actions and
-/// responses CSVs.
+/// Opens a run's post-trade output: its JSONL log and its actions, responses,
+/// and fills CSVs.
 pub fn open_post_trade_sink(
     config: &RuntimeConfig,
     output: &RunOutput,
@@ -721,18 +725,25 @@ pub fn open_post_trade_sink(
         .as_ref()
         .and_then(|post_trade| post_trade.async_queue_capacity)
         .unwrap_or(DEFAULT_POST_TRADE_QUEUE_CAPACITY);
-    let (jsonl, actions, responses) = (
+    let (jsonl, actions, responses, fills) = (
         output.post_trade_jsonl(),
         output.actions_csv(),
         output.responses_csv(),
+        output.fills_csv(),
     );
-    let sink =
-        open_async_post_trade_log_sink_with_capacity(&jsonl, &actions, &responses, queue_capacity)?;
+    let sink = open_async_post_trade_log_sink_with_capacity(
+        &jsonl,
+        &actions,
+        &responses,
+        &fills,
+        queue_capacity,
+    )?;
     output_access::grant_group_read_or_report([
         output.dir.as_path(),
         jsonl.as_path(),
         actions.as_path(),
         responses.as_path(),
+        fills.as_path(),
     ]);
     Ok(sink)
 }
@@ -741,10 +752,11 @@ pub fn open_async_post_trade_log_sink_with_capacity(
     jsonl_path: &Path,
     actions_path: &Path,
     responses_path: &Path,
+    fills_path: &Path,
     queue_capacity: usize,
 ) -> Result<RuntimePostTradeSink, RuntimeBuildError> {
     Ok(AsyncPostTradeSink::try_new(
-        open_post_trade_log_sink(jsonl_path, actions_path, responses_path)?,
+        open_post_trade_log_sink(jsonl_path, actions_path, responses_path, fills_path)?,
         queue_capacity,
     )?)
 }
@@ -753,11 +765,13 @@ pub fn open_post_trade_log_sink(
     jsonl_path: &Path,
     actions_path: &Path,
     responses_path: &Path,
+    fills_path: &Path,
 ) -> Result<RuntimeFilePostTradeSink, RuntimeBuildError> {
     Ok(PostTradeLogWriter::open(
         jsonl_path,
         actions_path,
         responses_path,
+        fills_path,
     )?)
 }
 
@@ -936,6 +950,7 @@ mod tests {
             output.post_trade_jsonl(),
             output.actions_csv(),
             output.responses_csv(),
+            output.fills_csv(),
         ];
         // What a unit's `UMask=0077` leaves: owner-only directory and files.
         std::fs::create_dir_all(&dir).unwrap();
@@ -976,13 +991,38 @@ mod tests {
             names,
             [
                 "run_a-actions.csv",
+                "run_a-fills.csv",
                 "run_a-post_trade.jsonl",
                 "run_a-responses.csv",
                 "run_b-actions.csv",
+                "run_b-fills.csv",
                 "run_b-post_trade.jsonl",
                 "run_b-responses.csv",
             ]
         );
+    }
+
+    /// While the run is still going, a fills file with only its header says
+    /// nothing has filled; no file says the build predates it.
+    #[test]
+    fn a_run_without_fills_has_a_header_only_fills_file_from_startup() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("test-output")
+            .join(format!("post-trade-no-fills-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let output = RunOutput::new(&dir, "run_a");
+
+        let sink = open_post_trade_sink(&valid_config(), &output).unwrap();
+        let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+        let at_startup = read(output.fills_csv());
+        assert!(at_startup.starts_with("timestamp,answer_observed_ts,"));
+        assert_eq!(at_startup.lines().count(), 1);
+        assert_eq!(at_startup, read(output.responses_csv()));
+
+        drop(sink);
+        assert_eq!(read(output.fills_csv()), at_startup);
     }
 
     #[test]

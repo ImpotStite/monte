@@ -900,7 +900,8 @@ fn pruned_fills_preserve_other_fills_in_the_same_poll_without_sending_orders() {
     ));
     std::fs::create_dir(&dir).unwrap();
     let responses = dir.join("responses.csv");
-    let sink = CsvPostTradeWriter::create(&dir.join("actions.csv"), &responses).unwrap();
+    let fills = dir.join("fills.csv");
+    let sink = CsvPostTradeWriter::create(&dir.join("actions.csv"), &responses, &fills).unwrap();
     let mut runner = StrategyRunner::new(engine(), PartialVenue::default(), sink);
     let instrument = InstrumentId::from("KURU1.MONUSDC");
     let manager = &mut runner.engine.order_manager;
@@ -961,8 +962,10 @@ fn pruned_fills_preserve_other_fills_in_the_same_poll_without_sending_orders() {
     );
     assert!(runner.poll_venue().unwrap().is_empty());
     drop(runner);
-    let rows = std::fs::read_to_string(&responses).unwrap();
+    let responses = std::fs::read_to_string(&responses).unwrap();
+    let rows = std::fs::read_to_string(&fills).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(responses.lines().count(), 1, "{responses}");
     let fills: Vec<_> = rows.lines().skip(1).collect();
     assert_eq!(fills.len(), 2);
     assert!(fills[0].contains(",first,"));
