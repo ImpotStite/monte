@@ -6,6 +6,54 @@ Changes from before the first release, `v0.1.0`, are grouped by the day they mer
 
 ---
 
+## [v0.13.0](https://github.com/monad-xyz/monte/releases/tag/v0.13.0) (2026-12-27)
+
+### Strategy & Runtime
+
+#### Performance Improvements
+- **Live trading and single-strategy simulations** skip change notifications for Signals that no Actor or PnL mark reads. In a simulation benchmark with 300 extra `Expression` Signals, run time fell by 14%. Small strategies see little change, and live trading was not measured ([#1330](https://github.com/monad-xyz/monte/pull/1330)).
+
+### Signals
+
+#### Features
+- **[`RealizedApy`](signals/realized-apy.md)** is a new Signal for Pendle markets. It reports the annual yield a Pendle market’s underlying asset actually earned over a window you choose, to compare with the yield the market expects, from `ImpliedApy` ([#1322](https://github.com/monad-xyz/monte/pull/1322)).
+
+#### Performance Improvements
+- **Signals with a clock**, such as `EMA`, are no longer woken while their clock is idle. In signal sampling benchmarks with about 600 extra EMAs, run time fell by 30% to 32% ([#1319](https://github.com/monad-xyz/monte/pull/1319)).
+
+### Simulator
+
+#### Features
+- **[Pendle maker rewards](venues/market-data/pendle-lob.md#maker-rewards)** can now be estimated for simulated limit orders. Set `maker_rewards` to what Pendle pays each side of the market per day, and the summary adds `maker_rewards_quote`, separate from `pnl`. The market’s `PENDLE` pool must be recorded ([#1323](https://github.com/monad-xyz/monte/pull/1323)).
+- **[Rewards for holding Pendle `PT` or `YT`](venues/market-data/pendle.md#rewards-for-holding-pt-or-yt)** can now be estimated too. Set `holder_rewards` to the yearly rate per token, and the summary adds `holder_rewards_quote`, separate from `pnl` ([#1324](https://github.com/monad-xyz/monte/pull/1324)).
+- **[Queue position calibration](concepts/simulator-fill-model/level-venue-measurements.md#queue-position-calibration)** is a new tool that compares the simulator’s queue estimates with real queues on venues that publish every order, such as KURU2. Fill rules and defaults do not change ([#1176](https://github.com/monad-xyz/monte/pull/1176)).
+
+#### Bug Fixes
+- **[Uniswap v3](venues/market-data/univ3.md#simulation) and [v4](venues/market-data/univ4.md#simulation) resting orders** no longer fill twice from one swap, or at prices the pool never reached. Rerun old results, especially with large orders: in a 4-hour replay with 50,000 MON orders, passive volume had been overstated by 53% ([#1313](https://github.com/monad-xyz/monte/pull/1313)).
+
+#### Performance Improvements
+- **Simulations on venues that send full book snapshots** run faster. In benchmarks on Phoenix, Ondo, Extended, and Coinbase, run time fell by 4% to 13% ([#1335](https://github.com/monad-xyz/monte/pull/1335)).
+
+### Venues
+
+#### Features
+- **[Aster history](venues/market-data/cryptohftdata.md)** can now be downloaded free from CryptoHFTData, back to September 29, 2025, with `--exchange cryptohftdata`. Keep it in a separate archive from live recordings, and do not redistribute the data ([#1235](https://github.com/monad-xyz/monte/pull/1235)).
+- **[Bullet history](venues/market-data/bullet.md#backfill-bullet_backfill)** from December 14, 2026 can now be downloaded from Bullet’s free archive with `--exchange bullet`. Its receive times are the exchange’s time plus a fixed delay, so do not use them to measure latency ([#1295](https://github.com/monad-xyz/monte/pull/1295)).
+
+#### Bug Fixes
+- **[Corrupt off-chain recordings](operations/host-tuning.md#segment-compaction)**, such as a segment damaged by a full disk, are now renamed to `.avro.corrupt`, and the rows before the damage are kept. Previously, the segment was retried forever and never registered or uploaded. Delete the `.corrupt` file once you have looked at it ([#1325](https://github.com/monad-xyz/monte/pull/1325)).
+- **[Extended](venues/order-entry/extended.md#orders) and [Coinbase](venues/order-entry/coinbase.md#orders) IOC orders** refused for lack of liquidity now expire instead of counting as rejected orders, which can stop the Strategy. This is a precaution based on the venues’ docs, and has not been seen live ([#1320](https://github.com/monad-xyz/monte/pull/1320)).
+
+#### Performance Improvements
+- **Uniswap v3, v4, and Slipstream books** now redraw only the price levels an event changes. In simulation benchmarks, run time fell by 72% on Uniswap v3 and 77% on v4. Live feeds use the same code but were not measured ([#1326](https://github.com/monad-xyz/monte/pull/1326)).
+
+### Narrow fixes
+- **[Kalshi recorders](venues/market-data/kalshi.md#gaps-and-validity)** ignore repeated and old messages. Previously, one such message cleared every market’s book and requested new snapshots ([#1311](https://github.com/monad-xyz/monte/pull/1311)).
+- **[Deployment](operations/deployment.md#update-a-host)** now uses a changed `repo_url` on the first deploy. Previously, that deploy fetched from the old repository, and failed if its address no longer answered ([#1338](https://github.com/monad-xyz/monte/pull/1338)).
+- **[Aster recorders](venues/market-data/aster.md)** no longer log a false gap in trade IDs after dropping a liquidation-type trade. Recorded data does not change ([#1311](https://github.com/monad-xyz/monte/pull/1311)).
+
+---
+
 ## [v0.12.0](https://github.com/monad-xyz/monte/releases/tag/v0.12.0) (2026-12-27)
 
 ### Signals
