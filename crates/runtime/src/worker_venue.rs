@@ -25,7 +25,7 @@ pub(crate) fn offchain_shutdown_grace(secs: Option<u64>) -> Duration {
 
 /// Connect `config`'s venue and start it, with how long graceful shutdown
 /// should wait for its cancels and the size rules the strategy sizes
-/// reducing orders by (none yet for Crystal).
+/// reducing orders by.
 pub fn build_worker_live_venue(
     config: &VenueConfig,
     remaining: &[VenueConfig],
@@ -39,11 +39,10 @@ pub fn build_worker_live_venue(
                 order_rules,
             ))
         }
-        VenueConfig::Crystal(venue) => Ok((
-            crystal::build_crystal_live_venue(config)?,
-            crystal::crystal_shutdown_grace(venue),
-            OrderSizeRules::default(),
-        )),
+        VenueConfig::Crystal(venue) => {
+            let (live, order_rules) = crystal::build_crystal_live_venue(config)?;
+            Ok((live, crystal::crystal_shutdown_grace(venue), order_rules))
+        }
         VenueConfig::Univ3(venue) => Ok((
             univ3::build_univ3_live_venue(config)?,
             univ3::univ3_shutdown_grace(venue),

@@ -203,9 +203,9 @@ types:
 
 Every order is checked against the venue's size grid, minimum quantity, and
 minimum notional value (`price × quantity`, `OrderSizeRules`), read from the
-venue at startup live (every live venue except Crystal, which sets none yet)
-and from the recording/spec in simulation (plus the 10 USDC live minimum on
-Hyperliquid main-dex perps):
+venue at startup live and from the recording/spec in simulation (plus the live
+minimum value on Aftermath, HelloTrade and Hyperliquid, which recordings do
+not hold):
 
 - **Configured `quantity` is never rounded:** a `quantity` off the venue's size
   grid or below its minimum quantity fails strategy build immediately.
@@ -215,12 +215,18 @@ Hyperliquid main-dex perps):
   between steps round down.
 - **Below minimums → no order sent:** in every mode, if an order falls below one
   grid unit, minimum quantity, or minimum value, the Actor skips it rather than
-  sending a guaranteed reject.
+  sending a guaranteed reject. Crystal's minimum value covers only resting
+  orders, so an Aggressor there can still trade less.
+- **Aftermath** checks the minimum at its mark price. Monte uses the
+  strategy's PnL mark as an estimate for both orders and price-drop warnings.
+  If the two marks differ, an order near the minimum can still be rejected
+  or skipped. A missing or nonpositive PnL mark blocks new orders when the
+  minimum applies.
 - **Price-drop warnings:** because minimum value depends on price, a previously
   valid `quantity` can drop below the venue's minimum value if the asset price
-  falls. The live loop logs a warning (valuing the order 1% below the lower of
-  fair value and [bid-side fair value](quoter.md#per-side-valuations)) and an
-  info line once it recovers with 1% headroom.
+  falls. The live loop logs a warning and an info line once the order recovers
+  with 1% headroom. Except on Aftermath, it estimates the order price at 1%
+  below the lower of fair value and [bid-side fair value](quoter.md#per-side-valuations).
 
 ## When Actors Reevaluate
 

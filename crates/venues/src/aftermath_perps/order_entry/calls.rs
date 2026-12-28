@@ -427,6 +427,7 @@ pub(crate) mod testing {
                 tick_size: 10_000,
                 lot_size: 10_000,
             },
+            min_order_usd_value: 1_000_000_000_000_000_000,
         }
     }
 

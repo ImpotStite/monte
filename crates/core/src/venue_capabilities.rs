@@ -75,6 +75,10 @@ pub struct VenueCapabilities {
     /// Whether the venue refuses resting orders that could take liquidity, so
     /// a Quoter must be post-only.
     pub requires_post_only: bool,
+    /// Whether the venue's minimum order value covers IOC orders too. `false`
+    /// means only resting orders must meet it (Crystal), so an Aggressor may
+    /// trade less.
+    pub min_notional_covers_ioc: bool,
     /// Whether each fill reports the fee it paid. Where it does not
     /// (HelloTrade), the adapter charges each fill configured fees, and only
     /// there may a live config set them.
@@ -142,6 +146,7 @@ const NO_ADAPTER: VenueCapabilities = VenueCapabilities {
     rejected_modify_keeps_parent: true,
     modify_pipelining: ModifyPipelining::None,
     requires_post_only: false,
+    min_notional_covers_ioc: true,
     fills_report_fees: true,
     cancel_all: false,
 };
@@ -175,9 +180,12 @@ pub fn venue_capabilities(venue: &str) -> VenueCapabilities {
             ..NO_ADAPTER
         },
         // `replaceOrder` keeps the parent's cloid, assigned before sending. No
-        // cancel-all: `batchOrders` takes a cancel action per order.
+        // cancel-all: `batchOrders` takes a cancel action per order. The
+        // market's `min_size` is the quote a resting order must lock:
+        // `marketOrder` fills less (checked with `eth_call` on mainnet).
         "CRYSTAL" => VenueCapabilities {
             requires_post_only: true,
+            min_notional_covers_ioc: false,
             ..NO_ADAPTER
         },
         // The trader order ID is assigned before sending; no modify. A signed
@@ -219,6 +227,7 @@ pub fn venue_capabilities(venue: &str) -> VenueCapabilities {
             rejected_modify_keeps_parent: false,
             modify_pipelining: ModifyPipelining::None,
             requires_post_only: false,
+            min_notional_covers_ioc: true,
             fills_report_fees: true,
             cancel_all: true,
         },
@@ -231,6 +240,7 @@ pub fn venue_capabilities(venue: &str) -> VenueCapabilities {
             rejected_modify_keeps_parent: false,
             modify_pipelining: ModifyPipelining::None,
             requires_post_only: false,
+            min_notional_covers_ioc: true,
             fills_report_fees: true,
             cancel_all: true,
         },
@@ -297,6 +307,7 @@ pub fn venue_capabilities(venue: &str) -> VenueCapabilities {
             rejected_modify_keeps_parent: true,
             modify_pipelining: ModifyPipelining::None,
             requires_post_only: false,
+            min_notional_covers_ioc: true,
             fills_report_fees: true,
             cancel_all: false,
         },
@@ -402,6 +413,7 @@ pub fn venue_capabilities(venue: &str) -> VenueCapabilities {
             rejected_modify_keeps_parent: true,
             modify_pipelining: ModifyPipelining::None,
             requires_post_only: false,
+            min_notional_covers_ioc: true,
             fills_report_fees: true,
             cancel_all: false,
         },
@@ -446,6 +458,7 @@ pub fn venue_capabilities(venue: &str) -> VenueCapabilities {
             rejected_modify_keeps_parent: false,
             modify_pipelining: ModifyPipelining::None,
             requires_post_only: false,
+            min_notional_covers_ioc: true,
             fills_report_fees: true,
             cancel_all: false,
         },
@@ -470,6 +483,7 @@ pub fn venue_capabilities(venue: &str) -> VenueCapabilities {
             rejected_modify_keeps_parent: true,
             modify_pipelining: ModifyPipelining::None,
             requires_post_only: false,
+            min_notional_covers_ioc: true,
             fills_report_fees: true,
             cancel_all: false,
         },
@@ -499,6 +513,7 @@ pub fn venue_capabilities(venue: &str) -> VenueCapabilities {
             rejected_modify_keeps_parent: true,
             modify_pipelining: ModifyPipelining::None,
             requires_post_only: false,
+            min_notional_covers_ioc: true,
             fills_report_fees: true,
             cancel_all: false,
         },
@@ -529,6 +544,7 @@ pub fn venue_capabilities(venue: &str) -> VenueCapabilities {
             rejected_modify_keeps_parent: true,
             modify_pipelining: ModifyPipelining::None,
             requires_post_only: false,
+            min_notional_covers_ioc: true,
             fills_report_fees: false,
             cancel_all: true,
         },
@@ -884,6 +900,7 @@ mod tests {
                     rejected_modify_keeps_parent: keeps_parent,
                     modify_pipelining: pipelining,
                     requires_post_only: post_only,
+                    min_notional_covers_ioc: venue != "CRYSTAL",
                     fills_report_fees: reports_fees,
                     cancel_all,
                 },

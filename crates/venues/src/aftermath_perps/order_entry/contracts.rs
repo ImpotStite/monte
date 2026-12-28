@@ -159,6 +159,8 @@ pub struct Market {
     /// The collateral coin type, the market's type argument.
     pub collateral: TypeTag,
     pub grid: Grid,
+    /// The least an order may be worth, in 18-decimal USD.
+    pub min_order_usd_value: u128,
 }
 
 /// The account orders are placed for, and the capability that signs for it.
@@ -418,6 +420,17 @@ pub fn market_from(
             tick_size: core("tick_size")?,
             lot_size: core("lot_size")?,
         },
+        min_order_usd_value: field(
+            clearing_house,
+            &["market_params", "limits_params", "min_order_usd_value"],
+            "min_order_usd_value",
+        )?
+        .as_text()
+        .and_then(|text| text.parse().ok())
+        .ok_or(ResolveError::MissingField {
+            object: clearing_house.id,
+            field: "min_order_usd_value",
+        })?,
     })
 }
 
@@ -545,15 +558,21 @@ pub(crate) mod testing {
                 ("version", text("2")),
                 (
                     "market_params",
-                    json(&[(
-                        "core_params",
-                        json(&[
-                            ("base_storage_id", Json::Number(59.0)),
-                            ("collateral_storage_id", Json::Number(1.0)),
-                            ("lot_size", text("10000")),
-                            ("tick_size", text("10000")),
-                        ]),
-                    )]),
+                    json(&[
+                        (
+                            "core_params",
+                            json(&[
+                                ("base_storage_id", Json::Number(59.0)),
+                                ("collateral_storage_id", Json::Number(1.0)),
+                                ("lot_size", text("10000")),
+                                ("tick_size", text("10000")),
+                            ]),
+                        ),
+                        (
+                            "limits_params",
+                            json(&[("min_order_usd_value", text("1000000000000000000"))]),
+                        ),
+                    ]),
                 ),
             ])),
         }

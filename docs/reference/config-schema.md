@@ -458,9 +458,11 @@ steps. Most recordings store those rules, so the simulator applies the same ones
 as live trading without any config.
 
 - **Quantity step:** `size_steps`, or else the recording.
-- **Minimum order value:** `min_order_notionals`, or else the recording. On
-  Hyperliquid it is live trading's own minimum: 10 USDC on main-dex perpetuals
-  and 1 USDC on outcome markets.
+- **Minimum order value:** `min_order_notionals`, or else the recording. Where
+  recordings do not hold it, it is live trading's own minimum: 10 USDC on
+  Hyperliquid main-dex perpetuals and 1 USDC on its outcome markets, 5 USDC on
+  HelloTrade, and 1 USD on Aftermath. On Crystal, either value applies only to
+  resting orders: IOC orders can be worth less, as in live trading.
 - **Minimum quantity:** always the recording.
 
 A rule that is in neither isn't applied. Older recordings may lack some.

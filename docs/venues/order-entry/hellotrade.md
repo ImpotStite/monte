@@ -36,7 +36,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 | **Modify** | Refused (`price_change_mode: modify`): HelloTrade's `replaceOrder` keeps the old order's IDs, incompatible with the order manager's separate parent/child ([Modify](../../glossary.md#orders)) |
 | **Post-only** | Crossing post-only orders are cancelled by HelloTrade and reported as rejections (counted toward [submit-reject policy](../../architecture/prod-strategy-architecture.md#submit-rejects)) |
 | **Price grid** | Precision read from public `instruments` channel at startup; `tick_size` must land on price grid (excess decimals rejected, never rounded) |
-| **Size grid** | Quantity precision, minimum size, and quantity increment read at startup; reducing orders (orders that shrink an existing position) are sized by increment + min size (matching simulation). Non-unit-fraction increments (e.g. `0.3`) fail startup |
+| **Size & notional limits** | Quantity precision, minimum size, and quantity increment read at startup; reducing orders (orders that shrink an existing position) are sized by increment + min size (matching simulation). Orders worth under 5 USDC are not sent (`4101`). Non-unit-fraction increments (e.g. `0.3`) fail startup |
 | **Send times** | `send_start_ts` and `send_done_ts` around WS write ([Latency Timestamps](../../core-workflow/post-trade-analysis.md#latency-timestamps)); a cancel waiting on placement reply is timed when sent |
 | **Rate limits** | No local pacing. Docs: 20 req / rolling 1 s and 3,000 signed req / rolling 5 min (cancels 2×); production effective limit ~20 req / 2 s. Over-limit (`4029`, `4035`) maps to the `rate_limited` [backoff](../../architecture/prod-strategy-architecture.md#rate-limits) |
 

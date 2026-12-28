@@ -34,6 +34,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 | --- | --- |
 | **Post-only** | Every `Quoter` must set `post_only: true` (validated at startup) so resting quotes cannot accidentally cross and take liquidity inside a placement tx |
 | **Price grid** | At most 5 significant figures; chain-rejected prices return as order rejections |
+| **Minimum value** | A resting order must be worth at least the market's `min_size` (5 USDC on MON/USDC). IOC orders can be worth less, so an Aggressor can close a leftover that a Quoter cannot |
 | **No gas estimate** | Calls that would revert (e.g. crossing post-only) revert on chain and map to rejections; off-tick / below-min fail before send (both count toward [submit-reject policy](../../architecture/prod-strategy-architecture.md#submit-rejects)) |
 | **Client order IDs (`cloid`)** | Assigned at submit before sending |
 | **Pre-ack cancels** | Cancels can be sent while submit is pending (later nonce lands after submit). If submit reverts, `cancelOrder` succeeds with no event and only the submit reject is reported; cloid stays reserved until cancel receipt |
@@ -131,5 +132,5 @@ Shutdown:
 | Code | `crates/venues/src/crystal/` (`crystal-oe` thread); shared worker/sweep in `crates/venues/src/evm/live.rs` |
 | Send timing | One thread per tx via `eth_sendRawTransactionSync` ([Sending](../../architecture/prod-strategy-architecture.md#sending), [Nonces](../../architecture/prod-strategy-architecture.md#nonces)); `send_start_ts` / `send_done_ts` are call start and receipt times |
 | Gas limits (`abi.rs`) | Limit / replace `350,000` · Cancel `250,000` · IOC `600,000` |
-| Capabilities (`CRYSTAL`) | `client_order_ids: true` (`replaceOrder` keeps cloid), `modify: Supported` (`rejected_modify_keeps_parent: true`), `requires_post_only: true`, `fills_report_fees: true`, `cancel_all: false` |
+| Capabilities (`CRYSTAL`) | `client_order_ids: true` (`replaceOrder` keeps cloid), `modify: Supported` (`rejected_modify_keeps_parent: true`), `requires_post_only: true`, `min_notional_covers_ioc: false`, `fills_report_fees: true`, `cancel_all: false` |
 | Checked live | No funded order has been placed through the adapter yet |

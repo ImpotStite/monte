@@ -1,8 +1,5 @@
 //! Each venue's size rules, as the strategy sizes reducing orders by them,
 //! from the market parameters the venue reads at startup.
-//!
-//! Only venues whose rules are known exactly set them. Crystal sets none yet,
-//! which leaves its sizes as the strategy computes them.
 
 use monte_market_data::replay::{size_units_for_step, units_per_step};
 use monte_strategy::OrderSizeRules;
@@ -35,12 +32,36 @@ pub fn hyperliquid_order_rules(sz_decimals: u32, is_outcome: bool) -> OrderSizeR
     }
 }
 
+/// Aftermath Perpetuals: whole lots, and worth at least `min_order_usd_value`.
+pub fn aftermath_order_rules(
+    market: &monte_venues::aftermath_perps::order_entry::contracts::Market,
+) -> OrderSizeRules {
+    let lot_step = market.grid.lot_size as f64 / 1e9;
+    OrderSizeRules {
+        size_units: units_per_step(lot_step),
+        min_notional: market.min_order_usd_value as f64 / 1e18,
+        min_quantity: lot_step,
+    }
+}
+
+/// Crystal: worth at least `min_size` in quote, matching what simulation reads
+/// from the recorded market definition. Only resting orders must meet it; the
+/// strategy exempts an Aggressor's (`min_notional_covers_ioc`).
+pub fn crystal_order_rules(
+    params: &monte_venues::crystal::CrystalMarketParams,
+) -> OrderSizeRules {
+    OrderSizeRules {
+        size_units: None,
+        min_notional: params.min_size as f64 / 10f64.powi(params.quote_decimals.into()),
+        min_quantity: 0.0,
+    }
+}
+
 /// HelloTrade: whole steps of `quantity_increment` (or `10^-quantity_precision`
-/// when no increment is given), and at least `min_quantity`, matching the
-/// checks order entry enforces before signing and what simulation reads from
-/// the recorded market definition. An increment that is not one over a whole
-/// number is an error here as in simulation: no size grid can express it, and
-/// order entry would refuse every reducing order not on it.
+/// when no increment is given), at least `min_quantity`, and worth at least
+/// `MIN_ORDER_NOTIONAL`, matching simulation. An increment that is not one
+/// over a whole number is an error here as in simulation: no size grid can
+/// express it, and order entry would refuse every reducing order not on it.
 pub fn hellotrade_order_rules(instrument: &HelloTradeInstrument) -> Result<OrderSizeRules, String> {
     let size_units =
         match instrument.quantity_increment {
@@ -56,7 +77,7 @@ pub fn hellotrade_order_rules(instrument: &HelloTradeInstrument) -> Result<Order
         .unwrap_or(0.0);
     Ok(OrderSizeRules {
         size_units,
-        min_notional: 0.0,
+        min_notional: monte_venues::hellotrade::MIN_ORDER_NOTIONAL,
         min_quantity,
     })
 }
@@ -422,6 +443,29 @@ mod tests {
     }
 
     #[test]
+    fn crystal_rules_take_the_market_minimum() {
+        let rules = crystal_order_rules(&monte_venues::crystal::CrystalMarketParams {
+            instrument: "CRYSTAL.MONUSDC".into(),
+            market_address: monte_venues::crystal::MON_USDC_MARKET.to_owned(),
+            base_decimals: 18,
+            quote_decimals: 6,
+            scale_factor: 1_000_000_000_000_000_000_000,
+            tick_size: 1,
+            max_price: 1_000_000_000_000_000,
+            min_size: 5_000_000,
+            market_type: 1,
+        });
+        assert_eq!(
+            rules,
+            OrderSizeRules {
+                size_units: None,
+                min_notional: 5.0,
+                min_quantity: 0.0,
+            }
+        );
+    }
+
+    #[test]
     fn hellotrade_rules_use_increment_precision_and_min_quantity() {
         let base = HelloTradeInstrument {
             id: 1,
@@ -444,10 +488,11 @@ mod tests {
         let rules = hellotrade_order_rules(&base).unwrap();
         assert_eq!(rules.size_units, Some(10_000.0));
         assert_eq!(rules.min_quantity, 0.001);
-        assert_eq!(rules.min_notional, 0.0);
+        assert_eq!(rules.min_notional, 5.0);
         assert_eq!(rules.on_grid(0.00129), 0.0012);
         assert!(!rules.meets_minimum(0.0009, 60_000.0));
         assert!(rules.meets_minimum(0.001, 60_000.0));
+        assert!(!rules.meets_minimum(0.001, 4_999.0));
 
         // Without quantity_increment, falls back to 10^quantity_precision.
         let no_increment = HelloTradeInstrument {

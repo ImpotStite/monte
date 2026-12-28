@@ -19,6 +19,10 @@ pub use live::{HelloTradeLiveConfig, connect_hellotrade_live_venue};
 use crate::evm::eip712::Eip712Domain;
 use crate::evm::hex::parse_address;
 
+/// The least an order may be worth, in USDC (error `4101`): the same for every
+/// market, and not in its instrument data.
+pub const MIN_ORDER_NOTIONAL: f64 = 5.0;
+
 /// A HelloTrade deployment: mainnet is production, testnet is staging.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HelloTradeNetwork {

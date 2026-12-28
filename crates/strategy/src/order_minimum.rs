@@ -21,7 +21,7 @@ pub struct OrderMinimumNotice {
     pub instrument: InstrumentId,
     /// The Actor's configured order quantity.
     pub quantity: f64,
-    /// The Actor's fair value, the price the order was valued at.
+    /// The price the order was valued at.
     pub price: f64,
     /// The venue's minimum order value, in quote.
     pub min_notional: f64,
@@ -85,12 +85,10 @@ fn valid_number(fair_values: &BTreeMap<SignalId, SignalSnapshot>, id: &SignalId)
     }
 }
 
-/// A notice for each Actor whose configured order crossed its venue's minimum
-/// since the last call. The order is valued [`BID_MARGIN`] under the lower of
-/// its fair value and any bid-side fair value in `fair_values`, about where a
-/// bid rests: the Actor checks the minimum at each order's own price, so
-/// valuing at the fair value itself would miss a bid dropped just under it. An
-/// Actor with no valid fair value keeps its last state.
+/// A notice for each Actor whose configured order crossed the minimum.
+/// Use the PnL mark on Aftermath. Elsewhere estimate a resting bid at
+/// [`BID_MARGIN`] below the lower of fair value and bid-side fair value.
+/// Without a valid price the Actor keeps its last state.
 pub(crate) fn order_minimum_notices(
     actors: &mut [ActorSlot],
     fair_values: &BTreeMap<SignalId, SignalSnapshot>,
@@ -101,15 +99,19 @@ pub(crate) fn order_minimum_notices(
         if !(slot.order_rules.min_notional > 0.0 && slot.order_quantity > 0.0) {
             continue;
         }
-        let Some(fair_value) = valid_number(fair_values, &slot.valuation) else {
-            continue;
+        let price = if let Some(mark) = slot.minimum_mark {
+            mark
+        } else {
+            let Some(fair_value) = valid_number(fair_values, &slot.valuation) else {
+                continue;
+            };
+            let bid_fair_value = slot
+                .bid_valuation
+                .as_ref()
+                .and_then(|id| valid_number(fair_values, id))
+                .unwrap_or(fair_value);
+            fair_value.min(bid_fair_value) * (1.0 - BID_MARGIN)
         };
-        let bid_fair_value = slot
-            .bid_valuation
-            .as_ref()
-            .and_then(|id| valid_number(fair_values, id))
-            .unwrap_or(fair_value);
-        let price = fair_value.min(bid_fair_value) * (1.0 - BID_MARGIN);
         let Some(below) = below_minimum(
             &slot.order_rules,
             slot.order_quantity,

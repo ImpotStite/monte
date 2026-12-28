@@ -21,7 +21,7 @@ use monte_strategy::OrderSizeRules;
 use monte_venues::fees::{
     LIGHTER_PLUS_FEE_BPS, LIGHTER_PREMIUM_FEE_BPS, LIGHTER_STANDARD_FEE_BPS, default_fee_bps,
 };
-use monte_venues::hyperliquid;
+use monte_venues::{aftermath_perps, hellotrade, hyperliquid};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::de;
 use serde::{Deserialize, Deserializer};
@@ -1176,6 +1176,15 @@ pub(crate) fn validate_order_size_inputs(
     Ok(())
 }
 
+/// The minimum order value of a venue whose recordings do not hold it.
+fn unrecorded_min_notional(instrument: &InstrumentId) -> Option<f64> {
+    match SourceExchange::from_instrument(instrument) {
+        SourceExchange::AftermathPerps => Some(aftermath_perps::MIN_ORDER_NOTIONAL),
+        SourceExchange::HelloTrade => Some(hellotrade::MIN_ORDER_NOTIONAL),
+        _ => hyperliquid::min_order_notional(instrument.as_str()),
+    }
+}
+
 /// Build an instrument's [`OrderSizeRules`] from explicit overrides and venue defaults.
 pub(crate) fn build_order_rules(
     instrument: &InstrumentId,
@@ -1185,7 +1194,7 @@ pub(crate) fn build_order_rules(
     OrderSizeRules {
         size_units: size_step.and_then(size_units_for_step),
         min_notional: min_notional
-            .or_else(|| hyperliquid::min_order_notional(instrument.as_str()))
+            .or_else(|| unrecorded_min_notional(instrument))
             .unwrap_or(0.0),
         min_quantity: 0.0,
     }
@@ -1452,11 +1461,10 @@ mod tests {
         );
     }
 
-    /// Hyperliquid main-dex perps default to 10 USDC and HIP-4 outcomes to
-    /// 1 USDC, unless the spec overrides `min_order_notionals`.
+    /// Aftermath, HelloTrade and Hyperliquid recordings hold no minimum value.
     #[test]
-    fn hyperliquid_markets_take_the_live_minimum() {
-        let dir = test_dir("hyperliquid-order-rules");
+    fn markets_without_a_recorded_minimum_take_the_live_one() {
+        let dir = test_dir("unrecorded-minimums");
         std::fs::write(dir.join("strategy.json"), minimal_strategy_json()).unwrap();
         let spec = |instrument: &str, rules: &str| {
             let simulation_path = dir.join("simulation.json");
@@ -1481,6 +1489,8 @@ mod tests {
                 .unwrap()
                 .order_rules[&InstrumentId::from(instrument)]
         };
+        assert_eq!(spec("AFPERPS.SUIUSDCP", "").min_notional, 1.0);
+        assert_eq!(spec("HELLOTRADE.BTCUSDCP", "").min_notional, 5.0);
         assert_eq!(spec("HYPERLIQUID.BTCUSDCP", "").min_notional, 10.0);
         assert_eq!(
             spec(

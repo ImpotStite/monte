@@ -7,6 +7,7 @@ use crate::RuntimeBuildError;
 use crate::onchain::{self, OnchainSecrets};
 use crate::worker_venue::{WorkerLiveExecutionVenue, guard};
 use monte_config::{CrystalNetworkConfig, CrystalVenueConfig, VenueConfig};
+use monte_strategy::OrderSizeRules;
 use monte_venues::crystal::{
     CrystalExecutionVenue, CrystalLiveSettings, CrystalMarketParams, CrystalRpcConfig,
     DEFAULT_ROUTER, MONAD_CHAIN_ID, MONAD_TESTNET_CHAIN_ID, spawn_crystal_live_venue,
@@ -55,7 +56,7 @@ pub fn crystal_shutdown_grace(venue: &CrystalVenueConfig) -> Duration {
 /// before the strategy sends any.
 pub fn build_crystal_live_venue(
     venue_config: &VenueConfig,
-) -> Result<WorkerLiveExecutionVenue, RuntimeBuildError> {
+) -> Result<(WorkerLiveExecutionVenue, OrderSizeRules), RuntimeBuildError> {
     let venue = crystal_venue_config(venue_config)?;
     let (instrument, tick_size) = crate::instrument_and_tick_size(venue_config)?;
     let market_address = venue
@@ -78,6 +79,7 @@ pub fn build_crystal_live_venue(
     )
     .map_err(venue_error)?;
     check_tick_size(&params, tick_size)?;
+    let order_rules = crate::order_rules::crystal_order_rules(&params);
     let rpc_config = CrystalRpcConfig {
         rpc_url: secrets.rpc_url,
         private_key_hex: secrets.private_key_hex,
@@ -90,10 +92,13 @@ pub fn build_crystal_live_venue(
         .map_err(venue_error)?;
     let live =
         spawn_crystal_live_venue(execution, CrystalLiveSettings::default()).map_err(venue_error)?;
-    Ok(guard(
-        live,
-        venue.max_order_quantity,
-        venue.max_order_quote_notional,
+    Ok((
+        guard(
+            live,
+            venue.max_order_quantity,
+            venue.max_order_quote_notional,
+        ),
+        order_rules,
     ))
 }
 

@@ -70,11 +70,15 @@ impl StrategyRuntime {
         Some(leftovers)
     }
 
+    /// The size rules of the Actor on `instrument` that can trade the least:
+    /// they differ where only resting orders must meet the venue's minimum
+    /// value.
     fn order_rules_for_instrument(&self, instrument: &InstrumentId) -> OrderSizeRules {
         self.actors()
             .iter()
-            .find(|slot| &slot.instrument == instrument)
+            .filter(|slot| &slot.instrument == instrument)
             .map(|slot| slot.order_rules)
+            .min_by(|a, b| a.min_notional.total_cmp(&b.min_notional))
             .unwrap_or_default()
     }
 }
