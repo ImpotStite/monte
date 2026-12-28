@@ -64,7 +64,7 @@ Every startup reconciles the account before allowing new orders.
 
 1. Reads coin from `meta` (perps) or `outcomeMeta` (HIP-4 outcomes), checks instrument ID, USDC quote (outcomes), leverage (perps), and `tick_size` (for perps, checked against `allMids`; for outcomes, any tick in `(0, 1)` with ≤ 5 decimals is valid without requiring a mid).
 2. Lists `openOrders`, cancels orders on this coin by `oid`, and confirms they are gone. Orders on other coins stop startup.
-3. Sets cross-margin leverage for perps and logs the request budget.
+3. Sets cross-margin leverage for perps, logs the request budget, and warns if the [account mode](#account--funding) makes orders slower.
 4. Opens the WebSocket and subscribes to `orderUpdates` and `userFills`.
 5. Repeats the open-order check and cancellation to catch orders that became visible during setup.
 6. Reads the current position as the new session's starting position (`clearinghouseState` for perps, `spotClearinghouseState` under `+<encoding>` for outcomes). A failed position read stops startup.
@@ -279,6 +279,7 @@ HIP-4 outcome market (`encoding = 10 * outcome + side` with `side ∈ {0, 1}`; e
 
 - For main-dex perps, fund the account's perp balance with USDC before running. For HIP-4 outcomes, fund the account's spot balance (`spotClearinghouseState`) with USDC (and any initial `+<encoding>` outcome shares reflected in `target_base_quantity`).
 - Approve one dedicated API wallet per strategy on Hyperliquid's API page (can trade, cannot withdraw) and store its key in `STRATEGY_PRIVATE_KEY` in `--secrets-env`.
+- Keep the account in **Manual (Standard)** mode, set under **Account Type** on Hyperliquid's portfolio page. The [account mode](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/account-abstraction-modes) decides whether spot and perp balances are shared. In **Unified** or **Portfolio margin** mode, cancels and post-only orders [lose the priority](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/optimizing-latency) that normally puts them ahead of other orders, so stale quotes stay exposed for longer. Startup warns about these modes but still trades. It does not notice a later change, and Hyperliquid's website can offer to switch an account to Unified.
 - With an API wallet, set `account_address` only when trading the master account directly. To trade a sub-account or vault, replace `account_address` in the examples with `vault_address` and supply the sub-account or vault address.
 
 ## Implementation Notes

@@ -270,7 +270,7 @@ fn start(
         if let Some(leverage) = config.leverage {
             rest.set_leverage(&mut orders, leverage).await?;
         }
-        rest.log_request_budget().await;
+        tokio::join!(rest.log_request_budget(), rest.log_account_mode());
         open_session(&config.websocket_url, &rest.account, |message| {
             if message["channel"] == "orderUpdates" {
                 updates.push(message);
@@ -828,6 +828,24 @@ pub(crate) struct Rest {
     account: String,
 }
 
+/// What to log for a `userAbstraction` reply, or `None` in Standard mode, which
+/// reads `disabled` once chosen and `default` before that. Hyperliquid
+/// prioritizes cancels and post-only orders only for Standard accounts.
+pub(crate) fn account_mode_message(reply: Result<Value, String>) -> Option<String> {
+    let error = match reply {
+        Ok(Value::String(mode)) if mode == "default" || mode == "disabled" => return None,
+        Ok(Value::String(mode)) => {
+            return Some(format!(
+                "WARNING: Hyperliquid account mode is {mode}: cancels and post-only orders \
+                 are slower without mempool priority. Switch the account to Manual (Standard) mode"
+            ));
+        }
+        Ok(other) => format!("unexpected reply {other}"),
+        Err(error) => error,
+    };
+    Some(format!("Hyperliquid: cannot read the account mode: {error}"))
+}
+
 impl Rest {
     pub(crate) fn new(api_url: &str, account: String) -> Result<Self, String> {
         let client = reqwest::Client::builder()
@@ -1082,6 +1100,17 @@ impl Rest {
                 limit["nRequestsUsed"], limit["nRequestsCap"], limit["cumVlm"]
             ),
             Err(error) => eprintln!("Hyperliquid: cannot read the request budget: {error}"),
+        }
+    }
+
+    /// Warn if the account's mode slows its orders. It can still trade, so a
+    /// slow mode or a failed read does not stop startup.
+    async fn log_account_mode(&self) {
+        let reply = self
+            .info(json!({"type": "userAbstraction", "user": self.account}))
+            .await;
+        if let Some(message) = account_mode_message(reply) {
+            eprintln!("{message}");
         }
     }
 

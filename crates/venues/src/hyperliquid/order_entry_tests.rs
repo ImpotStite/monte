@@ -1,7 +1,7 @@
 use super::DmsRefusalPolicy;
 use super::live::{
-    HyperliquidLiveConfig, RecoveryLimits, schedule_cancel_action, spawn_live_venue_with,
-    spawn_live_venue_with_heartbeat,
+    HyperliquidLiveConfig, RecoveryLimits, account_mode_message, schedule_cancel_action,
+    spawn_live_venue_with, spawn_live_venue_with_heartbeat,
 };
 use super::orders::{
     ACCEPT_WAIT_NS, CancelAction, Cloid, HyperliquidOrders, MAX_BATCH_SIZE, MAX_POSTS_IN_FLIGHT,
@@ -3156,6 +3156,7 @@ impl MockApi {
             "userRateLimit",
             json!({"cumVlm": "0.0", "nRequestsUsed": 3, "nRequestsCap": 10000}),
         );
+        api.reply("userAbstraction", json!("default"));
         api.reply("orderStatus", json!({"status": "unknownOid"}));
         api.reply("userFillsByTime", json!([]));
         api.reply(
@@ -3398,6 +3399,32 @@ fn the_live_venue_starts_trades_and_replaces() {
     assert_eq!(action(&modify)["modifies"][0]["oid"], first_cloid);
     assert_eq!(action(&modify)["modifies"][0]["order"]["p"], "60001");
     assert_eq!(action(&modify)["modifies"][0]["order"]["c"], first_cloid);
+}
+
+#[test]
+fn only_modes_without_order_priority_are_warned_about() {
+    for mode in ["default", "disabled"] {
+        assert_eq!(account_mode_message(Ok(json!(mode))), None);
+    }
+    for mode in ["unifiedAccount", "portfolioMargin", "dexAbstraction"] {
+        let message = account_mode_message(Ok(json!(mode))).unwrap();
+        assert!(message.starts_with("WARNING") && message.contains(mode), "{message}");
+    }
+    for unreadable in [Ok(Value::Null), Err("timed out".to_owned())] {
+        let message = account_mode_message(unreadable).unwrap();
+        assert!(message.contains("cannot read"), "{message}");
+    }
+}
+
+#[test]
+fn startup_reads_the_account_mode_and_continues_whatever_it_is() {
+    for reply in [json!("unifiedAccount"), json!("mock-429"), Value::Null] {
+        let socket = MockSocket::start();
+        let api = MockApi::start();
+        api.reply("userAbstraction", reply);
+        let _venue = spawn(live_config(&socket, &api), Duration::from_secs(1)).unwrap();
+        assert_eq!(api.route_count("userAbstraction"), 1);
+    }
 }
 
 #[test]
