@@ -83,6 +83,10 @@ pub(crate) trait OnchainReplay {
     fn newest_snapshot(&self, root: &Path, target_ns: i64) -> Result<Option<Self::Snapshot>>;
 
     fn seed(&self, snapshot: Self::Snapshot) -> Result<Seeded<Self::Book, Self::Position>>;
+    /// Feed scalars that go with the seeded book, published in its packet.
+    fn seed_scalars(_book: &Self::Book, _timestamp_ns: i64) -> Result<Vec<MarketDataUpdate>> {
+        Ok(Vec::new())
+    }
     fn empty_book(&self) -> Self::Book;
 
     fn row_timestamp_ns(row: &Self::Row) -> i64;
@@ -141,7 +145,9 @@ pub(crate) fn load_packets<V: OnchainReplay>(
         match venue.newest_snapshot(root, start)? {
             Some(snapshot) => {
                 let seeded = venue.seed(snapshot)?;
-                packets.push(MarketDataPacket::new(vec![seeded.snapshot]));
+                let mut updates = vec![seeded.snapshot];
+                updates.extend(V::seed_scalars(&seeded.book, seeded.timestamp_ns)?);
+                packets.push(MarketDataPacket::new(updates));
                 state.book = Some(seeded.book);
                 state.last_position = Some(seeded.position);
                 incremental_start = incremental_start.min(seeded.timestamp_ns);
