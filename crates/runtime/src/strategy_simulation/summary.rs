@@ -36,6 +36,9 @@ pub(crate) struct SimulationSummary {
     pub(crate) funding_quote: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) yield_quote: Option<f64>,
+    /// Rewards from the spec's `holder_rewards`, not part of `pnl`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) holder_rewards_quote: Option<f64>,
     /// Gas, in quote, of the instruments the spec's `gas` lists; with it,
     /// the PnL net of it. Neither is written when the spec lists none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -250,6 +253,7 @@ fn finish_summary(
         closed_usd: pnl - ending_mark_value,
         funding_quote: None,
         yield_quote: None,
+        holder_rewards_quote: None,
         gas_quote: None,
         pnl_after_gas: None,
         silent_feeds: BTreeMap::new(),

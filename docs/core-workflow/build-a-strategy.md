@@ -254,6 +254,10 @@ Interest on Pendle Yield Tokens (`YT`) and redemption at maturity are off by
 default. Set `include_yield=True` to count them; see
 [Yield and maturity](../venues/market-data/pendle.md#yield-and-maturity).
 
+Some markets also pay a reward, such as MON, to whoever holds their `YT`. Give
+its rate in `holder_rewards` to see what a strategy would have earned; see
+[Rewards for holding PT or YT](../venues/market-data/pendle.md#rewards-for-holding-pt-or-yt).
+
 ### Funding in perpetual simulations
 
 Funding is off by default. Set `include_funding=True` on a

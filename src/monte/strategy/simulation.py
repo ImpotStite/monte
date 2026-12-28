@@ -301,6 +301,12 @@ class StrategySimulationBatch:
     #: ``yield_fee_rate`` of the interest for Pendle (default 0.05).
     include_yield: bool = False
     yield_fee_rate: float | None = None
+    #: Rewards for holding a Pendle PT or YT on top of its yield, such as a MON
+    #: campaign: ``{"PENDLELOB.143.YT_...": [{"apr": 0.04, "end_ns": ...}]}``.
+    #: Reported as ``holder_rewards_quote``, outside ``pnl``.
+    holder_rewards: Mapping[str, Sequence[Mapping[str, int | float]]] = field(
+        default_factory=dict
+    )
     include_markouts: bool = False
     #: Replay with every strategy's ``drawdown_reduce`` and
     #: ``drawdown_shutdown`` off, to compare strategies over the whole window.
@@ -329,6 +335,11 @@ class StrategySimulationBatch:
             payload["include_yield"] = True
             if self.yield_fee_rate is not None:
                 payload["yield_fee_rate"] = self.yield_fee_rate
+        if self.holder_rewards:
+            payload["holder_rewards"] = {
+                instrument: [dict(reward) for reward in rewards]
+                for instrument, rewards in self.holder_rewards.items()
+            }
         if self.include_markouts:
             payload["include_markouts"] = True
         if self.ignore_drawdown_limits:
@@ -457,6 +468,12 @@ class StrategySimulation:
     #: ``yield_fee_rate`` of the interest for Pendle (default 0.05).
     include_yield: bool = False
     yield_fee_rate: float | None = None
+    #: Rewards for holding a Pendle PT or YT on top of its yield, such as a MON
+    #: campaign: ``{"PENDLELOB.143.YT_...": [{"apr": 0.04, "end_ns": ...}]}``.
+    #: Reported as ``holder_rewards_quote``, outside ``pnl``.
+    holder_rewards: Mapping[str, Sequence[Mapping[str, int | float]]] = field(
+        default_factory=dict
+    )
     include_markouts: bool = False
     #: Replay with every strategy's ``drawdown_reduce`` and
     #: ``drawdown_shutdown`` off, to compare strategies over the whole window.
@@ -486,6 +503,11 @@ class StrategySimulation:
             payload["include_yield"] = True
             if self.yield_fee_rate is not None:
                 payload["yield_fee_rate"] = self.yield_fee_rate
+        if self.holder_rewards:
+            payload["holder_rewards"] = {
+                instrument: [dict(reward) for reward in rewards]
+                for instrument, rewards in self.holder_rewards.items()
+            }
         if self.include_markouts:
             payload["include_markouts"] = True
         if self.ignore_drawdown_limits:
