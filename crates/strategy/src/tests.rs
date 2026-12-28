@@ -6583,6 +6583,13 @@ fn a_shared_cycle_holds_for_a_crossed_feed_the_shared_books_omit() {
     );
     assert_eq!(crossed.order_requests.len(), 2);
 
+    // It counts as missing from the first cycle that saw it crossed.
+    shared_cycle(&mut engine, 5, &shared);
+    assert_eq!(
+        engine.missing_books_since(),
+        BTreeMap::from([(InstrumentId::from("REF.MONUSDC"), 4)])
+    );
+
     // Return to the all-valid fast path. It must clear the prior crossing,
     // including when another strategy's previously invalid feed recovers.
     for instrument in ["REF.MONUSDC", "OTHER.MONUSDC"] {
@@ -6595,6 +6602,7 @@ fn a_shared_cycle_holds_for_a_crossed_feed_the_shared_books_omit() {
     }
     shared_cycle(&mut engine, 6, &shared);
     assert!(engine.crossed_feeds().is_empty());
+    assert!(engine.missing_books_since().is_empty());
 }
 
 #[test]

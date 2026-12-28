@@ -499,13 +499,23 @@ impl StrategyEngine {
             .needs_unmet(&self.market_data, &self.market_data)
     }
 
-    /// The feeds whose book the strategy needs and `market_data`, its own
-    /// engine or one shared with other strategies, does not have. Unlike
-    /// [`Self::unseeded_feeds`], a feed that has gone silent since it seeded is
-    /// not one.
-    pub fn feeds_without_book_in(&self, market_data: &MarketDataEngine) -> Vec<&InstrumentId> {
+    /// The feeds whose missing book has held the strategy since it started, as
+    /// `market_data`, its own engine or one shared with other strategies, has
+    /// them. None once every feed has been valid together: a book lost after
+    /// that, such as in a recording gap, held the strategy only from then on.
+    pub fn feeds_never_seeded_in(&self, market_data: &MarketDataEngine) -> Vec<&InstrumentId> {
+        if self.feeds_seen_valid {
+            return Vec::new();
+        }
         self.feed_indices
             .needed_books_missing(&self.market_data, market_data)
+    }
+
+    /// The needed feeds whose book was missing or crossed at the last cycle,
+    /// each with when it was lost. Only a loss after every feed had been valid
+    /// together counts; [`Self::feeds_never_seeded_in`] covers one before.
+    pub fn missing_books_since(&self) -> BTreeMap<InstrumentId, Timestamp> {
+        self.feed_indices.missing_books_since(&self.market_data)
     }
 
     #[cfg(feature = "profiling")]
@@ -1436,6 +1446,10 @@ impl StrategyEngine {
         self.feed_indices
             .track_traded_books(data, self.strategy.actors());
         self.feed_indices.update_instrument_wakeups(data);
+        if self.feeds_seen_valid {
+            self.feed_indices
+                .note_missing_books(data, timestamp, feeds_valid);
+        }
         self.feed_indices
             .instrument_wakeups
             .append(&mut self.strategy.reference_wakeups);

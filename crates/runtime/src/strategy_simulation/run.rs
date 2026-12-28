@@ -18,6 +18,7 @@ use super::{
     spec::{SimulationSpec, SimulationStrategyCaseSpec},
     summary::{
         SimulationRunSummary, SimulationSummary, final_pnl_marks, final_pnl_marks_from_snapshots,
+        missing_books,
     },
 };
 use crate::markouts::FillMarkouts;
@@ -256,7 +257,7 @@ fn run_single_simulation(
     let engine = &handler.runner.engine;
     ensure_feeds_seeded(
         "the strategy",
-        engine.feeds_without_book_in(&engine.market_data),
+        engine.feeds_never_seeded_in(&engine.market_data),
     )?;
 
     #[cfg(feature = "profiling")]
@@ -286,6 +287,7 @@ fn run_single_simulation(
     summary.holder_rewards_quote = rewards.as_ref().map(HolderRewards::total_quote);
     summary.ignore_drawdown_limits = spec.ignore_drawdown_limits;
     summary.silent_feeds = handler.feed_silence.stats(|_| true);
+    summary.missing_books = missing_books(&handler.runner.engine);
     Ok(summary)
 }
 
@@ -571,7 +573,7 @@ fn run_multi_simulation(
         let unseeded = case
             .runner
             .engine
-            .feeds_without_book_in(&handler.market_data);
+            .feeds_never_seeded_in(&handler.market_data);
         ensure_feeds_seeded(&format!("strategy case {}", case.name), unseeded)?;
     }
 
@@ -597,6 +599,7 @@ fn run_multi_simulation(
         summary.silent_feeds = handler
             .feed_silence
             .stats(|instrument| case.reads_feed(instrument));
+        summary.missing_books = missing_books(&case.runner.engine);
         summaries.insert(case.name.clone(), summary);
     }
 
@@ -801,6 +804,8 @@ fn validate_case_counts(
 /// result would be flat and empty rather than a failure. Either the window is
 /// too quiet to reach `LEVEL_UPDATES_TO_SEED`, or an order-keyed feed's
 /// archived snapshot stream does not cover it.
+/// A feed that seeded and then lost its book, such as in a recording gap that
+/// lasts to the end of the window, is not one: the run traded until then.
 fn ensure_feeds_seeded(owner: &str, unseeded: Vec<&InstrumentId>) -> Result<()> {
     if unseeded.is_empty() {
         return Ok(());

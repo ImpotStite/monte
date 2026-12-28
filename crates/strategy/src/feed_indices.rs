@@ -2,7 +2,7 @@
 //! with whether the strategy needs each one's book.
 
 use crate::{MarketDataEngine, StrategyEngine};
-use monte_core::{BookEvent, InstrumentId};
+use monte_core::{BookEvent, InstrumentId, Timestamp};
 use monte_engine::{FeedIndex, Feeds};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -76,6 +76,10 @@ pub(crate) struct FeedIndices {
     /// book data in an engine a cycle ran against, in `own` order. A feed
     /// never stops having shown it, so a noted feed stays noted.
     shown_book_data: Box<[bool]>,
+    /// Since which cycle each needed book has been missing, in `own` order.
+    missing_since: Box<[Option<Timestamp>]>,
+    /// Whether any `missing_since` is set, so a valid cycle has one check.
+    any_missing: bool,
     /// Optional books still waiting for their first frame.
     waiting: Vec<usize>,
     /// First frames since the last strategy cycle, including those seen
@@ -125,6 +129,8 @@ impl FeedIndices {
             price_source: None,
             requires_book,
             shown_book_data: own.feeds.indices().map(|_| false).collect(),
+            missing_since: own.feeds.indices().map(|_| None).collect(),
+            any_missing: false,
             shared: None,
             shared_complete: false,
         }
@@ -200,6 +206,47 @@ impl FeedIndices {
                         .get(instrument)
                         .is_none_or(|feed| !feed.is_valid() || feed.is_crossed())
             })
+            .collect()
+    }
+
+    /// Notes at a cycle at `timestamp` which needed books are missing from
+    /// `market_data`, as [`Self::needed_books_missing`] judges it. One already
+    /// missing keeps its time. `feeds_valid` says that none is.
+    pub(crate) fn note_missing_books(
+        &mut self,
+        market_data: &MarketDataEngine,
+        timestamp: Timestamp,
+        feeds_valid: bool,
+    ) {
+        if feeds_valid {
+            if std::mem::take(&mut self.any_missing) {
+                self.missing_since.fill(None);
+            }
+            return;
+        }
+        let indices = indices_in(self.own_engine, &self.own, &self.shared, market_data);
+        self.any_missing = false;
+        for ((index, &requires_book), since) in
+            (indices.iter().zip(&self.requires_book)).zip(&mut self.missing_since)
+        {
+            let missing = requires_book
+                && index.is_none_or(|index| {
+                    let feed = market_data.feeds.at(index);
+                    !feed.is_valid() || feed.is_crossed()
+                });
+            *since = missing.then(|| since.unwrap_or(timestamp));
+            self.any_missing |= missing;
+        }
+    }
+
+    /// The needed books missing at the last cycle, each with the cycle it was
+    /// first missing at. `own` is the strategy's own engine.
+    pub(crate) fn missing_books_since(
+        &self,
+        own: &MarketDataEngine,
+    ) -> BTreeMap<InstrumentId, Timestamp> {
+        (own.feeds.indices().zip(&self.missing_since))
+            .filter_map(|(index, since)| Some((own.feeds.at(index).instrument().clone(), (*since)?)))
             .collect()
     }
 

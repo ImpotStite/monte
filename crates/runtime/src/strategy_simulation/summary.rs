@@ -1,4 +1,4 @@
-use monte_core::{InstrumentId, SignalId};
+use monte_core::{InstrumentId, SignalId, Timestamp};
 use monte_execution::FillLiquidity;
 use monte_post_trade::{ActionRecord, FillRecord};
 use monte_signals::SignalSnapshot;
@@ -51,7 +51,24 @@ pub(crate) struct SimulationSummary {
     /// The strategy's feeds that went silent long enough to hold it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) silent_feeds: BTreeMap<InstrumentId, SilentFeedStats>,
+    /// The feeds whose book the strategy needs and lost before the end of the
+    /// run, so it stopped trading early.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) missing_books: BTreeMap<InstrumentId, MissingBook>,
     pub(crate) instr_stats: BTreeMap<InstrumentId, InstrumentStats>,
+}
+
+/// A book still missing, or crossed, at the end of a run.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct MissingBook {
+    /// When the strategy lost it.
+    pub(crate) open_since_ns: Timestamp,
+}
+
+pub(crate) fn missing_books(engine: &StrategyEngine) -> BTreeMap<InstrumentId, MissingBook> {
+    (engine.missing_books_since().into_iter())
+        .map(|(instrument, open_since_ns)| (instrument, MissingBook { open_since_ns }))
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -261,6 +278,7 @@ fn finish_summary(
         gas_quote: None,
         pnl_after_gas: None,
         silent_feeds: BTreeMap::new(),
+        missing_books: BTreeMap::new(),
         instr_stats,
     })
 }

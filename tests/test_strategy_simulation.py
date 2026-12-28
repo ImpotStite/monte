@@ -45,6 +45,11 @@ from monte.strategy import (
     TradingHours,
 )
 from monte.strategy.simulation import run_strategy_simulation_binary
+from tests.fixtures.market_data.external.generate_synthetic import (
+    _book_snapshot,
+    _canonical_row,
+    _write_avro_ocf,
+)
 from tests.simulator_latency import receive_latency, venue_latency
 
 
@@ -1241,6 +1246,102 @@ class StrategySimulationTests(unittest.TestCase):
             ).run(self.REPO_ROOT, cargo=cargo)
             for case in batch.summary["strategies"].values():
                 self.assertEqual(case["silent_feeds"], silent)
+
+    def test_a_run_can_end_in_a_recording_gap(self) -> None:
+        """The recording loses its book, an empty snapshot, 20 s into a 30 s
+        window and never recovers. The strategy quoted until then and cancels at
+        the gap, alone and in a batch, and the summary says when it lost the
+        book. One that recovers is not listed. A book that is empty throughout still
+        fails as never seeded."""
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        feed = "BYBIT.BTCUSDTP"
+        second = 1_000_000_000
+        start_ns = 1_792_981_820 * second
+        init_ns, end_ns = start_ns - 10 * second, start_ns + 30 * second
+        gap_ns = start_ns + 20 * second
+        valuation = Midpoint(feed)
+        strategy = Strategy(
+            actors=[
+                Quoter(
+                    valuation=valuation,
+                    instrument=feed,
+                    quantity=0.001,
+                    iterations_widen=1,
+                    iterations_max=1,
+                    baseline_edge_bps=0.5,
+                    prop_skew_entry=0,
+                    prop_skew_exit=0,
+                    prop_maintain=0,
+                )
+            ],
+            pnl_mark_signal=valuation,
+            pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1000},
+            feed_settings={feed: {"archive_source": "external"}},
+        )
+
+        def run(
+            root: Path, lost_from_ns: int, names: tuple[str, ...], lost_until_ns: int = end_ns
+        ) -> list[tuple[SimulationOutput, dict[str, Any]]]:
+            rows = []
+            for seq, timestamp in enumerate(range(init_ns, end_ns, second // 2)):
+                bid = 79_999 - seq % 2
+                book = _book_snapshot([(bid, 1)], [(bid + 2, 1)])
+                lost = lost_from_ns <= timestamp < lost_until_ns
+                rows.append((timestamp, _book_snapshot([], []) if lost else book))
+            archive = root / "market_data"
+            _write_avro_ocf(
+                archive / "external/bybit/btcusdtp/default/2026/10/26" / f"{init_ns}_{end_ns + second}.avro",
+                {},
+                [
+                    _canonical_row(timestamp, "BYBIT", feed, "default", seq, [book])
+                    for seq, (timestamp, book) in enumerate(rows)
+                ],
+            )
+            outputs = [SimulationOutput(root / name, SIMULATION_CSVS) for name in names]
+            settings: dict[str, Any] = dict(
+                market_data_root=archive,
+                start_ns=start_ns,
+                end_ns=end_ns,
+                init_ns=init_ns,
+                simulator=SimulatorConfig(feed, latency_model=receive_latency(50)),
+                instruments=[feed],
+                tick_sizes={feed: 0.1},
+            )
+            if len(names) == 1:
+                simulation: StrategySimulation | StrategySimulationBatch = StrategySimulation(
+                    strategy=strategy, output=outputs[0], **settings
+                )
+            else:
+                simulation = StrategySimulationBatch(
+                    cases=[SimulationCase(name, strategy, output) for name, output in zip(names, outputs)],
+                    config_json=root / "simulation.json",
+                    **settings,
+                )
+            summary = simulation.run(self.REPO_ROOT, cargo=cargo).summary
+            summaries = [summary] if len(names) == 1 else [summary["strategies"][name] for name in names]
+            return list(zip(outputs, summaries))
+
+        for names in (("single",), ("first", "second")):
+            with self.subTest(cases=len(names)), TemporaryDirectory() as tmp:
+                for output, summary in run(Path(tmp), gap_ns, names):
+                    self.assertEqual(summary["missing_books"], {feed: {"open_since_ns": gap_ns}})
+                    with output.actions_csv.open() as handle:
+                        actions = list(csv.DictReader(handle))
+                    times = [int(row["timestamp"]) for row in actions]
+                    self.assertGreater(len([time for time in times if time < gap_ns]), 10)
+                    self.assertEqual(max(times), gap_ns)
+                    self.assertEqual(
+                        {row["action_type"] for row in actions if int(row["timestamp"]) == gap_ns},
+                        {"cancel"},
+                    )
+            with self.subTest(cases=len(names), recovers=True), TemporaryDirectory() as tmp:
+                for _, summary in run(Path(tmp), gap_ns, names, lost_until_ns=gap_ns + 5 * second):
+                    self.assertNotIn("missing_books", summary)
+            with self.subTest(cases=len(names), seeded=False), TemporaryDirectory() as tmp:
+                with self.assertRaisesRegex(RuntimeError, f"never seeded {feed}"):
+                    run(Path(tmp), init_ns, names)
 
     def test_onchain_snapshots_reset_the_silence_timer(self) -> None:
         """Live, an on-chain recorder's snapshot at each UTC minute resets its

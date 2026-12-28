@@ -140,7 +140,14 @@ A feed can lose its starting book.
 
 Replay holds a strategy the same way, seeding from the newest archived book
 snapshot at or before the start. A run whose feed never seeds fails rather
-than reporting a flat result.
+than reporting a flat result. A run that loses a book after trading, even
+until the window ends, reports the result up to then with its orders
+cancelled. Its `summary.json` lists each needed feed whose book was still
+missing or [crossed](#crossed) at the end under `missing_books`, with when the
+book was lost as `open_since_ns`. Check for it before comparing runs: a
+24-hour run that lost its book after one minute has one minute of trading. The
+field is omitted when there were none, and a book lost and recovered during the
+run is not listed.
 
 ### Stale
 
