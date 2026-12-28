@@ -247,6 +247,13 @@ inputs to recover that number and preserve Actor callbacks. It also takes
 this path for zero results to preserve the sign of zero. End-of-packet
 callbacks and cleanup remain separate.
 
+Most consumers read only a few Signals' notifications, so they install a
+filter on the graph. Live trading and simulation keep only Actor valuations
+and PnL marks, the signal runner keeps only its outputs, and Signal sampling
+keeps only the Signals its samplers and lookaheads read. Every Signal is still
+computed. A Signal missing from the notifications may have changed: read its
+current value from the graph.
+
 After the packet's main updates the Strategy takes these steps.
 
 1. Snapshot signal values.

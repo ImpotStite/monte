@@ -813,7 +813,7 @@ impl<V: LiveVenue> LiveRuntime<V> {
         config: &RuntimeConfig,
         shutdown_grace: Duration,
     ) -> Result<Self, CliError> {
-        crate::configure_packet_valuations(&mut runner.engine);
+        crate::configure_signal_graph(&mut runner.engine);
         runner.enable_wall_clock_lifecycle_timestamps();
         runner.engine.market_data.record_stale_order_removals();
         let clock_config = EventLoopClockConfig::from_signal_configs(&config.strategy.signals)

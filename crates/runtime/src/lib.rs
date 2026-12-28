@@ -599,10 +599,21 @@ pub(crate) fn build_live_sim_strategy_engine(
     )
 }
 
-/// Only for runners that consume final Actor valuations and do not expose
-/// intermediate Signal notifications. PnL marks must remain eager.
-fn configure_packet_valuations(engine: &mut StrategyEngine) {
-    engine.market_data.signal_graph.configure_packet_valuations(
+/// Have the engine's own signal graph do only the work a strategy cycle reads:
+/// notify only changes to Actor valuations and PnL marks, and evaluate a
+/// valuation once per packet where possible. PnL marks must remain eager.
+///
+/// Only for runners that do not expose Signal notifications. Call it once the
+/// engine has all its Actors: a valuation added later would never wake its
+/// Actor.
+fn configure_signal_graph(engine: &mut StrategyEngine) {
+    let filter = engine
+        .market_data
+        .signal_graph
+        .notification_filter(engine.fair_value_signal_ids());
+    let graph = &mut engine.market_data.signal_graph;
+    graph.swap_notification_filter(&mut Some(filter));
+    graph.configure_packet_valuations(
         engine
             .strategy
             .actors()

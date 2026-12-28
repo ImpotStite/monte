@@ -79,7 +79,7 @@ impl SimulationReplayHandler {
         let mut profile = SimulationHandlerProfile::default();
         #[cfg(feature = "profiling")]
         profile.set_enabled(profile_enabled);
-        crate::configure_packet_valuations(&mut runner.engine);
+        crate::configure_signal_graph(&mut runner.engine);
         Self {
             runner,
             settlements: Schedule::new(),

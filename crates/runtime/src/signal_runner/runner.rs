@@ -146,6 +146,16 @@ impl SignalRunner {
             });
         }
 
+        // `evaluate_outputs` looks up only the outputs' notifications.
+        let mut filter = Some(
+            market_data
+                .signal_graph
+                .notification_filter(outputs.iter().map(|output| &output.signal_id)),
+        );
+        market_data
+            .signal_graph
+            .swap_notification_filter(&mut filter);
+
         let expected_subjects = if feed_instruments.is_empty() {
             BTreeMap::new()
         } else {

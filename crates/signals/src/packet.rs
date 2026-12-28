@@ -91,7 +91,7 @@ impl SignalGraph {
     }
 
     pub fn begin_packet_valuations(&mut self) {
-        self.batching = self.packet_plan.is_some() && self.notification_filter.is_none();
+        self.batching = self.packet_plan.is_some();
     }
 
     pub fn finish_packet_valuations(&mut self, out: &mut Vec<SignalNotification>) {
@@ -408,10 +408,22 @@ mod tests {
             g.configure_packet_valuations([&fair].into_iter(), [mark].into_iter());
             assert!(g.packet_plan.is_none());
         }
+    }
+
+    #[test]
+    fn a_notification_filter_selects_from_a_batch_too() {
+        let fair = SignalId::from("Expression:fair");
+        let mut g = graph(None);
         enable(&mut g);
         let mut filter = Some(g.notification_filter([&fair].into_iter()));
         g.swap_notification_filter(&mut filter);
         g.begin_packet_valuations();
-        assert!(!g.batching);
+        let mut out = apply_book(&mut g, "EX.A", 12., 14.);
+        out.extend(apply_book(&mut g, "EX.B", 21., 23.));
+        assert!(out.is_empty());
+        g.finish_packet_valuations(&mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, fair);
+        assert_eq!(g.signal_value(&fair), Some(SignalValue::Number(4.4)));
     }
 }

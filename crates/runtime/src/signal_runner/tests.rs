@@ -418,6 +418,55 @@ fn min_delta_and_min_publish_interval_suppress_while_validity_flips_bypass() {
 }
 
 #[test]
+fn only_outputs_are_notified_and_their_inputs_still_update_them() {
+    let base_ns: u64 = 1_700_000_000_000_000_000;
+    let clock = SimulatedClock::install(base_ns);
+    let config = parse_config(json!({
+        "group": "fv",
+        "signals": [
+            {"id": "Midpoint:btc", "type": "Midpoint", "instrument": "BINANCE.BTCUSDT"},
+            {"id": "Microprice:unread", "type": "Microprice", "instrument": "BINANCE.BTCUSDT"},
+            {
+                "id": "Expression:double",
+                "type": "Expression",
+                "expression": "s0*2",
+                "signals": ["Midpoint:btc"]
+            }
+        ],
+        "outputs": [{"name": "double", "signal_id": "Expression:double"}],
+        "sink": {"type": "stdout"}
+    }));
+    let mut runner = SignalRunner::new(&config, &SignalRegistry::with_builtins()).unwrap();
+    let mut sink = RecordingSink::default();
+    for (seq, bid) in [(0, 100.0), (1, 110.0)] {
+        let now = base_ns + seq * 1_000_000;
+        clock.advance_to(now);
+        runner.on_envelope(
+            snapshot_envelope("BINANCE.BTCUSDT", now, seq, bid, bid + 1.0),
+            now,
+            &mut sink,
+        );
+    }
+    let published: Vec<_> = sink.envelopes.iter().map(|e| e.value.clone()).collect();
+    assert_eq!(
+        published,
+        [201.0, 221.0].map(|value| Some(SignalOutputValue::Number(value)))
+    );
+
+    let now = base_ns + 2_000_000;
+    let packet = snapshot_envelope("BINANCE.BTCUSDT", now, 2, 120.0, 121.0)
+        .packet
+        .unwrap();
+    let notified: Vec<_> = runner
+        .market_data_mut()
+        .on_packet_signal_notifications(packet)
+        .into_iter()
+        .map(|notification| notification.id)
+        .collect();
+    assert_eq!(notified, [SignalId::from("Expression:double")]);
+}
+
+#[test]
 fn feed_gap_staleness_silence_and_recovery_emit_validity_transitions_per_output() {
     let base_ns: u64 = 1_700_000_000_000_000_000;
     let clock = SimulatedClock::install(base_ns);
