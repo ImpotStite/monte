@@ -573,6 +573,31 @@ class DeploymentHostsTests(unittest.TestCase):
             [action.description for action in unchecked.actions],
         )
 
+    def test_checkout_follows_a_changed_repo_url(self) -> None:
+        with TemporaryDirectory() as tmp:
+            old, new, checkout = (Path(tmp) / name for name in ("old", "new", "checkout"))
+            author = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+            old.mkdir()
+            _git(old, "init", "-q", "-b", "main")
+            _git(old, *author, "commit", "-q", "--allow-empty", "-m", "old")
+            _git(old, "clone", "-q", ".", str(new))
+            _git(new, *author, "commit", "-q", "--allow-empty", "-m", "new")
+            for repo in (old, new):
+                plan = build_host_deploy_plan(
+                    host_config=HostDeployConfig.from_dict(
+                        {"host": "research.example.com", "repo_url": str(repo), "install_services": False}
+                    ),
+                    services_config=DeploymentConfig.from_dict({"repo_path": str(checkout), "colo": "fal"}),
+                    services_config_path="services.json",
+                )
+                command = next(
+                    action.argv[-1]
+                    for action in plan.actions
+                    if action.description == "checkout monte repository"
+                )
+                subprocess.run(["sh", "-c", _as_service_user(command)], check=True, capture_output=True)
+            self.assertEqual(_git(checkout, "log", "-1", "--format=%s").strip(), "new")
+
     def test_cli_can_allow_a_commit_mismatch(self) -> None:
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {"MONTE_CONTROL_REPO": tmp}):
             host_path, services_path = _control_repo(Path(tmp), host={"host": "host.example.com"})
