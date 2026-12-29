@@ -15,6 +15,8 @@ pub struct EventLoopClockConfig {
 pub struct TimerClockConfig {
     pub token: usize,
     pub interval_ns: Timestamp,
+    /// The earliest time this clock may tick, a tick exactly then included.
+    /// `None` starts it with the event loop, first ticking after that start.
     pub start_ns: Option<Timestamp>,
 }
 
@@ -409,10 +411,12 @@ fn scheduled_clocks(config: &EventLoopClockConfig, start_ns: Timestamp) -> Vec<S
         .chain(config.timer_clocks.iter().map(|clock| ScheduledClock {
             kind: ScheduledClockKind::Timer(clock.token),
             interval_ns: clock.interval_ns,
-            next_timestamp_ns: first_clock_tick_after(
-                clock.start_ns.unwrap_or(start_ns),
-                clock.interval_ns,
-            ),
+            next_timestamp_ns: match clock.start_ns {
+                Some(clock_start_ns) => clock_start_ns
+                    .checked_next_multiple_of(clock.interval_ns)
+                    .unwrap_or(Timestamp::MAX),
+                None => first_clock_tick_after(start_ns, clock.interval_ns),
+            },
         }))
         .collect()
 }
@@ -469,10 +473,36 @@ mod tests {
         assert_eq!(first_clock_tick_after(1_050, 100), 1_100);
     }
 
+    /// A timer clock with its own start ticks at that start, after the packets
+    /// there. One without, like a `TimeClock`, first ticks after the loop's.
+    #[test]
+    fn a_timer_clock_ticks_at_its_own_start() {
+        let config = EventLoopClockConfig::default()
+            .with_timer_clock(1, 1_000, Some(2_000))
+            .and_then(|config| config.with_timer_clock(2, 1_000, Some(2_001)))
+            .and_then(|config| config.with_timer_clock(3, 2_000, None))
+            .unwrap();
+        let mut event_loop = VenueEventLoop::new(2_000, 4_000, config).unwrap();
+        let mut handler = RecordingHandler::default();
+
+        event_loop
+            .run_replay(vec![trade_packet(2_000)], &mut handler)
+            .unwrap();
+
+        assert_eq!(
+            handler.events,
+            vec![
+                "packet:2000",
+                "clock:2000:false:[1]",
+                "clock:3000:false:[1, 2]",
+            ]
+        );
+    }
+
     #[test]
     fn replay_groups_equal_timestamp_packets_before_cutoff_clock_tick() {
         let config = EventLoopClockConfig::default()
-            .with_timer_clock(7, 1_000, Some(0))
+            .with_timer_clock(7, 1_000, Some(1))
             .unwrap();
         let mut event_loop = VenueEventLoop::new(0, 4_000, config).unwrap();
         let packets = vec![

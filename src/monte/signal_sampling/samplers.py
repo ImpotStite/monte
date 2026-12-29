@@ -132,7 +132,7 @@ class TradeSampler(Sampler):
 
 @dataclass(frozen=True)
 class ClockSampler(Sampler):
-    """Emit sample rows on a fixed millisecond interval."""
+    """Emit sample rows on a fixed millisecond interval, from `start_ts` to before `end_ts`."""
 
     def __init__(self, interval_ms: int) -> None:
         if interval_ms <= 0:

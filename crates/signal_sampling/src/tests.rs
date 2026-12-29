@@ -732,7 +732,7 @@ fn clock_sampler_injects_rows_at_absolute_intervals() {
 
     assert_eq!(
         signal_sampling.to_csv(),
-        "timestamp,ClockSampler:1s\n1000000000,1\n2000000000,1\n"
+        "timestamp,ClockSampler:1s\n0,1\n1000000000,1\n2000000000,1\n"
     );
 }
 
@@ -816,7 +816,7 @@ fn time_clock_drives_signals_on_clock_rows() {
 
     assert_eq!(
         signal_sampling.to_csv(),
-        "timestamp,ClockSampler:1s,TimeClock:1s,EMA:clocked\n1000000000,1,1,10\n2000000000,1,1,10\n"
+        "timestamp,ClockSampler:1s,TimeClock:1s,EMA:clocked\n0,1,0,\n1000000000,1,1,10\n2000000000,1,1,10\n"
     );
 }
 
@@ -860,7 +860,7 @@ fn time_clock_ticks_run_packet_end_signals_before_sampling() {
 
     assert_eq!(
         signal_sampling.to_csv(),
-        "timestamp,ClockSampler:500ms,TimeClock:1s,Accumulator:clock_count\n500000000,1,0,0\n1000000000,1,1,1\n1500000000,1,0,1\n2000000000,1,1,2\n2500000000,1,0,2\n"
+        "timestamp,ClockSampler:500ms,TimeClock:1s,Accumulator:clock_count\n0,1,0,0\n500000000,1,0,0\n1000000000,1,1,1\n1500000000,1,0,1\n2000000000,1,1,2\n2500000000,1,0,2\n"
     );
 }
 

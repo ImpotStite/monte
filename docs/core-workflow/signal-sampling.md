@@ -164,10 +164,14 @@ from monte.signal_sampling import (
     per level.
 - `TradeSampler`: trades for one instrument, optionally filtered by minimum
   quantity.
-- `ClockSampler`: fires at absolute `interval_ms` boundaries strictly after
-  the sampling start and before the sampling end, even when no packet arrives
-  at that timestamp. Internally these are timer-clock tokens on the shared
-  `VenueEventLoop`.
+- `ClockSampler`: fires at absolute `interval_ms` boundaries from the sampling
+  start up to, but not including, the sampling end, even when no packet arrives
+  at that timestamp. Back-to-back runs, such as one per day, therefore sample
+  the boundary between them exactly once, in the later run. Internally these are
+  timer-clock tokens on the shared `VenueEventLoop`.
+  - Without warmup (`init_ts` equal to `start_ts`), the row at `start_ts` may be
+    blank or, on older on-chain recordings, include blocks not yet received. Set
+    `init_ts` at least 10 seconds earlier, or drop that row.
 - `EOPSignalSampler`: checks a Signal at packet end. Input and threshold must
   both be valid numeric Signals.
   - Absolute mode fires when `abs(input) >= threshold`.

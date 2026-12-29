@@ -618,7 +618,7 @@ class HistoricalResearchTests(unittest.TestCase):
                     shard_name = Path(argv[-1]).name
                     rows_by_shard = {
                         "shard-0000.csv": "timestamp,mid\n0,10\n3000000000,13\n4000000000,14\n",
-                        "shard-0001.csv": "timestamp,mid\n3999999999,23\n4000000000,24\n7000000000,27\n8000000000,28\n",
+                        "shard-0001.csv": "timestamp,mid\n4000000000,24\n7000000000,27\n8000000000,28\n",
                         "shard-0002.csv": "timestamp,mid\n8000000000,38\n9000000000,39\n10000000000,40\n",
                     }
                     Path(argv[-1]).write_text(rows_by_shard[shard_name], encoding="utf-8")
@@ -663,13 +663,13 @@ class HistoricalResearchTests(unittest.TestCase):
                     (
                         "coinbase_demo_shard_0001",
                         2_000_000_000,
-                        3_999_999_999,
+                        4_000_000_000,
                         9_000_000_000,
                     ),
                     (
                         "coinbase_demo_shard_0002",
                         6_000_000_000,
-                        7_999_999_999,
+                        8_000_000_000,
                         10_000_000_000,
                     ),
                 ],

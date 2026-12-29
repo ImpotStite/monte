@@ -85,9 +85,8 @@ class NowSignalSamplingTests(unittest.TestCase):
         # Block times are whole seconds.
         self.assertTrue(packet_rows)
         self.assertTrue(all(int(row[now]) % 1_000_000_000 == 0 for row in packet_rows))
-        # The two-second grid strictly inside the window: the sampler's first
-        # tick comes after `start_ts`, and `end_ts` is exclusive.
-        self.assertEqual(len(time_clock_rows), 59)
+        # The two-second grid from `start_ts` up to `end_ts`, which is exclusive.
+        self.assertEqual(len(time_clock_rows), 60)
         # Sampler ticks between blocks advance `Now`, and its dependents, on
         # their own.
         elapsed = column("Expression")

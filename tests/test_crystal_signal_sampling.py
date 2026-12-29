@@ -56,7 +56,7 @@ class CrystalSignalSamplingTests(unittest.TestCase):
     def test_expected_book_changes(self):
         with (FIXTURES / f"{STEM}.csv").open() as handle:
             rows = list(csv.DictReader(handle))
-        self.assertEqual(len(rows), 601)
+        self.assertEqual(len(rows), 602)
         states = []
         for row in rows:
             state = tuple(row[name] for name in (
@@ -66,7 +66,7 @@ class CrystalSignalSamplingTests(unittest.TestCase):
             if not states or state != states[-1][1]:
                 states.append((row["timestamp"], state))
         self.assertEqual(states, [
-            ("1789884771000000000", ("0.024", "208.333333333333", "", "")),
+            ("1789884770000000000", ("0.024", "208.333333333333", "", "")),
             ("1789884908000000000", ("0.024", "208.333333333333", "250", "0.03")),
             ("1789885224000000000", ("0.02", "250", "250", "0.03")),
         ])

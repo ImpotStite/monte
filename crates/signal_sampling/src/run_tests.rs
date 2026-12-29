@@ -198,7 +198,57 @@ fn empty_chunks_preserve_clock_samples() {
     .unwrap();
     run.run_sampling_chunked(2_000_000_000, None).unwrap();
     assert_eq!(run.signal_sampling.to_csv(), expected);
-    assert_eq!(expected.lines().count(), 5);
+    assert_eq!(expected.lines().count(), 6);
+}
+
+/// Two runs that meet at a time sample the same clock rows as one run over
+/// both, the tick where they meet included.
+///
+/// Without a warmup the later run seeds from the snapshot stamped where they
+/// meet. That one holds every block stamped before then, even one received
+/// just after, so only the row there may differ.
+#[test]
+fn clock_samples_of_adjoining_runs_match_one_run() {
+    let run = |init_ts: &str, start_ts: &str, end_ts: &str| {
+        let mut signals = Vec::new();
+        for (side, field, level) in [
+            ("bid", "price", 0),
+            ("bid", "quantity", 0),
+            ("ask", "price", 0),
+            ("ask", "quantity", 0),
+            ("bid", "price", 9),
+            ("ask", "price", 9),
+        ] {
+            signals.push(json!({
+                "id": format!("BookField:{side}_{field}_{level}"), "type": "BookField",
+                "instrument": "KURU2.MONUSDC", "side": side, "field": field, "level": level
+            }));
+        }
+        let outputs: Vec<_> = signals.iter().map(|signal| signal["id"].clone()).collect();
+        let json = json!({
+            "signals": signals, "output_signals": outputs,
+            "samplers": [{"id": "ClockSampler:second", "type": "ClockSampler", "interval_ms": 1000}],
+            "feeds": [{"instrument": "KURU2.MONUSDC"}],
+            "init_ts": init_ts, "start_ts": start_ts, "end_ts": end_ts
+        })
+        .to_string();
+        let csv = unchunked_csv(SignalSamplingConfig::from_json(&json).unwrap());
+        csv.lines().skip(1).map(str::to_owned).collect::<Vec<_>>()
+    };
+    let (init, start) = ("2026-12-04T14:58:00Z", "2026-12-04T14:59:00Z");
+    let (boundary, end) = ("2026-12-04T15:00:00Z", "2026-12-04T15:01:00Z");
+    let whole = run(init, start, end);
+    assert_eq!(whole.len(), 120);
+    assert!(whole.iter().all(|row| !row.contains(",,") && !row.ends_with(',')));
+
+    let earlier = run(init, start, boundary);
+    assert_eq!(earlier, whole[..60]);
+    assert_eq!(run("2026-12-04T14:59:50Z", boundary, end), whole[60..]);
+
+    let cold = run(boundary, boundary, end);
+    assert_eq!(cold.len(), 60);
+    assert!(cold[0].starts_with("1796396400000000000,"));
+    assert_eq!(cold[1..], whole[61..]);
 }
 
 #[test]
@@ -273,8 +323,8 @@ fn custom_signal_runs_through_signal_sampling_with_custom_registry() {
     let csv = String::from_utf8(out).unwrap();
     let lines: Vec<&str> = csv.lines().collect();
     assert_eq!(lines[0], "timestamp,ClockSampler:1s,CustomFixed:0123456789abcdef");
-    assert_eq!(lines.len(), 2);
-    assert!(lines[1].ends_with(",7.5"));
+    assert_eq!(lines.len(), 3);
+    assert!(lines[1..].iter().all(|line| line.ends_with(",7.5")));
 }
 
 #[test]

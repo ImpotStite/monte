@@ -1,4 +1,5 @@
 timestamp,ClockSampler:000088e915396745,TradeSampler:84e825bcd6d568eb,EOPSignalSampler:2c57d5ede24d7caf,best_bid_price_0,best_bid_quantity_0,best_ask_quantity_0,best_ask_price_0,trade_signed_quantity,trade_price,Midpoint:71aefd900ddb458a,Expression:5b84a7e2698de266,TimeClock:1980eeb3d9637145,EMA:7143b29904c4ec0a,BollingerBand:1c5ef50bbe15903e,BollingerBand:6cde92aa47d38dab,BollingerBand:e919474678a81a08,BollingerBand:8557057242182fda,Expression:ceca3a23db087e32
+1782205200000000000,1,0,0,,,,,0,0,,,1,,,,,,
 1782205200955394846,0,1,0,0.01989,193017,38937,0.0199,276,0.0199,0.019895,1989.5,0,,,,,,
 1782205200955399092,0,1,0,0.01989,193017,35931,0.0199,3006,0.0199,0.019895,1989.5,0,,,,,,
 1782205200955402797,0,1,0,0.01989,193017,33140,0.0199,2791,0.0199,0.019895,1989.5,0,,,,,,

@@ -94,7 +94,7 @@ class EWCovarianceSamplingTests(unittest.TestCase):
             )
             with output.open() as handle:
                 rows = list(csv.DictReader(handle))
-            for row in rows[9:]:
+            for row in rows[10:]:
                 self.assertAlmostEqual(float(row[base.id]), float(row[translated.id]), places=12)
             assert_matches_fixture(
                 self, output.read_text(), FIXTURES / "ew_covariance_shifted.csv", min_rows=20
