@@ -21,7 +21,9 @@ use super::{
     CHECKPOINT_FIELD, CheckpointRef, EVENT_INDEX_FIELD, EVENT_SUB_INDEX_FIELD, EventFilter,
     HeldMarkets, RECEIVED_TIMESTAMP_FIELD, RowKey, Seed, SeedBlock, SuiVenue,
 };
-use crate::onchain::engine::{ALLOW_EMPTY_BOOK_START, EngineSettings, empty_book_start_allowed};
+use crate::onchain::engine::{
+    ALLOW_EMPTY_BOOK_START, EngineSettings, empty_book_start_allowed, set_received_timestamp,
+};
 use crate::onchain::live::LiveSink;
 use anyhow::{Result, bail, ensure};
 use apache_avro::types::Value as AvroValue;
@@ -172,6 +174,9 @@ impl<V: SuiVenue> Engine<V> {
     /// of the open window is never republished.
     pub(crate) fn start_live(&mut self, sink: &mut impl LiveSink) {
         self.live = true;
+        // The books so far are caught up on, not received checkpoint by
+        // checkpoint, so they count as received now.
+        self.receive_now();
         let at = self.last.timestamp_ns;
         self.publish_live_snapshots(sink, at);
     }
@@ -333,11 +338,15 @@ impl<V: SuiVenue> Engine<V> {
     /// Snapshot every market at `timestamp_ns` into the open window and
     /// schedule the next snapshot.
     fn boundary(&mut self, settings: &EngineSettings<'_>, timestamp_ns: i64) -> Result<()> {
+        // When a live consumer had everything in these books: replay must not
+        // show one sooner. Not before the minute itself, for a quiet chain.
+        let received_ns = self.live.then(|| self.last_received_ns.max(timestamp_ns));
         for (index, key) in self.venue.markets().iter().enumerate() {
             let row = self
                 .venue
                 .snapshot(&self.state, index, &self.last, timestamp_ns)?;
-            if let Some(row) = row {
+            if let Some(mut row) = row {
+                set_received_timestamp(&mut row, received_ns)?;
                 self.windows.push_snapshot(key, timestamp_ns, row);
             }
         }

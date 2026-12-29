@@ -122,6 +122,127 @@ fn snapshot_metadata_uses_last_applied_market_position() {
     assert!(snapshot.bids.is_empty());
 }
 
+/// As `replay_never_starts_from_a_book_not_yet_received` in `crystal::tests`,
+/// for the replay KURU1 has to itself.
+#[test]
+fn replay_never_starts_from_a_book_not_yet_received() {
+    use crate::onchain::engine::set_received_timestamp;
+    use crate::onchain::files::{WindowFile, publish};
+    use crate::replay::HistoricalReplayRun;
+
+    const MS: i64 = 1_000_000;
+    const MINUTE: i64 = 60_000 * MS;
+    let base = 1_800_000_000_000_000_000_i64;
+    let address = format!("0x{}", "11".repeat(20));
+    let params = MarketParams {
+        price_precision: 100_000_000,
+        size_precision: BigUint::from(1_000_000_000u64),
+    };
+    let order = |order_id: u64| ActiveOrder {
+        order_id,
+        owner: [0; 20],
+        side: Side::Buy,
+        price_raw: 2_000_000,
+        size_raw: BigUint::from(1_000_000_000u64),
+        last_block_number: 1,
+        last_transaction_hash: [0; 32],
+        last_log_index: 0,
+        last_timestamp_ns: 1,
+    };
+    // When each packet replays after `base`, in ms. Order 2 is in a block
+    // stamped 1s before `base` and received 500ms after it.
+    let replay = |name: &str, received_ms: Option<i64>, earlier: bool| {
+        let root = std::env::temp_dir().join(format!("kuru-seed-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = |dataset: &str| root.join("kuru").join(dataset).join(&address);
+        crate::replay::recorded_markets::write_legacy_market(
+            &dir("incremental"),
+            "kuru",
+            "KURU1.MONUSDC",
+            json!({}),
+            json!({}),
+        );
+        let write = |dataset: &str, mut row: Value, received: Option<i64>, start_ns: i64| {
+            set_received_timestamp(&mut row, received).unwrap();
+            let file = WindowFile {
+                market_dir: dir(dataset),
+                start_ns,
+                end_ns: start_ns + MINUTE,
+                schema: match dataset {
+                    "snapshot" => avro::snapshot_schema(),
+                    _ => avro::incremental_schema(),
+                },
+                rows: &[row],
+                metadata: &[],
+            };
+            publish(&file, apache_avro::Codec::Null, None).unwrap();
+        };
+        let snapshot = |stamp: i64, block: u64, ids: &[u64]| {
+            let orders = ids.iter().map(|id| (*id, order(*id))).collect();
+            let position = PersistedPosition {
+                block_number: block,
+                transaction_index: 0,
+                log_index: 0,
+                transaction_hash_hex: format!("0x{}", "11".repeat(32)),
+                block_hash_hex: None,
+            };
+            build_snapshot_avro(stamp, block, &orders, Some(&position), &params).unwrap()
+        };
+        let created = |stamp: i64, block_number: u64, order_id: u64| {
+            let event = DecodedEvent {
+                block_number,
+                transaction_index: 0,
+                log_index: 0,
+                timestamp_ns: stamp,
+                transaction_hash: [0; 32],
+                block_hash: None,
+                payload: EventPayload::OrderCreated {
+                    source_event_type: SourceEventType::OrderCreated,
+                    order_id,
+                    owner: [0; 20],
+                    side: Side::Buy,
+                    price_raw: 2_000_000,
+                    size_raw: BigUint::from(1_000_000_000u64),
+                    flipped_id: 0,
+                    flipped_price_raw: 0,
+                },
+            };
+            avro::build_incremental_avro(&event, &params).unwrap()
+        };
+        let received = received_ms.map(|ms| base + ms * MS);
+        let before = base - MINUTE;
+        // Kuru replay reads events from a while before its snapshot.
+        write("incremental", created(before - 1_000 * MS, 900, 1), None, before - MINUTE);
+        write("incremental", created(base - 1_000 * MS, 1_010, 2), received, before);
+        write("incremental", created(base + 10_000 * MS, 1_020, 3), None, base);
+        if earlier {
+            write("snapshot", snapshot(before, 1_000, &[1]), received.map(|_| before), before);
+        }
+        write("snapshot", snapshot(base, 1_010, &[1, 2]), received, base);
+
+        let run = HistoricalReplayRun::from_paths(
+            Some(root.clone()),
+            [monte_core::InstrumentId::from("KURU1.MONUSDC")],
+            base as u64,
+            (base + MINUTE) as u64,
+        )
+        .unwrap();
+        let mut stream = run.load_continuous_packet_stream(MINUTE as u64).unwrap();
+        let times: Vec<_> = stream
+            .by_ref()
+            .map(|packet| (packet.timestamp() as i64 - base) / MS)
+            .collect();
+        stream.take_error().unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        times
+    };
+
+    assert_eq!(replay("earlier", Some(500), true), [500, 10_000]);
+    assert_eq!(replay("alone", Some(500), false), [500, 10_000]);
+    assert_eq!(replay("received", Some(0), true), [0, 10_000]);
+    assert_eq!(replay("backfill", None, true), [0, 10_000]);
+}
+
 fn optional_long(fields: &[(String, Value)], name: &str) -> Option<i64> {
     let value = fields
         .iter()

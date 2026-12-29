@@ -24,7 +24,7 @@ static ROW: LazyLock<Schema> = LazyLock::new(|| {
 });
 static SNAPSHOT: LazyLock<Schema> = LazyLock::new(|| {
     Schema::parse_str(
-        r#"{"type":"record","name":"Snap","fields":[{"name":"events","type":"long"}]}"#,
+        r#"{"type":"record","name":"Snap","fields":[{"name":"events","type":"long"},{"name":"receivedTimestampNs","type":["null","long"],"default":null}]}"#,
     )
     .unwrap()
 });

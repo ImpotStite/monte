@@ -144,6 +144,7 @@ fn order_by_order_archive_round_trip() {
     let base = 1_800_000_000_000_000_000_i64;
     // Seed snapshot at block 1000: bid id 5 (100 base), ask id 6 (50 base).
     let snapshot = StoredSnapshot {
+        received_timestamp_ns: None,
         snapshot_timestamp_ns: base,
         block_number: 1000,
         block_hash: "0xseed".into(),
@@ -312,6 +313,7 @@ fn overlapping_files_after_a_restart_replay_each_log_once() {
 
     let base = 1_800_000_000_000_000_000_i64;
     let snapshot = StoredSnapshot {
+        received_timestamp_ns: None,
         snapshot_timestamp_ns: base,
         block_number: 1000,
         block_hash: "0xseed".into(),
@@ -434,6 +436,7 @@ fn a_continuous_replay_runs_on_receive_time() {
     const MS: i64 = 1_000_000;
     let base = 1_800_000_000_000_000_000_i64;
     let snapshot = StoredSnapshot {
+        received_timestamp_ns: None,
         snapshot_timestamp_ns: base,
         block_number: 1000,
         block_hash: "0xseed".into(),
@@ -527,6 +530,122 @@ fn a_continuous_replay_runs_on_receive_time() {
         ]
     );
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A snapshot is stamped on block time but can hold a block received after its
+/// stamp. A replay starting there must not show that block sooner: it shows the
+/// book once it was received, whether or not the segment before is there too.
+#[test]
+fn replay_never_starts_from_a_book_not_yet_received() {
+    use super::store::{
+        StoredEvent, StoredEventType, StoredSide, StoredSnapshot, StoredSnapshotOrder,
+        write_test_file,
+    };
+    use crate::replay::HistoricalReplayRun;
+
+    const MS: i64 = 1_000_000;
+    const MINUTE: i64 = 60_000 * MS;
+    let base = 1_800_000_000_000_000_000_i64;
+    let market = market();
+    let address = market.address.to_ascii_lowercase();
+    let config = CrystalConfig {
+        router_address: format!("0x{}", "22".repeat(20)),
+        markets: vec![market],
+    };
+    // Each packet's time after `base`, in ms, and how many bids it leaves,
+    // replaying from `base`. Order 1 is known all along. Order 2 is in a block
+    // stamped 1s before `base` and received 500ms after it.
+    let replay = |name: &str, received_ms: Option<i64>, earlier: bool| {
+        let dir = std::env::temp_dir().join(format!("crystal-seed-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_sidecars(&dir, &config);
+        let received_timestamp_ns = received_ms.map(|ms| base + ms * MS);
+        let snapshot = |stamp: i64, block_number, received_timestamp_ns, ids: &[&str]| {
+            StoredSnapshot {
+                snapshot_timestamp_ns: stamp,
+                block_number,
+                block_hash: "0xseed".into(),
+                orders: ids
+                    .iter()
+                    .map(|id| StoredSnapshotOrder {
+                        side: StoredSide::Buy,
+                        price_raw: "20000000".into(),
+                        order_id: (*id).into(),
+                        size_raw: "1000000".into(),
+                    })
+                    .collect(),
+                received_timestamp_ns,
+            }
+        };
+        let placed = |stamp: i64, block_number, received_timestamp_ns, id: &str| StoredEvent {
+            timestamp_ns: stamp,
+            block_number,
+            transaction_index: Some(0),
+            log_index: 0,
+            transaction_hash: None,
+            event_type: StoredEventType::OrderPlaced,
+            side: StoredSide::Buy,
+            price_raw: "20000000".into(),
+            order_id: id.into(),
+            size_raw: Some("1000000".into()),
+            fill_raw: None,
+            remaining_raw: None,
+            received_raw: None,
+            maker: String::new(),
+            received_timestamp_ns,
+        };
+        let before = (base - MINUTE, base);
+        let after = (base, base + MINUTE);
+        if earlier {
+            let received = received_ms.map(|_| base - MINUTE + 200 * MS);
+            let row = snapshot(base - MINUTE, 1_000, received, &["1"]);
+            write_test_file(&dir, "snapshot", &address, &[row], before);
+            let row = placed(base - 1_000 * MS, 1_010, received_timestamp_ns, "2");
+            write_test_file(&dir, "incremental", &address, &[row], before);
+        }
+        let row = snapshot(base, 1_010, received_timestamp_ns, &["1", "2"]);
+        write_test_file(&dir, "snapshot", &address, &[row], after);
+        let received = received_ms.map(|_| base + 11_500 * MS);
+        let row = placed(base + 10_000 * MS, 1_020, received, "3");
+        write_test_file(&dir, "incremental", &address, &[row], after);
+
+        let run = HistoricalReplayRun::from_paths(
+            Some(dir.clone()),
+            [InstrumentId::from("CRYSTAL.MONUSDC")],
+            base as u64,
+            after.1 as u64,
+        )
+        .unwrap();
+        let mut stream = run.load_continuous_packet_stream(MINUTE as u64).unwrap();
+        let mut bids = 0;
+        let packets: Vec<_> = stream
+            .by_ref()
+            .map(|packet| {
+                for update in packet.updates() {
+                    match update.as_order_book_update() {
+                        Some(_) => bids += 1,
+                        None => {
+                            let levels = &update.as_book_snapshot().unwrap().bids;
+                            bids = levels.iter().map(|level| level.orders().len()).sum();
+                        }
+                    }
+                }
+                ((packet.timestamp() as i64 - base) / MS, bids)
+            })
+            .collect();
+        stream.take_error().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        packets
+    };
+
+    // No book until the snapshot was received, whatever else is on disk.
+    let late = [(500, 2), (11_500, 3)];
+    assert_eq!(replay("alone", Some(500), false), late);
+    assert_eq!(replay("earlier", Some(500), true), late);
+    // Received by the start, or never received live: used as it is.
+    let whole = |at| [(at, 2), (11_500, 3)];
+    assert_eq!(replay("received", Some(0), true), whole(0));
+    assert_eq!(replay("backfill", None, true), [(0, 2), (10_000, 3)]);
 }
 
 /// Write each of `config`'s markets' sidecar into its market directory under

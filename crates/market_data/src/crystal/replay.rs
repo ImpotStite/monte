@@ -59,6 +59,7 @@ impl OnchainReplay for CrystalReplay {
             book: CrystalBookState::from_orders(self.market.clone(), &orders),
             snapshot: MarketDataUpdate::crystal_order_book_snapshot(seed),
             timestamp_ns: snapshot.snapshot_timestamp_ns,
+            received_ns: snapshot.received_timestamp_ns,
             // The snapshot already reflects every event through its block.
             position: (snapshot.block_number as u64, u64::MAX),
         })

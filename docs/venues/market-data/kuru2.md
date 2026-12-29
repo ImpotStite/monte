@@ -57,7 +57,7 @@ What replay and live consumers receive (`SourceExchange::Kuru2`):
 
 ### Clock and latency
 
-- **Following vs. backfill timestamps:** a following recorder stamps each block on receipt as `receivedTimestampNs`; backfilled rows have no receive time and replay on whole-second block time (`timestampNs`). Snapshots are stamped on the minute of block time. See [Timestamp Basis](../../reference/market-data-spec/README.md#timestamp-basis).
+- **Following vs. backfill timestamps:** a following recorder stamps each block on receipt as `receivedTimestampNs`; backfilled rows have no receive time and replay on whole-second block time (`timestampNs`). Snapshots are stamped on the minute of block time, and also carry a [receive time](../../reference/market-data-spec/onchain-engine.md#snapshots). See [Timestamp Basis](../../reference/market-data-spec/README.md#timestamp-basis).
 - **Finality lag:** on the `default` channel, finalized blocks arrive ~2 s after their whole-second block time. The `proposed` channel publishes ~0.55 s sooner from proposed blocks (and resyncs if a proposal is abandoned).
 
 ## Gaps and Validity

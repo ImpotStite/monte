@@ -30,14 +30,21 @@ pub fn implied_apys(
         let (start, end) = (i64::try_from(start_ns)?, i64::try_from(end_ns)?);
         let from = start - MAX_GAP_NS;
         let mut rates = Vec::new();
+        let mut stamped = None;
         for path in discover_avro_files(&snapshot_root(root, &market), from, end)? {
             for StoredSnapshot {
                 snapshot_timestamp_ns,
                 last_ln_implied_rate,
+                received_timestamp_ns,
                 ..
             } in read_snapshots(&path)?
             {
-                rates.push((snapshot_timestamp_ns, last_ln_implied_rate.parse()?));
+                let at = received_timestamp_ns.unwrap_or(snapshot_timestamp_ns);
+                let rate = last_ln_implied_rate.parse()?;
+                rates.push((at, rate));
+                if snapshot_timestamp_ns <= start {
+                    stamped = stamped.max(Some((snapshot_timestamp_ns, rate)));
+                }
             }
         }
         for path in discover_avro_files(&incremental_root(root, &market), from, end)? {
@@ -51,6 +58,7 @@ pub fn implied_apys(
         }
         // Stable, so the events of one block keep their order.
         rates.sort_by_key(|&(at, _)| at);
+        open_at_start(&mut rates, stamped, start);
         between(&rates, start, end)
     };
     read().with_context(|| {
@@ -61,6 +69,18 @@ pub fn implied_apys(
             pool_instrument(instrument)
         )
     })
+}
+
+/// Where no reading was received by `start`, as when a recording begins there,
+/// open `rates` (oldest first) on `stamped`: the newest snapshot stamped by
+/// then. It was received moments later, but a segment must be enough to start
+/// from, and this rate feeds accounting, not Signals.
+fn open_at_start(rates: &mut Vec<(i64, u128)>, stamped: Option<(i64, u128)>, start: i64) {
+    if let Some((_, rate)) = stamped
+        && rates.first().is_none_or(|&(at, _)| at > start)
+    {
+        rates.insert(0, (start, rate));
+    }
 }
 
 /// The APYs that hold in `[start, end)`, from `rates` (oldest first): when, and
@@ -89,6 +109,23 @@ mod tests {
     use super::*;
 
     const MINUTE: i64 = 60_000_000_000;
+
+    #[test]
+    fn a_recording_that_begins_at_the_start_opens_on_its_first_snapshot() {
+        let received = 1_500_000_000;
+        let open = |mut rates: Vec<(i64, u128)>, stamped| {
+            open_at_start(&mut rates, stamped, 0);
+            rates
+        };
+        let rates = open(vec![(received, 5), (MINUTE, 6)], Some((0, 5)));
+        assert_eq!(rates, [(0, 5), (received, 5), (MINUTE, 6)]);
+        assert!(between(&rates, 0, 2 * MINUTE).is_ok());
+        // What had been received by the start wins over the later snapshot.
+        let earlier = vec![(-MINUTE, 4), (received, 5)];
+        assert_eq!(open(earlier.clone(), Some((0, 5))), earlier);
+        // A recording that begins after the start still has no opening rate.
+        assert!(between(&open(vec![(received, 5)], None), 0, MINUTE).is_err());
+    }
 
     #[test]
     fn the_rate_before_the_start_holds_until_the_next_one() {

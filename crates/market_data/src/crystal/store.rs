@@ -81,6 +81,10 @@ pub(crate) struct StoredSnapshot {
     pub block_number: i64,
     pub block_hash: String,
     pub orders: Vec<StoredSnapshotOrder>,
+    /// When the recorder received the last block in the book; absent in files
+    /// written before the field existed, and null when not received live.
+    #[serde(default)]
+    pub received_timestamp_ns: Option<i64>,
 }
 
 use super::normalize::CrystalBlockContext;

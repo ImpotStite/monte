@@ -181,6 +181,9 @@ impl ClmmProtocol for Slipstream {
     fn snapshot_timestamp_ns(snapshot: &StoredSnapshot) -> i64 {
         snapshot.snapshot_timestamp_ns
     }
+    fn snapshot_received_timestamp_ns(snapshot: &StoredSnapshot) -> Option<i64> {
+        snapshot.received_timestamp_ns
+    }
 
     async fn read_fees(
         rpc: &EvmRpcClient,

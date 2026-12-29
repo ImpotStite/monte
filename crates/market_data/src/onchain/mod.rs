@@ -207,9 +207,10 @@ pub(crate) trait OnchainVenue {
     /// Exchange name for the live feed, for example `CRYSTAL`.
     fn exchange(&self) -> &'static str;
     fn market_type(&self) -> &'static str;
-    /// The incremental schema must have a nullable `receivedTimestampNs`
+    /// Both schemas must have a nullable `receivedTimestampNs`
     /// ([`RECEIVED_TIMESTAMP_FIELD`]): the engine sets it on every row, to
-    /// when the block was received live, else null.
+    /// when the block, or a snapshot's last block, was received live, else
+    /// null.
     fn datasets(&self) -> Datasets;
     /// Optional archive subdirectory under `datasets().root_dir` (e.g., chain
     /// ID for multi-chain CLMM recorders: `univ3/<chain_id>/...`). Also scopes

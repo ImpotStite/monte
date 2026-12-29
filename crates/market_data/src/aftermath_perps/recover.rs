@@ -35,6 +35,8 @@ struct ArchivedSnapshot {
     snapshot_timestamp_ns: i64,
     checkpoint: i64,
     #[serde(default)]
+    received_timestamp_ns: Option<i64>,
+    #[serde(default)]
     orders: Vec<ArchivedSnapshotOrder>,
 }
 
@@ -52,6 +54,8 @@ pub(crate) struct RecoveredSnapshot {
     pub(crate) book: PerpsBook,
     pub(crate) checkpoint: u64,
     pub(crate) timestamp_ns: i64,
+    /// When the recorder had received every checkpoint in it, if live.
+    pub(crate) received_ns: Option<i64>,
 }
 
 impl ArchivedSnapshot {
@@ -74,6 +78,7 @@ impl ArchivedSnapshot {
             book,
             checkpoint,
             timestamp_ns: self.snapshot_timestamp_ns,
+            received_ns: self.received_timestamp_ns,
         })
     }
 }

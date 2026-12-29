@@ -36,6 +36,10 @@ pub(crate) struct StoredSnapshot {
     pub fee: i32,
     pub unstaked_fee: i32,
     pub ticks: Vec<StoredTick>,
+    /// When the recorder received the last block in the book; absent in files
+    /// written before the field existed, and null when not received live.
+    #[serde(default)]
+    pub received_timestamp_ns: Option<i64>,
 }
 
 pub(crate) fn to_stored_row(event: &PoolEvent, ctx: &EventContext) -> StoredEvent {
@@ -75,6 +79,7 @@ pub(crate) fn to_stored_snapshot(
                 liquidity_net: net.to_string(),
             })
             .collect(),
+        received_timestamp_ns: None,
     })
 }
 
@@ -155,6 +160,7 @@ mod tests {
             fee: -1,
             unstaked_fee: 0,
             ticks: Vec::new(),
+            received_timestamp_ns: None,
         };
         assert!(from_stored_snapshot(&valid).is_err());
 

@@ -264,6 +264,7 @@ pub(super) fn build_snapshot_avro(
         ),
         ("bids".to_string(), Value::Array(bids)),
         ("asks".to_string(), Value::Array(asks)),
+        unreceived_field(),
     ]))
 }
 

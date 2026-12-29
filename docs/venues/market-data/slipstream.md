@@ -134,7 +134,7 @@ Shared on-chain recorder setup: [On-chain Venue Recording](../../operations/reco
 | Elysium | `99901` | `(6, 13, 14, 15)` | Slot `12` is `stakedLiquidity` |
 
 - **`crates/market_data/schemas/slipstream_pool_event.avsc` (`SlipstreamPoolEvent`):** `Swap`, `Mint`, and `Burn` event rows sharing `Univ3PoolEvent`'s field layout (`timestampNs`, `blockNumber`, `transactionIndex`, `logIndex`, `transactionHash`, `eventType`, amounts, post-swap `sqrtPriceX96`/`liquidity`/`tick`, `tickLower`/`tickUpper`/`amount`, `receivedTimestampNs`).
-- **`crates/market_data/schemas/slipstream_pool_snapshot.avsc` (`SlipstreamPoolSnapshot`):** `snapshotTimestampNs`, `blockNumber`, `blockHash`, `sqrtPriceX96`, `tick`, `liquidity`, dynamic `fee` (pips), `unstakedFee` (pips), and initialized `ticks` (`tick`, `liquidityNet`).
+- **`crates/market_data/schemas/slipstream_pool_snapshot.avsc` (`SlipstreamPoolSnapshot`):** `snapshotTimestampNs`, `blockNumber`, `blockHash`, `sqrtPriceX96`, `tick`, `liquidity`, dynamic `fee` (pips), `unstakedFee` (pips), initialized `ticks` (`tick`, `liquidityNet`), and `receivedTimestampNs`.
 :::
 
 ### Output

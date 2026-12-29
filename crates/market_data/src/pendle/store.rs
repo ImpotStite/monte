@@ -67,6 +67,10 @@ pub(crate) struct StoredSnapshot {
     pub py_index: String,
     pub expiry: i64,
     pub reserve_fee_percent: i32,
+    /// When the recorder received the last block in the book; absent in files
+    /// written before the field existed, and null when not received live.
+    #[serde(default)]
+    pub received_timestamp_ns: Option<i64>,
 }
 
 pub(crate) fn to_stored_event(event: &PendleEvent, ctx: &EventContext) -> Result<StoredEvent> {
@@ -250,6 +254,7 @@ pub(crate) fn to_stored_snapshot(
         py_index: pool.py_index.to_string(),
         expiry: i64::try_from(pool.expiry)?,
         reserve_fee_percent: i32::from(pool.reserve_fee_percent),
+        received_timestamp_ns: None,
     })
 }
 

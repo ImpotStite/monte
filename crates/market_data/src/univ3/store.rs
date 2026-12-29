@@ -73,6 +73,10 @@ pub(crate) struct StoredSnapshot {
     pub tick: i32,
     pub liquidity: String,
     pub ticks: Vec<StoredTick>,
+    /// When the recorder received the last block in the book; absent in files
+    /// written before the field existed, and null when not received live.
+    #[serde(default)]
+    pub received_timestamp_ns: Option<i64>,
 }
 
 /// A decoded event and where it was logged, as a row.
@@ -226,6 +230,7 @@ pub(crate) fn to_stored_snapshot(
                 liquidity_net: net.to_string(),
             })
             .collect(),
+        received_timestamp_ns: None,
     })
 }
 

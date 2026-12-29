@@ -437,6 +437,7 @@ impl Kuru2Book {
             snapshot_timestamp_ns: timestamp_ns,
             block_number: block_number as i64,
             block_hash: block_hash.to_owned(),
+            received_timestamp_ns: None,
             orders: self
                 .sorted_orders()
                 .into_iter()

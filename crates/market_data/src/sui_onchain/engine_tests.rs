@@ -891,13 +891,14 @@ async fn follow_repairs_gaps_publishes_live_and_fails_when_the_subscription_ends
     for ((_, rows), (_, expected)) in recorded.iter().zip(&expected) {
         assert_eq!(&unreceived(rows.clone()), expected);
     }
-    assert_eq!(
-        market_files(&root, "snapshot", "m"),
-        market_files(&expected_root, "snapshot", "m")
-            .into_iter()
-            .take(2)
-            .collect::<Vec<_>>()
-    );
+    let snapshots = market_files(&root, "snapshot", "m");
+    let expected: Vec<_> = market_files(&expected_root, "snapshot", "m")
+        .into_iter()
+        .take(2)
+        .collect();
+    for ((_, rows), (_, expected)) in snapshots.iter().zip(&expected) {
+        assert_eq!(&unreceived(rows.clone()), expected);
+    }
 
     // Receive time: null for the catch-up, the packet's for a live row.
     let rows: Vec<_> = recorded.iter().flat_map(|(_, rows)| rows).collect();
@@ -909,6 +910,29 @@ async fn follow_repairs_gaps_publishes_live_and_fails_when_the_subscription_ends
             "checkpoint {sequence}"
         );
     }
+
+    // A snapshot: null for the catch-up, and otherwise not before the live
+    // rows it holds, nor after those it does not.
+    let mut live_snapshots = 0;
+    for snapshot in snapshots.iter().flat_map(|(_, rows)| rows) {
+        let through = long(snapshot, "snapshotCheckpoint") as u64;
+        assert_eq!(
+            received(snapshot).is_some(),
+            long(snapshot, "timestampNs") > timestamp_ns(caught_up),
+            "snapshot of checkpoint {through}"
+        );
+        let Some(at) = received(snapshot) else {
+            continue;
+        };
+        live_snapshots += 1;
+        for row in &rows {
+            if let Some(row_received) = received(row) {
+                let held = long(row, "checkpoint") as u64 <= through;
+                assert_eq!(row_received <= at, held, "snapshot of checkpoint {through}");
+            }
+        }
+    }
+    assert!(live_snapshots > 0);
 
     // Live: a snapshot once caught up, then one packet per checkpoint that
     // changed the market, and a snapshot each minute.

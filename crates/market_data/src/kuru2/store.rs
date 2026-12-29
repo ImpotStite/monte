@@ -136,6 +136,10 @@ pub(crate) struct StoredSnapshot {
     pub block_hash: String,
     pub orders: Vec<StoredSnapshotOrder>,
     pub passive_bands: Vec<StoredBand>,
+    /// When the recorder received the last block in the book; absent in files
+    /// written before the field existed, and null when not received live.
+    #[serde(default)]
+    pub received_timestamp_ns: Option<i64>,
 }
 
 fn side(is_buy: bool) -> Option<StoredSide> {

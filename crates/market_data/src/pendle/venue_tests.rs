@@ -1202,10 +1202,11 @@ fn replay_starting_before_first_snapshot_does_not_double_apply_same_block_event(
     after_burn.total_sy = 900_000_000_000_000_000_000;
     after_burn.total_lp = 950_000_000_000_000_000_000;
 
-    let snap_val = apache_avro::to_value(
-        to_stored_snapshot(&after_burn, t_snap_ns, 100, &format!("0x{:064x}", 100)).unwrap(),
-    )
-    .unwrap();
+    let mut snapshot =
+        to_stored_snapshot(&after_burn, t_snap_ns, 100, &format!("0x{:064x}", 100)).unwrap();
+    let received_ns = t_snap_ns + 2_000_000_000;
+    snapshot.received_timestamp_ns = Some(received_ns);
+    let snap_val = apache_avro::to_value(snapshot).unwrap();
     publish_window(
         &WindowFile {
             market_dir: snapshot_root(tmp.path(), &pt_mkt),
@@ -1293,6 +1294,17 @@ fn replay_starting_before_first_snapshot_does_not_double_apply_same_block_event(
             .flat_map(|p| p.updates())
             .any(|u| u.as_book_snapshot().is_some()),
         "replay must emit the seeded snapshot at t_snap_ns"
+    );
+    let seeded = packets
+        .iter()
+        .find(|p| p.updates().iter().any(|u| u.as_book_snapshot().is_some()))
+        .unwrap();
+    assert!(
+        seeded
+            .updates()
+            .iter()
+            .all(|u| u.header.source_received_timestamp_ns == Some(received_ns as u64)),
+        "a snapshot met mid-replay shows when it was received"
     );
     assert_eq!(
         packets

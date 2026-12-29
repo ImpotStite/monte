@@ -98,6 +98,8 @@ later, because it waits until the block can't be undone. On these venues
 - Rows that were never received live have a null `receivedTimestampNs`: those
   from a backfill, or from catching up after a restart. They replay on block
   time. Archives from before the field existed do too.
+- A book snapshot carries the receive time of the last block in it, or of a
+  later repair, and replay doesn't show it sooner. See [Snapshots](onchain-engine.md#snapshots).
 - An instrument never goes back in time. Once it has replayed a receive time, a
   later row without one is moved up to it.
 

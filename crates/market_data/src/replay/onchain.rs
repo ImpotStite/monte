@@ -1,11 +1,13 @@
 //! The replay half every order-by-order on-chain venue shares.
 //!
 //! They all replay the same way: seed the book from the newest archived
-//! snapshot at or before the requested start, then apply the archived records
-//! after it in chain order. What differs is the record and snapshot types and
-//! what applying one does. What does not differ is the bookkeeping, and that
-//! is the part worth having once:
+//! snapshot stamped at or before the requested start, then apply the archived
+//! records after it in chain order. What differs is the record and snapshot
+//! types and what applying one does. What does not differ is the bookkeeping,
+//! and that is the part worth having once:
 //!
+//! - a snapshot is stamped on block time but shows when it was received, so a
+//!   segment is enough to start from and never shows a book nobody had yet,
 //! - a record the seed snapshot already reflects must not be applied again,
 //! - a restart can re-cut a window from the same block, so two files can hold
 //!   the same log, and a log's records always publish together,
@@ -30,6 +32,8 @@ pub(crate) struct Seeded<B, P> {
     /// When the snapshot is as of. Archive files are read from here, which can
     /// be before the requested start.
     pub timestamp_ns: i64,
+    /// When the recorder had received every block in it, if it recorded that.
+    pub received_ns: Option<i64>,
     /// Everything at or before this position is already in `book`.
     pub position: P,
 }
@@ -80,6 +84,7 @@ pub(crate) trait OnchainReplay {
     /// Every record in the segment at `path`, in file order, decoded through
     /// `segments`.
     fn read_rows<'s>(&self, segments: &'s mut Segments, path: &Path) -> Result<&'s [Self::Row]>;
+    /// The newest snapshot stamped at or before `target_ns`.
     fn newest_snapshot(&self, root: &Path, target_ns: i64) -> Result<Option<Self::Snapshot>>;
 
     fn seed(&self, snapshot: Self::Snapshot) -> Result<Seeded<Self::Book, Self::Position>>;
@@ -147,6 +152,7 @@ pub(crate) fn load_packets<V: OnchainReplay>(
                 let seeded = venue.seed(snapshot)?;
                 let mut updates = vec![seeded.snapshot];
                 updates.extend(V::seed_scalars(&seeded.book, seeded.timestamp_ns)?);
+                mark_received(&mut updates, seeded.received_ns);
                 packets.push(MarketDataPacket::new(updates));
                 state.book = Some(seeded.book);
                 state.last_position = Some(seeded.position);

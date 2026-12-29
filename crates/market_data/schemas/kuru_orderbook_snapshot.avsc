@@ -168,6 +168,15 @@
           ]
         }
       }
+    },
+    {
+      "name": "receivedTimestampNs",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null,
+      "doc": "When the recorder received the last block in the book, but no earlier than snapshotTimestampNs. Null when it was not received live, as in a backfill, and absent before the field existed."
     }
   ]
 }

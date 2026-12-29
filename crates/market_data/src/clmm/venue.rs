@@ -116,6 +116,7 @@ pub(crate) trait ClmmProtocol: 'static {
     fn snapshot_block(snapshot: &Self::Snapshot) -> i64;
     /// Returns `timestamp_ns` of a snapshot row.
     fn snapshot_timestamp_ns(snapshot: &Self::Snapshot) -> i64;
+    fn snapshot_received_timestamp_ns(snapshot: &Self::Snapshot) -> Option<i64>;
 
     /// Read current `(dynamic_fee_pips, unstaked_fee_pips)` at `block`, when supported.
     async fn read_fees(

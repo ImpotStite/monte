@@ -29,7 +29,8 @@ static SNAPSHOT: LazyLock<Schema> = LazyLock::new(|| {
         r#"{"type":"record","name":"Snap","fields":[
             {"name":"timestampNs","type":"long"},
             {"name":"block","type":"long"},
-            {"name":"events","type":"long"}]}"#,
+            {"name":"events","type":"long"},
+            {"name":"receivedTimestampNs","type":["null","long"],"default":null}]}"#,
     )
     .unwrap()
 });
@@ -255,12 +256,14 @@ impl OnchainVenue for FakeVenue {
         if self.verify_error {
             anyhow::bail!("simulated verify failure");
         }
+        let mut outcome = VerifyOutcome::default();
         if let Some(repair) = self.repair {
             for market in &self.markets {
                 state.insert(market.dir.clone(), repair);
             }
+            outcome.state_changed = true;
         }
-        Ok(VerifyOutcome::default())
+        Ok(outcome)
     }
 }
 
@@ -942,6 +945,36 @@ async fn live_blocks_archive_the_receive_time_they_are_published_with() {
         live.iter().all(|received| published.contains(received)),
         "each row carries the receive time its block was published with"
     );
+
+    // A snapshot carries when its last block was received: not before any row
+    // it holds, nor after any it does not.
+    let mut live_snapshots = 0;
+    for snapshot in files(&root, "snapshot").into_iter().flat_map(|(_, rows)| rows) {
+        let AvroValue::Record(fields) = snapshot else {
+            panic!("snapshots are records");
+        };
+        let field = |name: &str| match &fields.iter().find(|(field, _)| field == name).unwrap().1 {
+            AvroValue::Long(value) => Some(*value),
+            AvroValue::Union(_, value) => match value.as_ref() {
+                AvroValue::Long(value) => Some(*value),
+                _ => None,
+            },
+            other => panic!("unexpected {name} {other:?}"),
+        };
+        let through = field("block").unwrap();
+        let received = field("receivedTimestampNs");
+        assert_eq!(received.is_some(), through > 1_500, "snapshot of block {through}");
+        let Some(received) = received else {
+            continue;
+        };
+        live_snapshots += 1;
+        for (block, row_received) in &rows {
+            if let Some(row_received) = row_received {
+                assert_eq!(*row_received <= received, *block <= through);
+            }
+        }
+    }
+    assert!(live_snapshots > 0);
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -988,6 +1021,66 @@ async fn verify_repairs_reach_the_checkpoint_that_carries_them() {
     };
     assert_eq!(events, AvroValue::Long(repaired));
     let _ = fs::remove_dir_all(&root);
+}
+
+/// A repair is made after the block it follows was received, so the snapshot
+/// that carries it counts as received only then. A check that changes nothing
+/// does not delay the snapshot.
+#[tokio::test]
+async fn a_repaired_snapshot_is_received_after_the_repair() {
+    let delay = std::time::Duration::from_millis(200);
+    for repair in [Some(9_999), None] {
+        let root = temp_root(&format!("repair-received-{}", repair.is_some()));
+        let source = FakeSource { quiet: 0..0 };
+        let settings = settings(&root, true);
+        let mut sink = RecordingSink::default();
+        let venue = FakeVenue {
+            repair,
+            verify_delay: Some(delay),
+            ..venue()
+        };
+        let mut engine = Engine::open(venue, &source, &settings, 1_000)
+            .await
+            .unwrap();
+        engine.start_live(&mut sink);
+        engine
+            .record_to(&source, &settings, &mut sink, 1_000 + 2 * WINDOW_BLOCKS)
+            .await
+            .unwrap();
+
+        let last = |dataset: &str, window: i64| {
+            let files = files(&root, dataset);
+            let (_, rows) = files
+                .iter()
+                .find(|(name, _)| *name == window_name(window))
+                .expect("the window was published");
+            rows.clone()
+        };
+        let received = |row: &AvroValue| {
+            let AvroValue::Record(fields) = row else {
+                panic!("rows are records");
+            };
+            let (_, value) = fields
+                .iter()
+                .find(|(name, _)| name == "receivedTimestampNs")
+                .unwrap();
+            match value {
+                AvroValue::Union(_, value) => match value.as_ref() {
+                    AvroValue::Long(received) => *received,
+                    other => panic!("unexpected receive time {other:?}"),
+                },
+                other => panic!("unexpected receive time {other:?}"),
+            }
+        };
+        let block = received(last("incremental", 0).last().unwrap());
+        let snapshot = received(&last("snapshot", 1)[0]);
+        if repair.is_some() {
+            assert!(snapshot - block >= delay.as_nanos() as i64);
+        } else {
+            assert_eq!(snapshot, block);
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
 }
 
 #[tokio::test]

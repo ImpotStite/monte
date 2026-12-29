@@ -77,12 +77,13 @@ impl KuruHistoricalSource {
         #[cfg(feature = "profiling")]
         let seed_normalize_start = replay_profile_start(profile.as_deref());
         if let Some(raw_event) = seed_snapshot {
-            let updates = book.apply_to_updates(
+            let mut updates = book.apply_to_updates(
                 raw_event.kind,
                 raw_event.timestamp_ns,
                 raw_event.blockchain_attrs,
                 instrument.clone(),
             )?;
+            mark_received(&mut updates, raw_event.received_timestamp_ns);
             if !updates.is_empty() {
                 packets.push(MarketDataPacket::new(updates));
             }
@@ -241,7 +242,7 @@ fn read_latest_snapshot_file(
         orders.extend(snapshot_orders(row.asks, Side::Sell)?);
         *latest = Some(KuruRawBookEvent {
             timestamp_ns,
-            received_timestamp_ns: None,
+            received_timestamp_ns: row.received_timestamp_ns,
             blockchain_attrs: None,
             chain_position,
             kind: KuruBookEventKind::Snapshot { orders },
@@ -262,6 +263,9 @@ struct ArchivedSnapshot {
     last_log_index: Option<i64>,
     bids: Vec<ArchivedSnapshotOrder>,
     asks: Vec<ArchivedSnapshotOrder>,
+    /// Absent from rows written before the field existed.
+    #[serde(default)]
+    received_timestamp_ns: Option<i64>,
 }
 
 #[derive(Deserialize)]

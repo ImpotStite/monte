@@ -52,7 +52,8 @@ static SNAPSHOT: LazyLock<Schema> = LazyLock::new(|| {
             {"name":"timestampNs","type":"long"},
             {"name":"snapshotCheckpoint","type":"long"},
             {"name":"snapshotCheckpointDigest","type":"string"},
-            {"name":"events","type":"long"}]}"#,
+            {"name":"events","type":"long"},
+            {"name":"receivedTimestampNs","type":["null","long"],"default":null}]}"#,
     )
     .unwrap()
 });

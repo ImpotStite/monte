@@ -126,6 +126,7 @@ impl OnchainReplay for AftermathPerpsReplay {
             },
             snapshot: update,
             timestamp_ns: snapshot.timestamp_ns,
+            received_ns: snapshot.received_ns,
             position: (checkpoint, i64::MAX, i64::MAX),
         })
     }

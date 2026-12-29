@@ -23,6 +23,7 @@ fn event(timestamp_ns: i64, block_number: i64, event_type: StoredEventType) -> S
 
 fn snapshot(timestamp_ns: i64, block_number: i64) -> StoredSnapshot {
     StoredSnapshot {
+        received_timestamp_ns: None,
         snapshot_timestamp_ns: timestamp_ns,
         block_number,
         block_hash: format!("0x{block_number:x}"),

@@ -280,6 +280,7 @@ impl OnchainReplay for Kuru2Replay {
             book,
             snapshot: update,
             timestamp_ns: snapshot.snapshot_timestamp_ns,
+            received_ns: snapshot.received_timestamp_ns,
             // The snapshot reflects every record through its block.
             position: (
                 u64::try_from(snapshot.block_number)?,

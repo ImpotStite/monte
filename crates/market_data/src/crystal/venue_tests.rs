@@ -29,6 +29,7 @@ fn each_market_resumes_at_its_own_newest_snapshot() {
     let (a, b) = (market("11"), market("22"));
     let write = |market: &CrystalMarket, index: i64, block: i64| {
         let snapshot = StoredSnapshot {
+            received_timestamp_ns: None,
             snapshot_timestamp_ns: window(index).0,
             block_number: block,
             block_hash: format!("0x{block:x}"),

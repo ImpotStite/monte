@@ -26,7 +26,7 @@
         "long"
       ],
       "default": null,
-      "doc": "Optional receive timestamp in Unix nanoseconds."
+      "doc": "When the recorder received the last checkpoint in the book, but no earlier than snapshotTimestampNs. Null when it was not received live, as in a backfill, and absent before the field existed."
     },
     {
       "name": "marketId",

@@ -258,6 +258,7 @@ fn replay_event_defaults_omitted_optional_fields() {
 fn a_snapshot_round_trips_through_an_archive_file() {
     let dir = scratch("snapshot");
     let snapshot = StoredSnapshot {
+        received_timestamp_ns: None,
         snapshot_timestamp_ns: 60_000_000_000,
         block_number: 113_639_600,
         block_hash: "0xfeed".to_owned(),
@@ -304,6 +305,7 @@ fn recovery_reads_each_market_at_its_own_newest_snapshot() {
     let dir = scratch("recover");
     let markets = test_config().markets[..2].to_vec();
     let snapshot = |ts: i64, block: i64, order_id: &str| StoredSnapshot {
+        received_timestamp_ns: None,
         snapshot_timestamp_ns: ts,
         block_number: block,
         block_hash: format!("0x{block:x}"),

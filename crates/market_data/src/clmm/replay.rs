@@ -12,6 +12,7 @@ use super::venue::{
 use crate::replay::continuation::ReplayContinuation;
 use crate::replay::onchain::{OnchainReplay, Seeded, load_packets};
 use crate::replay::recorded_markets::{RecordedMarket, recorded_market};
+use crate::replay::mark_received;
 use crate::replay::segments::Segments;
 use monte_core::{InstrumentId, Timestamp};
 use monte_engine::{MarketDataPacket, MarketDataUpdate};
@@ -85,6 +86,7 @@ impl<P: ClmmProtocol> OnchainReplay for PoolReplay<P> {
             ),
             book,
             timestamp_ns,
+            received_ns: P::snapshot_received_timestamp_ns(&snapshot),
             // The snapshot already reflects every event through its block.
             position: (u64::try_from(P::snapshot_block(&snapshot))?, u64::MAX),
         })
@@ -153,7 +155,10 @@ impl<P: ClmmProtocol> OnchainReplay for PoolReplay<P> {
             if let Some(update) =
                 book.set_dynamic_fee_pips(snap_state.dynamic_fee_pips, emit_ts, snap_block)?
             {
-                return Ok(Some(MarketDataPacket::new(vec![update])));
+                let mut updates = vec![update];
+                let received_ns = P::snapshot_received_timestamp_ns(&snapshot);
+                mark_received(&mut updates, received_ns.map(|ns| ns.max(start_ns)));
+                return Ok(Some(MarketDataPacket::new(updates)));
             }
         }
         Ok(None)
