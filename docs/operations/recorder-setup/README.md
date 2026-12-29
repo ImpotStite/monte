@@ -159,7 +159,7 @@ without a restart; see [Config refresh](#config-refresh).
 | [Kalshi](../../venues/market-data/kalshi.md) | `kalshi_recorder` | `category`, `ticker` | No |
 | [Travix](../../venues/market-data/travix.md) | `travix_recorder` | `symbol` | Yes |
 | [UNIV3](../../venues/market-data/univ3.md) | `univ3_recorder` | `chain_id`, `pool_address` | No |
-| [UNIV4](../../venues/market-data/univ4.md) | `univ4_recorder` | `chain_id`, `pool_id`, pool key | No |
+| [UNIV4](../../venues/market-data/univ4.md) | `univ4_recorder` | `chain_id`, `pool_id`, `currency0`, `currency1`, `fee`, `tick_spacing`, `hooks` | No |
 | [Upbit](../../venues/market-data/upbit.md) | `upbit_recorder` | `market` | Yes |
 | [Databento](../../venues/market-data/databento.md) / [NASDAQ](../../venues/market-data/nasdaq.md) / [NYSE](../../venues/market-data/nyse.md) / [NYSE Arca](../../venues/market-data/arca.md) / [Cboe BZX (BATS)](../../venues/market-data/bats.md) / [Cboe EDGX](../../venues/market-data/edgx.md) / [IEX](../../venues/market-data/iex.md) | `databento_recorder` | `raw_symbol` | No |
 | [Pyth Pro](../../venues/market-data/pyth.md) | `pyth_recorder` | `pyth_lazer_id` | No |

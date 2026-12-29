@@ -468,7 +468,8 @@ clock samples. Exclude warm-up and check counter baselines at hour boundaries.
   [Market data page standard](#market-data-page-standard) below.
   Link it from `docs/venues/market-data/README.md`, the venue table in `docs/README.md`,
   the [recorder table](../operations/recorder-setup/README.md#venues), and the
-  sidebar in `apps/docs/.vitepress/config.mts`. Follow
+  sidebar in `apps/docs/.vitepress/config.mts`. CI fails if the recorder table
+  has no row for the recorder or lists the wrong required fields. Follow
   [Where venue details go](#where-venue-details-go) before editing any other
   shared page.
 

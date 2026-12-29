@@ -11,6 +11,9 @@ enforced programmatically in CI instead of relying on memory or prompts:
      `passphrase`).
   4. Markout helpers in Python do not construct `Midpoint` or `Microprice`
      without `exclude_own_orders=True`.
+  5. The recorder table in `docs/operations/recorder-setup/README.md` lists
+     every recorder in `NATIVE_ID_RECORDERS`
+     (`src/monte/deployment/recorded_instruments.py`) with its required fields.
 """
 from __future__ import annotations
 
@@ -24,6 +27,12 @@ REPO = Path(__file__).resolve().parent.parent
 ALLOWED_MARKET_DATA_CONFIG_FILES = {
     "instrument-metadata.json",
 }
+
+RECORDER_SHAPES = "src/monte/deployment/recorded_instruments.py"
+RECORDER_TABLE = "docs/operations/recorder-setup/README.md"
+RECORDER_TABLE_HEADER = "| Venue | Binary | Required fields | Hot-reloads |"
+# Recorders that no longer run, so the table of recorders to set up omits them.
+RETIRED_RECORDERS = {"kuru_recorder"}
 
 SECRET_FIELD_RE = re.compile(
     r"\b(?:pub\s+)?(?:\([^)]*\)\s+)?(private_key|api_secret|secret_key|signing_key|passphrase)\s*:"
@@ -185,12 +194,69 @@ def check_markout_microprice(repo: Path) -> list[str]:
     return errors
 
 
+def parse_recorder_fields(text: str) -> dict[str, list[str]]:
+    """Each recorder's required entry fields, from `NATIVE_ID_RECORDERS`."""
+    for node in ast.parse(text).body:
+        if (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "NATIVE_ID_RECORDERS"
+            and isinstance(node.value, ast.Dict)
+        ):
+            return {
+                ast.literal_eval(binary): [ast.literal_eval(key) for key in fields.keys]
+                for binary, fields in zip(node.value.keys, node.value.values)
+            }
+    raise ValueError(f"NATIVE_ID_RECORDERS not found in {RECORDER_SHAPES}")
+
+
+def parse_recorder_table(text: str) -> list[tuple[str, list[str], str]]:
+    """The recorder table's rows: binary, required fields, and hot-reloads."""
+    lines = text.splitlines()
+    if RECORDER_TABLE_HEADER not in lines:
+        raise ValueError(f"recorder table not found in {RECORDER_TABLE}")
+    rows = []
+    for line in lines[lines.index(RECORDER_TABLE_HEADER) + 2 :]:
+        if not line.startswith("|"):
+            break
+        _, binary, fields, hot_reloads = (cell.strip() for cell in line.strip("|").split("|"))
+        rows.append((binary.strip("`"), re.findall(r"`([^`]+)`", fields), hot_reloads))
+    return rows
+
+
+def check_recorder_table(repo: Path) -> list[str]:
+    expected = parse_recorder_fields((repo / RECORDER_SHAPES).read_text())
+    rows = parse_recorder_table((repo / RECORDER_TABLE).read_text())
+    listed = [binary for binary, _, _ in rows]
+    errors = [
+        f"{RECORDER_TABLE}: recorder table has no row for `{binary}`"
+        for binary in sorted(set(expected) - RETIRED_RECORDERS - set(listed))
+    ]
+    for binary in sorted({binary for binary in listed if listed.count(binary) > 1}):
+        errors.append(f"{RECORDER_TABLE}: recorder table lists `{binary}` more than once")
+    for binary, fields, hot_reloads in rows:
+        if binary not in expected:
+            errors.append(
+                f"{RECORDER_TABLE}: recorder table lists `{binary}`, "
+                f"which is not in NATIVE_ID_RECORDERS ({RECORDER_SHAPES})"
+            )
+        elif sorted(fields) != sorted(expected[binary]):
+            errors.append(
+                f"{RECORDER_TABLE}: `{binary}` requires {', '.join(expected[binary])}, "
+                f"but the recorder table lists {', '.join(fields) or 'none'}"
+            )
+        if hot_reloads not in ("Yes", "No"):
+            errors.append(f"{RECORDER_TABLE}: Hot-reloads for `{binary}` must be Yes or No")
+    return errors
+
+
 def run_all(repo: Path = REPO) -> list[str]:
     errors: list[str] = []
     errors.extend(check_market_data_config_dir(repo))
     errors.extend(check_renamed_venues_parity(repo))
     errors.extend(check_debug_secret_structs(repo))
     errors.extend(check_markout_microprice(repo))
+    errors.extend(check_recorder_table(repo))
     return errors
 
 

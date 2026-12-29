@@ -57,6 +57,46 @@ class RepoInvariantsTests(unittest.TestCase):
             self.assertTrue(any("Midpoint" in e for e in errors))
             self.assertTrue(any("exclude_own_orders=True" in e for e in errors))
 
+    def _recorder_table_errors(self, *rows: str) -> list[str]:
+        """Errors for a table of `rows` when the code has two live recorders."""
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, text in {
+                inv.RECORDER_SHAPES: (
+                    "NATIVE_ID_RECORDERS: dict[str, dict[str, type]] = {\n"
+                    '    "a_recorder": {"symbol": str},\n'
+                    '    "b_recorder": {"chain_id": int, "pool_address": str},\n'
+                    '    "kuru_recorder": {"market_address": str},\n'
+                    "}\n"
+                ),
+                inv.RECORDER_TABLE: "\n".join(
+                    ["# Setup", "", inv.RECORDER_TABLE_HEADER, "| --- | --- | --- | --- |", *rows]
+                    + ["", "| Other | `c_recorder` | table | No |"]
+                ),
+            }.items():
+                path = root / name
+                path.parent.mkdir(parents=True)
+                path.write_text(text)
+            return inv.check_recorder_table(root)
+
+    def test_recorder_table(self) -> None:
+        a = "| [A](a.md) | `a_recorder` | `symbol` | Yes |"
+        b = "| [B](b.md) | `b_recorder` | `chain_id`, `pool_address` | No |"
+        cases = {
+            "complete, without the retired recorder": ([a, b], None),
+            "missing recorder": ([a], "no row for `b_recorder`"),
+            "missing field": ([a, b.replace("`chain_id`, ", "")], "requires chain_id, pool_address"),
+            "unknown recorder": ([a, b, a.replace("a_rec", "z_rec")], "`z_recorder`, which is not in"),
+            "repeated recorder": ([a, a, b], "`a_recorder` more than once"),
+            "unclear hot reload": ([a, b.replace("No", "Maybe")], "must be Yes or No"),
+        }
+        for name, (rows, expected) in cases.items():
+            with self.subTest(name):
+                errors = self._recorder_table_errors(*rows)
+                self.assertEqual(len(errors), 0 if expected is None else 1, errors)
+                if expected is not None:
+                    self.assertIn(expected, errors[0])
+
 
 if __name__ == "__main__":
     unittest.main()
