@@ -89,6 +89,11 @@ pub(crate) struct Engine<V: OnchainVenue> {
     /// during the catch-up cannot shift them onto another market. Emptied as
     /// recording passes each one.
     ahead: Vec<(String, u64)>,
+    /// Unarchived markets seeded at `START_BLOCK - 1` when a bounded backfill
+    /// stepped back to an unfinished window boundary for archived markets.
+    /// Held through their seed block and opened into the current window once
+    /// recording reaches `through + 1`.
+    pending_join: Vec<(String, u64)>,
     live: bool,
     /// The last receive time stamped, so the next is later. See
     /// [`Self::receive_now`].
@@ -148,33 +153,50 @@ impl<V: OnchainVenue> Engine<V> {
         }
         let exchange = venue.exchange();
         let before = source.block(start - 1).await?;
-        let seed_before = if !settings.follow && before.number > 0 {
-            let window_start = floor(before.timestamp_ns, settings.segment_ns);
-            if published_through.values().any(|&end| end == window_start)
+        let before_window = floor(before.timestamp_ns, settings.segment_ns);
+        let (seed_before, resumed_mid_window) = if !settings.follow && before.number > 0 {
+            if published_through.values().any(|&end| end == before_window)
                 && floor(source.block(start).await?.timestamp_ns, settings.segment_ns)
-                    == window_start
+                    == before_window
             {
-                let resumed = last_block_before(source, before.number, window_start).await?;
+                let resumed = last_block_before(source, before.number, before_window).await?;
                 eprintln!(
                     "{exchange}: START_BLOCK {start} falls inside the open window starting at \
-                     {window_start} after the archived frontier; resuming from block {} to \
+                     {before_window} after the archived frontier; resuming from block {} to \
                      record the window whole",
                     resumed.number + 1
                 );
-                resumed
+                (resumed, true)
             } else {
-                before
+                (before.clone(), false)
             }
         } else {
-            before
+            (before.clone(), false)
         };
-        let target = match settings.follow {
+        let archived_markets: Vec<bool> = venue
+            .markets()
+            .iter()
+            .map(|market| {
+                published_through
+                    .iter()
+                    .any(|((_, dir), &end)| dir == &market.dir && end <= before_window)
+            })
+            .collect();
+        let recovered = match (settings.follow, resumed_mid_window) {
             // Live recording resumes as late as the archive allows.
-            true => None,
-            false => Some(&seed_before),
+            (true, _) => venue.seed(settings.root, None).await?,
+            // A bounded backfill stepping back to an unfinished window boundary
+            // seeds archived markets at `seed_before` and newly added markets
+            // at `before` (`START_BLOCK - 1`) so pools deployed mid-window still
+            // seed at a block where they exist.
+            (false, true) => {
+                venue
+                    .seed_backfill_resume(settings.root, &seed_before, &before, &archived_markets)
+                    .await?
+            }
+            (false, false) => venue.seed(settings.root, Some(&seed_before)).await?,
         };
-        let recovered = venue.seed(settings.root, target).await?;
-        let (state, last_block, ahead) = match recovered {
+        let (state, last_block, ahead, pending_join) = match recovered {
             // Resume where the book is actually valid, even when that is
             // behind `start`. Carrying a stale book forward to `start` would
             // miss everything in between, and an empty one is worse: it
@@ -194,10 +216,26 @@ impl<V: OnchainVenue> Engine<V> {
                         at + 1
                     );
                 }
-                let ahead =
-                    Self::ahead_markets(&venue, source, settings, &published_through, ahead)
-                        .await?;
-                (state, source.block(at).await?, ahead)
+                let mut archived_ahead = Vec::new();
+                let mut pending_join = Vec::new();
+                for (index, through) in ahead {
+                    let dir = &venue.markets()[index].dir;
+                    let has_any_archive = published_through.keys().any(|(_, d)| d == dir);
+                    if resumed_mid_window && through == before.number && !has_any_archive {
+                        pending_join.push((dir.clone(), through));
+                    } else {
+                        archived_ahead.push((index, through));
+                    }
+                }
+                let ahead = Self::ahead_markets(
+                    &venue,
+                    source,
+                    settings,
+                    &published_through,
+                    archived_ahead,
+                )
+                .await?;
+                (state, source.block(at).await?, ahead, pending_join)
             }
             // The snapshot cannot say which block it is valid as of, so there
             // is no point to replay from. Guessing is what handed record an
@@ -219,12 +257,22 @@ impl<V: OnchainVenue> Engine<V> {
                     "{exchange}: starting from an empty book on request; the newest \
                      snapshot does not say which block it is valid as of"
                 );
-                (venue.empty_state(), seed_before.clone(), Vec::new())
+                (
+                    venue.empty_state(),
+                    seed_before.clone(),
+                    Vec::new(),
+                    Vec::new(),
+                )
             }
             // Nothing archived at all: at genesis an empty book is the truth.
             None => {
                 eprintln!("{exchange}: nothing to recover; starting from an empty book");
-                (venue.empty_state(), seed_before.clone(), Vec::new())
+                (
+                    venue.empty_state(),
+                    seed_before.clone(),
+                    Vec::new(),
+                    Vec::new(),
+                )
             }
         };
         let resume = last_block.number + 1;
@@ -238,6 +286,7 @@ impl<V: OnchainVenue> Engine<V> {
         }
         engine.published_through = published_through;
         engine.ahead = ahead;
+        engine.pending_join = pending_join;
         let first = source.block(resume).await?;
         let window_start = floor(first.timestamp_ns, settings.segment_ns);
         let file_start = match engine.last_block.timestamp_ns < window_start {
@@ -245,6 +294,9 @@ impl<V: OnchainVenue> Engine<V> {
             false => first.timestamp_ns,
         };
         engine.window = engine.window_at(window_start, file_start);
+        for (dir, _) in &engine.pending_join {
+            engine.window.markets.remove(dir);
+        }
         engine.boundary(settings, file_start)?;
         Ok(engine)
     }
@@ -262,6 +314,7 @@ impl<V: OnchainVenue> Engine<V> {
             next_boundary_ns: 0,
             published_through: BTreeMap::new(),
             ahead: Vec::new(),
+            pending_join: Vec::new(),
             live: false,
             last_received_ns: 0,
             writer: None,
@@ -385,16 +438,72 @@ impl<V: OnchainVenue> Engine<V> {
     /// of `block` or later. Forgets each market once recording is past it.
     fn held_at(&mut self, block: u64) -> HeldMarkets {
         self.ahead.retain(|(_, through)| *through >= block);
-        if self.ahead.is_empty() {
+        if self.ahead.is_empty() && self.pending_join.is_empty() {
             return HeldMarkets::default();
         }
         HeldMarkets::new(
             self.venue
                 .markets()
                 .iter()
-                .map(|key| self.ahead.iter().any(|(dir, _)| *dir == key.dir))
+                .map(|key| {
+                    self.ahead.iter().any(|(dir, _)| *dir == key.dir)
+                        || self.pending_join.iter().any(|(dir, _)| *dir == key.dir)
+                })
                 .collect(),
         )
+    }
+
+    /// Open window buffers and seed snapshots for any newly-added markets
+    /// whose seed block has now been reached.
+    async fn activate_pending_joins(
+        &mut self,
+        source: &impl LogSource,
+        settings: &EngineSettings<'_>,
+    ) -> Result<()> {
+        if !self
+            .pending_join
+            .iter()
+            .any(|(_, through)| *through < self.next_block)
+        {
+            return Ok(());
+        }
+        let join_block = source.block(self.next_block).await?;
+        let join_ns = join_block.timestamp_ns;
+        let received_ns = self.live.then(|| self.last_received_ns.max(join_ns));
+        let mut joined = Vec::new();
+        self.pending_join.retain(|(dir, through)| {
+            if *through < self.next_block {
+                joined.push(dir.clone());
+                false
+            } else {
+                true
+            }
+        });
+        let boundary_will_snapshot =
+            join_ns >= self.next_boundary_ns && join_ns.rem_euclid(settings.snapshot_ns) == 0;
+        for index in 0..self.venue.markets().len() {
+            let key = self.venue.markets()[index].clone();
+            if !joined.iter().any(|dir| dir == &key.dir) {
+                continue;
+            }
+            let buffered = self
+                .window
+                .markets
+                .entry(key.dir.clone())
+                .or_insert_with(|| MarketWindow::new(key, join_ns));
+            // If `join_ns` lands on a minute boundary that the boundary loop
+            // below will visit before applying `join_block`, let it take this
+            // opening snapshot once.
+            if !boundary_will_snapshot
+                && let Some(mut row) =
+                    self.venue
+                        .snapshot(&self.state, index, &self.last_block, join_ns)?
+            {
+                set_received_timestamp(&mut row, received_ns)?;
+                buffered.snapshots.push(row);
+            }
+        }
+        Ok(())
     }
 
     /// Whether the open window is already on disk for `dataset` of `market_dir`.
@@ -456,7 +565,9 @@ impl<V: OnchainVenue> Engine<V> {
         let file_start_ns = at_ns.max(self.window.start_ns);
         let mut added = Vec::new();
         for (index, key) in self.venue.markets().iter().enumerate() {
-            if !self.window.markets.contains_key(&key.dir) {
+            if !self.window.markets.contains_key(&key.dir)
+                && !self.pending_join.iter().any(|(dir, _)| dir == &key.dir)
+            {
                 self.window.markets.insert(
                     key.dir.clone(),
                     MarketWindow::new(key.clone(), file_start_ns),
@@ -535,9 +646,16 @@ impl<V: OnchainVenue> Engine<V> {
                     }
                 }
             }
+            self.activate_pending_joins(source, settings).await?;
+            let batch_cap = end.min(self.next_block + source.batch_blocks(settings.batch) - 1);
+            let next_join = self
+                .pending_join
+                .iter()
+                .map(|(_, through)| *through)
+                .min();
             let (from, to) = (
                 self.next_block,
-                end.min(self.next_block + source.batch_blocks(settings.batch) - 1),
+                next_join.map_or(batch_cap, |through| batch_cap.min(through)),
             );
             // Warm the headers this batch will ask for (e.g., boundary
             // search) so they cost one request rather than one each.
@@ -560,7 +678,7 @@ impl<V: OnchainVenue> Engine<V> {
                     // check is meaningful until every market has caught up.
                     let applied = self.last_block.number;
                     self.ahead.retain(|(_, through)| *through > applied);
-                    if self.ahead.is_empty() {
+                    if self.ahead.is_empty() && self.pending_join.is_empty() {
                         match tokio::time::timeout(
                             self.verify_deadline,
                             self.venue.verify(&mut self.state, &self.last_block),
@@ -690,6 +808,18 @@ impl<V: OnchainVenue> Engine<V> {
         // show one sooner. Not before the minute itself, for a quiet chain.
         let received_ns = self.live.then(|| self.last_received_ns.max(timestamp_ns));
         for index in 0..self.venue.markets().len() {
+            let dir = &self.venue.markets()[index].dir;
+            if self.pending_join.iter().any(|(pending, _)| pending == dir) {
+                continue;
+            }
+            if self
+                .window
+                .markets
+                .get(dir)
+                .is_some_and(|buffered| timestamp_ns < buffered.file_start_ns)
+            {
+                continue;
+            }
             let Some(mut row) =
                 self.venue
                     .snapshot(&self.state, index, &self.last_block, timestamp_ns)?

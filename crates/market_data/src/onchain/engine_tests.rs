@@ -107,6 +107,8 @@ struct FakeVenue {
     /// chain-seeded venues like Pendle, CLMM, and Crystal do) instead of
     /// reading archived snapshots.
     chain_seeded: bool,
+    /// Minimum deployment block per market dir; seeding before it fails.
+    deployed_at: BTreeMap<String, u64>,
 }
 
 fn venue() -> FakeVenue {
@@ -120,6 +122,7 @@ fn venue() -> FakeVenue {
         desired: Rc::new(RefCell::new(Vec::new())),
         applied: Rc::new(RefCell::new(Vec::new())),
         chain_seeded: false,
+        deployed_at: BTreeMap::new(),
     }
 }
 
@@ -166,6 +169,16 @@ impl OnchainVenue for FakeVenue {
         if self.chain_seeded
             && let Some(at) = at
         {
+            for market in &self.markets {
+                if let Some(&deployed) = self.deployed_at.get(&market.dir) {
+                    anyhow::ensure!(
+                        at.number >= deployed,
+                        "market {} not yet deployed at block {}",
+                        market.dir,
+                        at.number
+                    );
+                }
+            }
             let events = if at.number < 1_000 {
                 0
             } else {
@@ -202,6 +215,49 @@ impl OnchainVenue for FakeVenue {
             }));
         }
         Ok(Seed::per_market(state, &blocks))
+    }
+    async fn seed_backfill_resume(
+        &self,
+        root: &Path,
+        window_before: &BlockRef,
+        requested: &BlockRef,
+        archived: &[bool],
+    ) -> Result<Option<Seed<Self::State>>> {
+        if !self.chain_seeded {
+            return self.seed(root, Some(window_before)).await;
+        }
+        let mut state = BTreeMap::new();
+        let mut ahead = Vec::new();
+        let mut oldest = u64::MAX;
+        for (index, (market, &has_archive)) in self.markets.iter().zip(archived).enumerate() {
+            let block = if has_archive {
+                window_before.number
+            } else {
+                requested.number
+            };
+            if let Some(&deployed) = self.deployed_at.get(&market.dir) {
+                anyhow::ensure!(
+                    block >= deployed,
+                    "market {} not yet deployed at block {block}",
+                    market.dir
+                );
+            }
+            oldest = oldest.min(block);
+            let events = if block < 1_000 {
+                0
+            } else {
+                ((block - 1_000) / 5 + 1) as i64
+            };
+            state.insert(market.dir.clone(), events);
+            if !has_archive && block > window_before.number {
+                ahead.push((index, block));
+            }
+        }
+        Ok(Some(Seed {
+            at: SeedBlock::At(oldest),
+            state,
+            ahead,
+        }))
     }
     fn apply_block(
         &mut self,
@@ -835,6 +891,109 @@ async fn chain_seeded_bounded_runs_that_meet_mid_window_archive_what_one_run_doe
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&expected_two);
     let _ = fs::remove_dir_all(&expected_root);
+}
+
+/// Regression test for mixed deployment during mid-window backfill resume:
+/// market `a` has archived windows ending at W2's start, while market `b` is
+/// newly deployed partway through W2 (cannot be seeded before W2). Resuming a
+/// bounded backfill after `b`'s deployment records W2 whole for `a` and starts
+/// `b`'s first partial segment cleanly at `START_BLOCK` without failing.
+#[tokio::test]
+async fn chain_seeded_mid_window_resume_keeps_newly_deployed_market_at_requested_seed() {
+    let last = 1_000 + 3 * WINDOW_BLOCKS - 1;
+    let split = 1_000 + 2 * WINDOW_BLOCKS + 500;
+    let deploy_block = 1_000 + 2 * WINDOW_BLOCKS + 200;
+
+    // Reference: `a` alone across 1000..=last, and `b` alone from `split + 1..=last`.
+    let expected_a = temp_root("mixed_deploy_expected_a");
+    let expected_b = temp_root("mixed_deploy_expected_b");
+    let source = FakeSource { quiet: 0..0 };
+    for (root, market, start, end) in [
+        (&expected_a, "a", 1_000, last),
+        (&expected_b, "b", split + 1, last),
+    ] {
+        let s = settings(root, false);
+        let v = FakeVenue {
+            markets: vec![market_key(market)],
+            chain_seeded: true,
+            ..venue()
+        };
+        let mut engine = Engine::open(v, &source, &s, start).await.unwrap();
+        engine
+            .record_to(&source, &s, &mut RecordingSink::default(), end)
+            .await
+            .unwrap();
+        engine.finish(&source, &s).await.unwrap();
+    }
+
+    // Run 1: archive `a` alone through `split` (publishes W0..W1, leaves W2 unwritten).
+    let root = temp_root("mixed_deploy_combined");
+    let s = settings(&root, false);
+    let mut engine = Engine::open(
+        FakeVenue {
+            markets: vec![market_key("a")],
+            chain_seeded: true,
+            ..venue()
+        },
+        &source,
+        &s,
+        1_000,
+    )
+    .await
+    .unwrap();
+    engine
+        .record_to(&source, &s, &mut RecordingSink::default(), split)
+        .await
+        .unwrap();
+    engine.finish(&source, &s).await.unwrap();
+
+    // Run 2: backfill `split + 1..=last` with both `a` and newly deployed `b`.
+    let mut deployed_at = BTreeMap::new();
+    deployed_at.insert("b".to_owned(), deploy_block);
+    let mut engine = Engine::open(
+        FakeVenue {
+            markets: vec![market_key("a"), market_key("b")],
+            chain_seeded: true,
+            deployed_at,
+            ..venue()
+        },
+        &source,
+        &s,
+        split + 1,
+    )
+    .await
+    .unwrap();
+    engine
+        .record_to(&source, &s, &mut RecordingSink::default(), last)
+        .await
+        .unwrap();
+    engine.finish(&source, &s).await.unwrap();
+
+    for dataset in ["incremental", "snapshot"] {
+        assert_eq!(
+            market_files(&root, dataset, "a"),
+            market_files(&expected_a, dataset, "a"),
+            "existing market a {dataset} files"
+        );
+        assert_eq!(
+            market_rows(&root, dataset, "a"),
+            market_rows(&expected_a, dataset, "a"),
+            "existing market a {dataset} rows"
+        );
+        assert_eq!(
+            market_files(&root, dataset, "b"),
+            market_files(&expected_b, dataset, "b"),
+            "newly deployed market b {dataset} files"
+        );
+        assert_eq!(
+            market_rows(&root, dataset, "b"),
+            market_rows(&expected_b, dataset, "b"),
+            "newly deployed market b {dataset} rows"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&expected_a);
+    let _ = fs::remove_dir_all(&expected_b);
 }
 
 #[tokio::test]

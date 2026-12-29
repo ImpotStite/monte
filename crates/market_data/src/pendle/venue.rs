@@ -168,6 +168,55 @@ impl PendleVenue {
         Ok(frontiers)
     }
 
+    async fn seed_frontiers(
+        &self,
+        frontiers: Vec<Option<u64>>,
+        mut block_ts_cache: BTreeMap<u64, u64>,
+    ) -> Result<Option<Seed<PendleStates>>> {
+        let Some(oldest) = frontiers.iter().flatten().min().copied() else {
+            return Ok(None);
+        };
+
+        // Deduplicate both block timestamps and pool state reads across paired PT/YT instruments.
+        let mut pool_state_cache: BTreeMap<_, PendlePoolState> = BTreeMap::new();
+
+        let mut books = Vec::with_capacity(self.pools.len());
+        let held = vec![false; self.pools.len()];
+        let mut ahead = Vec::new();
+
+        for (index, (pool, frontier)) in self.pools.iter().zip(frontiers).enumerate() {
+            let number = frontier.unwrap_or(oldest);
+            if number > oldest {
+                ahead.push((index, number));
+            }
+            let ts_ns = match block_ts_cache.get(&number) {
+                Some(&ts) => ts,
+                None => {
+                    let info = self.rpc.block_info(number).await?;
+                    let ts = u64::try_from(info.timestamp_ns)?;
+                    block_ts_cache.insert(number, ts);
+                    ts
+                }
+            };
+            let cache_key = (&pool.market_address, &pool.router_address, number);
+            let pool_state = match pool_state_cache.get(&cache_key) {
+                Some(cached) => cached.clone(),
+                None => {
+                    let fetched = self.read_unique_pool(pool, number, true).await?;
+                    pool_state_cache.insert(cache_key, fetched.clone());
+                    fetched
+                }
+            };
+            books.push(PendlePoolBook::new(pool.book_market(), pool_state, ts_ns));
+        }
+
+        Ok(Some(Seed {
+            at: SeedBlock::At(oldest),
+            state: PendleStates::from_books(books, held),
+            ahead,
+        }))
+    }
+
     fn apply_block_inner(
         &mut self,
         state: &mut PendleStates,
@@ -358,52 +407,37 @@ impl OnchainVenue for PendleVenue {
             );
             frontiers = vec![Some(head); self.pools.len()];
         }
-        let Some(oldest) = frontiers.iter().flatten().min().copied() else {
-            return Ok(None);
-        };
-
-        // Deduplicate both block timestamps and pool state reads across paired PT/YT instruments.
-        let mut block_ts_cache: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut block_ts_cache = BTreeMap::new();
         if let Some(at) = at {
             block_ts_cache.insert(at.number, u64::try_from(at.timestamp_ns)?);
         }
-        let mut pool_state_cache: BTreeMap<_, PendlePoolState> = BTreeMap::new();
+        self.seed_frontiers(frontiers, block_ts_cache).await
+    }
 
-        let mut books = Vec::with_capacity(self.pools.len());
-        let held = vec![false; self.pools.len()];
-        let mut ahead = Vec::new();
-
-        for (index, (pool, frontier)) in self.pools.iter().zip(frontiers).enumerate() {
-            let number = frontier.unwrap_or(oldest);
-            if number > oldest {
-                ahead.push((index, number));
-            }
-            let ts_ns = match block_ts_cache.get(&number) {
-                Some(&ts) => ts,
-                None => {
-                    let info = self.rpc.block_info(number).await?;
-                    let ts = u64::try_from(info.timestamp_ns)?;
-                    block_ts_cache.insert(number, ts);
-                    ts
-                }
-            };
-            let cache_key = (&pool.market_address, &pool.router_address, number);
-            let pool_state = match pool_state_cache.get(&cache_key) {
-                Some(cached) => cached.clone(),
-                None => {
-                    let fetched = self.read_unique_pool(pool, number, true).await?;
-                    pool_state_cache.insert(cache_key, fetched.clone());
-                    fetched
-                }
-            };
-            books.push(PendlePoolBook::new(pool.book_market(), pool_state, ts_ns));
-        }
-
-        Ok(Some(Seed {
-            at: SeedBlock::At(oldest),
-            state: PendleStates::from_books(books, held),
-            ahead,
-        }))
+    async fn seed_backfill_resume(
+        &self,
+        _root: &Path,
+        window_before: &BlockRef,
+        requested: &BlockRef,
+        archived: &[bool],
+    ) -> Result<Option<Seed<PendleStates>>> {
+        let frontiers = archived
+            .iter()
+            .map(|&has_archive| {
+                Some(if has_archive {
+                    window_before.number
+                } else {
+                    requested.number
+                })
+            })
+            .collect();
+        let mut block_ts_cache = BTreeMap::new();
+        block_ts_cache.insert(
+            window_before.number,
+            u64::try_from(window_before.timestamp_ns)?,
+        );
+        block_ts_cache.insert(requested.number, u64::try_from(requested.timestamp_ns)?);
+        self.seed_frontiers(frontiers, block_ts_cache).await
     }
 
     fn apply_block(

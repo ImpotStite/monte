@@ -1600,3 +1600,204 @@ async fn pendle_adjacent_bounded_backfills_split_mid_window_do_not_drop_swaps() 
     assert_eq!(count_trades(&split_packets), 1);
     assert_eq!(split_packets, control_packets);
 }
+
+#[tokio::test]
+async fn pendle_mid_window_resume_seeds_newly_deployed_pool_at_requested_block() {
+    use crate::onchain::live::LiveSink;
+    use serde_json::{Value as JsonValue, json};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    struct NoLive;
+    impl LiveSink for NoLive {
+        fn publish(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &crate::onchain::MarketKey,
+            _: i64,
+            _: i64,
+            _: Vec<MarketDataUpdate>,
+        ) {
+        }
+    }
+
+    let initial = sample_state();
+    let market_a = MARKET;
+    let market_b = "0x34280882267ffa6383b363e278b027be083bbe3b";
+    let deploy_block_b = 180u64;
+
+    // Minimal JSON-RPC server that serves `market_a` at all blocks and serves
+    // `market_b` only at blocks >= `deploy_block_b` (returning empty `0x` before
+    // deployment, matching an un-deployed contract on EVM).
+    let read_state_payload = read_state_hex(&initial);
+    let py_index_payload = words(&[initial.py_index]);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut stream = stream;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                let mut content_len = 0usize;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = header.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if reader.read_exact(&mut body).is_err() {
+                    break;
+                }
+                let req: JsonValue = serde_json::from_slice(&body).unwrap();
+                let handle = |r: &JsonValue| -> JsonValue {
+                    let id = r["id"].clone();
+                    let params = &r["params"];
+                    let result = match r["method"].as_str().unwrap_or_default() {
+                        "eth_getBlockByNumber" => {
+                            let tag = params[0].as_str().unwrap_or("0x0");
+                            let num =
+                                u64::from_str_radix(tag.trim_start_matches("0x"), 16).unwrap_or(99);
+                            let ts = BLOCK_TS_S - 1 + num.saturating_sub(99);
+                            json!({
+                                "number": format!("0x{num:x}"),
+                                "hash": format!("0x{num:064x}"),
+                                "parentHash": format!("0x{:064x}", num.saturating_sub(1)),
+                                "timestamp": format!("0x{ts:x}"),
+                            })
+                        }
+                        "eth_getLogs" => json!([]),
+                        "eth_call" => {
+                            let to = params[0]["to"].as_str().unwrap_or("").to_ascii_lowercase();
+                            let block_tag = params[1].as_str().unwrap_or("latest");
+                            let block_num =
+                                u64::from_str_radix(block_tag.trim_start_matches("0x"), 16)
+                                    .unwrap_or(230);
+                            if to == market_b && block_num < deploy_block_b {
+                                json!("0x")
+                            } else if to == market_a || to == market_b {
+                                json!(read_state_payload)
+                            } else {
+                                json!(py_index_payload)
+                            }
+                        }
+                        _ => json!(null),
+                    };
+                    json!({"jsonrpc": "2.0", "id": id, "result": result})
+                };
+                let resp = if let Some(arr) = req.as_array() {
+                    JsonValue::Array(arr.iter().map(handle).collect())
+                } else {
+                    handle(&req)
+                };
+                let encoded = serde_json::to_vec(&resp).unwrap();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n",
+                    encoded.len()
+                );
+                let _ = stream.write_all(&encoded);
+                let _ = stream.flush();
+            }
+        }
+    });
+
+    let rpc = EvmRpcClient::new(format!("http://{addr}"), None, 5).unwrap();
+    let source = RpcLogSource::new(rpc.clone());
+
+    let def_a = sample_definition(PendleTokenKind::Pt);
+    let mut def_b = sample_definition(PendleTokenKind::Pt);
+    def_b.market_address = market_b.to_owned();
+    def_b.instrument = "PENDLE.143.PT_SUSDE_28JAN2027_342808".to_owned();
+    let mkt_a = PendleMarket::from_definition(&def_a).unwrap();
+    let mkt_b = PendleMarket::from_definition(&def_b).unwrap();
+    let json_a = serde_json::to_string(&def_a).unwrap();
+    let json_b = serde_json::to_string(&def_b).unwrap();
+
+    let tmp = TempDir::new("pendle_mixed_deploy");
+    let settings = EngineSettings {
+        root: tmp.path(),
+        segment_ns: 60 * 1_000_000_000,
+        snapshot_ns: 60 * 1_000_000_000,
+        batch: 100,
+        codec: Codec::Null,
+        spool: None,
+        follow: false,
+        write_in_background: false,
+    };
+
+    // Run 1: record `market_a` across Window 0 (100..=159) and stop mid-Window 1 at 200.
+    let venue1 = PendleVenue::new(
+        MONAD_CHAIN_ID,
+        vec![mkt_a.clone()],
+        vec![json_a.clone()],
+        rpc.clone(),
+        false,
+    );
+    let mut engine = Engine::open(venue1, &source, &settings, 100).await.unwrap();
+    let mut no_live = NoLive;
+    engine
+        .record_to(&source, &settings, &mut no_live, 200)
+        .await
+        .unwrap();
+    engine.finish(&source, &settings).await.unwrap();
+
+    // Run 2: continue from block 201..=219 with both `market_a` and newly
+    // deployed `market_b` (which did not exist at block 159).
+    let venue2 = PendleVenue::new(
+        MONAD_CHAIN_ID,
+        vec![mkt_a.clone(), mkt_b.clone()],
+        vec![json_a, json_b],
+        rpc,
+        false,
+    );
+    let mut engine = Engine::open(venue2, &source, &settings, 201)
+        .await
+        .expect("newly deployed pool must seed at START_BLOCK - 1 rather than pre-deployment window boundary");
+    engine
+        .record_to(&source, &settings, &mut no_live, 219)
+        .await
+        .unwrap();
+    engine.finish(&source, &settings).await.unwrap();
+
+    // Both markets replay cleanly across their covered ranges.
+    let w1_start_ns = (BLOCK_TS_S + 60) * 1_000_000_000;
+    let w1_end_ns = (BLOCK_TS_S + 120) * 1_000_000_000;
+    let b_start_ns = (BLOCK_TS_S - 1 + (201 - 99)) * 1_000_000_000;
+    let packets_a = PendleHistoricalSource
+        .load_packets(
+            tmp.path(),
+            &InstrumentId::from(def_a.instrument.as_str()),
+            w1_start_ns,
+            w1_end_ns,
+            true,
+            None,
+            #[cfg(feature = "profiling")]
+            None,
+        )
+        .unwrap();
+    let packets_b = PendleHistoricalSource
+        .load_packets(
+            tmp.path(),
+            &InstrumentId::from(def_b.instrument.as_str()),
+            b_start_ns,
+            w1_end_ns,
+            true,
+            None,
+            #[cfg(feature = "profiling")]
+            None,
+        )
+        .unwrap();
+    assert!(!packets_a.is_empty());
+    assert!(!packets_b.is_empty());
+}

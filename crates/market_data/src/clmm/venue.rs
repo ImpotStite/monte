@@ -321,6 +321,46 @@ impl<P: ClmmProtocol> PoolVenue<P> {
         Ok(frontiers)
     }
 
+    async fn seed_frontiers(
+        &self,
+        frontiers: Vec<Option<u64>>,
+    ) -> Result<Option<Seed<PoolStates>>> {
+        let oldest = frontiers.iter().flatten().min().copied();
+        let Some(oldest) = oldest else {
+            return Ok(None);
+        };
+        let mut books = Vec::with_capacity(self.pools.len());
+        let mut held = vec![false; self.pools.len()];
+        let mut ahead = Vec::new();
+        for (index, (pool, frontier)) in self.pools.iter().zip(frontiers).enumerate() {
+            let number = frontier.unwrap_or(oldest);
+            if number > oldest {
+                ahead.push((index, number));
+            }
+            let state = self.read_one(pool, number, None).await?;
+            match PoolBook::new(pool.clmm(), state) {
+                Ok(book) => books.push(book),
+                Err(err) => {
+                    eprintln!(
+                        "{} {}: holding pool after error seeding at block {number}: {err:#}",
+                        P::VENUE,
+                        pool.instrument(),
+                    );
+                    books.push(
+                        PoolBook::new(pool.clmm(), PoolState::empty())
+                            .expect("an empty pool draws"),
+                    );
+                    held[index] = true;
+                }
+            }
+        }
+        Ok(Some(Seed {
+            at: SeedBlock::At(oldest),
+            state: PoolStates::from_books(books, held),
+            ahead,
+        }))
+    }
+
     fn apply_log(
         &self,
         state: &mut PoolStates,
@@ -463,40 +503,27 @@ impl<P: ClmmProtocol> OnchainVenue for PoolVenue<P> {
             );
             frontiers = vec![Some(head); self.pools.len()];
         }
-        let oldest = frontiers.iter().flatten().min().copied();
-        let Some(oldest) = oldest else {
-            return Ok(None);
-        };
-        let mut books = Vec::with_capacity(self.pools.len());
-        let mut held = vec![false; self.pools.len()];
-        let mut ahead = Vec::new();
-        for (index, (pool, frontier)) in self.pools.iter().zip(frontiers).enumerate() {
-            let number = frontier.unwrap_or(oldest);
-            if number > oldest {
-                ahead.push((index, number));
-            }
-            let state = self.read_one(pool, number, None).await?;
-            match PoolBook::new(pool.clmm(), state) {
-                Ok(book) => books.push(book),
-                Err(err) => {
-                    eprintln!(
-                        "{} {}: holding pool after error seeding at block {number}: {err:#}",
-                        P::VENUE,
-                        pool.instrument(),
-                    );
-                    books.push(
-                        PoolBook::new(pool.clmm(), PoolState::empty())
-                            .expect("an empty pool draws"),
-                    );
-                    held[index] = true;
-                }
-            }
-        }
-        Ok(Some(Seed {
-            at: SeedBlock::At(oldest),
-            state: PoolStates::from_books(books, held),
-            ahead,
-        }))
+        self.seed_frontiers(frontiers).await
+    }
+
+    async fn seed_backfill_resume(
+        &self,
+        _root: &Path,
+        window_before: &BlockRef,
+        requested: &BlockRef,
+        archived: &[bool],
+    ) -> Result<Option<Seed<PoolStates>>> {
+        let frontiers = archived
+            .iter()
+            .map(|&has_archive| {
+                Some(if has_archive {
+                    window_before.number
+                } else {
+                    requested.number
+                })
+            })
+            .collect();
+        self.seed_frontiers(frontiers).await
     }
 
     fn apply_block(

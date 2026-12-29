@@ -114,6 +114,32 @@ impl CrystalVenue {
         }
         Ok(frontiers)
     }
+
+    async fn seed_frontiers(
+        &self,
+        frontiers: Vec<Option<(u64, String)>>,
+    ) -> Result<Option<Seed<CrystalState>>> {
+        let Some((oldest, oldest_hash)) =
+            frontiers.iter().flatten().min_by_key(|(n, _)| *n).cloned()
+        else {
+            return Ok(None);
+        };
+        let mut books = Vec::with_capacity(self.config.markets.len());
+        let mut ahead = Vec::new();
+        for (index, (market, frontier)) in self.config.markets.iter().zip(frontiers).enumerate() {
+            let (number, hash) = frontier.unwrap_or_else(|| (oldest, oldest_hash.clone()));
+            if number > oldest {
+                ahead.push((index, number));
+            }
+            let walk = self.walk_one(market, &hash, MAX_SEED_WALK_ORDERS).await?;
+            books.push(CrystalBookState::from_orders(market.clone(), &walk.orders));
+        }
+        Ok(Some(Seed {
+            at: SeedBlock::At(oldest),
+            state: CrystalState { books },
+            ahead,
+        }))
+    }
 }
 
 fn maker_of(log: &RpcLog) -> String {
@@ -225,26 +251,27 @@ impl OnchainVenue for CrystalVenue {
             Some(at) => vec![Some((at.number, at.hash.clone())); self.markets.len()],
             None => self.archived_frontiers(root)?,
         };
-        let Some((oldest, oldest_hash)) =
-            frontiers.iter().flatten().min_by_key(|(n, _)| *n).cloned()
-        else {
-            return Ok(None);
-        };
-        let mut books = Vec::with_capacity(self.config.markets.len());
-        let mut ahead = Vec::new();
-        for (index, (market, frontier)) in self.config.markets.iter().zip(frontiers).enumerate() {
-            let (number, hash) = frontier.unwrap_or_else(|| (oldest, oldest_hash.clone()));
-            if number > oldest {
-                ahead.push((index, number));
-            }
-            let walk = self.walk_one(market, &hash, MAX_SEED_WALK_ORDERS).await?;
-            books.push(CrystalBookState::from_orders(market.clone(), &walk.orders));
-        }
-        Ok(Some(Seed {
-            at: SeedBlock::At(oldest),
-            state: CrystalState { books },
-            ahead,
-        }))
+        self.seed_frontiers(frontiers).await
+    }
+
+    async fn seed_backfill_resume(
+        &self,
+        _root: &Path,
+        window_before: &BlockRef,
+        requested: &BlockRef,
+        archived: &[bool],
+    ) -> Result<Option<Seed<CrystalState>>> {
+        let frontiers = archived
+            .iter()
+            .map(|&has_archive| {
+                Some(if has_archive {
+                    (window_before.number, window_before.hash.clone())
+                } else {
+                    (requested.number, requested.hash.clone())
+                })
+            })
+            .collect();
+        self.seed_frontiers(frontiers).await
     }
 
     fn apply_block(

@@ -175,7 +175,11 @@ How each venue rebuilds its book:
 market that is already ahead is **held**: its events are skipped until recording
 reaches its block. That is safe only because its files for those blocks already
 exist in both streams. If they don't, which only happens when files were edited by
-hand, the recorder refuses to start.
+hand, the recorder refuses to start. The one exception is a bounded backfill
+stepping back to an unfinished window boundary: any newly added (unarchived)
+market on a chain-seeded venue still seeds at `START_BLOCK - 1` (so a pool
+deployed mid-window is read only after deployment), is held until `START_BLOCK`,
+and opens a partial first segment there.
 
 **A market with no snapshot** is treated as new, and starts empty at the block
 where recording resumes.

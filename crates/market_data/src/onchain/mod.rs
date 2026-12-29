@@ -250,6 +250,26 @@ pub(crate) trait OnchainVenue {
     /// `None` when there is nothing to recover, and recording starts empty.
     async fn seed(&self, root: &Path, at: Option<&BlockRef>) -> Result<Option<Seed<Self::State>>>;
 
+    /// Recover the book for a bounded backfill that stepped back from
+    /// `requested` (`START_BLOCK - 1`) to `window_before` (the last block
+    /// before an unfinished window).
+    ///
+    /// Markets already archived at or before the window (`archived[i] == true`)
+    /// seed at `window_before` so their unfinished window is recorded whole.
+    /// Markets without archive history (`archived[i] == false`) may have been
+    /// deployed after `window_before`, so chain-seeded venues seed them at
+    /// `requested` and report them in [`Seed::ahead`].
+    async fn seed_backfill_resume(
+        &self,
+        root: &Path,
+        window_before: &BlockRef,
+        requested: &BlockRef,
+        _archived: &[bool],
+    ) -> Result<Option<Seed<Self::State>>> {
+        let _ = requested;
+        self.seed(root, Some(window_before)).await
+    }
+
     /// Apply one block's logs, in chain order, to the book. A market in
     /// `held` must be left as it is, with no rows or live updates: its book
     /// already holds this block. Every other market's events apply as usual.
