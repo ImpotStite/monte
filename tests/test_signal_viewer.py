@@ -439,6 +439,43 @@ class SignalViewerTests(unittest.TestCase):
         self.assertIn('class="ask book-both-quantity quantity"', two_sided)
         self.assertNotIn("B/A", two_sided)
 
+    def test_order_book_ladder_keeps_the_levels_of_a_very_cheap_market_apart(self) -> None:
+        # Bitget's PEPE, and Gate's BDX_BTC with more digits.
+        for prices in (
+            ["0.000003745", "0.000003744", "0.000003743", "0.000003742"],
+            ["0.00000113360", "0.00000113359", "0.00000113358", "0.00000113357"],
+        ):
+            result = _run_order_book_js(
+                """
+                function frameBooks(frame) { return frame.books || []; }
+                const level = price => ({ price: Number(price), quantity: 5 });
+                const [ask2, ask1, bid1, bid2] = PRICES.map(level);
+                const book = {
+                  instrument: "TEST.USD", bids: [bid1, bid2], asks: [ask1, ask2], best_bid: bid1, best_ask: ask1,
+                };
+                bookDisplayMeta = inferBookDisplayMeta([{ books: [book] }]);
+                const rows = renderDenseBook(book, bookMeta(book), null, null);
+                this.__result = rows.map(row => row.match(/>(0[.][0-9]+)</)[1]);
+                """.replace("PRICES", json.dumps(prices))
+            )
+            self.assertEqual(result, prices)
+
+    def test_a_long_trace_still_gets_its_timeline(self) -> None:
+        result = _run_viewer_js(
+            """
+            const frames = Array.from({ length: 50000 }, (_, i) => ({
+              index: i, kind: "end_of_packet", packet_index: i, timestamp_ns: i,
+              books: [{ instrument: "TEST.USD", bids: [], asks: [],
+                        best_bid: { price: 10 + i }, best_ask: { price: 11 + i } }],
+              signals: { mid: { value: 10.5 + i, is_valid: true } },
+            }));
+            trace = { frames, signals: [{ id: "mid" }], viewer_instruments: ["TEST.USD"] };
+            const { minValue, maxValue } = buildTimelineModel("TEST.USD");
+            this.__result = { minValue, maxValue };
+            """
+        )
+        self.assertLess(result["minValue"], result["maxValue"])
+
     def test_order_book_ladder_ignores_zero_quantity_for_two_sided_levels(self) -> None:
         result = _run_order_book_js(
             """

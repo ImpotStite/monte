@@ -2,8 +2,8 @@
 
 let bookDisplayMeta = new Map();
 let syncingBookScroll = false;
-const PRICE_SCALE = 100000000;
-const MAX_PRICE_DECIMALS = 8;
+// Decimals a price keeps as an integer key: more than 8 for very cheap markets.
+let priceKeyDecimals = 8;
 const DENSE_LEVEL_LIMIT = 50;
 const ALIGNED_BOOK_MIDPOINT_TOLERANCE = 0.05;
 const BOOK_HEADER_HEIGHT_PX = 24;
@@ -12,11 +12,11 @@ const REFERENCE_BOOK_VISIBLE_ROWS = 16;
 const TRADED_BOOK_VISIBLE_ROW_MULTIPLIER = 2;
 
 function priceInt(price) {
-  return Number.isFinite(price) ? Math.round(price * PRICE_SCALE) : null;
+  return Number.isFinite(price) ? Math.round(price * 10 ** priceKeyDecimals) : null;
 }
 
 function priceFromInt(price) {
-  return price / PRICE_SCALE;
+  return price / 10 ** priceKeyDecimals;
 }
 
 function decimalPlaces(value) {
@@ -65,7 +65,7 @@ function updateBookStats(stats, value, kind) {
   const valuesKey = kind === "price" ? "priceValues" : "quantityValues";
   const decimals =
     kind === "price"
-      ? Math.min(MAX_PRICE_DECIMALS, decimalPlaces(value))
+      ? Math.min(priceKeyDecimals, decimalPlaces(value))
       : quantityDecimalPlaces(value);
   stats[decimalKey] = Math.max(stats[decimalKey], decimals);
   stats[valuesKey].push(value);
@@ -144,7 +144,24 @@ function finalizeBookStats(stats) {
   return stats;
 }
 
+/// At least six significant digits of the lowest best price, while the
+/// highest one still fits an exact integer.
+function inferPriceKeyDecimals(frames) {
+  let lowest = Infinity;
+  let highest = 0;
+  for (const frame of frames) {
+    for (const book of frameBooks(frame)) {
+      const price = book.best_bid?.price ?? book.best_ask?.price;
+      if (!(price > 0)) continue;
+      lowest = Math.min(lowest, price);
+      highest = Math.max(highest, price);
+    }
+  }
+  return Math.max(8, Math.min(5 - Math.floor(Math.log10(lowest)), 14 - Math.floor(Math.log10(highest))));
+}
+
 function inferBookDisplayMeta(frames) {
+  priceKeyDecimals = inferPriceKeyDecimals(frames);
   const statsByInstrument = new Map();
   for (const frame of frames) {
     for (const book of frameBooks(frame)) {
@@ -312,7 +329,7 @@ function inferredBookStep(book, extraPrices = []) {
     const diff = prices[i] - prices[i - 1];
     if (diff > 0) step = step === null ? diff : gcd(step, diff);
   }
-  return step || PRICE_SCALE;
+  return step || 10 ** priceKeyDecimals;
 }
 
 function bookMidpointInt(book) {
