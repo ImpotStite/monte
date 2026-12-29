@@ -1,0 +1,213 @@
+{
+  "type": "record",
+  "name": "MarketEvent",
+  "namespace": "xyz.arcus.marketdata.v1",
+  "doc": "Arcus perpetual futures public websocket market data event row stored in an Avro Object Container File.",
+  "fields": [
+    {
+      "name": "eventType",
+      "type": {
+        "type": "enum",
+        "name": "EventType",
+        "symbols": [
+          "Reserved0",
+          "Snapshot",
+          "L2Update",
+          "Trade"
+        ]
+      }
+    },
+    {
+      "name": "sequenceNumber",
+      "type": "long"
+    },
+    {
+      "name": "sourceSequence",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null,
+      "doc": "The market's own book sequence (lastSequenceId) on book events, which rises by exactly one per delta. On trades, the exchange-wide sequence (sequenceNumber). Null for invalidation markers."
+    },
+    {
+      "name": "globalSequence",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null,
+      "doc": "Arcus's exchange-wide event sequence: globalSequenceId on book events, sequenceNumber on trades. Several book updates in a row can share one, and a trade shares it with the book update it caused. Null for invalidation markers."
+    },
+    {
+      "name": "eventTimestampNs",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null,
+      "doc": "Always null: Arcus sends one timestamp per message."
+    },
+    {
+      "name": "timestampNs",
+      "type": "long",
+      "doc": "Matching engine time (timestamp, converted from microseconds to nanoseconds); write time for synthetic minute images and disconnect markers."
+    },
+    {
+      "name": "receivedTimestampNs",
+      "type": "long"
+    },
+    {
+      "name": "category",
+      "type": "string"
+    },
+    {
+      "name": "pair",
+      "type": "string"
+    },
+    {
+      "name": "symbol",
+      "type": "string"
+    },
+    {
+      "name": "payload",
+      "type": [
+        {
+          "type": "record",
+          "name": "SnapshotPayload",
+          "fields": [
+            {
+              "name": "bids",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotBidLevel",
+                  "fields": [
+                    {
+                      "name": "price",
+                      "type": "double"
+                    },
+                    {
+                      "name": "size",
+                      "type": "double"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "asks",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotAskLevel",
+                  "fields": [
+                    {
+                      "name": "price",
+                      "type": "double"
+                    },
+                    {
+                      "name": "size",
+                      "type": "double"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "L2UpdatePayload",
+          "fields": [
+            {
+              "name": "changes",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "LevelChange",
+                  "fields": [
+                    {
+                      "name": "side",
+                      "type": {
+                        "type": "enum",
+                        "name": "BookSide",
+                        "symbols": [
+                          "Reserved0",
+                          "Buy",
+                          "Sell"
+                        ]
+                      }
+                    },
+                    {
+                      "name": "price",
+                      "type": "double"
+                    },
+                    {
+                      "name": "size",
+                      "type": "double"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "TradePayload",
+          "fields": [
+            {
+              "name": "side",
+              "type": {
+                "type": "enum",
+                "name": "TradeSide",
+                "symbols": [
+                  "Reserved0",
+                  "Buy",
+                  "Sell"
+                ]
+              }
+            },
+            {
+              "name": "price",
+              "type": "double"
+            },
+            {
+              "name": "size",
+              "type": "double"
+            },
+            {
+              "name": "tradeId",
+              "type": "string",
+              "doc": "Arcus trade ID."
+            },
+            {
+              "name": "takerOrderId",
+              "type": "string",
+              "doc": "Taker order ID, shared by every fill of one taker order."
+            },
+            {
+              "name": "makerOrderId",
+              "type": "string",
+              "doc": "Maker order ID."
+            },
+            {
+              "name": "takerAddress",
+              "type": "string",
+              "doc": "Taker account address."
+            },
+            {
+              "name": "makerAddress",
+              "type": "string",
+              "doc": "Maker account address."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

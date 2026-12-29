@@ -18,7 +18,7 @@ Use these recordings for replay, signal sampling, strategy simulation, and live 
 | **Seeding & backfill** | Live seeds from the initial `mt: "s"` snapshot; replay seeds from venue `mt: "s"` snapshots or 1-minute recorder images. Historical backfill from `https://data.bullet.xyz` (`v1/l2` + `v1/trades`, from 2026-12-14) via `bullet_backfill`, conflated onto the 100 ms `@depth100` schedule (at most 100 levels/side) with a documented fixed synthetic receive delay |
 | **Simulation & trading** | Strategy simulation (`Levels`, receive time and venue time); no order entry |
 | **Units** | Base units (`0.5` means 0.5 BTC, 1 share, 1 troy ounce, or 1 barrel) across crypto and RWA markets. No `instrument-metadata.json` entry needed (`BASE_UNIT_VENUES`) |
-| **Config hot-reload** | Yes for additions, polled every 60 s by default. Restart to remove markets |
+| **Config hot-reload** | Yes for additions, polled every 60 s by default. Restart to remove markets. Removed markets count toward the 500-market limit until then, and additions that would pass it are refused |
 | **Tardis support** | No |
 
 ::: warning Watch out

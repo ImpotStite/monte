@@ -17,6 +17,7 @@ use monte_strategy::{
 };
 use monte_venues::kuru::{KuruExecutionLimits, KuruMarket};
 pub mod aftermath_perps;
+pub mod arcus;
 pub mod atlas;
 pub mod based;
 pub mod binance;
@@ -419,6 +420,7 @@ fn cancel_identifier_for_venue(venue: &VenueConfig) -> CancelOrderIdentifier {
         VenueConfig::Atlas(_) => SourceExchange::Atlas,
         VenueConfig::Kuru2(_) => SourceExchange::Kuru2,
         VenueConfig::Crystal(_) => SourceExchange::Crystal,
+        VenueConfig::Arcus(_) => SourceExchange::Arcus,
         VenueConfig::EdgeX(_) => SourceExchange::EdgeX,
         VenueConfig::Extended(_) => SourceExchange::Extended,
         VenueConfig::HelloTrade(_) => SourceExchange::HelloTrade,

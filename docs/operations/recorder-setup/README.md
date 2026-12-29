@@ -36,7 +36,7 @@ Related docs:
 
 | Venues | Missed data |
 | --- | --- |
-| ATLAS, Based, Binance, Bitget, Bybit, CDC, Coinbase, EdgeX, Extended, Gate, HelloTrade, Hyperliquid, Kraken, KuCoin, Lighter, OKX, PENDLELOB, Polymarket, QFEX, Travix, Upbit *(live-only)* | Any downtime leaves a permanent gap unless an independent recording covers it. Treat every restart as a data-gap event. |
+| Arcus, ATLAS, Based, Binance, Bitget, Bybit, CDC, Coinbase, EdgeX, Extended, Gate, HelloTrade, Hyperliquid, Kraken, KuCoin, Lighter, OKX, PENDLELOB, Polymarket, QFEX, Travix, Upbit *(live-only)* | Any downtime leaves a permanent gap unless an independent recording covers it. Treat every restart as a data-gap event. |
 | Aftermath Perps, Crystal, KURU2, PENDLE, SLIPSTREAM, UNIV3, UNIV4 *(on-chain)* | Backfillable from chain RPC (blocks on EVM; checkpoints on Sui for Aftermath Perps); see [market data spec](../../reference/market-data-spec/README.md). |
 | Databento | Backfillable from Databento's historical API. |
 | Pyth Pro | Backfillable from Pyth Pro's REST history (`price/range`). |
@@ -75,7 +75,7 @@ disables). The others read it only at startup.
 
 ### Reconnects
 
-Binance, Bitget, Bullet, Gate, Gum, Hyperliquid, and KuCoin recover a lost connection
+Arcus, Binance, Bitget, Bullet, Gate, Gum, Hyperliquid, and KuCoin recover a lost connection
 (closed, reset, or silent past the recorder's limit) in process:
 
 - **No stale book:** each market gets an empty book record at the loss; only
@@ -133,6 +133,7 @@ without a restart; see [Config refresh](#config-refresh).
 | [Aftermath Perps](../../venues/market-data/aftermath-perps.md) | `aftermath_perps_recorder` | `clearing_house_id` | No |
 | [Aster](../../venues/market-data/aster.md) | `aster_recorder` | `symbol` | No |
 | [ATLAS](../../venues/market-data/atlas.md) | `atlas_recorder` | `market_id` | No |
+| [Arcus](../../venues/market-data/arcus.md) | `arcus_recorder` | `market` | Yes |
 | [Based (Atlas)](../../venues/market-data/based.md) | `based_recorder` | `category`, `symbol` | Yes |
 | [Binance](../../venues/market-data/binance.md) | `binance_recorder` | `category`, `symbol` | Yes |
 | [Bitget](../../venues/market-data/bitget.md) | `bitget_recorder` | `category`, `symbol` | Yes |

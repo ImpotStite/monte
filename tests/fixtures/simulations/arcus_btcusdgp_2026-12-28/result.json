@@ -1,0 +1,26 @@
+{
+  "closed_usd": -147.003617825,
+  "instr_stats": {
+    "ARCUS.BTCUSDGP": {
+      "aggr_volume": 0.0,
+      "book_cross_volume": 0.008,
+      "ending_mark_price": 48964.59877589408,
+      "ending_position": 0.003,
+      "max_position": 0.003,
+      "min_position": 0.0,
+      "num_book_cross_fills": 8,
+      "num_cancel_attempts": 42,
+      "num_cancel_rejects": 0,
+      "num_cancel_successes": 32,
+      "num_fills": 9,
+      "num_submit_attempts": 50,
+      "num_submit_rejects": 6,
+      "num_submit_successes": 42,
+      "pass_volume": 0.009000000000000001,
+      "volume": 0.009000000000000001
+    }
+  },
+  "max_drawdown": 0.11070095270252978,
+  "num_actions": 92,
+  "pnl": -0.10982149731773916
+}

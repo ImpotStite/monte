@@ -37,6 +37,7 @@ pub fn venue_starting_positions(
             return Ok(BTreeMap::from([(instrument, position)]));
         }
         VenueConfig::AftermathPerps(_)
+        | VenueConfig::Arcus(_)
         | VenueConfig::EdgeX(_)
         | VenueConfig::Atlas(_)
         | VenueConfig::Bitget(_)
@@ -102,6 +103,10 @@ pub fn venue_starting_positions(
 pub(crate) fn account_address(config: &VenueConfig) -> Result<String, String> {
     if let VenueConfig::AftermathPerps(venue) = config {
         return crate::aftermath_perps::aftermath_perps_account(venue);
+    }
+    if let VenueConfig::Arcus(venue) = config {
+        strategy_key::from_env_named(config.private_key_env())?;
+        return crate::arcus::account_label(venue);
     }
     if let VenueConfig::EdgeX(v) = config {
         let account = crate::edgex::account(v)?;

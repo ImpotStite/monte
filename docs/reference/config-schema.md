@@ -259,6 +259,7 @@ lists the optional ones, their defaults, and the credentials to set.
 | `type` | Also required |
 | --- | --- |
 | [`AftermathPerps`](../venues/order-entry/aftermath-perps.md#configuration) | `grpc_url`, `market_id`, `account_id`, `capability_id` |
+| [`Arcus`](../venues/order-entry/arcus.md#config-fields) | `market`, `account_address` |
 | [`Atlas`](../venues/order-entry/atlas.md#config-fields) | `market_id`, `account` |
 | [`Based`](../venues/order-entry/based.md#configuration) | `symbol`; `leverage` for a perpetual |
 | [`Binance`](../venues/order-entry/binance.md#config-fields) | `symbol`; `leverage` for a perpetual |
@@ -487,7 +488,7 @@ in between.
 
 Recorded ticks are read from:
 
-- `tick_size`: ATLAS, Aster (read from its definition, though unused for now because Aster cannot be simulated yet), Based, Binance, Bitget, Bullet, Bybit, Crypto.com, EdgeX, Gate, Kraken, KuCoin, OKX, Ondo
+- `tick_size`: Arcus, ATLAS, Aster (read from its definition, though unused for now because Aster cannot be simulated yet), Based, Binance, Bitget, Bullet, Bybit, Crypto.com, EdgeX, Gate, Kraken, KuCoin, OKX, Ondo
 - `price_tick`: Extended, Phoenix, QFEX, Travix
 - `quote_increment`: Coinbase
 - `10^-price_decimals`: Lighter

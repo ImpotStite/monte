@@ -1,0 +1,30 @@
+{
+  "default_tick_size": 0.1,
+  "end_ns": 1798421179500000000,
+  "init_ns": 1798421160047665460,
+  "instruments": [
+    "ARCUS.BTCUSDGP"
+  ],
+  "market_data_root": "tests/fixtures/market_data",
+  "output": {
+    "actions_csv": "tests/fixtures/simulations/arcus_btcusdgp_2026-12-28/actions.csv",
+    "fills_csv": "tests/fixtures/simulations/arcus_btcusdgp_2026-12-28/fills.csv",
+    "responses_csv": "tests/fixtures/simulations/arcus_btcusdgp_2026-12-28/responses.csv",
+    "states_csv": "tests/fixtures/simulations/arcus_btcusdgp_2026-12-28/states.csv"
+  },
+  "simulator": {
+    "instrument": "ARCUS.BTCUSDGP",
+    "latency_model": {
+      "alo_submit_ms": 50,
+      "cancel_ms": 50,
+      "fill_delta_vs_md_ms": 0,
+      "non_alo_submit_ms": 50,
+      "type": "constant_receive"
+    }
+  },
+  "start_ns": 1798421160247665460,
+  "strategy_path": "strategy.json",
+  "tick_sizes": {
+    "ARCUS.BTCUSDGP": 0.1
+  }
+}

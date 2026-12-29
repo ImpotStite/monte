@@ -278,7 +278,11 @@ fn shutdown(venue: WorkerVenue) {
     let mut venue = venue.with_verified_shutdown();
     venue.verify_shutdown().unwrap();
     let extra = venue.poll();
-    assert!(extra.is_empty(), "unexpected events: {extra:?}");
+    // A worker may report the one order its final sweep canceled.
+    assert!(
+        matches!(extra.as_slice(), [] | [OrderEvent::Expired { .. }]),
+        "unexpected events: {extra:?}"
+    );
 }
 
 pub(crate) fn failed_read<F: Fixture>() {

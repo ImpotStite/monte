@@ -1,5 +1,6 @@
 pub mod aftermath_perps;
 mod asset_symbol;
+pub mod arcus;
 pub mod aster;
 pub mod atlas;
 pub mod based;

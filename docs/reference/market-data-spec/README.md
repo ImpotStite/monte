@@ -125,6 +125,7 @@ itself each minute, so it has no venue time.
 | Venue (stream) | Receive time | Venue time | Publish time |
 | --- | --- | --- | --- |
 | **HelloTrade** | `timestampNs` (recorder receive time) | `sourceTimestampNs` (0 when absent) | Not archived |
+| **Arcus** perp | `receivedTimestampNs` | `timestamp` (engine time, μs → ns; minute images and empty books use write time) | Absent |
 | **Aster** perp — book (`depth@100ms`) | `receivedTimestampNs` | `T` (transaction time, ms → ns; minute images and empty invalidation snapshots use receive time) | `E` (publish time, ms → ns; `null` on synthetic images) |
 | **Aster** perp — trades (`trade`) | `receivedTimestampNs` | `T` (transaction time, ms → ns) | `E` (publish time, ms → ns) |
 | **Bullet** perp — book (`@depth100`) | `receivedTimestampNs` | `T` (chain-state time, μs → ns; minute images and disconnect markers use receive time) | `E` (publish time, μs → ns; `null` on synthetic images and disconnect markers) |

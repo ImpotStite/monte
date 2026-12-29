@@ -253,6 +253,7 @@ fn tick_stream_and_reader(instrument: &str) -> Option<(&'static str, String, Rea
         "BINANCE" => ("binance/spot/events", tick_size_field),
         "BITGET" if monte_core::is_perp_symbol(symbol) => ("bitget/perp/events", tick_size_field),
         "BITGET" => ("bitget/spot/events", tick_size_field),
+        "ARCUS" => ("arcus/perp/events", tick_size_field),
         "BULLET" => ("bullet/perp/events", tick_size_field),
         "BYBIT" if monte_core::is_perp_symbol(symbol) => ("bybit/linear/events", tick_size_field),
         "BYBIT" => ("bybit/spot/events", tick_size_field),
@@ -388,6 +389,7 @@ fn recorded(market_data_root: &Path, instrument: &str) -> Result<Option<Recorded
         return Ok(None);
     };
     let (stream, read): (&str, ReadRules) = match venue {
+        "ARCUS" => ("arcus/perp/events", quantity_step_rules),
         "ASTER" => ("aster/events", aster_rules),
         "AFPERPS" => ("afperps/order_events", afperps_rules),
         "KURU2" => ("kuru2/incremental", kuru2_rules),
@@ -540,7 +542,7 @@ fn phoenix_rules(definition: &Value) -> Result<RecordedSizeRules> {
     })
 }
 /// Whole steps of `quantity_step`, `min_notional`, and `min_quantity`, all
-/// decimal text in Gum, Ondo, QFEX and Travix's `MarketDefinition`.
+/// decimal text in Arcus, Gum, Ondo, QFEX and Travix's `MarketDefinition`.
 fn quantity_step_rules(definition: &Value) -> Result<RecordedSizeRules> {
     step_and_min_rules(definition, "quantity_step", "min_quantity", "min_notional")
 }

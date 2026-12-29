@@ -50,6 +50,7 @@ BUSY_POLL_RECORDERS = frozenset(
     {
         "aster_recorder",
         "atlas_recorder",
+        "arcus_recorder",
         "based_recorder",
         "binance_recorder",
         "bitget_recorder",

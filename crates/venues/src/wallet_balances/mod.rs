@@ -106,6 +106,13 @@ pub enum BalanceSource {
         api_key: String,
         api_secret: String,
     },
+    /// The account's equity and its position in `market`, both public reads.
+    Arcus {
+        rest_url: String,
+        account: crate::arcus::ArcusAccount,
+        market: String,
+        instrument: String,
+    },
     EdgeX(std::sync::Arc<crate::edgex::BalanceSession>),
     /// Extended Exchange perpetual or spot sub-account (authenticated via `X-Api-Key`).
     Extended(crate::extended::ExtendedBalanceParams),
@@ -167,6 +174,7 @@ impl BalanceReader {
             | BalanceSource::Binance { .. }
             | BalanceSource::Bybit { .. } => {}
             BalanceSource::AftermathPerps(_)
+            | BalanceSource::Arcus { .. }
             | BalanceSource::EdgeX(_)
             | BalanceSource::Extended(_)
             | BalanceSource::Bitget { .. }
@@ -195,6 +203,10 @@ impl BalanceReader {
         match &self.source {
             BalanceSource::AftermathPerps(source) => {
                 crate::aftermath_perps::balances::read_aftermath_perps_balances(source)
+            }
+            BalanceSource::Arcus { rest_url, account, market, instrument } => {
+                crate::arcus::read_balances(rest_url, account, market, instrument)
+                    .map_err(EvmError::new)
             }
             BalanceSource::EdgeX(account) => account.balances().map_err(EvmError::new),
             BalanceSource::Extended(params) => {

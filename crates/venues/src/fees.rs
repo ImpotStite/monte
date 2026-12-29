@@ -39,6 +39,10 @@ pub fn default_fee_bps(instrument: &str) -> Option<FeeBps> {
     match venue {
         // Market data only. No execution model or assumed fee tier.
         aster::VENUE => None,
+        // Arcus tier 0 on crypto markets (GET /v1/markets baseMakerFeePpm and
+        // baseTakerFeePpm), 2026-12-28. Its equity, commodity and index markets
+        // charge 0 / 2.25 bps: give those in the simulation spec.
+        crate::arcus::VENUE => bps(1.5, 4.5),
         // docs.based.trade/concepts/fees (U0 base tier, 2026-12): 1.5 bps maker / 4.5 bps taker
         // on perpetuals (matches GET /fapi/v1/commissionRate). Spot is not yet live on Based API.
         based::VENUE if perp => bps(1.5, 4.5),
@@ -205,6 +209,7 @@ mod tests {
     #[test]
     fn spot_and_perps_pay_their_own_venue_s_fees() {
         for (instrument, expected) in [
+            ("ARCUS.BTCUSDGP", (1.5, 4.5)),
             ("ATLAS.BTCUSDTP", (1.5, 4.5)),
             ("ATLAS.ZROUSDT", (4.0, 7.0)),
             ("BASED.BTCUSDTP", (1.5, 4.5)),

@@ -157,6 +157,7 @@ pub fn independent_depth(instrument: &InstrumentId) -> bool {
     matches!(
         SourceExchange::from_instrument(instrument),
         SourceExchange::Kalshi
+            | SourceExchange::Arcus
             | SourceExchange::Aster
             | SourceExchange::Bullet
             | SourceExchange::Gum
@@ -709,9 +710,9 @@ impl FeedSilence {
                 feed.last_packet_ts_ns = None;
             }
             // A join or recovery image can arrive long after the depth it
-            // describes. Bullet's recorder leaves its minute images untagged so
-            // that a valid feed applies them, so any Bullet snapshot may be
-            // one. Only the remaining silence interval is available.
+            // describes. The Arcus and Bullet recorders leave their minute
+            // images untagged so that a valid feed applies them, so any of
+            // their snapshots may be one. Only the remaining silence interval is available.
             let use_depth_time = tracks_depth
                 && (feed.last_packet_ts_ns.is_none()
                     || packet.is_some_and(|packet| {
@@ -721,8 +722,10 @@ impl FeedSilence {
                             .any(|update| {
                                 update.is_recorder_book_snapshot()
                                     || (update.as_book_snapshot().is_some()
-                                        && SourceExchange::from_instrument(instrument)
-                                            == SourceExchange::Bullet)
+                                        && matches!(
+                                            SourceExchange::from_instrument(instrument),
+                                            SourceExchange::Arcus | SourceExchange::Bullet
+                                        ))
                             })
                     }));
             if let Some(ts) = packet_ts_ns {

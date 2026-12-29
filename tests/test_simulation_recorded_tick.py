@@ -29,6 +29,7 @@ class SimulationRecordedTickTests(unittest.TestCase):
     MARKET_DATA = FIXTURES / "market_data"
 
     DEFINITION_FIXTURES = (
+        "arcus_btcusdgp_2026-12-28",
         "bitget_btcusdtp_2026-12-07_154810_154910",
         "edgex_btcusdcp_2026-12-21",
         "extended_btcusdcp_2026-12-11",

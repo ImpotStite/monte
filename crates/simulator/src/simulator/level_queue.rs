@@ -63,6 +63,8 @@ impl QueueModel {
                     SourceExchange::Atlas => Matching::Sequence,
                     SourceExchange::Upbit => Matching::SnapshotInterval,
                     SourceExchange::Hyperliquid if book_lead_ns > 0 => Matching::Exact,
+                    // A trade and the update it causes share an engine time.
+                    SourceExchange::Arcus => Matching::Exact,
                     SourceExchange::Bullet => Matching::NetChanges,
                     _ => Matching::ReceiveTime,
                 },
@@ -173,6 +175,10 @@ impl QueueModel {
                 },
             )
             .map(Self::PendleLob),
+            // Measured 2026-12-28 on live wss://api.arcus.xyz/v1/ws: the book
+            // arrives first for 563 of 786 trades, by up to 20.5 ms. See
+            // level-venue-measurements.md.
+            SourceExchange::Arcus => levels(false, ARCUS_BOOK_LEAD_NS),
             // Aggregate trades may already be reflected in Aster depth.
             SourceExchange::Aster => None,
             // Measured 2026-12-26 on live wss://tradingapi.bullet.xyz/ws:
@@ -195,6 +201,10 @@ impl QueueModel {
 /// Hyperliquid sends a block's book image about a tenth of a millisecond
 /// before that block's trades, so 5 ms covers the lead with room to spare.
 const HYPERLIQUID_BOOK_LEAD_NS: Timestamp = 5 * NS_PER_MS;
+/// Arcus sends each event's trades and book change on separate channels, either
+/// one first. The book led by up to 20.5 ms (99 in 100 by under 11.3 ms) on
+/// 2026-12-28. They pair by engine time, so a wide window costs little.
+const ARCUS_BOOK_LEAD_NS: Timestamp = 50 * NS_PER_MS;
 /// Binance's `@bookTicker` and Bitget's `books1` show many trades first, 99 in
 /// 100 of them by under 7.5 ms on 2026-12-26.
 const BBO_BOOK_LEAD_NS: Timestamp = 10 * NS_PER_MS;

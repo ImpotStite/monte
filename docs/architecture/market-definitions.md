@@ -116,6 +116,7 @@ Venues that resolve their own markets, and the entry each lists:
 | HelloTrade | `{"native_id": "BTC"}` |
 | Crystal | `{"market_address": "0x..."}` |
 | SLIPSTREAM | `{"chain_id": 99901, "pool_address": "0x..."}`; named `SLIPSTREAM.<chain ID>.<BASE><QUOTE>_<tick_spacing>` |
+| Arcus | `{"market": "BTC-USD"}` |
 | Based (Atlas) | `{"category": "spot" \| "perp", "symbol": "BTCUSDT"}` |
 | Binance | `{"category": "spot" \| "perp", "symbol": "BTCUSDT"}` |
 | Bitget | `{"category": "spot" \| "perp", "symbol": "BTCUSDT"}` |

@@ -286,6 +286,7 @@ venue_configs! {
     /// defaults to the signer's own root account.
     Kuru2(KuruVenueConfig),
     Crystal(CrystalVenueConfig),
+    Arcus(ArcusVenueConfig),
     EdgeX(EdgeXVenueConfig),
     Extended(ExtendedVenueConfig),
     HelloTrade(HelloTradeVenueConfig),
@@ -375,6 +376,7 @@ impl VenueConfig {
             Self::Atlas(config) => config.instrument.as_ref(),
             Self::Kuru2(config) => config.instrument.as_ref(),
             Self::Crystal(config) => config.instrument.as_ref(),
+            Self::Arcus(config) => config.instrument.as_ref(),
             Self::EdgeX(config) => config.instrument.as_ref(),
             Self::Extended(config) => config.instrument.as_ref(),
             Self::HelloTrade(config) => config.instrument.as_ref(),
@@ -405,7 +407,7 @@ impl VenueConfig {
         match self {
             Self::Kuru2(venue) => venue.target_base_quantity,
             Self::Crystal(venue) => venue.target_base_quantity,
-            Self::EdgeX(_) => None,
+            Self::Arcus(_) | Self::EdgeX(_) => None,
             Self::Extended(venue) => venue.target_base_quantity,
             Self::Kraken(venue) => venue.target_base_quantity,
             Self::Okx(venue) => venue.target_base_quantity,
@@ -473,6 +475,7 @@ impl VenueConfig {
             Self::Phoenix(_) => KeyUse::SolanaBlockhash,
             Self::AftermathPerps(_)
             | Self::Atlas(_)
+            | Self::Arcus(_)
             | Self::EdgeX(_)
             | Self::Extended(_)
             | Self::HelloTrade(_)
@@ -500,6 +503,7 @@ impl VenueConfig {
             Self::Atlas(config) => config.private_key_env.as_deref(),
             Self::Kuru2(config) => config.private_key_env.as_deref(),
             Self::Crystal(config) => config.private_key_env.as_deref(),
+            Self::Arcus(config) => config.private_key_env.as_deref(),
             Self::EdgeX(config) => config.private_key_env.as_deref(),
             Self::Extended(config) => config.private_key_env.as_deref(),
             Self::HelloTrade(config) => config.private_key_env.as_deref(),
@@ -532,6 +536,7 @@ impl VenueConfig {
             Self::Atlas(config) => config.tick_size,
             Self::Kuru2(config) => config.tick_size,
             Self::Crystal(config) => config.tick_size,
+            Self::Arcus(config) => config.tick_size,
             Self::EdgeX(config) => config.tick_size,
             Self::Extended(config) => config.tick_size,
             Self::HelloTrade(config) => config.tick_size,

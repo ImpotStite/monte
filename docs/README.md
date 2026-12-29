@@ -59,6 +59,7 @@ and process layout.
 | Crystal | [✓](venues/market-data/crystal.md) | [✓](venues/order-entry/crystal.md) | Monad | Spot | Order by order |
 | Aero Slipstream | [✓](venues/market-data/slipstream.md) |  | Base, Elysium | Spot (AMM) | Levels, drawn from each pool |
 | Aftermath Perps | [✓](venues/market-data/aftermath-perps.md) | [✓](venues/order-entry/aftermath-perps.md) | Sui | Perpetual | Order by order |
+| Arcus | [✓](venues/market-data/arcus.md) | [✓](venues/order-entry/arcus.md) | Off-chain | Perpetual | Levels (top 100) |
 | Aster | [✓](venues/market-data/aster.md) |  | Off-chain | Perpetual | Levels |
 | ATLAS | [✓](venues/market-data/atlas.md) | [✓](venues/order-entry/atlas.md) | Off-chain (Zero) | Spot, perpetual | Levels |
 | Based (Atlas) | [✓](venues/market-data/based.md) | [✓](venues/order-entry/based.md) | Off-chain (Zero) | Spot, perpetual | Levels |

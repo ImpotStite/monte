@@ -627,6 +627,7 @@ pub(super) fn live_runtime(
             | VenueConfig::Crystal(_)
             | VenueConfig::HelloTrade(_)
             | VenueConfig::Hyperliquid(_)
+            | VenueConfig::Arcus(_)
             | VenueConfig::EdgeX(_)
             | VenueConfig::Extended(_)
             | VenueConfig::Kraken(_)
@@ -780,6 +781,12 @@ fn refuse_shared_signers(config: &RuntimeConfig) -> Result<(), CliError> {
                     .map_err(|error| CliError::Live(format!("{}: {error}", venue.venue_type())))?;
                 format!("coinbase:{}", strategy_key::api_key_fingerprint(&key_name))
             }
+            VenueConfig::Arcus(arcus) => {
+                let error = |error| CliError::Live(format!("Arcus: {error}"));
+                let account = crate::arcus::account_label(arcus).map_err(error)?;
+                by_address.entry(account).or_default().push(venue);
+                crate::arcus::key_label(&crate::arcus::key(venue).map_err(error)?)
+            }
             VenueConfig::EdgeX(v) => {
                 let account = crate::edgex::account(v).map_err(CliError::Live)?;
                 let api_fp = strategy_key::api_key_fingerprint(&account.api_key);
@@ -925,6 +932,9 @@ fn refuse_shared_signers(config: &RuntimeConfig) -> Result<(), CliError> {
                         VenueConfig::Bybit(bybit) => bybit.api_key_env(),
                         VenueConfig::Bitget(bitget) => bitget.api_key_env(),
                         VenueConfig::Coinbase(cb) => cb.api_key_name_env(),
+                        VenueConfig::Arcus(_) if !address.starts_with("arcus-key-") => {
+                            "account_address"
+                        }
                         VenueConfig::EdgeX(_) if address.starts_with("edgex:account:") => "account_id",
                         VenueConfig::EdgeX(v) if address.starts_with("edgex:api:") => v.api_key_env(),
                         VenueConfig::Extended(_) if address.starts_with("extended:stark:") => {

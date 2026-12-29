@@ -24,6 +24,7 @@ Every venue defaults to **mainnet** when `network` (or URL override) is omitted.
 | `Hyperliquid` | `"network": "testnet"` | Switches to `api.hyperliquid-testnet.xyz` and testnet EIP-712 signing domain. |
 | `Lighter` | `"network": "testnet"` | Switches to Lighter's testnet API and chain domain. |
 | `Extended` | `"network": "testnet"` | Switches to Extended's testnet API. |
+| `Arcus` | `"network": "testnet"` | Switches to `api.testnet.arcus.xyz`. Needs a separate API key and test collateral, both from `testnet.arcus.xyz`. |
 | `Based` | `"network": "testnet"` | Switches to `api-testnet.based.trade`. |
 | `HelloTrade` | `"network": "testnet"` | Switches to HelloTrade's staging environment. |
 | `Travix` | `"network": "staging"` | Switches to Travix's staging environment. |
@@ -42,7 +43,7 @@ Every venue defaults to **mainnet** when `network` (or URL override) is omitted.
 
 Applies to venues configured with `network` in `runtime.json`:
 
-- `"network": "testnet"` — `Binance`, `Bybit`, `Okx`, `Hyperliquid`, `Lighter`, `Extended`, `Based`, `HelloTrade`
+- `"network": "testnet"` — `Binance`, `Bybit`, `Okx`, `Hyperliquid`, `Lighter`, `Extended`, `Arcus`, `Based`, `HelloTrade`
 - `"network": "staging"` — `Travix`
 - `"network": "amoy"` — `Polymarket`
 

@@ -34,7 +34,8 @@ refresh immediately from the cleaned `Feed`.
   `tradeId` (`core:<seq>:<idx>`) shares `order_book`'s `updateId` sequence
   space, allowing the Engine to clean leading trades without double-subtracting
   book-first or `bbo`-first fills.
-- **Leave disabled** for `ASTER` (trades lead, but subtracting them left the
+- **Leave disabled** for `ARCUS` (the book shows 72% of trades first; see
+  [Arcus](#arcus)), `ASTER` (trades lead, but subtracting them left the
   best bid or ask wrong for longer on most markets; see [December 2026 recheck](#december-2026-recheck)),
   `BASED` (91% of trades lead, but the sample is small),
   `BINANCE` since its book includes `@bookTicker` (see
@@ -548,6 +549,22 @@ each trade's price times base size matched its reported value.
 Enable trade cleaning on the 100-level feed. In the 2026-12-21 capture
 35 exactly matched trades led the next applicable reduction and one tied.
 See [Ondo Perps measurements](../concepts/simulator-fill-model/level-venue-measurements.md#ondo-perps).
+
+### Arcus
+
+Leave trade cleaning off. Arcus gives a trade and the book update it caused the
+same exchange-wide sequence, so they can be paired without guessing. Over 40
+minutes of BTC, ETH, SOL and HYPE on 2026-12-28 (786 trade messages, 1,079
+fills), every trade had such an update, and it touched the trade's price.
+
+| First to arrive | Trade messages | Lead |
+| --- | ---: | --- |
+| Book update | 563 (72%) | up to 20.5 ms |
+| Trade | 223 (28%) | up to 2.5 ms |
+
+The trade arrived 0.04 ms after its update at the median and 11.2 ms after at
+p99. Subtracting trades on arrival would remove most of them twice, to gain at
+most 2.5 ms on the rest.
 
 ### Bullet
 

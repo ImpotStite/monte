@@ -73,6 +73,7 @@ pub fn build_worker_live_venue(
             let (live, order_rules) = kraken::build_kraken_live_venue(config)?;
             Ok((live, kraken::kraken_shutdown_grace(venue), order_rules))
         }
+        VenueConfig::Arcus(venue) => crate::arcus::build(config, venue),
         VenueConfig::EdgeX(venue) => crate::edgex::build(config, venue),
         VenueConfig::Extended(venue) => {
             let (live, order_rules) = crate::extended::build_extended_live_venue(config)?;

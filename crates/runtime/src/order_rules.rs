@@ -341,6 +341,20 @@ pub fn extended_order_rules(
     })
 }
 
+/// Arcus: whole steps of `stepSize`, at least `minOrderSize`, and worth at
+/// least `minOrderNotional`, matching what `recorded_size_rules` gives
+/// simulation.
+pub fn arcus_order_rules(
+    definition: &monte_venues::arcus::MarketDefinition,
+) -> Result<OrderSizeRules, String> {
+    step_order_rules(
+        "quantity_step",
+        &definition.quantity_step,
+        &Some(definition.min_quantity.clone()),
+        &Some(definition.min_notional.clone()),
+    )
+}
+
 pub fn edgex_order_rules(
     market: &monte_venues::edgex::MarketDefinition,
 ) -> Result<OrderSizeRules, String> {
@@ -373,6 +387,40 @@ mod tests {
         assert_eq!(live.size_units, recorded.size_units);
         assert_eq!(Some(live.min_quantity), recorded.min_quantity);
         assert_eq!(Some(live.min_notional), recorded.min_notional);
+    }
+
+    /// Live Arcus sizing agrees with what simulation reads from a recording,
+    /// whose segment header holds these values.
+    #[test]
+    fn arcus_rules_match_the_recorded_size_rules() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/market_data");
+        for (instrument, quantity_step, min_quantity, size_units) in [
+            ("ARCUS.BTCUSDGP", "0.00000001", "0.0001", 100_000_000.0),
+            ("ARCUS.NVDAUSDGP", "0.0000001", "0.01", 10_000_000.0),
+        ] {
+            let recorded = monte_market_data::replay::recorded_size_rules(&root, instrument);
+            let recorded = recorded.unwrap().expect("the fixture is recorded");
+            let live = arcus_order_rules(&monte_venues::arcus::MarketDefinition {
+                schema_version: 1,
+                instrument: instrument.into(),
+                market: String::new(),
+                market_id: 1,
+                category: String::new(),
+                base: String::new(),
+                quote: "USDG".into(),
+                tick_size: "0.1".into(),
+                tick_tiers: Vec::new(),
+                quantity_step: quantity_step.into(),
+                min_quantity: min_quantity.into(),
+                min_notional: "5".into(),
+            })
+            .unwrap();
+            assert_eq!(live.size_units, Some(size_units));
+            assert_eq!(live.size_units, recorded.size_units);
+            assert_eq!(Some(live.min_quantity), recorded.min_quantity);
+            assert_eq!(Some(live.min_notional), recorded.min_notional);
+        }
     }
 
     /// Low-priced perpetuals trade in steps above one: 1000PEPEUSDT in

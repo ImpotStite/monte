@@ -18,7 +18,7 @@ Use these recordings for replay, signal sampling and live Signals. Monte cannot 
 | **Seeding & backfill** | Every image is a complete starting book, live and in replay. Live-only, no backfill |
 | **Simulation & trading** | Signals only. No simulator queue model and no order entry |
 | **Units** | Base units (`0.5` means 0.5 BTC). No `instrument-metadata.json` entry needed |
-| **Config hot-reload** | Yes for additions, checked every 60 s by default. Restart to remove markets |
+| **Config hot-reload** | Yes for additions, checked every 60 s by default. Restart to remove markets. Removed markets count toward the 100-market limit until then, and additions that would pass it are refused |
 | **Tardis support** | No |
 
 ::: warning Watch out

@@ -630,18 +630,19 @@ class DeploymentServicesTests(unittest.TestCase):
                 {"instruments": [{"coin": "xyz:ANT"}, {"coin": "@107"}]},
             )
 
-    def test_two_stream_venues_limit_markets_per_connection(self) -> None:
+    def test_stream_capped_venues_limit_markets_per_connection(self) -> None:
         def validate(venue, count):
+            field = "market" if venue == "arcus" else "symbol"
             config = DeploymentConfig.from_dict({
                 "repo_path": "/srv/monte", "colo": "fal",
                 "recorders": [{
                     "name": venue, "binary": f"{venue}_recorder",
-                    "instruments": [{"symbol": f"TEST{i}"} for i in range(count)],
+                    "instruments": [{field: f"TEST{i}"} for i in range(count)],
                 }],
             })
             return validate_deployment(config, repo_root=".")
 
-        for venue, limit in (("aster", 100), ("bullet", 500), ("gum", 100)):
+        for venue, limit in (("arcus", 33), ("aster", 100), ("bullet", 500), ("gum", 100)):
             with self.subTest(venue=venue):
                 self.assertEqual(validate(venue, limit), [])
                 self.assertIn(f"{limit} markets", " ".join(validate(venue, limit + 1)))
@@ -673,6 +674,7 @@ class DeploymentServicesTests(unittest.TestCase):
             ("extended_recorder", {"market": "BTC-USD"}, {"market": ""}),
             ("ondo_recorder", {"market": "BTC-USD.P"}, {"market": ""}),
             ("aster_recorder", {"symbol": "BTCUSDT"}, {"symbol": ""}),
+            ("arcus_recorder", {"market": "BTC-USD"}, {"market": ""}),
             ("bullet_recorder", {"symbol": "BTC-USD"}, {"symbol": ""}),
             ("gum_recorder", {"symbol": "BTC"}, {"symbol": ""}),
             ("qfex_recorder", {"symbol": "AAPL-USD"}, {"symbol": ""}),

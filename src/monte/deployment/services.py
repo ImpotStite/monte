@@ -360,21 +360,24 @@ def validate_deployment(
             errors.append(f"duplicate recorder unit {service.unit_name}")
         seen_units.add(service.unit_name)
 
-        # Venues that cap active streams per WebSocket connection (2 streams per market).
+        # Venues that cap active streams per WebSocket connection.
         capped_venue = {
-            "aster_recorder": ("Aster", 100),
-            "bullet_recorder": ("Bullet", 500),
-            "gum_recorder": ("Gum", 100),
+            # Two streams, and a third while a book seeds or refills.
+            "arcus_recorder": ("Arcus", 33, "three"),
+            "aster_recorder": ("Aster", 100, "two"),
+            "bullet_recorder": ("Bullet", 500, "two"),
+            "gum_recorder": ("Gum", 100, "two"),
         }.get(service.binary)
         if capped_venue is not None:
-            venue_label, max_markets = capped_venue
+            venue_label, max_markets, streams = capped_venue
             if len(service.instruments) > max_markets:
                 errors.append(
                     f"{service.name} exceeds the {venue_label} limit of {max_markets} markets "
-                    "(two streams per market)."
+                    f"({streams} streams per market)."
                 )
 
         venue = {
+            "arcus_recorder": "ARCUS",
             "aster_recorder": "ASTER",
             "bullet_recorder": "BULLET",
             "gum_recorder": "GUM",

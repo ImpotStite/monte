@@ -25,6 +25,7 @@ CASES = [
     ('hellotrade/events/BTC', 'HELLOTRADE.BTCUSDCP'),
     ('okx/swap/events/MON-USDT-SWAP', 'OKX.MONUSDTP'),
     ('lighter/perp/events/MON', 'LIGHTER.MONUSDCP'),
+    ('arcus/perp/events/BTC-USD', 'ARCUS.BTCUSDGP'),
     ('edgex/perp/events/30000001', 'EDGEX.BTCUSDCP'),
     ('extended/perp/events/BTCUSDCP', 'EXTENDED.BTCUSDCP'),
     ('extended/spot/events/BTCUSDC', 'EXTENDED.BTCUSDC'),

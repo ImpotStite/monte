@@ -579,6 +579,41 @@ fn a_lighter_venue_runs_beside_another_but_not_on_the_same_api_key() {
     }
 }
 
+/// An Arcus position and collateral belong to a wallet's subaccount, and one
+/// API key's timestamps may not repeat, so venues can share neither.
+#[test]
+fn arcus_venues_need_their_own_subaccount_and_api_key() {
+    use serde_json::json;
+    const OWNER: &str = "0x00000000000000000000000000000000000000aa";
+    // Names only this test reads.
+    for (n, key) in [("A", 1), ("B", 2), ("COPY_OF_A", 1)] {
+        unsafe { std::env::set_var(format!("MULTI_VENUE_ARCUS_{n}"), format!("{key:064x}")) };
+    }
+    let check = |keys: [&str; 2], indexes: [u8; 2]| {
+        let venue = |n: usize, coin: &str| {
+            json!({"type": "Arcus", "instrument": format!("ARCUS.{coin}USDGP"), "tick_size": 0.1,
+                   "market": format!("{coin}-USD"), "account_address": OWNER,
+                   "account_index": indexes[n],
+                   "private_key_env": format!("MULTI_VENUE_ARCUS_{}", keys[n])})
+        };
+        let json = two_venue_config_json()
+            .replace(KURU2, "ARCUS.ETHUSDGP")
+            .replace(CRYSTAL, "ARCUS.BTCUSDGP")
+            .replace(r#""modify""#, r#""cancel_and_submit""#);
+        let mut config: serde_json::Value = serde_json::from_str(&json).unwrap();
+        config["venues"] = json!([venue(0, "ETH"), venue(1, "BTC")]);
+        let config = RuntimeConfig::from_json(&config.to_string()).unwrap();
+        refuse_shared_signers(&config).map_err(|error| error.to_string())
+    };
+
+    check(["A", "B"], [0, 1]).unwrap();
+    let error = check(["A", "B"], [0, 0]).unwrap_err();
+    assert!(error.contains(&format!("arcus-{OWNER}-0")), "{error}");
+    assert!(error.contains("Arcus (account_address)"), "{error}");
+    let error = check(["A", "COPY_OF_A"], [0, 1]).unwrap_err();
+    assert!(error.contains("Arcus (MULTI_VENUE_ARCUS_COPY_OF_A)"), "{error}");
+}
+
 /// Two Bitget perpetuals of one strategy whose API keys trade `uids`, on a fake
 /// REST API that names each key's account and keeps every request line.
 fn two_bitget_venues(uids: [&'static str; 2]) -> (RuntimeConfig, Arc<Mutex<Vec<String>>>) {

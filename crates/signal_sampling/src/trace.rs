@@ -648,6 +648,7 @@ fn trace_source_exchange(exchange: &SourceExchange) -> String {
         SourceExchange::Kraken | SourceExchange::KrakenFutures => "KRAKEN".to_owned(),
         SourceExchange::Kucoin => "KUCOIN".to_owned(),
         SourceExchange::Ondo => "ONDO".to_owned(),
+        SourceExchange::Arcus => "ARCUS".to_owned(),
         SourceExchange::Bullet => "BULLET".to_owned(),
         SourceExchange::Gum => "GUM".to_owned(),
         SourceExchange::Kuru => "KURU1".to_owned(),

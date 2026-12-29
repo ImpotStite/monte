@@ -1,3 +1,4 @@
+pub(crate) mod arcus;
 pub(crate) mod binance;
 pub(crate) mod bitget;
 pub(crate) mod bybit;
@@ -31,6 +32,7 @@ pub enum NetworkConfig {
     Testnet,
 }
 
+pub use arcus::ArcusVenueConfig;
 pub use binance::{
     BinanceCategoryConfig, BinanceNetworkConfig, BinanceVenueConfig, DEFAULT_BINANCE_API_KEY_ENV,
     DEFAULT_BINANCE_API_SECRET_ENV,

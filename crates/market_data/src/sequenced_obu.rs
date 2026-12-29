@@ -32,6 +32,7 @@ use crate::recorder_websocket::{
     record_connections_with_policy,
 };
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
+use crate::windowed_book::{WindowedBook, WindowedKind, WindowedStep, WindowedUpdate};
 use anyhow::{Context, Result, bail};
 use apache_avro::{Codec, Schema, types::Value};
 use dotenvy::dotenv;
@@ -205,6 +206,8 @@ pub(crate) enum ParsedMessage<E = ()> {
     CachedImage(ObuUpdate, Option<i64>),
     /// One or more public trades.
     Trades(Vec<ParsedTrade<E>>),
+    /// A message of a [`SequencedObuVenue::WINDOWED`] venue's book.
+    Windowed(WindowedUpdate),
 }
 
 #[derive(Debug, PartialEq)]
@@ -269,6 +272,11 @@ pub(crate) trait SequencedObuVenue: Send + Sync + 'static {
     /// `ObuUpdate::first_seq` carries the predecessor update ID.
     const CHECK_PREV_SEQUENCE: bool = false;
     const RECORD_FIRST_UPDATE_ID: bool = false;
+    /// The delta channel shows only a top-N window and its snapshot can lag it,
+    /// so [`WindowedBook`] seeds and refills the book from a second channel of
+    /// periodic images, turned on and off with [`Self::image_message`]. Archives
+    /// its exchange-wide sequence as `globalSequence`.
+    const WINDOWED: bool = false;
     /// Write an empty snapshot ahead of a market's first row when that row is
     /// a trade, so the trade never applies to a previous process's book.
     const CLEAR_BOOK_BEFORE_FIRST_TRADE: bool = false;
@@ -291,6 +299,10 @@ pub(crate) trait SequencedObuVenue: Send + Sync + 'static {
     /// Only apply the initial lookback to venues that can send historical prints.
     const FILTER_SUBSCRIPTION_HISTORY: bool = true;
     const RECONNECT: bool = true;
+    /// The most markets one connection's subscription limit has room for.
+    /// Checked here when a refresh adds markets, and by [`Self::load_config`]
+    /// for the config alone.
+    const MAX_MARKETS: usize = usize::MAX;
     const FIRST_SEQ_LABEL: &'static str;
     const LAST_SEQ_LABEL: &'static str;
     /// The venue's own trade fields; its schema's `TradePayload` must list
@@ -320,6 +332,10 @@ pub(crate) trait SequencedObuVenue: Send + Sync + 'static {
         next_req_id: &mut u64,
     ) -> Vec<serde_json::Value>;
     fn ping_message(category: &str, next_req_id: &mut u64) -> serde_json::Value;
+    /// Start or stop a [`Self::WINDOWED`] venue's periodic images of `pair`.
+    fn image_message(_pair: &str, _obu_depth: &str, _on: bool) -> serde_json::Value {
+        unreachable!("{} has no image channel to toggle", Self::LABEL)
+    }
 }
 
 pub(crate) async fn run_from_env<V: SequencedObuVenue>() -> Result<()> {
@@ -352,6 +368,8 @@ pub(crate) struct CategoryApp<V: SequencedObuVenue> {
     schema: &'static Schema,
     markets: HashMap<String, MarketRuntime>,
     resubscribe: Vec<String>,
+    /// Image channels to start (`true`) or stop.
+    image_requests: Vec<(String, bool)>,
     next_request_id: u64,
     min_event_timestamp_ns: i64,
     publisher: BestEffortNatsPublisher,
@@ -422,6 +440,7 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
                 schema,
                 markets,
                 resubscribe: Vec::new(),
+                image_requests: Vec::new(),
                 next_request_id: 1,
                 min_event_timestamp_ns,
                 publisher: publisher.clone(),
@@ -572,9 +591,13 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
     /// once, for each market that had one, until the new connection seeds it.
     fn forget_books(&mut self) -> Result<Vec<WriterQueue>> {
         self.resubscribe.clear();
+        self.image_requests.clear();
         let now_ns = now_timestamp_ns()?;
         for market in self.markets.values_mut() {
             market.consecutive_gaps = 0;
+            if let Some(window) = &mut market.window {
+                window.reset();
+            }
             let cleared = if market.images_only {
                 invalidate_images(&mut market.last_trade_batch)
             } else {
@@ -607,6 +630,10 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
     where
         S: Sink<Message, Error = WsError> + Unpin,
     {
+        for (pair, on) in std::mem::take(&mut self.image_requests) {
+            let body = V::image_message(&pair, &self.obu_depth, on);
+            self.send_ws(ws, body).await?;
+        }
         if self.resubscribe.is_empty() {
             return Ok(());
         }
@@ -632,7 +659,7 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
             .with_context(|| format!("failed to send {} {} request", V::LABEL, self.category))
     }
 
-    async fn refresh_config<S>(&mut self, ws: &mut S, new_config: ObuConfig) -> Result<()>
+    pub(crate) async fn refresh_config<S>(&mut self, ws: &mut S, new_config: ObuConfig) -> Result<()>
     where
         S: Sink<Message, Error = WsError> + Unpin,
     {
@@ -652,6 +679,18 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
             .filter(|m| m.category == self.category && !self.markets.contains_key(&m.pair))
             .collect();
         if new_markets.is_empty() {
+            return Ok(());
+        }
+        // Removed markets stay subscribed, so they still count.
+        let total = self.markets.len() + new_markets.len();
+        if total > V::MAX_MARKETS {
+            eprintln!(
+                "{} allows {} markets per connection, and adding {} would make {total} with those \
+                 removed since the recorder started; restart required to apply the new list",
+                V::LABEL,
+                V::MAX_MARKETS,
+                new_markets.len()
+            );
             return Ok(());
         }
         let recording_start_ns = now_timestamp_ns()?;
@@ -712,6 +751,15 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
             ParsedMessage::CachedImage(obu, age_ms) => {
                 self.handle_obu(obu, received_timestamp_ns, age_ms)?;
                 Ok(Handled::MarketData)
+            }
+            ParsedMessage::Windowed(update) => {
+                // An image proves the connection, but only deltas are its health.
+                let handled = match update.kind {
+                    WindowedKind::Delta => Handled::MarketData,
+                    _ => Handled::Control,
+                };
+                self.handle_windowed(update, received_timestamp_ns)?;
+                Ok(handled)
             }
             ParsedMessage::Trades(trades) => {
                 let handled = Handled::batch_of(&trades);
@@ -818,48 +866,22 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
                 expected_next,
                 got_first,
             }) => {
-                market.consecutive_gaps += 1;
-                if market.consecutive_gaps >= MAX_CONSECUTIVE_GAPS {
-                    bail!(
-                        "{} {} {} OBU hit {} consecutive sequence gaps (expected {} <= {expected_next}, got {}={got_first}, {}={})",
-                        V::LABEL,
-                        self.category,
-                        obu.pair,
-                        market.consecutive_gaps,
-                        V::FIRST_SEQ_LABEL,
-                        V::FIRST_SEQ_LABEL,
-                        V::LAST_SEQ_LABEL,
-                        obu.last_seq
-                    );
-                }
-                eprintln!(
-                    "{} {} {} OBU sequence gap ({}/{}): expected {} <= {expected_next}, got {}={got_first} ({}={}); resubscribing",
-                    V::LABEL,
-                    self.category,
-                    obu.pair,
-                    market.consecutive_gaps,
-                    MAX_CONSECUTIVE_GAPS,
+                let reason = format!(
+                    "expected {} <= {expected_next}, got {}={got_first} ({}={})",
                     V::FIRST_SEQ_LABEL,
                     V::FIRST_SEQ_LABEL,
                     V::LAST_SEQ_LABEL,
                     obu.last_seq
                 );
-                let merged = market.book.invalidate_depth(obu.depth)?;
-                if !market.book.is_started() {
-                    market.next_image_ns = None;
-                    market.image_clock.depth(None);
-                }
                 if !self.resubscribe.contains(&obu.pair) {
-                    self.resubscribe.push(obu.pair);
+                    self.resubscribe.push(obu.pair.clone());
                 }
-                return market.emit_merged_update(
-                    merged,
-                    false,
+                return self.lose_book(
+                    &obu.pair,
+                    &reason,
                     obu.timestamp_ns,
                     obu.event_timestamp_ns,
                     received_timestamp_ns,
-                    None,
-                    None,
                 );
             }
             Some(SequenceCheck::Apply) => {
@@ -891,6 +913,91 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
             Some(last_seq),
             source,
         )
+    }
+
+    /// Clear a book whose deltas no longer chain: an empty `Snapshot`, until a
+    /// new image seeds it. Too many in a row stop the recorder.
+    fn lose_book(
+        &mut self,
+        pair: &str,
+        reason: &str,
+        timestamp_ns: i64,
+        event_timestamp_ns: Option<i64>,
+        received_timestamp_ns: i64,
+    ) -> Result<()> {
+        let depth = self.depth_specs.last().context("no OBU depth")?.depth;
+        let market = self.markets.get_mut(pair).context("unknown OBU market")?;
+        market.consecutive_gaps += 1;
+        let gaps = market.consecutive_gaps;
+        if gaps >= MAX_CONSECUTIVE_GAPS {
+            bail!(
+                "{} {} {pair} OBU hit {gaps} consecutive sequence gaps ({reason})",
+                V::LABEL,
+                self.category,
+            );
+        }
+        eprintln!(
+            "{} {} {pair} OBU sequence gap ({gaps}/{MAX_CONSECUTIVE_GAPS}): {reason}; reseeding",
+            V::LABEL,
+            self.category,
+        );
+        let merged = market.book.invalidate_depth(depth)?;
+        if !market.book.is_started() {
+            market.next_image_ns = None;
+            market.image_clock.depth(None);
+        }
+        market.emit_merged_update(
+            merged,
+            false,
+            timestamp_ns,
+            event_timestamp_ns,
+            received_timestamp_ns,
+            None,
+            None,
+        )
+    }
+
+    /// Pass a [`SequencedObuVenue::WINDOWED`] venue's message through its
+    /// [`WindowedBook`], which owns the sequence checks.
+    pub(crate) fn handle_windowed(
+        &mut self,
+        update: WindowedUpdate,
+        received_timestamp_ns: i64,
+    ) -> Result<()> {
+        let Some(market) = self.markets.get_mut(&update.pair) else {
+            return Ok(());
+        };
+        let window = market.window.as_mut().context("not a windowed venue")?;
+        let (pair, timestamp_ns) = (update.pair.clone(), update.timestamp_ns);
+        let step = window.apply(update);
+        if let Some(on) = window.take_image_request() {
+            self.image_requests.push((pair.clone(), on));
+        }
+        let (full, update) = match step {
+            WindowedStep::Hold => return Ok(()),
+            WindowedStep::Image(update) => (true, update),
+            WindowedStep::Delta(update) => (false, update),
+            WindowedStep::Lost(reason) => {
+                return self.lose_book(&pair, &reason, timestamp_ns, None, received_timestamp_ns);
+            }
+            WindowedStep::Stuck(reason) => {
+                bail_lost!("{} {} {pair} cannot seed: {reason}", V::LABEL, self.category)
+            }
+        };
+        let obu = ObuUpdate {
+            pair,
+            depth: V::depth_levels(&self.obu_depth),
+            incremental: true,
+            full,
+            first_update_id: None,
+            first_seq: update.market_seq,
+            last_seq: update.market_seq,
+            timestamp_ns: update.timestamp_ns,
+            event_timestamp_ns: None,
+            bids: update.bids,
+            asks: update.asks,
+        };
+        self.handle_obu(obu, received_timestamp_ns, None)
     }
 
     pub(crate) fn handle_trades(
@@ -1083,6 +1190,7 @@ struct MarketRuntime {
     record_cache_age: bool,
     record_first_update_id: bool,
     images_only: bool,
+    window: Option<WindowedBook>,
     /// Whether this process has written a row for the market yet.
     wrote_row: bool,
     config: MarketConfig,
@@ -1147,6 +1255,9 @@ impl MarketRuntime {
             record_cache_age: matches!(schema, Schema::Record(r) if r.lookup.contains_key("lastUpdatedMs")),
             record_first_update_id: V::RECORD_FIRST_UPDATE_ID,
             images_only: V::IMAGES_ONLY,
+            window: V::WINDOWED.then(|| {
+                WindowedBook::new(depth_specs.last().map_or(0, |spec| spec.depth))
+            }),
             wrote_row: false,
             config,
             book: MergedBook::new(depth_specs),
@@ -1295,6 +1406,11 @@ impl MarketRuntime {
         );
         let record_cache_age = self.record_cache_age;
         let record_first_update_id = self.record_first_update_id;
+        // A trade has only this sequence, and an invalidation marker has none.
+        let global_sequence = self.window.as_ref().map(|window| match payload {
+            LevelPayload::Trade { .. } => source_sequence,
+            _ => source_sequence.and(window.global_seq()),
+        });
         let category = self.config.category.to_string();
         let pair = self.config.pair.clone();
         let symbol = self.config.instrument_symbol.clone();
@@ -1309,6 +1425,9 @@ impl MarketRuntime {
                     optional_long_value(source_sequence),
                 ),
             ];
+            if let Some(global_sequence) = global_sequence {
+                fields.push(("globalSequence".into(), optional_long_value(global_sequence)));
+            }
             if record_cache_age {
                 fields.push(("lastUpdatedMs".into(), optional_long_value(cache_age_ms)));
             }

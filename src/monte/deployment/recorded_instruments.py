@@ -43,6 +43,7 @@ NATIVE_ID_RECORDERS: dict[str, dict[str, type]] = {
     "binance_recorder": {"category": str, "symbol": str},
     "bitget_recorder": {"category": str, "symbol": str},
     "bybit_recorder": {"category": str, "symbol": str},
+    "arcus_recorder": {"market": str},
     "bullet_recorder": {"symbol": str},
     "gate_recorder": {"category": str, "symbol": str},
     "ondo_recorder": {"market": str},

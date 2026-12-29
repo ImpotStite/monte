@@ -11,7 +11,7 @@ signed position across repeated reads. Workers share these checks so that
 the same evidence leads to the same order events even when venues use
 different protocols.
 
-Atlas, Extended, Hyperliquid, Kalshi, Lighter, Phoenix, Polymarket, Travix and QFEX
+Arcus, Atlas, Extended, Hyperliquid, Kalshi, Lighter, Phoenix, Polymarket, Travix and QFEX
 use shared records for individual orders during live trading and recovery.
 Binance, Based, Bitget, Bybit, Coinbase, HelloTrade, Kraken spot and OKX
 use the ledger continuously for live updates and history. Binance and Based
@@ -50,9 +50,9 @@ flowchart LR
 
 ## When trading can resume
 
-This diagram follows Extended, Travix and QFEX under the `Keep` policy.
-They check the position separately after reconciling orders. Extended also
-re-arms its dead-man switch.
+This diagram follows Arcus, Extended, Travix and QFEX under the `Keep` policy.
+They check the position separately after reconciling orders. Arcus and Extended
+also re-arm their dead-man switches.
 
 ```mermaid
 flowchart TD
@@ -60,7 +60,7 @@ flowchart TD
     Read -->|Incomplete evidence or failed read| Read
     Read -->|Orders settled and book verified| Position
     Position -->|Mismatch| Read
-    Position -->|Match on Extended| Arm
+    Position -->|Match on Arcus or Extended| Arm
     Position -->|Match on Travix or QFEX| Drain
     Arm -->|Armed| Drain
     Drain -->|Drained| Resume
@@ -95,6 +95,7 @@ position in each snapshot.
 | Worker | Manager integration | Policy | Recovery behavior |
 | --- | --- | --- | --- |
 | Extended | Live | `Keep` with re-arm | Preserve an uncertain placement through empty reads, process other fills and re-arm protection before trading. |
+| Arcus | Live | `Keep` with re-arm | Take the old connection's last replies, keep an uncertain placement through empty reads, read the position separately and re-arm the dead-man switch before trading. |
 | Travix | Live | `Keep` | Recover the venue order ID by client order ID and release an unsuccessful cancel when the order is confirmed resting. |
 | Hyperliquid | Live | `SweepMarket` | Cover cancels during recovery, sweep late opens, verify complete fill history and give the final position check a fresh budget. Re-arm when enabled. |
 | Binance | Live | `SweepSymbol` | Cancel orders on the symbol, reconcile cumulative fills and verify an empty book and the account within one settlement deadline. |
@@ -317,7 +318,7 @@ Run `cargo test -p monte-venues --lib generated_` for the deterministic
 They use exchange facts as the expected outcome. Changing the delivery
 schedule must preserve the outcome even if intermediate events differ.
 
-- The harness generates 96 delivery schedules for each of the 16 live
+- The harness generates 96 delivery schedules for each of the 17 live
   workers and the offline Aster adapter.
   One buy order receives two equal-sized fills, then the venue cancels the
   remainder. The generator varies the order of the three reports (6 ways),
@@ -326,7 +327,7 @@ schedule must preserve the outcome even if intermediate events differ.
   Every schedule requires exactly two distinct fills, one closure and
   progress once all evidence arrives. Separate worker tests exercise
   socket timing and shutdown during network requests.
-- Extended, Travix, Lighter and QFEX exercise their recovery adapters,
+- Arcus, Extended, Travix, Lighter and QFEX exercise their recovery adapters,
   including a failed read after reconnect. Hyperliquid exercises native
   order settlement. Binance and Based exercise perpetual order
   handlers, the streaming ledger and the manager, including delayed trade history.
@@ -375,6 +376,22 @@ validated records, including changes that emitted no event. It uses the
 original trade data for pricing, fees and timestamps. A recovered execution
 updates the worker's position once. Replaying it on the live stream adds
 nothing.
+
+## Arcus
+
+The adapter is `arcus/recovery.rs`. An acknowledgement on the order socket
+proves nothing about the order, so only a report or the account's records can
+settle one.
+
+- Before reconnecting, the worker waits up to 1 s for replies still due on the
+  old socket. A refusal is final proof that an order never rested, and the
+  account's records don't show it.
+- It subscribes on the new socket before reading, then reads open orders,
+  history and fills in that order. An order that ends during the reads is then
+  in the history.
+- An order that no source lists stays uncertain. At the 60-second deadline the
+  worker stops with the switch armed, rather than report the order rejected.
+- Reports that arrive during the position read or the re-arm cause another read.
 
 ## Extended
 

@@ -18,7 +18,7 @@ pub enum KeyUse {
     /// `SolanaBlockhash` venues may share a key with each other (but not with
     /// EVM or off-chain venues).
     SolanaBlockhash,
-    /// Signs for an off-chain or non-EVM venue (AftermathPerps, Atlas,
+    /// Signs for an off-chain or non-EVM venue (AftermathPerps, Arcus, Atlas,
     /// Extended, HelloTrade, Hyperliquid, Kalshi, Lighter, QFEX, Travix), whose signing
     /// nonces are not checked against the others; it shares its key with nothing.
     Unshared,

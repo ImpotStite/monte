@@ -2230,6 +2230,53 @@ fn level_deltas_count_each_trade_once_in_either_arrival_order() {
     }
 }
 
+/// An Arcus trade and the book update it causes carry one engine time, and
+/// either can arrive first.
+#[test]
+fn arcus_pairs_a_trade_with_its_book_change_by_engine_time() {
+    let instrument = "ARCUS.BTCUSDGP";
+    let bid_drop = |quantity: f64, received: Timestamp, engine: Timestamp| {
+        let change = BookUpdate::new(received, Side::Buy, 100.0, 0.0, quantity);
+        let update = MultiLevelBookUpdate::new(received, vec![change]);
+        let mut update = MarketDataUpdate::multi_level_book_update(instrument, update);
+        update.header.venue_timestamp_ns = Some(engine);
+        update
+    };
+    let sell = |quantity: f64, received: Timestamp, engine: Timestamp| {
+        let trade = TradeUpdate::new(received, Side::Sell, 100.0, quantity);
+        let mut update = MarketDataUpdate::trade_update(instrument, trade);
+        update.header.venue_timestamp_ns = Some(engine);
+        update
+    };
+
+    for book_first in [true, false] {
+        let mut simulator = bid_behind_five(instrument);
+        // A trade takes 2 of the 5 ahead, 20 ms apart on the two channels.
+        let (book_at, trade_at) = if book_first { (10, 30) } else { (30, 10) };
+        let mut events = [
+            (book_at, bid_drop(3.0, book_at * MS, 9 * MS)),
+            (trade_at, sell(2.0, trade_at * MS, 9 * MS)),
+        ];
+        events.sort_by_key(|(at, _)| *at);
+        for (_, event) in &events {
+            simulator.on_market_data_update(event);
+        }
+        assert_eq!(ahead(&simulator, "bid"), Some(3.0), "{book_first}");
+
+        // A trade the book has not shown yet takes the rest and part of ours.
+        simulator.on_market_data_update(&sell(4.0, 40 * MS, 39 * MS));
+        let fills = filled_quantities(&simulator.poll_events());
+        assert_eq!(fills, [("bid".into(), 1.0)], "{book_first}");
+    }
+
+    // A cancel just before an unrelated trade is not that trade's book change.
+    let mut simulator = bid_behind_five(instrument);
+    simulator.on_market_data_update(&bid_drop(3.0, 10 * MS, 9 * MS));
+    let canceled = ahead(&simulator, "bid").unwrap();
+    simulator.on_market_data_update(&sell(2.0, 12 * MS, 11 * MS));
+    assert_eq!(ahead(&simulator, "bid"), Some(canceled - 2.0));
+}
+
 #[test]
 fn atlas_book_lead_includes_the_last_nanosecond() {
     for instrument in ["ATLAS.BTCUSDTP", "ATLAS.ZROUSDT"] {
@@ -9085,6 +9132,7 @@ mod pendle_lob_priority {
 #[test]
 fn special_queue_models_and_book_leading_feeds_keep_private_depth() {
     for pair in [
+        "ARCUS.BTCUSDGP",
         "BINANCE.BTCUSDT",
         "BITGET.BTCUSDT",
         "KRAKEN.BTCUSDP",

@@ -21,6 +21,7 @@ than deeper prices. See `QueueModel::for_instrument` in
 
 | Venue | Book messages | Order | Book lead |
 | --- | --- | --- | --- |
+| Arcus | Every change to the top 100 levels | Book usually first (72%) | 50 ms |
 | ATLAS (spot, perpetual) | Real-time BBO and 50 ms depth changes | Mixed | 15 ms |
 | Based | Changes or partial images | Trades usually first | none (provisional) |
 | CDC | Changes every 10 ms | Trades first | none |
@@ -295,6 +296,20 @@ cancel risk came from the busiest hour, 14:00 UTC.
   12,644 in the perpetual fixture's minute. The simulator ignores them rather
   than read one as a print through everything better, which is a whole side
   of the book.
+
+### Arcus
+
+- **Either first, usually the book.** Over 40 minutes of BTC, ETH, SOL and HYPE
+  on 2026-12-28, the book update came first for 563 of 786 trade messages (72%),
+  by up to 20.5 ms (p99 of all messages 11.2 ms). Trades led the rest by up to
+  2.5 ms. See [Handling Leading Trades](../../analysis/leading-trades.md#arcus).
+- **Setting:** `levels(false, 50 ms)`. A trade and its update carry the same
+  engine time, and the simulator pairs them only on that exact time. A window
+  wider than the longest lead therefore can't match a trade to someone else's
+  cancel, unless both happened in the same microsecond.
+- **Zeros far from the best price** can mean that a level left the 100-level
+  window, not that its orders were canceled. This affects only simulated orders
+  resting about 100 levels deep.
 
 ### Bullet
 

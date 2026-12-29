@@ -45,6 +45,7 @@ fn venues_resolving_base_unit_markets_need_no_entry() {
         "BINANCE.DOGEUSDTP",
         "BITGET.BTCUSDT",
         "BITGET.BTCUSDTP",
+        "ARCUS.BTCUSDGP",
         "BULLET.BTCUSDCP",
         "BYBIT.DOGEUSDT",
         "COINBASE.AAVEUSD",

@@ -1509,6 +1509,18 @@ mod tests {
     }
 
     #[test]
+    fn arcus_waits_for_a_snapshot_and_keeps_its_own_book_through_a_trade() {
+        let arcus = exchange("ARCUS.BTCUSDGP");
+        assert_eq!(arcus, SourceExchange::Arcus);
+        assert!(!arcus.is_onchain());
+        assert!(!arcus.is_order_by_order());
+        assert!(!arcus.caps_book_depth());
+        assert!(arcus.feed_waits_for_a_snapshot());
+        assert!(!arcus.trades_lead_the_book());
+        assert!(!arcus.trades_lead_the_book_by_sequence());
+    }
+
+    #[test]
     fn bullet_waits_for_a_snapshot_and_does_not_trim_top_100_depth() {
         let bullet = exchange("BULLET.BTCUSDCP");
         assert_eq!(bullet, SourceExchange::Bullet);

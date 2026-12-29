@@ -203,7 +203,7 @@ need every order:
 | Not trimmed | Why |
 | --- | --- |
 | Order-by-order venues | Later updates refer to individual orders, which trimming would have dropped |
-| [Bullet](../venues/market-data/bullet.md), [Databento](../venues/market-data/databento.md), [Gum](../venues/market-data/gum.md), [HelloTrade](../venues/market-data/hellotrade.md), [Hyperliquid](../venues/market-data/hyperliquid.md), [Pyth Pro](../venues/market-data/pyth.md), [QFEX](../venues/market-data/qfex.md), [Upbit](../venues/market-data/upbit.md) | The feed carries 100 levels a side or fewer |
+| [Arcus](../venues/market-data/arcus.md), [Bullet](../venues/market-data/bullet.md), [Databento](../venues/market-data/databento.md), [Gum](../venues/market-data/gum.md), [HelloTrade](../venues/market-data/hellotrade.md), [Hyperliquid](../venues/market-data/hyperliquid.md), [Pyth Pro](../venues/market-data/pyth.md), [QFEX](../venues/market-data/qfex.md), [Upbit](../venues/market-data/upbit.md) | The feed carries 100 levels a side or fewer |
 | [Kalshi](../venues/market-data/kalshi.md), [PENDLE](../venues/market-data/pendle.md), [Pendle LOB](../venues/market-data/pendle-lob.md), [Polymarket](../venues/market-data/polymarket.md) | Many of their markets are priced between 0 and 1. Near 0, 2% is so small a range that it would remove most of the book |
 | [Phoenix](../venues/market-data/phoenix.md) | The venue already leaves out levels far from the market |
 | [Aster](../venues/market-data/aster.md) | A trimmed level could come back into range without an update to restore it |

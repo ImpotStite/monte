@@ -7,6 +7,7 @@
 
 pub mod aftermath_perps;
 pub mod archive_lock;
+pub mod arcus;
 pub mod aster;
 pub mod atlas;
 mod avro_decode;
@@ -89,3 +90,4 @@ pub mod travix;
 pub mod univ3;
 pub mod univ4;
 pub mod upbit;
+mod windowed_book;

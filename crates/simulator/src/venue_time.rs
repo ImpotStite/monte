@@ -141,6 +141,7 @@ mod tests {
             "BINANCE.BTCUSDTP",
             "BITGET.BTCUSDTP",
             "BITGET.BTCUSDT",
+            "ARCUS.BTCUSDGP",
             "BULLET.BTCUSDCP",
             "BYBIT.BTCUSDTP",
             "BYBIT.BTCUSDT",

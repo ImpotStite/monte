@@ -149,6 +149,7 @@ impl SequencedObuVenue for Gum {
     // No trade history on subscribe. A restart can deliver late fills whose
     // whole-second execution time predates the recorder's initial lookback.
     const FILTER_SUBSCRIPTION_HISTORY: bool = false;
+    const MAX_MARKETS: usize = MAX_MARKETS;
     const LABEL: &'static str = "Gum Perps";
     const VENUE_ID: &'static str = gum::VENUE;
     const EXCHANGE_KEY: &'static str = "gum";

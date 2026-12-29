@@ -59,6 +59,7 @@ DEFAULT_PASSWORD_LENGTH = 32
 RECORDER_NATS_VENUES: dict[str, str] = {
     "aster_recorder": "aster",
     "atlas_recorder": "atlas",
+    "arcus_recorder": "arcus",
     "based_recorder": "based",
     "binance_recorder": "binance",
     "bitget_recorder": "bitget",

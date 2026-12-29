@@ -231,6 +231,22 @@ pub fn venue_capabilities(venue: &str) -> VenueCapabilities {
             fills_report_fees: true,
             cancel_all: true,
         },
+        // Arcus accepts a cancel by client ID, but reports one that found no
+        // order without saying which it was for, so the adapter cancels by
+        // order ID, which it learns from the placement's answer. It sends no
+        // modify, though the venue has one. `cancelAllOrders` is documented to
+        // cost as much of the cancel allowance as 1,000 cancels, so it is not
+        // used. Fills report `fee`, negative for a rebate (docs.arcus.xyz).
+        "ARCUS" => VenueCapabilities {
+            client_order_ids: false,
+            modify: ModifySupport::Unsupported,
+            rejected_modify_keeps_parent: false,
+            modify_pipelining: ModifyPipelining::None,
+            requires_post_only: false,
+            min_notional_covers_ioc: true,
+            fills_report_fees: true,
+            cancel_all: false,
+        },
         // EdgeX V2 accepts client IDs, but the REST worker serializes writes:
         // cancels wait for the create ack. The SDK exposes contract cancel-all,
         // no replace, and fillFee on trades.
@@ -799,6 +815,16 @@ mod tests {
                 false,
                 true,
                 true,
+            ),
+            (
+                "ARCUS",
+                false,
+                ModifySupport::Unsupported,
+                false,
+                ModifyPipelining::None,
+                false,
+                true,
+                false,
             ),
             (
                 "EDGEX",

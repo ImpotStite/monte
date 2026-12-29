@@ -85,7 +85,7 @@ Key guarantees:
 | --- | --- | --- |
 | Shadow | `--shadow-live` | Never sent. A local client acknowledges them. |
 | Live simulation | `--live-sim` | Never sent. Executed locally against the live NATS order book by `MultiInstrumentOrderBookExchangeSimulator` with queue modeling (order-book price-time priority), latencies, and venue fees. |
-| Live | `--live` | Signed and sent to the venue `runtime.json` names: on chain (Phoenix Eternal as Solana transactions), over ATLAS's, HelloTrade's, Hyperliquid's, Kraken's, OKX's, Binance's, Bitget's, Bybit's, or QFEX's websocket, or over Based's, Coinbase's, EdgeX's, Extended's, Kalshi's, Lighter's, Polymarket's, or Travix's REST API. |
+| Live | `--live` | Signed and sent to the venue `runtime.json` names: on chain (Phoenix Eternal as Solana transactions), over Arcus's, ATLAS's, HelloTrade's, Hyperliquid's, Kraken's, OKX's, Binance's, Bitget's, Bybit's, or QFEX's websocket, or over Based's, Coinbase's, EdgeX's, Extended's, Kalshi's, Lighter's, Polymarket's, or Travix's REST API. |
 
 - All three live-stream modes share the runtime config, signal graph, actor
   logic, post-trade action records, and `VenueEventLoop::process_live_packet`
@@ -93,7 +93,7 @@ Key guarantees:
 - All start in `Stopped` unless `--initial-strategy-mode normal` is passed.
 - There is no per-venue flag: `--live` reads each venue's `type` from
   `runtime.json` (`Kuru2`, `Crystal`, `AftermathPerps`, `HelloTrade`, `Hyperliquid`,
-  `Kraken`, `Lighter`, `Atlas`, `Based`, `EdgeX`, `Extended`, `Okx`, `Binance`, `Bitget`, `Bybit`,
+  `Kraken`, `Lighter`, `Arcus`, `Atlas`, `Based`, `EdgeX`, `Extended`, `Okx`, `Binance`, `Bitget`, `Bybit`,
   `Coinbase`, `Phoenix`, `Polymarket`, `Ondo`, `Qfex`, or `Travix`). Retired KURU1 (`Kuru1` / `Kuru`) configs are refused.
 
 ## Shadow Mode
@@ -297,7 +297,7 @@ are uniform across venues:
 
 | Variable | Venues | Required | When unset |
 | --- | --- | --- | --- |
-| `STRATEGY_PRIVATE_KEY` | Kuru2, Crystal, Univ3, Univ4, Aftermath Perps, HelloTrade, Hyperliquid, Lighter, ATLAS, EdgeX, Extended, Kraken, Coinbase, Travix, Polymarket, Phoenix | Yes, or each venue's `private_key_env` (Phoenix takes a base58 or JSON-byte-array Solana key, or `keypair_path`; Aftermath Perps accepts Ed25519 or ML-DSA-65 `suiprivkey1...` / Base64 / 32-byte hex, plus optional `pq_private_key_env` for Hybrid multisig) | |
+| `STRATEGY_PRIVATE_KEY` | Kuru2, Crystal, Univ3, Univ4, Aftermath Perps, HelloTrade, Hyperliquid, Lighter, Arcus, ATLAS, EdgeX, Extended, Kraken, Coinbase, Travix, Polymarket, Phoenix | Yes, or each venue's `private_key_env` (Arcus takes an API key's Ed25519 private key in hex; Phoenix takes a base58 or JSON-byte-array Solana key, or `keypair_path`; Aftermath Perps accepts Ed25519 or ML-DSA-65 `suiprivkey1...` / Base64 / 32-byte hex, plus optional `pq_private_key_env` for Hybrid multisig) | |
 | `EDGEX_API_KEY`, `EDGEX_API_SECRET`, `EDGEX_PASSPHRASE` | [EdgeX](../venues/order-entry/edgex.md) | Yes, names configurable | Also requires the trading private key |
 | `EXTENDED_API_KEY` | Extended | Yes, or `api_key_env` | |
 | `POLYMARKET_API_KEY`, `POLYMARKET_API_SECRET`, `POLYMARKET_API_PASSPHRASE` | Polymarket | Yes, or `api_*_env` | |
@@ -452,7 +452,7 @@ balances, and you must pre-fund base tokens to be able to sell — so
 flat (zero-position) baseline, and any balance above or below it is your long
 or short position:
 
-- **Perps** (Aftermath Perps, HelloTrade, Hyperliquid perps, Kraken perps, Lighter, ATLAS, Based perps, EdgeX, Extended perps, OKX perps,
+- **Perps** (Aftermath Perps, HelloTrade, Hyperliquid perps, Kraken perps, Lighter, Arcus, ATLAS, Based perps, EdgeX, Extended perps, OKX perps,
   Binance perps, Bitget, Bybit linear, Travix): account position in the instrument.
 - **Spot & outcomes** (KURU2, Crystal, Kraken spot, Extended spot, OKX spot, Binance spot, Based spot, Bybit
   spot, Coinbase, Polymarket, Hyperliquid HIP-4 outcomes): account base balance minus `target_base_quantity` in `runtime.json`
@@ -537,7 +537,7 @@ In this example, KURU2 uses Relay so both venues can sign with
   account nonce and cannot share a key with each other. KURU2 via Relay signs
   intents on separate intent nonces, so it may share a key with one direct
   on-chain venue (but not another Relay venue). Aftermath Perps, HelloTrade, Hyperliquid,
-  Kraken, Lighter, ATLAS, EdgeX, Extended, Coinbase, Travix, and Polymarket never share keys. Validation checks `private_key_env`
+  Kraken, Lighter, Arcus, ATLAS, EdgeX, Extended, Coinbase, Travix, and Polymarket never share keys. Validation checks `private_key_env`
   names (default `STRATEGY_PRIVATE_KEY`), and startup checks resolved keys
   before locking. Put all keys in the strategy's single `secrets.env`.
 - **One account per Bitget venue:** before any venue is built, startup reads
