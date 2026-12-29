@@ -339,6 +339,19 @@ impl fmt::Display for ConnectionLost {
 
 impl std::error::Error for ConnectionLost {}
 
+/// A connection given up because the venue's message rate limit is used up, or
+/// would be by connecting. A new one waits [`RATE_LIMIT_DELAY`] first.
+#[derive(Debug)]
+pub(crate) struct RateLimited(pub(crate) String);
+
+impl fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RateLimited {}
+
 /// [`anyhow::bail!`] with a [`ConnectionLost`].
 macro_rules! bail_lost {
     ($($message:tt)*) => {
@@ -401,14 +414,16 @@ const DEFAULT_RECONNECT_LIMIT: u32 = 10;
 /// The wait before each reconnect in a row, the last repeating (a 25th of it
 /// in tests).
 const RECONNECT_DELAYS_MS: [u64; 6] = [250, 500, 1_000, 2_000, 5_000, 10_000];
+/// The least wait after [`RateLimited`]: limits count messages by the minute.
+const RATE_LIMIT_DELAY: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 60_000 });
 /// A connection that still carried market data this long after it opened was
 /// healthy: losing it starts the delays over.
 pub(crate) const HEALTHY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 /// Longest a reconnect may take to connect and subscribe.
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
 
-/// Whether a new connection may recover from `error`: a [`ConnectionLost`],
-/// or a websocket error unless the request is at fault (a bad URL, or a
+/// Whether a new connection may recover from `error`: a [`ConnectionLost`], a
+/// [`RateLimited`], or a websocket error unless the request is at fault (a bad URL, or a
 /// handshake refused with a 4xx status other than 408 or 429).
 fn is_lost(error: &anyhow::Error) -> bool {
     error
@@ -420,7 +435,7 @@ fn is_lost(error: &anyhow::Error) -> bool {
                 !status.is_client_error() || matches!(status.as_u16(), 408 | 429)
             }
             Some(_) => true,
-            None => cause.is::<ConnectionLost>(),
+            None => cause.is::<ConnectionLost>() || cause.is::<RateLimited>(),
         })
 }
 
@@ -514,7 +529,10 @@ impl Reconnects {
         }
         let step = (self.in_a_row as usize).min(RECONNECT_DELAYS_MS.len() - 1);
         let delay_ms = RECONNECT_DELAYS_MS[step];
-        let delay = Duration::from_millis(if cfg!(test) { delay_ms / 25 } else { delay_ms });
+        let mut delay = Duration::from_millis(if cfg!(test) { delay_ms / 25 } else { delay_ms });
+        if error.chain().any(|cause| cause.is::<RateLimited>()) {
+            delay = delay.max(RATE_LIMIT_DELAY);
+        }
         self.in_a_row += 1;
         let in_a_row = self.in_a_row;
         eprintln!("{error:#}; reconnecting in {delay:?} ({in_a_row}/{limit})");
@@ -912,6 +930,18 @@ mod tests {
             let (result, counts) = drive(Some(Duration::from_millis(200)), connects).await;
             assert!(result.is_ok() && counts == counted, "{result:?} {counts:?}");
         }
+    }
+
+    /// A rate limit frees up by the minute, so quick retries would only use it up.
+    #[test]
+    fn a_rate_limited_reconnect_waits_longer() {
+        let mut reconnects = Reconnects { limit: 2, in_a_row: 0 };
+        let limited = || anyhow::Error::new(RateLimited("too many messages".into()));
+        assert_eq!(reconnects.next_delay(limited(), false).unwrap(), RATE_LIMIT_DELAY);
+        let lost = ConnectionLost("closed".into()).into();
+        assert!(reconnects.next_delay(lost, false).unwrap() < RATE_LIMIT_DELAY);
+        let error = reconnects.next_delay(limited(), false).unwrap_err();
+        assert_eq!(error.to_string(), "gave up after 2 reconnects in a row");
     }
 
     #[tokio::test]

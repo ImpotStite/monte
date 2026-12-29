@@ -1,7 +1,7 @@
 //! Unit and end-to-end recorder tests for Arcus perpetual futures.
 //! All prices, sizes, timestamps, IDs and addresses below are invented.
 use super::*;
-use crate::recorder_websocket::RECONNECT_LIMIT_ENV;
+use crate::recorder_websocket::{RECONNECT_LIMIT_ENV, RateLimited};
 use crate::replay::HistoricalMarketDataReader;
 use crate::test_env::{
     Hangup, Pace, archived_rows, assert_gave_up, assert_live_replay_equivalence, batched_socket,
@@ -524,6 +524,89 @@ fn consecutive_gaps_stop_the_recorder() {
             assert!(error.to_string().contains("3 consecutive sequence gaps"), "{error:#}");
         },
     );
+}
+
+/// The rate limit covers the host, so exiting to be restarted at once would
+/// only use up more of it. The recorder clears its books, waits, and seeds them
+/// from a new connection.
+#[test]
+fn a_rate_limit_error_reconnects_after_a_wait() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let rest = runtime.block_on(serve_json(|_, _| (200, listed())));
+    let t = chrono::Utc::now().timestamp_micros();
+    let connection = |seq: i64, bid: &str| {
+        vec![
+            delta(t + seq, seq, json!([[bid, "1"]]), json!([])),
+            image(t + seq, seq, json!([[bid, "1"]]), json!([["90010", "1"]])),
+        ]
+    };
+    let mut limited = connection(10, "90000");
+    limited.push(json!({"type": "error", "message": "Message rate limit exceeded"}));
+    let socket = runtime.block_on(reconnecting_socket(
+        3,
+        Pace::Now,
+        vec![
+            (frames(limited), Hangup::Drop),
+            (frames(connection(50, "90005")), Hangup::Drop),
+        ],
+    ));
+    with_recorder_env(
+        "arcus_rate_limit",
+        &[json!({"market": "BTC-USD"})],
+        &[
+            ("ARCUS_REST_URL", Some(&rest)),
+            ("ARCUS_WS_URL", Some(&socket.url)),
+            (RECONNECT_LIMIT_ENV, Some("1")),
+        ],
+        |root| {
+            let started = std::time::Instant::now();
+            let result = run_until_done(&runtime, run_from_env);
+            assert!(started.elapsed() >= Duration::from_millis(500), "{:?}", started.elapsed());
+            assert_gave_up(result, &socket, 1, "Arcus websocket");
+            assert_eq!(
+                reconnect_books(&root.join("market_data/arcus/perp/events/BTC-USD")),
+                [
+                    "Snapshot [90000.0]",
+                    "Snapshot []",
+                    "Snapshot [90005.0]",
+                    "Snapshot []",
+                ]
+            );
+        },
+    );
+}
+
+/// Image requests past the message budget wait for room, in order. So does a
+/// reconnect, before it opens a socket.
+#[test]
+fn messages_stay_within_the_rate_limit() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let rest = runtime.block_on(serve_json(|_, _| (200, listed())));
+    let env = [("ARCUS_REST_URL", Some(rest.as_str()))];
+    with_recorder_env("arcus_budget", &[json!({"market": "BTC-USD"})], &env, |_| {
+        let schema = Box::leak(Box::new(apache_avro::Schema::parse_str(Arcus::AVRO_SCHEMA).unwrap()));
+        let initial = runtime.block_on(config()).unwrap();
+        let mut app = CategoryApp::<Arcus>::from_config(initial, schema).unwrap().remove(0);
+        runtime.block_on(async {
+            let send = async |app: &mut CategoryApp<Arcus>| {
+                let mut sent = Vec::new();
+                let sink = futures_util::sink::unfold(&mut sent, |sent: &mut Vec<_>, message| async {
+                    sent.push(message);
+                    Ok::<_, tokio_tungstenite::tungstenite::Error>(sent)
+                });
+                app.resubscribe_lost_books(&mut Box::pin(sink)).await.unwrap();
+                sent.len()
+            };
+            app.request_images((0..MESSAGES_PER_MINUTE + 5).map(|n| (format!("M{n}-USD"), true)));
+            assert_eq!(send(&mut app).await, MESSAGES_PER_MINUTE);
+            assert_eq!(send(&mut app).await, 0);
+            let error = app.connect().await.map(|_| ()).unwrap_err();
+            assert!(error.is::<RateLimited>(), "{error:#}");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(send(&mut app).await, 5);
+            assert_eq!(send(&mut app).await, 0);
+        });
+    });
 }
 
 #[test]

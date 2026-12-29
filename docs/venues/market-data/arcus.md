@@ -18,7 +18,7 @@ Live recording of the order book and public trades for Arcus perpetual futures: 
 | **Config hot-reload** | Yes for additions, checked every 60 s by default. Restart to remove markets. Removed markets count toward the 33-market limit until then, and additions that would pass it are refused |
 
 ::: warning Watch out
-- **The book is at most 100 levels a side.** The recorder keeps only levels it can vouch for, usually 80 to 100 a side. A level that leaves this window is sent as size 0, although its orders may still be resting on Arcus. Don't read a zero far from the best price as a cancel.
+- **The book is at most 100 levels a side.** The recorder keeps only levels it can vouch for, usually 25 to 100 a side. A level that leaves this window is sent as size 0, although its orders may still be resting on Arcus. Don't read a zero far from the best price as a cancel.
 - **Missed trades stay missed.** The recorder doesn't fetch trades it missed during an outage, and there is no backfill.
 - **Stock splits.** Arcus halts an equity market, multiplies sizes and divides prices, then reopens it. Nothing in the archive marks the change, so don't replay or trade across one. Arcus announces splits in `upcomingCorporateActions` on `GET /v1/markets`.
 - **Quiet equities.** Equity markets slow down outside US trading hours, so a long silence there can be normal. The recorder logs a market whose book hasn't changed for 60 s.
@@ -38,10 +38,10 @@ The minimum price step grows with the price. BTC moves in steps of 0.1 up to $50
 
 `l2OrderbookUpdates` sends each change to the best 100 levels on a side. It has two properties that a plain reader gets wrong:
 
-- **A level can enter the window unannounced.** Suppose the best bid is canceled. The 101st bid is now the 100th, but Arcus sends nothing about it. The recorder remembers how deep it knows each side, drops anything deeper, and fetches a fresh image when fewer than 80 levels are left.
+- **A level can enter the window unannounced.** Suppose the best bid is canceled. The 101st bid is now the 100th, but Arcus sends nothing about it. The recorder remembers how deep it knows each side, drops anything deeper, and fetches a fresh image when fewer than 25 levels are left.
 - **The first snapshot can be older than the first change.** The recorder ignores it. It holds changes until an `l2Orderbook` image covers the oldest of them, then applies them on top.
 
-`l2Orderbook` sends full images several times a second. The recorder subscribes only while it needs one, and checks each refill image against the levels it already holds.
+`l2Orderbook` sends full images several times a second. The recorder subscribes only while it needs one, and checks each refill image against the levels it already holds. Images stay on for at least 30 s, and until one has filled the book, so that a market whose levels keep trading away doesn't subscribe and unsubscribe every few seconds.
 
 Every change raises the market's `lastSequenceId` by exactly 1. Any other step means a message was lost, and [the book is cleared](#gaps-and-validity).
 
@@ -60,6 +60,7 @@ The trade and book channels race each other. Over 40 minutes of BTC, ETH, SOL an
 - **Seeding.** The Feed waits for a full image before using changes. See [Feed Validity](../../architecture/feed-validity.md).
 - **Sequence gap.** The recorder writes an empty book, fetches a new image and carries on. Three gaps in a row on a market stop it.
 - **`degraded` notice.** Arcus sends this when its own feed falls behind, and it often precedes one gap and a new image. Two markets did so in the first seconds of the test recording, and none in the 20 minutes after.
+- **Message rate limit.** Arcus allows 1,000 subscribe, unsubscribe and ping messages a minute per IP address. Each connection starts with three per market. The recorder keeps itself to 800: beyond that, image requests and reconnects wait. If Arcus still reports the limit, the recorder empties every book and reconnects after 60 s. Other clients on the same IP address share the limit.
 - **Connection loss.** Arcus closes connections after 24 hours. On any loss, the recorder empties every book and [reconnects in process](../../operations/recorder-setup/README.md#reconnects). It pings every 15 s.
 - **Live strategy health.** Only a book update can clear a stale hold, and only a full image can clear a gap. A trade does neither.
 
