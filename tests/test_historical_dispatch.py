@@ -115,6 +115,27 @@ class HistoricalDispatchTests(unittest.TestCase):
                 wrapped[6],
             )
 
+    def test_a_job_over_several_days_refuses_an_end_sampler(self) -> None:
+        self.assertEqual(len(self._plan([{"type": "EndSampler"}], days=1).shards), 1)
+        with self.assertRaisesRegex(ValueError, "does not support EndSampler"):
+            self._plan([{"type": "EndSampler"}], days=2)
+
+    def _plan(self, samplers: list[dict], days: int):
+        return build_signal_sampling_plan(
+            config=DispatchConfig.from_dict(
+                {"colo": "fal", "servers": [{"name": "s1", "market_data_root": "/data/market_data"}]}
+            ),
+            spec={
+                "samplers": samplers,
+                "signals": [],
+                "output_signals": [],
+                "feeds": [{"instrument": "KURU1.MONUSDC"}],
+                "start_ts": "2026-06-01T00:00:00Z",
+                "end_ts": f"2026-06-{days + 1:02d}T00:00:00Z",
+            },
+            allow_missing_manifests=True,
+        )
+
     def test_different_jobs_of_one_window_write_different_files(self) -> None:
         def output_path(lookback_seconds: int = 0, colo: str = "fal", **changes) -> str:
             config = DispatchConfig.from_dict(

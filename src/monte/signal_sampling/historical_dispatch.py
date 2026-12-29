@@ -205,9 +205,20 @@ def build_signal_sampling_plan(
         },
     )
 
+    day_ranges = split_by_utc_day(start_ns, end_ns)
+    # It fires once, at the end of the job, but each day would fire it.
+    if len(day_ranges) > 1 and any(
+        isinstance(sampler, dict) and sampler.get("type") == "EndSampler"
+        for sampler in spec.get("samplers") or ()
+    ):
+        raise ValueError(
+            "a job split by UTC day does not support EndSampler; "
+            "dispatch one day, or sample the range in one run"
+        )
+
     counts_by_server = {server.name: 0 for server in config.servers}
     shards: list[DispatchShard] = []
-    for shard_start, shard_end in split_by_utc_day(start_ns, end_ns):
+    for shard_start, shard_end in day_ranges:
         key = PartitionKey(
             exchange=exchange,
             instrument=market_instrument,
