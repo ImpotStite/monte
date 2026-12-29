@@ -462,7 +462,22 @@ impl ConnectionHealth {
 
     /// Note a frame the recorder just handled.
     pub(crate) fn note(&mut self, handled: Handled) {
-        self.healthy |= handled == Handled::MarketData && self.opened.elapsed() >= HEALTHY_AFTER;
+        self.note_lane(handled, &mut true, true);
+    }
+
+    /// Note a frame the recorder just handled on one of two connections it
+    /// loses together, which are healthy only once each is: `lane_healthy` is
+    /// this one's own health, `other_healthy` the other's (`true` if none).
+    pub(crate) fn note_lane(
+        &mut self,
+        handled: Handled,
+        lane_healthy: &mut bool,
+        other_healthy: bool,
+    ) {
+        if handled == Handled::MarketData && self.opened.elapsed() >= HEALTHY_AFTER {
+            *lane_healthy = true;
+            self.healthy |= other_healthy;
+        }
     }
 }
 

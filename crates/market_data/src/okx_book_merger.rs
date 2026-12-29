@@ -84,6 +84,10 @@ pub(crate) struct IncrementalBookSeq {
 }
 
 impl IncrementalBookSeq {
+    pub(crate) fn is_seeded(&self) -> bool {
+        self.seeded
+    }
+
     pub(crate) fn on_snapshot(&mut self, seq_id: Option<i64>) {
         self.seeded = true;
         self.last_seq = seq_id;

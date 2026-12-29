@@ -131,6 +131,13 @@ impl MergedBook {
         })
     }
 
+    /// Drop every depth, as on a lost connection: an empty `Snapshot` if the
+    /// merged book had started, else no change.
+    pub(super) fn invalidate_all(&mut self) -> MergedUpdate {
+        self.update_ids.fill(None);
+        self.inner.invalidate_all()
+    }
+
     pub(super) fn is_started(&self) -> bool {
         self.inner.is_started()
     }
