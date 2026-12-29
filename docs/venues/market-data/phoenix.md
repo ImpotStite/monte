@@ -39,6 +39,11 @@ definition is written into every segment's Avro `market_definition` header.
   `price`, `size`, `liquidity_source` (`fifo` or `spline`),
   `trade_sequence_number`, and `is_liquidation`. Multi-level spline sweeps
   report an average execution `price` that can fall between ticks.
+- **Engine book:** the Engine keeps every level it receives
+  (`caps_book_depth` is off) and does not subtract trades from the book. Trades
+  arrive first, but subtracting them made the best price worse on 12 of 15
+  markets; see
+  [Per-Venue Decisions](../../analysis/leading-trades.md#per-venue-decisions).
 - **[RPI trades](../../checklists/new-market-data-source.md#rpi-trades):** none in the
   venue's API docs on 2026-12-27.
 - **Causal Ordering & Clock:** Trades are ordered by

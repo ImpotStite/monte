@@ -30,7 +30,7 @@ The recorder resolves the native ID in `/v1/markets` under `perps.tradingPairs`.
 
 ### Book
 
-Each `depthBooksPerps` update replaces both sides. A level omitted from the next image disappears. Top of book alone cannot seed a depth walk.
+Each `depthBooksPerps` update replaces both sides. A level omitted from the next image disappears. Top of book alone cannot seed a depth walk. The Engine keeps only levels within 200 bps of the midpoint by default; see [How Much Book The Engine Keeps](../../concepts/market-data.md#how-much-book-the-engine-keeps).
 
 ### Trades and book alignment
 

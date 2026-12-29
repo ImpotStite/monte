@@ -134,25 +134,21 @@ trades relate in time:
 | | Coalesced level books (L2) | Order-by-order books (L3) | AMM pools (drawn levels) |
 | --- | --- | --- | --- |
 | **Data shape** | Aggregate size per price level | Individual orders with order IDs | Pool curve drawn as price levels |
-| **Book vs. trades** | Separate streams. A trade can arrive before the book update it caused. Pyth Pro publishes no trades; `PENDLELOB` pairs Socket.IO snapshots with optional on-chain `OrderFilledV2` fills | Atomic — fills carry the order change they caused | Atomic — swap level changes follow the trade in the same packet |
+| **Book vs. trades** | Separate streams. A trade can arrive before the book update it caused | Atomic — fills carry the order change they caused | Atomic — swap level changes follow the trade in the same packet |
 | **Cadence** | Fixed throttle (e.g. 10–500 ms) or per-change | Block time (on-chain) or event time (equity MBO) | Block time |
 | **Book repair** | [Adjust books for trades](#adjusting-books-for-trades) (where trades lead) | [Remove stale orders](#removing-stale-orders-in-order-by-order-sources) | Pool state rebuilt from chain events + minute snapshots |
-| **Venues** | ATLAS, Based, Binance, Bitget, Bybit, CDC, Coinbase, Databento (`MBP-1`, `CMBP-1`, `MBP-10`), Extended, Gate, Gum, HelloTrade, Hyperliquid, Kraken, KuCoin, Lighter, OKX, `PENDLELOB`, Polymarket, Pyth Pro, QFEX, Travix, Upbit | Aftermath Perps (`AFPERPS`), Crystal, KURU2, Databento MBO (`XNAS.DBMBO.*`, `ARCX.DBMBO.*`, `BATS.DBMBO.*`, `XNYS.DBMBO.*`, `EDGX.DBMBO.*`), and Kuru (`KURU1`, retired; archived data only) | `PENDLE`, `SLIPSTREAM`, `UNIV3`, `UNIV4` |
+| **Venues** | Most centralized exchanges, such as Binance and Coinbase | Aftermath Perps, Crystal, KURU2, and Databento `MBO` | PENDLE, SLIPSTREAM, UNIV3, UNIV4 |
 
-Three venue quirks worth knowing up front:
+Two differences between level venues are worth knowing up front:
 
-- **Snapshot streams vs. diff streams:** some level venues send a full top-N
-  or full limit-book image on every message (Gum, Hyperliquid `l2`, Upbit,
-  HelloTrade, `PENDLELOB`, QFEX, non-MBO Databento, Pyth Pro); others send one
-  initial snapshot followed by `(side, price, new_size)` deltas where `0`
-  removes the level (Coinbase, OKX, Lighter, Binance diff-depth, etc.).
-- **Hyperliquid is a hybrid:** its `l2` stream refreshes 20 levels per side
-  every ~540 ms (materialized into `L2Book` rows; legacy `l2Book` before
-  2026-12-09 refreshed every ~5.4 s), while its `bbo` stream updates the top of
-  book on every block that changes it.
-- **Unbookable prints are dropped:** some venues emit trade records that never
-  matched on the book (such as zero-price prints). The normalizer drops them so
-  replay and live agree; see
+- **Full images vs. changes:** some venues send their whole visible book in
+  every message. Others send it once, then only the levels that changed. This
+  decides how soon a new listener has a complete book; see
+  [When a whole book arrives](../architecture/venue-book-messages.md#when-a-whole-book-arrives)
+  for each venue's group.
+- **Trades that never touched the book:** some venues also report trades that
+  did not match on it, such as records with a zero price. `monte` drops them, in
+  replay and live alike; see
   [Trades](../architecture/venue-book-messages.md#trades).
 
 For every venue's exact channels, cadence, and backfill support, see
@@ -198,12 +194,22 @@ To keep the Engine fast, deep level feeds drop levels outside
 raise it if a depth Signal like `PriceForNotional` walks further; a config whose
 Signal reads deeper than its feed keeps fails to load):
 
-| Depth handling | Venues | Why |
-| --- | --- | --- |
-| **Capped at `max_book_depth_bps`** (default 200 bps; never trims if ≤20 levels, one-sided, or crossed) | ATLAS, Based, Binance, Bitget, Bybit, CDC, Coinbase, EdgeX, Extended, Gate, Kraken, Kraken Futures, KuCoin, Lighter, OKX, Ondo, Travix, `SLIPSTREAM`, `UNIV3`, `UNIV4` | Deep level streams and drawn AMM books can carry hundreds to thousands of distant levels. |
-| **Not capped (waits for a book image)** | Aster, Bullet, Gum, HelloTrade, Hyperliquid, Kalshi, `PENDLE`, `PENDLELOB`, Phoenix, Polymarket, QFEX, Upbit | Most books are already shallow or bounded in price range (e.g. Polymarket `[0, 1]`, Pendle `PT`/`YT` in `(0, 1)` where bps capping would truncate low-priced `YT` books). [Aster](../venues/market-data/aster.md) is deep, but a trimmed level could come back inside the cap without an update to restore it. |
-| **Not capped (order-by-order)** | `AFPERPS`, Crystal, KURU2, Databento MBO, Kuru (retired) | Every level holds individual order IDs needed for queue-accurate simulation; waits for a snapshot. |
-| **Not capped (no snapshot wait)** | Non-MBO Databento (`MBP-1`, `CMBP-1`, `MBP-10`), Pyth Pro | Resolve to `SourceExchange::Other`; every message is already a fresh top-of-book or shallow image, and trades are not applied to the book. |
+A book is never cut to fewer than 20 levels a side, and one-sided or crossed
+books are left alone.
+
+**These books are not trimmed,** because they are short, bounded in price, or
+need every order:
+
+| Not trimmed | Why |
+| --- | --- |
+| Order-by-order venues | Later updates refer to individual orders, which trimming would have dropped |
+| [Bullet](../venues/market-data/bullet.md), [Databento](../venues/market-data/databento.md), [Gum](../venues/market-data/gum.md), [HelloTrade](../venues/market-data/hellotrade.md), [Hyperliquid](../venues/market-data/hyperliquid.md), [Pyth Pro](../venues/market-data/pyth.md), [QFEX](../venues/market-data/qfex.md), [Upbit](../venues/market-data/upbit.md) | The feed carries 100 levels a side or fewer |
+| [Kalshi](../venues/market-data/kalshi.md), [PENDLE](../venues/market-data/pendle.md), [Pendle LOB](../venues/market-data/pendle-lob.md), [Polymarket](../venues/market-data/polymarket.md) | Many of their markets are priced between 0 and 1. Near 0, 2% is so small a range that it would remove most of the book |
+| [Phoenix](../venues/market-data/phoenix.md) | The venue already leaves out levels far from the market |
+| [Aster](../venues/market-data/aster.md) | A trimmed level could come back into range without an update to restore it |
+
+Every other venue's book is trimmed, including pools drawn as levels (UNIV3,
+UNIV4 and SLIPSTREAM). `SourceExchange::caps_book_depth` holds the setting.
 
 See [How far a book reaches](../architecture/venue-book-messages.md#how-far-a-book-reaches)
 for per-venue measurements.
@@ -230,15 +236,15 @@ stateDiagram-v2
     Valid --> Crossed: best_bid > best_ask
     Crossed --> Valid: update uncrosses book
     Valid --> Gapped: live publisher_sequence skips
-    Gapped --> Valid: 10s hold expires
+    Gapped --> Valid: 10s hold, then a book update
 ```
 
 | Case | Applies to | Becomes invalid when | Becomes valid when | Open orders |
 | --- | --- | --- | --- | --- |
-| **Not yet seeded** | Live and replay | At startup (connecting mid-stream to diffs misses already-resting orders) | A snapshot arrives — or 30 level updates on venues that only snapshot on subscribe (ATLAS, Bybit, Coinbase, Lighter, OKX) | None yet |
+| **Not yet seeded** | Live and replay | At startup (connecting mid-stream to diffs misses already-resting orders) | A snapshot arrives, or 30 level updates on [venues that seed that way](../architecture/market-data-feeds.md#how-each-venue-seeds) | None yet |
 | **Stale** | Late data: live only. Silence: live and simulation | Data arrives >30 s old, or nothing arrives for 30 s (90 s on-chain, where quiet markets emit 1-minute snapshots) | Data arrives <2 s old (prevents trading while draining a backlog) | Canceled |
 | **Crossed** | Live and replay | `best_bid > best_ask` (impossible on a real venue; means local state missed a removal) | An update uncrosses it | Canceled |
-| **Gapped** | Live only | NATS envelope `publisher_sequence` skips (messages were dropped in transit) | 10 s later | Canceled |
+| **Gapped** | Live only | NATS envelope `publisher_sequence` skips (messages were dropped in transit) | At least 10 s have passed and a book update arrives. Some venues need a full book | Canceled |
 
 Recovery details, where validity shows up in logs and LiveViewer, and known
 edge cases are in [Feed Validity](../architecture/feed-validity.md).
@@ -283,25 +289,35 @@ trade callback:
    the venue's next real book message arrives, it overwrites the level as the
    source of truth.
 
-**Where it applies (`SourceExchange::trades_lead_the_book`):**
+**Where it applies.** It is on only where recorded data showed that most trades
+arrive before the matching book update:
 
-| Applies | Venues | Why |
-| --- | --- | --- |
-| **On** | Bullet, Bybit, CDC, EdgeX, HelloTrade, Kraken, OKX, Ondo Perps, QFEX | Measured over recorded data: most trades arrive before the matching book reduction. |
-| **Sequence-gated** | ATLAS | `trades_lead_the_book_by_sequence`: applies a trade only when its `core:<seq>:<idx>` sequence exceeds the book's `updateId` and its venue timestamp exceeds the book's latest venue timestamp, cleaning leading trades without double-subtracting book-first or `bbo`-first fills. |
-| **Off** | Aster, Based, Binance, Bitget, Coinbase, Extended, Gate, Gum, Hyperliquid, Kalshi, Kraken Futures, KuCoin, Lighter, Pendle LOB, Phoenix, Polymarket, Travix, Upbit | The book often shows a trade first (e.g. Binance, Gum, Lighter, Polymarket), or trades lead but subtracting them made the best bid or ask worse on most markets (Aster, Phoenix), or the order is mixed or not yet measured. Coinbase trades have led since the recorder switched to a faster trade channel, but its setting is still off; see [Coinbase](../analysis/leading-trades.md#coinbase). |
-| **Off** | Pyth Pro | Resolves to `SourceExchange::Other`, and publishes no trades. |
-| **Off** | Databento | Non-MBO (`Other`) and MBO (`DatabentoMbo`) do not apply trades to the book. |
-| **Not needed** | `AFPERPS`, Crystal, KURU2, Kuru (retired) | Order-by-order updates already carry the book change with each fill. |
-| **Not needed** | `PENDLE`, `SLIPSTREAM`, `UNIV3`, `UNIV4` | Each swap's level changes follow its trade in the same packet. |
+| Setting | Venues |
+| --- | --- |
+| **On** | [Bullet](../venues/market-data/bullet.md), [Bybit](../venues/market-data/bybit.md), [CDC](../venues/market-data/cdc.md), [EdgeX](../venues/market-data/edgex.md), [HelloTrade](../venues/market-data/hellotrade.md), [Kraken](../venues/market-data/kraken.md) (spot), [OKX](../venues/market-data/okx.md), [Ondo Perps](../venues/market-data/ondo.md), [QFEX](../venues/market-data/qfex.md) |
+| **On, trade by trade** | [ATLAS](../venues/market-data/atlas.md). Its trades and book updates share sequence numbers, so the Engine applies a trade only if the book does not show it yet |
+| **Off** | Every other venue |
 
-Timing measurements per venue are in
-[Handling Leading Trades](../analysis/leading-trades.md).
+It is off elsewhere for one of these reasons:
+
+- **The book often shows the trade first,** as on Binance. Applying the trade
+  would remove the same liquidity twice.
+- **It made the book worse when tested,** as on Aster and Phoenix, or the timing
+  is mixed or not measured yet.
+- **Not switched on yet.** Coinbase trades have usually come first since the
+  recorder moved to a faster trade channel, and tests favored applying them. See
+  [Coinbase](../analysis/leading-trades.md#coinbase).
+- **It is not needed.** On order-by-order venues and pools, a fill and its book
+  change arrive together.
+
+You can change it for one instrument with
+[`trades_lead_the_book`](strategies/config.md#trades_lead_the_book). The reason
+for each venue's setting is in
+[Per-Venue Decisions](../analysis/leading-trades.md#per-venue-decisions).
 
 ## Removing Stale Orders in Order-by-Order Sources
 
-**The event-sourcing problem.** Order-by-order venues (`AFPERPS`, Crystal,
-KURU2, Databento MBO, retired Kuru) rebuild the book from incremental
+**The event-sourcing problem.** Order-by-order venues rebuild the book from incremental
 order events. Because the venue never resends its full book, a single missed
 cancel (from a dropped message or parser edge case) would leave a **phantom
 order** resting on the book forever.
