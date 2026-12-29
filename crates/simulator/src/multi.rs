@@ -193,12 +193,18 @@ impl MultiInstrumentOrderBookExchangeSimulator {
     }
 
     /// Advance every simulator to `timestamp` and apply any updates in `packet`
-    /// targeting a simulated instrument, restamped onto `timestamp`.
+    /// targeting a simulated instrument, restamped onto `timestamp`. The receive
+    /// time stays in the header, for the simulator to tell which trades a
+    /// reconnect recovered.
     pub fn on_market_data_packet_at(&mut self, packet: &MarketDataPacket, timestamp: Timestamp) {
         self.advance_to(timestamp);
         for update in packet.updates() {
             if let Some(simulator) = self.simulators.get_mut(update.instrument()) {
                 let mut restamped = update.clone();
+                restamped
+                    .header
+                    .source_received_timestamp_ns
+                    .get_or_insert(update.timestamp());
                 restamped.set_timestamp(timestamp);
                 simulator.on_market_data_update(&restamped);
             }

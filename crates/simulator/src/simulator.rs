@@ -946,9 +946,32 @@ impl OrderBookExchangeSimulator {
 
     pub fn on_market_data_update(&mut self, update: &MarketDataUpdate) {
         self.advance_to(update.timestamp());
-        if update.instrument() != &self.instrument {
+        if update.instrument() != &self.instrument || self.missed_before_reseed(update) {
             return;
         }
+        self.apply_market_data_update(update);
+        let received = update.header.source_received_timestamp_ns;
+        self.level_book
+            .note_reseed(received.unwrap_or(update.timestamp()));
+    }
+
+    /// Whether `update` is a trade missed while the book was lost, which a
+    /// recorder can get from the venue on reconnecting. It must fill nothing:
+    /// our orders may be newer than it, and the new book already reflects it.
+    /// Pendle's block times trail its receive times too far to tell.
+    fn missed_before_reseed(&self, update: &MarketDataUpdate) -> bool {
+        let MarketDataUpdatePayload::PublicTrade(trade) = &update.payload else {
+            return false;
+        };
+        let resting_side = opposite_side(trade.trade_update().side);
+        matches!(self.queue_model, QueueModel::Levels(_))
+            && update
+                .header
+                .venue_timestamp_ns
+                .is_some_and(|at| self.level_book.predates_reseed(resting_side, at))
+    }
+
+    fn apply_market_data_update(&mut self, update: &MarketDataUpdate) {
         let batch = self.level_book.feed().matching.batch(update);
         if let Some(snapshot) = update.as_book_snapshot() {
             if (batch.is_some()
@@ -959,7 +982,7 @@ impl OrderBookExchangeSimulator {
             {
                 self.apply_level_image(snapshot, origin, update.header.curve_timestamp_ns, batch);
             } else {
-                self.on_book_snapshot(snapshot);
+                self.apply_book_snapshot(snapshot);
             }
             return;
         }
@@ -1027,7 +1050,17 @@ impl OrderBookExchangeSimulator {
         }
     }
 
+    /// Apply a snapshot received at its own timestamp. One that was restamped
+    /// must go through [`Self::on_market_data_update`], whose header keeps when
+    /// it was received.
     pub fn on_book_snapshot(&mut self, snapshot: &BookSnapshot) {
+        self.apply_book_snapshot(snapshot);
+        if snapshot.instrument == self.instrument {
+            self.level_book.note_reseed(snapshot.timestamp);
+        }
+    }
+
+    fn apply_book_snapshot(&mut self, snapshot: &BookSnapshot) {
         if snapshot.instrument != self.instrument {
             return;
         }
