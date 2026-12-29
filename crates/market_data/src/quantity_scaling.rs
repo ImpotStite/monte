@@ -114,6 +114,7 @@ pub(crate) fn scale_update(update: &mut MarketDataUpdate, multiplier: f64) {
             | PublicTradeUpdate::Coinbase(_)
             | PublicTradeUpdate::Hyperliquid(_)
             | PublicTradeUpdate::Gum(_)
+            | PublicTradeUpdate::Bulk(_)
             | PublicTradeUpdate::Lighter(_)),
         ) => {
             trade.trade_update_mut().size *= multiplier;

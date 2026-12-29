@@ -279,6 +279,12 @@ impl MergedBook {
         Ok(self.merge(true, index, [Vec::new(), Vec::new()]))
     }
 
+    /// The sequence last applied to `depth`, or `None` while it is unsynced.
+    pub(crate) fn depth_seq(&self, depth: u16) -> Option<i64> {
+        let book = self.books.iter().find(|b| b.depth == depth)?;
+        book.seq.filter(|_| book.synced)
+    }
+
     /// Check sequence continuity `(first_seq, last_seq)` for an incremental
     /// depth (KuCoin `O`/`C`, Gate `U`/`u`).
     pub(crate) fn check_sequence(

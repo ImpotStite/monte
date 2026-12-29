@@ -187,6 +187,8 @@ impl QueueModel {
             // 100 ms conflated @depth100 update), and 0 ms minimizes mismatches.
             // See level-venue-measurements.md.
             SourceExchange::Bullet => levels(false, 0),
+            // BULK is market data only: its ~25 ms taker delay and rebates are not modelled.
+            SourceExchange::Bulk => None,
             // Gum's image leads the print it shows by a few milliseconds. The
             // lead needs a longer recording before a queue model relies on it.
             SourceExchange::Gum => None,

@@ -140,6 +140,8 @@ itself each minute, so it has no venue time.
 | **Binance** perp — trades (`trade`) | `receivedTimestampNs` | `T` (trade execution time) | `E` (event/send time) |
 | **Bitget** — book (`books50` / `books`) | `receivedTimestampNs` | `data[].ts` (ms; minute images use write time) | Envelope `ts` (ms; `null` on minute images) |
 | **Bitget** — trades (`publicTrade`) | `receivedTimestampNs` | `data[].T` (trade fill time, ms) | Envelope `ts` (ms) |
+| **BULK** — book (`l2Delta`) | `receivedTimestampNs` | `data.book.timestamp` (ns; minute images use write time) | Not archived |
+| **BULK** — trades (`trades`) | `receivedTimestampNs` | `data.trades[].time` (ms → ns) | Not archived |
 | **Bybit** — book (`orderbook`) | `receivedTimestampNs` | `cts` (matching-engine time; falls back to `ts`; minute images use write time) | Not archived |
 | **Bybit** — trades (`publicTrade`) | `receivedTimestampNs` | `T` (trade fill time) | Not archived |
 | **Coinbase** — book (`level2`) | `receivedTimestampNs` | Envelope `timestamp` on snapshots; max level `event_time` on updates | Not archived |

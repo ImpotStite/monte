@@ -413,6 +413,7 @@ fn recorded(market_data_root: &Path, instrument: &str) -> Result<Option<Recorded
         "BYBIT" if monte_core::is_perp_symbol(symbol) => ("bybit/linear/events", bybit_rules),
         "BYBIT" => ("bybit/spot/events", bybit_rules),
         "COINBASE" => ("coinbase/events", coinbase_rules),
+        "BULK" => ("bulk/perp/events", quantity_step_rules),
         "ONDO" => ("ondo/perp/events", quantity_step_rules),
         "BULLET" => ("bullet/perp/events", quantity_step_rules),
         "GUM" => ("gum/perp/events", quantity_step_rules),

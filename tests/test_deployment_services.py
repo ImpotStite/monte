@@ -677,6 +677,7 @@ class DeploymentServicesTests(unittest.TestCase):
             ("arcus_recorder", {"market": "BTC-USD"}, {"market": ""}),
             ("bullet_recorder", {"symbol": "BTC-USD"}, {"symbol": ""}),
             ("gum_recorder", {"symbol": "BTC"}, {"symbol": ""}),
+            ("bulk_recorder", {"symbol": "BTC-USD"}, {"symbol": ""}),
             ("qfex_recorder", {"symbol": "AAPL-USD"}, {"symbol": ""}),
             ("phoenix_recorder", {"symbol": "SOL"}, {"symbol": ""}),
             ("kalshi_recorder", {"category": "event", "ticker": "KXBTC-26DEC31-T100000"}, {"category": "event", "ticker": ""}),

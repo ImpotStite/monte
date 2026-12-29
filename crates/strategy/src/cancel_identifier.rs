@@ -13,6 +13,7 @@ pub fn cancel_identifier_for_exchange(exchange: &SourceExchange) -> CancelOrderI
     let venue = match exchange {
         SourceExchange::AftermathPerps => "AFPERPS",
         SourceExchange::Aster => "ASTER",
+        SourceExchange::Bulk => "BULK",
         SourceExchange::Atlas => "ATLAS",
         SourceExchange::Based => "BASED",
         SourceExchange::Binance => "BINANCE",

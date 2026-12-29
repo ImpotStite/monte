@@ -365,12 +365,14 @@ async fn serve_socket(scripted: usize, reads: usize, messages: Vec<JsonValue>) -
 
 /// How a [`reconnecting_socket`] connection ends: a Close frame `Away` (as
 /// Binance, Bitget and Gate send), or `Normal` "Expired" (as Hyperliquid's),
-/// or a drop with no closing handshake, as a reset is.
+/// or a drop with no closing handshake, as a reset is, or `Silence`: it stays
+/// open and sends nothing until the recorder gives it up.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Hangup {
     Away,
     Expired,
     Drop,
+    Silence,
 }
 
 /// When a [`reconnecting_socket`] connection sends and hangs up: at once,
@@ -432,7 +434,7 @@ pub(crate) async fn reconnecting_socket(
                 let close = match hangup {
                     Hangup::Away => Some((CloseCode::Away, "".into())),
                     Hangup::Expired => Some((CloseCode::Normal, "Expired".into())),
-                    Hangup::Drop => None,
+                    Hangup::Drop | Hangup::Silence => None,
                 };
                 if let Some((code, reason)) = close {
                     let frame = CloseFrame { code, reason };
@@ -440,7 +442,11 @@ pub(crate) async fn reconnecting_socket(
                 }
                 // Let the recorder read all of it before a drop ends the stream.
                 let drain = async { while socket.next().await.is_some() {} };
-                let _ = tokio::time::timeout(Duration::from_millis(100), drain).await;
+                let wait = match hangup {
+                    Hangup::Silence => Duration::from_secs(10),
+                    _ => Duration::from_millis(100),
+                };
+                let _ = tokio::time::timeout(wait, drain).await;
             });
         }
     });
@@ -507,12 +513,14 @@ pub(crate) async fn reconnecting_lanes(
             let close = match session.hangup {
                 Hangup::Away => Some((CloseCode::Away, "".into())),
                 Hangup::Expired => Some((CloseCode::Normal, "Expired".into())),
-                Hangup::Drop => None,
+                Hangup::Drop | Hangup::Silence => None,
             };
             if let Some((code, reason)) = close {
                 let _ = lost.send(Message::Close(Some(CloseFrame { code, reason }))).await;
             }
-            drop(lost);
+            if !matches!(session.hangup, Hangup::Silence) {
+                drop(lost);
+            }
             let dropped = async { while let Some(Ok(_)) = kept.next().await {} };
             tokio::time::timeout(Duration::from_secs(5), dropped)
                 .await

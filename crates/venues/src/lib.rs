@@ -8,6 +8,7 @@ pub mod binance;
 mod binance_compat;
 pub mod bitget;
 pub mod bullet;
+pub mod bulk;
 pub mod bybit;
 pub mod cdc;
 pub mod clmm;

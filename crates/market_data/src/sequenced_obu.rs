@@ -297,6 +297,10 @@ pub(crate) trait SequencedObuVenue: Send + Sync + 'static {
     /// Whether book messages carry a sequence number to archive. Only a venue
     /// with [`Self::IMAGES_ONLY`] can do without one: diffs need it to chain.
     const BOOK_HAS_SEQUENCE: bool = true;
+    /// The venue numbers book messages only by time, which could repeat or step
+    /// back. Apply such a delta in arrival order, as `last sequence + 1`,
+    /// instead of dropping it as stale.
+    const BOOK_SEQUENCE_IS_TIME: bool = false;
     /// Change-only streams may legitimately go quiet. Alert once per quiet spell.
     const BOOK_SILENCE_WARNING: Option<Duration> = None;
     /// Only apply the initial lookback to venues that can send historical prints.
@@ -828,7 +832,7 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
 
     pub(crate) fn handle_obu(
         &mut self,
-        obu: ObuUpdate,
+        mut obu: ObuUpdate,
         received_timestamp_ns: i64,
         age_ms: Option<i64>,
     ) -> Result<()> {
@@ -875,6 +879,7 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
             );
         }
         if obu.full {
+            market.sequence_adjusted = false;
             let merged = market.book.apply_incremental_snapshot(
                 obu.depth,
                 obu.last_seq,
@@ -895,6 +900,24 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
         }
         if !market.book.is_depth_synced(obu.depth) {
             return Ok(());
+        }
+        if V::BOOK_SEQUENCE_IS_TIME
+            && let Some(prev) = market.book.depth_seq(obu.depth)
+        {
+            let repeated = obu.last_seq <= prev;
+            // Once per run: a clock that steps back affects every delta until
+            // it catches up.
+            if repeated && !market.sequence_adjusted {
+                eprintln!(
+                    "{} {} {} book timestamp {} is not after sequence {prev}; applying in arrival order",
+                    V::LABEL,
+                    self.category,
+                    obu.pair,
+                    obu.last_seq
+                );
+            }
+            market.sequence_adjusted = repeated;
+            obu.last_seq = obu.last_seq.max(prev.saturating_add(1));
         }
         let seq_check = if V::CHECK_PREV_SEQUENCE {
             match market
@@ -1171,7 +1194,7 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
         recorder_output::flush_all(&mut self.markets, |m| (&mut m.live, &mut m.writer))
     }
 
-    fn close_writers(&mut self) -> Result<()> {
+    pub(crate) fn close_writers(&mut self) -> Result<()> {
         recorder_output::close(self.markets.values_mut().map(|m| &mut m.writer))
     }
 }
@@ -1253,6 +1276,8 @@ struct MarketRuntime {
     config: MarketConfig,
     book: MergedBook,
     consecutive_gaps: u32,
+    /// Whether the last delta's sequence was raised to follow its predecessor.
+    sequence_adjusted: bool,
     next_image_ns: Option<i64>,
     image_clock: ImageClock,
     last_trade_batch: Option<i64>,
@@ -1319,6 +1344,7 @@ impl MarketRuntime {
             config,
             book: MergedBook::new(depth_specs),
             consecutive_gaps: 0,
+            sequence_adjusted: false,
             next_image_ns: None,
             image_clock: ImageClock::new(live.instrument_id()),
             last_trade_batch: None,

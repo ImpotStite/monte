@@ -968,6 +968,21 @@ mod tests {
             ),
         ));
         cases.push((
+            "bulk",
+            "BTCUSDCP",
+            MarketDataUpdate::public_trade_update(
+                "BULK.BTCUSDCP",
+                monte_feed::PublicTradeUpdate::Bulk(monte_feed::BulkTradeUpdate {
+                    trade_update: trade(Side::Buy, 85000.0, 0.05),
+                    maker: "makerKey".into(),
+                    taker: "takerKey".into(),
+                    maker_fee: 0.01,
+                    taker_fee: -0.05,
+                    reason_code: 0,
+                }),
+            ),
+        ));
+        cases.push((
             "lighter",
             "MONUSDCP",
             MarketDataUpdate::public_trade_update(

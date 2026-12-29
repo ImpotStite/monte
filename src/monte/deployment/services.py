@@ -380,6 +380,7 @@ def validate_deployment(
             "arcus_recorder": "ARCUS",
             "aster_recorder": "ASTER",
             "bullet_recorder": "BULLET",
+            "bulk_recorder": "BULK",
             "gum_recorder": "GUM",
             "pendle_lob_recorder": "PENDLELOB",
             "kraken_futures_recorder": "KRAKEN",

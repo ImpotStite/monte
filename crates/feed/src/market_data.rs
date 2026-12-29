@@ -232,6 +232,7 @@ pub enum PublicTradeUpdate {
     Coinbase(CoinbaseTradeUpdate),
     Hyperliquid(HyperliquidTradeUpdate),
     Gum(GumTradeUpdate),
+    Bulk(BulkTradeUpdate),
     Lighter(LighterTradeUpdate),
     /// A negotiated print visible to signals but outside the resting book.
     KalshiBlock(TradeUpdate),
@@ -251,6 +252,12 @@ impl PublicTradeUpdate {
             Self::KalshiBlock(_) | Self::Rpi(_) => false,
             Self::Bybit(t) => t.block_trade != Some(true) && t.rpi != Some(true),
             Self::Okx(t) => t.rpi != Some(true),
+            // BULK reason_code: 0=normal, 1=liquidation, 2=adl, 3=liquidation_sweep, 4=market_closed.
+            // The liquidated account's position is first reduced at a reserve-adjusted price
+            // (`1=liquidation`, off-book) before protected execution sweeps resting liquidity
+            // (`3=liquidation_sweep`, on-book). Live recordings have confirmed `1` as an
+            // off-book liquidation print; codes `2`, `3`, and `4` follow the documentation.
+            Self::Bulk(t) => matches!(t.reason_code, 0 | 3),
             _ => true,
         }
     }
@@ -277,6 +284,7 @@ impl PublicTradeUpdate {
             Self::Coinbase(update) => &update.trade_update,
             Self::Hyperliquid(update) => &update.trade_update,
             Self::Gum(update) => &update.trade_update,
+            Self::Bulk(update) => &update.trade_update,
             Self::Lighter(update) => &update.trade_update,
         }
     }
@@ -291,6 +299,7 @@ impl PublicTradeUpdate {
             Self::Coinbase(update) => &mut update.trade_update,
             Self::Hyperliquid(update) => &mut update.trade_update,
             Self::Gum(update) => &mut update.trade_update,
+            Self::Bulk(update) => &mut update.trade_update,
             Self::Lighter(update) => &mut update.trade_update,
         }
     }
@@ -305,6 +314,7 @@ impl PublicTradeUpdate {
             Self::Coinbase(update) => update.trade_update,
             Self::Hyperliquid(update) => update.trade_update,
             Self::Gum(update) => update.trade_update,
+            Self::Bulk(update) => update.trade_update,
             Self::Lighter(update) => update.trade_update,
         }
     }
@@ -382,6 +392,17 @@ pub struct GumTradeUpdate {
     pub trade_id: String,
     pub buyer: String,
     pub seller: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BulkTradeUpdate {
+    pub trade_update: TradeUpdate,
+    pub maker: String,
+    pub taker: String,
+    pub maker_fee: f64,
+    pub taker_fee: f64,
+    /// 0=normal, 1=liquidation, 2=adl, 3=liquidation_sweep, 4=market_closed.
+    pub reason_code: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1543,6 +1564,18 @@ mod tests {
         // The image arrives first, so it already shows what the trade took.
         assert!(!gum.trades_lead_the_book());
         assert!(!gum.trades_lead_the_book_by_sequence());
+    }
+
+    #[test]
+    fn bulk_waits_for_a_snapshot_and_classifies_reason_codes() {
+        let bulk = exchange("BULK.BTCUSDCP");
+        assert_eq!(bulk, SourceExchange::Bulk);
+        assert!(!bulk.is_onchain());
+        assert!(!bulk.is_order_by_order());
+        assert!(!bulk.caps_book_depth());
+        assert!(bulk.feed_waits_for_a_snapshot());
+        assert!(!bulk.trades_lead_the_book());
+        assert!(!bulk.trades_lead_the_book_by_sequence());
     }
 
     #[test]

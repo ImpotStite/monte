@@ -18,6 +18,7 @@ pub mod based;
 pub mod binance;
 pub mod bitget;
 pub mod bullet;
+pub mod bulk;
 pub mod bybit;
 pub mod cdc;
 pub mod clickhouse;
