@@ -258,6 +258,24 @@ impl Market {
         Ok(rows)
     }
 
+    async fn binance_interval(&self, http: &Client) -> Result<Option<u64>> {
+        let url = format!("{}/fapi/v1/fundingInfo", binance::DEFAULT_USDM_REST_URL);
+        self.parse_binance_interval(&history::fetch(http.get(url)).await?)
+    }
+
+    /// The funding interval in hours, or `None` for a market Binance leaves out.
+    fn parse_binance_interval(&self, data: &Value) -> Result<Option<u64>> {
+        let list = data.as_array().context("invalid Binance funding info")?;
+        let Some(info) = list.iter().find(|info| info["symbol"] == self.native) else {
+            return Ok(None);
+        };
+        let hours = info["fundingIntervalHours"]
+            .as_u64()
+            .filter(|hours| (1..=24).contains(hours))
+            .context("invalid Binance funding interval")?;
+        Ok(Some(hours))
+    }
+
     async fn bounded_history(&self, http: &Client, from: u64, to: u64) -> Result<Vec<Settlement>> {
         let mut start = from / MS;
         // Binance reused PUMPUSDT. Earlier rows belong to PumpBTC. The
@@ -373,7 +391,13 @@ fn next_kalshi_settlement(last_ns: u64, hours: u64) -> Result<u64> {
 // Binance's history is taken as complete. It adds hourly settlements before a
 // stock's dividend and occasionally skips a regular one, so an unusual interval
 // does not mean a row is missing. Only withhold days it may still be publishing.
-fn binance_uncovered_days(rows: &[Settlement], start: u64, end: u64) -> Result<BTreeSet<u64>> {
+// `published_hours` is the interval Binance lists for the market now.
+fn binance_uncovered_days(
+    rows: &[Settlement],
+    start: u64,
+    end: u64,
+    published_hours: Option<u64>,
+) -> Result<BTreeSet<u64>> {
     let first = rows.first().context("no funding settlements returned")?;
     ensure!(
         first.timestamp_ns < start + DAY,
@@ -404,7 +428,12 @@ fn binance_uncovered_days(rows: &[Settlement], start: u64, end: u64) -> Result<B
         }
         last = row;
     }
-    let step = step.unwrap_or(8);
+    // A market that slows from hourly to 8 h owes nothing until the next 8 h
+    // mark, which its past settlements cannot show. The list does not say when a
+    // new schedule starts. Never shorten the interval, since a faster one may not
+    // have started. If a slower one is listed early, today's snapshot can miss
+    // late rates until Binance publishes them. Finished days are not affected.
+    let step = step.max(published_hours).unwrap_or(8);
     let due = (slot(last) / step + 1) * step * HOUR;
     let last_day = slot(last) * HOUR / DAY * DAY;
     // A finished day is final once a later settlement shows that Binance has
@@ -645,7 +674,22 @@ impl Job {
                 day = first / DAY * DAY;
             }
             let mut gaps = if market.venue == "BINANCE" {
-                binance_uncovered_days(&rows, day, until)?
+                let gaps = binance_uncovered_days(&rows, day, until, None)?;
+                if until == self.now && gaps.contains(&today) {
+                    // Rarely needed, and it shares a rate limit with the history.
+                    match market.binance_interval(&self.http).await {
+                        Ok(hours) => binance_uncovered_days(&rows, day, until, hours)?,
+                        // Only today depends on it. Still publish finished days.
+                        Err(error) => {
+                            eprintln!(
+                                "warning: could not check {instrument} funding interval: {error:#}"
+                            );
+                            gaps
+                        }
+                    }
+                } else {
+                    gaps
+                }
             } else {
                 uncovered_days(fixed_hours, &rows, day, until)?
             };
@@ -992,13 +1036,16 @@ mod tests {
                 .collect()
         };
         // The collector runs 20 minutes past the hour.
-        let withheld = |rows: &[Settlement], hour: u64| -> Vec<u64> {
-            binance_uncovered_days(rows, DAY, DAY + hour * HOUR + 20 * 60 * SECOND)
+        let withheld_at = |rows: &[Settlement], hour: u64, published| -> Vec<u64> {
+            let end = DAY + hour * HOUR + 20 * 60 * SECOND;
+            binance_uncovered_days(rows, DAY, end, published)
                 .unwrap()
                 .into_iter()
                 .map(|day| day / DAY - 1)
                 .collect()
         };
+        let withheld =
+            |rows: &[Settlement], hour: u64| -> Vec<u64> { withheld_at(rows, hour, None) };
         // SPYUSDT paid a dividend this way at 01:00 UTC on 2026-12-18.
         let mut dividend = rows(&[0, 8, 16, 21, 22, 23, 24, 25, 32, 40, 48]);
         let mut special = dividend[7].clone();
@@ -1023,6 +1070,42 @@ mod tests {
         assert_eq!(withheld(&rows(&[0, 8, 16, 24]), 32), [1]);
         assert_eq!(withheld(&rows(&[0, 4]), 8), [0]);
         assert!(withheld(&rows(&[0, 4]), 7).is_empty());
+
+        // SOXLUSDT went from hourly to 8 h after 01:00 UTC on 2026-12-29.
+        let hourly: Vec<u64> = (0..=25).collect();
+        let slowed = rows(&[&hourly[..], &[32, 40, 48]].concat());
+        for hour in 25..=48 {
+            let end = DAY + hour * HOUR + 20 * 60 * SECOND;
+            let published = &slowed[..slowed.partition_point(|r| r.timestamp_ns < end)];
+            assert!(
+                withheld_at(published, hour, Some(8)).is_empty(),
+                "{hour}:20"
+            );
+        }
+        assert_eq!(withheld(&rows(&hourly), 26), [1]);
+        // It still waits for the first settlement due on the new schedule.
+        assert_eq!(withheld_at(&rows(&hourly), 32, Some(8)), [1]);
+        // A faster schedule may not have started yet.
+        assert!(withheld_at(&rows(&[0, 8, 16, 24]), 30, Some(4)).is_empty());
+    }
+
+    #[test]
+    fn binance_interval_comes_from_the_matching_market() {
+        let info = json!([
+            {"symbol": "NVDAUSDT", "fundingIntervalHours": 4},
+            {"symbol": "SOXLUSDT", "fundingIntervalHours": 8},
+        ]);
+        let interval =
+            |id: &str, data: &Value| Market::explicit(id).unwrap().parse_binance_interval(data);
+        assert_eq!(interval("BINANCE.SOXLUSDTP", &info).unwrap(), Some(8));
+        assert_eq!(interval("BINANCE.BTCUSDTP", &info).unwrap(), None);
+        for bad in [
+            json!({"code": -1003}),
+            json!([{"symbol": "SOXLUSDT", "fundingIntervalHours": 0}]),
+            json!([{"symbol": "SOXLUSDT"}]),
+        ] {
+            assert!(interval("BINANCE.SOXLUSDTP", &bad).is_err(), "{bad}");
+        }
     }
 
     #[tokio::test]
@@ -1103,6 +1186,51 @@ mod tests {
             );
         }
         fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_binance_interval_lookup_only_withholds_today() -> Result<()> {
+        // Hourly through 01:00 on the third day, so the 02:00 rate is overdue.
+        let rows: Vec<_> = (24..=73)
+            .map(|hour| Settlement {
+                timestamp_ns: hour * HOUR,
+                funding_rate: 0.0001,
+                reference_price: None,
+            })
+            .collect();
+        // A scheduled sync, then a backfill that ends before today.
+        for range in [None, Some((DAY, 3 * DAY))] {
+            let root = env::temp_dir().join(format!(
+                "monte-funding-{}",
+                crate::avro_files::spool_event_id()?
+            ));
+            let job = Job {
+                root: root.clone(),
+                // Nothing listens on this proxy, so the lookup always fails.
+                http: Client::builder()
+                    .proxy(reqwest::Proxy::all("http://127.0.0.1:1")?)
+                    .build()?,
+                now: 3 * DAY + 2 * HOUR + 20 * 60 * SECOND,
+                range,
+                spool: None,
+            };
+            let market = Market {
+                venue: "BINANCE".into(),
+                native: "SOXLUSDT".into(),
+            };
+            assert!(market.binance_interval(&job.http).await.is_err());
+            let definition = json!({"instrument": "BINANCE.SOXLUSDTP"});
+            job.sync_history(&market, &definition, None, |_, _| {
+                std::future::ready(Ok(rows.clone()))
+            })
+            .await?;
+            let dir = root.join("binance/usdm/funding/SOXLUSDT");
+            assert!(path(&dir, DAY, true).exists(), "{range:?}");
+            assert!(path(&dir, 2 * DAY, true).exists(), "{range:?}");
+            assert!(!path(&dir, 3 * DAY, false).exists(), "{range:?}");
+            fs::remove_dir_all(root)?;
+        }
         Ok(())
     }
 
