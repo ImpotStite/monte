@@ -1432,3 +1432,171 @@ async fn resolve_entries_accepts_multiple_official_factories_on_ethereum_and_enf
         "{err:#}"
     );
 }
+
+#[tokio::test]
+async fn pendle_adjacent_bounded_backfills_split_mid_window_do_not_drop_swaps() {
+    use crate::onchain::live::LiveSink;
+    use crate::onchain::source::LogSource;
+
+    struct NoLive;
+    impl LiveSink for NoLive {
+        fn publish(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &crate::onchain::MarketKey,
+            _: i64,
+            _: i64,
+            _: Vec<MarketDataUpdate>,
+        ) {
+        }
+    }
+
+    let initial = sample_state();
+    // Block 99 is 1s before BLOCK_TS_S; block 100..=159 is Window 0 [0, 60);
+    // block 160..=219 is Window 1 [60, 120); block 220 is at +120s.
+    let mut chain = FakeChain::new(99, BLOCK_TS_S - 1, 230);
+    populate_fake_chain(&mut chain, &initial);
+    let rpc = EvmRpcClient::new(chain.serve(), None, 5).unwrap();
+
+    let pt_def = sample_definition(PendleTokenKind::Pt);
+    let pt_mkt = PendleMarket::from_definition(&pt_def).unwrap();
+    let pt_json = serde_json::to_string(&pt_def).unwrap();
+
+    struct WithSwapLogs {
+        inner: RpcLogSource,
+        swap_block: u64,
+        swap_logs: Vec<RpcLog>,
+    }
+
+    impl LogSource for WithSwapLogs {
+        async fn logs(
+            &self,
+            filters: &[serde_json::Value],
+            from: u64,
+            to: u64,
+        ) -> anyhow::Result<Vec<RpcLog>> {
+            let mut logs = self.inner.logs(filters, from, to).await?;
+            if (from..=to).contains(&self.swap_block) {
+                logs.extend(self.swap_logs.iter().cloned());
+            }
+            Ok(logs)
+        }
+
+        async fn block(&self, number: u64) -> anyhow::Result<BlockRef> {
+            self.inner.block(number).await
+        }
+    }
+
+    let swap_block = 180u64;
+    let swap_block_hex = format!("0x{swap_block:x}");
+    let swap_ts_hex = format!("0x{:x}", BLOCK_TS_S - 1 + (swap_block - 99));
+    let mut rate_log = make_log(
+        MARKET,
+        vec![market_update_implied_rate_topic().to_owned()],
+        hex_words(&[uint_word(47_950_000_000_000_000)]),
+        0,
+        10,
+    );
+    rate_log.block_number = swap_block_hex.clone();
+    rate_log.block_timestamp = Some(swap_ts_hex.clone());
+    let mut swap_log = make_log(
+        MARKET,
+        vec![
+            market_swap_topic().to_owned(),
+            ROUTER_TOPIC.to_owned(),
+            ROUTER_TOPIC.to_owned(),
+        ],
+        hex_words(&[
+            int_word(25_000_000_000_000_000_000_000),
+            int_word(-19_680_000_000_000_000_000_000),
+            uint_word(4_000_000_000_000_000_000),
+            uint_word(3_200_000_000_000_000_000),
+        ]),
+        0,
+        11,
+    );
+    swap_log.block_number = swap_block_hex;
+    swap_log.block_timestamp = Some(swap_ts_hex);
+
+    let source = WithSwapLogs {
+        inner: RpcLogSource::new(rpc.clone()),
+        swap_block,
+        swap_logs: vec![rate_log, swap_log],
+    };
+
+    let run_bounded = |root: &Path, start: u64, end: u64| {
+        let root = root.to_path_buf();
+        let pt_mkt = pt_mkt.clone();
+        let pt_json = pt_json.clone();
+        let rpc = rpc.clone();
+        let source = &source;
+        async move {
+            let venue = PendleVenue::new(MONAD_CHAIN_ID, vec![pt_mkt], vec![pt_json], rpc, false);
+            let settings = EngineSettings {
+                root: &root,
+                segment_ns: 60 * 1_000_000_000,
+                snapshot_ns: 60 * 1_000_000_000,
+                batch: 100,
+                codec: Codec::Null,
+                spool: None,
+                follow: false,
+                write_in_background: false,
+            };
+            let mut engine = Engine::open(venue, source, &settings, start).await.unwrap();
+            let mut no_live = NoLive;
+            engine
+                .record_to(source, &settings, &mut no_live, end)
+                .await
+                .unwrap();
+            engine.finish(source, &settings).await.unwrap();
+        }
+    };
+
+    let control = TempDir::new("pendle_adjacent_control");
+    run_bounded(control.path(), 100, 219).await;
+
+    let split = TempDir::new("pendle_adjacent_split");
+    run_bounded(split.path(), 100, 200).await;
+    run_bounded(split.path(), 201, 219).await;
+
+    let inst = InstrumentId::from("PENDLE.143.PT_SUSDE_28JAN2027_9BF15C");
+    let start_ns = BLOCK_TS_S * 1_000_000_000;
+    let end_ns = (BLOCK_TS_S + 120) * 1_000_000_000;
+
+    let control_packets = PendleHistoricalSource
+        .load_packets(
+            control.path(),
+            &inst,
+            start_ns,
+            end_ns,
+            true,
+            None,
+            #[cfg(feature = "profiling")]
+            None,
+        )
+        .unwrap();
+    let split_packets = PendleHistoricalSource
+        .load_packets(
+            split.path(),
+            &inst,
+            start_ns,
+            end_ns,
+            true,
+            None,
+            #[cfg(feature = "profiling")]
+            None,
+        )
+        .unwrap();
+
+    let count_trades = |packets: &[monte_engine::MarketDataPacket]| {
+        packets
+            .iter()
+            .flat_map(|p| p.updates())
+            .filter(|u| u.as_trade_update().is_some())
+            .count()
+    };
+    assert_eq!(count_trades(&control_packets), 1);
+    assert_eq!(count_trades(&split_packets), 1);
+    assert_eq!(split_packets, control_packets);
+}

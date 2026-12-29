@@ -69,7 +69,7 @@ Three pool events decoded by `crate::univ3::events` change the book:
 ### Seeding
 
 - Seeding reads pool storage via batched `eth_getStorageAt` (`100` slots per JSON-RPC batch) using the chain's configured slot layout plus view calls for `fee()` and `unstakedFee()`:
-  - Bounded backfill: at the block before `START_BLOCK`.
+  - Bounded backfill: at the block before `START_BLOCK` (or the last block before the window start when `START_BLOCK` falls inside the open window immediately following the archive's published frontier).
   - Live resume: at each pool's newest archived snapshot block.
   - Fresh live start: at the finalized head.
 - Replay seeds from the latest archived `SlipstreamPoolSnapshot` (including its recorded `fee` and `unstakedFee`) at or before start and refuses to replay events with no preceding snapshot.

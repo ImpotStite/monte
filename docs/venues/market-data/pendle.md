@@ -85,7 +85,7 @@ Each instrument ID follows the form `PENDLE.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYY
 ### Seeding
 
 - Seeding runs 2 concurrent `eth_call`s per unique `(market_address, router_address)` (`market.readState(router)` and `yt.pyIndexCurrent()`), deduplicated across paired `PT`/`YT` instruments:
-  - Bounded backfill: at the block before `START_BLOCK`.
+  - Bounded backfill: at the block before `START_BLOCK` (or the last block before the window start when `START_BLOCK` falls inside the open window immediately following the archive's published frontier).
   - Live resume: at each instrument's newest archived snapshot block.
   - Fresh live start: at the finalized head.
 - Replay seeds from the newest archived `PendlePoolSnapshot` at or before start and refuses to replay events with no preceding snapshot.

@@ -68,7 +68,7 @@ Other rules and what replay and live consumers receive (`SourceExchange::Crystal
 ### Seeding
 
 - **On-chain FIFO walk:** seeding walks each price level's on-chain FIFO queue (`getPriceLevels` for occupied prices, then `getPriceLevel.fillNext` and each order's `fillAfter` via `getOrder` / `getOrderByCloid`) and asserts that per-order sizes sum to the contract's aggregate at every level.
-- **Where it seeds:** for a bounded backfill, at the block before `START_BLOCK`. On a live resume, each market at the block of its own newest archived snapshot, with the engine holding back any market that is ahead. With nothing archived, a live run starts empty.
+- **Where it seeds:** for a bounded backfill, at the block before `START_BLOCK` (or the last block before the window start when `START_BLOCK` falls inside the open window immediately following the archive's published frontier). On a live resume, each market at the block of its own newest archived snapshot, with the engine holding back any market that is ahead. With nothing archived, a live run starts empty.
 - **Block-hash pinning and retries:** every RPC call is pinned to the block hash and retried with backoff (1 s to 16 s) when a node answers `Block requested not found`.
 - **Walk bounds:** 100 ticks from the best price and 100 levels per side by default (`CRYSTAL_DISTANCE`, `CRYSTAL_MAX_LEVELS`), plus a 100,000-order cycle guard during initial seeding.
 - **Replay:** seeds from the latest snapshot at or before the requested start (for signal sampling, `init_ts`), then applies events after that snapshot's block, reading each `(block_number, log_index)` log from only the first file that contains it.

@@ -103,6 +103,10 @@ struct FakeVenue {
     desired: Rc<RefCell<Vec<String>>>,
     /// Every block `apply_block` saw.
     applied: Rc<RefCell<Vec<u64>>>,
+    /// When true, `seed(root, Some(at))` seeds directly at `at.number` (as
+    /// chain-seeded venues like Pendle, CLMM, and Crystal do) instead of
+    /// reading archived snapshots.
+    chain_seeded: bool,
 }
 
 fn venue() -> FakeVenue {
@@ -115,6 +119,7 @@ fn venue() -> FakeVenue {
         verified: Rc::new(RefCell::new(Vec::new())),
         desired: Rc::new(RefCell::new(Vec::new())),
         applied: Rc::new(RefCell::new(Vec::new())),
+        chain_seeded: false,
     }
 }
 
@@ -157,6 +162,21 @@ impl OnchainVenue for FakeVenue {
     async fn seed(&self, root: &Path, at: Option<&BlockRef>) -> Result<Option<Seed<Self::State>>> {
         if let Some(at) = self.force_seed {
             return Ok(Some(Seed::at(at, BTreeMap::new())));
+        }
+        if self.chain_seeded
+            && let Some(at) = at
+        {
+            let events = if at.number < 1_000 {
+                0
+            } else {
+                ((at.number - 1_000) / 5 + 1) as i64
+            };
+            let state = self
+                .markets
+                .iter()
+                .map(|market| (market.dir.clone(), events))
+                .collect();
+            return Ok(Some(Seed::at(SeedBlock::At(at.number), state)));
         }
         let target_ns = at.map_or(i64::MAX, |at| at.timestamp_ns);
         let mut state = BTreeMap::new();
@@ -602,6 +622,219 @@ async fn bounded_runs_that_meet_mid_window_archive_what_one_run_does() {
     assert_eq!(files(&root, "snapshot"), files(&expected_root, "snapshot"));
     let _ = fs::remove_dir_all(&expected_root);
     let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn chain_seeded_bounded_runs_that_meet_mid_window_archive_what_one_run_does() {
+    let last = 1_000 + 3 * WINDOW_BLOCKS - 1;
+    let expected_root = temp_root("chain_seeded_adjacent_expected");
+    let run_chain_seeded = |root: &Path, start: u64, end: u64| {
+        let root = root.to_path_buf();
+        async move {
+            let source = FakeSource { quiet: 0..0 };
+            let settings = settings(&root, false);
+            let venue = FakeVenue {
+                chain_seeded: true,
+                ..venue()
+            };
+            let mut engine = Engine::open(venue, &source, &settings, start)
+                .await
+                .unwrap();
+            engine
+                .record_to(&source, &settings, &mut RecordingSink::default(), end)
+                .await
+                .unwrap();
+            engine.finish(&source, &settings).await.unwrap();
+        }
+    };
+    run_chain_seeded(&expected_root, 1_000, last).await;
+
+    // Two adjacent runs split mid-window.
+    let root = temp_root("chain_seeded_adjacent");
+    let split = 1_000 + 2 * WINDOW_BLOCKS + 500;
+    run_chain_seeded(&root, 1_000, split).await;
+    run_chain_seeded(&root, split + 1, last).await;
+    assert_eq!(
+        files(&root, "incremental"),
+        files(&expected_root, "incremental")
+    );
+    assert_eq!(files(&root, "snapshot"), files(&expected_root, "snapshot"));
+    let _ = fs::remove_dir_all(&root);
+
+    // Three adjacent runs splitting the same open window twice.
+    let root = temp_root("chain_seeded_adjacent_three_way");
+    let split1 = 1_000 + 2 * WINDOW_BLOCKS + 200;
+    let split2 = 1_000 + 2 * WINDOW_BLOCKS + 900;
+    run_chain_seeded(&root, 1_000, split1).await;
+    run_chain_seeded(&root, split1 + 1, split2).await;
+    run_chain_seeded(&root, split2 + 1, last).await;
+    assert_eq!(
+        files(&root, "incremental"),
+        files(&expected_root, "incremental")
+    );
+    assert_eq!(files(&root, "snapshot"), files(&expected_root, "snapshot"));
+    let _ = fs::remove_dir_all(&root);
+
+    // Adjacent runs that meet cleanly on a window boundary seed directly at
+    // `start - 1` without replaying the prior window.
+    let root = temp_root("chain_seeded_boundary");
+    let boundary_end = 1_000 + 2 * WINDOW_BLOCKS - 1;
+    run_chain_seeded(&root, 1_000, boundary_end).await;
+    let applied = Rc::new(RefCell::new(Vec::new()));
+    let source = FakeSource { quiet: 0..0 };
+    let boundary_settings = settings(&root, false);
+    let boundary_venue = FakeVenue {
+        chain_seeded: true,
+        applied: applied.clone(),
+        ..venue()
+    };
+    let mut engine = Engine::open(boundary_venue, &source, &boundary_settings, boundary_end + 1)
+        .await
+        .unwrap();
+    engine
+        .record_to(&source, &boundary_settings, &mut RecordingSink::default(), last)
+        .await
+        .unwrap();
+    engine.finish(&source, &boundary_settings).await.unwrap();
+    assert_eq!(
+        applied.borrow().first().copied(),
+        Some(boundary_end + 1),
+        "a run starting on a window boundary must not replay the already-published window"
+    );
+    assert_eq!(
+        files(&root, "incremental"),
+        files(&expected_root, "incremental")
+    );
+    assert_eq!(files(&root, "snapshot"), files(&expected_root, "snapshot"));
+    let _ = fs::remove_dir_all(&root);
+
+    // Non-adjacent 1-window gap: archive ends at W2, next run starts cleanly on
+    // the first block of W3 (`before` is the last block of W2). Must not rewind
+    // into W2.
+    let root = temp_root("chain_seeded_one_window_gap");
+    let w2_end = 1_000 + 2 * WINDOW_BLOCKS - 1;
+    let w3_first = 1_000 + 3 * WINDOW_BLOCKS;
+    let w3_end = 1_000 + 4 * WINDOW_BLOCKS - 1;
+    run_chain_seeded(&root, 1_000, w2_end).await;
+    let applied = Rc::new(RefCell::new(Vec::new()));
+    let source = FakeSource { quiet: 0..0 };
+    let settings_ref = settings(&root, false);
+    let mut engine = Engine::open(
+        FakeVenue {
+            chain_seeded: true,
+            applied: applied.clone(),
+            ..venue()
+        },
+        &source,
+        &settings_ref,
+        w3_first,
+    )
+    .await
+    .unwrap();
+    engine
+        .record_to(&source, &settings_ref, &mut RecordingSink::default(), w3_end)
+        .await
+        .unwrap();
+    engine.finish(&source, &settings_ref).await.unwrap();
+    assert_eq!(
+        applied.borrow().first().copied(),
+        Some(w3_first),
+        "a clean start on W3 after an archive ending at W2 must not rewind into W2"
+    );
+    let names: Vec<_> = files(&root, "incremental")
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(names, vec![window_name(0), window_name(1), window_name(3)]);
+    let _ = fs::remove_dir_all(&root);
+
+    // Non-adjacent mid-W3 start after an archive ending at W2 seeds at
+    // `start - 1` without rewinding into W2.
+    let root = temp_root("chain_seeded_mid_w3_gap");
+    run_chain_seeded(&root, 1_000, w2_end).await;
+    let mid_w3 = w3_first + 500;
+    let applied = Rc::new(RefCell::new(Vec::new()));
+    let settings_ref = settings(&root, false);
+    let mut engine = Engine::open(
+        FakeVenue {
+            chain_seeded: true,
+            applied: applied.clone(),
+            ..venue()
+        },
+        &source,
+        &settings_ref,
+        mid_w3,
+    )
+    .await
+    .unwrap();
+    engine
+        .record_to(&source, &settings_ref, &mut RecordingSink::default(), w3_end)
+        .await
+        .unwrap();
+    engine.finish(&source, &settings_ref).await.unwrap();
+    assert_eq!(applied.borrow().first().copied(), Some(mid_w3));
+    let _ = fs::remove_dir_all(&root);
+
+    // Multi-market diverging frontiers: market `a` archived through W2 while
+    // market `b` already has W3 on disk. An adjacent split of W2 records W2
+    // whole for `a`, keeps `b`'s existing W2 untouched, and still runs `verify`.
+    let root = temp_root("chain_seeded_diverging_frontiers");
+    let expected_two = temp_root("chain_seeded_diverging_expected");
+    let run_two_chain_seeded = |root: &Path, start: u64, end: u64| {
+        let root = root.to_path_buf();
+        async move {
+            let source = FakeSource { quiet: 0..0 };
+            let settings = settings(&root, false);
+            let venue = FakeVenue {
+                chain_seeded: true,
+                ..two_markets()
+            };
+            let verified = venue.verified.clone();
+            let mut engine = Engine::open(venue, &source, &settings, start)
+                .await
+                .unwrap();
+            engine
+                .record_to(&source, &settings, &mut RecordingSink::default(), end)
+                .await
+                .unwrap();
+            engine.finish(&source, &settings).await.unwrap();
+            verified
+        }
+    };
+    run_two_chain_seeded(&expected_two, 1_000, w3_end).await;
+    // Publish W0..W3 for both, then drop W2 and W3 for `a` so `a` ends at W2
+    // while `b` already has W2 and W3.
+    run_two_chain_seeded(&root, 1_000, w3_end).await;
+    for dataset in ["incremental", "snapshot"] {
+        lose_window(&root, dataset, "a", 2);
+        lose_window(&root, dataset, "a", 3);
+    }
+    // Now simulate an adjacent split inside W2: first half leaves W2 unwritten,
+    // second half runs through W3.
+    run_two_chain_seeded(&root, 1_000 + 2 * WINDOW_BLOCKS, split).await;
+    let verified = run_two_chain_seeded(&root, split + 1, w3_end).await;
+    assert!(
+        verified.borrow().contains(&last),
+        "verify must still run at the W2->W3 boundary with diverging frontiers: {:?}",
+        verified.borrow()
+    );
+    for dataset in ["incremental", "snapshot"] {
+        for market in ["a", "b"] {
+            assert_eq!(
+                market_files(&root, dataset, market),
+                market_files(&expected_two, dataset, market),
+                "{market} {dataset}"
+            );
+            assert_eq!(
+                market_rows(&root, dataset, market),
+                market_rows(&expected_two, dataset, market),
+                "{market} {dataset}"
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&expected_two);
+    let _ = fs::remove_dir_all(&expected_root);
 }
 
 #[tokio::test]

@@ -165,8 +165,8 @@ How each venue rebuilds its book:
 | Venue | Reads from | As of |
 | --- | --- | --- |
 | Kuru, KURU2 | Its own files only | The newest snapshot. KURU2's first run must therefore start at the block where the market was deployed. |
-| Crystal | The chain | Each market's newest snapshot block. For a backfill, the block before `START_BLOCK`. |
-| PENDLE | The chain: `market.readState(router)` and `yt.pyIndexCurrent()`, once per pool even though each pool has a `PT` and a `YT` instrument | Each pool's newest snapshot block. For a backfill, `START_BLOCK - 1`. With nothing recorded, the finalized head. |
+| Crystal | The chain | Each market's newest snapshot block in follow mode. For a backfill, the block before `START_BLOCK` — or the last block before the window start when `START_BLOCK` falls inside the open window immediately after the archive's published frontier, so an unfinished window is recorded whole. |
+| PENDLE | The chain: `market.readState(router)` and `yt.pyIndexCurrent()`, once per pool even though each pool has a `PT` and a `YT` instrument | Each pool's newest snapshot block in follow mode. For a backfill, `START_BLOCK - 1` (or the last block before the window start when continuing mid-window after the archive's published frontier). With nothing recorded, the finalized head. |
 | UNIV3 | The chain: each pool's storage | As PENDLE |
 | UNIV4 | The chain: the pool manager's storage | As PENDLE |
 | SLIPSTREAM | The chain: each pool's storage, whose layout differs by chain (slots 6, 16, 17, 18 on Base; 6, 13, 14, 15 on Elysium), plus its current `fee()` and `unstakedFee()` | As UNIV3 |

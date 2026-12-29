@@ -128,8 +128,12 @@ impl<V: OnchainVenue> Engine<V> {
     ///
     /// In follow mode that is as late as the venue's archive reaches, so a
     /// restart continues where recording stopped. A bounded backfill recovers as
-    /// of the block before `start`. With nothing to recover, recording begins at
-    /// `start` from an empty book.
+    /// of the block before `start`, unless `start` falls inside the open window
+    /// immediately following the archive's published frontier (for example,
+    /// after an earlier bounded run stopped mid-window and left that window
+    /// unwritten), in which case it steps back to the last block before that
+    /// window so the unfinished window is recorded whole. With nothing to
+    /// recover, recording begins at `start` from an empty book.
     pub(crate) async fn open(
         venue: V,
         source: &impl LogSource,
@@ -142,14 +146,34 @@ impl<V: OnchainVenue> Engine<V> {
         for end in published_through.values() {
             Self::ensure_window_aligned(&venue, settings, *end)?;
         }
+        let exchange = venue.exchange();
         let before = source.block(start - 1).await?;
+        let seed_before = if !settings.follow && before.number > 0 {
+            let window_start = floor(before.timestamp_ns, settings.segment_ns);
+            if published_through.values().any(|&end| end == window_start)
+                && floor(source.block(start).await?.timestamp_ns, settings.segment_ns)
+                    == window_start
+            {
+                let resumed = last_block_before(source, before.number, window_start).await?;
+                eprintln!(
+                    "{exchange}: START_BLOCK {start} falls inside the open window starting at \
+                     {window_start} after the archived frontier; resuming from block {} to \
+                     record the window whole",
+                    resumed.number + 1
+                );
+                resumed
+            } else {
+                before
+            }
+        } else {
+            before
+        };
         let target = match settings.follow {
             // Live recording resumes as late as the archive allows.
             true => None,
-            false => Some(&before),
+            false => Some(&seed_before),
         };
         let recovered = venue.seed(settings.root, target).await?;
-        let exchange = venue.exchange();
         let (state, last_block, ahead) = match recovered {
             // Resume where the book is actually valid, even when that is
             // behind `start`. Carrying a stale book forward to `start` would
@@ -163,7 +187,7 @@ impl<V: OnchainVenue> Engine<V> {
                 state,
                 ahead,
             }) => {
-                if at + 1 < start {
+                if at < seed_before.number {
                     eprintln!(
                         "{exchange}: archive is valid as of block {at}, behind START_BLOCK \
                          {start}; replaying {}..{start} to carry the book forward",
@@ -195,12 +219,12 @@ impl<V: OnchainVenue> Engine<V> {
                     "{exchange}: starting from an empty book on request; the newest \
                      snapshot does not say which block it is valid as of"
                 );
-                (venue.empty_state(), before.clone(), Vec::new())
+                (venue.empty_state(), seed_before.clone(), Vec::new())
             }
             // Nothing archived at all: at genesis an empty book is the truth.
             None => {
                 eprintln!("{exchange}: nothing to recover; starting from an empty book");
-                (venue.empty_state(), before.clone(), Vec::new())
+                (venue.empty_state(), seed_before.clone(), Vec::new())
             }
         };
         let resume = last_block.number + 1;
@@ -895,6 +919,32 @@ async fn first_block_at_or_after(
         }
     }
     Ok(lo)
+}
+
+/// Last block strictly before `target_ns`, given that block `hi` is at or after
+/// `target_ns`. Walks backward in doubling steps, then binary-searches the
+/// bracketing range.
+async fn last_block_before(
+    source: &impl LogSource,
+    hi: u64,
+    target_ns: i64,
+) -> Result<BlockRef> {
+    let mut upper = hi;
+    let mut step = 1u64;
+    let mut lower = hi.saturating_sub(step);
+    let mut lower_block = source.block(lower).await?;
+    while lower > 0 && lower_block.timestamp_ns >= target_ns {
+        upper = lower;
+        step = step.saturating_mul(2);
+        lower = hi.saturating_sub(step);
+        lower_block = source.block(lower).await?;
+    }
+    ensure!(
+        lower_block.timestamp_ns < target_ns,
+        "no block before {target_ns} exists at or before block {hi}"
+    );
+    let first_in_window = first_block_at_or_after(source, lower + 1, upper, target_ns).await?;
+    source.block(first_in_window - 1).await
 }
 
 #[cfg(test)]
