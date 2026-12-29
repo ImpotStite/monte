@@ -269,6 +269,9 @@ pub(crate) fn snap_to_grid_index(price: f64, spacing: f64, round: fn(f64) -> f64
         None => price / spacing,
     };
     let nearest = ticks.round();
+    if grid_index_to_price(nearest, spacing) == price {
+        return nearest;
+    }
     let tolerance = (1e-9 * nearest.abs().max(1.0)).min(1e-6);
     if (ticks - nearest).abs() <= tolerance {
         nearest
@@ -345,10 +348,20 @@ mod tests {
         assert_eq!(round_down_to_tick(just_below, 1e-12), 0.987_532_520_703);
         assert_eq!(round_up_to_tick(just_above, 1e-12), 0.987_532_520_705);
 
-        // Fine 1e-15 tick also preserves direction.
+        // Fine 1e-15 tick preserves direction and keeps exact grid prices exact
+        // even when `price * 1e15` has >1e-6 binary rounding noise (e.g. 0.55).
         let bid_15 = round_down_to_tick(displayed, 1e-15);
         let ask_15 = round_up_to_tick(displayed, 1e-15);
         assert!(bid_15 <= displayed, "bid_15 {bid_15} > {displayed}");
         assert!(ask_15 >= displayed, "ask_15 {ask_15} < {displayed}");
+        for exact_15 in [0.1, 0.3, 0.55, 0.7, 0.99] {
+            assert_eq!(round_down_to_tick(exact_15, 1e-15), exact_15);
+            assert_eq!(round_up_to_tick(exact_15, 1e-15), exact_15);
+        }
+        assert_eq!(
+            round_up_to_tick(0.55_f64.next_up(), 1e-15),
+            0.550_000_000_000_001
+        );
+        assert_eq!(round_down_to_tick(0.55_f64.next_up(), 1e-15), 0.55);
     }
 }
