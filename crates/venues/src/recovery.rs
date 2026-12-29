@@ -343,7 +343,13 @@ impl RecoveryManager {
         {
             return None;
         }
-        self.sweep_from(self.ledger.orders.values())
+        self.sweep_before_read()
+    }
+
+    // History alone can settle an IOC. Read it before cancelling one, because
+    // a refused cancel holds up the read. An unsettled read sweeps them all.
+    fn sweep_before_read(&self) -> Option<Action> {
+        self.sweep_from(self.ledger.orders.values().filter(|o| !o.ioc))
     }
 
     fn sweep(&self, out: &mut Vec<Action>) {
@@ -356,7 +362,9 @@ impl RecoveryManager {
         }
         if self.config.policy == Policy::SweepByKey {
             let mut targets = BTreeMap::<usize, Vec<Id>>::new();
-            for order in orders.filter(|o| !o.ioc && o.active()) {
+            // An IOC cannot rest, but only a cancel that uses its nonce can
+            // prove that a lost one never executed.
+            for order in orders.filter(|o| o.active() && (!o.ioc || o.uncertain())) {
                 targets.entry(order.key).or_default().push(order.id.clone());
             }
             for ids in targets.values_mut() {
@@ -508,7 +516,7 @@ impl RecoveryManager {
                         self.settle_deadline
                             .get_or_insert(now.saturating_add(self.config.settle_ns));
                         if !self.config.policy.keeps_resting() || self.shutdown {
-                            self.sweep(&mut out);
+                            out.extend(self.sweep_before_read());
                         }
                         self.request(Step::Read, &mut out);
                     }

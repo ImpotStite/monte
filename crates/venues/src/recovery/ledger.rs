@@ -43,6 +43,10 @@ impl Order {
         matches!(self.state, OrderState::Uncertain | OrderState::Accepted(_))
     }
 
+    pub(crate) fn uncertain(&self) -> bool {
+        matches!(self.state, OrderState::Uncertain)
+    }
+
     pub(crate) fn accounted(&self) -> bool {
         match self.state {
             OrderState::Queued | OrderState::Rejected => true,

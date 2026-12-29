@@ -191,6 +191,10 @@ deduplication and risk checks. A nonce refusal only blocks the affected key.
 Each socket writes independently with a 10-second deadline. A failed or
 timed-out write pauses both paths for account reconciliation. During
 recovery, each key cancels only its own pre-disconnect orders by client ID.
+An IOC never rests, so Monte first checks order and trade history for its
+outcome. If that read does not settle it, the IOC may have been lost with the
+connection, and Monte cancels it too: a cancel that uses its nonce
+[proves it never executed](#recovering-a-submission-without-a-reply).
 A late cancel cannot remove fresh quotes. Orders never switch keys to work
 around a failure.
 

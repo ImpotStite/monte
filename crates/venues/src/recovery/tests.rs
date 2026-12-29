@@ -177,18 +177,23 @@ fn shutdown_interrupts_retries_and_invalidates_stale_success() {
 }
 
 #[test]
-fn lighter_split_keys_exclude_unsent_and_ioc_but_still_account_for_ioc_fills() {
+fn lighter_split_keys_cancel_uncertain_iocs_but_not_unsent_or_accepted_ones() {
     let mut other = buy("other");
     other.key = 1;
     let mut ioc = buy("ioc");
     ioc.ioc = true;
+    ioc.key = 1;
+    let mut accepted = buy("accepted");
+    accepted.ioc = true;
+    accepted.key = 1;
+    accepted.state = OrderState::Accepted("accepted".into());
     let mut queued = buy("queued");
     queued.state = OrderState::Queued;
     let (mut m, actions) = RecoveryManager::start(
         config(Policy::SweepByKey),
         0,
         0,
-        vec![queued, buy("a"), other, ioc],
+        vec![queued, buy("a"), other, ioc, accepted],
         vec![],
     );
     assert_eq!(
@@ -208,16 +213,25 @@ fn lighter_split_keys_exclude_unsent_and_ioc_but_still_account_for_ioc_fills() {
         reply(&mut m, 1, Reply::Connected),
         [Action::CancelByKey(targets.clone()), Action::Request(2, Step::Read)]
     );
+    // A refused IOC cancel must not hold up the first read, even a slow one.
     assert_eq!(m.pending_sweep(), Some(Action::CancelByKey(targets)));
+    let mut read = snapshot(0, vec![]);
+    read.history_complete = false;
+    let targets = BTreeMap::from([(0, vec!["a".into()]), (1, vec!["ioc".into(), "other".into()])]);
+    assert_eq!(
+        reply(&mut m, 2, Reply::Snapshot(read)),
+        [Action::CancelByKey(targets), Action::Request(3, Step::Read)]
+    );
     let mut read = snapshot(
         10,
         vec![
             ("a", Status::Closed("a".into(), Some(0))),
             ("other", Status::Rejected),
+            ("accepted", Status::Closed("accepted".into(), Some(0))),
         ],
     );
     read.fills.push(fill("ioc", "t", 10));
-    let actions = reply(&mut m, 2, Reply::Snapshot(read));
+    let actions = reply(&mut m, 3, Reply::Snapshot(read));
     assert!(actions.contains(&Action::Cancel("a".into(), CancelOutcome::Accepted)));
     assert!(actions.contains(&Action::Rejected("other".into())));
     assert_eq!(m.pending_sweep(), None);
@@ -701,7 +715,7 @@ fn split_key_startup_failure_sweeps_all_eligible_orders() {
             actions,
             [
                 Action::CancelByKey(BTreeMap::from([
-                    (0, vec!["first".into(), "second".into()]),
+                    (0, vec!["first".into(), "ioc".into(), "second".into()]),
                     (1, vec!["last".into()]),
                 ])),
                 Action::Stop(if bad_history {
