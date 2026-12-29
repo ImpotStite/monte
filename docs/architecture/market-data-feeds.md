@@ -206,7 +206,7 @@ result.
 **After a lost connection,** the recorder subscribes again, which brings a new
 venue snapshot. Some recorders
 [reconnect in process](../operations/recorder-setup/README.md#reconnects). The
-others exit, and systemd restarts them 5 seconds later (65 for Lighter). On a venue that sends a
+others exit, and systemd restarts them 5 seconds later. On a venue that sends a
 snapshot only on subscribe, a new one arrives only then, or when the recorder
 resubscribes because it detected missing messages.
 
