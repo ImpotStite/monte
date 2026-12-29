@@ -54,6 +54,11 @@ DEFAULT_UPLOAD_STATUSES = ("closed_local", "upload_pending", "uploading")
 DEFAULT_UPLOAD_BATCH_SIZE = 500
 DEFAULT_UPLOAD_CONCURRENCY = 16
 DEFAULT_UPLOAD_STATE_FLUSH_INTERVAL = 64
+# A copy that never ends would hold up every other upload, and rclone's own
+# limits have missed one that retried for half an hour. Large segments get
+# longer, at a rate far below any working link's.
+MIN_COPY_TIMEOUT_SECONDS = 600
+MIN_COPY_BYTES_PER_SECOND = 100_000
 
 
 @dataclass(frozen=True)
@@ -385,6 +390,18 @@ def build_upload_plan(
     )
 
 
+def _copy_segment(
+    action: SyncAction, *, rclone_bin: str, runner: Runner | None
+) -> subprocess.CompletedProcess[str]:
+    argv = [rclone_bin, "copyto", action.local_path, action.remote_path]
+    if runner is not None:
+        return runner(argv)
+    timeout = max(
+        MIN_COPY_TIMEOUT_SECONDS, (action.byte_size or 0) / MIN_COPY_BYTES_PER_SECOND
+    )
+    return _run_checked(argv, timeout=timeout)
+
+
 def execute_upload_plan(
     plan: UploadPlan,
     *,
@@ -406,6 +423,7 @@ def execute_upload_plan(
     """
     if flush_interval < 1:
         raise ValueError("flush_interval must be >= 1")
+    copy_runner = runner
     runner = runner or _run_checked
     results: list[subprocess.CompletedProcess[str]] = []
     dirty_since_flush = 0
@@ -417,7 +435,7 @@ def execute_upload_plan(
             for action in plan.actions:
                 if action.kind == "upload_segment":
                     results.append(
-                        runner([rclone_bin, "copyto", action.local_path, action.remote_path])
+                        _copy_segment(action, rclone_bin=rclone_bin, runner=copy_runner)
                     )
                     if upload_state is not None:
                         upload_state.mark_uploaded(action)
@@ -581,14 +599,14 @@ def execute_database_upload_plan(
     """Upload `plan` a batch at a time: mark the batch uploading, copy its files
     in parallel, then mark the files that copied as uploaded.
 
-    Every failed copy in a batch is reported and the first is raised, after the
-    rest of the batch is recorded; the failed rows stay `uploading`, which the
-    next run selects again. A row whose segment was replaced meanwhile has
-    another hash, keeps its status, and is uploaded by the next run.
+    Every failed copy in a batch, including one that ran out of time, is reported
+    and the first is raised, after the rest of the batch is recorded; the failed
+    rows stay `uploading`, which the next run selects again. A row whose segment
+    was replaced meanwhile has another hash, keeps its status, and is uploaded
+    by the next run.
     """
     if batch_size < 1 or concurrency < 1:
         raise ValueError("batch_size and concurrency must be positive")
-    runner = runner or _run_checked
     db_runner = db_runner or _run_db_checked
     env = psql_env(database_url)
 
@@ -613,7 +631,7 @@ def execute_database_upload_plan(
                 segments.append((action.object_key, action.sha256))
             set_status(segments, "uploading")
             futures = [
-                pool.submit(runner, [rclone_bin, "copyto", action.local_path, action.remote_path])
+                pool.submit(_copy_segment, action, rclone_bin=rclone_bin, runner=runner)
                 for action in batch
             ]
             uploaded: list[tuple[str, str]] = []

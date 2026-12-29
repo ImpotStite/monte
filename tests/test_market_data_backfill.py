@@ -580,7 +580,9 @@ class MarketDataBackfillTests(unittest.TestCase):
             during_the_next_copy = []
             calls = []
 
-            def rclone(argv: list[str]) -> subprocess.CompletedProcess[str]:
+            def rclone(
+                argv: list[str], timeout: float | None = None
+            ) -> subprocess.CompletedProcess[str]:
                 source = Path(argv[2])
                 calls.append(argv)
                 if source.suffix == ".avro" and during_the_next_copy:

@@ -163,10 +163,16 @@ class CommandError(subprocess.CalledProcessError):
 
 
 def run_checked(
-    argv: list[str], *, env: Mapping[str, str] | None = None
+    argv: list[str],
+    *,
+    env: Mapping[str, str] | None = None,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run `argv` capturing text output; raise CommandError on failure."""
-    result = subprocess.run(argv, text=True, capture_output=True, check=False, env=env)
+    """Run `argv` capturing text output; raise CommandError on failure, or kill
+    it and raise TimeoutExpired after `timeout` seconds."""
+    result = subprocess.run(
+        argv, text=True, capture_output=True, check=False, env=env, timeout=timeout
+    )
     if result.returncode:
         raise CommandError(result.returncode, argv, result.stdout, result.stderr)
     return result

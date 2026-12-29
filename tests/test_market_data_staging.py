@@ -71,7 +71,7 @@ class DatasetStagingTests(unittest.TestCase):
         root = Path(self.remote)
         build_catalog(market_data_root=root / store.data_prefix, catalog_root=root / store.catalog_prefix)
 
-    def rclone(self, args):
+    def rclone(self, args, timeout=None):
         self.calls.append(args)
         cmd = args[1]
         if cmd == "cat":

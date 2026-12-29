@@ -91,7 +91,9 @@ every market it records, kept in its own trees:
 - `scripts/market_data/metadata_db.py` creates the tables, ingests spool
   events, and exports manifests (`export-manifests`).
 - `scripts/market_data/sync.py upload-db` uploads pending segments and
-  updates each row as its file completes.
+  updates the rows a batch at a time. It stops a copy still running after 10
+  minutes, or longer for a file over 60 MB. The run then fails once the rest of
+  the batch is recorded, and the next run uploads that file again.
 - A spool event whose segment file is missing moves to the spool's `retry/`
   directory with an error report under `retry/errors/`, and is retried on
   each ingest run.

@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
+import time
 from typing import Callable
 import unittest
 from unittest.mock import patch
@@ -854,6 +855,46 @@ class MarketDataSyncTests(unittest.TestCase):
             self.assertEqual(self._status_updates(db_calls), [("uploading", 3), ("uploaded", 2)])
             uploaded_script = Path(db_calls[1][-1]).read_text(encoding="utf-8")
             self.assertNotIn(plan.actions[1].object_key, uploaded_script)
+
+    def test_execute_database_upload_plan_stops_a_copy_that_hangs(self) -> None:
+        with TemporaryDirectory() as tmp:
+            self._tmp = tmp
+            plan = self._database_upload_plan(Path(tmp), 3)
+            hanging = plan.actions[1].remote_path
+            rclone = write_file(
+                Path(tmp) / "rclone",
+                f'#!/bin/sh\n[ "$3" = "{hanging}" ] && exec sleep 60\nexit 0\n'.encode(),
+            )
+            rclone.chmod(0o755)
+            db_calls: list[list[str]] = []
+            started = time.monotonic()
+            with (
+                patch("monte.market_data.sync.MIN_COPY_TIMEOUT_SECONDS", 2),
+                contextlib.redirect_stderr(io.StringIO()) as errors,
+                self.assertRaises(subprocess.TimeoutExpired),
+            ):
+                execute_database_upload_plan(
+                    plan,
+                    database_url="postgresql://user:pass@example.com/db",
+                    rclone_bin=str(rclone),
+                    db_runner=self._recording_db_runner(db_calls),
+                )
+            self.assertLess(time.monotonic() - started, 30)
+            self.assertIn(plan.actions[1].object_key, errors.getvalue())
+            self.assertEqual(self._status_updates(db_calls), [("uploading", 3), ("uploaded", 2)])
+
+    def test_a_large_segment_gets_longer_to_copy(self) -> None:
+        timeouts = []
+
+        def fake_rclone(argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+            timeouts.append(timeout)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with patch("monte.market_data.sync._run_checked", fake_rclone):
+            for byte_size in (None, 50_000_000, 1_000_000_000):
+                action = SyncAction("upload_segment", "a.avro", "remote:a.avro", byte_size)
+                execute_upload_plan(UploadPlan((action,), {}, skipped_active_segments=0))
+        self.assertEqual(timeouts, [600, 600, 10_000])
 
     def test_execute_database_upload_plan_leaves_a_segment_replaced_meanwhile_pending(self) -> None:
         with (
