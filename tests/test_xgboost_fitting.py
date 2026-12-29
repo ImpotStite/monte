@@ -206,12 +206,12 @@ class XgboostFittingTests(unittest.TestCase):
         self.assertEqual(logistic_margin.link, "identity")
         self.assertAlmostEqual(logistic_margin.base_margin, math.log(0.25 / 0.75))
 
-        logitraw = xgboost_to_signal(
-            _sample_xgb_json(objective="binary:logitraw", base_score=[0.25]),
-            features,
-        )
-        self.assertEqual(logitraw.link, "identity")
-        self.assertAlmostEqual(logitraw.base_margin, math.log(0.25 / 0.75))
+        for base_score in (0.25, -1.5):
+            model = _sample_xgb_json(objective="binary:logitraw", base_score=[base_score])
+            for output_margin in (False, True):
+                logitraw = xgboost_to_signal(model, features, output_margin=output_margin)
+                self.assertEqual(logitraw.link, "identity")
+                self.assertEqual(logitraw.base_margin, base_score)
 
         gamma = xgboost_to_signal(
             _sample_xgb_json(objective="reg:gamma", base_score=2.0),

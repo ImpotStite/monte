@@ -10,6 +10,7 @@ from monte.signals import Signal, TreeEnsemble
 
 _IDENTITY_OBJECTIVES = frozenset(
     {
+        "binary:logitraw",
         "reg:squarederror",
         "reg:absoluteerror",
         "reg:pseudohubererror",
@@ -94,12 +95,6 @@ def _objective_link_and_margin(
             )
         margin = math.log(base_score / (1.0 - base_score))
         return ("identity" if output_margin else "logistic"), margin
-    if objective_name == "binary:logitraw":
-        if not (0.0 < base_score < 1.0):
-            raise ValueError(
-                f"expected base_score in (0, 1) for {objective_name}, got {base_score}"
-            )
-        return "identity", math.log(base_score / (1.0 - base_score))
     if objective_name in _EXP_OBJECTIVES:
         if base_score <= 0.0:
             raise ValueError(
