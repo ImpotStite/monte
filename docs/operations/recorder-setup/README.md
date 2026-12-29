@@ -94,14 +94,20 @@ reset, or silent past the recorder's limit) in process:
 - **Backoff:** 250 ms, 500 ms, 1 s, 2 s, 5 s, then 10 s between reconnects in a
   row, starting over after a connection that carried market data (books, book
   changes, tops of book or trades) for 30 s; pings, acknowledgements and empty
-  batches do not count. After Arcus's message rate limit, or a Lighter
-  handshake refused with `429`, the wait is 60 s.
+  batches do not count. After Arcus's message rate limit, or a Lighter or
+  Extended handshake refused with `429`, the wait is 60 s.
 - **Giving up:** after `WS_RECONNECT_LIMIT` reconnects in a row, on any other
   error, on a handshake refused with a 4xx other than `408` or `429`, or when
   the first connection fails, the recorder exits as before. A shutdown signal
   or `RUN_SECONDS` stops it at once, mid-connect or mid-backoff included.
   Even the final loss clears the books when reconnects are enabled.
   `WS_RECONNECT_LIMIT=0` preserves the original exit without a book marker.
+- **Per market:** Extended also reconnects in process, separately for each
+  market. It reads a market's full book, best prices, and trades over three
+  connections, and losing any one replaces those three. They count as healthy
+  only if, 30 s after opening, the full book still carried market data and the
+  other two still received something, if only a ping: a quiet market can go that
+  long without a trade. If any one market gives up, the recorder exits.
 
 ### Compression level
 

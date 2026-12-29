@@ -17,8 +17,8 @@ pub(crate) enum MergeOutcome {
     },
     /// Incremental absolute level updates.
     L2Update { changes: Vec<LevelChange> },
-    /// Full-book sequence gap: emit an empty snapshot unseed marker and fail
-    /// the connection so the supervisor restarts cleanly.
+    /// Full-book sequence gap: emit an empty snapshot unseed marker and drop
+    /// the connection, so a new one brings a fresh snapshot.
     SequenceGap { expected: u64, got: u64 },
 }
 
@@ -440,8 +440,10 @@ impl ExtendedBookMerger {
         }
     }
 
-    fn reset(&mut self) {
-        self.seeded = false;
+    /// Forget everything, as on a lost connection. Returns whether there was a
+    /// book to forget.
+    pub(crate) fn reset(&mut self) -> bool {
+        let had_book = std::mem::take(&mut self.seeded);
         self.full_bids.clear();
         self.full_asks.clear();
         self.merged_bids.clear();
@@ -452,5 +454,6 @@ impl ExtendedBookMerger {
         self.last_full_ts_ms = None;
         self.last_bbo_seq = None;
         self.last_bbo_ts_ms = None;
+        had_book
     }
 }

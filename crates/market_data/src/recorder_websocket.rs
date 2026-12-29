@@ -420,7 +420,7 @@ const RATE_LIMIT_DELAY: Duration = Duration::from_millis(if cfg!(test) { 500 } e
 /// healthy: losing it starts the delays over.
 pub(crate) const HEALTHY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 /// Longest a reconnect may take to connect and subscribe.
-const RECONNECT_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
+pub(crate) const RECONNECT_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
 
 /// Whether a new connection may recover from `error`: a [`ConnectionLost`], a
 /// [`RateLimited`], or a websocket error unless the request is at fault (a bad URL, or a
