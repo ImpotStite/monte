@@ -1,8 +1,8 @@
+use crate::fill_ids::FillIds;
 use monte_core::{
     ActorId, InstrumentId, InternalOrderId, OrderType, Side, StrategyId, TimeInForce, Timestamp,
     VenueOrderId,
 };
-use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OrderStatus {
@@ -69,9 +69,9 @@ pub struct LiveOrder {
     pub group_members: Option<Box<[InternalOrderId]>>,
     /// Numeric suffix assigned at submit, used to index resting orders oldest first.
     pub(crate) nonce: u64,
-    pub(crate) fill_ids: BTreeSet<String>,
+    pub(crate) fill_ids: FillIds,
     /// The members of `fill_ids` the venue has since cancelled.
-    pub(crate) reversed_fill_ids: BTreeSet<String>,
+    pub(crate) reversed_fill_ids: FillIds,
 }
 
 impl LiveOrder {

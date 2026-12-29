@@ -292,7 +292,7 @@ pub(crate) fn apply_fill(
         order.status,
         OrderStatus::PendingCancel | OrderStatus::PendingSubmitAndCancel
     );
-    order.fill_ids.insert(fill_id.to_owned());
+    order.fill_ids.insert(fill_id);
     order.filled_quantity += quantity;
     order.remaining_quantity = (order.remaining_quantity - quantity).max(0.0);
     order.fee_quote += fee_quote;
@@ -363,7 +363,7 @@ fn apply_fill_after_cancel(
             message: "fill after cancel exceeds the order's unfilled quantity".to_owned(),
         });
     }
-    order.fill_ids.insert(fill_id.to_owned());
+    order.fill_ids.insert(fill_id);
     order.filled_quantity += quantity;
     order.fee_quote += fee_quote;
     order.updated_timestamp = timestamp;
@@ -404,7 +404,7 @@ pub(crate) fn apply_fill_reversed(
             "reversal exceeds the order's filled quantity",
         ));
     }
-    order.reversed_fill_ids.insert(fill_id.to_owned());
+    order.reversed_fill_ids.insert(fill_id);
     order.filled_quantity = (order.filled_quantity - quantity).max(0.0);
     order.fee_quote -= fee_quote;
     order.updated_timestamp = timestamp;

@@ -1,3 +1,4 @@
+use crate::fill_ids::FillIds;
 use crate::transitions::{
     add_better_price_shares, apply_accepted, apply_cancel_accepted, apply_cancel_rejected,
     apply_expired, apply_fill, apply_fill_reversed, apply_left_book, apply_rejected,
@@ -868,8 +869,8 @@ impl OrderManager {
             parent_internal_order_id,
             replaced_by: None,
             group_members: None,
-            fill_ids: BTreeSet::new(),
-            reversed_fill_ids: BTreeSet::new(),
+            fill_ids: FillIds::default(),
+            reversed_fill_ids: FillIds::default(),
         };
         self.index_resting_order(&order);
         if order.is_open_ioc() {

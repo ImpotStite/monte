@@ -4,6 +4,7 @@ pub type OrderRequests = smallvec::SmallVec<[OrderRequest; 2]>;
 mod error;
 mod event;
 mod fees;
+mod fill_ids;
 mod limits;
 pub mod live_wake;
 mod manager;

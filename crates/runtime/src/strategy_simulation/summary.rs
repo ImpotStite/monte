@@ -158,7 +158,6 @@ impl InstrumentStatsBuilder {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SimulationSummaryBuilder {
     stats: BTreeMap<InstrumentId, InstrumentStatsBuilder>,
-    instruments_by_internal_order_id: BTreeMap<String, InstrumentId>,
 }
 
 impl SimulationSummaryBuilder {
@@ -166,15 +165,10 @@ impl SimulationSummaryBuilder {
         let ending_positions = ending_positions(engine);
         Self {
             stats: initial_instrument_stats(engine, &ending_positions),
-            instruments_by_internal_order_id: BTreeMap::new(),
         }
     }
 
     pub(crate) fn record_action(&mut self, record: &ActionRecord) {
-        if let Some(internal_order_id) = record.internal_order_id.as_ref() {
-            self.instruments_by_internal_order_id
-                .insert(internal_order_id.to_string(), record.instrument.clone());
-        }
         let (submits, cancels) = record.action_type.submit_and_cancel_counts();
         if submits > 0 || cancels > 0 {
             let builder = self
@@ -195,16 +189,17 @@ impl SimulationSummaryBuilder {
         builder.observe_position(record.position_instr_after_fill);
     }
 
-    pub(crate) fn record_response(&mut self, response: &SimulationResponseRecord) -> Result<()> {
+    pub(crate) fn record_response(
+        &mut self,
+        response: &SimulationResponseRecord,
+        instrument: Option<&InstrumentId>,
+    ) -> Result<()> {
         let Some((internal_order_id, update)) = response_stats_update(response) else {
             return Ok(());
         };
-        let instrument = self
-            .instruments_by_internal_order_id
-            .get(internal_order_id)
-            .with_context(|| {
-                format!("response for unknown internal order ID {internal_order_id}")
-            })?;
+        let instrument = instrument.with_context(|| {
+            format!("response for unknown internal order ID {internal_order_id}")
+        })?;
         let builder = self
             .stats
             .entry(instrument.clone())
