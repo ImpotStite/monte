@@ -24,11 +24,16 @@ fn floor_units(amount: f64, units_per_token: f64) -> f64 {
     (units + slack(units)).floor() / units_per_token
 }
 
-/// The price at which `quantity` settles in whole token units.
+/// The price at which `quantity` settles in whole token units, or `None` when
+/// the contract would reject the fill (base quantity or settled quote below
+/// one token unit, or settled quote reaching `quantity`).
 ///
 /// The contract rounds down what the maker gets: the proceeds of a maker who
 /// sells, the tokens of one who buys, who so pays up to a unit more for them.
-fn whole_unit_price(maker: Side, price: f64, quantity: f64, units_per_token: f64) -> f64 {
+fn whole_unit_price(maker: Side, price: f64, quantity: f64, units_per_token: f64) -> Option<f64> {
+    if floor_units(quantity, units_per_token) <= 0.0 {
+        return None;
+    }
     let notional = price * quantity;
     let settled = match maker {
         Side::Sell => floor_units(notional, units_per_token),
@@ -37,12 +42,9 @@ fn whole_unit_price(maker: Side, price: f64, quantity: f64, units_per_token: f64
             (units - slack(units)).ceil() / units_per_token
         }
     };
-    // The contract refuses a fill worth less than a unit.
-    if settled > 0.0 && settled < quantity {
-        settled / quantity
-    } else {
-        price
-    }
+    // The contract refuses a fill worth less than a unit (or settling at or
+    // above 1.0 accountingAsset per token).
+    (settled > 0.0 && settled < quantity).then_some(settled / quantity)
 }
 
 /// `fee` in whole token units.
@@ -95,15 +97,16 @@ fn taker_fee(
 }
 
 impl OrderBookExchangeSimulator {
-    /// The price a fill of our order on `side` settles at: `price`, except that
-    /// `PENDLELOB` moves whole token units.
+    /// The price a fill of our order on `side` settles at: `Some(price)`,
+    /// except that `PENDLELOB` moves whole token units and rejects sub-unit
+    /// fills.
     pub(super) fn settled_price(
         &self,
         liquidity: FillLiquidity,
         side: Side,
         price: f64,
         quantity: f64,
-    ) -> f64 {
+    ) -> Option<f64> {
         match self.queue_model {
             QueueModel::PendleLob(model) => match model.units_per_token() {
                 Some(units_per_token) => {
@@ -114,9 +117,9 @@ impl OrderBookExchangeSimulator {
                     };
                     whole_unit_price(maker, price, quantity, units_per_token)
                 }
-                None => price,
+                None => Some(price),
             },
-            _ => price,
+            _ => Some(price),
         }
     }
 
@@ -222,7 +225,8 @@ mod tests {
             let ln_rate = if rate > 1.0 { libm::log(rate) } else { rate };
             let years = (EXPIRY - at) / (365.0 * 86_400.0);
             let price = -libm::expm1(-ln_rate * years);
-            let settled = whole_unit_price(maker, price, quantity, UNITS_PER_TOKEN) * quantity;
+            let settled =
+                whole_unit_price(maker, price, quantity, UNITS_PER_TOKEN).unwrap() * quantity;
             assert!(
                 (settled * 1e6 - expected).abs() < 1e-4,
                 "{settled} {expected}"
@@ -244,10 +248,33 @@ mod tests {
     }
 
     #[test]
-    fn a_fill_below_one_unit_keeps_its_price() {
+    fn a_fill_below_one_unit_is_rejected() {
+        // Sub-unit notional (0.003 * 1e-4 = 3e-7 < 1e-6) rounds maker proceeds to 0.
         assert_eq!(
             whole_unit_price(Side::Sell, 0.003, 1e-4, UNITS_PER_TOKEN),
-            0.003
+            None
+        );
+        // Sub-unit base quantity (1e-7 < 1e-6) is rejected on both sides for PT and YT.
+        assert_eq!(
+            whole_unit_price(Side::Sell, 0.97, 1e-7, UNITS_PER_TOKEN),
+            None
+        );
+        assert_eq!(
+            whole_unit_price(Side::Buy, 0.97, 1e-7, UNITS_PER_TOKEN),
+            None
+        );
+        assert_eq!(
+            whole_unit_price(Side::Sell, 0.03, 1e-7, UNITS_PER_TOKEN),
+            None
+        );
+        assert_eq!(
+            whole_unit_price(Side::Buy, 0.03, 1e-7, UNITS_PER_TOKEN),
+            None
+        );
+        // One unit of PT on maker buy would settle at 1e-6 / 1e-6 = 1.0 (invalid).
+        assert_eq!(
+            whole_unit_price(Side::Buy, 0.97, 1e-6, UNITS_PER_TOKEN),
+            None
         );
     }
 }

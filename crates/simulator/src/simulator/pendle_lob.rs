@@ -1146,7 +1146,22 @@ impl OrderBookExchangeSimulator {
                 if !limit_price_crosses_resting(side, limit_price, price) {
                     break;
                 }
-                if available > QTY_EPSILON {
+                let quantity = available.min(remaining_size);
+                let check_qty = if remaining_size - quantity <= QTY_EPSILON {
+                    remaining_size
+                } else {
+                    quantity
+                };
+                if quantity > QTY_EPSILON
+                    && self
+                        .settled_price(
+                            monte_execution::FillLiquidity::Aggressive,
+                            side,
+                            price,
+                            check_qty,
+                        )
+                        .is_some()
+                {
                     best = Some((key, available, price));
                     break 'outer;
                 }

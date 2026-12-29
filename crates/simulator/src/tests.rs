@@ -6480,6 +6480,299 @@ fn pendle_lob_taker_fill_settles_in_whole_token_units() {
 }
 
 #[test]
+fn pendle_lob_rejects_subunit_six_decimal_fills_on_pt_and_yt() {
+    let t = 1_798_128_840_000_000_000;
+    let cases = [
+        (
+            "PENDLELOB.143.PT_USDAT_14JAN2027_88C5D8",
+            0.968_65,
+            0.968_75,
+        ),
+        (
+            "PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8",
+            0.031_25,
+            0.031_35,
+        ),
+    ];
+
+    for (inst, bid, ask) in cases {
+        let mut config = OrderBookExchangeSimulatorConfig::new(0, 0);
+        config.taker_fee_per_year_bps = Some(20.0);
+        let mut sim = OrderBookExchangeSimulator::new(inst, config);
+        // Fractional 6-decimal sizes mark the market as 6-decimal.
+        sim.on_book_snapshot(&BookSnapshot {
+            instrument: InstrumentId::from(inst),
+            timestamp: t,
+            bids: vec![monte_core::BookLevel::new(bid, 100.123_456).into()],
+            asks: vec![monte_core::BookLevel::new(ask, 100.123_456).into()],
+            curves: None,
+        });
+
+        // Aggressive IOC buy and sell with sub-unit quantity (1e-7 < 1e-6) must
+        // produce zero fills and leave resting book depth intact.
+        for (id, side, limit) in [("ioc_buy", Side::Buy, ask), ("ioc_sell", Side::Sell, bid)] {
+            sim.submit(SubmitOrderRequest {
+                timestamp: t,
+                internal_order_id: InternalOrderId::from(id),
+                actor_id: ActorId::from("Aggressor:a"),
+                instrument: InstrumentId::from(inst),
+                side,
+                order_type: OrderType::Ioc,
+                time_in_force: TimeInForce::Ioc,
+                price: limit,
+                quantity: 1e-7,
+                post_only: false,
+                reference_price: None,
+            })
+            .unwrap();
+            sim.advance_to(t);
+            let events = sim.poll_order_events();
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, OrderEvent::Filled { .. })),
+                "{inst} {id} must not fill sub-unit quantity: {events:?}"
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, OrderEvent::Expired { .. })),
+                "{inst} {id} must expire unfilled: {events:?}"
+            );
+        }
+
+        // Positive control: a full-sized IOC still fills the entire resting level
+        // (proving rejected sub-unit IOCs did not consume any book liquidity).
+        sim.submit(SubmitOrderRequest {
+            timestamp: t,
+            internal_order_id: InternalOrderId::from("full_buy"),
+            actor_id: ActorId::from("Aggressor:a"),
+            instrument: InstrumentId::from(inst),
+            side: Side::Buy,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price: ask,
+            quantity: 100.123_456,
+            post_only: false,
+            reference_price: None,
+        })
+        .unwrap();
+        sim.advance_to(t);
+        let filled_full: f64 = sim
+            .poll_order_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                OrderEvent::Filled { quantity, .. } => Some(quantity),
+                _ => None,
+            })
+            .sum();
+        assert!(
+            (filled_full - 100.123_456).abs() < 1e-9,
+            "{inst} {filled_full}"
+        );
+
+        // Passive buy and sell with sub-unit quantity (1e-7 < 1e-6) must not
+        // fill even when traded through.
+        let mut passive_sim = OrderBookExchangeSimulator::new(inst, config);
+        passive_sim.on_book_snapshot(&BookSnapshot {
+            instrument: InstrumentId::from(inst),
+            timestamp: t,
+            bids: vec![monte_core::BookLevel::new(bid, 100.123_456).into()],
+            asks: vec![monte_core::BookLevel::new(ask, 100.123_456).into()],
+            curves: None,
+        });
+        for (id, side, price, qty) in [
+            ("rest_buy", Side::Buy, bid + 0.000_02, 1e-7),
+            ("rest_sell", Side::Sell, ask - 0.000_02, 1e-7),
+            ("ctrl_buy", Side::Buy, bid + 0.000_02, 10.0),
+            ("ctrl_sell", Side::Sell, ask - 0.000_02, 10.0),
+        ] {
+            passive_sim
+                .submit(SubmitOrderRequest {
+                    timestamp: t,
+                    internal_order_id: InternalOrderId::from(id),
+                    actor_id: ActorId::from("Quoter:q"),
+                    instrument: InstrumentId::from(inst),
+                    side,
+                    order_type: OrderType::Limit,
+                    time_in_force: TimeInForce::Gtc,
+                    price,
+                    quantity: qty,
+                    post_only: true,
+                    reference_price: None,
+                })
+                .unwrap();
+        }
+        passive_sim.advance_to(t);
+        let accepted: Vec<_> = passive_sim
+            .poll_order_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                OrderEvent::Accepted {
+                    internal_order_id, ..
+                } => Some(internal_order_id.as_str().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            accepted,
+            vec!["rest_buy", "rest_sell", "ctrl_buy", "ctrl_sell"],
+            "{inst} all resting orders must be accepted"
+        );
+        // Trade through all resting orders: normal 10.0 controls fill while
+        // sub-unit 1e-7 orders do not.
+        for (trade_side, trade_price) in [(Side::Sell, bid), (Side::Buy, ask)] {
+            let mut update = monte_feed::MarketDataUpdate::trade_update(
+                InstrumentId::from(inst),
+                TradeUpdate::new(t + 1_000_000_000, trade_side, trade_price, 50.0),
+            );
+            update.header.venue_timestamp_ns = Some(t);
+            passive_sim.on_market_data_update(&update);
+        }
+        let passive_fills: Vec<_> = passive_sim
+            .poll_order_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                OrderEvent::Filled {
+                    internal_order_id,
+                    quantity,
+                    ..
+                } => Some((internal_order_id.as_str().to_owned(), quantity)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            passive_fills,
+            vec![
+                ("ctrl_buy".to_owned(), 10.0),
+                ("ctrl_sell".to_owned(), 10.0),
+            ],
+            "{inst} only full-unit resting controls must fill: {passive_fills:?}"
+        );
+    }
+
+    // Sub-unit notional with >= 1 unit base quantity (YT price 0.003 * 1e-4 =
+    // 3e-7 < 1e-6) must also produce zero fills on IOC buy and passive sell.
+    {
+        let yt = "PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8";
+        let mut sim =
+            OrderBookExchangeSimulator::new(yt, OrderBookExchangeSimulatorConfig::new(0, 0));
+        sim.on_book_snapshot(&BookSnapshot {
+            instrument: InstrumentId::from(yt),
+            timestamp: t,
+            bids: vec![monte_core::BookLevel::new(0.0029, 100.123_456).into()],
+            asks: vec![monte_core::BookLevel::new(0.003, 100.123_456).into()],
+            curves: None,
+        });
+        sim.submit(SubmitOrderRequest {
+            timestamp: t,
+            internal_order_id: InternalOrderId::from("yt_sub_notional_ioc"),
+            actor_id: ActorId::from("Aggressor:a"),
+            instrument: InstrumentId::from(yt),
+            side: Side::Buy,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price: 0.003,
+            quantity: 1e-4,
+            post_only: false,
+            reference_price: None,
+        })
+        .unwrap();
+        sim.advance_to(t);
+        let events = sim.poll_order_events();
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, OrderEvent::Filled { .. })),
+            "YT sub-unit notional IOC must not fill: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, OrderEvent::Expired { .. }))
+        );
+
+        // Sub-unit-notional slice (1e-4 YT at 0.003 -> 3e-7 < 1e-6) ahead of a
+        // fillable slice (100.123_456 at 0.004): IOC skips the unfillable slice
+        // and fills the fillable slice behind it.
+        let mut dust_sim =
+            OrderBookExchangeSimulator::new(yt, OrderBookExchangeSimulatorConfig::new(0, 0));
+        dust_sim.on_book_snapshot(&BookSnapshot {
+            instrument: InstrumentId::from(yt),
+            timestamp: t,
+            bids: vec![monte_core::BookLevel::new(0.0029, 100.123_456).into()],
+            asks: vec![
+                monte_core::BookLevel::new(0.003, 1e-4).into(),
+                monte_core::BookLevel::new(0.004, 100.123_456).into(),
+            ],
+            curves: None,
+        });
+        dust_sim
+            .submit(SubmitOrderRequest {
+                timestamp: t,
+                internal_order_id: InternalOrderId::from("skip_dust"),
+                actor_id: ActorId::from("Aggressor:a"),
+                instrument: InstrumentId::from(yt),
+                side: Side::Buy,
+                order_type: OrderType::Ioc,
+                time_in_force: TimeInForce::Ioc,
+                price: 0.004,
+                quantity: 10.0,
+                post_only: false,
+                reference_price: None,
+            })
+            .unwrap();
+        dust_sim.advance_to(t);
+        let fills: Vec<_> = dust_sim
+            .poll_order_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                OrderEvent::Filled { quantity, .. } => Some(quantity),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fills, vec![10.0]);
+    }
+
+    // Positive control: an 18-decimal market still executes 1e-7 fills.
+    let inst_18 = "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C";
+    let mut sim_18 =
+        OrderBookExchangeSimulator::new(inst_18, OrderBookExchangeSimulatorConfig::new(0, 0));
+    sim_18.on_book_snapshot(&BookSnapshot {
+        instrument: InstrumentId::from(inst_18),
+        timestamp: t,
+        bids: vec![monte_core::BookLevel::new(0.96, 50.107_227_046_711_88).into()],
+        asks: vec![monte_core::BookLevel::new(0.97, 50.107_227_046_711_88).into()],
+        curves: None,
+    });
+    sim_18
+        .submit(SubmitOrderRequest {
+            timestamp: t,
+            internal_order_id: InternalOrderId::from("buy_18"),
+            actor_id: ActorId::from("Aggressor:a"),
+            instrument: InstrumentId::from(inst_18),
+            side: Side::Buy,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price: 0.97,
+            quantity: 1e-7,
+            post_only: false,
+            reference_price: None,
+        })
+        .unwrap();
+    sim_18.advance_to(t);
+    let filled_18: f64 = sim_18
+        .poll_order_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            OrderEvent::Filled { quantity, .. } => Some(quantity),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(filled_18, 1e-7);
+}
+
+#[test]
 fn pendle_lob_uses_configured_pt_decimals_over_displayed_quantities() {
     let t = 1_798_128_840_000_000_000;
     let run_buy = |inst: &str, pt_decimals: u8, ask: f64, displayed_qty: f64| -> (f64, f64) {

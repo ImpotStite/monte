@@ -1703,8 +1703,8 @@ impl OrderBookExchangeSimulator {
         if quantity <= QTY_EPSILON {
             return 0.0;
         }
-        let Some((fill_quantity, side, remaining_size, fully_filled, visible_timestamp)) = ({
-            let Some(order) = self.live_orders.get_mut(local_order_id) else {
+        let (fill_quantity, side, fully_filled) = {
+            let Some(order) = self.live_orders.get(local_order_id) else {
                 return 0.0;
             };
             let mut fill_quantity = order.remaining_size.min(quantity);
@@ -1720,6 +1720,13 @@ impl OrderBookExchangeSimulator {
             if fully_filled {
                 fill_quantity = order.remaining_size;
             }
+            (fill_quantity, order.side, fully_filled)
+        };
+        let Some(price) = self.settled_price(liquidity, side, price, fill_quantity) else {
+            return 0.0;
+        };
+        let (remaining_size, visible_timestamp) = {
+            let order = self.live_orders.get_mut(local_order_id).expect("checked");
             order.remaining_size = if fully_filled {
                 0.0
             } else {
@@ -1748,18 +1755,9 @@ impl OrderBookExchangeSimulator {
                     order.unreported_fills.push((received, fill_quantity));
                 }
             }
-            Some((
-                fill_quantity,
-                order.side,
-                order.remaining_size,
-                fully_filled,
-                visible_timestamp,
-            ))
-        }) else {
-            return 0.0;
+            (order.remaining_size, visible_timestamp)
         };
         let fill_id = self.next_fill_id();
-        let price = self.settled_price(liquidity, side, price, fill_quantity);
         let fee_quote = self.fill_fee_quote(liquidity, side, price, fill_quantity, timestamp);
         self.fill_count += 1;
         if book_cross {
@@ -2113,13 +2111,16 @@ impl OrderBookExchangeSimulator {
             if fill_quantity <= QTY_EPSILON {
                 break;
             }
-            self.fill_simulated_order(
+            let filled = self.fill_simulated_order(
                 timestamp,
                 local_order_id,
                 resting_price,
                 fill_quantity,
                 FillLiquidity::Aggressive,
             );
+            if filled <= QTY_EPSILON {
+                break;
+            }
         }
     }
 
