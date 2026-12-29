@@ -6457,6 +6457,84 @@ fn pendle_lob_taker_fill_settles_in_whole_token_units() {
 }
 
 #[test]
+fn pendle_lob_uses_configured_pt_decimals_over_displayed_quantities() {
+    let t = 1_798_128_840_000_000_000;
+    let run_buy = |inst: &str, pt_decimals: u8, ask: f64, displayed_qty: f64| -> (f64, f64) {
+        let mut config = OrderBookExchangeSimulatorConfig::new(0, 0)
+            .with_pendle_lob_pt_decimals(pt_decimals);
+        config.taker_fee_per_year_bps = Some(500.0);
+        let mut sim = OrderBookExchangeSimulator::new(inst, config);
+        sim.on_book_snapshot(&BookSnapshot {
+            instrument: InstrumentId::from(inst),
+            timestamp: t,
+            bids: vec![monte_core::BookLevel::new(ask - 0.001, displayed_qty).into()],
+            asks: vec![monte_core::BookLevel::new(ask, displayed_qty).into()],
+            curves: None,
+        });
+        sim.submit(SubmitOrderRequest {
+            timestamp: t,
+            internal_order_id: InternalOrderId::from("buy"),
+            actor_id: ActorId::from("Aggressor:a"),
+            instrument: InstrumentId::from(inst),
+            side: Side::Buy,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price: ask,
+            quantity: 10.0,
+            post_only: false,
+            reference_price: None,
+        })
+        .unwrap();
+        sim.advance_to(t);
+        let events = sim.poll_order_events();
+        let fills: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                OrderEvent::Filled {
+                    price, fee_quote, ..
+                } => Some((*price, *fee_quote)),
+                _ => None,
+            })
+            .collect();
+        let [fill] = fills[..] else {
+            panic!("{events:?}");
+        };
+        fill
+    };
+
+    // (a) 18-decimal market whose displayed quantities happen to fit in 6
+    // decimals must NOT apply 6-decimal whole-unit rounding.
+    let ask_18 = 0.990_546_345_678_912_3;
+    let (price_18, fee_18) = run_buy(
+        "PENDLELOB.1.PT_STRCX_28JAN2027_9BF15C",
+        18,
+        ask_18,
+        100.123_456,
+    );
+    assert_eq!(price_18, ask_18);
+    assert!(
+        ((fee_18 * 1e6) - (fee_18 * 1e6).floor()).abs() > 1e-3,
+        "18-decimal fee must not be floored to 6-decimal units: {fee_18}"
+    );
+
+    // (b) 6-decimal market whose displayed quantities are whole integers MUST
+    // still settle price and fee in whole 1e-6 token units.
+    let ask_6 = 0.968_653_468_776_940_1;
+    let (price_6, fee_6) = run_buy(
+        "PENDLELOB.1.PT_USD3_28JAN2027_88C5D8",
+        6,
+        ask_6,
+        1_000.0,
+    );
+    // Maker sells 10 PT at ask_6 -> maker proceeds floor(9.686534687769401 * 1e6) = 9_686_534.
+    assert!((price_6 * 10.0 * 1e6 - 9_686_534.0).abs() < 1e-4, "{price_6}");
+    assert!(
+        ((fee_6 * 1e6) - (fee_6 * 1e6).round()).abs() < 1e-6,
+        "6-decimal fee must settle in whole 1e-6 units: {fee_6}"
+    );
+}
+
+#[test]
 fn pendle_lob_cached_snapshot_does_not_replenish_consumed_liquidity() {
     let inst = "PENDLELOB.143.PT_USDAT_14JAN2027_88C5D8";
     let mut sim = OrderBookExchangeSimulator::new(

@@ -264,6 +264,10 @@ impl OrderBookExchangeSimulator {
             exchange == SourceExchange::PendleLob || config.taker_fee_per_year_bps.is_none(),
             "taker_fee_per_year_bps is only supported on PENDLELOB instruments; got {instrument}"
         );
+        assert!(
+            exchange == SourceExchange::PendleLob || config.pendle_lob_pt_decimals.is_none(),
+            "pendle_lob_pt_decimals is only supported on PENDLELOB instruments; got {instrument}"
+        );
         let is_lighter = exchange == SourceExchange::Lighter;
         assert!(
             is_lighter || (config.lighter_account_type.is_none() && !config.split_maker_taker),
@@ -274,8 +278,13 @@ impl OrderBookExchangeSimulator {
             "level_queue_model pendle_front is only supported on PENDLELOB instruments; got \
              {instrument}"
         );
-        let queue_model =
+        let mut queue_model =
             QueueModel::for_instrument(&instrument).unwrap_or(QueueModel::OrderByOrder);
+        if let (QueueModel::PendleLob(model), Some(pt_decimals)) =
+            (&mut queue_model, config.pendle_lob_pt_decimals)
+        {
+            model.set_pt_decimals(pt_decimals);
+        }
         Self {
             capabilities: venue_capabilities_for_instrument(&instrument),
             modify_total_rule: modify_total_rule(&instrument),
