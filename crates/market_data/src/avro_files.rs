@@ -492,9 +492,20 @@ pub fn discover_avro_files(
     let search_end_ns = end_ns.saturating_add(FILE_SEARCH_SLACK_NS);
 
     let mut files = Vec::new();
-    let mut day_start_ns = floor_to_utc_day_start(search_start_ns);
+    let first_day_start_ns = floor_to_utc_day_start(search_start_ns);
     let end_day_start_ns = floor_to_utc_day_start(search_end_ns);
+    // Segments are filed under the UTC day of their start timestamp, so a
+    // finalized segment starting before 00:00 UTC and ending after it (such as
+    // a block-aligned on-chain window) lives in the previous day's directory.
+    // Check that day too, requiring an end timestamp (`stop_ns`) so an
+    // abandoned open file from the prior day cannot claim coverage of a later
+    // day.
+    let mut day_start_ns = first_day_start_ns
+        .checked_sub(DAY_NS)
+        .filter(|&prev| dated_partition_dir(partition_root, prev).is_ok())
+        .unwrap_or(first_day_start_ns);
     while day_start_ns <= end_day_start_ns {
+        let finalized_only = day_start_ns < first_day_start_ns;
         let day_dir = dated_partition_dir(partition_root, day_start_ns)?;
         if day_dir.exists() {
             for entry in fs::read_dir(&day_dir)
@@ -506,6 +517,9 @@ pub fn discover_avro_files(
                 let Some(window) = parse_avro_file_name(&path) else {
                     continue;
                 };
+                if finalized_only && window.stop_ns.is_none() {
+                    continue;
+                }
                 if window_overlaps(
                     window.start_ns,
                     window.stop_ns,
@@ -516,7 +530,10 @@ pub fn discover_avro_files(
                 }
             }
         }
-        day_start_ns += DAY_NS;
+        let Some(next_day) = day_start_ns.checked_add(DAY_NS) else {
+            break;
+        };
+        day_start_ns = next_day;
     }
 
     files.sort_by(|left, right| {
@@ -1023,6 +1040,69 @@ mod tests {
         );
         // Files the window found still decide coverage.
         ensure_partition_covers_end(&root, &[day.join("200_299.avro")], 250, "feed").unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn discover_avro_files_finds_finalized_segment_crossing_utc_midnight() {
+        let root = unique_temp_dir("monte-avro-utc-midnight");
+        let sec = 1_000_000_000i64;
+        // 2026-12-28 00:00:00 UTC
+        let midnight = 1_798_416_000 * sec;
+        let prev_day = dated_partition_dir(&root, midnight - sec).unwrap();
+        let next_day = dated_partition_dir(&root, midnight).unwrap();
+        fs::create_dir_all(&prev_day).unwrap();
+        fs::create_dir_all(&next_day).unwrap();
+
+        let earlier_name = format!("{}_{}.avro", midnight - 515 * sec, midnight - 215 * sec);
+        let abandoned_open_name = format!("{}.avro", midnight - 3600 * sec);
+        let crossing_name = format!("{}_{}.avro", midnight - 215 * sec, midnight + 85 * sec);
+        let following_name = format!("{}_{}.avro", midnight + 85 * sec, midnight + 385 * sec);
+        fs::write(prev_day.join(&earlier_name), b"").unwrap();
+        fs::write(prev_day.join(&abandoned_open_name), b"").unwrap();
+        fs::write(prev_day.join(&crossing_name), b"").unwrap();
+        fs::write(next_day.join(&following_name), b"").unwrap();
+
+        // A continuous-replay 60s chunk starting at +50s on day D+1 has
+        // search_start_ns = +49s (day D+1), yet must still discover the
+        // finalized segment stored in day D that ends at +85s.
+        for end_offset in [51, 61, 84, 85] {
+            let chunk_start = midnight + 50 * sec;
+            let chunk_end = midnight + end_offset * sec;
+            let files = discover_avro_files(&root, chunk_start, chunk_end).unwrap();
+            let names: Vec<_> = files
+                .iter()
+                .map(|p| p.file_name().unwrap().to_str().unwrap().to_owned())
+                .collect();
+            assert!(
+                names.contains(&crossing_name),
+                "end +{end_offset}s must discover crossing segment; got {names:?}"
+            );
+            assert!(
+                !names.contains(&earlier_name),
+                "earlier day-D segment must not match; got {names:?}"
+            );
+            assert!(
+                !names.contains(&abandoned_open_name),
+                "abandoned unfinalized day-D file must not leak into day D+1; got {names:?}"
+            );
+            ensure_partition_covers_end(&root, &files, chunk_end, "feed").unwrap();
+        }
+
+        // Removing the crossing segment must NOT allow the abandoned open file
+        // in day D to claim end coverage on day D+1.
+        fs::remove_file(prev_day.join(&crossing_name)).unwrap();
+        let files = discover_avro_files(&root, midnight + 50 * sec, midnight + 51 * sec).unwrap();
+        assert!(files.is_empty(), "expected no files, got {files:?}");
+        assert!(
+            ensure_partition_covers_end(&root, &files, midnight + 51 * sec, "feed").is_err(),
+            "abandoned open file from day D must not satisfy day D+1 end coverage"
+        );
+
+        // Near i64::MAX must terminate without overflowing day_start_ns.
+        let near_max = discover_avro_files(&root, i64::MAX - 10 * sec, i64::MAX).unwrap();
+        assert!(near_max.is_empty());
+
         fs::remove_dir_all(root).unwrap();
     }
 

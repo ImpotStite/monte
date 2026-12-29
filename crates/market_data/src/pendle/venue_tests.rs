@@ -1432,3 +1432,174 @@ async fn resolve_entries_accepts_multiple_official_factories_on_ethereum_and_enf
         "{err:#}"
     );
 }
+
+#[test]
+fn pendle_continuous_replay_covers_segment_crossing_utc_midnight() {
+    use crate::replay::{
+        CONTINUOUS_REPLAY_WINDOW_NS, HistoricalMarketDataReader, HistoricalReplayRun,
+    };
+
+    let tmp = TempDir::new("pendle_utc_midnight_replay");
+    let pt_def = sample_definition(PendleTokenKind::Pt);
+    let pt_mkt = PendleMarket::from_definition(&pt_def).unwrap();
+    let pt_meta = vec![("market_definition", serde_json::to_string(&pt_def).unwrap())];
+    let codec = Codec::Null;
+
+    let sec = 1_000_000_000i64;
+    // 2026-12-28 00:00:00 UTC
+    let midnight = 1_798_416_000 * sec;
+    let init_ns = (midnight - 310 * sec) as u64;
+
+    let state = sample_state();
+    // Segment 1 (day D): [-515s, -215s] with seed snapshot at -305s.
+    let snap1 = to_stored_snapshot(
+        &state,
+        midnight - 305 * sec,
+        100,
+        &format!("0x{:064x}", 100),
+    )
+    .unwrap();
+    publish_window(
+        &WindowFile {
+            market_dir: snapshot_root(tmp.path(), &pt_mkt),
+            start_ns: midnight - 515 * sec,
+            end_ns: midnight - 215 * sec,
+            schema: &SNAPSHOT,
+            rows: &[apache_avro::to_value(snap1).unwrap()],
+            metadata: &pt_meta,
+        },
+        codec,
+        None,
+    )
+    .unwrap();
+    publish_window(
+        &WindowFile {
+            market_dir: incremental_root(tmp.path(), &pt_mkt),
+            start_ns: midnight - 515 * sec,
+            end_ns: midnight - 215 * sec,
+            schema: &INCREMENTAL,
+            rows: &[],
+            metadata: &pt_meta,
+        },
+        codec,
+        None,
+    )
+    .unwrap();
+
+    // Segment 2 (stored under day D, crossing UTC midnight into day D+1):
+    // [-215s, +85s], with a swap at +60s inside the day-D+1 chunk [+50s, +85s).
+    let snap2 = to_stored_snapshot(
+        &state,
+        midnight - 100 * sec,
+        105,
+        &format!("0x{:064x}", 105),
+    )
+    .unwrap();
+    let swap_ts = (midnight + 60 * sec) as u64;
+    let swap_ev = PendleEvent::Swap {
+        caller: MONAD_ROUTER.to_owned(),
+        receiver: MONAD_ROUTER.to_owned(),
+        net_pt_out: 10_000_000_000_000_000_000,
+        net_sy_out: -7_900_000_000_000_000_000,
+        net_sy_fee: 10_000_000_000_000_000,
+        net_sy_to_reserve: 8_000_000_000_000_000,
+        last_ln_implied_rate: Some(state.last_ln_implied_rate - 100_000_000_000),
+        is_yt_trade: false,
+        yt_amount: None,
+    };
+    let swap_ctx = EventContext {
+        timestamp_ns: swap_ts,
+        block_number: 110,
+        transaction_index: 0,
+        log_index: 1,
+        transaction_hash: format!("0x{:064x}", 110),
+    };
+    let swap_row = apache_avro::to_value(to_stored_event(&swap_ev, &swap_ctx).unwrap()).unwrap();
+    publish_window(
+        &WindowFile {
+            market_dir: snapshot_root(tmp.path(), &pt_mkt),
+            start_ns: midnight - 215 * sec,
+            end_ns: midnight + 85 * sec,
+            schema: &SNAPSHOT,
+            rows: &[apache_avro::to_value(snap2).unwrap()],
+            metadata: &pt_meta,
+        },
+        codec,
+        None,
+    )
+    .unwrap();
+    publish_window(
+        &WindowFile {
+            market_dir: incremental_root(tmp.path(), &pt_mkt),
+            start_ns: midnight - 215 * sec,
+            end_ns: midnight + 85 * sec,
+            schema: &INCREMENTAL,
+            rows: &[swap_row],
+            metadata: &pt_meta,
+        },
+        codec,
+        None,
+    )
+    .unwrap();
+
+    // Segment 3 (day D+1): [+85s, +385s].
+    publish_window(
+        &WindowFile {
+            market_dir: snapshot_root(tmp.path(), &pt_mkt),
+            start_ns: midnight + 85 * sec,
+            end_ns: midnight + 385 * sec,
+            schema: &SNAPSHOT,
+            rows: &[],
+            metadata: &pt_meta,
+        },
+        codec,
+        None,
+    )
+    .unwrap();
+    publish_window(
+        &WindowFile {
+            market_dir: incremental_root(tmp.path(), &pt_mkt),
+            start_ns: midnight + 85 * sec,
+            end_ns: midnight + 385 * sec,
+            schema: &INCREMENTAL,
+            rows: &[],
+            metadata: &pt_meta,
+        },
+        codec,
+        None,
+    )
+    .unwrap();
+
+    let pt_inst = InstrumentId::from(pt_def.instrument.as_str());
+    for (end_offset, expected_trades) in [(50, 0), (51, 0), (84, 1), (85, 1)] {
+        let end_ns = (midnight + end_offset * sec) as u64;
+        let reader = HistoricalMarketDataReader::new(Some(tmp.path().to_path_buf()))
+            .unwrap()
+            .with_fallback_market_data_root(None)
+            .with_target_colo(None);
+        let run = HistoricalReplayRun::new(reader, [pt_inst.clone()], init_ns, end_ns)
+            .unwrap()
+            .with_end_coverage_required();
+        let mut stream = run
+            .load_continuous_packet_stream(CONTINUOUS_REPLAY_WINDOW_NS)
+            .unwrap_or_else(|err| panic!("end +{end_offset}s failed: {err:#}"));
+        let packets: Vec<_> = stream.by_ref().collect();
+        stream
+            .take_error()
+            .unwrap_or_else(|err| panic!("stream at end +{end_offset}s failed: {err:#}"));
+        let trade_timestamps: Vec<_> = packets
+            .iter()
+            .flat_map(|p| p.updates())
+            .filter(|u| u.as_trade_update().is_some())
+            .map(|u| u.timestamp())
+            .collect();
+        assert_eq!(
+            trade_timestamps.len(),
+            expected_trades,
+            "unexpected trade count for end +{end_offset}s: {trade_timestamps:?}"
+        );
+        if expected_trades == 1 {
+            assert_eq!(trade_timestamps[0], swap_ts);
+        }
+    }
+}
