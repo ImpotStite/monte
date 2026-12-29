@@ -8,6 +8,7 @@
 use super::*;
 use crate::onchain::{
     BlockOutput, BlockRef, DatasetSpec, Datasets, HeldMarkets, MarketKey, OnchainVenue, Seed,
+    SeedTarget,
 };
 use monte_core::{InstrumentId, Timestamp};
 use monte_engine::MarketDataUpdate;
@@ -160,8 +161,15 @@ impl OnchainVenue for KuruVenue {
     /// Kuru has no on-chain book to walk, so the archive is the authority:
     /// each market's newest snapshot at or before the target, with the engine
     /// re-recording the blocks after it.
-    async fn seed(&self, root: &Path, at: Option<&BlockRef>) -> Result<Option<Seed<KuruState>>> {
-        let target_ns = at.map_or(i64::MAX, |at| at.timestamp_ns);
+    async fn seed(
+        &self,
+        root: &Path,
+        target: SeedTarget<'_>,
+    ) -> Result<Option<Seed<KuruState>>> {
+        let target_ns = match target {
+            SeedTarget::At(at) => at.timestamp_ns,
+            SeedTarget::ResumeOr(_) => i64::MAX,
+        };
         let mut state = recover(root, &self.addresses, target_ns)?;
         if let Some(seed) = state.as_mut() {
             self.rehydrate(&mut seed.state)?;

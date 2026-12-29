@@ -14,7 +14,7 @@ use super::{Kuru2Config, Kuru2Market};
 use crate::evm_rpc::{EvmRpcClient, RpcLog};
 use crate::onchain::{
     BlockOutput, BlockRef, DatasetSpec, Datasets, HeldMarkets, MarketKey, OnchainVenue, Seed,
-    SeedBlock, block_is_recent_for_verify,
+    SeedBlock, SeedTarget, block_is_recent_for_verify,
 };
 use monte_engine::MarketDataUpdate;
 use anyhow::{Context, Result};
@@ -177,8 +177,15 @@ impl OnchainVenue for Kuru2Venue {
         }
     }
 
-    async fn seed(&self, root: &Path, at: Option<&BlockRef>) -> Result<Option<Seed<Kuru2State>>> {
-        let target_ns = at.map_or(i64::MAX, |at| at.timestamp_ns);
+    async fn seed(
+        &self,
+        root: &Path,
+        target: SeedTarget<'_>,
+    ) -> Result<Option<Seed<Kuru2State>>> {
+        let target_ns = match target {
+            SeedTarget::At(at) => at.timestamp_ns,
+            SeedTarget::ResumeOr(_) => i64::MAX,
+        };
         recover(root, &self.config.markets, target_ns)
     }
 

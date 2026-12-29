@@ -3,7 +3,7 @@
 //! `cargo test -p monte-market-data --release engine_row_throughput -- --ignored --nocapture`
 //! or `engine_live_latency`.
 use super::*;
-use crate::onchain::{BlockOutput, DatasetSpec, Datasets, MarketKey, Seed};
+use crate::onchain::{BlockOutput, DatasetSpec, Datasets, MarketKey, Seed, SeedTarget};
 use monte_core::Side;
 use monte_engine::MarketDataUpdate;
 use monte_feed::TradeUpdate;
@@ -109,7 +109,7 @@ impl OnchainVenue for BenchVenue {
     async fn seed(
         &self,
         _root: &std::path::Path,
-        _at: Option<&BlockRef>,
+        _target: SeedTarget<'_>,
     ) -> Result<Option<Seed<i64>>> {
         Ok(None)
     }

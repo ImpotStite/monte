@@ -1,5 +1,7 @@
 use super::*;
-use crate::onchain::{BlockOutput, DatasetSpec, Datasets, HeldMarkets, MarketKey, Seed, VerifyOutcome};
+use crate::onchain::{
+    BlockOutput, DatasetSpec, Datasets, HeldMarkets, MarketKey, Seed, SeedTarget, VerifyOutcome,
+};
 use monte_core::Side;
 use monte_engine::MarketDataUpdate;
 use monte_feed::TradeUpdate;
@@ -154,11 +156,18 @@ impl OnchainVenue for FakeVenue {
     /// snapshot at or before the target, the way a venue with no on-chain
     /// book does, so a market whose last window is missing pulls the resume
     /// back to it while the others are held.
-    async fn seed(&self, root: &Path, at: Option<&BlockRef>) -> Result<Option<Seed<Self::State>>> {
+    async fn seed(
+        &self,
+        root: &Path,
+        target: SeedTarget<'_>,
+    ) -> Result<Option<Seed<Self::State>>> {
         if let Some(at) = self.force_seed {
             return Ok(Some(Seed::at(at, BTreeMap::new())));
         }
-        let target_ns = at.map_or(i64::MAX, |at| at.timestamp_ns);
+        let target_ns = match target {
+            SeedTarget::At(at) => at.timestamp_ns,
+            SeedTarget::ResumeOr(_) => i64::MAX,
+        };
         let mut state = BTreeMap::new();
         let mut blocks = Vec::new();
         for market in &self.markets {

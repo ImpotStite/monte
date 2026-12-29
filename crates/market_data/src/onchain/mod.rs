@@ -198,6 +198,28 @@ pub(crate) struct VerifyOutcome {
     pub state_changed: bool,
 }
 
+/// Which block a venue should recover its book as of.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SeedTarget<'a> {
+    /// Bounded backfill: recover as of this exact block (`START_BLOCK - 1`).
+    At(&'a BlockRef),
+    /// Follow mode: resume as late as the archive reaches; if nothing is
+    /// archived yet, a venue that seeds from chain state seeds as of this
+    /// block (`start - 1`, where `start` is `START_BLOCK` or the finalized
+    /// head).
+    ResumeOr(&'a BlockRef),
+}
+
+impl<'a> SeedTarget<'a> {
+    /// The block to recover as of when seeding directly (bounded backfill) or
+    /// starting fresh on an empty archive.
+    pub(crate) fn block(self) -> &'a BlockRef {
+        match self {
+            Self::At(at) | Self::ResumeOr(at) => at,
+        }
+    }
+}
+
 /// The venue-specific half of the pipeline.
 pub(crate) trait OnchainVenue {
     /// Every market's book at a block boundary. Cloned when the proposed
@@ -242,13 +264,17 @@ pub(crate) trait OnchainVenue {
 
     /// Recover the book, and say which block it is valid as of.
     ///
-    /// `at` is the block to recover as of, for a bounded backfill; `None` asks
-    /// for the latest the venue can reach, which is how live recording resumes.
+    /// [`SeedTarget::At`] asks for the block to recover as of in a bounded
+    /// backfill. [`SeedTarget::ResumeOr`] asks for the latest the venue's
+    /// archive reaches in follow mode, falling back to the given block
+    /// (`start - 1`) for venues that seed from chain state when nothing is
+    /// archived yet.
     /// A venue recovers from the chain if it can read its book there, else
     /// from its own archive under `root`: the newest snapshot at or before the
     /// target, with the archived increments after it replayed forward.
     /// `None` when there is nothing to recover, and recording starts empty.
-    async fn seed(&self, root: &Path, at: Option<&BlockRef>) -> Result<Option<Seed<Self::State>>>;
+    async fn seed(&self, root: &Path, target: SeedTarget<'_>)
+    -> Result<Option<Seed<Self::State>>>;
 
     /// Apply one block's logs, in chain order, to the book. A market in
     /// `held` must be left as it is, with no rows or live updates: its book

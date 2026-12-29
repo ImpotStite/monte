@@ -1,6 +1,6 @@
 use super::*;
 use crate::onchain::engine::EngineSettings;
-use crate::onchain::{BlockOutput, DatasetSpec, Datasets, HeldMarkets, MarketKey, Seed};
+use crate::onchain::{BlockOutput, DatasetSpec, Datasets, HeldMarkets, MarketKey, Seed, SeedTarget};
 use apache_avro::{Codec, Reader, Schema, types::Value as AvroValue};
 use monte_core::Side;
 use monte_engine::MarketDataUpdate;
@@ -205,7 +205,7 @@ impl OnchainVenue for FilteredVenue {
         BTreeMap::new()
     }
 
-    async fn seed(&self, _: &Path, _: Option<&BlockRef>) -> Result<Option<Seed<Self::State>>> {
+    async fn seed(&self, _: &Path, _: SeedTarget<'_>) -> Result<Option<Seed<Self::State>>> {
         Ok(None)
     }
 
