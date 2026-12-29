@@ -183,31 +183,43 @@ stop recorders with SIGINT and allow 60 seconds before killing them.
 
 ## Connections
 
-For live-only feeds, a dropped connection can lose trades. Recorders that
-[reconnect in process](../operations/recorder-setup/README.md#reconnects)
-keep the segment open and publish and archive empty book snapshots at
-disconnect. Look for these markers when checking a segment for gaps.
-A new image restores the book. Trades lost during the gap stay missing.
+For live-only feeds, a dropped connection can lose trades, so a recorder should
+be receiving again as soon as possible. New live-only recorders
+[reconnect in process](../operations/recorder-setup/README.md#reconnects). They
+keep the segment open, and publish and archive empty book snapshots at the
+disconnect. Look for these markers when checking a segment for gaps. A new
+image restores the book. Trades lost during the gap stay missing unless the
+venue sends them again.
 
-Other live-only recorders must exit with an error if any required
-WebSocket ends, sends a Close frame, or exceeds its silence deadline. Finalize
-the open segments so the gap is visible in their names. The service manager
-restarts the recorder.
-
-Choose the process boundary based on which markets can restart together.
-
-- **Shared process.** Extended and PENDLELOB manage multiple sockets in one
-  process. Track each connection independently and propagate any failure to
-  the main loop. Traffic on a healthy socket must never mask a stalled one.
-  A single failure interrupts all markets in the process.
-- **Separate processes.** Use separate units when categories should restart
-  independently. Binance, Bitget, Bybit, Gate, KuCoin and OKX run one unit per
-  category (`<VENUE>_CATEGORY`). Earlier shared recorders could keep recording
-  one category after another stopped, leaving the service manager unaware.
+Some older recorders exit with an error instead if any required WebSocket ends,
+sends a Close frame, or exceeds its silence deadline. They finalize the open
+segments so the gap is visible in their names, and the service manager restarts
+the recorder.
 
 On-chain recorders follow finalized blocks over a websocket and reconnect
 with backoff when it drops, then catch up the finalized head over RPC. Chain
 data can be re-fetched, so a reconnect loses nothing.
+
+### Several connections
+
+Some recorders read more than one WebSocket. What losing one should affect
+depends on whether the connections feed the same book.
+
+- **Same book: replace them together.** For example, Bybit and OKX read fast,
+  shallow updates on one connection and deep updates on another, then merge
+  them. If only the deep connection were replaced, its new snapshot could mix
+  with older changes from the other. So losing either one replaces both and
+  clears every book they feed. This also loses trades on the connection that
+  was still working, which is the price of a correct book.
+- **No shared book: keep them apart.** Losing one should not interrupt the
+  other's markets. Prefer separate units, as Binance, Bitget, Bybit, Gate,
+  KuCoin and OKX do with one per category (`<VENUE>_CATEGORY`). The shared
+  reconnect loop replaces every connection it manages, so do not put unrelated
+  ones in the same loop.
+
+Track each connection independently. Traffic on a healthy socket must never
+mask a stalled one. Extended and PENDLELOB still manage multiple sockets in one
+process that exits when any of them fails, which interrupts all of its markets.
 
 ## The Live Stream
 

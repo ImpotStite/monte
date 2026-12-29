@@ -171,17 +171,36 @@ but still report their trades, so an RPI trade must not change the visible book.
   earlier segment where that run stopped and starts a new one where the restart
   began, so the gap shows in the names. Recorders finalize their open segments on SIGINT and
   SIGTERM, and on start finalize any segment a crashed run left open.
-- For a live-only recorder using the shared [in-process reconnect policy](../operations/recorder-setup/README.md#reconnects),
-  test that each loss invalidates every affected book in the archive and live
-  stream, a new image seeds it again, and exhausting the retry limit stops
-  the recorder. Document how to identify gaps within a segment.
-- Other live-only recorders must exit with an error when any required connection
-  closes (including a WebSocket Close frame), fails or times out. Multiple
-  sockets may share a process if each has independent liveness checks and any
-  failure stops the whole recorder. Test that closing one socket while another
-  remains healthy ends the process and finalizes all open segments. Use
-  separate units when independent restarts matter. See
-  [Connections](../architecture/recording.md#connections).
+- Reconnect in process when a live-only feed loses its websocket: the venue
+  closes it, it fails, or it goes silent past its limit. Use
+  `record_connections` in `crates/market_data/src/recorder_websocket.rs`,
+  which applies the shared [reconnect policy](../operations/recorder-setup/README.md#reconnects),
+  instead of writing a new retry loop. Exiting instead splits the open
+  segments and usually loses more data while the service restarts.
+  - Still exit with an error when a new connection cannot help, such as a
+    refused login, or when retries run out.
+  - If the recorder must exit on every disconnect, explain why on the venue
+    page. It must then finalize all open segments, so the gap shows in their
+    names.
+- With several websockets, decide what one loss affects by which books the
+  connections feed. See [Connections](../architecture/recording.md#connections).
+  - **Same book:** replace all of its connections together and clear every book
+    they feed, so old and new data cannot mix. Count the group as healthy only
+    if each connection still carried market data 30 s after it opened. Bybit
+    and OKX are the reference.
+  - **No shared book:** a loss should not interrupt the other connections'
+    markets. Prefer a separate unit per connection.
+  - Either way, give each connection its own silence limit. Traffic on one must
+    not hide a stalled one.
+- Test reconnects by losing each connection in turn, by a close and by silence:
+  - every affected book is cleared in the archive and the live stream, and no
+    change is applied until a new image seeds it;
+  - every market is subscribed again, including ones added after startup;
+  - the current segment stays whole, and live and replay give the same book;
+  - reaching the retry limit stops the recorder, even if only one connection
+    keeps failing.
+- Document on the venue page how to find a gap within a segment, and whether
+  trades missed during it are lost or sent again.
 - On multiplexed streams, test one stalled market while another remains
   active. For continuous depth streams, track progress per market. Pongs,
   trades and duplicate depth IDs cannot establish book freshness. For
