@@ -36,12 +36,14 @@ pub(crate) enum WindowedKind {
     /// so it never proves that nothing was missed.
     SubscribeImage,
     PeriodicImage,
-    /// The venue has stopped the image channel. Carries no book.
+    /// The image channel is running, or is not. Neither carries a book.
+    ImagesStarted,
     ImagesStopped,
 }
 
 /// The image channel. The venue refuses to stop one it has not started yet, or
-/// to start one it has not stopped yet, so each request waits for the last.
+/// to start one it has not stopped yet, so each request waits for the last. A
+/// refusal says which state the channel is in, and so corrects this one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Images {
     Off,
@@ -320,15 +322,26 @@ impl WindowedBook {
 
     pub(crate) fn apply(&mut self, update: WindowedUpdate) -> WindowedStep {
         match update.kind {
+            WindowedKind::ImagesStarted => {
+                // A stop already sent has its own reply to come.
+                if self.images == Images::Starting {
+                    self.images = Images::On;
+                }
+                return WindowedStep::Hold;
+            }
             WindowedKind::ImagesStopped => {
                 self.images = Images::Off;
                 return WindowedStep::Hold;
             }
-            WindowedKind::SubscribeImage | WindowedKind::PeriodicImage
-                if self.images == Images::Starting =>
-            {
-                self.images = Images::On;
-            }
+            WindowedKind::SubscribeImage | WindowedKind::PeriodicImage => match self.images {
+                Images::Starting => self.images = Images::On,
+                // A start the venue had not carried out when it refused the stop.
+                Images::Off => {
+                    self.recent.clear();
+                    self.images = Images::On;
+                }
+                Images::On | Images::Stopping => {}
+            },
             _ => {}
         }
         match (update.kind, self.book.is_some()) {

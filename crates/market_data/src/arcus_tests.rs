@@ -141,8 +141,16 @@ fn classifies_control_and_error_frames_and_rejects_malformed_ones() {
     ] {
         assert_eq!(parse(&control).unwrap(), ParsedMessage::Control, "{control}");
     }
-    let error = json!({"type": "error", "message": "Invalid market 'FOO-USD'"});
-    assert_eq!(parse(&error).unwrap(), ParsedMessage::Error(error.to_string()));
+    for message in [
+        "Invalid market 'FOO-USD'",
+        "Message rate limit exceeded",
+        "Not subscribed to trades:BTC-USD",
+        "Already subscribed to l2OrderbookUpdates:BTC-USD",
+        "an \"escaped\" message",
+    ] {
+        let error = json!({"type": "error", "message": message});
+        assert_eq!(parse(&error).unwrap(), ParsedMessage::Error(error.to_string()));
+    }
 
     let level = |price: &str, size: &str| json!([[price, size]]);
     for bad in [
@@ -175,6 +183,62 @@ fn builds_subscribe_and_image_messages() {
     assert_eq!(
         Arcus::image_message("BTC-USD", "100", false),
         json!({"type": "unsubscribe", "channel": "l2Orderbook", "id": "BTC-USD"})
+    );
+}
+
+/// Arcus refused to stop BTC images once on 2026-12-29, 36 minutes into a
+/// recording. Sending the stop before the start took effect gives these
+/// replies: the stop is refused, the images start anyway, and a new start is
+/// refused.
+#[test]
+fn a_refused_image_request_does_not_stop_the_recorder() {
+    let refused = |state: &str| {
+        json!({"type": "error", "message": format!("{state} subscribed to l2Orderbook:BTC-USD")})
+    };
+    for (state, kind) in [
+        ("Not", WindowedKind::ImagesStopped),
+        ("Already", WindowedKind::ImagesStarted),
+    ] {
+        assert_eq!(parse(&refused(state)).unwrap(), images("BTC-USD", kind));
+    }
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let rest = runtime.block_on(serve_json(|_, _| (200, listed())));
+    let t = chrono::Utc::now().timestamp_micros();
+    let bid = |price: &str| json!([[price, "1"]]);
+    let ask = || json!([["90010", "1"]]);
+    let connection = frames([
+        delta(t, 10, bid("90000"), json!([])),
+        image(t, 10, bid("90000"), ask()),
+        refused("Not"),
+        delta(t + 1, 11, bid("90001"), json!([])),
+        // 12 is missing: the book clears and asks for images again.
+        delta(t + 3, 13, bid("90003"), json!([])),
+        refused("Already"),
+        image(t + 3, 13, bid("90003"), ask()),
+    ]);
+    let socket = runtime.block_on(reconnecting_socket(
+        3,
+        Pace::Now,
+        vec![(connection, Hangup::Away)],
+    ));
+    with_recorder_env(
+        "arcus_refused_images",
+        &[json!({"market": "BTC-USD"})],
+        &[
+            ("ARCUS_REST_URL", Some(&rest)),
+            ("ARCUS_WS_URL", Some(&socket.url)),
+            (RECONNECT_LIMIT_ENV, Some("0")),
+        ],
+        |root| {
+            let error = run_until_done(&runtime, run_from_env).expect_err("closed");
+            assert!(error.to_string().contains("closed by the venue"), "{error:#}");
+            assert_eq!(
+                reconnect_books(&root.join("market_data/arcus/perp/events/BTC-USD")),
+                // The helper prints no levels for an L2Update.
+                ["Snapshot [90000.0]", "L2Update []", "Snapshot []", "Snapshot [90003.0]"]
+            );
+        },
     );
 }
 
