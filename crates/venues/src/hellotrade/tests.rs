@@ -939,6 +939,19 @@ struct MockVenue {
     received: std_mpsc::Receiver<Value>,
     connections: Arc<Mutex<Vec<tokio::sync::mpsc::UnboundedSender<Option<Value>>>>>,
     hold_replies: tokio::sync::watch::Sender<bool>,
+    nonce_replies: NonceReplies,
+}
+
+/// Scripted answers to `cancelAll`s signed with a given nonce, in order.
+/// Any other `cancelAll` succeeds.
+type NonceReplies = Arc<Mutex<HashMap<u64, std::collections::VecDeque<NonceReply>>>>;
+
+#[derive(Clone, Copy)]
+enum NonceReply {
+    Accept,
+    Refuse(i64),
+    Silent,
+    Disconnect,
 }
 
 impl MockVenue {
@@ -950,6 +963,8 @@ impl MockVenue {
         let connections = Arc::new(Mutex::new(Vec::new()));
         let shared = connections.clone();
         let (hold_replies, held) = tokio::sync::watch::channel(false);
+        let nonce_replies = NonceReplies::default();
+        let scripted = nonce_replies.clone();
         thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -960,7 +975,13 @@ impl MockVenue {
                 while let Ok((stream, _)) = listener.accept().await {
                     let (to_client, from_test) = tokio::sync::mpsc::unbounded_channel();
                     shared.lock().unwrap().push(to_client);
-                    tokio::spawn(serve(stream, received_tx.clone(), from_test, held.clone()));
+                    tokio::spawn(serve(
+                        stream,
+                        received_tx.clone(),
+                        from_test,
+                        held.clone(),
+                        scripted.clone(),
+                    ));
                 }
             });
         });
@@ -969,6 +990,7 @@ impl MockVenue {
             received,
             connections,
             hold_replies,
+            nonce_replies,
         }
     }
 
@@ -1017,6 +1039,7 @@ async fn serve(
     received: std_mpsc::Sender<Value>,
     mut from_test: tokio::sync::mpsc::UnboundedReceiver<Option<Value>>,
     mut held: tokio::sync::watch::Receiver<bool>,
+    nonce_replies: NonceReplies,
 ) {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
@@ -1031,6 +1054,33 @@ async fn serve(
                     continue;
                 };
                 let request: Value = serde_json::from_str(&text).unwrap();
+                let scripted = (request["type"] == "cancelAll")
+                    .then(|| {
+                        let nonce = payload_word(&request, 1);
+                        nonce_replies.lock().unwrap().get_mut(&nonce)?.pop_front()
+                    })
+                    .flatten();
+                match scripted {
+                    None | Some(NonceReply::Accept) => {}
+                    Some(NonceReply::Refuse(code)) => {
+                        let error = json!({
+                            "type": "error", "requestType": "cancelAll", "code": code,
+                            "message": "refused", "instrument": "BTC",
+                        });
+                        socket.send(Message::Text(error.to_string().into())).await.unwrap();
+                        let _ = received.send(request);
+                        continue;
+                    }
+                    Some(NonceReply::Silent) => {
+                        let _ = received.send(request);
+                        continue;
+                    }
+                    Some(NonceReply::Disconnect) => {
+                        let _ = received.send(request);
+                        let _ = socket.close(None).await;
+                        return;
+                    }
+                }
                 let reply = match request["type"].as_str().unwrap() {
                     "subscribe" => vec![
                         json!({"type": "marketData", "channel": "instruments", "data": btc_metadata()}),
@@ -1478,6 +1528,176 @@ fn an_order_the_history_never_shows_ended_stops_the_venue() {
     );
 }
 
+/// Word `index` of a signed payload, after its one-byte type.
+fn payload_word(request: &Value, index: usize) -> u64 {
+    let payload = request["signature"]["payload"].as_str().unwrap();
+    let start = 4 + 64 * index;
+    u64::from_str_radix(&payload[start + 48..start + 64], 16).unwrap()
+}
+
+/// Send `count` orders the history never shows, script how HelloTrade answers
+/// a `cancelAll` reusing each one's nonce, then lose the connection. Returns
+/// each order's trader order ID and nonce.
+fn lose_sent_placements(
+    mock: &MockVenue,
+    rest: &RestMock,
+    settle: Duration,
+    count: usize,
+    replies: &[NonceReply],
+) -> (crate::worker::WorkerVenue, Vec<(u64, u64)>) {
+    let mut venue =
+        spawn_live_venue_with(live_config(&mock.url, rest), signer(), test_limits(settle)).unwrap();
+    mock.expect("subscribeTrading");
+    rest.reply("historic/orders", json!({"orders": []}));
+    let mut lost = Vec::new();
+    for index in 1..=count {
+        venue
+            .submit(submit(&format!("o{index}"), Side::Buy, 65000.5, 0.015))
+            .unwrap();
+        let placed = mock.expect("placeOrder");
+        let nonce = payload_word(&placed, 4);
+        mock.nonce_replies
+            .lock()
+            .unwrap()
+            .insert(nonce, replies.iter().copied().collect());
+        lost.push((placed["traderOrderId"].as_u64().unwrap(), nonce));
+    }
+    mock.close();
+    (venue, lost)
+}
+
+/// How many `cancelAll`s reusing `nonce` arrive until none has for a while.
+fn nonce_tries(mock: &MockVenue, nonce: u64) -> usize {
+    std::iter::from_fn(|| mock.try_expect("cancelAll", Duration::from_millis(100)))
+        .filter(|request| payload_word(request, 1) == nonce)
+        .count()
+}
+
+fn wait_until_stopped(venue: &mut crate::worker::WorkerVenue) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(venue.poll().is_empty());
+        if let Err(error) = venue.check_health() {
+            return error.message().to_owned();
+        }
+        assert!(Instant::now() < deadline, "the venue stayed healthy");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// HelloTrade accepting the placements' nonces for other requests proves it
+/// can no longer accept the placements, so the venue keeps trading.
+#[test]
+fn placements_that_never_arrived_are_rejected_once_their_nonces_are_used() {
+    let mock = MockVenue::start();
+    let rest = RestMock::start();
+    let (mut venue, lost) = lose_sent_placements(
+        &mock,
+        &rest,
+        Duration::from_secs(5),
+        3,
+        &[NonceReply::Accept],
+    );
+    let events = wait_for_events(&mut venue, |events| events.len() >= 3);
+    let mut rejected: Vec<_> = events
+        .iter()
+        .map(|event| match event {
+            OrderEvent::Rejected {
+                internal_order_id,
+                reason: RejectReason::NotSent(_),
+                ..
+            } => internal_order_id.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    rejected.sort_unstable();
+    assert_eq!(rejected, ["o1", "o2", "o3"]);
+    assert_eq!(nonce_tries(&mock, lost[0].1), 1);
+    assert!(venue.check_health().is_ok());
+    venue
+        .submit(submit("o4", Side::Buy, 65000.5, 0.015))
+        .unwrap();
+    mock.expect("placeOrder");
+}
+
+/// Losing the connection again before the reply leaves the nonce to try on
+/// the next one.
+#[test]
+fn a_second_disconnect_does_not_stop_a_lost_placement_being_settled() {
+    let mock = MockVenue::start();
+    let rest = RestMock::start();
+    let (mut venue, lost) = lose_sent_placements(
+        &mock,
+        &rest,
+        Duration::from_secs(2),
+        1,
+        &[NonceReply::Disconnect, NonceReply::Accept],
+    );
+    let events = wait_for_events(&mut venue, |events| !events.is_empty());
+    assert!(
+        matches!(
+            events.as_slice(),
+            [OrderEvent::Rejected {
+                reason: RejectReason::NotSent(_),
+                ..
+            }]
+        ),
+        "{events:?}"
+    );
+    assert_eq!(nonce_tries(&mock, lost[0].1), 2);
+    assert!(venue.check_health().is_ok());
+}
+
+/// A used nonce means the placement probably arrived, so an empty history is
+/// only late: the order settles once the history shows it.
+#[test]
+fn a_placement_whose_nonce_was_used_waits_for_the_history() {
+    let mock = MockVenue::start();
+    let rest = RestMock::start();
+    let (mut venue, lost) = lose_sent_placements(
+        &mock,
+        &rest,
+        Duration::from_secs(5),
+        1,
+        &[NonceReply::Refuse(4002)],
+    );
+    let (id, nonce) = lost[0];
+    // The nonce is tried once, not on every poll.
+    assert_eq!(nonce_tries(&mock, nonce), 1);
+    assert!(venue.poll().is_empty());
+    let mut record = history(id, "Cancelled", "0", "0", "0");
+    record["cancelReason"] = json!("MassCancelRequest");
+    rest.reply("historic/orders", json!({"orders": [record]}));
+    let events = wait_for_events(&mut venue, |events| events.len() >= 2);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [OrderEvent::Accepted { .. }, OrderEvent::Expired { .. }]
+        ),
+        "{events:?}"
+    );
+    assert!(venue.check_health().is_ok());
+}
+
+/// Without proof either way, the order may still execute, so the venue stops.
+#[test]
+fn a_placement_with_no_proof_either_way_stops_the_venue() {
+    for reply in [
+        NonceReply::Refuse(4002),
+        NonceReply::Refuse(4000),
+        NonceReply::Refuse(4029),
+        NonceReply::Silent,
+    ] {
+        let mock = MockVenue::start();
+        let rest = RestMock::start();
+        let (mut venue, lost) =
+            lose_sent_placements(&mock, &rest, Duration::from_millis(300), 1, &[reply]);
+        let error = wait_until_stopped(&mut venue);
+        assert!(error.contains("unresolved orders"), "{error}");
+        assert_eq!(nonce_tries(&mock, lost[0].1), 1);
+    }
+}
+
 /// Requests go out as they come, with no local pacing; one over HelloTrade's
 /// rate limit comes back as a `rate_limited` rejection.
 #[test]
@@ -1656,6 +1876,100 @@ fn rand_key() -> [u8; 32] {
     use sha3::{Digest, Keccak256};
     let seed = format!("{:?}{:?}", Instant::now(), thread::current().id());
     Keccak256::digest(seed.as_bytes()).into()
+}
+
+/// The rule recovery relies on to prove a placement never arrived: orders and
+/// `cancelAll` draw on the same nonces, each accepted once. Against a live
+/// deployment with a test wallet that has app access (`HELLOTRADE_TEST_KEY`)
+/// and no resting BTC orders, since it cancels them all: reuses a nonce in
+/// each direction, with post-only BTC buys at $1,000 that cannot fill, and
+/// the second use must be refused with 4002. The wallet needs collateral for
+/// the order in the second direction to be accepted. Prints every reply. Run
+/// with `HELLOTRADE_NETWORK=testnet HELLOTRADE_TEST_KEY=0x... cargo test -p
+/// monte-venues hellotrade::tests::live_deployment_shares -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore = "trades on a live HelloTrade deployment"]
+fn live_deployment_shares_nonces_between_orders_and_cancel_all() {
+    use super::live::{expect_reply, fetch_instrument};
+    use crate::live_session::{connect, next_json, send_json, send_text};
+    use crate::worker::now_timestamp_ns;
+
+    const LIMIT: Duration = Duration::from_secs(15);
+    let network = match std::env::var("HELLOTRADE_NETWORK").as_deref() {
+        Ok("testnet") => HelloTradeNetwork::Testnet,
+        _ => HelloTradeNetwork::Mainnet,
+    };
+    let key = std::env::var("HELLOTRADE_TEST_KEY").expect("set HELLOTRADE_TEST_KEY");
+    let signer = HelloTradeSigner::new(&key, &network.vault_domain()).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let metadata = fetch_instrument(network.market_data_url(), "BTC")
+            .await
+            .unwrap();
+        let mut orders = HelloTradeOrders::new(
+            instrument(),
+            OrderUnits::new("BTC", &metadata).unwrap(),
+            signer,
+            HELLOTRADE_TIER_0,
+            now_timestamp_ns(),
+        );
+        let mut socket = connect(network.trading_url()).await.unwrap();
+        let authenticate = orders.authenticate(now_timestamp_ns()).unwrap();
+        send_json(&mut socket, &authenticate).await.unwrap();
+        expect_reply(&mut socket, "authenticateSuccess", LIMIT)
+            .await
+            .unwrap();
+
+        // The first reply to a request, skipping execution reports.
+        let mut ask = async |message: String| {
+            println!("sending {message}");
+            send_text(&mut socket, message).await.unwrap();
+            tokio::time::timeout(LIMIT, async {
+                loop {
+                    let reply = next_json(&mut socket, "HelloTrade").await.unwrap();
+                    println!("{reply}");
+                    if matches!(
+                        reply["type"].as_str(),
+                        Some("orderPlaced" | "massCanceled" | "error")
+                    ) {
+                        return reply;
+                    }
+                }
+            })
+            .await
+            .expect("a reply")
+        };
+        let place = |orders: &mut HelloTradeOrders, name: &str| {
+            let request = submit(name, Side::Buy, 1000.0, 0.01);
+            let placed = orders.submit(&request, now_timestamp_ns()).unwrap();
+            let cancel_all = orders
+                .nonce_cancel_all(placed.trader_order_id, now_timestamp_ns())
+                .unwrap()
+                .unwrap();
+            (placed.message.to_string(), cancel_all)
+        };
+
+        // A placement that arrives after its nonce was used must be refused.
+        let (late, cancel_all) = place(&mut orders, "late");
+        let first = ask(cancel_all).await;
+        let second = ask(late).await;
+        // An accepted placement's nonce must be refused, even once the order
+        // has left the book.
+        let (accepted, cancel_all) = place(&mut orders, "accepted");
+        let third = ask(accepted).await;
+        let fourth = ask(orders.cancel_all(now_timestamp_ns()).unwrap()).await;
+        let fifth = ask(cancel_all).await;
+
+        assert_eq!(first["type"], "massCanceled", "{first}");
+        assert_eq!(second["code"], 4002, "{second}");
+        assert_eq!(third["type"], "orderPlaced", "{third}");
+        assert_eq!(fourth["type"], "massCanceled", "{fourth}");
+        assert_eq!(fifth["code"], 4002, "{fifth}");
+    });
 }
 
 /// Against a live deployment with a test wallet (`HELLOTRADE_TEST_KEY`):
