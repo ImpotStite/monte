@@ -1635,80 +1635,83 @@ async fn pendle_mid_window_resume_seeds_newly_deployed_pool_at_requested_block()
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut stream = stream;
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                    break;
-                }
-                let mut content_len = 0usize;
+        for mut stream in listener.incoming().flatten() {
+            let read_state_payload = read_state_payload.clone();
+            let py_index_payload = py_index_payload.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
                 loop {
-                    let mut header = String::new();
-                    if reader.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
                         break;
                     }
-                    if let Some((k, v)) = header.split_once(':')
-                        && k.eq_ignore_ascii_case("content-length")
-                    {
-                        content_len = v.trim().parse().unwrap_or(0);
+                    let mut content_len = 0usize;
+                    loop {
+                        let mut header = String::new();
+                        if reader.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
+                            break;
+                        }
+                        if let Some((k, v)) = header.split_once(':')
+                            && k.eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
                     }
-                }
-                let mut body = vec![0u8; content_len];
-                if reader.read_exact(&mut body).is_err() {
-                    break;
-                }
-                let req: JsonValue = serde_json::from_slice(&body).unwrap();
-                let handle = |r: &JsonValue| -> JsonValue {
-                    let id = r["id"].clone();
-                    let params = &r["params"];
-                    let result = match r["method"].as_str().unwrap_or_default() {
-                        "eth_getBlockByNumber" => {
-                            let tag = params[0].as_str().unwrap_or("0x0");
-                            let num =
-                                u64::from_str_radix(tag.trim_start_matches("0x"), 16).unwrap_or(99);
-                            let ts = BLOCK_TS_S - 1 + num.saturating_sub(99);
-                            json!({
-                                "number": format!("0x{num:x}"),
-                                "hash": format!("0x{num:064x}"),
-                                "parentHash": format!("0x{:064x}", num.saturating_sub(1)),
-                                "timestamp": format!("0x{ts:x}"),
-                            })
-                        }
-                        "eth_getLogs" => json!([]),
-                        "eth_call" => {
-                            let to = params[0]["to"].as_str().unwrap_or("").to_ascii_lowercase();
-                            let block_tag = params[1].as_str().unwrap_or("latest");
-                            let block_num =
-                                u64::from_str_radix(block_tag.trim_start_matches("0x"), 16)
-                                    .unwrap_or(230);
-                            if to == market_b && block_num < deploy_block_b {
-                                json!("0x")
-                            } else if to == market_a || to == market_b {
-                                json!(read_state_payload)
-                            } else {
-                                json!(py_index_payload)
+                    let mut body = vec![0u8; content_len];
+                    if reader.read_exact(&mut body).is_err() {
+                        break;
+                    }
+                    let req: JsonValue = serde_json::from_slice(&body).unwrap();
+                    let handle = |r: &JsonValue| -> JsonValue {
+                        let id = r["id"].clone();
+                        let params = &r["params"];
+                        let result = match r["method"].as_str().unwrap_or_default() {
+                            "eth_getBlockByNumber" => {
+                                let tag = params[0].as_str().unwrap_or("0x0");
+                                let num = u64::from_str_radix(tag.trim_start_matches("0x"), 16)
+                                    .unwrap_or(99);
+                                let ts = BLOCK_TS_S - 1 + num.saturating_sub(99);
+                                json!({
+                                    "number": format!("0x{num:x}"),
+                                    "hash": format!("0x{num:064x}"),
+                                    "parentHash": format!("0x{:064x}", num.saturating_sub(1)),
+                                    "timestamp": format!("0x{ts:x}"),
+                                })
                             }
-                        }
-                        _ => json!(null),
+                            "eth_getLogs" => json!([]),
+                            "eth_call" => {
+                                let to = params[0]["to"].as_str().unwrap_or("").to_ascii_lowercase();
+                                let block_tag = params[1].as_str().unwrap_or("latest");
+                                let block_num =
+                                    u64::from_str_radix(block_tag.trim_start_matches("0x"), 16)
+                                        .unwrap_or(230);
+                                if to == market_b && block_num < deploy_block_b {
+                                    json!("0x")
+                                } else if to == market_a || to == market_b {
+                                    json!(read_state_payload)
+                                } else {
+                                    json!(py_index_payload)
+                                }
+                            }
+                            _ => json!(null),
+                        };
+                        json!({"jsonrpc": "2.0", "id": id, "result": result})
                     };
-                    json!({"jsonrpc": "2.0", "id": id, "result": result})
-                };
-                let resp = if let Some(arr) = req.as_array() {
-                    JsonValue::Array(arr.iter().map(handle).collect())
-                } else {
-                    handle(&req)
-                };
-                let encoded = serde_json::to_vec(&resp).unwrap();
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n",
-                    encoded.len()
-                );
-                let _ = stream.write_all(&encoded);
-                let _ = stream.flush();
-            }
+                    let resp = if let Some(arr) = req.as_array() {
+                        JsonValue::Array(arr.iter().map(handle).collect())
+                    } else {
+                        handle(&req)
+                    };
+                    let encoded = serde_json::to_vec(&resp).unwrap();
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n",
+                        encoded.len()
+                    );
+                    let _ = stream.write_all(&encoded);
+                    let _ = stream.flush();
+                }
+            });
         }
     });
 
