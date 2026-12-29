@@ -229,8 +229,8 @@ Market Data Correctness checklist.
 - **From venue to segment**
   - [Recording](architecture/recording.md): how recorders write segments and
     the live stream, and the contract every recorder keeps.
-  - [Venue Book Messages](architecture/venue-book-messages.md): each venue's
-    channels, book messages, message rates, and how deep its book reaches.
+  - [Venue Book Messages](architecture/venue-book-messages.md): the kinds of
+    book message, when a listener gets a whole book, and how deep books reach.
     - [Market Data by Venue](venues/market-data/README.md): each venue's
       streams, segments, and recorder, in its Recording and Development
       section.

@@ -11,6 +11,7 @@ Kraken Futures streams USD linear perpetual books and aggressor trades over the 
 | Trades | Base quantity, aggressor side, numeric trade ID. [RPI trades](../../checklists/new-market-data-source.md#rpi-trades): none in the venue's API docs on 2026-12-27 |
 | Recovery | CRC32, resubscribe and minute images |
 | **Simulation & trading** | `Levels` queue model (53 ms book lead) · [Kraken Futures order entry](../order-entry/kraken-futures.md) |
+| **Config hot-reload** | Yes — adding instruments to `MARKET_DATA_RECORDED_INSTRUMENTS` takes effect within 60 s. Restart to remove markets |
 
 ::: warning Watch out
 Use native product IDs in the recorder. The instrument uses the base from the instruments API, so `XBT` becomes `BTC`. Inverse, dated and negative-precision products are unsupported.

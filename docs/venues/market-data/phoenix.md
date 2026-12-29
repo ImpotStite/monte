@@ -108,13 +108,6 @@ each destination partition for overlapping segment windows.
   supervisor's restart shows as a gap in segment names.
 - **Subscription cap:** the server allows 128 subscriptions per socket, and
   each market takes two, so one recorder records at most 64 markets.
-- **Production entry** (`recorders[]`, hot-reloads added symbols; an entry
-  may pin `asset_id`, a `u32`):
-
-  ```json
-  { "name": "phoenix", "binary": "phoenix_recorder", "instruments": [{ "symbol": "SOL" }] }
-  ```
-
 - **Environment:** `MARKET_DATA_ROOT`, `MARKET_DATA_SEGMENT_SPOOL` (required),
   `MARKET_DATA_RECORDED_INSTRUMENTS` (required), `PHOENIX_REST_URL` (or
   its alias `PHOENIX_API_URL`, read when `PHOENIX_REST_URL` is unset; default
@@ -133,6 +126,18 @@ cargo run -p monte-market-data-recorder --bin phoenix_recorder
 ```
 
 ## Recording and Development
+
+### Configuration
+
+`production-services.json` recorder entry. An entry may pin `asset_id`, a `u32`.
+Added symbols hot-reload within 60 s by default; restart the recorder to remove
+one.
+
+```json
+{ "name": "phoenix", "binary": "phoenix_recorder", "instruments": [{ "symbol": "SOL" }] }
+```
+
+The recorder's environment variables are under [Live Recorder](#live-recorder).
 
 ### Recorded Instruments File
 

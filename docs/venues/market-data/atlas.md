@@ -14,6 +14,7 @@ Live-only level-delta and trade feed for ATLAS perpetual and spot markets, from 
 | **Seeding & backfill** | No minute book snapshots; late joiners seed from level updates; **live-only** (no backfill) |
 | **Simulation & trading** | [Level queue](../../concepts/simulator-fill-model/level-venue-measurements.md#atlas) (spot and perps, 15 ms book lead) · [ATLAS Order Entry](../order-entry/atlas.md) *(perps only)* |
 | **Units** | Base units (markets whose size multiplier is not 1 are refused; no `instrument-metadata.json` entry needed) |
+| **Config hot-reload** | No — restart `monte-recorder-atlas` after editing `instruments` |
 
 ::: warning Watch out
 - **No minute book snapshots:** ATLAS sends a snapshot only on subscribe, so a consumer that joins later seeds from level updates and never holds a book it can prove complete.

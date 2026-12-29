@@ -2,7 +2,9 @@
 
 Follow this layout for a venue's page in `docs/venues/order-entry/`, so readers
 find the same facts in the same place on every venue. For the rest of the work of
-adding a venue, see [New Trading Venues](new-trading-venue.md).
+adding a venue, see [New Trading Venues](new-trading-venue.md). The page is the
+only place for details specific to the venue; see
+[Where venue details go](new-market-data-source.md#where-venue-details-go).
 
 Use [Binance Order Entry](../venues/order-entry/binance.md) as the model.
 Start with `# <Venue> Order Entry` and one sentence identifying the products

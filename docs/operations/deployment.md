@@ -297,12 +297,11 @@ What you run — and where — depends on what changed:
 | --- | --- | --- |
 | Code (single host) | `build-release.sh --pull` *(target host)* | Yes — restart each service manually |
 | Code (multi-host, or avoid build CPU on prod) | `ship-release.py --execute` *(control host)* | Yes — restart each service manually |
-| Recorder `instruments` list | Commit + `hosts.py --execute` *(control host)* | Only for recorders that do not hot-reload\* |
+| Recorder `instruments` list | Commit + `hosts.py --execute` *(control host)* | To remove an instrument, or if the recorder does not hot-reload\* |
 | Services config (new recorder, jobs, tuning) | Commit + `hosts.py --execute` *(control host)* | Helper restarts affected recorders; restart strategies manually |
 
-\*The 16 recorders marked *Hot-reloads* in
-[Exact entry shape by venue](#exact-entry-shape-by-venue) pick up newly added
-`instruments` automatically without a restart.
+\*The [recorder table](recorder-setup/README.md#venues) shows which recorders
+hot-reload, meaning they pick up added `instruments` without a restart.
 
 ### Pull and rebuild
 
@@ -514,66 +513,33 @@ To add or remove instruments on a host:
      --execute
    ```
 
-4. **Restart the recorder if needed** *(target host)*. The 16 venues marked
-   *Hot-reloads* below pick up changes automatically without a restart. For
-   other venues, restart the unit:
+4. **Restart the recorder if needed** *(target host)*. Most recorders
+   *hot-reload*: they start recording an added instrument without a
+   restart, within about a minute by default. Restart the unit if you removed an instrument, or if the
+   [recorder table](recorder-setup/README.md#venues) says the venue does not
+   hot-reload:
 
    ```sh
    sudo systemctl restart monte-recorder-<name>
    ```
 
-#### Exact entry shape by venue
+#### Find a venue's entry
 
-Defined by `NATIVE_ID_RECORDERS` in
-`src/monte/deployment/recorded_instruments.py`. In the table below, `spot` vs.
-`perp` / `linear` / `-SWAP` are each venue's own names for spot (direct token)
-vs. perpetual-futures categories:
-
-| Venue(s) | Recorder binary | Entry to add to `"instruments"` | Notes |
-| --- | --- | --- | --- |
-| Kuru, KURU2, Crystal | `kuru_recorder`, `kuru2_recorder`, `crystal_recorder` | `{"market_address": "0x...", "comment": "KURU2.MONUSDC"}` | `"comment"` is optional and ignored |
-| HelloTrade | `hellotrade_recorder` | `{"native_id": "BTC"}` | Same name used in strategy venue config |
-| SLIPSTREAM | `slipstream_recorder` | `{"chain_id": 99901, "pool_address": "0x...", "factory_address": "0x...", "expected_instrument": "SLIPSTREAM.99901.KNTQHYPE_200", "comment": "..."}` | Optional `factory_address`, `expected_instrument`, and ignored `"comment"` |
-| Aftermath Perps | `aftermath_perps_recorder` | `{"clearing_house_id": "0x...", "comment": "..."}` | `"comment"` is optional and ignored |
-| ATLAS | `atlas_recorder` | `{"market_id": 4294967297}` | Read at startup; restart to add/remove markets |
-| Based (Atlas) | `based_recorder` | `{"category": "spot" \| "perp", "symbol": "BTCUSDT"}` | Must match unit's `BASED_CATEGORY`; hot-reloads |
-| Binance | `binance_recorder` | `{"category": "spot" \| "perp", "symbol": "BTCUSDT"}` | Must match unit's `BINANCE_CATEGORY`; hot-reloads |
-| Bitget | `bitget_recorder` | `{"category": "spot" \| "perp", "symbol": "BTCUSDT"}` | Must match unit's `BITGET_CATEGORY`; hot-reloads |
-| Bullet | `bullet_recorder` | `{"symbol": "BTC-USD"}` | One unit per host, up to 500 markets; hot-reloads |
-| Bybit | `bybit_recorder` | `{"category": "spot" \| "linear", "symbol": "BTCUSDT"}` | Must match unit's `BYBIT_CATEGORY`; hot-reloads |
-| Coinbase | `coinbase_recorder` | `{"product_id": "MON-USD"}` | Hot-reloads |
-| Crypto.com (CDC) | `cdc_recorder` | `{"instrument_name": "BTC_USD"}` or `{"instrument_name": "BTCUSD-PERP"}` | Hot-reloads |
-| Extended | `extended_recorder` | `{"market": "BTC-USD"}` or `{"market": "BTCSPOT-USD"}` | Read at startup; restart to add/remove markets |
-| EdgeX | `edgex_recorder` | `{"contract_id": "30000001"}` | USDC perpetuals, hot-reloads |
-| Gate | `gate_recorder` | `{"category": "spot" \| "perp", "symbol": "BTC_USDT"}` | Must match unit's `GATE_CATEGORY`; hot-reloads |
-| Gum Perps | `gum_recorder` | `{"symbol": "BTC"}` | One unit per host, up to 100 markets; hot-reloads |
-| Hyperliquid | `hyperliquid_recorder` | `{"coin": "MON"}` or `{"coin": "xyz:ANT"}` | Hot-reloads |
-| Kraken | `kraken_recorder` | `{"pair": "BTC/USD"}` | Hot-reloads |
-| KuCoin | `kucoin_recorder` | `{"category": "spot" \| "perp", "symbol": "BTC-USDT" \| "XBTUSDTM"}` | Must match unit's `KUCOIN_CATEGORY`; hot-reloads |
-| Lighter | `lighter_recorder` | `{"market_index": 91}` | Hot-reloads |
-| OKX | `okx_recorder` | `{"inst_id": "BTC-USDT-SWAP"}` | Must match unit's `OKX_CATEGORY`; hot-reloads |
-| PENDLE | `pendle_recorder` | `{"chain_id": 143, "market_address": "0x...", "kind": "both", "expected_pt_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C", "expected_yt_instrument": "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C", "comment": "..."}` | Optional `kind` (`"both"` default, `"pt"`, `"yt"`), `factory_address`, `router_address`, `expected_*`, and ignored `"comment"` |
-| PENDLELOB | `pendle_lob_recorder` | `{"chain_id": 143, "market_address": "0x...", "kind": "both", "precision_decimal": 3, "expected_pt_instrument": "PENDLELOB.143.PT_SUSDE_28JAN2027_9BF15C", "expected_yt_instrument": "PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15C", "comment": "..."}` | Optional `kind` (`"both"` default, `"pt"`, `"yt"`), `precision_decimal` (`0..=3`, default `3`), `expected_*`, and ignored `"comment"`; multi-chain in one unit |
-| Phoenix Eternal | `phoenix_recorder` | `{"symbol": "SOL"}` | Hot-reloads |
-| Polymarket | `polymarket_recorder` | `{"token_id": "<clob_token_id>", "comment": "..."}` | Hot-reloads; `"comment"` is optional and ignored |
-| QFEX | `qfex_recorder` | `{"symbol": "AAPL-USD"}` | Hot-reloads |
-| Kalshi | `kalshi_recorder` | `{"category": "event", "ticker": "KXBTC-26DEC31-T100000"}` or `{"category": "perp", "ticker": "KXBTCPERP"}` | Restart |
-| Travix | `travix_recorder` | `{"symbol": "BTC-USDC"}` | Hot-reloads |
-| UNIV3 | `univ3_recorder` | `{"chain_id": 143, "pool_address": "0x...", "factory_address": "0x...", "expected_instrument": "UNIV3.143.MONUSDC_3000", "comment": "..."}` | Optional `factory_address`, `expected_instrument`, and ignored `"comment"` |
-| UNIV4 | `univ4_recorder` | `{"chain_id": 143, "pool_id": "0x...", "currency0": "0x...", "currency1": "0x...", "fee": 500, "tick_spacing": 10, "hooks": "0x...", "pool_manager_address": "0x...", "expected_instrument": "UNIV4.143.MONUSDC_500", "comment": "..."}` | Pool ID plus hash key; optional `pool_manager_address`, `expected_instrument`, and ignored `"comment"` |
-| Upbit | `upbit_recorder` | `{"market": "KRW-BTC"}` | Hot-reloads |
-| Databento | `databento_recorder` | `{"raw_symbol": "SPY"}` | Within `DATABENTO_DATASET` |
-| Pyth Pro | `pyth_recorder` | `{"pyth_lazer_id": 346, "comment": "PYTH.METAL.XAUUSD"}` | Within `PYTH_PRO_CHANNEL`; `"comment"` is optional and ignored |
+Each venue's page has a recorder entry you can copy, with its optional fields
+and environment variables, under **Recording and Development**. For example, see
+[Binance](../venues/market-data/binance.md#configuration). The
+[recorder table](recorder-setup/README.md#venues) links to every venue's page
+and lists its binary, required fields, and whether it hot-reloads.
 
 - **No checked-in market configs:** recorder entries reject `config_env` and
   `config_path`. For opaque addresses/IDs, add a `"comment"` field naming the
   market (see [On-chain venues](recorder-setup/onchain.md) and
   [Recorder Setup](recorder-setup/README.md#venues)).
 - **How it reaches the recorder:** `services.py validate` checks entry shape,
-  duplicates, and single-category matches (`BASED_CATEGORY`, `BINANCE_CATEGORY`,
-  `BITGET_CATEGORY`, `BYBIT_CATEGORY`, `GATE_CATEGORY`, `KUCOIN_CATEGORY`,
-  `OKX_CATEGORY`); whether an ID exists on the venue is checked by the recorder
-  at startup. `generate` writes each unit's list to
+  duplicates, and, for a venue whose units each record one category, such as
+  spot or perpetuals, that each entry matches the unit's category (for example
+  `BINANCE_CATEGORY`). The recorder checks at startup whether an ID exists on
+  the venue. `generate` writes each unit's list to
   `/etc/monte/recorded-instruments/<name>.json` and sets
   `MARKET_DATA_RECORDED_INSTRUMENTS` on that unit only (never in the shared env
   file).

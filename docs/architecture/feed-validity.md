@@ -128,15 +128,9 @@ A feed can lose its starting book.
 - An accepted venue or book snapshot with no levels on either side
   leaves a required book unseeded. A one-sided book is enough to seed.
 - Recorders including Aster, Binance diff-depth, CDC, Gate OBU, Kalshi,
-  KuCoin OBU, and Polymarket use empty books to signal that they lost
-  track of the book. They withhold level updates for the affected market
+  Kraken, KuCoin OBU, and Polymarket use empty books to signal that they
+  lost track of the book. They withhold level updates for the affected market
   until they restore it.
-- The Kraken recorder sends no such marker. When a book message fails its
-  checksum it publishes that pair's trades alone until the snapshot its
-  resubscribe brings replaces the book, so a seeded feed stays seeded and
-  holds a stale book for that gap. Three mismatches with no verified update
-  between them end the recorder, so the feed goes stale after the silence
-  timeout rather than unseeding immediately.
 
 Replay holds a strategy the same way, seeding from the newest archived book
 snapshot at or before the start. A run whose feed never seeds fails rather

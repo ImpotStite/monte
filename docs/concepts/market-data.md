@@ -200,8 +200,8 @@ Signal reads deeper than its feed keeps fails to load):
 
 | Depth handling | Venues | Why |
 | --- | --- | --- |
-| **Capped at `max_book_depth_bps`** (default 200 bps; never trims if ≤20 levels, one-sided, or crossed) | ATLAS, Based, Binance, Bitget, Bybit, CDC, Coinbase, Extended, Gate, Kraken, KuCoin, Lighter, OKX, Travix, `SLIPSTREAM`, `UNIV3`, `UNIV4` | Deep level streams and drawn AMM books can carry hundreds to thousands of distant levels. |
-| **Not capped (waits for a book image)** | Gum, HelloTrade, Hyperliquid, `PENDLE`, `PENDLELOB`, Polymarket, QFEX, Upbit | Books are already shallow or bounded in price range (e.g. Polymarket `[0, 1]`, Pendle `PT`/`YT` in `(0, 1)` where bps capping would truncate low-priced `YT` books). |
+| **Capped at `max_book_depth_bps`** (default 200 bps; never trims if ≤20 levels, one-sided, or crossed) | ATLAS, Based, Binance, Bitget, Bybit, CDC, Coinbase, EdgeX, Extended, Gate, Kraken, Kraken Futures, KuCoin, Lighter, OKX, Ondo, Travix, `SLIPSTREAM`, `UNIV3`, `UNIV4` | Deep level streams and drawn AMM books can carry hundreds to thousands of distant levels. |
+| **Not capped (waits for a book image)** | Aster, Bullet, Gum, HelloTrade, Hyperliquid, Kalshi, `PENDLE`, `PENDLELOB`, Phoenix, Polymarket, QFEX, Upbit | Most books are already shallow or bounded in price range (e.g. Polymarket `[0, 1]`, Pendle `PT`/`YT` in `(0, 1)` where bps capping would truncate low-priced `YT` books). [Aster](../venues/market-data/aster.md) is deep, but a trimmed level could come back inside the cap without an update to restore it. |
 | **Not capped (order-by-order)** | `AFPERPS`, Crystal, KURU2, Databento MBO, Kuru (retired) | Every level holds individual order IDs needed for queue-accurate simulation; waits for a snapshot. |
 | **Not capped (no snapshot wait)** | Non-MBO Databento (`MBP-1`, `CMBP-1`, `MBP-10`), Pyth Pro | Resolve to `SourceExchange::Other`; every message is already a fresh top-of-book or shallow image, and trades are not applied to the book. |
 

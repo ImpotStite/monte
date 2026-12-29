@@ -84,6 +84,7 @@ size     = pySize / 10^pt_decimals
   - On `YT`: `longYieldEntries` form **Bids** (sorted strictly descending by price) and `shortYieldEntries` form **Asks** (sorted strictly ascending by price).
 - **Exact PT/YT duality:** `P_YT_bid = 1 - P_PT_ask` and `P_YT_ask = 1 - P_PT_bid` with identical level sizes at every price level. One Socket.IO frame publishes two envelopes at the same `receivedTimestampNs`, one for `PT` and one for `YT`.
 - **Duplicate prices & edge entries:** the recorder rounds the integer ratio once so equal prices stay equal at different sizes. Distinct wire entries that normalize to the same `f64` price have their quantities summed into a single level. Entries with zero size, or with `notionalSize >= pySize` (price at or above 1), are skipped. A ratio that is strictly below 1 in integers but rounds up to 1 in `f64` is kept at the last price below 1, so the paired price stays positive and the two prices still sum to 1. If a tiny PT price produces a YT price that rounds to 1, both books omit the level. The recorder checks for a crossed PT book before calculating YT prices so rounding cannot hide a cross on YT.
+- **Rate:** about 0.2 snapshots/s per market, or one every 5 seconds.
 - **Live stream subjects:** publishes normalized envelopes on `md.pendlelob.<symbol>.default` (with `.` replaced by `_`, e.g. `md.pendlelob.143_pt_susde_28jan2027_9bf15c.default`).
 
 ### What the book does not show

@@ -9,6 +9,7 @@ across the transition. Read [Recording](../architecture/recording.md) first.
 - [Validation on recorded data](#validation-on-recorded-data)
 - [Profiling and delivery](#profiling-and-delivery)
 - [PR description](#pr-description)
+- [Where venue details go](#where-venue-details-go)
 - [Market data page standard](#market-data-page-standard)
 
 ## Source semantics and compatibility
@@ -466,7 +467,10 @@ clock samples. Exclude warm-up and check counter baselines at hour boundaries.
 - Add `docs/venues/market-data/<venue>.md` using the
   [Market data page standard](#market-data-page-standard) below.
   Link it from `docs/venues/market-data/README.md`, the venue table in `docs/README.md`,
-  and the sidebar in `apps/docs/.vitepress/config.mts`.
+  the [recorder table](../operations/recorder-setup/README.md#venues), and the
+  sidebar in `apps/docs/.vitepress/config.mts`. Follow
+  [Where venue details go](#where-venue-details-go) before editing any other
+  shared page.
 
 ### Tests and handoff
 
@@ -499,6 +503,33 @@ Include the following in the PR description.
   IDs. Show concrete native ID → instrument ID examples from the new venue
   for each supported product type. Include any fields or suffixes needed to
   distinguish markets that share a ticker.
+
+## Where venue details go
+
+Put what is true of one venue on that venue's page, and what is true of many
+venues on a shared page. A fact copied to several pages goes stale on some of
+them: the recorder entry shapes were once listed on two shared pages as well as
+the venue pages, and both shared lists were missing venues.
+
+| What you are documenting | Where it goes |
+| --- | --- |
+| Feed quirks, precision, limits, recorder entries, environment variables | The venue's market data page |
+| Order types, signing, fees, rejects, `runtime.json` fields | The venue's order entry page |
+| A rule or concept that applies to many venues | The shared page, without a paragraph per venue |
+| A venue that breaks the shared rule | A row in a small table beside that rule: the venue, a few words, and a link to its page |
+| A comparison across venues, such as simulator measurements | The shared page, since the comparison is the point |
+
+For example, a recorder that needs a restart to add a market gets **No** under
+*Hot-reloads* in the [recorder table](../operations/recorder-setup/README.md#venues).
+Its page explains how to restart it.
+
+- **Give each rule its own table.** One table of every venue's exceptions would
+  be too large to read.
+- **Don't write a count of venues**, such as "the 16 recorders that hot-reload".
+  It is wrong as soon as someone adds one.
+- **Don't add to older venue lists beyond a name and a link.** Some shared pages
+  still explain venues one by one. If a list must be complete, add the venue's
+  name, its category, and a link, and put the explanation on the venue's page.
 
 ## Market data page standard
 

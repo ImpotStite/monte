@@ -14,6 +14,7 @@ Live-only diff-depth and trade feed for **Based** on **Atlas** (LayerZero's Zero
 | **Seeding & backfill** | 1-minute full book images archived & published (`feed_waits_for_a_snapshot: true`); empty-snapshot unseed marker on sequence gaps; **live-only** (no backfill) |
 | **Simulation & trading** | [Level queue](../../concepts/simulator-fill-model/level-venue-measurements.md#based) (provisional, no book lead) · [Based (Atlas) Order Entry](../order-entry/based.md) *(perps live; spot wired)* |
 | **Units** | Base units (`BASE_UNIT_VENUES`; no `instrument-metadata.json` entry needed) |
+| **Config hot-reload** | Yes — adding instruments to `MARKET_DATA_RECORDED_INSTRUMENTS` takes effect within 60 s. Restart to remove markets |
 
 ::: warning Watch out
 - **Spot endpoints not yet live:** spot config, naming, and `/api/v3/*` paths are wired ahead of Based enabling spot markets.
