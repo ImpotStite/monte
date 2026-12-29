@@ -52,6 +52,10 @@ impl EvmLocalSigner {
         self.address
     }
 
+    pub(crate) fn secret_key(&self) -> &SecretKey {
+        &self.secret_key
+    }
+
     /// The public key's `x ‖ y`.
     pub(crate) fn public_key(&self) -> [u8; 64] {
         let point = PublicKey::from_secret_key(SECP256K1, &self.secret_key);

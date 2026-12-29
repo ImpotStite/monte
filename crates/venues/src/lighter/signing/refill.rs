@@ -2,7 +2,7 @@
 //! counter and repeat checks. Only a single-use nonce goes to the worker,
 //! boxed so moving it through queues never copies its bytes into channel slots.
 
-use super::{SchnorrSigner, Nonce, PrecomputedCommitment};
+use super::{LighterSigner, Nonce, PrecomputedCommitment};
 use futures_util::FutureExt;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
@@ -50,7 +50,7 @@ impl Refill {
     pub(in crate::lighter) fn start(
         &mut self,
         key: usize,
-        signer: &mut SchnorrSigner,
+        signer: &mut LighterSigner,
     ) -> Result<(), String> {
         if self.busy() || !signer.needs_precompute() {
             return Err("unexpected Lighter refill request".into());
@@ -136,12 +136,18 @@ impl Drop for Refill {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{PRECOMPUTE_POOL_SIZE, tests::TEST_KEY, verify};
+    use super::super::tests::{TEST_KEY, TEST_PUBLIC_KEY};
+    use super::super::{PRECOMPUTE_POOL_SIZE, verify};
     use super::*;
+
+    fn verifies(message: &[u8; 40], signature: &[u8]) -> bool {
+        let public = hex::decode(TEST_PUBLIC_KEY).unwrap().try_into().unwrap();
+        verify(&public, message, signature.try_into().unwrap())
+    }
 
     #[tokio::test]
     async fn unfinished_refill_survives_cancelled_wait_and_empty_pool_fallback() {
-        let mut signer = SchnorrSigner::new(TEST_KEY).unwrap();
+        let mut signer = LighterSigner::new(TEST_KEY).unwrap();
         let (mut refill, finish) = Refill::controlled();
         refill.start(1, &mut signer).unwrap();
         assert!(refill.start(0, &mut signer).is_err());
@@ -153,7 +159,7 @@ mod tests {
         assert!(refill.try_next().unwrap().is_none());
         let message = [1; 40];
         let fallback = signer.sign(&message).unwrap();
-        assert!(verify(&signer.public, &message, &fallback));
+        assert!(verifies(&message, &fallback));
         finish();
         let (key, item) = refill.next().await.unwrap();
         assert_eq!(key, 1);
@@ -161,23 +167,32 @@ mod tests {
         assert!(refill.results.is_empty());
         signer.install(item);
         let pooled = signer.sign(&message).unwrap();
-        assert!(verify(&signer.public, &message, &pooled));
+        assert!(verifies(&message, &pooled));
         assert_ne!(pooled, fallback);
-        assert_eq!(signer.nonces.len(), 2);
+        assert_eq!(pool_len(&signer), 0);
+    }
+
+    fn pool_len(signer: &LighterSigner) -> usize {
+        match signer {
+            LighterSigner::Ecdsa(key) => key.pool_len(),
+            LighterSigner::Schnorr(key) => key.precomputed.len(),
+        }
     }
 
     #[tokio::test]
-    async fn refill_stays_bounded() {
-        let mut signer = SchnorrSigner::new(TEST_KEY).unwrap();
+    async fn refill_stays_bounded_for_either_kind_of_key() {
         let mut refill = Refill::new().unwrap();
-        for _ in 0..PRECOMPUTE_POOL_SIZE {
-            refill.start(0, &mut signer).unwrap();
-            let (key, item) = refill.next().await.unwrap();
-            assert_eq!(key, 0);
-            signer.install(item);
+        for key in [TEST_KEY, &format!("{:064x}", 1)] {
+            let mut signer = LighterSigner::new(key).unwrap();
+            for _ in 0..PRECOMPUTE_POOL_SIZE {
+                refill.start(0, &mut signer).unwrap();
+                let (key, item) = refill.next().await.unwrap();
+                assert_eq!(key, 0);
+                signer.install(item);
+            }
+            assert!(!signer.needs_precompute());
+            assert!(refill.start(0, &mut signer).is_err());
         }
-        assert!(!signer.needs_precompute());
-        assert!(refill.start(0, &mut signer).is_err());
     }
 
     #[tokio::test]
@@ -187,7 +202,7 @@ mod tests {
         assert!(refill.next().await.is_err());
         drop(refill);
 
-        let mut signer = SchnorrSigner::new(TEST_KEY).unwrap();
+        let mut signer = LighterSigner::new(TEST_KEY).unwrap();
         let (mut failed, finish) = Refill::controlled();
         failed.start(0, &mut signer).unwrap();
         drop(finish);
@@ -196,6 +211,6 @@ mod tests {
         let mut refill = Refill::new().unwrap();
         refill.start(0, &mut signer).unwrap();
         drop(refill);
-        assert!(signer.precomputed.is_empty());
+        assert_eq!(pool_len(&signer), 0);
     }
 }

@@ -8,7 +8,7 @@
 //! venue's sequence number per key, not a signature nonce) and an
 //! `ExpiredAt` deadline, after which the sequencer drops it unexecuted.
 
-use super::signing::{ELEMENT_BYTES, LighterSigner, personal_sign};
+use super::signing::{ELEMENT_BYTES, LighterSigner};
 use base64::Engine;
 use poseidon_hash::{Goldilocks, hash_to_quintic_extension};
 
@@ -239,7 +239,7 @@ pub(crate) fn auth_token(
         context.account_index, context.api_key_index
     );
     let signature = match signer {
-        LighterSigner::Ecdsa(key) => personal_sign(key, message.as_bytes()),
+        LighterSigner::Ecdsa(key) => key.sign_deterministic(message.as_bytes()).to_vec(),
         LighterSigner::Schnorr(key) => key.sign(&auth_message_hash(&message))?.to_vec(),
     };
     Ok(format!("{message}:{}", hex::encode(signature)))
@@ -413,8 +413,8 @@ mod tests {
         }
     }
 
-    /// ECDSA nonces are deterministic, so with an ECDSA key every byte is the
-    /// official signer's (`lighter-go` 1.0.17), signatures included.
+    /// With no nonce precomputed, an ECDSA key's are deterministic, so every
+    /// byte is the official signer's (`lighter-go` 1.0.17), signatures included.
     #[test]
     fn ecdsa_signatures_match_the_official_signer_byte_for_byte() {
         let key = "4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318";
