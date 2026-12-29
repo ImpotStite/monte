@@ -75,9 +75,9 @@ disables). The others read it only at startup.
 
 ### Reconnects
 
-Arcus, Binance, Bitget, BULK, Bullet, Bybit, Gate, Gum, Hyperliquid, KuCoin,
-Lighter, OKX, and Ondo recover a lost connection (closed, reset, or silent past the recorder's
-limit) in process:
+Arcus, Binance, Bitget, BULK, Bullet, Bybit, Coinbase, EdgeX, Gate, Gum,
+Hyperliquid, KuCoin, Lighter, OKX, and Ondo recover a lost connection (closed,
+reset, or silent past the recorder's limit) in process:
 
 - **No stale book:** each market gets an empty book record at the loss; only
   the new connection's own snapshots (on Binance diff depth, a new REST
@@ -86,6 +86,9 @@ limit) in process:
   over separate connections and merge them. Losing either one replaces both.
   The pair counts as healthy (below) only if each connection still carried
   market data 30 s after it opened.
+- **Separate trades:** Coinbase's trade connection reconnects on its own, with
+  no limit, and keeps recording while the book connection is replaced. The
+  rules here apply to its book connection.
 - **Whole segments:** a reconnect keeps the current 15-minute segment open.
   Rotation and writer error checks continue during backoff and connection attempts.
 - **Backoff:** 250 ms, 500 ms, 1 s, 2 s, 5 s, then 10 s between reconnects in a

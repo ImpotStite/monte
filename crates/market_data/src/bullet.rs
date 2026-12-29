@@ -164,7 +164,6 @@ impl SequencedObuVenue for Bullet {
     const BOOK_SILENCE_WARNING: Option<Duration> = Some(Duration::from_secs(60));
     // `@aggTrade` streams live executions without subscription history.
     const FILTER_SUBSCRIPTION_HISTORY: bool = false;
-    const RECONNECT: bool = true;
     const MAX_MARKETS: usize = MAX_MARKETS;
     const LABEL: &'static str = "Bullet";
     const VENUE_ID: &'static str = bullet::VENUE;

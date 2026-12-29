@@ -559,25 +559,44 @@ pub(crate) async fn record_connections<A, S, C, Connect, Record, Forget>(
     run_seconds: Option<Duration>,
     app: &mut A,
     state: S,
-    steps: (Connect, Record, Forget),
+    (mut connect, record, forget_books): (Connect, Record, Forget),
 ) -> anyhow::Result<()>
 where
     Connect: AsyncFnMut(&mut A) -> anyhow::Result<C>,
     Record: AsyncFnMut(&mut A, C, &mut S, Session<'_>) -> anyhow::Result<()>,
     Forget: FnMut(&mut A) -> anyhow::Result<Vec<WriterQueue>>,
 {
-    record_connections_with_policy(run_seconds, app, state, steps, true).await
+    let connect = async |app: &mut A, _: &mut S, delay: Option<Duration>| match delay {
+        None => connect(app).await,
+        Some(delay) => reconnect_after(delay, connect(app)).await,
+    };
+    record_connections_with(run_seconds, app, state, (connect, record, forget_books)).await
 }
 
-pub(crate) async fn record_connections_with_policy<A, S, C, Connect, Record, Forget>(
+/// Wait `delay`, then `connect`, which is lost if it takes [`RECONNECT_TIMEOUT`].
+pub(crate) async fn reconnect_after<C>(
+    delay: Duration,
+    connect: impl Future<Output = anyhow::Result<C>>,
+) -> anyhow::Result<C> {
+    tokio::time::sleep(delay).await;
+    match tokio::time::timeout(RECONNECT_TIMEOUT, connect).await {
+        Ok(connected) => connected,
+        Err(_) => bail_lost!("no connection in {RECONNECT_TIMEOUT:?}"),
+    }
+}
+
+/// [`record_connections`] for a recorder with other work to do while its
+/// connection is replaced. `connect` also gets the state, and the wait before a
+/// reconnect (`None` for the first connect), which it must pass to
+/// [`reconnect_after`]. A stop drops it at any await.
+pub(crate) async fn record_connections_with<A, S, C, Connect, Record, Forget>(
     run_seconds: Option<Duration>,
     app: &mut A,
     mut state: S,
     (mut connect, mut record, mut forget_books): (Connect, Record, Forget),
-    reconnect: bool,
 ) -> anyhow::Result<()>
 where
-    Connect: AsyncFnMut(&mut A) -> anyhow::Result<C>,
+    Connect: AsyncFnMut(&mut A, &mut S, Option<Duration>) -> anyhow::Result<C>,
     Record: AsyncFnMut(&mut A, C, &mut S, Session<'_>) -> anyhow::Result<()>,
     Forget: FnMut(&mut A) -> anyhow::Result<Vec<WriterQueue>>,
 {
@@ -589,7 +608,7 @@ where
         biased;
         () = shutdown.recv() => return Ok(()),
         () = tokio::time::sleep_until(stop_at.unwrap_or_else(Instant::now)), if stop_at.is_some() => return Ok(()),
-        connection = connect(app) => connection?,
+        connection = connect(app, &mut state, None) => connection?,
     };
     loop {
         let mut health = ConnectionHealth::new();
@@ -599,7 +618,7 @@ where
         };
         // Even the last allowed connection may have seeded fresh books.
         // A zero limit preserves the legacy exit without a marker.
-        if !reconnect || reconnects.limit == 0 || !is_lost(&error) {
+        if reconnects.limit == 0 || !is_lost(&error) {
             return Err(error);
         }
         let writers = forget_books(app)?;
@@ -618,20 +637,15 @@ where
         };
         tokio::pin!(rotation);
         connection = loop {
-            let attempt = async {
-                tokio::time::sleep(delay).await;
-                tokio::time::timeout(RECONNECT_TIMEOUT, connect(app)).await
-            };
             // A stop ends the wait, or the attempt, at once.
             let error = tokio::select! {
                 biased;
                 () = shutdown.recv() => return Ok(()),
                 () = tokio::time::sleep_until(stop_at.unwrap_or_else(Instant::now)), if stop_at.is_some() => return Ok(()),
                 result = &mut rotation => return result,
-                attempt = attempt => match attempt {
-                    Ok(Ok(connection)) => break connection,
-                    Ok(Err(error)) => error,
-                    Err(_) => ConnectionLost(format!("no connection in {RECONNECT_TIMEOUT:?}")).into(),
+                attempt = connect(app, &mut state, Some(delay)) => match attempt {
+                    Ok(connection) => break connection,
+                    Err(error) => error,
                 },
             };
             delay = reconnects.next_delay(error, false)?;

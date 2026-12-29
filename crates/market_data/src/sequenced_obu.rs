@@ -29,7 +29,7 @@ use crate::recorder_common::{
 };
 use crate::recorder_websocket::{
     Connection, Handled, RateLimited, ReadyFrames, Session, bail_lost, connect_websocket,
-    record_connections_with_policy,
+    record_connections,
 };
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
 use crate::windowed_book::{WindowedBook, WindowedKind, WindowedStep, WindowedUpdate};
@@ -305,7 +305,6 @@ pub(crate) trait SequencedObuVenue: Send + Sync + 'static {
     const BOOK_SILENCE_WARNING: Option<Duration> = None;
     /// Only apply the initial lookback to venues that can send historical prints.
     const FILTER_SUBSCRIPTION_HISTORY: bool = true;
-    const RECONNECT: bool = true;
     /// The most markets one connection's subscription limit has room for.
     /// Checked here when a refresh adds markets, and by [`Self::load_config`]
     /// for the config alone.
@@ -483,7 +482,7 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
     async fn run_loop(&mut self) -> Result<()> {
         let refresh = spawn_config_watcher(&[RECORDED_INSTRUMENTS_ENV], V::load_config)?;
         let steps = (Self::connect, Self::record, Self::forget_books);
-        record_connections_with_policy(self.run_seconds, self, refresh, steps, V::RECONNECT).await
+        record_connections(self.run_seconds, self, refresh, steps).await
     }
 
     /// Connect, and subscribe every market recorded, hot-added ones included.
