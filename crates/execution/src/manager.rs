@@ -47,6 +47,10 @@ pub struct OrderManager {
     /// Orders in the order they ended without filling completely, with
     /// when, for pruning.
     ended_unfilled: VecDeque<(Timestamp, InternalOrderId)>,
+    /// Orders in the order they filled completely, with when, for pruning.
+    /// Empty unless `prunes_filled_orders`.
+    ended_filled: VecDeque<(Timestamp, InternalOrderId)>,
+    prunes_filled_orders: bool,
     /// Orders removed by [`Self::revert_unsent_requests`] after their nonce
     /// was already issued. Excluded from [`Self::was_pruned`] so an unexpected
     /// venue event (such as a fill for a request the transport failed to mark
@@ -85,6 +89,8 @@ impl OrderManager {
             resting_order_ids_by_actor_instrument: BTreeMap::new(),
             open_ioc_ids_by_actor_instrument: BTreeMap::new(),
             ended_unfilled: VecDeque::new(),
+            ended_filled: VecDeque::new(),
+            prunes_filled_orders: false,
             reverted_order_ids: BTreeSet::new(),
         }
     }
@@ -94,6 +100,16 @@ impl OrderManager {
     /// own fill state.
     pub fn with_modify_total_fixed_at_intent(mut self, enabled: bool) -> Self {
         self.modify_total_fixed_at_intent = enabled;
+        self
+    }
+
+    /// Also prune an order that filled completely, on the same schedule as one
+    /// that did not. Only for simulation, where a long batch would otherwise
+    /// keep every filled order of every case. A live venue can report a fill
+    /// twice, or cancel one, long after the order filled; the kept order is
+    /// what recognizes it.
+    pub fn with_filled_order_pruning(mut self, enabled: bool) -> Self {
+        self.prunes_filled_orders = enabled;
         self
     }
 
@@ -268,7 +284,7 @@ impl OrderManager {
         intents: impl IntoIterator<Item = OrderIntent>,
         timestamp: Timestamp,
     ) -> Result<crate::OrderRequests, OrderManagerError> {
-        self.prune_ended_unfilled(timestamp);
+        self.prune_ended(timestamp);
         let saved_next_nonce = self.next_nonce;
         let mut requests = crate::OrderRequests::new();
         let mut undo_log = std::mem::take(&mut self.undo_scratch);
@@ -625,6 +641,12 @@ impl OrderManager {
         if changed && let OrderEvent::Filled { quantity, .. } = &event {
             self.adjust_modify_total(&internal_order_id, *quantity);
             self.orders.archive_fill(&internal_order_id);
+            if self.prunes_filled_orders
+                && self.orders[&internal_order_id].status == OrderStatus::Filled
+            {
+                self.ended_filled
+                    .push_back((event.timestamp(), internal_order_id));
+            }
         }
         Ok(changed.then_some(event))
     }
@@ -766,9 +788,18 @@ impl OrderManager {
     }
 
     /// Drop orders that ended without filling completely at least
-    /// [`PRUNED_ORDER_RETENTION_NS`] before `now`. Such an order rests
-    /// nowhere, so no index refers to it.
-    pub fn prune_ended_unfilled(&mut self, now: Timestamp) {
+    /// [`PRUNED_ORDER_RETENTION_NS`] before `now`, and with
+    /// [`Self::with_filled_order_pruning`] those that filled. Such an order
+    /// rests nowhere, so no index refers to it.
+    pub fn prune_ended(&mut self, now: Timestamp) {
+        // These do not count toward `next_unfilled_prune_ns`: waking an idle
+        // batch case only to free them would cost more than keeping them.
+        while let Some((filled_at, _)) = self.ended_filled.front()
+            && filled_at.saturating_add(PRUNED_ORDER_RETENTION_NS) <= now
+        {
+            let (_, internal_order_id) = self.ended_filled.pop_front().expect("front exists");
+            self.orders.remove(&internal_order_id);
+        }
         while let Some((ended_at, _)) = self.ended_unfilled.front() {
             if ended_at.saturating_add(PRUNED_ORDER_RETENTION_NS) > now {
                 break;
@@ -1332,7 +1363,8 @@ fn cancel_request(order: &LiveOrder, timestamp: Timestamp) -> CancelOrderRequest
 }
 
 /// The terminal statuses an order is pruned from: it ended without filling
-/// completely. A `Filled` order is kept.
+/// completely. A `Filled` order is kept, except in simulation
+/// ([`OrderManager::with_filled_order_pruning`]).
 fn is_pruned_status(status: OrderStatus) -> bool {
     matches!(
         status,

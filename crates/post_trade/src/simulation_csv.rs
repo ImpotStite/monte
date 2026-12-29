@@ -13,6 +13,10 @@ use std::{
     path::Path,
 };
 
+/// A batch keeps up to three files open per case, so 1 MiB each, as live
+/// trading uses, would hold hundreds of megabytes.
+const BUFFER_CAPACITY: usize = 64 * 1024;
+
 /// Writes a simulation's actions, responses, and fills to whichever of the
 /// three files it was given.
 ///
@@ -38,7 +42,8 @@ impl SimulationCsvWriter<BufWriter<File>> {
         fills_path: Option<&Path>,
     ) -> io::Result<Self> {
         let create = |path: Option<&Path>, header| {
-            path.map(|path| CsvFile::create(path, header)).transpose()
+            path.map(|path| CsvFile::create_with_capacity(path, header, BUFFER_CAPACITY))
+                .transpose()
         };
         Ok(Self {
             actions_csv: create(actions_path, ACTIONS_CSV_HEADER)?,

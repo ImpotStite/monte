@@ -172,7 +172,7 @@ fn venue_failure_during_poll_preserves_pruned_fill_details() {
         })
         .unwrap();
     let now = manager.next_unfilled_prune_ns().unwrap();
-    manager.prune_ended_unfilled(now);
+    manager.prune_ended(now);
     assert!(manager.live_order(&id).is_none());
 
     venue.state().events = ["late-a", "late-b"]

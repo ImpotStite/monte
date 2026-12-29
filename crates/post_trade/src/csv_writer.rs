@@ -30,12 +30,22 @@ pub struct CsvFile<W> {
 
 impl CsvFile<BufWriter<File>> {
     pub fn create(path: &Path, header: &[&str]) -> io::Result<Self> {
+        Self::create_with_capacity(path, header, CSV_BUFFER_CAPACITY)
+    }
+
+    /// [`Self::create`] with a buffer of `capacity` bytes, for a caller that
+    /// keeps many files open.
+    pub(crate) fn create_with_capacity(
+        path: &Path,
+        header: &[&str],
+        capacity: usize,
+    ) -> io::Result<Self> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent)?;
         }
-        let mut file = BufWriter::with_capacity(CSV_BUFFER_CAPACITY, File::create(path)?);
+        let mut file = BufWriter::with_capacity(capacity, File::create(path)?);
         write_csv_line(&mut file, header.iter().copied())?;
         Ok(Self {
             file,

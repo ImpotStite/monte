@@ -113,7 +113,10 @@ ID.
   be matched after pruning can expire with a warning before it reaches the
   order manager. An event for an order the manager never created still
   returns `OrderManagerError::UnknownOrder`.
-- `Filled` orders are kept.
+- `Filled` orders are kept in live trading, so a fill the venue reports again
+  is recognized and not counted twice. The exchange simulator reports each fill
+  once, so in simulation they are pruned after the same two minutes: a long
+  batch would otherwise keep millions of them in memory.
 
 ```mermaid
 stateDiagram-v2

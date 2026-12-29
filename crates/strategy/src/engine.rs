@@ -1598,7 +1598,7 @@ impl StrategyEngine {
                 .rate_limit_backoff
                 .has_owed_cancels_due(timestamp, &self.order_manager)
         {
-            self.order_manager.prune_ended_unfilled(timestamp);
+            self.order_manager.prune_ended(timestamp);
             let cycle = StrategyEngineCycle {
                 signal_notifications: signal_notifications.into_stored(),
                 end_of_packet_signal_notifications: Vec::new(),
@@ -2421,6 +2421,7 @@ fn actor_order_event_from_execution(event: &OrderEvent, order: &LiveOrder) -> Ac
 fn order_manager_from_options(options: &RuntimeBuildOptions) -> OrderManager {
     let mut manager = OrderManager::new(options.strategy_id.clone())
         .with_modify_total_fixed_at_intent(options.modify_total_fixed_at_intent)
+        .with_filled_order_pruning(options.prunes_filled_orders)
         .with_cancel_identifier(options.default_cancel_identifier);
     for (instrument, cancel_identifier) in &options.cancel_identifiers {
         manager =

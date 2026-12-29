@@ -10,6 +10,7 @@ mod traits;
 
 use crate::{
     config::OrderBookExchangeSimulatorConfig,
+    filled_orders::FilledOrders,
     latency_trace::{LatencyLeg, LatencyTrace},
     orders::{
         SimulatedCancelRequest, SimulatedExchangeOrder, SimulatedOrder, SimulatedReplaceRequest,
@@ -230,7 +231,7 @@ pub struct OrderBookExchangeSimulator {
     live_orders: BTreeMap<InternalOrderId, SimulatedOrder>,
     /// Our orders that have fully filled, so a later cancel of one is refused
     /// as already filled, not as unknown.
-    filled_orders: BTreeSet<InternalOrderId>,
+    filled_orders: FilledOrders,
     real_queues: BTreeMap<LevelKey, VecDeque<OrderId>>,
     real_order_locations: BTreeMap<OrderId, LevelKey>,
     real_orders: BTreeMap<OrderId, RealOrderState>,
@@ -302,7 +303,7 @@ impl OrderBookExchangeSimulator {
             pending_replaces: Vec::new(),
             pending_order_events: Vec::new(),
             live_orders: BTreeMap::new(),
-            filled_orders: BTreeSet::new(),
+            filled_orders: FilledOrders::default(),
             real_queues: BTreeMap::new(),
             real_order_locations: BTreeMap::new(),
             real_orders: BTreeMap::new(),
@@ -1746,7 +1747,7 @@ impl OrderBookExchangeSimulator {
         };
         let terminal_post_only = if fully_filled {
             let order = self.live_orders.remove(local_order_id).unwrap();
-            self.filled_orders.insert(local_order_id.clone());
+            self.filled_orders.insert(local_order_id);
             self.remove_pending_cancels_for(local_order_id);
             Some(order.post_only)
         } else {

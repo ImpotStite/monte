@@ -102,7 +102,7 @@ fn a_cancelled_trade_of_a_dropped_order_is_an_error() {
             transaction_hash: None,
         })
         .unwrap();
-    manager.prune_ended_unfilled(200 + PRUNED_ORDER_RETENTION_NS);
+    manager.prune_ended(200 + PRUNED_ORDER_RETENTION_NS);
     assert!(manager.live_order(&id).is_none());
     assert!(
         manager
@@ -2505,6 +2505,33 @@ fn filled_and_open_orders_are_kept() {
     assert_eq!(status(&manager, &bid), OrderStatus::Resting);
 }
 
+/// A simulation prunes a filled order on the same schedule as a canceled one,
+/// without waking an idle case for it. A partly filled order is still open.
+#[test]
+fn filled_orders_are_pruned_when_enabled() {
+    let bid = InternalOrderId::from("Strategy:test|Quoter:q1|buy|1");
+    let mut manager = manager_with_live_bid().with_filled_order_pruning(true);
+    manager
+        .apply_order_event(bid_fill(120, &bid, "part", 4.0))
+        .unwrap();
+    manager
+        .apply_intents([], 120 + PRUNED_ORDER_RETENTION_NS)
+        .unwrap();
+    assert_eq!(status(&manager, &bid), OrderStatus::Resting);
+
+    let filled_at = 130 + PRUNED_ORDER_RETENTION_NS;
+    manager
+        .apply_order_event(bid_fill(filled_at, &bid, "rest", 6.0))
+        .unwrap();
+    assert_eq!(manager.next_unfilled_prune_ns(), None);
+    let due = filled_at + PRUNED_ORDER_RETENTION_NS;
+    manager.apply_intents([], due - 1).unwrap();
+    assert_eq!(status(&manager, &bid), OrderStatus::Filled);
+    manager.apply_intents([], due).unwrap();
+    assert!(manager.live_order(&bid).is_none());
+    assert!(manager.orders().is_empty());
+}
+
 /// A rejected or expired order is pruned on the same schedule as a canceled
 /// one, from when it was rejected or expired.
 #[test]
@@ -4154,6 +4181,6 @@ fn spilled_resting_orders_cancel_oldest_first_across_slot_wraps() {
     }
     assert!(!manager.has_open_orders());
     assert_eq!(manager.unordered_values().count(), 130);
-    manager.prune_ended_unfilled(102 + PRUNED_ORDER_RETENTION_NS);
+    manager.prune_ended(102 + PRUNED_ORDER_RETENTION_NS);
     assert_eq!(manager.unordered_values().count(), 0);
 }
