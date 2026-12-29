@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 /// How long after a fill each PnL marks it. The 0s horizon is the mark
 /// in effect when the fill is applied: how far on the wrong side of the mark
 /// a fill already was, before the market moves.
-pub(crate) const MARKOUT_HORIZONS_SECONDS: [u64; 6] = [0, 1, 2, 4, 8, 16];
+pub(crate) const MARKOUT_HORIZONS_SECONDS: [u64; 10] = [0, 1, 2, 4, 8, 16, 32, 64, 128, 256];
 
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
@@ -679,19 +679,19 @@ mod tests {
         // Buy 100 at 2 and sell 10 at 2.5, marked at 3: 100 - 5. The 0s
         // horizon is due at once.
         tick_through(&mut markouts, 10 * SECOND, 11 * SECOND - 1, |_| Some(3.0));
-        assert_eq!(quotes(&markouts), [95.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(quotes(&markouts), [95.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
 
         tick_through(&mut markouts, 11 * SECOND, 11 * SECOND, |_| Some(3.0));
-        assert_eq!(quotes(&markouts), [95.0, 95.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(quotes(&markouts), [95.0, 95.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
 
         // Already marked at 1s, so the new mark only reaches 2s and 4s.
         tick_through(&mut markouts, 11 * SECOND, 14 * SECOND, |_| Some(1.0));
-        assert_eq!(quotes(&markouts), [95.0, 95.0, -85.0, -85.0, 0.0, 0.0]);
+        assert_eq!(quotes(&markouts), [95.0, 95.0, -85.0, -85.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
 
         // The buy is flat at 2; the sell at 2.5 gains 5.
-        tick_through(&mut markouts, 14 * SECOND, 26 * SECOND, |_| Some(2.0));
-        assert_eq!(quotes(&markouts), [95.0, 95.0, -85.0, -85.0, 5.0, 5.0]);
-        assert_eq!(markouts.unmarked_fills(), [0; 6], "every horizon marked");
+        tick_through(&mut markouts, 14 * SECOND, 266 * SECOND, |_| Some(2.0));
+        assert_eq!(quotes(&markouts), [95.0, 95.0, -85.0, -85.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0]);
+        assert_eq!(markouts.unmarked_fills(), [0; 10], "every horizon marked");
     }
 
     /// With the mark in hand when the fill is recorded, the 0s horizon
@@ -708,12 +708,12 @@ mod tests {
             0.0,
             Some(2.1),
         );
-        assert_eq!(quotes(&markouts), [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(quotes(&markouts), [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         assert_eq!(markouts.next_due_ns, 6 * SECOND, "the 1s horizon is next");
 
-        tick_through(&mut markouts, 5 * SECOND, 22 * SECOND, |_| Some(1.9));
-        assert_eq!(quotes(&markouts), [-1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
-        assert_eq!(markouts.unmarked_fills(), [0; 6]);
+        tick_through(&mut markouts, 5 * SECOND, 261 * SECOND, |_| Some(1.9));
+        assert_eq!(quotes(&markouts), [-1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(markouts.unmarked_fills(), [0; 10]);
     }
 
     #[test]
@@ -729,7 +729,7 @@ mod tests {
                 0.75
             })
         });
-        assert_eq!(quotes(&markouts), [0.25, 0.25, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(quotes(&markouts), [0.25, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     }
 
     /// The gate that skips a tick with nothing due has to reopen, or scoring
@@ -752,13 +752,13 @@ mod tests {
         assert_eq!(markouts.next_due_ns, SECOND, "the 1s horizon is due first");
 
         // Drain every horizon: 100 * (2.5 - 2) at each.
-        tick_through(&mut markouts, 0, 17 * SECOND, |_| Some(2.5));
-        assert_eq!(quotes(&markouts), [50.0; 6]);
+        tick_through(&mut markouts, 0, 257 * SECOND, |_| Some(2.5));
+        assert_eq!(quotes(&markouts), [50.0; 10]);
         assert_eq!(markouts.next_due_ns, Timestamp::MAX, "all drained");
 
         // A fill recorded long after that still scores.
         markouts.record_fill(
-            60 * SECOND,
+            300 * SECOND,
             "KURU1.MONUSDC".into(),
             Side::Buy,
             2.0,
@@ -766,8 +766,8 @@ mod tests {
             0.0,
             Some(2.5),
         );
-        assert_eq!(markouts.next_due_ns, 61 * SECOND);
-        tick_through(&mut markouts, 60 * SECOND, 61 * SECOND, |_| Some(2.5));
+        assert_eq!(markouts.next_due_ns, 301 * SECOND);
+        tick_through(&mut markouts, 300 * SECOND, 301 * SECOND, |_| Some(2.5));
         assert_eq!(quotes(&markouts)[1], 100.0, "the later fill scored too");
     }
 
@@ -798,14 +798,14 @@ mod tests {
         let mut markouts = FillMarkouts::default();
         markouts.record_fill(0, "A".into(), Side::Buy, 2.0, 100.0, 0.3, Some(2.5));
         markouts.record_fill(0, "A".into(), Side::Sell, 2.5, 10.0, -0.05, Some(2.5));
-        assert_eq!(fees(&markouts), [0.25, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(fees(&markouts), [0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
 
         tick_through(&mut markouts, 0, 2 * SECOND, |_| Some(2.5));
-        assert_eq!(fees(&markouts), [0.25, 0.25, 0.25, 0.0, 0.0, 0.0]);
-        assert_eq!(quotes(&markouts), [50.0, 50.0, 50.0, 0.0, 0.0, 0.0]);
+        assert_eq!(fees(&markouts), [0.25, 0.25, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(quotes(&markouts), [50.0, 50.0, 50.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
 
-        tick_through(&mut markouts, 2 * SECOND, 17 * SECOND, |_| Some(2.5));
-        assert_eq!(fees(&markouts), [0.25; 6]);
+        tick_through(&mut markouts, 2 * SECOND, 257 * SECOND, |_| Some(2.5));
+        assert_eq!(fees(&markouts), [0.25; 10]);
     }
 
     /// A horizon that gives up on a fill leaves its fee out too, so the
@@ -816,9 +816,9 @@ mod tests {
         markouts.record_fill(0, "A".into(), Side::Buy, 2.0, 100.0, 0.4, None);
 
         tick_through(&mut markouts, 0, 3 * SECOND - 1, |_| None);
-        tick_through(&mut markouts, 3 * SECOND, 17 * SECOND, |_| Some(2.5));
-        assert_eq!(markouts.unmarked_fills(), [1, 1, 1, 0, 0, 0]);
-        assert_eq!(fees(&markouts), [0.0, 0.0, 0.0, 0.4, 0.4, 0.4]);
+        tick_through(&mut markouts, 3 * SECOND, 257 * SECOND, |_| Some(2.5));
+        assert_eq!(markouts.unmarked_fills(), [1, 1, 1, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(fees(&markouts), [0.0, 0.0, 0.0, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4]);
     }
 
     #[test]
@@ -840,16 +840,16 @@ mod tests {
         // The mark is invalid for the first three seconds, so the 0s, 1s and
         // 2s tolerances run out while it is gone.
         tick_through(&mut markouts, 0, 3 * SECOND - 1, |_| None);
-        assert_eq!(quotes(&markouts), [0.0; 6]);
+        assert_eq!(quotes(&markouts), [0.0; 10]);
 
-        // It comes back at 2.5, in time for 4s, 8s and 16s: 100 * (2.5 - 2).
-        tick_through(&mut markouts, 3 * SECOND, 17 * SECOND, |_| Some(2.5));
+        // It comes back at 2.5, in time for 4s and longer: 100 * (2.5 - 2).
+        tick_through(&mut markouts, 3 * SECOND, 257 * SECOND, |_| Some(2.5));
         assert_eq!(
             quotes(&markouts),
-            [0.0, 0.0, 0.0, 50.0, 50.0, 50.0],
+            [0.0, 0.0, 0.0, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0],
             "the 0s, 1s and 2s columns are short a fill, not wrong about one"
         );
-        assert_eq!(markouts.unmarked_fills(), [1, 1, 1, 0, 0, 0]);
+        assert_eq!(markouts.unmarked_fills(), [1, 1, 1, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     /// An instrument whose mark never comes costs only its own fills: the
@@ -902,9 +902,9 @@ mod tests {
             0.01,
             Some(2.1),
         );
-        // No event for 30 seconds; next event arrives at 40s.
-        markouts.mark_before_with(40 * SECOND, |_| Some(2.1));
-        markouts.finish_at_with(40 * SECOND, |_| Some(2.5));
+        // No event for 290 seconds; next event arrives at 300s.
+        markouts.mark_before_with(300 * SECOND, |_| Some(2.1));
+        markouts.finish_at_with(300 * SECOND, |_| Some(2.5));
 
         let summary = &markouts.per_instrument_summaries()[&instrument];
         for h in summary {
@@ -1009,7 +1009,7 @@ mod tests {
     fn end_of_run_scores_exact_end_horizon_and_unmarks_past_end() {
         let instrument = InstrumentId::from("KURU2.MONUSDC");
         let mut markouts = FillMarkouts::default();
-        // Fill at 10s, end at 18s -> 0, 1, 2, 4, 8s (exactly at 18s) scored; 16s (26s > 18s) unmarked.
+        // Fill at 10s, end at 18s -> 0, 1, 2, 4, 8s (exactly at 18s) scored; 16s (26s > 18s) and longer unmarked.
         markouts.record_fill(
             10 * SECOND,
             instrument.clone(),
@@ -1029,11 +1029,72 @@ mod tests {
             (summary[4].markout_quote - 3.0).abs() < 1e-12,
             "8s exact at end_ns"
         );
-        assert_eq!(summary[5].num_fills, 0, "16s past end_ns");
-        assert_eq!(summary[5].num_unmarked, 1);
-        assert_eq!(summary[5].fee_quote, 0.0);
-        assert_eq!(summary[5].notional_quote, 0.0);
-        assert_eq!(summary[5].net_markout_bps, None);
+        for h in &summary[5..] {
+            assert_eq!(h.num_fills, 0, "{}s past end_ns", h.horizon_seconds);
+            assert_eq!(h.num_unmarked, 1);
+            assert_eq!(h.fee_quote, 0.0);
+            assert_eq!(h.notional_quote, 0.0);
+            assert_eq!(h.net_markout_bps, None);
+        }
+    }
+
+    /// Fills in a run's last 256s reach only the horizons that fit before its
+    /// end. Each longer one counts them unmarked, and still scores the fills
+    /// that came early enough.
+    #[test]
+    fn fills_near_the_end_are_unmarked_only_at_horizons_past_it() {
+        let instrument = InstrumentId::from("KURU2.MONUSDC");
+        let end_ns = 1_000 * SECOND;
+        let mut markouts = FillMarkouts::default();
+        // The first reaches 256s exactly at the end, the second misses it by
+        // 1ns, and the others have 100s, 20s and no time left.
+        for timestamp_ns in [
+            end_ns - 256 * SECOND,
+            end_ns - 256 * SECOND + 1,
+            end_ns - 100 * SECOND,
+            end_ns - 20 * SECOND,
+            end_ns,
+        ] {
+            markouts.mark_before_with(timestamp_ns, |_| Some(2.5));
+            markouts.record_fill(
+                timestamp_ns,
+                instrument.clone(),
+                Side::Buy,
+                2.0,
+                10.0,
+                0.01,
+                Some(2.5),
+            );
+        }
+        markouts.finish_at_with(end_ns, |_| Some(2.5));
+
+        let summary = &markouts.per_instrument_summaries()[&instrument];
+        let counts: Vec<_> = summary
+            .iter()
+            .map(|h| (h.horizon_seconds, h.num_fills, h.num_unmarked))
+            .collect();
+        assert_eq!(
+            counts,
+            [
+                (0, 5, 0),
+                (1, 4, 1),
+                (2, 4, 1),
+                (4, 4, 1),
+                (8, 4, 1),
+                (16, 4, 1),
+                (32, 3, 2),
+                (64, 3, 2),
+                (128, 2, 3),
+                (256, 1, 4),
+            ]
+        );
+        for h in summary {
+            let fills = h.num_fills as f64;
+            assert!((h.markout_quote - 5.0 * fills).abs() < 1e-9);
+            assert!((h.notional_quote - 20.0 * fills).abs() < 1e-9);
+            assert!((h.fee_quote - 0.01 * fills).abs() < 1e-9);
+        }
+        assert_eq!(markouts.next_due_ns, Timestamp::MAX, "nothing left pending");
     }
 
     #[test]

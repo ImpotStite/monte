@@ -120,7 +120,21 @@ class SimulationMarkoutsTest(unittest.TestCase):
         cargo = self._require_backend()
         reference = self._reference_strategy()
         midpoint = reference.pnl_mark_signal
-        fills = [(0, 20, 0), (1, 20, 0), (2, 20, 0), (4, 20, 0), (8, 20, 0), (16, 19, 1)]
+        # Horizon, fills scored, fills unmarked, fees and notional. The replay
+        # ends 13s after the last fill and 43s after the one before it, and 12
+        # fills come at least 256s before the end.
+        fills = [
+            (0, 20, 0, 0.021049, 210.486958),
+            (1, 20, 0, 0.021049, 210.486958),
+            (2, 20, 0, 0.021049, 210.486958),
+            (4, 20, 0, 0.021049, 210.486958),
+            (8, 20, 0, 0.021049, 210.486958),
+            (16, 19, 1, 0.019048, 190.481212),
+            (32, 19, 1, 0.019048, 190.481212),
+            (64, 18, 2, 0.017953, 179.531486),
+            (128, 18, 2, 0.017953, 179.531486),
+            (256, 12, 8, 0.011758, 117.583152),
+        ]
         marks = [
             (
                 reference,
@@ -133,6 +147,10 @@ class SimulationMarkoutsTest(unittest.TestCase):
                     (-0.004536, -1.2155),
                     (-0.034672, -2.6472),
                     (-0.109322, -6.7392),
+                    (-0.164404, -9.6310),
+                    (-0.248404, -14.8362),
+                    (-0.207858, -12.5778),
+                    (-0.038519, -4.2759),
                 ],
             ),
             (
@@ -146,6 +164,10 @@ class SimulationMarkoutsTest(unittest.TestCase):
                     (0.003171, -0.8494),
                     (-0.050915, -3.4189),
                     (-0.131515, -7.9044),
+                    (-0.183295, -10.6227),
+                    (-0.269080, -15.9879),
+                    (-0.207005, -12.5303),
+                    (-0.043257, -4.6788),
                 ],
             ),
         ]
@@ -170,16 +192,15 @@ class SimulationMarkoutsTest(unittest.TestCase):
                 stats = on["instr_stats"]["KURU2.MONUSDC"]
                 self.assertEqual(stats["pnl_mark_signal"], signal)
                 self.assertEqual(len(stats["markouts"]), len(expected))
-                for row, counts, (markout, bps) in zip(stats["markouts"], fills, expected):
+                for row, (*counts, fee, notional), (markout, bps) in zip(
+                    stats["markouts"], fills, expected, strict=True
+                ):
                     self.assertEqual(
-                        (row["horizon_seconds"], row["num_fills"], row["num_unmarked"]), counts
+                        [row["horizon_seconds"], row["num_fills"], row["num_unmarked"]], counts
                     )
                     self.assertEqual(row["num_fills"] + row["num_unmarked"], stats["num_fills"])
-                    last = row["horizon_seconds"] == 16
-                    self.assertAlmostEqual(row["fee_quote"], 0.019048 if last else 0.021049, places=6)
-                    self.assertAlmostEqual(
-                        row["notional_quote"], 190.481212 if last else 210.486958, places=6
-                    )
+                    self.assertAlmostEqual(row["fee_quote"], fee, places=6)
+                    self.assertAlmostEqual(row["notional_quote"], notional, places=6)
                     self.assertAlmostEqual(row["markout_quote"], markout, places=6)
                     self.assertAlmostEqual(row["net_markout_bps"], bps, places=4)
 
@@ -311,7 +332,7 @@ class SimulationMarkoutsTest(unittest.TestCase):
 
                 stats = on["instr_stats"]["BYBIT.BTCUSDTP"]
                 markouts = stats["markouts"]
-                self.assertEqual([row["horizon_seconds"] for row in markouts], [0, 1, 2, 4, 8, 16])
+                self.assertEqual([row["horizon_seconds"] for row in markouts], [0, 1, 2, 4, 8, 16, 32, 64, 128, 256])
                 for row in markouts:
                     self.assertEqual(row["num_fills"] + row["num_unmarked"], stats["num_fills"])
                     if row["num_fills"] > 0:

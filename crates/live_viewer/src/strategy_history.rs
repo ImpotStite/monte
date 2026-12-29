@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 pub(crate) const HISTORY_SAMPLE_INTERVAL_NS: u64 = 5_000_000_000;
 
 /// The most points kept per strategy: enough to chart, and a small enough
-/// response (about 120 bytes a point) to fetch on every open. Even, so the
+/// response (about 150 bytes a point) to fetch on every open. Even, so the
 /// halving that one more point triggers keeps both the first and the newest.
 pub(crate) const HISTORY_CAPACITY: usize = 5_000;
 

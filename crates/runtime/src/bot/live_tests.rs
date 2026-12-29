@@ -631,7 +631,7 @@ fn the_markout_timer_scores_fills_and_packets_do_not() {
         at_fill[0], 0.0,
         "the 0s horizon scored with the fill: {at_fill:?}"
     );
-    assert_eq!(at_fill[1..], [0.0; 5], "no later horizon has passed yet");
+    assert_eq!(at_fill[1..], [0.0; 9], "no later horizon has passed yet");
 
     // A packet moves the marks and still scores nothing: scoring is the
     // timer's job, so the trading path never pays for it.
@@ -675,7 +675,7 @@ fn the_markout_timer_scores_fills_and_packets_do_not() {
     assert_ne!(scored[1], 0.0, "the 1s horizon scored: {scored:?}");
     assert_eq!(
         scored[2..],
-        [0.0; 4],
+        [0.0; 8],
         "only the 1s horizon has passed: {scored:?}"
     );
 }

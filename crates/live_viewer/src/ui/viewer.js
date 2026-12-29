@@ -822,7 +822,7 @@ function markStrategyPanelInteraction() {
   strategyPanelInteractionUntil = Date.now() + 1000;
 }
 
-const MARKOUT_HORIZONS_SECONDS = [0, 1, 2, 4, 8, 16];
+const MARKOUT_HORIZONS_SECONDS = [0, 1, 2, 4, 8, 16, 32, 64, 128, 256];
 
 const STRATEGY_GRID_COLUMNS = 18 + MARKOUT_HORIZONS_SECONDS.length;
 

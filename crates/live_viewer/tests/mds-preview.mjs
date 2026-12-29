@@ -22,7 +22,7 @@ function snapshot() {
       feeds: [{instrument, valid: true}], pnl: [125.687, -12.348, 0, null][i],
       pnl_mark_valid: i !== 3, fair_value: 12.345, high_water_mark: 130, drawdown: 4.32,
       drawdown_reduce: 100, drawdown_shutdown: 200, fill_volume_quote: 12345.67,
-      markouts: [1, 2, 4, 8, 16].map((horizon_seconds, h) => ({horizon_seconds, markout_quote: [3.21, -1.5, 0][i % 3] * (h + 1)})),
+      markouts: [0, 1, 2, 4, 8, 16, 32, 64, 128, 256].map((horizon_seconds, h) => ({horizon_seconds, markout_quote: [3.21, -1.5, 0][i % 3] * (h + 1)})),
       submit_actions_sent: 125, cancel_actions_sent: 120, fills: 5,
       active_orders: i ? [] : [{internal_order_id: 'reference-bid', instrument, side: 'buy', price: 12.33,
         quantity: 4000, remaining_quantity: 3000, filled_quantity: 1000, status: 'resting'}],

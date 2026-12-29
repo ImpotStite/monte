@@ -66,6 +66,26 @@ test("the markout heading names what fills are marked to", () => {
   );
 });
 
+test("every markout horizon has its own column and line style", () => {
+  const ui = name => readFileSync(new URL(`../src/ui/${name}`, import.meta.url), "utf8");
+  const context = vm.createContext({});
+  for (const [start, end] of [
+    ["const MARKOUT_HORIZONS_SECONDS", "const STRATEGY_GRID_COLUMNS"],
+    ["function markoutSeriesClass(", "function chartPoints("],
+  ]) {
+    vm.runInContext(viewerSource.slice(viewerSource.indexOf(start), viewerSource.indexOf(end)), context);
+  }
+  // The bot's list, so a horizon added there cannot go missing here.
+  const runtime = readFileSync(new URL("../../runtime/src/markouts.rs", import.meta.url), "utf8");
+  const horizons = JSON.parse(runtime.match(/MARKOUT_HORIZONS_SECONDS: \[u64; \d+\] = (\[[^\]]+\])/)[1]);
+  assert.deepEqual(Array.from(vm.runInContext("MARKOUT_HORIZONS_SECONDS", context)), horizons);
+  const columns = Array.from(ui("body.html").matchAll(/data-strategy-sort="markout_(\d+)s"/g), match => Number(match[1]));
+  assert.deepEqual(columns, horizons, "headers line up with the cells");
+  const classes = horizons.map(seconds => context.markoutSeriesClass(seconds));
+  assert.equal(new Set(classes).size, horizons.length);
+  for (const name of classes) assert.ok(ui("viewer.css").includes(`.${name} { stroke:`), `${name} is styled`);
+});
+
 test("a new session reloads the chart from the server", () => {
   const context = page({ session_id: "run-1", sample_interval_ms: 20000, horizons_seconds: [1], points: [
     { timestamp_ns: 1, pnl: 5, markouts: [1] },
@@ -136,21 +156,21 @@ test("a chart with more values than a call takes as arguments renders", () => {
   // would throw here.
   const points = Array.from({ length: 25_000 }, (_, index) => ({
     timestamp_ns: (index + 1) * 5 * SECOND_NS,
-    markouts: Array.from({ length: 6 }, (_, horizon) => (index % 100) - 50 + horizon),
+    markouts: Array.from({ length: 10 }, (_, horizon) => (index % 100) - 50 + horizon),
   }));
   const svg = renderLineChartSvg({
     width: 800,
     xDomain: [5000, points.length * 5000],
     chart: "markout",
-    series: Array.from({ length: 6 }, (_, horizon) => ({
+    series: Array.from({ length: 10 }, (_, horizon) => ({
       className: `chart-series-${horizon + 1}`,
       values: chartValues(points, point => point.markouts[horizon]),
     })),
     ariaLabel: "markouts",
   });
-  // The lines run from -50 (horizon 0) to 54 (horizon 5).
+  // The lines run from -50 (horizon 0) to 58 (horizon 9).
   const [, y0, y1] = svg.match(/data-y0="([^"]+)" data-y1="([^"]+)"/).map(Number);
-  assert.ok(y0 <= -50 && y1 >= 54, `the axis covers every line: ${y0}..${y1}`);
+  assert.ok(y0 <= -50 && y1 >= 58, `the axis covers every line: ${y0}..${y1}`);
 });
 
 test("a late status leaves the market chart's orders and fills as they are", () => {

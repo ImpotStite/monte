@@ -1373,6 +1373,16 @@ input:disabled, select:disabled { background: var(--nav-bg); color: var(--tertia
 .chart-series-6 { stroke: var(--chart-6); fill: var(--chart-6); background: var(--chart-6); }
 .chart-line.chart-series-1, .chart-line.chart-series-2, .chart-line.chart-series-3,
 .chart-line.chart-series-4, .chart-line.chart-series-5, .chart-line.chart-series-6 { fill: none; }
+/* More than six hues are hard to tell apart, so the 32s to 256s horizons
+   repeat the first four, dashed. */
+.chart-series-7 { stroke: var(--chart-1); fill: var(--chart-1); --swatch: var(--chart-1); }
+.chart-series-8 { stroke: var(--chart-2); fill: var(--chart-2); --swatch: var(--chart-2); }
+.chart-series-9 { stroke: var(--chart-3); fill: var(--chart-3); --swatch: var(--chart-3); }
+.chart-series-10 { stroke: var(--chart-4); fill: var(--chart-4); --swatch: var(--chart-4); }
+.chart-line:is(.chart-series-7, .chart-series-8, .chart-series-9, .chart-series-10) { fill: none; stroke-dasharray: 6 5; }
+.chart-swatch:is(.chart-series-7, .chart-series-8, .chart-series-9, .chart-series-10) {
+  background: linear-gradient(90deg, var(--swatch) 0 5px, transparent 5px 7px, var(--swatch) 7px);
+}
 .chart-tooltip {
   background: var(--panel);
   border: 1px solid var(--line);
