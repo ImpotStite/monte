@@ -479,6 +479,15 @@ Pendle's Socket.IO stream pushes full pure limit-order snapshots (`includeAmm = 
 
 The simulator uses `QueueModel::PendleLob` (full images keyed by `0.001%` quantized implied-APY buckets) with `book_lead_ns = 0` (provisional) and `trades_lead_the_book = false` pending a longer multi-hour live capture with matched on-chain fills and Socket.IO depth drops.
 
+We also replayed real limit orders created between June and December 2026 on Ethereum, Monad and Arbitrum One, against books rebuilt from Pendle's order history and the on-chain fills. The simulator predicted the exact filled quantity for most of them, wherever it placed the order [among those at its rate](level-venues.md#pendle-lob-apy-keyed-levels):
+
+| `level_queue_model` | Place at one rate | Filled orders with the exact quantity | Never-filled orders wrongly filled |
+| --- | --- | --- | --- |
+| `PowerQueue` (default) | Behind | 545 of 580 (94%) | 24 of 2,642 (0.9%) |
+| `PendleFrontQueue` | In front | 555 of 580 (96%) | 29 of 2,642 (1.1%) |
+
+Part of the remaining gap comes from how takers pick makers, which [the book does not show](../../venues/market-data/pendle-lob.md#what-the-book-does-not-show), and part from gaps in the rebuilt books.
+
 ### Polymarket
 
 - **Book first.** Measured on two live 5-minute BTC Up/Down recordings on

@@ -83,7 +83,7 @@ orders.
 ## Passive Fills
 
 Passive simulated orders fill from source trades in two ways. On a level venue
-a book message can fill them too; see
+a book message can fill them too, except on PENDLELOB; see
 [Level Venues](level-venues.md#book-messages-that-cross-our-orders).
 
 ### Trade-throughs
@@ -195,6 +195,10 @@ Simulator rejection reason IDs:
 - `duplicate_simulated_order`
 - `post_only_would_cross_resting_liquidity`
 - `post_only_would_cross_simulated_liquidity`
+- `price_out_of_range`: a resting PENDLELOB order priced outside `(0, 1)`,
+  which no implied rate can give.
+- `passive_order_unsupported`: a resting or post-only order on the PENDLE
+  AMM, which takes only IOC swaps.
 - `unknown_simulated_order`
 - `order already filled`: a cancel of an order that has already fully
   filled, as a live venue refuses it.

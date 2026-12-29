@@ -387,7 +387,9 @@ You can use `ConstantVenue` or `RecordedVenue` for any instrument with a
 simulator fill model whose replay can supply `venue_timestamp_ns` on at least one stream
 (`monte_simulator::supports_venue_time`). This check applies to the feed,
 so even a recording with no timed updates can pass it. On-chain replay and
-HelloTrade supply no separate venue timestamps.
+HelloTrade supply no separate venue timestamps, and PENDLELOB is excluded:
+its fills are stamped with block time, but its book snapshots have no venue
+timestamp.
 
 Check your recording for timestamp coverage, clock drift, and differences
 between book and trade timestamps before interpreting fills. Venue time can
@@ -617,6 +619,8 @@ of each order.
   - A level an image stops reaching is out of view, not empty: it holds what it
     last showed, and an order on it keeps its queue place. A trade priced
     through it fills it only up to the trade's quantity.
+  - On PENDLELOB, only a trade fills a resting order. A limit order that
+    crosses the book rests, and only an IOC takes the levels.
   - Full rules and each venue's measurements:
     [Simulator Fill Model](simulator-fill-model/level-venues.md).
 - Strategy simulation rejects instruments without a supported model, including

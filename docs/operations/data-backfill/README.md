@@ -3,7 +3,7 @@
 - **A backfill writes the same segments a recorder would,** so replay,
   signal sampling, and simulation read it like live recording.
 - **Live-only venues without a historical backfill source** (ATLAS, Based,
-  Extended, Gum, HelloTrade, QFEX, Travix) cannot be backfilled directly. The 13
+  Extended, Gum, HelloTrade, PENDLELOB, QFEX, Travix) cannot be backfilled directly. The 13
   Tardis-covered crypto venues (Binance, Bitget, Bybit, CDC, Coinbase, Gate,
   Hyperliquid, Kraken, KuCoin, Lighter, OKX, Polymarket, Upbit) cannot be
   backfilled directly into live colos (`fal`/`tok`), but can be backfilled into
@@ -126,7 +126,7 @@ day's remote manifest, the list of segments that downloads read:
 - **Other on-chain venues**, such as KURU2, backfill by running their recorder
   with `END_BLOCK` (or `END_CHECKPOINT` for Aftermath Perps).
 - **Live-only colos (`fal`/`tok`)** cannot be backfilled directly (and ATLAS,
-  Based, Extended, Gum, HelloTrade, QFEX, Travix have no external backfill source).
+  Based, Extended, Gum, HelloTrade, PENDLELOB, QFEX, Travix have no external backfill source).
   For the 13 Tardis-covered crypto venues, backfill into `trds` (and for the 11
   venues with a known Tardis recording colo — all except Crypto.com and KuCoin —
   enable `fallback_colos=["trds"]` for replay gap filling). See
