@@ -249,12 +249,28 @@ pub(crate) fn executable_sell(bids: &[BookLevel], limit_price: f64, tick_size: f
     (bid.price >= limit_price).then_some(limit_price)
 }
 
+/// Whole-number inverse of `spacing` when `1 / spacing` is an integer, so
+/// multiplying or dividing by it avoids binary float noise in `spacing` itself
+/// (such as `0.01` or `1e-12`).
+fn whole_units_per_one(spacing: f64) -> Option<f64> {
+    let per_unit = (1.0 / spacing).round();
+    (per_unit >= 1.0 && (per_unit * spacing - 1.0).abs() <= 1e-12).then_some(per_unit)
+}
+
 /// `price / spacing` rounded by `round`, snapping a value already on the grid
 /// to within float error to that grid index rather than a whole step away.
+///
+/// The snap tolerance is capped well below one tick (`1e-6` ticks) so fine
+/// ticks near `1.0` (such as `1e-12`, where `|ticks| ~ 1e12`) never turn
+/// directional rounding (`floor` / `ceil`) into nearest rounding.
 pub(crate) fn snap_to_grid_index(price: f64, spacing: f64, round: fn(f64) -> f64) -> f64 {
-    let ticks = price / spacing;
+    let ticks = match whole_units_per_one(spacing) {
+        Some(per_unit) => price * per_unit,
+        None => price / spacing,
+    };
     let nearest = ticks.round();
-    if (ticks - nearest).abs() <= 1e-9 * nearest.abs().max(1.0) {
+    let tolerance = (1e-9 * nearest.abs().max(1.0)).min(1e-6);
+    if (ticks - nearest).abs() <= tolerance {
         nearest
     } else {
         round(ticks)
@@ -266,8 +282,7 @@ pub(crate) fn snap_to_grid_index(price: f64, spacing: f64, round: fn(f64) -> f64
 /// `99.99000000000001`, and `3004` of `0.03` is `90.12` rather than
 /// `90.11999999999999`.
 pub(crate) fn grid_index_to_price(ticks: f64, spacing: f64) -> f64 {
-    let per_unit = (1.0 / spacing).round();
-    if per_unit >= 1.0 && (per_unit * spacing - 1.0).abs() <= 1e-12 {
+    if let Some(per_unit) = whole_units_per_one(spacing) {
         return ticks / per_unit;
     }
     let mut scale = 1.0;
@@ -300,4 +315,40 @@ pub(crate) fn round_down_to_tick(price: f64, tick_size: f64) -> f64 {
 
 pub(crate) fn round_up_to_tick(price: f64, tick_size: f64) -> f64 {
     limit_on_tick(price, tick_size, f64::ceil)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directional_tick_rounding_never_crosses_requested_price_on_fine_ticks() {
+        // Near price 1.0 with tick = 1e-12, |ticks| ~ 1e12; an uncapped
+        // relative tolerance of 1e-9 * |ticks| (~1,000 ticks) would turn
+        // floor/ceil into nearest rounding.
+        let displayed = 0.987_532_520_703_500_8;
+        let bid = round_down_to_tick(displayed, 1e-12);
+        let ask = round_up_to_tick(displayed, 1e-12);
+        assert_eq!(bid, 0.987_532_520_703);
+        assert_eq!(ask, 0.987_532_520_704);
+        assert!(bid <= displayed, "bid {bid} rounded above {displayed}");
+        assert!(ask >= displayed, "ask {ask} rounded below {displayed}");
+
+        // Exact grid prices on 1e-12 stay exact in both directions.
+        let exact_12 = 0.987_532_520_704;
+        assert_eq!(round_down_to_tick(exact_12, 1e-12), exact_12);
+        assert_eq!(round_up_to_tick(exact_12, 1e-12), exact_12);
+
+        // Off-grid prices just below/above a 1e-12 tick respect direction.
+        let just_below = 0.987_532_520_703_999;
+        let just_above = 0.987_532_520_704_001;
+        assert_eq!(round_down_to_tick(just_below, 1e-12), 0.987_532_520_703);
+        assert_eq!(round_up_to_tick(just_above, 1e-12), 0.987_532_520_705);
+
+        // Fine 1e-15 tick also preserves direction.
+        let bid_15 = round_down_to_tick(displayed, 1e-15);
+        let ask_15 = round_up_to_tick(displayed, 1e-15);
+        assert!(bid_15 <= displayed, "bid_15 {bid_15} > {displayed}");
+        assert!(ask_15 >= displayed, "ask_15 {ask_15} < {displayed}");
+    }
 }

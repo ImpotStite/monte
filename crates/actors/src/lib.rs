@@ -3138,14 +3138,14 @@ mod tests {
 
     #[test]
     fn aggressor_snaps_a_limit_within_float_tolerance_onto_the_tick() {
-        // A 1 bp sell limit off fair value 1680.749726 is 1680.91780097...,
-        // about 0.01 of a 0.0001 tick above 1680.9178. On a price this many
-        // ticks deep that is inside the on-tick tolerance, so it goes out as
-        // 1680.9178 rather than unchanged and off the tick.
+        // A 1 bp sell limit computed from an exact-tick fair value lands within
+        // IEEE-754 float error of 1680.9178 and snaps onto that tick rather
+        // than rounding a full tick up; a genuine ~0.01-tick offset above
+        // 1680.9178 still rounds up to 1680.9179.
         let aggressor = sample_aggressor();
         let mut context = ctx(0.0, StrategyMode::Normal, true, vec![]);
         context.tick_size = 0.0001;
-        context.fair_value.value = SignalValue::Number(1680.749726);
+        context.fair_value.value = SignalValue::Number(1680.9178 / 1.0001);
         context.book = Cow::Owned(BookEvent::new(
             "KURU1.MONUSDC",
             vec![BookLevel::new(1681.0, 700.0)],
@@ -3159,6 +3159,18 @@ mod tests {
                 instrument: InstrumentId::from("KURU1.MONUSDC"),
                 side: Side::Sell,
                 limit_price: 1680.9178,
+                quantity: 1000.0,
+            }]
+        );
+
+        context.fair_value.value = SignalValue::Number(1680.749726);
+        assert_eq!(
+            aggressor.on_signal_update(&context),
+            vec![OrderIntent::SubmitIoc {
+                actor_id: ActorId::from("Aggressor:a1"),
+                instrument: InstrumentId::from("KURU1.MONUSDC"),
+                side: Side::Sell,
+                limit_price: 1680.9179,
                 quantity: 1000.0,
             }]
         );

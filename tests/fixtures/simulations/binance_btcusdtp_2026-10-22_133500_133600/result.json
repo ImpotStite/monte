@@ -1,5 +1,5 @@
 {
-  "closed_usd": -410.38718031999997,
+  "closed_usd": -410.3870803,
   "instr_stats": {
     "BINANCE.BTCUSDTP": {
       "aggr_volume": 0.0,
@@ -9,18 +9,18 @@
       "max_position": 0.005,
       "min_position": -0.002,
       "num_book_cross_fills": 0,
-      "num_cancel_attempts": 871,
+      "num_cancel_attempts": 872,
       "num_cancel_rejects": 0,
-      "num_cancel_successes": 847,
+      "num_cancel_successes": 848,
       "num_fills": 23,
-      "num_submit_attempts": 874,
+      "num_submit_attempts": 875,
       "num_submit_rejects": 3,
-      "num_submit_successes": 871,
+      "num_submit_successes": 872,
       "pass_volume": 0.023000000000000013,
       "volume": 0.023000000000000013
     }
   },
-  "max_drawdown": 1.1876801657504075,
-  "num_actions": 1745,
-  "pnl": -1.1874390000125459
+  "max_drawdown": 1.1875801457504167,
+  "num_actions": 1747,
+  "pnl": -1.1873389800125551
 }

@@ -8363,6 +8363,92 @@ mod pendle_lob_priority {
         }
     }
 
+    /// A default `PowerQueue` (`behind`) order at the displayed bid/ask — or
+    /// directionally rounded away from the spread onto a `1e-12` tick — stays
+    /// behind displayed liquidity instead of jumping ahead of it, whereas a
+    /// misrounded price strictly better than the displayed level jumps to the
+    /// front of the queue.
+    #[test]
+    fn default_behind_order_at_or_behind_displayed_level_does_not_jump_queue() {
+        let years = (EXPIRY - T) as f64 / (365.0 * 86_400.0 * SEC as f64);
+        let displayed_bid = libm::pow(1.0 + 0.075, -years);
+        let displayed_ask = libm::pow(1.0 + 0.070, -years);
+        let bid_rounded_down = (displayed_bid * 1e12).floor() / 1e12;
+        let bid_rounded_up = (displayed_bid * 1e12).ceil() / 1e12;
+        let ask_rounded_up = (displayed_ask * 1e12).ceil() / 1e12;
+        let ask_rounded_down = (displayed_ask * 1e12).floor() / 1e12;
+        assert!(bid_rounded_down < displayed_bid && displayed_bid < bid_rounded_up);
+        assert!(ask_rounded_down < displayed_ask && displayed_ask < ask_rounded_up);
+
+        let run_case = |side: Side, order_price: f64, trade_side: Side, trade_rate: f64, print_qty: f64| {
+            let mut sim = simulator();
+            sim.on_book_snapshot(&BookSnapshot {
+                instrument: InstrumentId::from(PT),
+                timestamp: T,
+                bids: vec![monte_core::BookLevel::new(displayed_bid, 100.123_456_789).into()],
+                asks: vec![monte_core::BookLevel::new(displayed_ask, 100.123_456_789).into()],
+                curves: None,
+            });
+            let mut request = submit_request("ours", PT, side);
+            request.timestamp = T + 1;
+            request.price = order_price;
+            request.quantity = 10.0;
+            request.post_only = true;
+            sim.submit(request).unwrap();
+            sim.advance_to(T + 1);
+            sim.poll_order_events();
+
+            let print_ts = T + SEC;
+            let print_years = (EXPIRY - print_ts) as f64 / (365.0 * 86_400.0 * SEC as f64);
+            let print_price = libm::pow(1.0 + trade_rate, -print_years);
+            let mut update = monte_feed::MarketDataUpdate::trade_update(
+                InstrumentId::from(PT),
+                TradeUpdate::new(print_ts, trade_side, print_price, print_qty),
+            );
+            update.header.venue_timestamp_ns = Some(print_ts);
+            sim.on_market_data_update(&update);
+            fills(&mut sim)
+                .into_iter()
+                .map(|(_, quantity)| quantity)
+                .sum::<f64>()
+        };
+
+        // At or directionally rounded behind the displayed level: a small print
+        // must not fill ahead of the 100+ displayed tokens.
+        for (side, order_price, trade_side, trade_rate) in [
+            (Side::Buy, displayed_bid, Side::Sell, 0.075),
+            (Side::Buy, bid_rounded_down, Side::Sell, 0.075),
+            (Side::Sell, displayed_ask, Side::Buy, 0.070),
+            (Side::Sell, ask_rounded_up, Side::Buy, 0.070),
+        ] {
+            assert_eq!(
+                run_case(side, order_price, trade_side, trade_rate, 20.123_456),
+                0.0,
+                "default behind {side:?} at {order_price} jumped ahead of displayed size"
+            );
+        }
+
+        // Positive controls: a print larger than displayed size fills an order
+        // resting at the displayed level, and a misrounded more-aggressive
+        // price jumps ahead on the small print.
+        assert_eq!(
+            run_case(Side::Buy, displayed_bid, Side::Sell, 0.075, 115.0),
+            10.0
+        );
+        assert_eq!(
+            run_case(Side::Sell, displayed_ask, Side::Buy, 0.070, 115.0),
+            10.0
+        );
+        assert_eq!(
+            run_case(Side::Buy, bid_rounded_up, Side::Sell, 0.075, 20.123_456),
+            10.0
+        );
+        assert_eq!(
+            run_case(Side::Sell, ask_rounded_down, Side::Buy, 0.070, 20.123_456),
+            10.0
+        );
+    }
+
     #[test]
     fn an_order_joins_a_level_that_comes_into_view_as_configured() {
         for (queue, filled) in [
