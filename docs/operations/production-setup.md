@@ -207,7 +207,7 @@ the prediction target, and the reference instruments the signals read:
   config) and catch up from there; later runs seed from the archive's newest
   book snapshot. Starting anywhere later means an empty book, which the
   recorder refuses unless `ALLOW_EMPTY_BOOK_START=true`. See
-  [How each venue seeds](../architecture/market-data-feeds.md#how-each-venue-seeds).
+  [KURU2 seeding](../venues/market-data/kuru2.md#seeding).
 - A running recorder is not enough: verify the segment index advances. Coverage
   appears only after segments are finalized and the ingestion job runs.
 - Upload to object storage is separate from registering local segments in
