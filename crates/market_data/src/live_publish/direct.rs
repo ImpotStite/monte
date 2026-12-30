@@ -21,8 +21,10 @@
 //! there is nothing to renew, and a recorder that stops ends every one. The
 //! reader's side is `live_consume::DirectClient`.
 use super::{EnvelopeBody, now_unix_nanos};
+use crate::live_consume::market_data_subject_for_instrument;
 use crate::live_ring::RingWriter;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
+use monte_core::InstrumentId;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io::{ErrorKind, Read, Write},
@@ -43,9 +45,18 @@ use std::{
 
 /// The protocol's version, which a reader's `HELLO` names.
 pub(crate) const PROTOCOL_VERSION: u32 = 1;
-/// How much of a subject a reader may fall behind before it loses envelopes.
-/// The largest, a minute image of a deep book, is about a megabyte.
-const RING_BYTES: u64 = 16 << 20;
+/// How much of a subject a reader may fall behind before it loses envelopes,
+/// in MiB, unless [`RING_MIB_ENV`] says otherwise. The largest envelopes are
+/// whole books: about 2 MB for the deepest, some 41,000 levels.
+const DEFAULT_RING_MIB: u64 = 16;
+/// Overrides [`DEFAULT_RING_MIB`] for every subject this recorder serves.
+pub(super) const RING_MIB_ENV: &str = "MARKET_DATA_DIRECT_RING_MIB";
+/// Overrides either for some instruments: `BINANCE.BTCUSDTP=16`, with commas
+/// between them.
+pub(super) const RING_MIB_OVERRIDES_ENV: &str = "MARKET_DATA_DIRECT_RING_MIB_OVERRIDES";
+/// The sizes allowed, in MiB. An envelope over half a ring is dropped, so the
+/// least barely takes the deepest books, but leaves room for most.
+const RING_MIB_RANGE: std::ops::RangeInclusive<u64> = 4..=256;
 /// The longest line a reader may send.
 const MAX_LINE_BYTES: usize = 4 << 10;
 /// How long to leave a failing `accept`, such as one out of file
@@ -53,6 +64,78 @@ const MAX_LINE_BYTES: usize = 4 << 10;
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 /// What ends the name of every ring file, after the socket's own name.
 const RING_SUFFIX: &str = ".ring";
+
+/// How large to make each subject's ring, in bytes.
+pub(super) struct RingSizes {
+    default: u64,
+    /// By market: its subject up to the channel, so that every channel of an
+    /// instrument gets the size set for it.
+    markets: HashMap<String, u64>,
+}
+
+impl RingSizes {
+    /// `bytes` for every subject.
+    pub(super) fn all(bytes: u64) -> Self {
+        Self {
+            default: bytes,
+            markets: HashMap::new(),
+        }
+    }
+
+    /// From what [`RING_MIB_ENV`] and [`RING_MIB_OVERRIDES_ENV`] hold, where
+    /// set.
+    pub(super) fn from_settings(default: Option<&str>, overrides: Option<&str>) -> Result<Self> {
+        let mut sizes = Self::all(match default {
+            None => DEFAULT_RING_MIB << 20,
+            Some(mib) => mib_to_bytes(mib).with_context(|| format!("{RING_MIB_ENV}={mib:?}"))?,
+        });
+        let entries = overrides.into_iter().flat_map(|all| all.split(','));
+        for entry in entries {
+            sizes
+                .set(entry)
+                .with_context(|| format!("{RING_MIB_OVERRIDES_ENV}: {entry:?}"))?;
+        }
+        Ok(sizes)
+    }
+
+    /// Add one `<instrument>=<MiB>` override.
+    fn set(&mut self, entry: &str) -> Result<()> {
+        let (instrument, mib) = entry
+            .split_once('=')
+            .filter(|(instrument, _)| instrument.contains('.'))
+            .context("expected <instrument>=<MiB>, such as BINANCE.BTCUSDTP=16")?;
+        let bytes = mib_to_bytes(mib)?;
+        let subject = market_data_subject_for_instrument(&InstrumentId::from(instrument), "any");
+        ensure!(
+            self.markets.insert(market(&subject).to_owned(), bytes).is_none(),
+            "that market is already listed"
+        );
+        Ok(())
+    }
+
+    fn bytes(&self, subject: &str) -> u64 {
+        *self.markets.get(market(subject)).unwrap_or(&self.default)
+    }
+}
+
+/// A subject without its last token, the channel.
+fn market(subject: &str) -> &str {
+    subject.rsplit_once('.').map_or(subject, |(market, _)| market)
+}
+
+fn mib_to_bytes(mib: &str) -> Result<u64> {
+    mib.parse()
+        .ok()
+        .filter(|mib| RING_MIB_RANGE.contains(mib))
+        .map(|mib: u64| mib << 20)
+        .with_context(|| {
+            format!(
+                "the size must be a whole number of MiB from {} to {}",
+                RING_MIB_RANGE.start(),
+                RING_MIB_RANGE.end()
+            )
+        })
+}
 
 /// Serves envelopes to the readers connected to one Unix socket. Dropping it
 /// disconnects them and removes the socket and the rings.
@@ -96,7 +179,8 @@ impl DirectPublisher {
     /// The process's publisher at `path`, listening from now on. An on-chain
     /// recorder publishes finalized and proposed blocks through a publisher
     /// each, and both serve the same readers.
-    pub(super) fn shared(path: &Path) -> Result<Arc<Self>> {
+    /// The first to ask sets the rings' sizes.
+    pub(super) fn shared(path: &Path, sizes: RingSizes) -> Result<Arc<Self>> {
         static LISTENING: Mutex<Vec<Weak<DirectPublisher>>> = Mutex::new(Vec::new());
         let mut listening = LISTENING.lock().unwrap_or_else(PoisonError::into_inner);
         listening.retain(|publisher| publisher.strong_count() > 0);
@@ -107,19 +191,21 @@ impl DirectPublisher {
         {
             return Ok(publisher);
         }
-        let publisher = Arc::new(Self::listen(path, RING_BYTES)?);
+        let publisher = Arc::new(Self::listen(path, sizes)?);
         listening.push(Arc::downgrade(&publisher));
         Ok(publisher)
     }
 
-    pub(super) fn listen(path: &Path, ring_bytes: u64) -> Result<Self> {
-        Self::listen_with(path, move |ring| RingWriter::create(ring, ring_bytes))
+    pub(super) fn listen(path: &Path, sizes: RingSizes) -> Result<Self> {
+        Self::listen_with(path, sizes, RingWriter::create)
     }
 
-    /// [`Self::listen`], with `make_ring` making the ring at each path.
+    /// [`Self::listen`], with `make_ring` making a ring at a path, of a size in
+    /// bytes.
     fn listen_with(
         path: &Path,
-        make_ring: impl Fn(&Path) -> Result<RingWriter> + Send + 'static,
+        sizes: RingSizes,
+        make_ring: impl Fn(&Path, u64) -> Result<RingWriter> + Send + 'static,
     ) -> Result<Self> {
         let socket = SocketFile::bind(path)?;
         let (wake, woken) = UnixStream::pair().context("failed to create the wake socket")?;
@@ -130,6 +216,7 @@ impl DirectPublisher {
             readers: Vec::new(),
             accept_after: None,
             maker: RingMaker::spawn(make_ring, wake.try_clone()?)?,
+            sizes,
             making: None,
             next_ring: now_unix_nanos(),
             woken,
@@ -296,6 +383,7 @@ struct Server {
     /// When to look for new readers again, after failing to accept one.
     accept_after: Option<Instant>,
     maker: RingMaker,
+    sizes: RingSizes,
     /// The subject whose ring is being made. One at a time, so that a reader
     /// that leaves takes the requests not started with it.
     making: Option<String>,
@@ -583,8 +671,12 @@ impl Server {
             return;
         };
         reader.last_ring = self.next_ring;
-        self.making = reader.pending.front().cloned();
-        self.maker.make(self.socket.ring_path(self.next_ring));
+        let Some(subject) = reader.pending.front().cloned() else {
+            return;
+        };
+        self.maker
+            .make(self.socket.ring_path(self.next_ring), self.sizes.bytes(&subject));
+        self.making = Some(subject);
         self.next_ring += 1;
     }
 
@@ -626,7 +718,11 @@ impl Reader {
         (&self.stream)
             .write_all(answer.as_bytes())
             .map_err(|error| format!("lost: {subject}: {error}"))?;
-        eprintln!("direct reader {:?} reads {subject}", self.name);
+        eprintln!(
+            "direct reader {:?} reads {subject} from a {} MiB ring",
+            self.name,
+            ring.capacity() >> 20
+        );
         // From the start, so its first wake covers what is already there.
         self.subscriptions.push(Subscription {
             subject,

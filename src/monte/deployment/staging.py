@@ -214,7 +214,8 @@ def _env_line(key: str) -> str:
 def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
     """Fail unless the installed env file's roots, if it sets them, are this
     config's colo trees, and it sets nothing `segment_compaction` does, nor a
-    direct socket, which every recorder on the host would then try to serve.
+    direct socket, which every recorder on the host would then try to serve,
+    nor its ring size, which would override each recorder's own.
 
     Units load the env file with `EnvironmentFile=`, whose settings override
     the units' own `Environment=`, and the env file is installed only once. A
@@ -267,6 +268,18 @@ def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
         f"if {become}grep -qs '{_env_line(direct_socket.DIRECT_SOCKET_ENV)}' {env_file}; "
         f"then echo {message} >&2; exit 1; fi"
     )
+    for key, setting in (
+        (direct_socket.DIRECT_RING_MIB_ENV, "direct_ring_mib"),
+        (direct_socket.DIRECT_RING_MIB_OVERRIDES_ENV, "direct_ring_mib_overrides"),
+    ):
+        message = shlex.quote(
+            f"{services_config.env_file} sets {key}, which would override every "
+            f"recorder's {setting}: remove it"
+        )
+        checks.append(
+            f"if {become}grep -qs '{_env_line(key)}' {env_file}; "
+            f"then echo {message} >&2; exit 1; fi"
+        )
     # The install joins its commands as `(cmd) && (cmd)`. A check that opened
     # with its own parenthesis would start `((`, which bash reads as arithmetic.
     return "; ".join(checks)

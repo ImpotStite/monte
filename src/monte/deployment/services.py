@@ -77,6 +77,10 @@ class RecorderService:
     busy_poll_cpu: int | None = None
     # Serves strategies on this host through shared memory: see `direct_socket`.
     direct_socket: bool = False
+    # MiB of memory for each subject it serves there; None for its default.
+    direct_ring_mib: int | None = None
+    # The same for single instruments, by instrument ID.
+    direct_ring_mib_overrides: dict[str, int] | None = None
 
     @property
     def unit_name(self) -> str:
@@ -937,6 +941,10 @@ def _recorder_service_from_dict(data: JsonObject) -> RecorderService:
         instruments=parse_instruments(name, binary, data.get("instruments")),
         busy_poll_cpu=cpu_isolation.parse_busy_poll_cpu(name, data.get("busy_poll_cpu")),
         direct_socket=direct_socket.parse(name, data.get("direct_socket")),
+        direct_ring_mib=direct_socket.parse_ring_mib(name, data.get("direct_ring_mib")),
+        direct_ring_mib_overrides=direct_socket.parse_ring_mib_overrides(
+            name, data.get("direct_ring_mib_overrides")
+        ),
     )
 
 

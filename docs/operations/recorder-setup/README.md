@@ -309,13 +309,14 @@ instead.
 - **Subscribing:** a reader names each subject it wants, such as
   `md.binance.btcusdtp.default`. Wildcards are refused.
 - **Memory:** each subject someone reads takes 16 MiB under `/run`, however
-  many read it, until its last reader leaves. `/run` is in memory, and other
+  many read it, until its last reader leaves. Set
+  [`direct_ring_mib`](#direct-ring-size) to change it. `/run` is in memory, and other
   services on the host need it too. So a subscription is refused if its ring
   would leave less than a quarter of `/run` free, or less than 1 GiB on a host
   where a quarter is more than that. Names aren't checked: a misspelled subject
-  takes 16 MiB as well, and never delivers anything.
+  takes as much, and never delivers anything.
 - **A slow reader** never holds up recording, NATS, or other readers. Once it is
-  16 MiB behind on a subject, it is told that it lost messages and continues
+  a whole buffer (16 MiB by default) behind on a subject, it is told that it lost messages and continues
   from the newest.
 - **A recorder restart** disconnects its readers, which have to connect again.
 - **Upgrades:** the recorder and its readers must come from builds with the
@@ -324,6 +325,48 @@ instead.
   startup, and `direct reader "<name>" reads <subject>` for each
   subscription. If it can't open the socket, it logs `direct market data
   disabled` with the reason, and keeps recording and publishing to NATS.
+
+### Direct Ring Size
+
+A host whose strategies read many markets can run out of room in `/run`. At
+16 MiB each, 300 subjects need 4.7 GiB; at 4 MiB, 1.2 GiB. To change the size
+for one recorder, add `direct_ring_mib`:
+
+```json
+{"name": "binance-perp", "direct_socket": true, "direct_ring_mib": 4}
+```
+
+A busy instrument fills its buffer much faster than a quiet one. Give it a
+larger one with `direct_ring_mib_overrides`, and the rest keep the recorder's
+size:
+
+```json
+{
+  "name": "binance-perp",
+  "direct_socket": true,
+  "direct_ring_mib": 4,
+  "direct_ring_mib_overrides": {"BINANCE.BTCUSDTP": 16, "BINANCE.ETHUSDTP": 16}
+}
+```
+
+- **Names:** the overrides use the instrument IDs a strategy config does. A
+  deploy refuses another venue's. A misspelled one has no effect, so check the
+  size the recorder logs for each subscription: `direct reader "<name>" reads
+  md.binance.btcusdtp.default from a 16 MiB ring`.
+- **Values:** a whole number of MiB from 4 to 256, from the recorder's next
+  restart. Strategies need no change: they
+  read the size from the buffer itself.
+- **The cost of a smaller one:** a strategy that stalls loses messages sooner,
+  and then cancels its orders and waits for a new book. A message over half the
+  buffer never reaches direct readers. The recorder logs it as `too long for
+  direct readers`, so check that log after lowering it. Whole-book messages are
+  the largest: up to about 1 MB on most venues, but about 2 MB for Coinbase's
+  BTC book, which barely fits at 4 MiB. Use at least 8 MiB for
+  that book.
+- **By hand:** set `MARKET_DATA_DIRECT_RING_MIB` for a recorder run without a
+  unit, and `MARKET_DATA_DIRECT_RING_MIB_OVERRIDES` to a list such as
+  `BINANCE.BTCUSDTP=16,BINANCE.ETHUSDTP=16`. An invalid value turns its direct socket off, with the reason logged;
+  recording and NATS continue.
 
 ## Supervision Checklist
 

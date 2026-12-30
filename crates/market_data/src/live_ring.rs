@@ -242,6 +242,11 @@ impl RingWriter {
         true
     }
 
+    /// How many bytes of frames it holds.
+    pub(crate) fn capacity(&self) -> u64 {
+        self.mapping.capacity
+    }
+
     /// How far the ring has been written.
     pub(crate) fn committed(&self) -> u64 {
         self.mapping.header(COMMITTED_WORD).load(Ordering::Acquire)

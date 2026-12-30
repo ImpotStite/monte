@@ -12,7 +12,7 @@ use std::{
 };
 
 enum Job {
-    Make(PathBuf),
+    Make(PathBuf, u64),
     Free(Vec<Arc<RingWriter>>),
 }
 
@@ -25,10 +25,10 @@ pub(super) struct RingMaker {
 }
 
 impl RingMaker {
-    /// `make` makes a ring at a path. A byte on `wake` says that
+    /// `make` makes a ring at a path, of a size in bytes. A byte on `wake` says that
     /// [`Self::made`] has something.
     pub(super) fn spawn(
-        make: impl Fn(&Path) -> Result<RingWriter> + Send + 'static,
+        make: impl Fn(&Path, u64) -> Result<RingWriter> + Send + 'static,
         wake: UnixStream,
     ) -> Result<Self> {
         let (jobs, todo) = mpsc::channel();
@@ -39,8 +39,8 @@ impl RingMaker {
                 crate::feed_thread::leave_feed_cpu();
                 for job in todo {
                     match job {
-                        Job::Make(path) => {
-                            let _ = done.send(make(&path));
+                        Job::Make(path, bytes) => {
+                            let _ = done.send(make(&path, bytes));
                             // A full socket already holds a wake.
                             let _ = (&wake).write(&[0]);
                         }
@@ -56,9 +56,9 @@ impl RingMaker {
         })
     }
 
-    /// Start making a ring at `path`.
-    pub(super) fn make(&self, path: PathBuf) {
-        self.send(Job::Make(path));
+    /// Start making a ring of `bytes` at `path`.
+    pub(super) fn make(&self, path: PathBuf, bytes: u64) {
+        self.send(Job::Make(path, bytes));
     }
 
     /// Unmap rings and remove their files.

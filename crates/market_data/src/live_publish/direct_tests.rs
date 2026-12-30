@@ -46,7 +46,7 @@ fn ask_for_ring(path: &Path, subject: &str) -> (UnixStream, PathBuf) {
 
 fn listen(path: &Path) -> Option<Arc<DirectPublisher>> {
     Some(Arc::new(
-        DirectPublisher::listen(path, TEST_RING_BYTES).unwrap(),
+        DirectPublisher::listen(path, RingSizes::all(TEST_RING_BYTES)).unwrap(),
     ))
 }
 
@@ -345,7 +345,8 @@ fn a_reader_that_cannot_be_accepted_holds_up_nobody() {
     let mut server = Server {
         readers: Vec::new(),
         accept_after: None,
-        maker: RingMaker::spawn(|_| bail!("unused"), wake.try_clone().unwrap()).unwrap(),
+        maker: RingMaker::spawn(|_, _| bail!("unused"), wake.try_clone().unwrap()).unwrap(),
+        sizes: RingSizes::all(TEST_RING_BYTES),
         making: None,
         next_ring: 0,
         woken,
@@ -441,12 +442,12 @@ fn publisher_making_rings_on_demand(
 ) {
     let (asked, asks) = mpsc::channel();
     let (go, allowed) = mpsc::channel();
-    let direct = DirectPublisher::listen_with(path, move |ring| {
+    let direct = DirectPublisher::listen_with(path, RingSizes::all(TEST_RING_BYTES), move |ring, bytes| {
         asked.send(ring.to_owned())?;
         match allowed.recv() {
             Ok(false) => bail!("no room"),
             // Also once the test has ended, so that the publisher can stop.
-            _ => RingWriter::create(ring, TEST_RING_BYTES),
+            _ => RingWriter::create(ring, bytes),
         }
     })
     .unwrap();
@@ -638,16 +639,16 @@ fn only_what_a_recorder_abandoned_is_replaced() {
     drop(UnixListener::bind(&path).unwrap());
     std::fs::write(beside("7.ring"), "old").unwrap();
     std::fs::write(beside("notes.ring"), "kept").unwrap();
-    let first = DirectPublisher::listen(&path, TEST_RING_BYTES).unwrap();
+    let first = DirectPublisher::listen(&path, RingSizes::all(TEST_RING_BYTES)).unwrap();
     assert!(!beside("7.ring").exists() && beside("notes.ring").exists());
-    let error = DirectPublisher::listen(&path, TEST_RING_BYTES)
+    let error = DirectPublisher::listen(&path, RingSizes::all(TEST_RING_BYTES))
         .err()
         .unwrap();
     assert!(error.to_string().contains("in use"), "{error:#}");
     drop(first);
 
     std::fs::write(&path, "notes").unwrap();
-    let error = DirectPublisher::listen(&path, TEST_RING_BYTES)
+    let error = DirectPublisher::listen(&path, RingSizes::all(TEST_RING_BYTES))
         .err()
         .unwrap();
     assert!(error.to_string().contains("not a socket"), "{error:#}");
@@ -662,14 +663,14 @@ fn only_what_a_recorder_abandoned_is_replaced() {
 #[test]
 fn publishers_in_one_process_share_a_socket() {
     let path = socket_path("shared");
-    let finalized = DirectPublisher::shared(&path).unwrap();
-    let proposed = DirectPublisher::shared(&path).unwrap();
+    let finalized = DirectPublisher::shared(&path, RingSizes::all(TEST_RING_BYTES)).unwrap();
+    let proposed = DirectPublisher::shared(&path, RingSizes::all(TEST_RING_BYTES)).unwrap();
     assert!(Arc::ptr_eq(&finalized, &proposed));
     drop(finalized);
     assert!(path.exists());
     drop(proposed);
     assert!(!path.exists());
-    drop(DirectPublisher::shared(&path).unwrap());
+    drop(DirectPublisher::shared(&path, RingSizes::all(TEST_RING_BYTES)).unwrap());
 }
 
 /// Delivery time from the recorder's publish to each reader's read, and how
@@ -705,7 +706,10 @@ fn direct_delivery_cost() {
                     }
                     _ => BestEffortNatsPublisher {
                         inner: None,
-                        direct: Some(DirectPublisher::shared(&path).unwrap()),
+                        direct: Some(
+                            DirectPublisher::shared(&path, RingSizes::from_settings(None, None).unwrap())
+                                .unwrap(),
+                        ),
                     },
                 };
                 let count = rounds * burst;
@@ -776,4 +780,54 @@ fn direct_delivery_cost() {
             }
         }
     }
+}
+
+#[test]
+fn ring_sizes_come_from_the_settings_within_limits() {
+    let sizes = RingSizes::from_settings;
+    let unset = sizes(None, None).unwrap();
+    assert_eq!(unset.bytes(BTC), 16 << 20);
+    let set = sizes(Some("4"), Some("OKX.BTCUSDT=256,KURU1.MONUSDC=8")).unwrap();
+    assert_eq!(set.bytes(BTC), 256 << 20);
+    // Every channel of the market, under the name its recorder publishes.
+    assert_eq!(set.bytes("md.kuru.monusdc.default"), 8 << 20);
+    assert_eq!(set.bytes("md.kuru.monusdc.proposed"), 8 << 20);
+    // Another market, even one whose name starts the same.
+    assert_eq!(set.bytes(ETH), 4 << 20);
+    assert_eq!(set.bytes("md.okx.btcusdtp.default"), 4 << 20);
+
+    for bad in ["0", "3", "257", "-4", "4.5", "4MiB", "x"] {
+        let error = format!("{:#}", sizes(Some(bad), None).err().unwrap());
+        assert!(error.contains(RING_MIB_ENV), "{bad}: {error}");
+        let entry = format!("OKX.BTCUSDT={bad}");
+        let error = format!("{:#}", sizes(None, Some(&entry)).err().unwrap());
+        assert!(error.contains(RING_MIB_OVERRIDES_ENV), "{bad}: {error}");
+    }
+    for bad in ["OKX.BTCUSDT", "BTCUSDT=8", "OKX.BTCUSDT=8,", "OKX.BTCUSDT=8,OKX.BTCUSDT=8"] {
+        assert!(sizes(None, Some(bad)).is_err(), "{bad}");
+    }
+}
+
+/// Each subject's ring has its own size, which a reader learns from the ring.
+/// An envelope of 2 MB fits the smallest allowed.
+#[test]
+fn an_instrument_gets_the_ring_size_set_for_it() {
+    let path = socket_path("ring_sizes");
+    let sizes = RingSizes::from_settings(Some("4"), Some("OKX.ETHUSDT=8")).unwrap();
+    let publisher = BestEffortNatsPublisher {
+        inner: None,
+        direct: Some(Arc::new(DirectPublisher::listen(&path, sizes).unwrap())),
+    };
+    let mut client = connect(&path, &[BTC, ETH]).unwrap();
+    let made: Vec<u64> = rings(&path)
+        .iter()
+        .map(|ring| std::fs::metadata(ring).unwrap().len() - 4096)
+        .collect();
+    assert_eq!(made, [4 << 20, 8 << 20]);
+    send(&publisher, "BTCUSDT", 7, 2_000_000);
+    assert_eq!(next(&mut client), (BTC.to_owned(), 7));
+    // Over half of BTC's ring, but not of ETH's.
+    send(&publisher, "BTCUSDT", 8, 3_000_000);
+    send(&publisher, "ETHUSDT", 9, 3_000_000);
+    assert_eq!(next(&mut client), (ETH.to_owned(), 9));
 }
