@@ -726,7 +726,15 @@ impl ExecutionVenue for WorkerVenue {
 
     fn check_health(&mut self) -> Result<(), ExecutionError> {
         if self.health.is_none() {
-            self.health = self.fatal.try_recv().ok();
+            self.health = match self.fatal.try_recv() {
+                Ok(error) => Some(error),
+                // A worker reports why it stops. Without a report, a thread
+                // gone while it can still be sent requests has panicked.
+                Err(mpsc::TryRecvError::Disconnected) if self.commands.is_some() => {
+                    Some(self.error("venue thread exited unexpectedly"))
+                }
+                Err(_) => None,
+            };
         }
         self.health.clone().map_or(Ok(()), Err)
     }
@@ -857,7 +865,11 @@ mod tests {
     #[test]
     fn post_only_ioc_is_refused_without_forwarding_submit_or_replace() {
         let (commands, rx) = mpsc::sync_channel(4);
-        let mut venue = WorkerVenue::spawn("Test", "test-local-reject", commands, |_| {}).unwrap();
+        let (stop, stopped) = mpsc::channel::<()>();
+        let mut venue = WorkerVenue::spawn("Test", "test-local-reject", commands, move |_output| {
+            let _ = stopped.recv_timeout(Duration::from_secs(5));
+        })
+        .unwrap();
 
         let mut invalid = submit("ioc");
         invalid.time_in_force = TimeInForce::Ioc;
@@ -903,6 +915,37 @@ mod tests {
             wait_for_timings(&mut venue, 2),
             [("ioc".to_owned(), false), ("child".to_owned(), false)]
         );
+        venue.check_health().unwrap();
+        drop(stop);
+    }
+
+    #[test]
+    fn check_health_fails_after_the_worker_panics() {
+        let (commands, _rx) = mpsc::sync_channel(1);
+        let mut venue = WorkerVenue::spawn("Test", "test-panic", commands, |_output| {
+            panic!("worker bug");
+        })
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !venue.worker.as_ref().unwrap().is_finished() {
+            assert!(std::time::Instant::now() < deadline, "worker still running");
+            thread::sleep(Duration::from_millis(1));
+        }
+        let error = venue.check_health().unwrap_err();
+        assert_eq!(error.message(), "Test venue thread exited unexpectedly");
+        // The error stays, so every later check fails too.
+        venue.check_health().unwrap_err();
+    }
+
+    #[test]
+    fn check_health_passes_after_a_requested_shutdown() {
+        let (commands, rx) = mpsc::sync_channel::<WorkerCommand>(1);
+        let mut venue = WorkerVenue::spawn("Test", "test-shutdown", commands, move |_output| {
+            while rx.recv().is_ok() {}
+        })
+        .unwrap()
+        .with_verified_shutdown();
+        venue.verify_shutdown().unwrap();
         venue.check_health().unwrap();
     }
 
