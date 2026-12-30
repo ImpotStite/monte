@@ -1080,6 +1080,8 @@ impl ShadowRuntime {
         // one time, not the recorder's clock the packet carries.
         let now = self.runner.engine.market_data.set_live_now_ns(received_ns);
         let crossed_before = self.runner.engine.crossed_feeds().clone();
+        let instrument = packet.instrument().clone();
+        let gapped_before = self.runner.engine.market_data.feed_is_gapped(&instrument);
         let (packet, age_change, unexpected_snapshots) = match self.feed_sequences.prepare_packet(
             &mut self.runner.engine.market_data,
             packet,
@@ -1111,6 +1113,26 @@ impl ShadowRuntime {
                 &mut self.status_dirty,
                 now,
             )
+        {
+            cycles.push(
+                self.runner
+                    .cancel_all_for_invalid_feed_with_trigger(now, trigger, || {
+                        envelope.map(EnvelopeMeta::market_data_trigger)
+                    })
+                    .map_err(|error| CliError::Shadow(format!("{error:?}")))?,
+            );
+        }
+        if let Some(hold) = self.feed_sequences.restarted_feed_change(
+            &self.runner.engine.market_data,
+            &instrument,
+            gapped_before,
+        ) && let Some(trigger) = report_feed_hold(
+            &hold,
+            "shadow-live",
+            &mut self.strategy_log,
+            &mut self.status_dirty,
+            now,
+        ) && cycles.is_empty()
         {
             cycles.push(
                 self.runner
@@ -2184,7 +2206,7 @@ mod tests {
 
     /// An envelope meta as the live stream carries it, for the sequence the
     /// gap tracker reads.
-    fn envelope_meta(
+    pub(in crate::bot) fn envelope_meta(
         instrument: &str,
         publisher_sequence: Option<u64>,
         session: &str,
@@ -2304,6 +2326,79 @@ mod tests {
                 .release_expired(&mut market_data, now + 60_000_000_000)
                 .is_empty()
         );
+    }
+
+    /// A restarted Kraken Futures feed logs one hold and, once its book is
+    /// back, one release, and never that it is not held in between. A feed that
+    /// started over after losing its recorder reports its own recovery instead.
+    #[test]
+    fn a_kraken_futures_restart_logs_its_hold_and_its_release() {
+        let id = InstrumentId::from("KRAKEN.XAUUSDP");
+        let now = 1_000_000_000_000;
+        let trade = |at| {
+            monte_engine::MarketDataUpdate::trade_update(
+                id.clone(),
+                monte_feed::TradeUpdate::new(at, monte_core::Side::Buy, 2400.5, 0.1),
+            )
+        };
+        let book = |at| {
+            monte_engine::MarketDataUpdate::book_snapshot(monte_engine::BookSnapshot::new(
+                at,
+                id.clone(),
+                vec![monte_feed::FeedBookLevel::aggregate(2400.0, 1.0)],
+                vec![monte_feed::FeedBookLevel::aggregate(2401.0, 1.0)],
+            ))
+        };
+        for lost_recorder in [false, true] {
+            let mut market_data = MarketDataEngine::from_signal_configs(
+                &[],
+                [id.clone()],
+                &SignalRegistry::with_builtins(),
+            )
+            .unwrap();
+            let mut sequences = FeedSequences::default();
+            let mut silence = FeedSilence::default();
+            let mut messages = Vec::new();
+            for (session, sequence, update) in [
+                ("old", 7, book(now)),
+                ("new", 0, trade(now + 1)),
+                ("new", 1, trade(now + 2)),
+                ("new", 2, book(now + 3)),
+                ("new", 3, trade(now + 4)),
+            ] {
+                let at = update.timestamp();
+                let meta = envelope_meta(id.as_str(), Some(sequence), session);
+                let observed = sequences.observe(&mut market_data, &meta, at);
+                messages.extend(observed.map(|hold| hold.message));
+                let gapped_before = market_data.feed_is_gapped(&id);
+                sequences.prepare_packet(
+                    &mut market_data,
+                    MarketDataPacket::single(update),
+                    Some(&meta),
+                    at,
+                    &mut silence,
+                );
+                let change = sequences.restarted_feed_change(&market_data, &id, gapped_before);
+                messages.extend(change.map(|hold| hold.message));
+                if lost_recorder && session == "old" {
+                    market_data.set_feed_gapped(&id, true);
+                    sequences.restart(&id, feed_silence::RestartNeeds::Book);
+                    sequences.mark_reseeding(id.clone());
+                }
+            }
+            let expected: &[&str] = if lost_recorder {
+                &["feed KRAKEN.XAUUSDP receiving again; holding until it has a new book"]
+            } else {
+                &[
+                    "feed KRAKEN.XAUUSDP publisher session changed from old to new (a recorder \
+                     restart or resync)",
+                    "feed KRAKEN.XAUUSDP restarted without its book; cancelling open orders and \
+                     holding until the book arrives",
+                    "feed KRAKEN.XAUUSDP has its book again after a restart; no longer held for it",
+                ]
+            };
+            assert_eq!(messages, expected, "lost_recorder={lost_recorder}");
+        }
     }
 
     /// A new session numbers from zero, so one first seen past zero lost its
