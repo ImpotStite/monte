@@ -19,6 +19,9 @@ fi
 # Installs the version in rust-toolchain.toml if it is missing.
 rustc --version
 rustup component add clippy rustfmt
+# An agent's shell may have saved its PATH before Rust was installed, so link
+# the tools into a directory that is already on it.
+sudo ln -sf "${CARGO_HOME:-$HOME/.cargo}"/bin/* /usr/local/bin/
 
 # scripts/test_python.sh finds .venv by itself.
 [[ -e .venv ]] || python3.12 -m venv .venv
