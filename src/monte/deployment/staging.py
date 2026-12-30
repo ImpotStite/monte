@@ -28,7 +28,13 @@ from tempfile import TemporaryDirectory
 
 from monte._recorder import RECORDER_PROGRAM
 from monte._subprocess import with_cleanup as with_cleanup
-from . import cpu_isolation, direct_socket, recorded_instruments, segment_compaction
+from . import (
+    cpu_isolation,
+    direct_socket,
+    direct_waker,
+    recorded_instruments,
+    segment_compaction,
+)
 from .cpu_weights import DROPIN_FILE_NAME, DROPINS
 from .market_stats_job import (
     MARKET_STATS_TIMER,
@@ -215,7 +221,7 @@ def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
     """Fail unless the installed env file's roots, if it sets them, are this
     config's colo trees, and it sets nothing `segment_compaction` does, nor a
     direct socket, which every recorder on the host would then try to serve,
-    nor its ring size, which would override each recorder's own.
+    nor its ring size or waker, which would override each recorder's own.
 
     Units load the env file with `EnvironmentFile=`, whose settings override
     the units' own `Environment=`, and the env file is installed only once. A
@@ -271,6 +277,7 @@ def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
     for key, setting in (
         (direct_socket.DIRECT_RING_MIB_ENV, "direct_ring_mib"),
         (direct_socket.DIRECT_RING_MIB_OVERRIDES_ENV, "direct_ring_mib_overrides"),
+        (direct_waker.DIRECT_WAKER_ENV, "waker, which direct_waker sets"),
     ):
         message = shlex.quote(
             f"{services_config.env_file} sets {key}, which would override every "
@@ -391,5 +398,6 @@ def install_services_commands(
             for timer in ("monte-funding-sync.timer", "monte-funding-health.timer")
         ),
         *segment_compaction.install_commands(services_config, become),
+        *direct_waker.install_commands(services_config, become),
         enable_recording,
     ]

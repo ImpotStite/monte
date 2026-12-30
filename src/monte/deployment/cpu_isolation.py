@@ -1,7 +1,7 @@
 """Cores kept for busy-polling threads, one thread to a core.
 
-A busy-polling thread, a recorder's feed thread (`MARKET_DATA_BUSY_POLL`) or
-a strategy's live loop (`--busy-poll`), spins on its core all the time, and
+A busy-polling thread, a recorder's feed thread (`MARKET_DATA_BUSY_POLL`), a
+strategy's live loop (`--busy-poll`) or the direct readers' waker, spins on its core all the time, and
 gains nothing if anything else runs there. `cpu_isolation` in a host's
 services config names the isolated cores, and the generator gives each to one
 owner and keeps everything else off them:
@@ -17,7 +17,8 @@ owner and keeps everything else off them:
 - **A recorder owns a core with `busy_poll_cpu`**, which also sets
   `MARKET_DATA_BUSY_POLL` and `MARKET_DATA_PIN_CPU` on its unit. A strategy
   unit, written by hand, owns one under `strategies`, which gets it a
-  drop-in; its unit still needs `--busy-poll --pin-cpu N` itself.
+  drop-in; its unit still needs `--busy-poll --pin-cpu N` itself. The waker
+  owns the one in `direct_waker` (`direct_waker.py`).
 
 Without `cpu_isolation` the slice drop-ins are written empty, which lifts any
 earlier limit. Removing a strategy from `strategies` does not remove its
@@ -176,6 +177,8 @@ def errors(config: "DeploymentConfig") -> list[str]:
         if service.busy_poll_cpu is not None and service.binary not in BUSY_POLL_RECORDERS:
             found.append(f"recorder {service.name}: {service.binary} cannot busy poll")
     owners.extend((f"strategy {unit}", cpu) for unit, cpu in isolation.strategies)
+    if config.direct_waker.cpu is not None:
+        owners.append(("direct_waker", config.direct_waker.cpu))
     for unit, _ in isolation.strategies:
         if not STRATEGY_UNIT.fullmatch(unit):
             found.append(
@@ -185,8 +188,8 @@ def errors(config: "DeploymentConfig") -> list[str]:
     if not isolation.enabled:
         if owners:
             found.append(
-                "busy_poll_cpu and cpu_isolation.strategies need cpu_isolation."
-                "isolated_cpus, so nothing else runs on the core"
+                "busy_poll_cpu, direct_waker and cpu_isolation.strategies need "
+                "cpu_isolation.isolated_cpus, so nothing else runs on the core"
             )
         return found
     cpu_count = isolation.cpu_count or 0

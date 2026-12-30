@@ -738,6 +738,9 @@ At startup it logs `reading market data directly from <path>`, and the status
 line counts these messages under `direct_delivery_*`, apart from `delivery_*`
 for NATS.
 
+To make messages arrive sooner without giving each strategy a core, run the
+host's [direct waker](recorder-setup/README.md#direct-waker).
+
 What to expect:
 
 - **A recorder restart cancels the strategy's orders.** It keeps running,

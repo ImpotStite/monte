@@ -279,7 +279,7 @@ impl DirectFeed {
         let readers = self.readers.iter().filter_map(|reader| reader.client.as_ref());
         #[allow(unused_mut)]
         let mut fds: Vec<RawFd> = readers
-            .map(AsRawFd::as_raw_fd)
+            .flat_map(DirectClient::fds)
             .chain(self.nats.as_ref().map(AsRawFd::as_raw_fd))
             .collect();
         // Elsewhere the wake has no fd, so what it announces waits for the

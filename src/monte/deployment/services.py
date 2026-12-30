@@ -33,8 +33,9 @@ from .cpu_weights import (
     cpu_weight_line,
     write_cpu_weight_dropins,
 )
-from . import cpu_isolation, direct_socket, segment_compaction
+from . import cpu_isolation, direct_socket, direct_waker, segment_compaction
 from .cpu_isolation import CpuIsolation
+from .direct_waker import DirectWaker
 from .segment_compaction import SegmentCompaction
 from .spool_ingest import generate_spool_ingest
 from monte._config import optional_str as _optional_str
@@ -146,6 +147,7 @@ class DeploymentConfig:
     viewer_service: ViewerService = ViewerService()
     segment_compaction: SegmentCompaction = SegmentCompaction()
     cpu_isolation: CpuIsolation = CpuIsolation()
+    direct_waker: DirectWaker = DirectWaker()
 
     @property
     def market_data_root(self) -> str:
@@ -222,6 +224,7 @@ class DeploymentConfig:
             market_stats_job=market_stats_job_from_dict(data.get("market_stats_job")),
             segment_compaction=SegmentCompaction.from_dict(data.get("segment_compaction")),
             cpu_isolation=CpuIsolation.from_dict(data.get("cpu_isolation")),
+            direct_waker=DirectWaker.from_dict(data.get("direct_waker")),
             viewer_service=_viewer_service_from_dict(data.get("viewer_service")),
         )
 
@@ -286,6 +289,7 @@ def generate_deployment(config: DeploymentConfig, output_dir: str | Path) -> lis
     written.extend(write_cpu_weight_dropins(systemd_dir))
     written.extend(cpu_isolation.write_dropins(config, systemd_dir))
     written.extend(segment_compaction.write_compactor_unit(config, systemd_dir))
+    written.extend(direct_waker.write_waker_unit(config, systemd_dir))
 
     if config.viewer_service.enabled:
         viewer_path = systemd_dir / config.viewer_service.unit_name
@@ -341,6 +345,7 @@ def validate_deployment(
     errors.extend(segment_compaction.errors(config))
     errors.extend(cpu_isolation.errors(config))
     errors.extend(direct_socket.errors(config))
+    errors.extend(direct_waker.errors(config))
 
     if config.viewer_service.enabled:
         viewer = config.viewer_service
@@ -474,6 +479,7 @@ def recorder_unit(config: DeploymentConfig, service: RecorderService) -> str:
         lines.append(f"Environment={key}={value}")
     lines.extend(cpu_isolation.recorder_lines(config, service))
     lines.extend(direct_socket.recorder_lines(service))
+    lines.extend(direct_waker.recorder_lines(config, service))
     lines.extend(
         [
             f"ExecStart={config.repo_path}/target/release/{' '.join(recorder_command(service.binary))}",

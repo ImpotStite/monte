@@ -259,6 +259,57 @@ impl Drop for RingWriter {
     }
 }
 
+/// Open the ring file at `path` to read, with its capacity.
+fn open_ring(path: &Path) -> Result<(File, u64)> {
+    let mut file =
+        File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let mut header = [0; 2 * WORD];
+    file.read_exact(&mut header)
+        .with_context(|| format!("{} is too short for a live ring", path.display()))?;
+    let word = |index: usize| {
+        u64::from_ne_bytes(header[index * WORD..][..WORD].try_into().expect("a word"))
+    };
+    ensure!(
+        word(MAGIC_WORD) == MAGIC,
+        "{} is not a live ring this build reads",
+        path.display()
+    );
+    let capacity = word(CAPACITY_WORD);
+    ensure!(
+        capacity > 0
+            && capacity.is_multiple_of(WORD as u64)
+            && file.metadata()?.len() == HEADER_BYTES as u64 + capacity,
+        "{} has the wrong size for a live ring",
+        path.display()
+    );
+    Ok((file, capacity))
+}
+
+/// Sees whether a ring has been written, without reading it: maps only its
+/// counters.
+pub(crate) struct RingWatch {
+    /// Holds no frames, so its capacity is 0.
+    counters: Mapping,
+    seen: u64,
+}
+
+impl RingWatch {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
+        let (file, _) = open_ring(path)?;
+        Ok(Self {
+            counters: Mapping::new(&file, 0, false)?,
+            seen: 0,
+        })
+    }
+
+    /// Whether the ring was written since the last call, or for the first call,
+    /// ever.
+    pub(crate) fn moved(&mut self) -> bool {
+        let committed = self.counters.header(COMMITTED_WORD).load(Ordering::Acquire);
+        std::mem::replace(&mut self.seen, committed) != committed
+    }
+}
+
 /// What a reader found.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum RingRead<T> {
@@ -278,27 +329,7 @@ pub(crate) struct RingReader {
 impl RingReader {
     /// Open the ring at `path`, to read what is written from now on.
     pub(crate) fn open(path: &Path) -> Result<Self> {
-        let mut file =
-            File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-        let mut header = [0; 2 * WORD];
-        file.read_exact(&mut header)
-            .with_context(|| format!("{} is too short for a live ring", path.display()))?;
-        let word = |index: usize| {
-            u64::from_ne_bytes(header[index * WORD..][..WORD].try_into().expect("a word"))
-        };
-        ensure!(
-            word(MAGIC_WORD) == MAGIC,
-            "{} is not a live ring this build reads",
-            path.display()
-        );
-        let capacity = word(CAPACITY_WORD);
-        ensure!(
-            capacity > 0
-                && capacity.is_multiple_of(WORD as u64)
-                && file.metadata()?.len() == HEADER_BYTES as u64 + capacity,
-            "{} has the wrong size for a live ring",
-            path.display()
-        );
+        let (file, capacity) = open_ring(path)?;
         let mapping = Mapping::new(&file, capacity, false)?;
         let position = mapping.header(COMMITTED_WORD).load(Ordering::Acquire);
         Ok(Self { mapping, position })
@@ -421,6 +452,21 @@ mod tests {
             assert!(!has_room(total * MIB, least * MIB - 1, 16 * MIB));
         }
         assert!(has_room(0, 0, 16 * MIB), "no size limit");
+    }
+
+    /// A watch sees each write once, starting with what was already there.
+    #[test]
+    fn a_watch_sees_writes_without_reading_them() {
+        let (writer, mut reader) = ring("watch", 1024);
+        assert!(!RingWatch::open(writer.path()).unwrap().moved());
+        writer.write(0, &[1; 8]);
+        let mut watch = RingWatch::open(writer.path()).unwrap();
+        for _ in 0..3 {
+            assert!(watch.moved());
+            assert!(!watch.moved());
+            writer.write(0, &[1; 8]);
+        }
+        assert_eq!(reader.read(), RingRead::Frame(vec![1; 8]));
     }
 
     #[test]

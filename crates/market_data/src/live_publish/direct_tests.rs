@@ -1,6 +1,7 @@
 use super::super::*;
 use super::*;
 use crate::live_consume::{DirectClient, DirectRead, parse_market_data_envelope};
+use crate::live_waker::tests::TestWaker;
 use std::io::{BufRead, BufReader};
 use std::sync::mpsc;
 use std::time::Instant;
@@ -46,7 +47,7 @@ fn ask_for_ring(path: &Path, subject: &str) -> (UnixStream, PathBuf) {
 
 fn listen(path: &Path) -> Option<Arc<DirectPublisher>> {
     Some(Arc::new(
-        DirectPublisher::listen(path, RingSizes::all(TEST_RING_BYTES)).unwrap(),
+        DirectPublisher::listen(path, RingSizes::all(TEST_RING_BYTES), None).unwrap(),
     ))
 }
 
@@ -73,6 +74,12 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
         assert!(Instant::now() < deadline, "timed out: {what}");
         thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// Whether the waker wakes all of the publisher's readers.
+fn covered(publisher: &BestEffortNatsPublisher) -> bool {
+    let shared = &publisher.direct.as_ref().unwrap().shared;
+    shared.waker_covers.load(Ordering::SeqCst)
 }
 
 fn wants(publisher: &BestEffortNatsPublisher, subject: &str) -> bool {
@@ -344,7 +351,9 @@ fn a_reader_that_cannot_be_accepted_holds_up_nobody() {
     let (mut wake, woken) = UnixStream::pair().unwrap();
     let mut server = Server {
         readers: Vec::new(),
+        next_reader: 1,
         accept_after: None,
+        waker: None,
         maker: RingMaker::spawn(|_, _| bail!("unused"), wake.try_clone().unwrap()).unwrap(),
         sizes: RingSizes::all(TEST_RING_BYTES),
         making: None,
@@ -369,7 +378,7 @@ fn a_reader_that_cannot_be_accepted_holds_up_nobody() {
 
     // With nothing else to do, it sleeps out the pause and then looks again.
     server.accept_after = Some(Instant::now() + Duration::from_millis(200));
-    assert_eq!(server.wait().unwrap(), [0, 0]);
+    assert_eq!(server.wait().unwrap(), [0, 0, 0]);
     assert_ne!(server.wait().unwrap()[1], 0);
     server.accept();
     assert_eq!(server.readers.len(), 1);
@@ -442,14 +451,19 @@ fn publisher_making_rings_on_demand(
 ) {
     let (asked, asks) = mpsc::channel();
     let (go, allowed) = mpsc::channel();
-    let direct = DirectPublisher::listen_with(path, RingSizes::all(TEST_RING_BYTES), move |ring, bytes| {
-        asked.send(ring.to_owned())?;
-        match allowed.recv() {
-            Ok(false) => bail!("no room"),
-            // Also once the test has ended, so that the publisher can stop.
-            _ => RingWriter::create(ring, bytes),
-        }
-    })
+    let direct = DirectPublisher::listen_with(
+        path,
+        RingSizes::all(TEST_RING_BYTES),
+        None,
+        move |ring, bytes| {
+            asked.send(ring.to_owned())?;
+            match allowed.recv() {
+                Ok(false) => bail!("no room"),
+                // Also once the test has ended, so that the publisher can stop.
+                _ => RingWriter::create(ring, bytes),
+            }
+        },
+    )
     .unwrap();
     let publisher = BestEffortNatsPublisher {
         inner: None,
@@ -639,16 +653,16 @@ fn only_what_a_recorder_abandoned_is_replaced() {
     drop(UnixListener::bind(&path).unwrap());
     std::fs::write(beside("7.ring"), "old").unwrap();
     std::fs::write(beside("notes.ring"), "kept").unwrap();
-    let first = DirectPublisher::listen(&path, RingSizes::all(TEST_RING_BYTES)).unwrap();
+    let first = DirectPublisher::listen(&path, RingSizes::all(TEST_RING_BYTES), None).unwrap();
     assert!(!beside("7.ring").exists() && beside("notes.ring").exists());
-    let error = DirectPublisher::listen(&path, RingSizes::all(TEST_RING_BYTES))
+    let error = DirectPublisher::listen(&path, RingSizes::all(TEST_RING_BYTES), None)
         .err()
         .unwrap();
     assert!(error.to_string().contains("in use"), "{error:#}");
     drop(first);
 
     std::fs::write(&path, "notes").unwrap();
-    let error = DirectPublisher::listen(&path, RingSizes::all(TEST_RING_BYTES))
+    let error = DirectPublisher::listen(&path, RingSizes::all(TEST_RING_BYTES), None)
         .err()
         .unwrap();
     assert!(error.to_string().contains("not a socket"), "{error:#}");
@@ -663,14 +677,14 @@ fn only_what_a_recorder_abandoned_is_replaced() {
 #[test]
 fn publishers_in_one_process_share_a_socket() {
     let path = socket_path("shared");
-    let finalized = DirectPublisher::shared(&path, RingSizes::all(TEST_RING_BYTES)).unwrap();
-    let proposed = DirectPublisher::shared(&path, RingSizes::all(TEST_RING_BYTES)).unwrap();
+    let finalized = DirectPublisher::shared(&path, RingSizes::all(TEST_RING_BYTES), None).unwrap();
+    let proposed = DirectPublisher::shared(&path, RingSizes::all(TEST_RING_BYTES), None).unwrap();
     assert!(Arc::ptr_eq(&finalized, &proposed));
     drop(finalized);
     assert!(path.exists());
     drop(proposed);
     assert!(!path.exists());
-    drop(DirectPublisher::shared(&path, RingSizes::all(TEST_RING_BYTES)).unwrap());
+    drop(DirectPublisher::shared(&path, RingSizes::all(TEST_RING_BYTES), None).unwrap());
 }
 
 /// Delivery time from the recorder's publish to each reader's read, and how
@@ -693,13 +707,14 @@ fn direct_delivery_cost() {
         )
     };
     let nats = std::env::var("BENCH_NATS_ADDR").ok();
-    for transport in ["direct", "nats"] {
+    for transport in ["direct", "waker", "nats"] {
         if transport == "nats" && nats.is_none() {
             continue;
         }
         for readers in [1, 5, 30] {
             for (shape, rounds, burst) in [("spaced", 1000, 1), ("burst ", 60, 100)] {
                 let path = socket_path("bench");
+                let waker = (transport == "waker").then(TestWaker::start);
                 let publisher = match (&nats, transport) {
                     (Some(addr), "nats") => {
                         BestEffortNatsPublisher::connect(addr.clone(), "bench", 8 << 20)
@@ -707,8 +722,12 @@ fn direct_delivery_cost() {
                     _ => BestEffortNatsPublisher {
                         inner: None,
                         direct: Some(
-                            DirectPublisher::shared(&path, RingSizes::from_settings(None, None).unwrap())
-                                .unwrap(),
+                            DirectPublisher::shared(
+                                &path,
+                                RingSizes::from_settings(None, None).unwrap(),
+                                waker.as_ref().map(TestWaker::path),
+                            )
+                            .unwrap(),
                         ),
                     },
                 };
@@ -756,6 +775,9 @@ fn direct_delivery_cost() {
                     .collect();
                 wait_until("readers", || ready.load(Ordering::SeqCst) == readers);
                 thread::sleep(Duration::from_millis(200));
+                if waker.is_some() {
+                    wait_until("the waker", || covered(&publisher));
+                }
                 let mut busy = Vec::new();
                 for _ in 0..rounds {
                     for _ in 0..burst {
@@ -816,7 +838,9 @@ fn an_instrument_gets_the_ring_size_set_for_it() {
     let sizes = RingSizes::from_settings(Some("4"), Some("OKX.ETHUSDT=8")).unwrap();
     let publisher = BestEffortNatsPublisher {
         inner: None,
-        direct: Some(Arc::new(DirectPublisher::listen(&path, sizes).unwrap())),
+        direct: Some(Arc::new(
+            DirectPublisher::listen(&path, sizes, None).unwrap(),
+        )),
     };
     let mut client = connect(&path, &[BTC, ETH]).unwrap();
     let made: Vec<u64> = rings(&path)
@@ -830,4 +854,331 @@ fn an_instrument_gets_the_ring_size_set_for_it() {
     send(&publisher, "BTCUSDT", 8, 3_000_000);
     send(&publisher, "ETHUSDT", 9, 3_000_000);
     assert_eq!(next(&mut client), (ETH.to_owned(), 9));
+}
+
+/// A recorder's publisher whose readers `waker` wakes.
+fn publisher_with_waker(path: &Path, waker: &Path) -> BestEffortNatsPublisher {
+    let sizes = RingSizes::all(TEST_RING_BYTES);
+    BestEffortNatsPublisher {
+        inner: None,
+        direct: Some(Arc::new(
+            DirectPublisher::listen(path, sizes, Some(waker)).unwrap(),
+        )),
+    }
+}
+
+/// Publish `count` messages to `client`, which sleeps before each, and fail if
+/// it was not woken promptly for one.
+fn deliver_to_sleeper(
+    publisher: &BestEffortNatsPublisher,
+    client: &mut DirectClient,
+    sequences: std::ops::Range<i64>,
+) {
+    for n in sequences {
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_micros(500));
+                send(publisher, "BTCUSDT", n, 0);
+            });
+            assert_eq!(next(client).1, n as u64);
+        });
+    }
+}
+
+/// With a waker, one for several recorders, readers asleep are woken for every
+/// message while the recorders' own threads are not.
+#[test]
+fn a_waker_wakes_the_readers_of_every_recorder() {
+    let waker = TestWaker::start();
+    let recorders: Vec<_> = ["waker_a", "waker_b"]
+        .map(|name| {
+            let path = socket_path(name);
+            let publisher = publisher_with_waker(&path, waker.path());
+            let clients = [(); 2].map(|()| connect(&path, &[ETH, BTC]).unwrap());
+            wait_until("the waker", || covered(&publisher));
+            (publisher, clients)
+        })
+        .into_iter()
+        .collect();
+    let sent = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        for (publisher, clients) in recorders {
+            let sent = &sent;
+            for mut client in clients {
+                scope.spawn(move || {
+                    for n in 0..2000 {
+                        assert_eq!(next(&mut client).1, n);
+                    }
+                });
+            }
+            scope.spawn(move || {
+                for n in 0..2000 {
+                    send(&publisher, "BTCUSDT", n, 0);
+                    let until = Instant::now() + Duration::from_micros(n as u64 % 150);
+                    while Instant::now() < until {
+                        std::hint::spin_loop();
+                    }
+                }
+                let shared = &publisher.direct.as_ref().unwrap().shared;
+                assert!(!shared.woken.load(Ordering::SeqCst));
+                assert!(covered(&publisher));
+                sent.fetch_add(1, Ordering::SeqCst);
+                // Its readers finish before their recorder stops.
+                thread::sleep(Duration::from_millis(200));
+            });
+        }
+    });
+    assert_eq!(sent.into_inner(), 2);
+}
+
+/// A recorder can start before its waker, lose it, and get it back. Its readers
+/// miss nothing, and stay connected.
+#[test]
+fn a_recorder_wakes_its_readers_while_there_is_no_waker() {
+    let path = socket_path("no_waker");
+    let waker = TestWaker::unstarted();
+    let publisher = publisher_with_waker(&path, waker.path());
+    let mut client = connect(&path, &[BTC]).unwrap();
+    deliver_to_sleeper(&publisher, &mut client, 0..20);
+    assert!(!covered(&publisher));
+
+    let waker = waker.restart();
+    wait_until("the waker", || covered(&publisher));
+    deliver_to_sleeper(&publisher, &mut client, 20..40);
+
+    let waker = waker.stop();
+    deliver_to_sleeper(&publisher, &mut client, 40..60);
+    assert!(!covered(&publisher));
+
+    let _waker = waker.restart();
+    wait_until("the waker again", || covered(&publisher));
+    deliver_to_sleeper(&publisher, &mut client, 60..80);
+}
+
+/// A waker that is stopped but still connected is given up on. A message that
+/// came meanwhile, and woke nobody, is delivered then.
+#[test]
+fn a_waker_that_hangs_is_given_up_on() {
+    let path = socket_path("hung_waker");
+    let waker_path = path.with_extension("waker");
+    let _ = std::fs::remove_file(&waker_path);
+    let listener = UnixListener::bind(&waker_path).unwrap();
+    let publisher = publisher_with_waker(&path, &waker_path);
+    let (mut hung, _) = listener.accept().unwrap();
+    let mut client = connect(&path, &[BTC]).unwrap();
+    // Reader 1 has one ring. After saying so it does nothing.
+    let mut lines = BufReader::new(hung.try_clone().unwrap()).lines();
+    lines.find(|line| line.as_ref().unwrap().starts_with("WATCH 1 "));
+    hung.write_all(b"WATCHING 1 1\n").unwrap();
+    wait_until("covered", || covered(&publisher));
+    deliver_to_sleeper(&publisher, &mut client, 0..1);
+    wait_until("given up on", || !covered(&publisher));
+    std::fs::remove_file(&waker_path).unwrap();
+}
+
+/// The same while the waker covers only some of the readers, as when one has
+/// just subscribed: those it did cover are woken for what it slept through.
+#[test]
+fn a_waker_that_hangs_while_a_reader_joins_is_given_up_on() {
+    let path = socket_path("hung_joining");
+    let waker_path = path.with_extension("waker");
+    let _ = std::fs::remove_file(&waker_path);
+    let listener = UnixListener::bind(&waker_path).unwrap();
+    let publisher = publisher_with_waker(&path, &waker_path);
+    let (mut hung, _) = listener.accept().unwrap();
+    let mut covered_client = connect(&path, &[BTC]).unwrap();
+    let mut lines = BufReader::new(hung.try_clone().unwrap()).lines();
+    lines.find(|line| line.as_ref().unwrap().starts_with("WATCH 1 "));
+    hung.write_all(b"WATCHING 1 1\n").unwrap();
+    wait_until("covered", || covered(&publisher));
+    let _joining = connect(&path, &[ETH]).unwrap();
+    wait_until("one not covered", || !covered(&publisher));
+    covered_client.clear_wakes().unwrap();
+    send(&publisher, "BTCUSDT", 0, 0);
+    // `next` would find the message without a wake, once its time is up.
+    let fds: Vec<_> = covered_client.fds().collect();
+    assert!(crate::live_consume::wait_readable(&fds, TIMEOUT).unwrap());
+    assert_eq!(next(&mut covered_client).1, 0);
+    std::fs::remove_file(&waker_path).unwrap();
+}
+
+/// Readers see that their recorder was killed even if the waker hangs, which
+/// keeps their connections open.
+#[cfg(target_os = "linux")]
+#[test]
+fn readers_see_a_killed_recorder_while_the_waker_hangs() {
+    const RECORDER: &str = "TEST_KILLED_RECORDER";
+    if let Some(path) = std::env::var_os(RECORDER) {
+        // The recorder, in a process of its own.
+        let path = PathBuf::from(path);
+        let _publisher = publisher_with_waker(&path, &path.with_extension("waker"));
+        thread::sleep(Duration::from_secs(60));
+        return;
+    }
+    let path = socket_path("killed");
+    let waker_path = path.with_extension("waker");
+    let _ = std::fs::remove_file(&waker_path);
+    let listener = UnixListener::bind(&waker_path).unwrap();
+    let name = thread::current().name().unwrap().to_owned();
+    let mut recorder = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &name])
+        .env(RECORDER, &path)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let (hung, _) = listener.accept().unwrap();
+    let mut client = None;
+    wait_until("the recorder", || {
+        client = connect(&path, &[BTC]).ok();
+        client.is_some()
+    });
+    let mut client = client.unwrap();
+    // Read up to the reader's socket, and hold on to it.
+    let mut held = None;
+    let mut received = Vec::new();
+    while !String::from_utf8_lossy(&received).contains("WATCH 1 ") {
+        let mut bytes = [0; 4096];
+        let (count, socket) = crate::live_waker::pass_fd::receive(&hung, &mut bytes).unwrap();
+        assert!(count > 0);
+        received.extend_from_slice(&bytes[..count]);
+        held = held.or(socket);
+    }
+    assert!(held.is_some());
+    assert_eq!(client.next_timeout(Duration::from_millis(50)).unwrap(), None);
+    recorder.kill().unwrap();
+    recorder.wait().unwrap();
+    let error = client.next_timeout(TIMEOUT).unwrap_err();
+    assert!(error.to_string().contains("process ended"), "{error:#}");
+    for file in rings(&path).into_iter().chain([path, waker_path]) {
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
+/// A strategy that could not tell that its recorder was killed does not read
+/// from it. Here that is because the process that listens has already ended.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_recorder_whose_process_cannot_be_watched_is_refused() {
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    let path = socket_path("unwatched");
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).unwrap();
+    let fd = listener.as_raw_fd();
+    let mut child = std::process::Command::new("true");
+    // A socket names the last process that called `listen` on it.
+    // SAFETY: `listen` is safe to call between fork and exec, and `fd` is open.
+    unsafe {
+        child.pre_exec(move || match libc::listen(fd, 8) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        })
+    };
+    assert!(child.status().unwrap().success());
+    let error = connect(&path, &[BTC]).err().unwrap();
+    assert!(error.to_string().contains("can't watch"), "{error:#}");
+    std::fs::remove_file(&path).unwrap();
+}
+
+/// More rings than a socket holds lines for are handed over all the same, and
+/// what is sent after them arrives in order.
+#[test]
+fn a_waker_is_handed_more_than_its_socket_holds() {
+    const RINGS: usize = 6000;
+    let waker = TestWaker::start();
+    let file = socket_path("many").with_extension("ring");
+    let _ = std::fs::remove_file(&file);
+    let ring = RingWriter::create(&file, 1024).unwrap();
+    let (_first, first) = UnixStream::pair().unwrap();
+    let (mut second, theirs) = UnixStream::pair().unwrap();
+    let mut link = WakerLink::new(waker.path(), "many".to_owned());
+    assert_eq!(link.tend(), []);
+    link.watch(1, Some(&first), std::iter::repeat_n(ring.path(), RINGS));
+    link.watch(2, Some(&theirs), std::iter::once(ring.path()));
+    link.end(1);
+    link.flush();
+    assert!(link.has_unsent());
+    let mut last = Vec::new();
+    wait_until("answers", || {
+        link.flush();
+        for answer in link.tend() {
+            last.push(answer);
+        }
+        assert!(link.is_connected());
+        last.contains(&Answer::Watching { id: 2, rings: 1 })
+    });
+    assert!(last.contains(&Answer::Watching { id: 1, rings: RINGS }));
+    wait_until("the first let go of", || waker.readers() == 1);
+    ring.write(1, b"x");
+    second.set_read_timeout(Some(TIMEOUT)).unwrap();
+    assert_eq!(second.read(&mut [0; 1]).unwrap(), 1);
+}
+
+/// The waker's copy of a reader's connection does not keep it open: not when
+/// the recorder stops, and not when it is killed.
+#[test]
+fn readers_see_a_recorder_with_a_waker_go() {
+    let waker = TestWaker::start();
+    let path = socket_path("waker_stops");
+    let publisher = publisher_with_waker(&path, waker.path());
+    let mut client = connect(&path, &[BTC]).unwrap();
+    wait_until("the waker", || covered(&publisher));
+    send(&publisher, "BTCUSDT", 1, 0);
+    drop(publisher);
+    assert_eq!(next(&mut client).1, 1);
+    let error = client.next_timeout(TIMEOUT).unwrap_err();
+    assert!(error.to_string().contains("closed"), "{error:#}");
+
+    // Killed: every descriptor closes, and nothing is shut down.
+    let (mut reader, handed_over) = UnixStream::pair().unwrap();
+    reader.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let mut link = WakerLink::new(waker.path(), "killed".to_owned());
+    link.tend();
+    link.watch(1, Some(&handed_over), std::iter::empty());
+    link.flush();
+    drop((link, handed_over));
+    assert_eq!(reader.read(&mut [0; 8]).unwrap(), 0);
+}
+
+/// A reader that leaves is let go of, and those that stay are still covered.
+#[test]
+fn a_reader_that_leaves_is_let_go_of() {
+    let waker = TestWaker::start();
+    let path = socket_path("waker_leaves");
+    let publisher = publisher_with_waker(&path, waker.path());
+    let mut stays = connect(&path, &[BTC]).unwrap();
+    let leaves = connect(&path, &[BTC, ETH]).unwrap();
+    wait_until("the waker", || covered(&publisher));
+    drop(leaves);
+    wait_until("ETH dropped", || !wants(&publisher, ETH));
+    wait_until("one reader", || waker.readers() == 1);
+    deliver_to_sleeper(&publisher, &mut stays, 0..20);
+    assert!(covered(&publisher));
+}
+
+/// A ring the waker cannot open is left to the recorder, with those after it.
+#[test]
+fn a_ring_the_waker_cannot_open_is_left_to_the_recorder() {
+    let waker = TestWaker::start();
+    let path = socket_path("unopened");
+    let file = path.with_extension("ring");
+    let _ = std::fs::remove_file(&file);
+    let ring = RingWriter::create(&file, 1024).unwrap();
+    let (_reader, socket) = UnixStream::pair().unwrap();
+    let mut link = WakerLink::new(waker.path(), "test".to_owned());
+    assert_eq!(link.tend(), []);
+    let rings = [ring.path(), Path::new("/nonexistent"), ring.path()];
+    link.watch(7, Some(&socket), rings.into_iter());
+    link.flush();
+    let mut answers = Vec::new();
+    wait_until("answers", || {
+        answers.extend(link.tend());
+        answers.len() == 2
+    });
+    assert_eq!(answers[0], Answer::Watching { id: 7, rings: 1 });
+    assert!(
+        matches!(&answers[1], Answer::Failed { id: 7, .. }),
+        "{answers:?}"
+    );
+    thread::sleep(Duration::from_millis(20));
+    assert_eq!(link.tend(), []);
 }

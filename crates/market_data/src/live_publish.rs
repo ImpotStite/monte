@@ -70,9 +70,15 @@ impl BestEffortNatsPublisher {
         let path = env_var_any(&[DIRECT_SOCKET_ENV])?;
         let ring_mib = env_var_any(&[direct::RING_MIB_ENV]);
         let overrides = env_var_any(&[direct::RING_MIB_OVERRIDES_ENV]);
-        let publisher =
-            direct::RingSizes::from_settings(ring_mib.as_deref(), overrides.as_deref())
-                .and_then(|sizes| direct::DirectPublisher::shared(Path::new(&path), sizes));
+        let waker = env_var_any(&[crate::live_waker::SOCKET_ENV]);
+        let publisher = direct::RingSizes::from_settings(ring_mib.as_deref(), overrides.as_deref())
+            .and_then(|sizes| {
+                direct::DirectPublisher::shared(
+                    Path::new(&path),
+                    sizes,
+                    waker.as_deref().map(Path::new),
+                )
+            });
         match publisher {
             Ok(publisher) => {
                 eprintln!("serving direct market data at {path}");
@@ -99,7 +105,7 @@ impl BestEffortNatsPublisher {
         let sizes = direct::RingSizes::from_settings(None, None)?;
         Ok(Self {
             inner: None,
-            direct: Some(direct::DirectPublisher::shared(path, sizes)?),
+            direct: Some(direct::DirectPublisher::shared(path, sizes, None)?),
         })
     }
 
@@ -1669,7 +1675,7 @@ mod priority_tests;
 
 mod batch;
 mod direct;
-pub(crate) use direct::PROTOCOL_VERSION as DIRECT_PROTOCOL_VERSION;
+pub(crate) use direct::{PROTOCOL_VERSION as DIRECT_PROTOCOL_VERSION, SocketFile};
 mod nats;
 mod wire;
 

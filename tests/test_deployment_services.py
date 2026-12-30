@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from monte.deployment import direct_waker
 from monte.deployment.market_stats_job import hourly_market_stats_script
 from monte.deployment.recorded_instruments import NATIVE_ID_RECORDERS
 from monte.market_data.colo import read_colos
@@ -2373,6 +2374,86 @@ class DirectSocketTests(unittest.TestCase):
             ({"direct_socket": True, "name": "b" * 100}, "name too long"),
         ):
             errors = self.errors(self.config(**recorder))
+            self.assertTrue(any(fragment in error for error in errors), (fragment, errors))
+
+
+class DirectWakerTests(unittest.TestCase):
+    UNIT = "monte-direct-waker.service"
+    ENV = "Environment=MARKET_DATA_DIRECT_WAKER=/run/monte-direct-waker/waker.sock\n"
+
+    def config(self, recorder: dict | None = None, **settings) -> DeploymentConfig:
+        direct = dict(DirectSocketTests.BINANCE, direct_socket=True)
+        other = {
+            "name": "coinbase",
+            "binary": "coinbase_recorder",
+            "instruments": [{"product_id": "MON-USD"}],
+        }
+        data = {
+            "repo_path": "/srv/monte",
+            "colo": "fal",
+            "recorders": [dict(direct, **(recorder or {})), other],
+            "cpu_isolation": {"cpu_count": 8, "isolated_cpus": [6, 7]},
+            "direct_waker": {"cpu": 6},
+        }
+        return DeploymentConfig.from_dict(data | settings)
+
+    def errors(self, config: DeploymentConfig) -> list[str]:
+        return validate_deployment(config, repo_root=DirectSocketTests.REPO_ROOT)
+
+    def install(self, config: DeploymentConfig) -> str:
+        return "\n".join(direct_waker.install_commands(config, "sudo "))
+
+    def test_without_one_nothing_is_installed(self) -> None:
+        config = self.config(direct_waker=None)
+        self.assertEqual(self.errors(config), [])
+        self.assertNotIn("DIRECT_WAKER", recorder_unit(config, config.recorders[0]))
+        with TemporaryDirectory() as tmp:
+            generate_deployment(config, tmp)
+            self.assertFalse((Path(tmp) / "systemd" / self.UNIT).exists())
+        # One from an earlier config is stopped.
+        self.assertIn(f"systemctl disable --now {self.UNIT}", self.install(config))
+
+    def test_it_runs_on_its_own_core_for_the_recorders_with_a_socket(self) -> None:
+        config = self.config()
+        self.assertEqual(self.errors(config), [])
+        self.assertIn(self.ENV, recorder_unit(config, config.recorders[0]))
+        self.assertNotIn("DIRECT_WAKER", recorder_unit(config, config.recorders[1]))
+        with TemporaryDirectory() as tmp:
+            written = generate_deployment(config, tmp)
+            path = Path(tmp) / "systemd" / self.UNIT
+            self.assertIn(path, written)
+            unit = path.read_text(encoding="utf-8")
+        for line in (
+            self.ENV.strip(),
+            "Environment=DIRECT_WAKER_CPU=6",
+            "RuntimeDirectory=monte-direct-waker",
+            "RuntimeDirectoryMode=0700",
+            "Slice=monte-isolated.slice",
+            "AllowedCPUs=0-6",
+            "ExecStart=/srv/monte/target/release/direct_waker",
+            "Restart=always",
+            "WatchdogSec=5",
+            "WatchdogSignal=SIGKILL",
+        ):
+            self.assertIn(f"\n{line}\n", unit)
+        # Keeps trying however often it fails. Only `[Unit]` takes this.
+        self.assertIn("StartLimitIntervalSec=0", unit.split("[Service]")[0])
+        self.assertIn(f"sudo systemctl restart {self.UNIT}", self.install(config))
+
+    def test_settings_that_cannot_work_are_refused(self) -> None:
+        for value in (True, 6, {}, {"cpu": "6"}, {"cpu": True}, {"cpu": -1}, {"cpu": 6, "x": 1}):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "direct_waker"):
+                    self.config(direct_waker=value)
+        by_hand = {"BINANCE_CATEGORY": "perp", "MARKET_DATA_DIRECT_WAKER": "/tmp/w.sock"}
+        for config, fragment in (
+            (self.config({"direct_socket": False}), "needs a recorder with direct_socket"),
+            (self.config({"extra_env": by_hand}), "sets MARKET_DATA_DIRECT_WAKER"),
+            (self.config({"busy_poll_cpu": 6}), "CPU 6 is given to more than one"),
+            (self.config(direct_waker={"cpu": 5}), "CPU 5 is not in"),
+            (self.config(cpu_isolation=None), "need cpu_isolation.isolated_cpus"),
+        ):
+            errors = self.errors(config)
             self.assertTrue(any(fragment in error for error in errors), (fragment, errors))
 
 

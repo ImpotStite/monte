@@ -8,6 +8,11 @@
 //! server thread wakes the readers, one byte each on their connections. It
 //! leaves making and freeing rings, which is slow, to a [`RingMaker`].
 //!
+//! Where the host runs a waker (`live_waker`), the server thread hands it the
+//! readers' connections, and it does the waking. While it covers every reader,
+//! publishing makes no system call and the server thread stays asleep. The
+//! server thread takes over again as soon as the waker is gone.
+//!
 //! A reader connects to a Unix socket and sends lines:
 //!
 //! ```text
@@ -18,11 +23,14 @@
 //! Anything else is answered by `ERR <reason>` and the end of the connection.
 //! After that the recorder sends only empty lines, each saying that a ring
 //! may hold something new. The connection is what keeps a subscription, so
-//! there is nothing to renew, and a recorder that stops ends every one. The
-//! reader's side is `live_consume::DirectClient`.
+//! there is nothing to renew, and a recorder that stops ends every one. A
+//! waker's copy can outlive a recorder that is killed, so a reader also watches
+//! for the end of the recorder's process. The reader's side is
+//! `live_consume::DirectClient`.
 use super::{EnvelopeBody, now_unix_nanos};
 use crate::live_consume::market_data_subject_for_instrument;
 use crate::live_ring::RingWriter;
+use crate::live_waker::{Answer, WakerLink};
 use anyhow::{Context, Result, bail, ensure};
 use monte_core::InstrumentId;
 use std::{
@@ -37,7 +45,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering, fence},
     },
     thread,
     time::{Duration, Instant},
@@ -157,6 +165,9 @@ struct Shared {
     count: AtomicUsize,
     /// Whether the server thread has a wake it has not acted on yet.
     woken: AtomicBool,
+    /// Whether the host's waker wakes every reader for every ring it has, so
+    /// that publishing need not. Changed only by the server thread.
+    waker_covers: AtomicBool,
 }
 
 #[derive(Default)]
@@ -179,8 +190,8 @@ impl DirectPublisher {
     /// The process's publisher at `path`, listening from now on. An on-chain
     /// recorder publishes finalized and proposed blocks through a publisher
     /// each, and both serve the same readers.
-    /// The first to ask sets the rings' sizes.
-    pub(super) fn shared(path: &Path, sizes: RingSizes) -> Result<Arc<Self>> {
+    /// The first to ask sets the rings' sizes and the `waker`'s socket.
+    pub(super) fn shared(path: &Path, sizes: RingSizes, waker: Option<&Path>) -> Result<Arc<Self>> {
         static LISTENING: Mutex<Vec<Weak<DirectPublisher>>> = Mutex::new(Vec::new());
         let mut listening = LISTENING.lock().unwrap_or_else(PoisonError::into_inner);
         listening.retain(|publisher| publisher.strong_count() > 0);
@@ -191,13 +202,15 @@ impl DirectPublisher {
         {
             return Ok(publisher);
         }
-        let publisher = Arc::new(Self::listen(path, sizes)?);
+        let publisher = Arc::new(Self::listen(path, sizes, waker)?);
         listening.push(Arc::downgrade(&publisher));
         Ok(publisher)
     }
 
-    pub(super) fn listen(path: &Path, sizes: RingSizes) -> Result<Self> {
-        Self::listen_with(path, sizes, RingWriter::create)
+    /// Serve readers at `path`. `waker` is where the host's waker listens, if it
+    /// has one.
+    pub(super) fn listen(path: &Path, sizes: RingSizes, waker: Option<&Path>) -> Result<Self> {
+        Self::listen_with(path, sizes, waker, RingWriter::create)
     }
 
     /// [`Self::listen`], with `make_ring` making a ring at a path, of a size in
@@ -205,6 +218,7 @@ impl DirectPublisher {
     fn listen_with(
         path: &Path,
         sizes: RingSizes,
+        waker: Option<&Path>,
         make_ring: impl Fn(&Path, u64) -> Result<RingWriter> + Send + 'static,
     ) -> Result<Self> {
         let socket = SocketFile::bind(path)?;
@@ -214,7 +228,10 @@ impl DirectPublisher {
         let shared = Arc::new(Shared::default());
         let server = Server {
             readers: Vec::new(),
+            next_reader: 1,
             accept_after: None,
+            // Whoever reads its log knows the recorder by its socket.
+            waker: waker.map(|waker| WakerLink::new(waker, path.display().to_string())),
             maker: RingMaker::spawn(make_ring, wake.try_clone()?)?,
             sizes,
             making: None,
@@ -275,7 +292,13 @@ impl DirectPublisher {
         match written {
             // A server thread already on its way will see this envelope too.
             Ok(()) => {
-                if !self.shared.woken.swap(true, Ordering::AcqRel) {
+                // Pairs with the fence in `Server::set_waker_covers`: either
+                // this sees that the waker no longer covers every reader, or
+                // the wakes sent then come after this envelope.
+                fence(Ordering::SeqCst);
+                if !self.shared.waker_covers.load(Ordering::Relaxed)
+                    && !self.shared.woken.swap(true, Ordering::AcqRel)
+                {
                     let _ = (&self.wake).write(&[0]);
                 }
             }
@@ -297,8 +320,8 @@ impl Drop for DirectPublisher {
 }
 
 /// The listening socket, whose file goes when it does.
-struct SocketFile {
-    listener: UnixListener,
+pub(crate) struct SocketFile {
+    pub(crate) listener: UnixListener,
     /// Absolute, since readers in other directories are told the rings' paths.
     path: PathBuf,
     inode: u64,
@@ -308,7 +331,7 @@ impl SocketFile {
     /// Listen at `path`, for this user only. Replaces the socket and rings a
     /// recorder that crashed left behind, but neither a socket still in use
     /// nor a file that is not one.
-    fn bind(path: &Path) -> Result<Self> {
+    pub(crate) fn bind(path: &Path) -> Result<Self> {
         match std::fs::symlink_metadata(path) {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error).with_context(|| path.display().to_string()),
@@ -380,8 +403,12 @@ impl Drop for SocketFile {
 /// that nobody replaces it before.
 struct Server {
     readers: Vec<Reader>,
+    /// The next reader's [`Reader::id`].
+    next_reader: u64,
     /// When to look for new readers again, after failing to accept one.
     accept_after: Option<Instant>,
+    /// The host's waker, if this recorder is to use one.
+    waker: Option<WakerLink>,
     maker: RingMaker,
     sizes: RingSizes,
     /// The subject whose ring is being made. One at a time, so that a reader
@@ -396,6 +423,8 @@ struct Server {
 }
 
 struct Reader {
+    /// Names it to the waker. Never reused.
+    id: u64,
     /// As its `HELLO` names it, for logs; empty until then.
     name: String,
     stream: UnixStream,
@@ -407,6 +436,10 @@ struct Reader {
     /// The number of the last ring made on its turn, 0 before the first.
     last_ring: u64,
     subscriptions: Vec<Subscription>,
+    /// How many of its subscriptions, from the first, the waker was given.
+    handed_over: usize,
+    /// How many of those the waker said it wakes this reader for.
+    waker_covers: usize,
     /// The connection is over, and this is about to be removed.
     ended: bool,
 }
@@ -433,7 +466,7 @@ impl Server {
                 break;
             }
             // Ended readers are removed below, so the indices hold until then.
-            for (index, _) in ready[2..].iter().enumerate().filter(|(_, r)| **r != 0) {
+            for (index, _) in ready[3..].iter().enumerate().filter(|(_, r)| **r != 0) {
                 if let Err(reason) = self.serve(index) {
                     self.readers[index].end(&reason);
                 }
@@ -441,9 +474,11 @@ impl Server {
             self.take_made_ring();
             self.answer_readers();
             if self.readers.iter().any(|reader| reader.ended) {
+                self.take_back_ended_readers();
                 self.readers.retain(|reader| !reader.ended);
                 self.drop_unread_rings();
             }
+            self.use_waker();
             self.make_next_ring();
             if ready[1] != 0 {
                 self.accept();
@@ -453,8 +488,9 @@ impl Server {
         self.shared.count.store(0, Ordering::Release);
     }
 
-    /// Wait until something is ready: the wake, the listener, then each
-    /// reader, in that order in the events returned. The listener is left out
+    /// Wait until something is ready: the wake, the listener, the waker, then
+    /// each reader, in that order in the events returned. Ends early when the
+    /// waker's connection is due for a look. The listener is left out
     /// until `accept_after`: a connection it could not accept keeps it ready.
     fn wait(&self) -> std::io::Result<Vec<libc::c_short>> {
         let paused = self
@@ -466,14 +502,26 @@ impl Server {
             Some(_) => -1,
             None => self.socket.listener.as_raw_fd(),
         };
-        // Rounded up, so as not to wake just before the pause ends.
-        let timeout = paused.map_or(-1, |left| left.as_millis() as libc::c_int + 1);
+        let waker_due = self
+            .waker
+            .as_ref()
+            .map(|waker| waker.due_at().saturating_duration_since(Instant::now()));
+        // Rounded up, so as not to wake just before the time comes.
+        let timeout = paused
+            .into_iter()
+            .chain(waker_due)
+            .min()
+            .map_or(-1, |left| left.as_millis() as libc::c_int + 1);
         let entry = |fd: RawFd| libc::pollfd {
             fd,
             events: libc::POLLIN,
             revents: 0,
         };
-        let mut fds = vec![entry(self.woken.as_raw_fd()), entry(listener)];
+        let mut waker = entry(self.waker.as_ref().map_or(-1, WakerLink::fd));
+        if self.waker.as_ref().is_some_and(WakerLink::has_unsent) {
+            waker.events |= libc::POLLOUT;
+        }
+        let mut fds = vec![entry(self.woken.as_raw_fd()), entry(listener), waker];
         fds.extend(self.readers.iter().map(|r| entry(r.stream.as_raw_fd())));
         // SAFETY: `fds` is a live slice of pollfd for the call.
         let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
@@ -487,8 +535,8 @@ impl Server {
         Ok(fds.iter().map(|fd| fd.revents).collect())
     }
 
-    /// Wake every reader whose rings were written since its last wake. False
-    /// once the publisher is gone.
+    /// Wake every reader whose rings were written since its last wake, but for
+    /// those the waker sees to. False once the publisher is gone.
     fn wake_readers(&mut self) -> bool {
         let mut bytes = [0; 64];
         match self.woken.read(&mut bytes) {
@@ -502,18 +550,91 @@ impl Server {
         self.shared.woken.swap(false, Ordering::AcqRel);
         for reader in &mut self.readers {
             let mut news = false;
-            for subscription in &mut reader.subscriptions {
+            for subscription in &mut reader.subscriptions[reader.waker_covers..] {
                 let committed = subscription.ring.committed();
                 news |= committed != subscription.woken_at;
                 subscription.woken_at = committed;
             }
             if news {
-                // A full socket already holds wakes it has not read, and a
-                // closed one shows when it is next polled.
-                let _ = (&reader.stream).write(b"\n");
+                reader.wake();
             }
         }
         true
+    }
+
+    /// Hear from the waker, give it what readers have subscribed to since, and
+    /// go without it if it is gone.
+    fn use_waker(&mut self) {
+        let Some(waker) = &mut self.waker else {
+            return;
+        };
+        for answer in waker.tend() {
+            // A reader that has since left is not found.
+            match answer {
+                Answer::Watching { id, rings } => {
+                    if let Some(reader) = self.readers.iter_mut().find(|r| r.id == id) {
+                        reader.waker_covers = rings.min(reader.handed_over);
+                    }
+                }
+                Answer::Failed { id, reason } => {
+                    if let Some(reader) = self.readers.iter().find(|r| r.id == id) {
+                        eprintln!(
+                            "the waker cannot wake direct reader {:?}: {reason}",
+                            reader.name
+                        );
+                    }
+                }
+            }
+        }
+        if waker.is_connected() {
+            for reader in &mut self.readers {
+                let new = &reader.subscriptions[reader.handed_over..];
+                if new.is_empty() {
+                    continue;
+                }
+                let socket = (reader.handed_over == 0).then_some(&reader.stream);
+                waker.watch(reader.id, socket, new.iter().map(|s| s.ring.path()));
+                reader.handed_over = reader.subscriptions.len();
+            }
+        }
+        waker.flush();
+        // Also when handing over just failed.
+        let mut lost_cover = false;
+        if !waker.is_connected() {
+            for reader in &mut self.readers {
+                lost_cover |= reader.waker_covers > 0;
+                (reader.handed_over, reader.waker_covers) = (0, 0);
+            }
+        }
+        let covers = self.readers.iter().all(Reader::is_covered);
+        self.set_waker_covers(covers, lost_cover);
+    }
+
+    /// Say whether the waker covers every reader. `lost_cover` is whether it
+    /// covered any that it no longer does.
+    fn set_waker_covers(&mut self, covers: bool, lost_cover: bool) {
+        let changed = self.shared.waker_covers.swap(covers, Ordering::Relaxed) != covers;
+        // Losing cover matters even when nothing changed: while the waker
+        // covers only some readers, `wake_readers` leaves those to it.
+        if covers || !(changed || lost_cover) {
+            return;
+        }
+        // Pairs with the fence in `publish_with_clock`. An envelope published
+        // before the change was seen woke nobody, so wake everybody for it.
+        fence(Ordering::SeqCst);
+        for reader in self.readers.iter().filter(|reader| !reader.is_covered()) {
+            reader.wake();
+        }
+    }
+
+    /// Have the waker let go of the readers that are about to be removed.
+    fn take_back_ended_readers(&mut self) {
+        let Some(waker) = &mut self.waker else {
+            return;
+        };
+        for reader in self.readers.iter().filter(|r| r.ended && r.handed_over > 0) {
+            waker.end(reader.id);
+        }
     }
 
     fn accept(&mut self) {
@@ -526,15 +647,21 @@ impl Server {
 
     fn add_reader(&mut self, accepted: std::io::Result<UnixStream>) {
         match accepted {
-            Ok(stream) => self.readers.push(Reader {
-                name: String::new(),
-                stream,
-                partial: Vec::new(),
-                pending: VecDeque::new(),
-                last_ring: 0,
-                subscriptions: Vec::new(),
-                ended: false,
-            }),
+            Ok(stream) => {
+                self.readers.push(Reader {
+                    id: self.next_reader,
+                    name: String::new(),
+                    stream,
+                    partial: Vec::new(),
+                    pending: VecDeque::new(),
+                    last_ring: 0,
+                    subscriptions: Vec::new(),
+                    handed_over: 0,
+                    waker_covers: 0,
+                    ended: false,
+                });
+                self.next_reader += 1;
+            }
             Err(error) if is_transient(&error) => {}
             Err(error) => {
                 eprintln!("direct reader failed to connect: {error}");
@@ -708,6 +835,17 @@ impl Server {
 }
 
 impl Reader {
+    /// Whether the waker wakes it for everything it reads.
+    fn is_covered(&self) -> bool {
+        self.waker_covers == self.subscriptions.len()
+    }
+
+    fn wake(&self) {
+        // A full socket already holds wakes it has not read, and a closed one
+        // shows when it is next polled.
+        let _ = (&self.stream).write(b"\n");
+    }
+
     /// Give it `ring` for the subject it has waited longest for.
     fn answer(&mut self, ring: Arc<RingWriter>) -> Result<(), String> {
         let Some(subject) = self.pending.pop_front() else {
@@ -742,6 +880,13 @@ impl Reader {
     fn end(&mut self, reason: &str) {
         eprintln!("direct reader {:?} {reason}", self.name);
         self.ended = true;
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        // The waker may hold a copy, which would keep the connection open.
+        let _ = self.stream.shutdown(Shutdown::Both);
     }
 }
 

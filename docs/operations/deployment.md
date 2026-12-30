@@ -166,7 +166,8 @@ checkout.
    - Optional jobs and tuning: `viewer_service` ([LiveViewer](#liveviewer)),
      `market_stats_job` ([Market Stats](market-stats.md#deployment)),
      `segment_compaction` ([Segment compaction](host-tuning.md#segment-compaction)),
-     and `cpu_isolation` ([CPU isolation](host-tuning.md#cpu-isolation)).
+     `cpu_isolation` ([CPU isolation](host-tuning.md#cpu-isolation)), and
+     `direct_waker` ([Direct Waker](recorder-setup/README.md#direct-waker)).
 
    Every host has its own services config (keep shared settings like user,
    paths, and bucket in sync across hosts). Validate it before deploying:

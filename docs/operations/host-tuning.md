@@ -58,8 +58,8 @@ cat /sys/fs/cgroup/user.slice/cpu.weight
 
 ## CPU isolation
 
-A busy-polling thread — a recorder's feed thread or a strategy's live loop —
-spins on its core continuously and gains nothing if anything else runs there.
+A busy-polling thread — a recorder's feed thread, a strategy's live loop, or
+the [direct waker](recorder-setup/README.md#direct-waker) — spins on its core continuously and gains nothing if anything else runs there.
 `cpu_isolation` reserves dedicated cores for those threads (one thread per core)
 and keeps everything else off them. Without it, nothing is isolated and no
 recorder busy polls.
@@ -93,6 +93,7 @@ entry (other keys omitted):
 | `cpu_count` | `cpu_isolation` | The host's CPUs, as `nproc --all` prints them. The install stops if the host has a different count. |
 | `isolated_cpus` | `cpu_isolation` | Cores nothing else runs on. Each has at most one owner below; an unowned core sits idle. At least one core must stay shared. |
 | `strategies` | `cpu_isolation`, optional | Maps each busy-polling strategy unit name to its core: `{"monte-strategy-<id>.service": 6}`. |
+| `direct_waker` | top level, optional | `{"cpu": 7}`: the isolated core the [direct waker](recorder-setup/README.md#direct-waker) spins on. |
 | `busy_poll_cpu` | recorder entry, optional | Isolated core that recorder busy polls on. Only websocket recorders support busy polling. |
 
 ### Configuring recorders and strategies
@@ -119,6 +120,9 @@ entry (other keys omitted):
   share a physical core, and a spinning thread slows its sibling. Check
   `/sys/devices/system/cpu/cpu7/topology/thread_siblings_list` and isolate the
   sibling with no owner so it stays idle.
+
+- **Direct waker:** `direct_waker.cpu` names its core and sets everything else.
+  One serves every recorder and strategy on the host.
 
 ### Applying, checking, and turning off
 
