@@ -663,3 +663,6 @@ $nrconf{override_rc}->{qr(^nats-server)} = 0;
   the order given in [Restarting](nats-server.md#restarting).
 - An unattended upgrade of the `nats-server` package itself still restarts
   NATS, because the package's own install script does it.
+- `hosts.py` installs missing packages but never upgrades `nats-server` or the
+  other packages it lists. Upgrade NATS yourself in a maintenance window,
+  following the same restart order.

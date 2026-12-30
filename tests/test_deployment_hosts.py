@@ -133,7 +133,8 @@ class DeploymentHostsTests(unittest.TestCase):
         )
         bootstrap = plan.actions[0].argv[-1]
         self.assertIn("apt-get update", bootstrap)
-        self.assertIn("apt-get install -y", bootstrap)
+        # Upgrading nats-server would restart it under live strategies.
+        self.assertIn("apt-get install -y --no-upgrade ", bootstrap)
         self.assertIn("postgresql-client", bootstrap)
         self.assertIn("/data/hourly-market-stats", bootstrap)
         self.assertIn("/data/historical_outputs", bootstrap)
