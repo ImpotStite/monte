@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from monte.market_data.venue_names import canonicalize_payload
 from monte._hashing import canonical_json_digest
 
 JsonObject = dict[str, Any]
+# Checked first: a converted model is mostly numbers, and the checks for
+# `Mapping` and `Sequence` are slow.
+_SCALARS = (bool, int, float, str)
 
 
 def _json_value(value: Any, *, signal_refs: bool = True) -> Any:
+    if isinstance(value, _SCALARS):
+        return value
     if isinstance(value, Signal):
         return value.id if signal_refs else value.to_json()
     if isinstance(value, Mapping):
@@ -297,6 +303,8 @@ def _readable_dependency_label(label: str) -> str:
 
 
 def _collect_signal_dependencies(value: Any, deps: dict[str, Signal]) -> None:
+    if isinstance(value, _SCALARS):
+        return
     if isinstance(value, Signal):
         deps.setdefault(value.id, value)
         return
