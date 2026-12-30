@@ -24,11 +24,20 @@ from pathlib import Path
 import sys
 import tempfile
 
+# Before the `monte` imports, so an old interpreter gets this message instead
+# of an error from newer syntax. macOS's own python3 is 3.9.
+if sys.version_info < (3, 10):
+    raise SystemExit(
+        f"monte needs Python 3.10 or newer; this is {sys.version.split()[0]}. "
+        "Re-run with a newer one, such as `python3.12 examples/first_experiment.py`."
+    )
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from monte._release_binaries import run_example
 from monte.signals import (
     BookField,
     Cond,
@@ -220,11 +229,17 @@ def main(argv: list[str] | None = None) -> int:
         default=Path(tempfile.gettempdir()) / "my_first_experiment",
         help="Output directory for simulation CSVs and summaries.",
     )
+    parser.add_argument(
+        "--build",
+        action="store_true",
+        help="Compile this checkout's Rust binaries instead of using release binaries.",
+    )
     args = parser.parse_args(argv)
     # Resolve here: simulation specs resolve relative paths against other
     # directories (strategy_path against the spec's own directory, outputs
     # against the repo root), so a relative --out would point elsewhere.
-    run_experiment(args.out.resolve())
+    out_dir = args.out.resolve()
+    run_example(REPO_ROOT, lambda: run_experiment(out_dir), names=["strategy_simulation"], build=args.build)
     return 0
 
 

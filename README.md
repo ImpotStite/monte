@@ -101,8 +101,8 @@ See [System Overview](docs/architecture/overview.md) for the full packet lifecyc
 
 ### Prerequisites
 
-- **Rust:** `1.95+` (see [Cargo.toml](Cargo.toml))
-- **Python:** `3.10+` (`3.12` recommended for research notebooks)
+- **Python:** `3.10+` (`3.12` recommended for research notebooks; macOS's own `python3` is 3.9)
+- **Rust:** `1.95+` (see [Cargo.toml](Cargo.toml)). The local quickstart can use [release binaries](docs/quickstart.md#release-binaries-or-your-own-build) instead on Apple silicon Macs and recent x86-64 Linux
 - **Node.js:** optional, for [Data Dashboard](data-dashboard/README.md) and [LiveViewer UI tests](crates/live_viewer/tests)
 
 ### 1. Run the 5-Minute Local Quickstart (No Server, DB, or API Keys)
