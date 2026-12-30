@@ -19,7 +19,7 @@ pub(crate) const ACTIONS_CSV_HEADER: &[&str] = &[
     "packet_publish_ts",
     "packet_receive_ts",
     "decision_ts",
-    "action_enqueue_ts",
+    "worker_receive_ts",
     "send_start_ts",
     "send_done_ts",
     "receipt_poll_start_ts",
@@ -718,7 +718,7 @@ fn write_action_lifecycle_timestamps(
     row.field_option_u64(timestamps.packet_publish_ts)?;
     row.field_option_u64(timestamps.packet_receive_ts)?;
     row.field_option_u64(timestamps.decision_ts)?;
-    row.field_option_u64(timestamps.action_enqueue_ts)?;
+    row.field_option_u64(timestamps.worker_receive_ts)?;
     row.field_option_u64(timestamps.send_start_ts)?;
     row.field_option_u64(timestamps.send_done_ts)?;
     row.field_option_u64(timestamps.receipt_poll_start_ts)
@@ -1384,7 +1384,7 @@ mod tests {
                 packet_publish_ts: Some(3),
                 packet_receive_ts: Some(4),
                 decision_ts: Some(5),
-                action_enqueue_ts: Some(6),
+                worker_receive_ts: Some(6),
                 send_start_ts: Some(7),
                 send_done_ts: Some(8),
                 receipt_poll_start_ts: Some(9),

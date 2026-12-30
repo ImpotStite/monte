@@ -178,7 +178,7 @@ for an on-chain one.
     or metadata over the network.
   - **Parse responses and fills:** use typed `Deserialize` structs, not
     `serde_json::Value`, and keep HTTP, TLS, and websocket connections open.
-  - **Live or testnet:** report p50/p99 for each hop from `action_enqueue_ts` to
+  - **Live or testnet:** report p50/p99 for each hop from `decision_ts` to
     `answer_observed_ts` (see
     [Live tick-to-trade](performance-optimization.md#live-tick-to-trade)).
   - **Simulation:** if the venue adds its own simulator or fill-model code,

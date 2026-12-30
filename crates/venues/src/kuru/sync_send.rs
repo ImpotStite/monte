@@ -38,6 +38,7 @@ pub(super) fn spawn(
         .spawn(move || {
             // Ends on Shutdown or when the client is dropped.
             while let Ok(KuruAsyncSendCommand::Send(request)) = command_rx.recv() {
+                let received = now_timestamp_ns();
                 let nonce = match sender.next_nonce(|| client.fetch_pending_nonce()) {
                     Ok(nonce) => nonce,
                     Err(error) => {
@@ -64,6 +65,10 @@ pub(super) fn spawn(
                 // Failing to start a send must not kill the signer: it would take
                 // graceful-shutdown cancels down with every later send.
                 if let Err(error) = sender.send(signed, label, move |outcome, timing| {
+                    let timing = ActionLifecycleTimestamps {
+                        worker_receive_ts: Some(received),
+                        ..timing
+                    };
                     handler.finish(hash, gas_limit, sent_nonce, *request, outcome, timing)
                 }) {
                     let _ = outcomes.fatal_tx.send(error.into());

@@ -226,8 +226,8 @@ epoch, and live and shadow-live runs fill them; simulation leaves them empty.
 | 2 | Recorder receives the data | `received_ts_ns` on the envelope, `receivedTimestampNs` in the archive; `feed_receive_ts` in `actions.csv` | Recorder |
 | 3 | Recorder writes the envelope to NATS | `published_ts_ns` on the envelope; `packet_publish_ts` in `actions.csv` | Recorder |
 | 4 | Strategy reads the envelope; also the strategy's time for everything the packet sets off | `packet_receive_ts` | Strategy |
-| 5 | Strategy decides; shared by every action of one cycle | `decision_ts` | Strategy |
-| 6 | Just before the strategy hands the orders to the venue client | `action_enqueue_ts` | Strategy |
+| 5 | Strategy decides, and then puts the orders on the venue worker's queue; shared by every action of one cycle | `decision_ts` | Strategy |
+| 6 | The venue client's worker takes the order off that queue, before signing or batching it; empty for a request nothing was sent for. Older files have `action_enqueue_ts` here instead, taken right after #5 | `worker_receive_ts` | Venue worker |
 | 7 | The send to the venue starts | `send_start_ts` | Venue sender |
 | 8 | The send returns | `send_done_ts` | Venue sender |
 | 9 | Receipt polling starts | `receipt_poll_start_ts` | Venue receipt poller |
@@ -243,8 +243,7 @@ Columns 4 to 9 are in `actions.csv`. Where #1 to #3 come from is in
 
 - #1 to #4 are set only on actions a market data packet set off. An action
   set off by an order event, such as a fill, or by a clock event has only
-  `decision_ts` and `action_enqueue_ts`, so nothing records when its trigger
-  arrived.
+  `decision_ts` before its send, so nothing records when its trigger arrived.
 - Each response row also carries `latest_market_data_source_ts_seen` and
   `latest_market_data_receive_ts_seen`: #1 and #2 of the newest packet the
   strategy had seen, not times of their own.
@@ -254,7 +253,7 @@ Columns 4 to 9 are in `actions.csv`. Where #1 to #3 come from is in
 
 | Venue | Send (#7, #8) | Answer (#9, #10, #11) |
 | --- | --- | --- |
-| KURU2 through Relay | Relay call start and its answer, which carries the transaction hash | Every order is polled: all three, #11 the receipt's block time |
+| KURU2 through Relay | Relay call start, once the intent is first signed (a resend keeps it), and its answer, which carries the transaction hash; older files start before signing | Every order is polled: all three, #11 the receipt's block time |
 | KURU2 direct | `eth_sendRawTransactionSync` start and its receipt | #10 equals #8, and #11 is the block time on the receipt's logs; a send that returns no receipt falls back to polling, which sets all three |
 | HelloTrade | The message's write to the websocket, once signed; a cancel waiting for its order's placement reply starts once that comes | #10: when the venue worker had the answer (an API reply or execution report). #11: an execution report's `eventTimestamp`; none for an error reply, or for what recovery settles over REST |
 | Crystal, UNIV3, UNIV4 | `eth_sendRawTransactionSync` start and its receipt | #10: when the venue worker had the answer (the send's return, or the log poll that found a fill). #11: the block time of what a receipt shows; none for a refusal before the chain |

@@ -464,13 +464,14 @@ impl Session {
     ) {
         let mut submits: Vec<PreparedSubmit> = Vec::new();
         let mut cancels: Vec<PreparedCancel> = Vec::new();
+        let received = now_timestamp_ns();
 
         for command in commands {
             let now = now_timestamp_ns();
             match command {
                 WorkerCommand::Submit(request) => match self.orders.prepare_submit(request, now) {
                     Ok(prepared) => {
-                        untimed.take_id(prepared.internal_order_id.clone());
+                        untimed.take_id(prepared.internal_order_id.clone(), received);
                         submits.push(prepared);
                     }
                     Err(event) => {
@@ -483,7 +484,7 @@ impl Session {
                 },
                 WorkerCommand::Cancel(request) => match self.orders.prepare_cancel(request, now) {
                     Ok(prepared) => {
-                        untimed.take_id(prepared.internal_order_id.clone());
+                        untimed.take_id(prepared.internal_order_id.clone(), received);
                         cancels.push(prepared);
                     }
                     Err(event) => {
@@ -498,7 +499,7 @@ impl Session {
                     for request in requests {
                         match self.orders.prepare_cancel(request, now) {
                             Ok(prepared) => {
-                                untimed.take_id(prepared.internal_order_id.clone());
+                                untimed.take_id(prepared.internal_order_id.clone(), received);
                                 cancels.push(prepared);
                             }
                             Err(event) => {

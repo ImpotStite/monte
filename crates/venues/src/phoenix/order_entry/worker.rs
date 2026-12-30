@@ -712,7 +712,7 @@ impl Session {
         let mut ops = Vec::new();
         let mut events = Vec::new();
         for command in &commands {
-            self.untimed.take(command);
+            self.untimed.take(command, now);
             match command {
                 WorkerCommand::Submit(_) if self.commands.is_closed() => {
                     events.extend(command.rejected(now, shutdown_reason()));

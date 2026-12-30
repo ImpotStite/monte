@@ -1,5 +1,5 @@
 //! Where an on-chain send's time goes between the strategy enqueueing an order
-//! (`action_enqueue_ts`) and its send starting (`send_start_ts`), step by
+//! (just after `decision_ts`) and its send starting (`send_start_ts`), step by
 //! step. Ignored; run in release with
 //! `cargo test --release -p monte-venues send_latency -- --ignored --nocapture`.
 //!

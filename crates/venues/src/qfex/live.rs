@@ -25,7 +25,7 @@ use crate::qfex::{MarketDefinition, resolve_market};
 use crate::resting_at_startup::{RestingAtStartup, RestingOrders, cancel_resting_at_startup};
 use crate::worker::{COMMAND_CAPACITY, WorkerCommand, WorkerOutput, WorkerVenue, now_timestamp_ns};
 use futures_util::{SinkExt, StreamExt};
-use monte_core::{ActionLifecycleTimestamps, InstrumentId};
+use monte_core::{ActionLifecycleTimestamps, InstrumentId, Timestamp};
 use monte_execution::{ExecutionError, RejectReason};
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -734,7 +734,7 @@ impl QfexSession {
             WorkerCommand::Submit(req) => {
                 let order_id = req.internal_order_id.clone();
                 match self.tracker.prepare_submit(&req, local_ts) {
-                    Ok(wire) => self.send_timed(vec![order_id], wire).await,
+                    Ok(wire) => self.send_timed(vec![order_id], wire, local_ts).await,
                     Err(events) => {
                         self.output
                             .time(order_id, ActionLifecycleTimestamps::default());
@@ -746,7 +746,7 @@ impl QfexSession {
             WorkerCommand::Replace(req) => {
                 let child_id = req.submit.internal_order_id.clone();
                 match self.tracker.prepare_replace(&req, local_ts) {
-                    Ok(wire) => self.send_timed(vec![child_id], wire).await,
+                    Ok(wire) => self.send_timed(vec![child_id], wire, local_ts).await,
                     Err(events) => {
                         self.output
                             .time(child_id, ActionLifecycleTimestamps::default());
@@ -758,7 +758,7 @@ impl QfexSession {
             WorkerCommand::Cancel(req) => {
                 let order_id = req.internal_order_id.clone();
                 match self.tracker.prepare_cancel(&req, local_ts) {
-                    Ok(wire) => self.send_timed(vec![order_id], wire).await,
+                    Ok(wire) => self.send_timed(vec![order_id], wire, local_ts).await,
                     Err(events) => {
                         self.output
                             .time(order_id, ActionLifecycleTimestamps::default());
@@ -775,7 +775,8 @@ impl QfexSession {
                     let order_id = req.internal_order_id.clone();
                     match self.tracker.prepare_cancel(&req, local_ts) {
                         Ok(wire) => {
-                            if let Err(end) = self.send_timed(vec![order_id], wire).await {
+                            if let Err(end) = self.send_timed(vec![order_id], wire, local_ts).await
+                            {
                                 // Time and reject every remaining request in the batch so
                                 // no deferred action record is ever stranded.
                                 let reject_ts = now_timestamp_ns();
@@ -810,10 +811,12 @@ impl QfexSession {
         }
     }
 
+    /// Send `wire` for `order_ids`, taken from the strategy at `received`.
     async fn send_timed(
         &mut self,
         order_ids: Vec<monte_core::InternalOrderId>,
         wire: Value,
+        received: Timestamp,
     ) -> Result<(), SessionEnd> {
         let text = wire.to_string();
         let send_start_ts = now_timestamp_ns();
@@ -823,6 +826,7 @@ impl QfexSession {
         };
         let send_done_ts = now_timestamp_ns();
         let timing = ActionLifecycleTimestamps {
+            worker_receive_ts: Some(received),
             send_start_ts: Some(send_start_ts),
             send_done_ts: Some(send_done_ts),
             ..ActionLifecycleTimestamps::default()

@@ -7,7 +7,9 @@ use super::{
 };
 use crate::{live_session::*, resting_at_startup::*, units::DecimalStep, worker::*};
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use monte_core::{ActionLifecycleTimestamps, InstrumentId, InternalOrderId, Side, TimeInForce};
+use monte_core::{
+    ActionLifecycleTimestamps, InstrumentId, InternalOrderId, Side, TimeInForce, Timestamp,
+};
 use monte_execution::{ExecutionError, FillLiquidity, OrderEvent, RejectReason};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -233,7 +235,8 @@ struct Session {
     seq: BTreeMap<String, u64>,
     // A new venue ID may appear on the private stream before POST returns it.
     early: Option<Vec<(Report, u64)>>,
-    cancels: std::collections::VecDeque<monte_execution::CancelOrderRequest>,
+    /// A cancel-all's cancels still to send, and when the worker took them.
+    cancels: std::collections::VecDeque<(monte_execution::CancelOrderRequest, Timestamp)>,
 }
 fn timestamp(t: &str) -> Result<u64, String> {
     chrono::DateTime::parse_from_rfc3339(t)
@@ -280,16 +283,17 @@ async fn send_order(
 
 // A closed receiver still yields buffered commands. Once shutdown verification
 // starts, leave both queues for local timing and go straight to the sweep.
+/// The next command, and when the worker took it from the strategy.
 async fn next_command(
     rx: &mut mpsc::Receiver<WorkerCommand>,
-    cancels: &mut std::collections::VecDeque<monte_execution::CancelOrderRequest>,
-) -> Option<WorkerCommand> {
+    cancels: &mut std::collections::VecDeque<(monte_execution::CancelOrderRequest, Timestamp)>,
+) -> Option<(WorkerCommand, Timestamp)> {
     if rx.is_closed() {
         return None;
     }
     match cancels.pop_front() {
-        Some(cancel) => Some(WorkerCommand::Cancel(cancel)),
-        None => rx.recv().await,
+        Some((cancel, received)) => Some((WorkerCommand::Cancel(cancel), received)),
+        None => rx.recv().await.map(|command| (command, now_timestamp_ns())),
     }
 }
 
@@ -647,14 +651,14 @@ impl Session {
                     }
                 }
                 cmd = next_command(&mut self.rx, &mut self.cancels), if requests.is_empty() => {
-                    let Some(cmd) = cmd else { return Ok(()) };
+                    let Some((cmd, received)) = cmd else { return Ok(()) };
                     // The sender can close while recv() is waiting.
                     if self.rx.is_closed() {
                         self.out.answered_locally(&cmd);
                         return Ok(());
                     }
                     if let WorkerCommand::CancelAll(cancels) = cmd {
-                        self.cancels = cancels.into();
+                        self.cancels = cancels.into_iter().map(|cancel| (cancel, received)).collect();
                         continue;
                     }
                     let req = match self.prepare(&cmd) {
@@ -670,6 +674,7 @@ impl Session {
                     }
                     // reqwest does not expose socket write completion.
                     self.out.time(cmd.internal_order_ids()[0].clone(), ActionLifecycleTimestamps {
+                        worker_receive_ts: Some(received),
                         send_start_ts: Some(now_timestamp_ns()),
                         ..Default::default()
                     });
@@ -723,8 +728,8 @@ impl Session {
         if let Err(e) = self.listen(socket).await {
             self.out.stop(ExecutionError::new(e))
         }
-        self.out
-            .answered_locally(&WorkerCommand::CancelAll(self.cancels.drain(..).collect()));
+        let unsent = self.cancels.drain(..).map(|(cancel, _)| cancel).collect();
+        self.out.answered_locally(&WorkerCommand::CancelAll(unsent));
         if let Err(e) = self.shutdown().await {
             self.out.cleanup_failed(ExecutionError::new(e))
         }

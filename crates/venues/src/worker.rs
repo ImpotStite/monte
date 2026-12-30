@@ -374,32 +374,54 @@ impl WorkerOutput {
 }
 
 /// The requests a worker has taken but not timed, one entry each, oldest
-/// first: those it has queued to send. Each is timed when it goes out, or
-/// with default timing as soon as nothing will be sent for it.
+/// first: those it has queued to send, and when it took each. Each is timed
+/// when it goes out, or with default timing as soon as nothing will be sent
+/// for it.
 #[derive(Default)]
 pub(crate) struct UntimedRequests {
-    untimed: Vec<InternalOrderId>,
+    untimed: Vec<(InternalOrderId, Timestamp)>,
 }
 
 impl UntimedRequests {
-    /// Account for `command`'s requests, taken from the strategy.
+    /// Account for `command`'s requests, taken from the strategy now. Call it
+    /// before any work on them, which belongs after their `worker_receive_ts`.
     pub(crate) fn take(&mut self, command: &WorkerCommand) {
-        self.untimed
-            .extend(command.internal_order_ids().into_iter().cloned());
+        let received = now_timestamp_ns();
+        for internal_order_id in command.internal_order_ids() {
+            self.take_id(internal_order_id.clone(), received);
+        }
     }
 
-    /// Account for a single request ID taken from the strategy.
-    pub(crate) fn take_id(&mut self, internal_order_id: InternalOrderId) {
-        self.untimed.push(internal_order_id);
+    /// Account for a single request ID taken from the strategy at `received`.
+    pub(crate) fn take_id(&mut self, internal_order_id: InternalOrderId, received: Timestamp) {
+        self.untimed.push((internal_order_id, received));
+    }
+
+    /// When the oldest request for `internal_order_id` was taken, no longer
+    /// accounting for it. `None` for one not taken.
+    fn remove(&mut self, internal_order_id: &InternalOrderId) -> Option<Timestamp> {
+        let at = self
+            .untimed
+            .iter()
+            .position(|(id, _)| id == internal_order_id)?;
+        Some(self.untimed.remove(at).1)
+    }
+
+    /// Report a send its venue timed, adding when the request was taken.
+    pub(crate) fn timed(&mut self, output: &WorkerOutput, sent: TimedActionLifecycle) {
+        let timing = ActionLifecycleTimestamps {
+            worker_receive_ts: self.remove(&sent.internal_order_id),
+            ..sent.timing
+        };
+        output.time(sent.internal_order_id, timing);
     }
 
     /// Time a single previously taken request with default timing when nothing
     /// was sent for it (e.g. signing failed before the network write).
     pub(crate) fn not_sent(&mut self, output: &WorkerOutput, internal_order_id: &InternalOrderId) {
-        let Some(at) = self.untimed.iter().position(|id| id == internal_order_id) else {
+        if self.remove(internal_order_id).is_none() {
             return;
-        };
-        self.untimed.remove(at);
+        }
         output.time(
             internal_order_id.clone(),
             ActionLifecycleTimestamps::default(),
@@ -417,13 +439,13 @@ impl UntimedRequests {
         done: Option<Timestamp>,
     ) {
         for internal_order_id in requests {
-            let Some(at) = self.untimed.iter().position(|id| id == internal_order_id) else {
+            let Some(received) = self.remove(internal_order_id) else {
                 continue;
             };
-            self.untimed.remove(at);
             output.time(
                 internal_order_id.clone(),
                 ActionLifecycleTimestamps {
+                    worker_receive_ts: Some(received),
                     send_start_ts: Some(started),
                     send_done_ts: done,
                     ..ActionLifecycleTimestamps::default()
@@ -445,9 +467,9 @@ impl UntimedRequests {
         }
         let (queued, unsent): (Vec<_>, Vec<_>) = std::mem::take(&mut self.untimed)
             .into_iter()
-            .partition(|internal_order_id| is_queued(internal_order_id));
+            .partition(|(internal_order_id, _)| is_queued(internal_order_id));
         self.untimed = queued;
-        for internal_order_id in unsent {
+        for (internal_order_id, _) in unsent {
             output.time(internal_order_id, ActionLifecycleTimestamps::default());
         }
     }
@@ -746,8 +768,8 @@ pub(crate) fn wait_for_events(
 }
 
 /// Wait for `count` action timings from `venue`, and say for each whose it
-/// is and whether it was sent: with a start and a later answer, or with
-/// neither. Half a send fails the test.
+/// is and whether it was sent: with when the worker took it, a later start
+/// and a later answer, or with none of them. Part of a send fails the test.
 #[cfg(test)]
 pub(crate) fn wait_for_timings(
     venue: &mut impl ExecutionVenue,
@@ -767,13 +789,17 @@ pub(crate) fn wait_for_timings(
         .iter()
         .map(|timed| {
             let timing = &timed.timing;
-            let sent = match (timing.send_start_ts, timing.send_done_ts) {
-                (Some(start), Some(done)) => {
-                    assert!(start <= done, "{timing:?}");
+            let sent = match (
+                timing.worker_receive_ts,
+                timing.send_start_ts,
+                timing.send_done_ts,
+            ) {
+                (Some(received), Some(start), Some(done)) => {
+                    assert!(received <= start && start <= done, "{timing:?}");
                     true
                 }
-                (None, None) => false,
-                _ => panic!("half a send: {timing:?}"),
+                (None, None, None) => false,
+                _ => panic!("part of a send: {timing:?}"),
             };
             (timed.internal_order_id.as_str().to_owned(), sent)
         })
@@ -1006,5 +1032,55 @@ mod tests {
         };
         let observed = events[0].timing.answer_observed_ts.expect("observed");
         assert!(observed >= before && observed <= now_timestamp_ns());
+    }
+
+    /// A sent request carries when the worker took it, whether the worker or
+    /// its venue timed the send. An order and its cancel share an ID, and the
+    /// first sent is the first taken.
+    #[test]
+    fn a_send_carries_when_the_worker_took_the_request() {
+        let (output, _events) = WorkerOutput::capture_events();
+        let (timings, sent) = mpsc::channel();
+        let output = WorkerOutput { timings, ..output };
+        let (order, other) = (InternalOrderId::from("a"), InternalOrderId::from("b"));
+        let mut untimed = UntimedRequests::default();
+        untimed.take_id(order.clone(), 1);
+        untimed.take_id(order.clone(), 2);
+        untimed.take_id(other.clone(), 3);
+
+        untimed.sent(&output, [&order], 10, Some(11));
+        let timing = ActionLifecycleTimestamps {
+            send_start_ts: Some(12),
+            ..ActionLifecycleTimestamps::default()
+        };
+        untimed.timed(&output, TimedActionLifecycle::new(order, timing));
+        untimed.not_sent(&output, &other);
+        // Never taken from the strategy, such as a sweep's cancel.
+        untimed.timed(&output, TimedActionLifecycle::new(other, timing));
+
+        let sent: Vec<_> = sent
+            .try_iter()
+            .map(|sent| (sent.timing.worker_receive_ts, sent.timing.send_start_ts))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (Some(1), Some(10)),
+                (Some(2), Some(12)),
+                (None, None),
+                (None, Some(12)),
+            ]
+        );
+        assert!(untimed.untimed.is_empty());
+    }
+
+    /// Taking a command stamps its requests with that moment.
+    #[test]
+    fn taking_a_command_stamps_its_requests() {
+        let mut untimed = UntimedRequests::default();
+        let before = now_timestamp_ns();
+        untimed.take(&WorkerCommand::Submit(submit("a")));
+        let received = untimed.remove(&InternalOrderId::from("a")).unwrap();
+        assert!(received >= before && received <= now_timestamp_ns());
     }
 }

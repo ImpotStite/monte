@@ -258,7 +258,10 @@ pub struct ActionLifecycleTimestamps {
     pub packet_publish_ts: Option<Timestamp>,
     pub packet_receive_ts: Option<Timestamp>,
     pub decision_ts: Option<Timestamp>,
-    pub action_enqueue_ts: Option<Timestamp>,
+    /// The request leaves the queue between the strategy and the venue
+    /// client's worker, which has not signed or batched it yet. It entered
+    /// just after `decision_ts`. Empty where nothing was sent.
+    pub worker_receive_ts: Option<Timestamp>,
     /// The send to the venue starts, after signing. Post-trade files written
     /// before the rename call it `rpc_submit_start_ts`.
     #[serde(alias = "rpc_submit_start_ts")]

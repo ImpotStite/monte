@@ -449,7 +449,7 @@ impl Session {
                 let id = request.internal_order_id.clone();
                 match self.orders.submit(&request, now_ns) {
                     Ok(prepared) => {
-                        self.untimed.take_id(id);
+                        self.untimed.take_id(id, now_ns);
                         let rest = self.rest.clone();
                         self.inflight_rest.spawn(async move {
                             let (send_start_ts, send_done_ts, result) =
@@ -472,7 +472,7 @@ impl Session {
                 let id = request.internal_order_id.clone();
                 match self.orders.cancel(&request, now_ns) {
                     Ok(prepared) => {
-                        self.untimed.take_id(id);
+                        self.untimed.take_id(id, now_ns);
                         let rest = self.rest.clone();
                         self.inflight_rest.spawn(async move {
                             let (send_start_ts, send_done_ts, result) =
@@ -495,7 +495,7 @@ impl Session {
                 let child_id = request.submit.internal_order_id.clone();
                 match self.orders.replace(&request, now_ns) {
                     Ok(prepared) => {
-                        self.untimed.take_id(child_id);
+                        self.untimed.take_id(child_id, now_ns);
                         let rest = self.rest.clone();
                         self.inflight_rest.spawn(async move {
                             let (send_start_ts, send_done_ts, result) =
@@ -525,7 +525,7 @@ impl Session {
                     return Ok(());
                 }
                 for id in &covered {
-                    self.untimed.take_id(id.clone());
+                    self.untimed.take_id(id.clone(), now_ns);
                 }
                 let rest = self.rest.clone();
                 self.inflight_rest.spawn(async move {

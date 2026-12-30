@@ -199,7 +199,7 @@ Most of the first two is the Ed25519 signature. On testnet, 150 post-only orders
 
 | Hop | Order p50 / p99 | Cancel p50 / p99 |
 | --- | --- | --- |
-| `action_enqueue_ts` to `send_start_ts` | 0.13 / 0.17 ms | 0.12 / 0.17 ms |
+| `decision_ts` to `send_start_ts` | 0.13 / 0.17 ms | 0.12 / 0.17 ms |
 | `send_start_ts` to `send_done_ts` | 0.05 / 0.09 ms | 0.05 / 0.08 ms |
 | `send_done_ts` to `answer_observed_ts` | 167 / 170 ms | 168 / 172 ms |
 

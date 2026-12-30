@@ -1310,8 +1310,10 @@ fn every_request_is_timed() {
     };
     assert!(timing("off-grid").send_start_ts.is_none());
     assert!(timing("off-grid").receipt_poll_start_ts.is_none());
+    assert!(timing("off-grid").worker_receive_ts.is_none());
     assert!(timing("sent").send_start_ts.is_some());
     assert!(timing("sent").send_done_ts.is_some());
+    assert!(timing("sent").worker_receive_ts.unwrap() <= timing("sent").send_start_ts.unwrap());
 }
 
 #[test]

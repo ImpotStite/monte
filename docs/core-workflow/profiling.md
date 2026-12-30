@@ -256,7 +256,7 @@ production's incremental hop timestamps in `actions.csv`, `responses.csv`, and `
 status line's per-window `envelope_*`, `delivery_*`, and `busy_*` percentiles
 ([Envelope Timing](../architecture/prod-strategy-architecture.md#envelope-timing)).
 Break down p50/p90/p99/max per hop (`feed_receive_ts` -> `packet_publish_ts` ->
-`packet_receive_ts` -> `decision_ts` -> `action_enqueue_ts` -> `send_start_ts`
+`packet_receive_ts` -> `decision_ts` -> `worker_receive_ts` -> `send_start_ts`
 -> `send_done_ts` -> `receipt_poll_start_ts` -> `answer_observed_ts` ->
 `response_apply_ts`) to identify which stage dominates before optimizing, and
 re-measure the same hops after deployment.
