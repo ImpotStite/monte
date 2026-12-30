@@ -33,7 +33,7 @@ from .cpu_weights import (
     cpu_weight_line,
     write_cpu_weight_dropins,
 )
-from . import cpu_isolation, segment_compaction
+from . import cpu_isolation, direct_socket, segment_compaction
 from .cpu_isolation import CpuIsolation
 from .segment_compaction import SegmentCompaction
 from .spool_ingest import generate_spool_ingest
@@ -75,6 +75,8 @@ class RecorderService:
     instruments: tuple[Any, ...] = ()
     # The isolated core its feed thread busy polls on: see `cpu_isolation`.
     busy_poll_cpu: int | None = None
+    # Serves strategies on this host through shared memory: see `direct_socket`.
+    direct_socket: bool = False
 
     @property
     def unit_name(self) -> str:
@@ -334,6 +336,7 @@ def validate_deployment(
     errors.extend(market_stats_job_errors(config))
     errors.extend(segment_compaction.errors(config))
     errors.extend(cpu_isolation.errors(config))
+    errors.extend(direct_socket.errors(config))
 
     if config.viewer_service.enabled:
         viewer = config.viewer_service
@@ -466,6 +469,7 @@ def recorder_unit(config: DeploymentConfig, service: RecorderService) -> str:
     for key, value in sorted((service.extra_env or {}).items()):
         lines.append(f"Environment={key}={value}")
     lines.extend(cpu_isolation.recorder_lines(config, service))
+    lines.extend(direct_socket.recorder_lines(service))
     lines.extend(
         [
             f"ExecStart={config.repo_path}/target/release/{' '.join(recorder_command(service.binary))}",
@@ -932,6 +936,7 @@ def _recorder_service_from_dict(data: JsonObject) -> RecorderService:
         extra_env={str(key): str(value) for key, value in (extra_env or {}).items()},
         instruments=parse_instruments(name, binary, data.get("instruments")),
         busy_poll_cpu=cpu_isolation.parse_busy_poll_cpu(name, data.get("busy_poll_cpu")),
+        direct_socket=direct_socket.parse(name, data.get("direct_socket")),
     )
 
 

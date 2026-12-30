@@ -16,6 +16,7 @@ mod bitget;
 mod canonical;
 #[cfg(test)]
 mod canonical_tests;
+mod direct;
 #[cfg(test)]
 mod one_pass_tests;
 #[cfg(test)]
@@ -23,6 +24,7 @@ mod parse_bench;
 mod permissions;
 pub mod subjects;
 mod wire;
+pub use direct::{DirectClient, DirectRead};
 pub use permissions::{PermissionDenials, PermissionsViolation};
 pub use subjects::{
     FeedSubjectOverride, ResolvedSubjects, SubjectCheckPolicy, check_configured_subjects,

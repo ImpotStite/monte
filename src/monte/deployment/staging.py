@@ -28,7 +28,7 @@ from tempfile import TemporaryDirectory
 
 from monte._recorder import RECORDER_PROGRAM
 from monte._subprocess import with_cleanup as with_cleanup
-from . import cpu_isolation, recorded_instruments, segment_compaction
+from . import cpu_isolation, direct_socket, recorded_instruments, segment_compaction
 from .cpu_weights import DROPIN_FILE_NAME, DROPINS
 from .market_stats_job import (
     MARKET_STATS_TIMER,
@@ -202,9 +202,19 @@ def _check_name(name: str, pattern: re.Pattern[str], kind: str) -> None:
         raise ValueError(f"refusing to install {name!r}: not a valid {kind} name")
 
 
+def _env_line(key: str) -> str:
+    """A `grep` and `sed` pattern for the start of a line that sets `key` in an
+    env file, up to its value. systemd ignores blanks around the name.
+
+    Repeats with `\\{0,\\}`, since root's commands must hold no `*`."""
+    blanks = r"[[:space:]]\{0,\}"
+    return f"^{blanks}{key}{blanks}={blanks}"
+
+
 def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
     """Fail unless the installed env file's roots, if it sets them, are this
-    config's colo trees, and it sets nothing `segment_compaction` does.
+    config's colo trees, and it sets nothing `segment_compaction` does, nor a
+    direct socket, which every recorder on the host would then try to serve.
 
     Units load the env file with `EnvironmentFile=`, whose settings override
     the units' own `Environment=`, and the env file is installed only once. A
@@ -233,8 +243,9 @@ def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
         )
         # systemd uses the last line that sets a key.
         checks.append(
-            f"if {become}grep -qs '^{key}=' {env_file} && "
-            f"[ \"$({become}grep '^{key}=' {env_file} | tail -n 1)\" != {expected} ]; "
+            f"if {become}grep -qs '{_env_line(key)}' {env_file} && "
+            f"[ \"$({become}grep '{_env_line(key)}' {env_file} | tail -n 1 | "
+            f"sed 's/{_env_line(key)}/{key}=/')\" != {expected} ]; "
             f"then echo {message} >&2; exit 1; fi"
         )
     if services_config.segment_compaction.enabled:
@@ -244,8 +255,18 @@ def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
                 "segment_compaction sets on every recorder: remove it"
             )
             checks.append(
-                f"if {become}grep -qs '^{key}=' {env_file}; then echo {message} >&2; exit 1; fi"
+                f"if {become}grep -qs '{_env_line(key)}' {env_file}; "
+                f"then echo {message} >&2; exit 1; fi"
             )
+    message = shlex.quote(
+        f"{services_config.env_file} sets {direct_socket.DIRECT_SOCKET_ENV}, which would "
+        "give every recorder the same socket: remove it, and set direct_socket on "
+        "the recorders that need one"
+    )
+    checks.append(
+        f"if {become}grep -qs '{_env_line(direct_socket.DIRECT_SOCKET_ENV)}' {env_file}; "
+        f"then echo {message} >&2; exit 1; fi"
+    )
     # The install joins its commands as `(cmd) && (cmd)`. A check that opened
     # with its own parenthesis would start `((`, which bash reads as arithmetic.
     return "; ".join(checks)

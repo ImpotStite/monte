@@ -53,6 +53,7 @@ pub mod lighter;
 mod lighter_merger;
 pub mod live_consume;
 pub mod live_publish;
+mod live_ring;
 mod local_book;
 mod merged_book;
 pub mod monad_blocks;

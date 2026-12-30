@@ -29,6 +29,7 @@ Related docs:
 - [Build And Smoke Test](#build-and-smoke-test)
 - [Recording Contract](#recording-contract)
 - [Busy Polling And CPU Pinning](#busy-polling-and-cpu-pinning)
+- [Direct Socket](#direct-socket)
 - [Supervision Checklist](#supervision-checklist)
 - [Replay Readiness](#replay-readiness)
 
@@ -276,6 +277,53 @@ for systemd slice setup and core selection).
 - **Verification:** each recorder logs `feed thread busy polling` and
   `feed thread pinned to cpu N` at startup; an invalid or disallowed CPU fails
   startup.
+
+## Direct Socket
+
+Off by default, and **no strategy can read it yet**: `monte_bot` still reads
+the live stream only from NATS.
+
+A recorder's messages normally reach a strategy through the NATS server, a
+separate process that adds a hop and copies each message to every subscriber.
+A recorder can also put them in shared memory, which other processes on the
+host read in place. The recorder writes each message once, however many
+strategies read it.
+
+Turn it on for one recorder in `production-services.json` (other keys omitted):
+
+```json
+{"name": "binance-perp", "direct_socket": true}
+```
+
+The recorder then listens at `/run/monte-md-<name>/md.sock`, here
+`/run/monte-md-binance-perp/md.sock`. A strategy connects there to subscribe,
+and the recorder uses the connection to wake it when there is something to
+read. To run a recorder by hand, set `MARKET_DATA_DIRECT_SOCKET` to a path
+instead.
+
+- **NATS is unchanged:** it still carries every message, for LiveViewer and
+  every strategy that reads it. Direct readers get theirs first.
+- **Access:** only the user the recorder runs as (`monte`) can open the socket
+  and the shared memory. There are no passwords, so NATS permissions don't
+  apply.
+- **Subscribing:** a reader names each subject it wants, such as
+  `md.binance.btcusdtp.default`. Wildcards are refused.
+- **Memory:** each subject someone reads takes 16 MiB under `/run`, however
+  many read it, until its last reader leaves. `/run` is in memory, and other
+  services on the host need it too. So a subscription is refused if its ring
+  would leave less than a quarter of `/run` free, or less than 1 GiB on a host
+  where a quarter is more than that. Names aren't checked: a misspelled subject
+  takes 16 MiB as well, and never delivers anything.
+- **A slow reader** never holds up recording, NATS, or other readers. Once it is
+  16 MiB behind on a subject, it is told that it lost messages and continues
+  from the newest.
+- **A recorder restart** disconnects its readers, which have to connect again.
+- **Upgrades:** the recorder and its readers must come from builds with the
+  same protocol version. A mismatch is refused when the reader connects.
+- **Verification:** the recorder logs `serving direct market data at <path>` at
+  startup, and `direct reader "<name>" reads <subject>` for each
+  subscription. If it can't open the socket, it logs `direct market data
+  disabled` with the reason, and keeps recording and publishing to NATS.
 
 ## Supervision Checklist
 

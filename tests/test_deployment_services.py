@@ -2248,6 +2248,59 @@ class SegmentCompactionDeploymentTests(unittest.TestCase):
 
 
 
+class DirectSocketTests(unittest.TestCase):
+    REPO_ROOT = Path(__file__).resolve().parents[1]
+    BINANCE = {
+        "name": "binance-perp",
+        "binary": "binance_recorder",
+        "extra_env": {"BINANCE_CATEGORY": "perp"},
+        "instruments": [{"category": "perp", "symbol": "BTCUSDT"}],
+    }
+
+    def config(self, **recorder) -> DeploymentConfig:
+        return DeploymentConfig.from_dict(
+            {
+                "repo_path": "/srv/monte",
+                "colo": "fal",
+                "recorders": [dict(self.BINANCE, **recorder)],
+            }
+        )
+
+    def errors(self, config: DeploymentConfig) -> list[str]:
+        return validate_deployment(config, repo_root=self.REPO_ROOT)
+
+    def test_a_recorder_serves_no_socket_unless_asked(self) -> None:
+        for config in (self.config(), self.config(direct_socket=False)):
+            unit = recorder_unit(config, config.recorders[0])
+            self.assertNotIn("RuntimeDirectory", unit)
+            self.assertNotIn("MARKET_DATA_DIRECT_SOCKET", unit)
+            self.assertEqual(self.errors(config), [])
+
+    def test_a_direct_socket_gets_a_private_directory_of_its_own(self) -> None:
+        config = self.config(direct_socket=True)
+        self.assertEqual(self.errors(config), [])
+        unit = recorder_unit(config, config.recorders[0])
+        self.assertIn(
+            "\nRuntimeDirectory=monte-md-binance-perp\n"
+            "RuntimeDirectoryMode=0700\n"
+            "Environment=MARKET_DATA_DIRECT_SOCKET=/run/monte-md-binance-perp/md.sock\n",
+            unit,
+        )
+        self.assertLess(unit.index("RuntimeDirectory="), unit.index("ExecStart="))
+
+    def test_settings_that_cannot_work_are_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, "direct_socket must be true or false"):
+            self.config(direct_socket="/tmp/md.sock")
+        by_hand = {"BINANCE_CATEGORY": "perp", "MARKET_DATA_DIRECT_SOCKET": "/tmp/md.sock"}
+        for recorder, fragment in (
+            ({"extra_env": by_hand}, "sets MARKET_DATA_DIRECT_SOCKET"),
+            ({"direct_socket": True, "name": "binance/../perp"}, "needs a name of letters"),
+            ({"direct_socket": True, "name": "b" * 100}, "name too long"),
+        ):
+            errors = self.errors(self.config(**recorder))
+            self.assertTrue(any(fragment in error for error in errors), (fragment, errors))
+
+
 class CpuIsolationTests(unittest.TestCase):
     REPO_ROOT = Path(__file__).resolve().parents[1]
     BINANCE = {
