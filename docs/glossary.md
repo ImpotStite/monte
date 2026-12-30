@@ -35,10 +35,11 @@ commit messages. Use these terms; do not introduce synonyms.
   `(dataset, schema)` subscription),
   that subscribes to a venue, writes segments, and publishes the live stream.
   **Recording** is what it does.
-  - In code: the `<venue>_recorder` binaries in `market_data_recorder`, run as
-    `monte-recorder-<venue>.service` units (`monte-recorder-<venue>-spot`
-    and `-perp` for those six) listed under `recorders` in the deployment
-    config.
+  - In code: the `recorder` program in `market_data_recorder`, which takes the
+    venue as its argument. The deployment config names each one
+    `<venue>_recorder`. They run as `monte-recorder-<venue>.service` units
+    (`monte-recorder-<venue>-spot` and `-perp` for those six) listed under
+    `recorders` in that config.
   - Replaces: listener, capture writer, capture service, market data writer,
     feed writer, `*_market_data_writer`, and, for Kuru,
     `kuru_historical_market_data_writer`

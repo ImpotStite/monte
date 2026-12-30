@@ -36,7 +36,7 @@ checked against the original wire message with the same receive timestamp.
 PYTHONPATH=src python3.12 -m unittest tests.test_hellotrade_signal_sampling
 ```
 
-The test builds `hellotrade_recorder` and `signal_sampling` in debug mode itself.
+The test builds `recorder` and `signal_sampling` in debug mode itself.
 
 The test rewrites the CSV when its output changes, and fails. Review every
 changed row against `messages.jsonl` before committing it.

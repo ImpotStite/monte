@@ -26,6 +26,7 @@ import sys
 import tempfile
 from tempfile import TemporaryDirectory
 
+from monte._recorder import RECORDER_PROGRAM
 from monte._subprocess import with_cleanup as with_cleanup
 from . import cpu_isolation, recorded_instruments, segment_compaction
 from .cpu_weights import DROPIN_FILE_NAME, DROPINS
@@ -250,6 +251,17 @@ def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
     return "; ".join(checks)
 
 
+def recorder_program_check(services_config: DeploymentConfig, become: str) -> str:
+    """Fail the install unless the program the recorder units start is built:
+    restarting them without it would stop every recorder on the host."""
+    program = f"{services_config.repo_path}/target/release/{RECORDER_PROGRAM}"
+    message = shlex.quote(
+        f"{program} is missing or not executable; build on this host or run "
+        "ship-release.py, then deploy again"
+    )
+    return f"{become}test -x {shlex.quote(program)} || {{ echo {message} >&2; exit 1; }}"
+
+
 def install_services_commands(
     *,
     services_config: DeploymentConfig,
@@ -280,6 +292,11 @@ def install_services_commands(
     cpu_check = cpu_isolation.host_check_command(services_config)
     return [
         *([cpu_check] if cpu_check else []),
+        *(
+            [recorder_program_check(services_config, become)]
+            if enable_recorders and service_units
+            else []
+        ),
         # Before anything is installed: a running ingest timer would pick up a
         # new spool from the ingest script even if the install then refused.
         env_file_roots_check(services_config, become),

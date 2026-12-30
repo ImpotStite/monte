@@ -110,7 +110,7 @@ class MarketDataBackfillTests(unittest.TestCase):
 
             self.assertEqual(
                 plan.writer_command,
-                ("/repo/target/release/kuru_recorder",),
+                ("/repo/target/release/recorder", "kuru"),
             )
             self.assertEqual(
                 plan.finalize_command,
@@ -162,7 +162,9 @@ class MarketDataBackfillTests(unittest.TestCase):
                         "-p",
                         "monte-market-data-recorder",
                         "--bin",
-                        f"{exchange}_recorder",
+                        "recorder",
+                        "--",
+                        exchange,
                     ),
                 )
                 # The recorder resolves the markets the caller's recorded
@@ -539,7 +541,7 @@ class MarketDataBackfillTests(unittest.TestCase):
             plan = build_backfill_plan(request)
 
             def fake_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
-                if "kuru_recorder" in argv:
+                if "recorder" in argv:
                     path = (
                         plan.staging_market_data_root
                         / "kuru"

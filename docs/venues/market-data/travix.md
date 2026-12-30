@@ -71,7 +71,7 @@ Shared recorder runtime settings, supervision, and spool rules: [Live Recording 
 
 ### Configuration
 
-- **Binary & code:** `travix_recorder` (`crates/market_data_recorder/src/bin/travix_recorder.rs`), recorder in `crates/market_data/src/travix/mod.rs` (`wire.rs`), market definitions in `crates/venues/src/travix.rs`, replay in `crates/market_data/src/replay/travix.rs`.
+- **Binary & code:** `travix_recorder` (`crates/market_data_recorder/src/bin/recorder.rs`), recorder in `crates/market_data/src/travix/mod.rs` (`wire.rs`), market definitions in `crates/venues/src/travix.rs`, replay in `crates/market_data/src/replay/travix.rs`.
 - **`production-services.json` recorder entry:**
 
   ```json
@@ -115,7 +115,7 @@ MARKET_DATA_RECORDED_INSTRUMENTS=/tmp/travix-recorded.json \
 TRAVIX_REST_URL=https://perp.travix.so \
 TRAVIX_WS_URL=wss://perp.travix.so/ws \
 RUN_SECONDS=15 \
-cargo run -p monte-market-data-recorder --bin travix_recorder
+cargo run -p monte-market-data-recorder --bin recorder -- travix
 ```
 :::
 

@@ -173,7 +173,7 @@ MARKET_DATA_RECORDED_INSTRUMENTS=/tmp/crystal-instruments.json \
 RPC_URL=http://127.0.0.1:8545 \
 ONCHAIN_EVENT_STREAM_URL=unix:///tmp/chain-events.sock \
 ONCHAIN_EVENT_STREAM_READ_TIMEOUT_SECS=60 \
-cargo run -q -p monte-market-data-recorder --bin crystal_recorder
+cargo run -q -p monte-market-data-recorder --bin recorder -- crystal
 ```
 
 The same `ONCHAIN_EVENT_STREAM_URL` and `ONCHAIN_EVENT_STREAM_READ_TIMEOUT_SECS`

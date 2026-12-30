@@ -213,7 +213,7 @@ jobs:
             --bin strategy_simulation \
             --bin tardis_prefetch \
             --bin candle_replay \
-            --bin hellotrade_recorder
+            --bin recorder
       - name: Python tests
         run: ~/.venv-ci/bin/python -m pytest -n auto --dist worksteal tests
         env:
@@ -222,7 +222,7 @@ jobs:
           MONTE_STRATEGY_SIMULATION_BINARY: ${{ github.workspace }}/target/debug/strategy_simulation
           MONTE_TARDIS_PREFETCH_BINARY: ${{ github.workspace }}/target/debug/tardis_prefetch
           MONTE_CANDLE_REPLAY_BINARY: ${{ github.workspace }}/target/debug/candle_replay
-          MONTE_HELLOTRADE_RECORDER_BINARY: ${{ github.workspace }}/target/debug/hellotrade_recorder
+          MONTE_RECORDER_BINARY: ${{ github.workspace }}/target/debug/recorder
 
   contracts:
     name: Contract Foundry & Halmos tests

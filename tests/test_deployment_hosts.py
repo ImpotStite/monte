@@ -1276,5 +1276,68 @@ class EnvFileRootsCheckTests(unittest.TestCase):
                 self.assertIn(line.split("=")[0], result.stderr)
 
 
+class RecorderProgramCheckTests(unittest.TestCase):
+    """An install must not restart recorders into a program nobody built."""
+
+    @staticmethod
+    def _commands(repo_path: str, *, enable_recorders: bool = True) -> list[str]:
+        from monte.deployment.services import DeploymentConfig
+        from monte.deployment.staging import BundleFiles, install_services_commands
+
+        config = DeploymentConfig.from_dict(
+            {
+                "repo_path": repo_path,
+                "colo": "fal",
+                "recorders": [
+                    {
+                        "name": "coinbase",
+                        "binary": "coinbase_recorder",
+                        "instruments": [{"product_id": "MON-USD"}],
+                    }
+                ],
+            }
+        )
+        return install_services_commands(
+            services_config=config,
+            become="",
+            enable_recorders=enable_recorders,
+            runs_market_stats_job=False,
+            bundle_dir="/tmp/bundle",
+            bundle=BundleFiles(units=(), recorded_instruments=()),
+        )
+
+    def test_refuses_until_the_program_is_executable(self) -> None:
+        with tempfile.TemporaryDirectory() as repo:
+            check = next(c for c in self._commands(repo) if "test -x" in c)
+            program = Path(repo) / "target/release/recorder"
+
+            def run() -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    ["bash", "-c", f"({check}) && (echo next)"], capture_output=True, text=True
+                )
+
+            missing = run()
+            self.assertEqual((missing.returncode, missing.stdout), (1, ""))
+            self.assertIn(f"{program} is missing or not executable", missing.stderr)
+
+            program.parent.mkdir(parents=True)
+            program.touch(mode=0o644)
+            self.assertEqual(run().returncode, 1)
+
+            program.chmod(0o755)
+            built = run()
+            self.assertEqual((built.returncode, built.stdout, built.stderr), (0, "next\n", ""))
+
+    def test_runs_before_anything_is_installed(self) -> None:
+        commands = self._commands("/srv/monte")
+        check = next(i for i, c in enumerate(commands) if "test -x" in c)
+        first_install = next(i for i, c in enumerate(commands) if c.startswith("install "))
+        self.assertLess(check, first_install)
+
+    def test_skipped_when_the_install_starts_no_recorder(self) -> None:
+        commands = self._commands("/srv/monte", enable_recorders=False)
+        self.assertFalse(any("test -x" in c for c in commands))
+
+
 if __name__ == "__main__":
     unittest.main()

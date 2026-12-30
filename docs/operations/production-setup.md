@@ -56,7 +56,7 @@ other MON markets.
 | Strategy process | Prod | Load JSON, subscribe to live market data, and submit orders. |
 | LiveViewer | Prod, opened through an SSH tunnel | Show live order-book ladders (price levels with resting bid/ask sizes) and strategy status, and send operator controls. |
 
-- Recorders (`<venue>_recorder`), signal sampling and strategy simulation,
+- Recorders (`recorder <venue>`), signal sampling and strategy simulation,
   the strategy process (`monte_bot`), and LiveViewer are Rust binaries built
   from this repo on prod. Recorders run as systemd services; Based, Binance,
   Bitget, Bybit, Gate, KuCoin, and OKX get one per category (`spot` for direct

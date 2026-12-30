@@ -299,7 +299,7 @@ Shared recorder runtime settings, supervision, and spool rules: [Live Recording 
 
 ### Configuration
 
-- **Binary & code:** `pendle_lob_recorder` (`crates/market_data_recorder/src/bin/pendle_lob_recorder.rs`), market definitions in `crates/venues/src/pendle_lob.rs`, Socket.IO recorder and parser in `crates/market_data/src/pendle_lob/`, replay in `crates/market_data/src/replay/pendle_lob.rs`.
+- **Binary & code:** `pendle_lob_recorder` (`crates/market_data_recorder/src/bin/recorder.rs`), market definitions in `crates/venues/src/pendle_lob.rs`, Socket.IO recorder and parser in `crates/market_data/src/pendle_lob/`, replay in `crates/market_data/src/replay/pendle_lob.rs`.
 - **`production-services.json` recorder entry:**
 
   ```json
@@ -342,7 +342,7 @@ MARKET_DATA_ROOT=/tmp/pendle-lob-md \
 MARKET_DATA_SEGMENT_SPOOL=none \
 MARKET_DATA_RECORDED_INSTRUMENTS=/tmp/pendle-lob-recorded.json \
 RUN_SECONDS=15 \
-cargo run -p monte-market-data-recorder --bin pendle_lob_recorder
+cargo run -p monte-market-data-recorder --bin recorder -- pendle_lob
 ```
 :::
 

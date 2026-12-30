@@ -203,7 +203,7 @@ MARKET_DATA_SEGMENT_SPOOL=none \
 MARKET_DATA_RECORDED_INSTRUMENTS=/tmp/smoke-instruments.json \
 AVRO_CODEC=null \
 RUN_SECONDS=60 \
-cargo run -q -p monte-market-data-recorder --bin hyperliquid_recorder
+cargo run -q -p monte-market-data-recorder --bin recorder -- hyperliquid
 ```
 
 Confirm segments were written and cleanly finalized:

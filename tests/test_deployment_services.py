@@ -83,7 +83,7 @@ class DeploymentServicesTests(unittest.TestCase):
             unit = (root / "systemd" / "monte-recorder-coinbase.service").read_text(
                 encoding="utf-8"
             )
-            self.assertIn("ExecStart=/srv/monte/target/release/coinbase_recorder", unit)
+            self.assertIn("ExecStart=/srv/monte/target/release/recorder coinbase\n", unit)
             self.assertIn("\nUMask=0077\n", unit)
             self.assertNotIn("MARKET_DATA_CONFIG", unit)
             self.assertIn("Environment=MARKET_DATA_SEGMENT_SPOOL=/data/monte-segment-spool", unit)
@@ -1989,12 +1989,35 @@ class DeploymentServicesTests(unittest.TestCase):
 
         self.assertTrue(any("rclone_remote" in error for error in errors))
         self.assertTrue(any("rclone_config_path" in error for error in errors))
-        self.assertTrue(any("missing Rust writer binary source" in error for error in errors))
+        self.assertTrue(any("is not a recorder in" in error for error in errors))
         self.assertTrue(any("duplicate recorder unit" in error for error in errors))
         self.assertTrue(any("output_format" in error for error in errors))
         self.assertTrue(any("database_upload" in error for error in errors))
         self.assertTrue(any("database_table" in error for error in errors))
         self.assertTrue(any("sample_interval_ms" in error for error in errors))
+
+    def test_validation_reports_a_repo_root_without_the_recorder_list(self) -> None:
+        config = DeploymentConfig.from_dict(
+            {
+                "repo_path": "/srv/monte",
+                "colo": "fal",
+                "rclone_remote": "bad",
+                "recorders": [
+                    {
+                        "name": "coinbase",
+                        "binary": "coinbase_recorder",
+                        "instruments": [{"product_id": "MON-USD"}],
+                    }
+                ],
+            }
+        )
+        with TemporaryDirectory() as root:
+            errors = validate_deployment(config, repo_root=root)
+
+        self.assertTrue(any("cannot read the recorder list" in error for error in errors))
+        # The other problems are still reported, and no recorder is called unknown.
+        self.assertTrue(any("rclone_remote" in error for error in errors))
+        self.assertFalse(any("is not a recorder in" in error for error in errors))
 
     def test_viewer_unit_matches_the_unit_running_in_production(self) -> None:
         """The generated unit is meant to replace a hand-installed one, so
@@ -2377,14 +2400,13 @@ class CpuIsolationTests(unittest.TestCase):
         self.assertTrue(any("sets MARKET_DATA_PIN_CPU" in e for e in errors), errors)
 
     def test_every_recorder_listed_as_busy_polling_reads_the_settings(self) -> None:
+        from monte._recorder import recorder_names
         from monte.deployment.cpu_isolation import BUSY_POLL_RECORDERS
+        from monte.deployment.recorded_instruments import NATIVE_ID_RECORDERS
 
-        bins = self.REPO_ROOT / "crates/market_data_recorder/src/bin"
-        on_the_feed_thread = {
-            path.stem
-            for path in bins.glob("*_recorder.rs")
-            if "feed_thread::run(" in path.read_text(encoding="utf-8")
-        }
+        names = recorder_names(self.REPO_ROOT)
+        self.assertEqual(set(names), set(NATIVE_ID_RECORDERS) | {"kuru_recorder"})
+        on_the_feed_thread = {name for name, runtime in names.items() if runtime == "feed_thread"}
         self.assertEqual(on_the_feed_thread ^ BUSY_POLL_RECORDERS, set())
 
     def test_malformed_settings_are_refused_when_read(self) -> None:
