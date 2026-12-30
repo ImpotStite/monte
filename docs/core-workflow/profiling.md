@@ -189,8 +189,12 @@ together.
    result JSON on stdout.
 5. Record baseline callgrind instruction counts (`Ir`), wall time, and profile
    totals before changing code.
-6. Make one optimization at a time.
-7. Rerun the exact same commands; compare callgrind instruction counts, wall
+6. Make one optimization at a time. To compare ideas quickly, build with
+   `--profile perf` instead of `--release`, into `target/perf`: it is `release`
+   without cross-crate inlining, and rebuilds in seconds rather than minutes
+   after an edit. Its first build takes as long as a release build or longer.
+   Compare `perf` only with `perf`.
+7. Rerun the exact same commands on the `release` build; compare callgrind instruction counts, wall
    time, and profile totals.
 8. If performance improves, run both fixture suites before committing.
 9. Inspect changed fixture output and explain every difference.

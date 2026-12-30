@@ -23,7 +23,7 @@ if command -v cargo-nextest >/dev/null 2>&1; then
     cargo nextest run --workspace --locked
     cargo test --workspace --doc --locked
 else
-    cargo test --workspace --locked
+    scripts/test_rust.sh --workspace
 fi
 
 echo "==> Rust clippy"

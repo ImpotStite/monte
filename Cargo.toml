@@ -141,6 +141,14 @@ codegen-units = 256
 debug-assertions = true
 overflow-checks = true
 
+# For comparing speed while optimizing: `release` without cross-crate inlining,
+# rebuilt incrementally. Confirm the final numbers with `release`, whose
+# inlining can change them.
+[profile.perf]
+inherits = "release"
+lto = false
+incremental = true
+
 [workspace.lints.clippy]
 correctness = { level = "deny", priority = -1 }
 suspicious = { level = "deny", priority = -1 }

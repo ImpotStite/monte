@@ -134,7 +134,7 @@ python -m pip install pandas numpy scipy matplotlib jupyter
 Run the Rust workspace tests and Python replay/simulation fixture tests:
 
 ```sh
-cargo test --workspace
+scripts/test_rust.sh
 scripts/test_python.sh
 ```
 

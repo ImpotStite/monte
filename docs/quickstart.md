@@ -267,7 +267,7 @@ fit together:
 - **Run the test suites:**
 
   ```sh
-  cargo test --workspace
+  scripts/test_rust.sh
   scripts/test_python.sh
   ```
 

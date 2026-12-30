@@ -38,10 +38,14 @@ Writing a signal sampling test:
 Run both before opening a PR, whatever the change touches:
 
 ```bash
-cargo test --workspace
+scripts/test_rust.sh
 scripts/test_python.sh
 ```
 
+- `scripts/test_rust.sh` is `cargo test --workspace`, except that it runs 32 of
+  the `monte-venues` tests at once instead of one per core. Those tests mostly
+  wait on timers and local sockets. It takes `cargo test` arguments, so
+  `scripts/test_rust.sh -p monte-venues --lib` runs one crate.
 - The Python suite needs Python 3.10 or newer; use `python3.12` where
   `python3` is older. A few tests also need numpy and pandas, and fail without
   them.
@@ -68,6 +72,7 @@ Narrower runs while iterating:
 
 | What you changed | Fast command |
 | --- | --- |
+| Venue order entry (`crates/venues`) | `scripts/test_rust.sh -p monte-venues --lib` |
 | Rust Signal or crate logic | `cargo test -p monte-signals` (or `-p <crate>`) |
 | Signal or venue parser behavior | `PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_*signal_sampling*.py'` |
 | Actor, Strategy, or Simulator logic | `PYTHONPATH=src python3 -m unittest tests.test_strategy_simulation` |

@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""Delete superseded copies of Monte's own crates from Cargo's target/debug.
+"""Delete superseded copies of Monte's own crates from Cargo's target/.
 
 Cargo names each artifact after a hash of its inputs, including the crate's
 version and dependencies, and never deletes the old ones. After a few version
 bumps and branch switches, target/debug holds many copies of the same test
-binary. This keeps the newest copies of each and all third-party builds, which
-are small but slow to recompile. Deleting too much only costs a rebuild.
+binary. In each profile's directory (`debug`, `release`, `perf`), this deletes:
+
+- builds older than the checkout's version. The version is part of the hash, so
+  this checkout cannot use them, even when nothing newer has replaced them yet;
+- all but the newest copies of the rest.
+
+It keeps all third-party builds, which are small but slow to recompile. It also
+deletes day-old directories that Monte's tests left in the temp directory.
+Deleting too much only costs a rebuild.
 
 Keep two copies unless space is very short. `cargo test` and `cargo build` can
 resolve dependencies differently, giving two copies that are both in use but
@@ -29,6 +36,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -37,6 +46,10 @@ HASHED = re.compile(r"^(?P<name>.+)-(?P<hash>[0-9a-f]{16})(?:\..*)?$")
 # Allow for two per copy, a crate with and without its tests. Those of the large
 # crates take about 1 GB each, and losing one makes a single rebuild slower.
 INCREMENTAL_VARIANTS = 2
+# Directories that Rust tests create and do not always delete. The first kind
+# ends in a time in nanoseconds, the second in a process ID.
+TEST_LEFTOVER = re.compile(r"^(monte-[a-z0-9_-]+-[0-9]{16,}|avro_decode_\w+_[0-9]+)$")
+TEST_LEFTOVER_AGE = 24 * 60 * 60
 
 
 def workspace_packages(root):
@@ -70,8 +83,29 @@ def cargo_is_running():
     return bool(names & {"cargo", "cargo-nextest"})
 
 
-def superseded_units(debug, packages, keep):
-    """Hashes of builds that have at least `keep` newer equivalents."""
+def version_start(root):
+    """When the checkout's version was committed, or 0 if that is unknown.
+
+    Builds from before then have another version. A later build can too, if it
+    came from an older branch; those are left to the limit on copies.
+    """
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(root), *args], capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    try:
+        # A shallow clone seems to add every file in its oldest commit.
+        if git("rev-parse", "--is-shallow-repository") != "false":
+            return 0
+        return int(git("log", "-1", "--format=%ct", "-G^version = ", "--", "Cargo.toml"))
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return 0
+
+
+def superseded_units(debug, packages, keep, cutoff):
+    """Hashes of builds from before `cutoff` or with `keep` newer equivalents."""
     groups = defaultdict(list)
     for unit in (debug / ".fingerprint").iterdir():
         match = HASHED.match(unit.name)
@@ -97,19 +131,36 @@ def superseded_units(debug, packages, keep):
     stale, current = set(), set()
     for units in groups.values():
         units.sort(reverse=True)
-        current.update(unit_hash for _, unit_hash in units[:keep])
-        stale.update(unit_hash for _, unit_hash in units[keep:])
+        for position, (built, unit_hash) in enumerate(units):
+            is_current = position < keep and built >= cutoff
+            (current if is_current else stale).add(unit_hash)
     return stale - current
 
 
-def superseded_paths(root, debug, keep):
+def superseded_paths(root, debug, keep, cutoff):
     packages = workspace_packages(root)
-    stale = superseded_units(debug, packages, keep)
+    stale = superseded_units(debug, packages, keep, cutoff)
+    inodes = set()
     for directory in ("deps", "examples", "build", ".fingerprint"):
         if (debug / directory).is_dir():
             for path in (debug / directory).iterdir():
                 match = HASHED.match(path.name)
                 if match and match["hash"] in stale:
+                    if path.is_file():
+                        inodes.add(path.stat().st_ino)
+                    yield path
+
+    # Cargo hard-links binaries to a name without a hash, which would keep a
+    # deleted build's space in use. Leave those of `release`, where services and
+    # scripts may be using them.
+    if debug.name != "release":
+        for directory in (debug, debug / "examples"):
+            for path in directory.iterdir() if directory.is_dir() else ():
+                if (
+                    path.is_file()
+                    and not HASHED.match(path.name)
+                    and path.stat().st_ino in inodes
+                ):
                     yield path
 
     # Test, example and binary crates are named after their file, so select
@@ -125,8 +176,19 @@ def superseded_paths(root, debug, keep):
             crates[crate, compiled].append((path.stat().st_mtime, path))
         for copies in crates.values():
             copies.sort(reverse=True)
-            for _, path in copies[keep * INCREMENTAL_VARIANTS :]:
-                yield path
+            for position, (used, path) in enumerate(copies):
+                if position >= keep * INCREMENTAL_VARIANTS or used < cutoff:
+                    yield path
+
+
+def test_leftovers():
+    """Directories that Monte's tests left in the temp directory a day ago."""
+    for entry in os.scandir(tempfile.gettempdir()):
+        if not TEST_LEFTOVER.match(entry.name) or not entry.is_dir(follow_symlinks=False):
+            continue
+        stat = entry.stat(follow_symlinks=False)
+        if stat.st_uid == os.getuid() and time.time() - stat.st_mtime > TEST_LEFTOVER_AGE:
+            yield Path(entry.path)
 
 
 def disk_usage(path, links):
@@ -147,25 +209,33 @@ def disk_usage(path, links):
     return total
 
 
+def delete(paths, dry_run):
+    """Delete `paths` and return the bytes freed."""
+    paths, links = list(paths), Counter()
+    # Add up first: deleting a file lowers the link count of its other links.
+    freed = sum(disk_usage(path, links) for path in paths)
+    if not dry_run:
+        for path in paths:
+            if path.is_dir():
+                # Something undeletable must not stop the rest being deleted.
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink()
+    return freed
+
+
 def prune(root, keep, dry_run=False):
-    """Delete superseded builds and return the bytes freed."""
-    debug = root / "target" / "debug"
-    if not (debug / ".fingerprint").is_dir():
-        return 0
+    """Delete superseded builds and test leftovers; return the bytes freed."""
     if cargo_is_running():
         raise BlockingIOError("a cargo command is running")
-    with open(debug / ".cargo-lock", "a") as lock:
-        # The lock Cargo holds while it builds.
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        paths, links = list(superseded_paths(root, debug, keep)), Counter()
-        # Add up first: deleting a file lowers the link count of its other links.
-        freed = sum(disk_usage(path, links) for path in paths)
-        if not dry_run:
-            for path in paths:
-                if path.is_dir():
-                    shutil.rmtree(path)
-                else:
-                    path.unlink()
+    freed = delete(test_leftovers(), dry_run)
+    cutoff = version_start(root)
+    for fingerprints in sorted(root.glob("target/*/.fingerprint")):
+        profile = fingerprints.parent
+        with open(profile / ".cargo-lock", "a") as lock:
+            # The lock Cargo holds while it builds.
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            freed += delete(superseded_paths(root, profile, keep, cutoff), dry_run)
     return freed
 
 
@@ -191,7 +261,7 @@ def main():
         print("prune_target: skipped, a build or test is running", file=sys.stderr)
         return 1
     verb = "would free" if args.dry_run else "freed"
-    print(f"prune_target: {verb} {freed / 2**30:.1f} GB of superseded builds")
+    print(f"prune_target: {verb} {freed / 2**30:.1f} GB of superseded builds and test leftovers")
     return 0
 
 

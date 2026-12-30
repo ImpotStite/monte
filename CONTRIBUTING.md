@@ -57,7 +57,7 @@ Run `nix flake update` to bump nixpkgs and the toolchain sources; change the Rus
 Before opening a pull request, run **both** the Rust and Python test suites, regardless of which language your change touches:
 
 ```sh
-cargo test --workspace
+scripts/test_rust.sh
 scripts/test_python.sh
 ```
 

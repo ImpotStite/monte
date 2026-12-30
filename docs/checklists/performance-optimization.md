@@ -13,7 +13,8 @@
   instruction counts, wall time, and profile breakdown.
 - Make the optimization, then rerun both callgrind instruction counts and
   wall-clock/profile timing on the same target fixtures with the same command,
-  data, and build mode.
+  data, and build mode. The `perf` Cargo profile rebuilds faster while you
+  compare ideas, but take the numbers you report from `release`.
 - If the change improves performance, run all signal sampling and simulation
   tests and ensure none broke before committing:
   `PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_*signal_sampling*.py'`
