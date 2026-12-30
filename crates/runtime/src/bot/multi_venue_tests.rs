@@ -777,6 +777,7 @@ fn worker_venue_runs_shutdown_sweep_when_cancels_outlast_grace() {
                     transaction_hash: hash.clone(),
                     timestamp: now_timestamp_ns(),
                     success: true,
+                    out_of_gas: false,
                     logs: vec![ChainLog {
                         address: address_hex(&EXECUTOR),
                         topics: vec![

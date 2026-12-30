@@ -3,7 +3,7 @@
 use super::abi::{address, call, read_uint, signature, uint};
 use super::definition::get_market;
 use super::events::{FILL, ORDERS, TRADE};
-use super::{CrystalCall, CrystalMarketParams, Result, error};
+use super::{CrystalCall, CrystalGas, CrystalMarketParams, Result, error};
 use crate::evm::fees::FeeCaps;
 use crate::evm::transport::{
     JsonRpc, LogTopics, RPC_TIMEOUT, RpcTransport, RpcTransportConfig, address_topic,
@@ -24,6 +24,7 @@ pub struct CrystalRpcConfig {
     /// another.
     pub chain_id: u64,
     pub fees: FeeCaps,
+    pub gas: CrystalGas,
     pub pending_timeout: Duration,
 }
 
@@ -123,6 +124,7 @@ pub(super) fn connect(
         router_address,
         chain_id,
         fees,
+        gas: _,
         pending_timeout,
     } = config;
     let market = params.market_address.clone();
@@ -168,6 +170,7 @@ pub(super) struct RestingCloids<'a> {
     pub(super) transport: &'a mut RpcTransport,
     pub(super) market: &'a str,
     pub(super) deposited_balances: bool,
+    pub(super) gas: CrystalGas,
     pub(super) sweep: bool,
     pub(super) strict_other_markets: bool,
 }
@@ -203,7 +206,7 @@ impl RestingAtStartup for RestingCloids<'_> {
                 let call = CrystalCall::Cancel { cloid: order.cloid };
                 Ok((
                     call.encode(self.market, self.deposited_balances)?,
-                    call.gas_limit(),
+                    call.gas_limit(&self.gas),
                 ))
             })
             .collect::<Result<Vec<_>>>()?;

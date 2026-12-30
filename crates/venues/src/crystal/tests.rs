@@ -6,7 +6,7 @@ use monte_core::{
 };
 use monte_execution::{
     CANCEL_BATCH_ROLLBACK_REASON, CancelOrderRequest, ExecutionVenue, OrderEvent,
-    REPLACED_ORDER_GONE_REASON, ReplaceOrderRequest, SubmitOrderRequest,
+    REPLACED_ORDER_GONE_REASON, RejectReason, ReplaceOrderRequest, SubmitOrderRequest,
 };
 
 pub(super) const OWNER: &str = "0x1111111111111111111111111111111111111111";
@@ -91,6 +91,7 @@ pub(super) fn receipt(hash: u64, logs: Vec<ChainLog>) -> ChainReceipt {
         transaction_hash: format!("0x{hash:064x}"),
         timestamp: hash + 10,
         success: true,
+        out_of_gas: false,
         logs,
     }
 }
@@ -272,8 +273,13 @@ fn failed_preflight_does_not_reserve_id_and_no_accept_before_receipt() {
     assert!(v.submit(submit(Side::Buy)).is_err());
     let mut reverted = receipt(1, vec![]);
     reverted.success = false;
+    reverted.out_of_gas = true;
     v.transport_mut().receipts.push_back(reverted);
-    assert!(matches!(v.poll().as_slice(), [OrderEvent::Rejected { .. }]));
+    assert!(matches!(
+        v.poll().as_slice(),
+        [OrderEvent::Rejected { reason: RejectReason::Reverted(reason), .. }]
+            if reason == "Crystal transaction reverted: out of gas"
+    ));
 }
 
 #[test]
@@ -857,4 +863,35 @@ fn cancel_after_full_fill_with_no_events_accepts_and_stays_healthy() {
         [("filled", "test-order"), ("cancel_accepted", "test-order")]
     );
     assert!(v.check_health().is_ok());
+}
+
+#[test]
+fn each_call_has_its_configured_gas_limit() {
+    let gas = CrystalGas {
+        place: 1,
+        replace: 2,
+        cancel: 3,
+        ioc: 4,
+    };
+    let (side, price, cloid) = (Side::Buy, PRICE, 1);
+    let calls = [
+        CrystalCall::Limit {
+            side,
+            price,
+            size: QUOTE,
+            cloid,
+        },
+        CrystalCall::Replace {
+            cloid,
+            price,
+            size: QUOTE,
+        },
+        CrystalCall::Cancel { cloid },
+        CrystalCall::Ioc {
+            side,
+            price,
+            base_size: BASE,
+        },
+    ];
+    assert_eq!(calls.map(|call| call.gas_limit(&gas)), [1, 2, 3, 4]);
 }

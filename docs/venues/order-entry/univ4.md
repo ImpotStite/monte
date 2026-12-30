@@ -86,7 +86,7 @@ Shutdown:
 | --- | --- | --- |
 | **Expected market-move refusals (`PostOnlyWouldCross`, `OrderNotLive`)** | Reject | Emitted as `LimitRejected` on confirmed receipts (never trigger revert escalation) |
 | **IOC limit already passed** | None | The executor checks the pool price first and reports a swap of zero, so the order ends `Expired`. An executor deployed without this check reverts, and the order is rejected as `Reverted` |
-| **Unexpected on-chain revert** | Reject | Mapped to `RejectReason::Reverted` |
+| **Unexpected on-chain revert** | Reject | Mapped to `RejectReason::Reverted`. The transaction is traced (`debug_traceTransaction`), which delays the reject by up to 2 s, to report `transaction reverted: out of gas`; without a trace, or for another cause, the reason is `transaction reverted` |
 | **RPC poll failures** | Retry | Retried by shared [`evm::transport`](../../../crates/venues/src/evm/transport.rs) and [`evm::live`](../../../crates/venues/src/evm/live.rs) worker polling `PoolManager` `Swap` logs filtered to `pool_id` for auto-burn detection |
 | **External nonce move or unhealthy state** | Fatal | Runs `sweep_after_fatal` + `v4CancelAll` and stops |
 
@@ -125,6 +125,7 @@ Shutdown:
 | `executor_address` | Yes | — | Pre-funded `MonteClmmExecutor` contract address |
 | `tick_size` | Yes | — | Strategy price step |
 | `range_tick_spacings` | No | `1` | Width of LP range orders in `tick_spacing` multiples |
+| `gas` | No | [Defaults](#gas) | Gas limits of the transactions, such as `{"place": 700000}` |
 | `pending_timeout_secs` | No | Transport default | Timeout waiting on unconfirmed sent txs |
 | `target_base_quantity` | Yes | — | Executor named-base balance held when flat |
 | `shutdown_grace_secs` | No | `30` | Seconds to wait for shutdown cancels |
@@ -134,6 +135,29 @@ Shutdown:
 
 - **Secrets:** EOA private key (native gas `MON`/`ETH`/`HYPE` only) + per-chain RPC env var (`RPC_URL` on Monad; `ETHEREUM_RPC_URL`, `HYPEREVM_RPC_URL`, `BASE_RPC_URL`, `ARBITRUM_RPC_URL`, `ELYSIUM_RPC_URL`).
 
+### Gas
+
+Every transaction is sent with a fixed gas limit, without asking the node for an
+estimate. One that needs more runs out of gas and fails: the order is rejected
+with `transaction reverted: out of gas`. Monad charges the whole gas limit, not
+the gas used, so a higher limit costs more there on every transaction.
+
+| `venue.gas` field | Default | Covers |
+| --- | --- | --- |
+| `place` | `650,000` | Placing one post-only order |
+| `replace` | `750,000` | Replacing one post-only order |
+| `cancel` | `400,000` | Canceling one order, or withdrawing one that has filled |
+| `ioc` | `600,000` | One IOC swap, across about 15 initialized ticks |
+| `cancel_all_base` | `200,000` | Fixed part of a cancel-all |
+| `cancel_all_per_order` | `200,000` | Added for each order the cancel-all burns |
+
+The defaults come from simulated transactions in December 2026. A post-only place needed up to 463k and a replace up to 519k on Monad's MON/USDC 0.05% pool,
+both on ticks where nobody has liquidity yet: the pool must then set up its
+storage for the tick, which makes the first order on a tick the dearest. The same
+place needed about 445k on Ethereum, Arbitrum, and Base with Uniswap v3. A swap
+needs about 28k more for each initialized tick it crosses, so raise `ioc` for
+large IOC orders.
+
 ## Implementation Notes
 
 | Component | Path / Value |
@@ -142,4 +166,4 @@ Shutdown:
 | Shared CLMM core | `crates/venues/src/clmm/{math,abi,venue,live}.rs` |
 | UNIV4 adapter & runtime | `crates/venues/src/univ4/oe.rs`, `crates/runtime/src/univ4.rs` |
 | Simulator | `QueueModel::Clmm` in `crates/simulator/src/simulator/` |
-| Gas limits | Swap `350,000` · Place `450,000` · Cancel `400,000` · Replace `650,000` · CancelAll `200,000 + 300,000/order` |
+| Gas limits | Defaults in `ClmmGas` (`crates/venues/src/clmm/venue.rs`); see [Gas](#gas) |

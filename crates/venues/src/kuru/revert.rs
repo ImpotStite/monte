@@ -9,12 +9,11 @@
 //! effort: when it fails the reason stays the bare `transaction reverted`.
 
 use super::*;
+use crate::evm::trace::{CallFrame, OUT_OF_GAS, TRACE_METHOD, TRACE_TIMEOUT, trace_params};
 #[cfg(test)]
 use monte_execution::CANCEL_BATCH_ROLLBACK_REASON;
 
 pub(super) const REVERTED_REASON: &str = "transaction reverted";
-/// Bounds how long a reject waits on the trace before it is reported undecoded.
-const TRACE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Custom errors from the Kuru OrderBook and MarginAccount ABIs (kuru-sdk `abi/`).
 const KURU_ERRORS: &[&str] = &[
@@ -200,25 +199,6 @@ fn with_revert_reason(events: Vec<KuruOrderEvent>, decoded: &str) -> Vec<KuruOrd
         .collect()
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CallFrame {
-    error: Option<String>,
-    output: Option<String>,
-    revert_reason: Option<String>,
-    /// Nested calls; only a trace without `onlyTopCall` has them.
-    #[serde(default)]
-    calls: Vec<CallFrame>,
-}
-
-impl CallFrame {
-    /// Whether this call or any call nested in it ran out of gas.
-    fn ran_out_of_gas(&self) -> bool {
-        self.error.as_deref() == Some(OUT_OF_GAS) || self.calls.iter().any(Self::ran_out_of_gas)
-    }
-}
-
-const OUT_OF_GAS: &str = "out of gas";
 /// What a revert with no data and no more specific tracer error reads as.
 const BARE_REVERT: &str = "execution reverted";
 
@@ -250,8 +230,8 @@ fn trace(
     crate::evm::rpc::post_json_rpc_with_timeout(
         rpc.http(),
         rpc.url(),
-        "debug_traceTransaction",
-        json!([tx_hash, {"tracer": "callTracer", "tracerConfig": {"onlyTopCall": only_top_call}}]),
+        TRACE_METHOD,
+        trace_params(tx_hash, only_top_call),
         Some(timeout),
     )?
     .ok_or_else(|| KuruClientError::new("debug_traceTransaction returned no result"))

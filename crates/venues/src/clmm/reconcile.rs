@@ -6,7 +6,7 @@ use super::abi::{
     encode_cancel_limit,
 };
 use super::math::{human_to_raw, raw_to_human};
-use super::venue::{CANCEL_LIMIT_GAS_LIMIT, ClmmExecutionVenue, PendingAction, QTY_EPSILON};
+use super::venue::{ClmmExecutionVenue, PendingAction, QTY_EPSILON};
 use crate::evm::transport::{ChainReceipt, ChainTransport};
 use monte_core::{InternalOrderId, Side, VenueOrderId};
 use monte_execution::{ExecutionError, FillLiquidity, OrderEvent, RejectReason, fill_slack};
@@ -30,7 +30,7 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
 
         if let Some(action) = self.pending.remove(&tx_hash) {
             if !receipt.success {
-                self.handle_reverted_action(action, ts, tx_hash, out);
+                self.handle_reverted_action(action, ts, tx_hash, receipt.revert_reason(), out);
                 return Ok(());
             }
             self.handle_confirmed_action(action, &decoded, ts, tx_hash, out)?;
@@ -71,7 +71,7 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
 
         for (id, cloid) in crossed {
             let calldata = encode_cancel_limit(&self.params.target, cloid);
-            if let Ok(tx_hash) = self.transport.send(calldata, CANCEL_LIMIT_GAS_LIMIT) {
+            if let Ok(tx_hash) = self.transport.send(calldata, self.gas.cancel) {
                 if let Some(o) = self.orders.get_mut(&id) {
                     o.auto_burning = true;
                 }
@@ -91,9 +91,10 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
         action: PendingAction,
         ts: monte_core::Timestamp,
         tx_hash: String,
+        reason: String,
         out: &mut Vec<OrderEvent>,
     ) {
-        let reverted = || RejectReason::Reverted("transaction reverted".to_owned());
+        let reverted = || RejectReason::Reverted(reason.clone());
         match action {
             PendingAction::Swap(id) | PendingAction::PlaceLimit(id) => {
                 if let Some(o) = self.orders.get_mut(&id) {

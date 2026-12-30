@@ -14,6 +14,7 @@ use super::nonce::{NonceSequence, is_nonce_error, next_nonce_none_pending};
 pub(crate) use super::rpc::JsonRpc;
 use super::signer::{Eip1559Transaction, EvmLocalSigner};
 use super::sync_send::{MAX_SEND_DURATION, SendOutcome, SignedTransaction, SyncSender};
+use super::trace::{CallFrame, OUT_OF_GAS, TRACE_METHOD, trace_params};
 use monte_core::{ActionLifecycleTimestamps, Timestamp};
 use monte_execution::ExecutionError;
 use serde::Deserialize;
@@ -26,7 +27,7 @@ mod bloom;
 mod reader;
 mod sweep;
 use bloom::{bloom_may_match, extract_verified_logs, parse_bloom};
-use reader::Reader;
+use reader::{Reader, rpc_read};
 
 type Result<T> = std::result::Result<T, ExecutionError>;
 
@@ -67,7 +68,21 @@ pub struct ChainReceipt {
     pub transaction_hash: String,
     pub timestamp: Timestamp,
     pub success: bool,
+    /// A failed transaction is known to have run out of gas. False when the
+    /// node could not trace it.
+    pub out_of_gas: bool,
     pub logs: Vec<ChainLog>,
+}
+
+impl ChainReceipt {
+    /// Why a failed transaction failed, for a rejection.
+    pub(crate) fn revert_reason(&self) -> String {
+        if self.out_of_gas {
+            format!("transaction reverted: {OUT_OF_GAS}")
+        } else {
+            "transaction reverted".to_owned()
+        }
+    }
 }
 
 /// Called from a send's own thread when the send returns.
@@ -438,11 +453,23 @@ impl RpcTransport {
     /// A read during polling: on the reader thread when there is one.
     fn read(&mut self, method: &str, params: Value) -> Result<Value> {
         let Some(reader) = &mut self.reader else {
-            return self.rpc(method, params);
+            return rpc_read(&self.rpc, method, params);
         };
         reader
             .read(method, params)
             .unwrap_or_else(|| Err(error("waiting for an RPC answer")))
+    }
+
+    /// Whether a failed transaction ran out of gas, which its receipt cannot
+    /// say. Only explains the failure, so a node that cannot trace it, or takes
+    /// too long, reads as no. Fails only while waiting for an off-thread read.
+    fn ran_out_of_gas(&mut self, tx_hash: &str) -> Result<bool> {
+        match self.read(TRACE_METHOD, trace_params(tx_hash, false)) {
+            Ok(trace) => Ok(serde_json::from_value::<CallFrame>(trace)
+                .is_ok_and(|frame| frame.ran_out_of_gas())),
+            Err(waiting) if self.reader.as_ref().is_some_and(Reader::is_waiting) => Err(waiting),
+            Err(_) => Ok(false),
+        }
     }
 
     /// [`Self::read`] of a hex number.
@@ -754,6 +781,7 @@ impl RpcTransport {
                         transaction_hash: tx.clone(),
                         timestamp,
                         success: true,
+                        out_of_gas: false,
                         logs: Vec::new(),
                     });
                 if entry.transaction_hash != tx {
@@ -770,14 +798,17 @@ impl RpcTransport {
                 if status > 1 {
                     return Err(error(format!("invalid {venue} receipt status")));
                 }
+                let hash = string(&receipt, "transactionHash")?.to_owned();
+                let out_of_gas = status == 0 && self.ran_out_of_gas(&hash)?;
                 let logs: Vec<ChainLog> = serde_json::from_value(receipt["logs"].clone())
                     .map_err(|_| error("invalid receipt logs"))?;
                 transactions.insert(
                     position,
                     ChainReceipt {
-                        transaction_hash: string(&receipt, "transactionHash")?.to_owned(),
+                        transaction_hash: hash,
                         timestamp,
                         success: status == 1,
+                        out_of_gas,
                         logs,
                     },
                 );

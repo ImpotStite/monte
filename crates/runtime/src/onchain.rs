@@ -11,6 +11,9 @@
 //!   an unset priority fee defaults to 2 gwei (see `monte_venues::evm::fees`).
 
 use crate::RuntimeBuildError;
+use monte_config::{ClmmGasConfig, CrystalGasConfig};
+use monte_venues::clmm::venue::ClmmGas;
+use monte_venues::crystal::CrystalGas;
 use monte_venues::evm::fees::{self, FeeCaps};
 use monte_venues::strategy_key;
 use std::time::Duration;
@@ -69,10 +72,69 @@ impl OnchainSecrets {
     }
 }
 
+/// `venue.gas` of a Uniswap venue, with unset limits at their defaults.
+pub(crate) fn clmm_gas(gas: Option<ClmmGasConfig>) -> ClmmGas {
+    let gas = gas.unwrap_or_default();
+    let default = ClmmGas::default();
+    ClmmGas {
+        place: gas.place.unwrap_or(default.place),
+        replace: gas.replace.unwrap_or(default.replace),
+        cancel: gas.cancel.unwrap_or(default.cancel),
+        ioc: gas.ioc.unwrap_or(default.ioc),
+        cancel_all_base: gas.cancel_all_base.unwrap_or(default.cancel_all_base),
+        cancel_all_per_order: gas
+            .cancel_all_per_order
+            .unwrap_or(default.cancel_all_per_order),
+    }
+}
+
+/// `venue.gas` of a Crystal venue, with unset limits at their defaults.
+pub(crate) fn crystal_gas(gas: Option<CrystalGasConfig>) -> CrystalGas {
+    let gas = gas.unwrap_or_default();
+    let default = CrystalGas::default();
+    CrystalGas {
+        place: gas.place.unwrap_or(default.place),
+        replace: gas.replace.unwrap_or(default.replace),
+        cancel: gas.cancel.unwrap_or(default.cancel),
+        ioc: gas.ioc.unwrap_or(default.ioc),
+    }
+}
+
 pub(crate) fn pending_timeout(secs: Option<u64>) -> Duration {
     secs.map_or(DEFAULT_PENDING_TIMEOUT, Duration::from_secs)
 }
 
 pub(crate) fn shutdown_grace(secs: Option<u64>) -> Duration {
     secs.map_or(DEFAULT_SHUTDOWN_GRACE, Duration::from_secs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configured_gas_limits_replace_only_their_own_default() {
+        assert_eq!(clmm_gas(None), ClmmGas::default());
+        assert_eq!(
+            clmm_gas(Some(ClmmGasConfig {
+                place: Some(700_000),
+                ..ClmmGasConfig::default()
+            })),
+            ClmmGas {
+                place: 700_000,
+                ..ClmmGas::default()
+            }
+        );
+        assert_eq!(crystal_gas(None), CrystalGas::default());
+        assert_eq!(
+            crystal_gas(Some(CrystalGasConfig {
+                ioc: Some(1_200_000),
+                ..CrystalGasConfig::default()
+            })),
+            CrystalGas {
+                ioc: 1_200_000,
+                ..CrystalGas::default()
+            }
+        );
+    }
 }

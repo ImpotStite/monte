@@ -771,6 +771,16 @@ fn rejects_invalid_runtime_and_venue_configs() {
             Json("unknown field `max_order_qty`"),
         ),
         (
+            "crystal_venue_rejects_unknown_gas_limits",
+            crystal_runtime_json(&format!("{CRYSTAL_VENUE},\n    \"gas\": {{\"limit\": 1}}")),
+            Json("unknown field `limit`"),
+        ),
+        (
+            "crystal_venue_rejects_zero_gas_limits",
+            crystal_runtime_json(&format!("{CRYSTAL_VENUE},\n    \"gas\": {{\"ioc\": 0}}")),
+            Validation("venue.gas.ioc: must be positive"),
+        ),
+        (
             "hellotrade_venue_requires_its_native_id_and_instruments (native_id)",
             hellotrade_runtime_json(&HELLOTRADE_VENUE.replace("    \"native_id\": \"BTC\",\n", "")),
             Validation("venue.native_id: missing string field"),

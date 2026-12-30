@@ -86,6 +86,7 @@ pub fn build_crystal_live_venue(
         router_address,
         chain_id,
         fees: secrets.fees,
+        gas: onchain::crystal_gas(venue.gas),
         pending_timeout: onchain::pending_timeout(venue.pending_timeout_secs),
     };
     let execution = CrystalExecutionVenue::from_rpc(rpc_config, params, deposited_balances)

@@ -148,6 +148,7 @@ fn a_receipt_from_the_send_needs_no_receipt_call() {
         ("eth_blockNumber", json!({"result":"0xb"})),
         ("eth_getBlockByNumber", header(10)),
         ("eth_getLogs", json!({"result":[]})),
+        ("debug_traceTransaction", json!({"result": null})),
         ("eth_getBlockByNumber", header(11)),
         ("eth_getLogs", json!({"result":[]})),
     ]);
@@ -649,6 +650,78 @@ fn reads_off_the_thread_return_what_a_blocking_poll_does() {
     assert_eq!(client.next_block, 12);
     assert!(!client.behind());
     server.join().unwrap();
+}
+
+/// Out of gas shows only in the call that ran out; the calls around it revert.
+const OUT_OF_GAS_TRACE: &str = r#"{"error":"execution reverted","calls":[
+    {"error":"execution reverted","calls":[{"error":"out of gas"}]}]}"#;
+
+/// The reply to the trace of a failed send, and the reason polling gives.
+fn revert_reasons() -> [(Value, &'static str); 3] {
+    [
+        (
+            json!({"result": serde_json::from_str::<Value>(OUT_OF_GAS_TRACE).unwrap()}),
+            "transaction reverted: out of gas",
+        ),
+        (
+            json!({"result": {"error":"execution reverted","output":"0x"}}),
+            "transaction reverted",
+        ),
+        // A node without tracing still gets its receipt reported.
+        (
+            json!({"error":{"code":-32601,"message":"method not found"}}),
+            "transaction reverted",
+        ),
+    ]
+}
+
+fn poll_of_failed_send(trace: Value) -> (RpcTransport, String, std::thread::JoinHandle<Vec<Value>>) {
+    let hash = format!("0x{:064x}", 7);
+    let (url, server) = mock_rpc(vec![
+        ("eth_blockNumber", json!({"result":"0xb"})),
+        ("eth_getBlockByNumber", header(10)),
+        ("eth_getLogs", json!({"result":[]})),
+        ("debug_traceTransaction", trace),
+        ("eth_getBlockByNumber", header(11)),
+        ("eth_getLogs", json!({"result":[]})),
+    ]);
+    let mut client = client(url);
+    client.pending.insert(
+        hash.clone(),
+        pending(9, SendState::Executed(executed(&hash, 10, "0x0"))),
+    );
+    (client, hash, server)
+}
+
+/// A failed send is traced to say whether it ran out of gas.
+#[test]
+fn a_failed_send_says_whether_it_ran_out_of_gas() {
+    for (trace, reason) in revert_reasons() {
+        let (mut client, hash, server) = poll_of_failed_send(trace);
+        let receipts = client.poll().unwrap();
+        assert_eq!(receipts.len(), 1);
+        assert!(!receipts[0].success);
+        assert_eq!(receipts[0].revert_reason(), reason);
+        assert_eq!(client.next_block, 11);
+        assert_eq!(server.join().unwrap()[3][0], hash);
+    }
+}
+
+#[test]
+fn a_failed_send_is_traced_off_the_thread_too() {
+    for (trace, reason) in revert_reasons() {
+        let (mut client, _, server) = poll_of_failed_send(trace);
+        let done = on_send_done(&mut client);
+        client.read_off_thread().unwrap();
+        let (polled, waits) = poll_until_finished(&mut client, &done);
+        let receipts = polled.unwrap();
+        assert_eq!(waits, 6, "one wait per read");
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].revert_reason(), reason);
+        assert!(client.pending.is_empty());
+        assert_eq!(client.next_block, 11);
+        server.join().unwrap();
+    }
 }
 
 /// A send made while a poll waits for an answer is in flight when the poll
@@ -1563,6 +1636,7 @@ fn reorged_revert_without_filtered_logs_is_refetched_before_advancing() {
         ),
         ("eth_getBlockByNumber", canonical),
         ("eth_getLogs", json!({"result":[]})),
+        ("debug_traceTransaction", json!({"result": null})),
         ("eth_getBlockByNumber", header(11)),
         ("eth_getLogs", json!({"result":[]})),
     ]);

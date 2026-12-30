@@ -61,6 +61,7 @@ pub fn build_univ3_live_venue(
         private_key_hex: secrets.private_key_hex,
         executor_address,
         fees: secrets.fees,
+        gas: onchain::clmm_gas(venue.gas),
         pending_timeout: onchain::pending_timeout(venue.pending_timeout_secs),
     };
     let execution = connect_univ3(rpc_config, params).map_err(venue_error)?;

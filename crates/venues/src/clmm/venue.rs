@@ -31,13 +31,48 @@ use monte_execution::{
 };
 use std::collections::{BTreeMap, HashMap};
 
-const SWAP_GAS_LIMIT: u64 = 350_000;
-const PLACE_LIMIT_GAS_LIMIT: u64 = 450_000;
-pub(super) const CANCEL_LIMIT_GAS_LIMIT: u64 = 400_000;
-const REPLACE_LIMIT_GAS_LIMIT: u64 = 650_000;
-const CANCEL_ALL_BASE_GAS: u64 = 200_000;
-const CANCEL_ALL_PER_ORDER_GAS: u64 = 300_000;
 pub(super) const QTY_EPSILON: f64 = 1e-12;
+
+/// Gas limits of the executor's calls.
+///
+/// Monad charges the gas limit, not gas used. The defaults leave about 25%
+/// above the most that simulated MonteClmmExecutor calls needed (December
+/// 2026): 523k to place and 602k to replace on Monad, on ticks where nobody has
+/// liquidity yet, and 281k to cancel. The same place needs about 445k on
+/// Ethereum, Arbitrum, and Base. An IOC needs about 28k more for each
+/// initialized tick it crosses, so its default covers about 15.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClmmGas {
+    pub place: u64,
+    pub replace: u64,
+    pub cancel: u64,
+    pub ioc: u64,
+    pub cancel_all_base: u64,
+    pub cancel_all_per_order: u64,
+}
+
+impl Default for ClmmGas {
+    fn default() -> Self {
+        Self {
+            place: 650_000,
+            replace: 750_000,
+            cancel: 400_000,
+            ioc: 600_000,
+            cancel_all_base: 200_000,
+            // Twelve orders needed 1.57M in all. HyperEVM's small blocks hold
+            // 3M, so a larger limit would refuse a cancel-all of fewer orders.
+            cancel_all_per_order: 200_000,
+        }
+    }
+}
+
+impl ClmmGas {
+    /// The limit of a cancel-all that burns `orders` orders.
+    pub(super) fn cancel_all(&self, orders: usize) -> u64 {
+        self.cancel_all_base
+            .saturating_add(self.cancel_all_per_order.saturating_mul(orders.max(1) as u64))
+    }
+}
 
 /// Static pool and executor parameters validated against the chain at startup.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,6 +186,7 @@ pub type FatalSweep<T> =
 pub struct ClmmExecutionVenue<T> {
     pub(super) transport: T,
     pub(super) params: ClmmPoolParams,
+    pub(super) gas: ClmmGas,
     pub(super) orders: BTreeMap<InternalOrderId, OrderState>,
     pub(super) cloid_to_id: HashMap<u64, InternalOrderId>,
     pub(super) pending: HashMap<String, PendingAction>,
@@ -167,6 +203,7 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
         Ok(Self {
             transport,
             params,
+            gas: ClmmGas::default(),
             orders: BTreeMap::new(),
             cloid_to_id: HashMap::new(),
             pending: HashMap::new(),
@@ -176,6 +213,11 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
             timings: Vec::new(),
             fatal_sweep: None,
         })
+    }
+
+    pub fn with_gas(mut self, gas: ClmmGas) -> Self {
+        self.gas = gas;
+        self
     }
 
     pub fn with_fatal_sweep(mut self, sweep: FatalSweep<T>) -> Self {
@@ -302,7 +344,7 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
         );
         let tx_hash = self
             .transport
-            .send(calldata, SWAP_GAS_LIMIT)
+            .send(calldata, self.gas.ioc)
             .map_err(|e| e.rejecting_as(RejectReason::NotSent))?;
         self.orders.insert(
             request.internal_order_id.clone(),
@@ -366,7 +408,7 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
         );
         let tx_hash = self
             .transport
-            .send(calldata, PLACE_LIMIT_GAS_LIMIT)
+            .send(calldata, self.gas.place)
             .map_err(|e| e.rejecting_as(RejectReason::NotSent))?;
         self.orders.insert(
             request.internal_order_id.clone(),
@@ -542,7 +584,7 @@ impl<T: ChainTransport> ExecutionVenue for ClmmExecutionVenue<T> {
         let calldata = encode_cancel_limit(&self.params.target, cloid);
         let tx_hash = self
             .transport
-            .send(calldata, CANCEL_LIMIT_GAS_LIMIT)
+            .send(calldata, self.gas.cancel)
             .map_err(|e| e.rejecting_as(RejectReason::NotSent))?;
         self.pending.insert(
             tx_hash,
@@ -637,7 +679,7 @@ impl<T: ChainTransport> ExecutionVenue for ClmmExecutionVenue<T> {
         );
         let tx_hash = self
             .transport
-            .send(calldata, REPLACE_LIMIT_GAS_LIMIT)
+            .send(calldata, self.gas.replace)
             .map_err(|e| e.rejecting_as(RejectReason::NotSent))?;
         self.orders.insert(
             request.submit.internal_order_id.clone(),
@@ -679,8 +721,14 @@ impl<T: ChainTransport> ExecutionVenue for ClmmExecutionVenue<T> {
             .into_iter()
             .map(|c| c.internal_order_id)
             .collect();
-        let gas = CANCEL_ALL_BASE_GAS
-            .saturating_add(CANCEL_ALL_PER_ORDER_GAS.saturating_mul(ids.len().max(1) as u64));
+        // The executor burns every order it rests, which can be more than `ids`.
+        let resting = self.orders.values().filter(|order| order.live).count()
+            + self
+                .pending
+                .values()
+                .filter(|action| matches!(action, PendingAction::PlaceLimit(_)))
+                .count();
+        let gas = self.gas.cancel_all(ids.len().max(resting));
         let calldata = encode_cancel_all(&self.params.target);
         match self.transport.send(calldata, gas) {
             Ok(tx_hash) => {

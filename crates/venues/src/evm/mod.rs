@@ -19,6 +19,7 @@ mod send_latency_bench;
 pub(crate) mod send_threads;
 pub(crate) mod signer;
 pub(crate) mod sync_send;
+pub(crate) mod trace;
 pub mod transport;
 
 use monte_execution::ExecutionError;

@@ -7,7 +7,7 @@ mod live;
 mod rpc;
 mod venue;
 
-pub use abi::{CrystalCall, CrystalMarketParams};
+pub use abi::{CrystalCall, CrystalGas, CrystalMarketParams};
 pub use events::CrystalEvent;
 pub use live::{CrystalLiveSettings, CrystalLiveVenue, spawn_crystal_live_venue};
 pub use rpc::{CrystalRpcConfig, CrystalRpcTransport};
@@ -46,12 +46,14 @@ impl CrystalExecutionVenue<CrystalRpcTransport> {
         deposited_balances: bool,
     ) -> Result<Self> {
         let router = config.router_address.clone();
+        let gas = config.gas;
         let mut transport = rpc::connect(config, &params)?;
         cancel_resting_at_startup(
             &mut rpc::RestingCloids {
                 transport: &mut transport,
                 market: &params.market_address,
                 deposited_balances,
+                gas,
                 sweep: false,
                 strict_other_markets: true,
             },
@@ -60,8 +62,9 @@ impl CrystalExecutionVenue<CrystalRpcTransport> {
         let owner = transport.address();
         let market = params.market_address.clone();
         Ok(
-            Self::new(transport, params, router, owner, deposited_balances)?.with_fatal_sweep(
-                Box::new(move |venue| {
+            Self::new(transport, params, router, owner, deposited_balances)?
+                .with_gas(gas)
+                .with_fatal_sweep(Box::new(move |venue| {
                     // Wait for in-flight sends and confirm or replace any
                     // unconfirmed nonces before reading resting orders, so an
                     // unconfirmed submit cannot mine after an empty sweep.
@@ -71,6 +74,7 @@ impl CrystalExecutionVenue<CrystalRpcTransport> {
                                 transport,
                                 market: &market,
                                 deposited_balances,
+                                gas,
                                 sweep: true,
                                 strict_other_markets: false,
                             },
@@ -78,8 +82,7 @@ impl CrystalExecutionVenue<CrystalRpcTransport> {
                             "fatal error",
                         )
                     })
-                }),
-            ),
+                })),
         )
     }
 }

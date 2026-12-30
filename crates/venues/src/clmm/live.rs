@@ -4,7 +4,7 @@
 use super::abi::{
     ClmmTarget, decode_active_order_ids, encode_active_order_ids, encode_cancel_all,
 };
-use super::venue::{ClmmExecutionVenue, ClmmPoolParams};
+use super::venue::{ClmmExecutionVenue, ClmmGas, ClmmPoolParams};
 use crate::evm::fees::FeeCaps;
 use crate::evm::hex::address_hex;
 use crate::evm::live::{LiveSettings, spawn_live_venue};
@@ -27,6 +27,7 @@ pub struct ClmmRpcConfig {
     pub private_key_hex: String,
     pub executor_address: String,
     pub fees: FeeCaps,
+    pub gas: ClmmGas,
     pub pending_timeout: Duration,
 }
 
@@ -43,6 +44,7 @@ fn pool_log_topics(target: &ClmmTarget) -> LogTopics {
 struct ClmmStartupSweep<'a> {
     transport: &'a mut RpcTransport,
     target: &'a ClmmTarget,
+    gas: ClmmGas,
     sweep: bool,
 }
 
@@ -61,7 +63,7 @@ impl RestingAtStartup for ClmmStartupSweep<'_> {
         if orders.is_empty() {
             return Ok(());
         }
-        let gas = 200_000_u64.saturating_add(300_000_u64.saturating_mul(orders.len() as u64));
+        let gas = self.gas.cancel_all(orders.len());
         let calls = vec![(encode_cancel_all(self.target), gas)];
         if self.sweep {
             self.transport.send_sweep_and_await_receipts(calls)
@@ -80,6 +82,7 @@ pub fn connect_clmm_venue(
 ) -> Result<ClmmExecutionVenue<RpcTransport>, ExecutionError> {
     params.validate()?;
     let chain_id = params.chain_id;
+    let gas = config.gas;
     let topics = pool_log_topics(&params.target);
     let pool_log_addr = address_hex(&params.target.pool_log_address());
     let mut transport = RpcTransport::connect(
@@ -99,6 +102,7 @@ pub fn connect_clmm_venue(
     let mut startup = ClmmStartupSweep {
         transport: &mut transport,
         target: &params.target,
+        gas,
         sweep: false,
     };
     let cancelled = cancel_resting_at_startup(&mut startup, venue_name)?;
@@ -110,18 +114,19 @@ pub fn connect_clmm_venue(
     }
 
     let target_for_sweep = params.target.clone();
-    let venue = ClmmExecutionVenue::new(transport, params)?.with_fatal_sweep(Box::new(
-        move |venue| {
+    let venue = ClmmExecutionVenue::new(transport, params)?
+        .with_gas(gas)
+        .with_fatal_sweep(Box::new(move |venue| {
             venue.transport_mut().sweep_after_fatal(|transport| {
                 let mut sweep = ClmmStartupSweep {
                     transport,
                     target: &target_for_sweep,
+                    gas,
                     sweep: true,
                 };
                 cancel_resting(&mut sweep, venue_name, "fatal error")
             })
-        },
-    ));
+        }));
     Ok(venue)
 }
 

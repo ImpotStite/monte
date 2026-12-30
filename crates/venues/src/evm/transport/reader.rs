@@ -16,7 +16,8 @@
 //! blocks before one a send still in flight could land in.
 
 use super::Result;
-use crate::evm::rpc::JsonRpc;
+use crate::evm::rpc::{JsonRpc, post_json_rpc_with_timeout};
+use crate::evm::trace::{TRACE_METHOD, TRACE_TIMEOUT};
 use crate::evm::transport::SendWaker;
 use monte_execution::ExecutionError;
 use serde_json::Value;
@@ -35,6 +36,17 @@ struct Answer {
     generation: u64,
     key: String,
     result: Result<Value>,
+}
+
+/// One of polling's reads, with a null result as `Value::Null`. A trace only
+/// explains a revert, so it may not hold polling up for the full RPC timeout.
+pub(super) fn rpc_read(rpc: &JsonRpc, method: &str, params: Value) -> Result<Value> {
+    let result = if method == TRACE_METHOD {
+        post_json_rpc_with_timeout(rpc.http(), rpc.url(), method, params, Some(TRACE_TIMEOUT))
+    } else {
+        rpc.nullable::<Value>(method, params)
+    };
+    Ok(result?.unwrap_or(Value::Null))
 }
 
 /// The worker's end of the reader thread, and the answers one poll has so far.
@@ -65,10 +77,7 @@ impl Reader {
                 // Ends when the transport, and with it the request sender, is
                 // dropped.
                 while let Ok(request) = request_rx.recv() {
-                    let result = rpc
-                        .nullable::<Value>(&request.method, request.params)
-                        .map(|value| value.unwrap_or(Value::Null))
-                        .map_err(ExecutionError::from);
+                    let result = rpc_read(&rpc, &request.method, request.params);
                     let answer = Answer {
                         generation: request.generation,
                         key: request.key,
@@ -136,6 +145,11 @@ impl Reader {
             }
         }
         None
+    }
+
+    /// Whether this run asked for a read that has not been answered.
+    pub(super) fn is_waiting(&self) -> bool {
+        self.waiting
     }
 
     /// Whether this run stopped to wait for an answer; clears the flag.
