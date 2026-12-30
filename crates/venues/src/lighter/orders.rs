@@ -426,10 +426,21 @@ impl LighterOrders {
     pub(crate) fn nonce_unknown(&self, key: usize) -> bool {
         self.keys[key].next_nonce.is_none()
     }
+    /// Whether queued requests are waiting for `key`'s nonce to be read again.
     pub(crate) fn refresh_needed(&self, key: usize) -> bool {
         self.nonce_unknown(key)
             && self.has_queued_for(key)
             && self.flight_count(key) == 0
+    }
+    /// Whether to read `key`'s nonce before anything is queued, so the next
+    /// order does not wait for it. Not while a transaction sent on the key has
+    /// yet to execute, including a recovery cancel: it may still use its
+    /// nonce or be dropped.
+    pub(crate) fn early_refresh_needed(&self, key: usize) -> bool {
+        self.nonce_unknown(key)
+            && self.flight_count(key) == 0
+            && !self.executing.values().any(|(sent_on, _)| *sent_on == key)
+            && !self.sweep_pending(key)
     }
     /// Queue `request`, or say why it cannot be sent.
     pub(crate) fn submit(

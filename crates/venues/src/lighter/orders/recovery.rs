@@ -66,6 +66,9 @@ pub(super) struct SweepEvidence {
 enum SweepState {
     Accepted,
     Unknown,
+    // Sent at startup, and the book was empty afterwards. A late drop still
+    // invalidates the nonce.
+    Presumed,
     // Refused or already resolved. Keep the hash for late evidence.
     Done,
 }
@@ -94,6 +97,27 @@ impl LighterOrders {
                 };
             }
         }
+    }
+
+    /// Startup cancels run before `account_tx` is subscribed, so their
+    /// outcomes may never arrive. Once the book is empty, stop waiting for them.
+    pub(in crate::lighter) fn presume_sweeps_resolved(&mut self) {
+        for sweep in self.sweeps.values_mut() {
+            if sweep.state != SweepState::Done {
+                sweep.state = SweepState::Presumed;
+            }
+        }
+    }
+
+    /// Whether a recovery cancel sent on `key` has yet to resolve. One that
+    /// never does stays until the next recovery clears `sweeps`.
+    pub(super) fn sweep_pending(&self, key: usize) -> bool {
+        self.sweeps
+            .values()
+            .any(|sweep| {
+                sweep.key_nonce.0 == key
+                    && matches!(sweep.state, SweepState::Accepted | SweepState::Unknown)
+            })
     }
 
     // A drop leaves the nonce unused. Invalidate it only once, even if
