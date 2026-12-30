@@ -39,6 +39,7 @@ Related docs:
 - [Advanced Options](#advanced-options)
   - [Proposed Blocks](#proposed-blocks)
   - [Per-Feed Overrides And Custom Feeds](#per-feed-overrides-and-custom-feeds)
+  - [Reading a Recorder Directly](#reading-a-recorder-directly)
   - [Venues](#venues)
   - [Busy Polling And CPU Pinning](#busy-polling-and-cpu-pinning)
 - [Outputs & Logging](#outputs--logging)
@@ -620,6 +621,8 @@ for the full field reference and JSON recipes).
   derived subjects for the run without changing `seeding_mode`,
   `trades_lead_the_book`, `caps_book_depth`, `stale_age_seconds`, or
   `max_feed_silence_seconds`.
+  It can't name a feed that has a `direct_socket`
+  (see [Reading a Recorder Directly](#reading-a-recorder-directly)).
 
 **Multi-channel wildcard rule:**
 
@@ -712,6 +715,53 @@ Spot SBE `@bestBidAsk`) and arbitrates real-time BBO directly onto the
 needed for standard Binance deployments (see
 [Binance Market Data](../venues/market-data/binance.md)).
 
+### Reading a Recorder Directly
+
+A recorder's messages normally reach a strategy through the NATS server, which
+adds a hop. When both run on one host, the strategy can instead read them from
+the recorder's shared memory. It is off by default, and set per feed, so a
+strategy can read its busiest feed directly and the rest through NATS.
+
+1. Turn on the recorder's
+   [direct socket](recorder-setup/README.md#direct-socket).
+2. Name that socket in the strategy's `runtime.json`:
+
+   ```json
+   "feed_overrides": {
+     "BINANCE.BTCUSDTP": {"direct_socket": "/run/monte-md-binance-perp/md.sock"}
+   }
+   ```
+
+3. Run the strategy as the user the recorder runs as, and restart it.
+
+At startup it logs `reading market data directly from <path>`, and the status
+line counts these messages under `direct_delivery_*`, apart from `delivery_*`
+for NATS.
+
+What to expect:
+
+- **A recorder restart cancels the strategy's orders.** It keeps running,
+  reconnects, and quotes again once the feed has a new book, which can take up
+  to a minute. Through NATS, the same restart leaves orders resting. See
+  [Feeds read straight from a recorder](../architecture/feed-validity.md#feeds-read-straight-from-a-recorder).
+  This also applies to a feed with `requires_book: false`.
+- **Falling too far behind shuts the strategy down.** Once it has a whole buffer
+  of unread messages (16 MiB by default), it cancels its orders and exits, and
+  stays down until someone restarts it.
+- **It never falls back to NATS.** While the socket can't be reached, the feed
+  stays invalid, the strategy doesn't quote, and it logs `cannot read market
+  data directly from <path>` with the reason, then again every minute. It can
+  start before the recorder.
+- **A market the recorder doesn't record** can't be told from a quiet one, so a
+  feed that has sent nothing 90 seconds after connecting is logged as an error.
+- **One path per feed.** `--subject` patterns that would also deliver the feed
+  through NATS are refused at startup, because every message would be applied
+  twice.
+- **NATS still matters.** Other feeds, strategy status, and control commands use
+  it, and losing it still stops a strategy that reads any feed through it.
+- **Modes:** `--live` and `--live-sim` support this. `--shadow-live` refuses a
+  config that sets it, so try it with `--live-sim` first.
+
 ### Venues
 
 Each venue differs in order entry, funding, startup checks, modify support, and
@@ -723,7 +773,7 @@ comparison table and per-venue setup.
 Off by default. Both shadow and live modes accept two flags that trade a
 dedicated CPU core for lower wakeup latency:
 
-- `--busy-poll`: spins on the NATS socket instead of sleeping in the kernel
+- `--busy-poll`: spins on its market data instead of sleeping in the kernel
   (consumes 100% of one core continuously).
 - `--pin-cpu N`: pins the live loop thread to CPU `N` after startup (earlier
   helper threads keep the unit's CPUs; threads spawned later inherit the pin).

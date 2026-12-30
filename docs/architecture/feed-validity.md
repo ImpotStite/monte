@@ -439,6 +439,60 @@ What counts:
   connection, anyone with publish access can forge a new session and
   replace a book.
 
+#### Feeds read straight from a recorder
+
+A feed with a
+[`direct_socket`](../operations/live-strategies.md#reading-a-recorder-directly)
+skips NATS. Publisher sequence gaps are handled as above. Two more events mean
+messages were lost, without saying how many. Both cancel every open order:
+
+- **The strategy fell too far behind:** the recorder overwrote messages it had
+  not read. The strategy shuts down, because the cause is its own and could
+  repeat. A strategy that falls too far behind NATS is disconnected and stops
+  too.
+- **The recorder's connection closed,** usually because it restarted. The
+  strategy keeps running and waits, because many strategies may read one
+  recorder and it is usually back in seconds.
+
+While it waits, the feed is marked gapped (action trigger `feed_gap`) and its
+book and scalars are discarded. The mark holds the whole strategy, even one with
+[`requires_book: false`](#a-book-the-strategy-does-not-need) for that feed. That
+setting is for a market that may really be empty, and here only the strategy's
+copy of the book is. The mark clears once the book is known again, which takes
+one of:
+
+- a whole book with levels, from the venue or the recorder;
+- a whole book without levels that the recorder marks as the market's real
+  state. Recorders of on-chain venues send these, and Kalshi's does. Any other
+  empty book doesn't count, because recorders also send one when they lose
+  their own;
+- enough level updates to seed the feed by its venue's usual rule.
+
+Two kinds of feed have no book to wait for. A feed with only scalars waits for a
+new value. A feed that never showed a book waits for any message. There is no
+10-second hold in any case.
+
+If a feed has been receiving again for two minutes and is still held, the
+strategy logs an error. This happens when an off-chain market is really empty,
+because its recorder can't say so. Restart the strategy to quote there: it then
+accepts any empty book, as at every startup.
+
+A signal that reads a scalar stays invalid until the recorder sends that scalar
+again, which can take a while for one sent only when it changes.
+
+For example, a Binance feed waits for its recorder's next whole book, at most a
+minute away. A Coinbase recorder only gets a whole book when it subscribes. If
+the strategy is not reading by then, the feed counts as seeded after 30 level
+updates and lacks the levels that have not changed since. Starting a strategy
+beside a running Coinbase recorder has the same effect.
+
+With `"seeding_mode": "immediate"`, the first level update makes the feed valid
+with only that level in its book. The next whole book, from the venue or the
+recorder, then fills in the rest.
+
+Through NATS, a recorder restart leaves orders resting, because the strategy
+never stops listening and misses nothing the new run sends.
+
 ## A book the strategy does not need
 
 Some books a strategy can quote without:

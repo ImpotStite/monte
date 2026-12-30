@@ -10,6 +10,8 @@ use std::panic::{self, AssertUnwindSafe};
 #[path = "backlog_recovery.rs"]
 mod backlog_recovery;
 use backlog_recovery::BacklogRecovery;
+#[path = "direct_loss.rs"]
+mod direct_loss;
 
 /// Maximum delay before a due timed event preempts pending feed packets on
 /// venues that opt in (such as `--live-sim`).
@@ -104,7 +106,7 @@ pub(super) fn run_live<V: LiveVenue>(
 ) -> Result<String, CliError> {
     install_shutdown_signal_handlers();
     let sink = open_post_trade_sink(config, &output)?;
-    let subjects = shadow_subjects(config, &settings.subjects)?;
+    let subjects = live_subjects(config, &settings.subjects)?;
     let mut runtime = build(sink)?;
     runtime.apply_initial_mode(settings.initial_strategy_mode);
 
@@ -113,7 +115,7 @@ pub(super) fn run_live<V: LiveVenue>(
             "live runtime assembled: {} venue={} subjects={}",
             config_path.to_string_lossy(),
             runtime.runner.venue.venue_label(),
-            subjects.join(",")
+            subjects.describe()
         ));
     }
 
@@ -127,9 +129,12 @@ pub(super) fn run_live<V: LiveVenue>(
         "live venue={} connecting to {} subscribed to {}",
         runtime.runner.venue.venue_label(),
         settings.nats_label,
-        subjects.join(",")
+        subjects.describe()
     );
-    let mut client = NatsClient::connect(&settings.nats_addr, "monte-live-bot", &subjects)
+    // With every feed read from its recorder there is nothing to subscribe to.
+    let mut client = (!subjects.nats.is_empty())
+        .then(|| NatsClient::connect(&settings.nats_addr, "monte-live-bot", &subjects.nats))
+        .transpose()
         .map_err(|error| CliError::Live(format!("{error:#}")))?;
     // Venue threads wake the loop when they queue an ack, fill, or failure, so
     // it need not wait for the next market data message to take it.
@@ -146,7 +151,13 @@ pub(super) fn run_live<V: LiveVenue>(
         &output,
         runtime.runner.venue.starts_wallet_monitors(),
     )?;
-    drive_live(&mut runtime, &mut client, &comms, &settings, &startup_line)
+    if let (Some(client), true) = (&mut client, subjects.direct.is_empty()) {
+        return drive_live(&mut runtime, client, &comms, &settings, &startup_line);
+    }
+    let reader_name = strategy_control::strategy_name(&strategy_id_for_config(config)?);
+    let mut feed = DirectFeed::start(client, subjects.direct, &reader_name)
+        .map_err(|error| CliError::Live(format!("{error:#}")))?;
+    drive_live(&mut runtime, &mut feed, &comms, &settings, &startup_line)
 }
 
 pub(super) trait LiveFeed {
@@ -278,8 +289,26 @@ fn live_loop<V: LiveVenue>(
         }
         let timeout = live_poll_timeout(runtime.next_wakeup_ns(), now);
         stats.busy.finish(&mut stats.busy_timings);
-        let message = match feed.next_message(timeout, settings.busy_poll) {
-            Ok(LiveRead::Message(message)) => message,
+        let (message, direct) = match feed.next_message(timeout, settings.busy_poll) {
+            Ok(LiveRead::Message(message)) => (message, false),
+            Ok(LiveRead::DirectMessage(message)) => (message, true),
+            Ok(LiveRead::Direct(event)) => {
+                stats.busy.begin(
+                    Instant::now(),
+                    envelope_timing::BusyCause::DirectConnection,
+                    &mut stats.busy_timings,
+                );
+                let cycles = match runtime.on_direct_event(event, now_timestamp_ns()) {
+                    Ok(cycles) => cycles,
+                    Err(error) => {
+                        return Err(stop_after_error(runtime, stats, "market_data_error", error));
+                    }
+                };
+                if let Some(summary) = after_strategy_cycles(runtime, comms, stats, &cycles)? {
+                    return Ok(summary);
+                }
+                continue;
+            }
             Ok(LiveRead::VenueWoke) => {
                 stats.busy.begin(
                     Instant::now(),
@@ -339,9 +368,12 @@ fn live_loop<V: LiveVenue>(
                     consecutive_bad_envelopes = 0;
                 } else {
                     stats.record_meta(&envelope.meta);
-                    stats
-                        .delivery_timings
-                        .record_delivery(envelope.meta.published_ts_ns, packet_receive_ts);
+                    if direct {
+                        &mut stats.direct_delivery_timings
+                    } else {
+                        &mut stats.delivery_timings
+                    }
+                    .record_delivery(envelope.meta.published_ts_ns, packet_receive_ts);
                     stats.packets += u64::from(envelope.packet.is_some());
                     // Every envelope goes to the runtime, with or without a
                     // packet: one that normalizes to nothing still accounts for
@@ -899,6 +931,16 @@ impl<V: LiveVenue> LiveRuntime<V> {
                 now_ns,
             );
         }
+        for instrument in self.feed_sequences.overdue_restarts(now_ns) {
+            self.report_direct_problem(
+                format!(
+                    "feed {instrument} has been receiving for two minutes since its recorder \
+                     was lost, without its whole book or a new value; holding until then. If \
+                     its market is empty, restart the strategy"
+                ),
+                now_ns,
+            );
+        }
         !released.is_empty()
     }
 
@@ -1084,6 +1126,9 @@ impl<V: LiveVenue> LiveRuntime<V> {
             );
         }
         if let Some(packet) = packet {
+            let instrument = packet.instrument().clone();
+            let recovered =
+                (self.feed_sequences).recover_from(&mut self.runner.engine.market_data, &packet);
             // Health checks may retain a recorder image after a gap, a
             // restart or an age change. Never apply the preview to the book.
             let packet = if let Some(payload) = deferred {
@@ -1109,6 +1154,19 @@ impl<V: LiveVenue> LiveRuntime<V> {
             cycles.extend(handler.cycles);
             self.record_order_event_cycles(&order_event_cycles);
             self.packet_order_event_cycles.extend(order_event_cycles);
+            let recovered = recovered.or_else(|| {
+                (self.feed_sequences)
+                    .recover_seeded(&mut self.runner.engine.market_data, &instrument)
+            });
+            if let Some(hold) = recovered {
+                report_feed_hold(
+                    &hold,
+                    "live",
+                    &mut self.strategy_log,
+                    &mut self.status_dirty,
+                    now,
+                );
+            }
         } else if fresh_again {
             // The recorder snapshot that made its feed fresh again is not
             // applied, so no cycle priced against the feed: owe one, as a

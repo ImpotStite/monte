@@ -183,6 +183,7 @@ Each key is an instrument, which must be one of the Strategy's feeds:
 | --- | --- | --- |
 | `channel` | `default`, or `proposed` with `onchain_blocks` | Replaces the last part of the subject, such as `"bbo"`. Lowercase letters, digits and `_`, not starting or ending with `_`. |
 | `subject` | Built from the instrument | Replaces the whole subject. No spaces or wildcards. Can't be combined with `channel`. |
+| `direct_socket` | Read through NATS | Absolute path of a recorder's socket on this host, to read the feed straight from that recorder. Not supported by `--shadow-live`. See [Reading a Recorder Directly](../operations/live-strategies.md#reading-a-recorder-directly). |
 | `stale_age_seconds` | `30` | How old arriving data may be before the feed is marked stale. |
 | `max_feed_silence_seconds` | The strategy config's value, else see below | How long the feed may send nothing before it is marked stale. Takes precedence over [`feed_settings`](#feed-settings). |
 | `seeding_mode`, `trades_lead_the_book`, `caps_book_depth` | The strategy config's value | As in [`feed_settings`](#feed-settings), and takes precedence over it. `"seeding_mode": "default"` goes back to the venue's rule. |

@@ -93,6 +93,16 @@ impl BestEffortNatsPublisher {
         }
     }
 
+    /// Serve direct readers at `path` and nothing else, for a test or a tool
+    /// that needs a recorder's side of the direct socket without NATS.
+    pub fn direct_only(path: &Path) -> anyhow::Result<Self> {
+        let sizes = direct::RingSizes::from_settings(None, None)?;
+        Ok(Self {
+            inner: None,
+            direct: Some(direct::DirectPublisher::shared(path, sizes)?),
+        })
+    }
+
     pub fn disabled() -> Self {
         Self {
             inner: None,

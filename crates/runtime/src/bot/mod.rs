@@ -61,6 +61,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod direct_feed;
 mod envelope_timing;
 mod feed_overrides;
 mod feed_silence;
@@ -81,6 +82,7 @@ use feed_silence::{
 };
 #[cfg(test)]
 use kuru_live::KuruLiveSafetyVenue;
+use direct_feed::{DirectEvent, DirectFeed, live_subjects};
 use live::run_live;
 #[cfg(test)]
 use live::{CancelRejectPolicy, live_error_after_shutdown_result};
@@ -576,6 +578,10 @@ const MESSAGE_START_WAIT: Duration = Duration::from_millis(1);
 #[derive(Debug)]
 enum LiveRead {
     Message(NatsMessage),
+    /// A message read straight from its recorder.
+    DirectMessage(NatsMessage),
+    /// A direct connection came, went, or lost messages.
+    Direct(DirectEvent),
     /// A venue thread queued something for the loop (see `live_wake`).
     VenueWoke,
     /// `timeout` passed with neither.
@@ -1633,28 +1639,15 @@ fn shadow_subjects(
     config: &RuntimeConfig,
     configured_subjects: &[String],
 ) -> Result<Vec<String>, CliError> {
-    let mut instruments = Vec::with_capacity(config.strategy.feeds.len());
-    for feed in &config.strategy.feeds {
-        let Some(instrument) = feed.params.get("instrument").and_then(Value::as_str) else {
-            if configured_subjects.is_empty() {
-                return Err(CliError::Shadow(
-                    "strategy feed is missing string instrument".to_owned(),
-                ));
-            }
-            continue;
-        };
-        instruments.push(InstrumentId::from(instrument));
+    let subjects = live_subjects(config, configured_subjects)?;
+    if !subjects.direct.is_empty() {
+        return Err(CliError::Shadow(
+            "--shadow-live reads market data only through NATS; drop direct_socket from \
+             feed_overrides, or use --live-sim, which reads it"
+                .to_owned(),
+        ));
     }
-    crate::live_feed_health::resolve_subjects(
-        &instruments,
-        config.onchain_blocks,
-        &feed_overrides::subject_overrides(config),
-        configured_subjects,
-        crate::live_feed_health::SubjectCheckPolicy::bot(),
-        "shadow-live requires at least one strategy feed or --subject",
-    )
-    .map(|resolved| resolved.subscribe)
-    .map_err(CliError::Shadow)
+    Ok(subjects.nats)
 }
 
 #[derive(Default)]
@@ -1675,7 +1668,9 @@ struct ShadowLiveStats {
     /// Time from each envelope's publish to reading it, since the last
     /// status line.
     delivery_timings: envelope_timing::EnvelopeTimings,
-    /// Each stretch between NATS reads, since the last status line.
+    /// The same for envelopes read straight from their recorders.
+    direct_delivery_timings: envelope_timing::EnvelopeTimings,
+    /// Each stretch between reads, since the last status line.
     busy_timings: envelope_timing::EnvelopeTimings,
     /// The stretch between reads the loop is in now.
     busy: envelope_timing::BusyStretch,
@@ -1726,7 +1721,7 @@ impl ShadowLiveStats {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "shadow-live messages={} packets={} heartbeats={} bad_envelopes={} market_cycles={} order_event_cycles={} order_requests={} action_records={} fills={} post_trade_enqueued={} post_trade_dropped_full={} post_trade_dropped_disconnected={} post_trade_write_errors={} {} {} {} last_event_ts=[{}]",
+            "shadow-live messages={} packets={} heartbeats={} bad_envelopes={} market_cycles={} order_event_cycles={} order_requests={} action_records={} fills={} post_trade_enqueued={} post_trade_dropped_full={} post_trade_dropped_disconnected={} post_trade_write_errors={} {} {} {} {} last_event_ts=[{}]",
             self.messages,
             self.packets,
             self.heartbeats,
@@ -1741,7 +1736,8 @@ impl ShadowLiveStats {
             post_trade.dropped_disconnected,
             post_trade.write_errors,
             self.envelope_timings.take_status_fields(),
-            self.delivery_timings.take_delivery_fields(),
+            self.delivery_timings.take_delivery_fields("delivery"),
+            self.direct_delivery_timings.take_delivery_fields("direct_delivery"),
             self.busy_timings.take_busy_fields(),
             feeds
         )

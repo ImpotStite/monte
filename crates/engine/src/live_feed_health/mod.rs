@@ -494,6 +494,11 @@ impl FeedSequences {
         }
     }
 
+    /// Whether a skipped sequence still holds `instrument`.
+    pub fn holds_for_gap(&self, instrument: &InstrumentId) -> bool {
+        (self.feeds.get(instrument)).is_some_and(|tracked| tracked.hold_until_ns.is_some())
+    }
+
     /// Forget sequence history for `instrument` so the next envelope starts a
     /// fresh sequence baseline (used on deliberate backlog resynchronization).
     pub fn reset_instrument(&mut self, instrument: &InstrumentId) {

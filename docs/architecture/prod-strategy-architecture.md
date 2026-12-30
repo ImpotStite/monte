@@ -602,22 +602,25 @@ outstanding restrictions before starting a new session.
 - An envelope that takes longer than the gap to the next one makes the next
   wait in the socket, so a high `envelope_max_us` or `envelopes_over_10ms`
   shows where a backlog comes from.
-- Busy time covers every stretch the loop spends between NATS reads: from
+- Busy time covers every stretch the loop spends between reads: from
   a read returning, with a message or on a timeout, until the next read
   starts. Beyond the envelope's own time it holds the status line, control
   commands, venue events and the strategy cycles their fills set off, and
   clock events, all of which keep the next message waiting. Reported as
   `busy_timed`, `busy_p50_us`, `busy_p90_us`, `busy_p99_us`, `busy_max_us`,
   `busy_max_cause`, `busy_over_1ms`, and `busy_over_10ms`. The cause is the
-  envelope's instrument, `heartbeat`, `bad_envelope`, `timeout`, or `venue`
-  (the wait ended for a venue event), with `+clock` when a clock event ran in
+  envelope's instrument, `heartbeat`, `bad_envelope`, `timeout`, `venue`
+  (the wait ended for a venue event), or `direct_connection` (a connection to a
+  recorder came, went, or lost messages), with `+clock` when a clock event ran in
   the stretch.
 - Delivery, from the recorder's publish (the envelope's `published_ts_ns`)
   to the loop's read, is reported the same way: `delivery_timed`,
   `delivery_p50_us`, `delivery_p90_us`, `delivery_p99_us`, and
   `delivery_max_us`. It covers the NATS hop, the loop waking, and any wait
   behind the envelope before. It compares wall clocks, so it holds only when
-  the recorder runs on the strategy's host.
+  the recorder runs on the strategy's host. Feeds
+  [read straight from a recorder](../operations/live-strategies.md#reading-a-recorder-directly)
+  are counted apart, under the same names starting with `direct_delivery_`.
 - The per-order times behind these, from the venue's update to the applied
   response:
   [Latency Timestamps](../core-workflow/post-trade-analysis.md#latency-timestamps).

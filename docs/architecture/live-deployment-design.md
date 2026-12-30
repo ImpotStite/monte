@@ -107,9 +107,9 @@ flowchart LR
   that comes while NATS is disconnected, is dropped. A slow or unavailable
   NATS server can lose the live copy; recording continues.
 - A recorder can also serve its envelopes to processes on the same host
-  through shared memory, without NATS in between. Strategies don't read it yet.
-  See
-  [Direct Socket](../operations/recorder-setup/README.md#direct-socket).
+  through shared memory, without NATS in between. A strategy chooses this per
+  feed. See
+  [Reading a Recorder Directly](../operations/live-strategies.md#reading-a-recorder-directly).
 - Recorders can queue Avro appends on background threads before publication,
   so a successful live publish does not confirm a durable disk write.
   Rotation and clean shutdown wait for pending archive work.

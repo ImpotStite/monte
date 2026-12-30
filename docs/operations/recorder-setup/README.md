@@ -280,8 +280,9 @@ for systemd slice setup and core selection).
 
 ## Direct Socket
 
-Off by default, and **no strategy can read it yet**: `monte_bot` still reads
-the live stream only from NATS.
+Off by default. It takes a setting on the recorder, below, and one on each
+strategy that should read it:
+[Reading a Recorder Directly](../live-strategies.md#reading-a-recorder-directly).
 
 A recorder's messages normally reach a strategy through the NATS server, a
 separate process that adds a hop and copies each message to every subscriber.
@@ -305,7 +306,9 @@ instead.
   every strategy that reads it. Direct readers get theirs first.
 - **Access:** only the user the recorder runs as (`monte`) can open the socket
   and the shared memory. There are no passwords, so NATS permissions don't
-  apply.
+  apply. If you choose the path yourself, use a directory only the recorder's
+  user can write to, not `/tmp`: anyone who can put a socket there first can
+  send a strategy false prices.
 - **Subscribing:** a reader names each subject it wants, such as
   `md.binance.btcusdtp.default`. Wildcards are refused.
 - **Memory:** each subject someone reads takes 16 MiB under `/run`, however
@@ -316,9 +319,10 @@ instead.
   where a quarter is more than that. Names aren't checked: a misspelled subject
   takes as much, and never delivers anything.
 - **A slow reader** never holds up recording, NATS, or other readers. Once it is
-  a whole buffer (16 MiB by default) behind on a subject, it is told that it lost messages and continues
-  from the newest.
-- **A recorder restart** disconnects its readers, which have to connect again.
+  a whole buffer (16 MiB by default) behind on a subject, it is told that it
+  lost messages. A strategy then cancels its orders and shuts down.
+- **A recorder restart** disconnects its readers. A strategy cancels its open
+  orders, reconnects by itself, and quotes again once it has a new book.
 - **Upgrades:** the recorder and its readers must come from builds with the
   same protocol version. A mismatch is refused when the reader connects.
 - **Verification:** the recorder logs `serving direct market data at <path>` at
@@ -357,7 +361,7 @@ size:
   restart. Strategies need no change: they
   read the size from the buffer itself.
 - **The cost of a smaller one:** a strategy that stalls loses messages sooner,
-  and then cancels its orders and waits for a new book. A message over half the
+  and then cancels its orders and shuts down. A message over half the
   buffer never reaches direct readers. The recorder logs it as `too long for
   direct readers`, so check that log after lowering it. Whole-book messages are
   the largest: up to about 1 MB on most venues, but about 2 MB for Coinbase's
