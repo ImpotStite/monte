@@ -58,7 +58,7 @@ Before opening a pull request, run **both** the Rust and Python test suites, reg
 
 ```sh
 cargo test --workspace
-python -m unittest discover -s tests
+scripts/test_python.sh
 ```
 
 Why both? The Python signal sampling and strategy simulation tests compile and run the Rust `recorder` and `signal_sampling` binaries, so a Rust-only change can break Python fixture tests.

@@ -63,7 +63,9 @@
 - Before opening a PR, run the full Rust and Python suites sequentially (never
   in parallel), whatever the change touches:
   `cargo test --workspace` first, then
-  `PYTHONPATH=src python3 -m unittest discover -s tests`.
+  `scripts/test_python.sh`. It builds the Rust binaries the tests use once, then
+  runs the tests on every core if `pytest-xdist` is installed; otherwise it
+  prints how to install it. Pass test files to run only those.
   The Python signal replay tests build and run the recorder and
   `signal_sampling` binaries, so a Rust-only change can break them, and
   running both suites concurrently contends on Cargo's `target/` lock (and on

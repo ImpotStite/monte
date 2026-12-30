@@ -39,18 +39,27 @@ Run both before opening a PR, whatever the change touches:
 
 ```bash
 cargo test --workspace
-PYTHONPATH=src python3 -m unittest discover -s tests
+scripts/test_python.sh
 ```
 
 - The Python suite needs Python 3.10 or newer; use `python3.12` where
-  `python3` is older. It needs only the standard library; with pandas
-  installed, one DataFrame test also runs.
-- Python signal sampling and simulation tests run `cargo build` and the Rust
-  binaries themselves, so a Rust-only change can break them.
+  `python3` is older. A few tests also need numpy and pandas, and fail without
+  them.
+- Python signal sampling and simulation tests run the Rust binaries, so a
+  Rust-only change can break them. `scripts/test_python.sh` builds those
+  binaries once, then runs the tests. Running `unittest` directly also works,
+  but takes about twice as long: each test then calls `cargo` itself.
+- To install numpy and pandas, along with the `pytest` and `pytest-xdist`
+  packages that run tests on every core, use
+  `python3 -m venv .venv && .venv/bin/python -m pip install -r requirements-ci.txt`.
+  The script finds `.venv` itself. Without `pytest-xdist` it runs one test at a
+  time.
+- To run only some tests, pass their files:
+  `scripts/test_python.sh tests/test_strategy_simulation.py`.
 - CI (`.github/workflows/tests.yml`) runs both suites on every PR and on
   pushes to `main`, as parallel jobs: Rust with
   `cargo nextest run --workspace --locked`, Python on 3.12 with
-  `pytest -n auto`.
+  `scripts/test_python.sh`.
   It downloads no data: every input is checked in.
 - Rust tests that call live venue APIs or a chain are `#[ignore]`d. Run one
   with `cargo test -p <crate> -- --ignored <test path>`.
@@ -64,7 +73,7 @@ Narrower runs while iterating:
 | Actor, Strategy, or Simulator logic | `PYTHONPATH=src python3 -m unittest tests.test_strategy_simulation` |
 | Live bot fault handling, startup, or shutdown | Run a focused [deterministic simulation test](../architecture/deterministic-simulation-testing.md#test-a-change-locally) for the affected path. |
 | Docs only (`*.md`) | `python3 scripts/docs/check_links.py` and `npm --prefix apps/docs run build` |
-| **Before opening any code PR** | `cargo test --workspace` **and** `PYTHONPATH=src python3 -m unittest discover -s tests` |
+| **Before opening any code PR** | `cargo test --workspace` **and** `scripts/test_python.sh` |
 
 More single-test commands are in
 [CLI Commands](../reference/cli-commands.md#fixture-checks).

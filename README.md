@@ -135,7 +135,7 @@ Run the Rust workspace tests and Python replay/simulation fixture tests:
 
 ```sh
 cargo test --workspace
-PYTHONPATH=src python3 -m unittest discover -s tests
+scripts/test_python.sh
 ```
 
 > **Tip:** For research runs over large real datasets, set `MONTE_CARGO_PROFILE=release` so the Python wrappers build and run release binaries (5–7× faster, identical output). Leave it unset for test runs.
