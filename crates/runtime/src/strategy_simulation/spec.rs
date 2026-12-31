@@ -1,5 +1,6 @@
 use super::gas::{Gas, GasSpec, resolve_gas};
 use super::holder_rewards::HolderRewardSpecs;
+use super::order_quota::{OrderQuotaSpecs, check_order_quota};
 use super::maker_rewards::{MakerRewards, MakerRewardsSpec};
 use super::settlement::{DEFAULT_YIELD_FEE_RATE, Schedule, add_funding, add_yield};
 use monte_config::{StrategyConfig, ValidationRegistry};
@@ -83,6 +84,9 @@ struct RawSimulationSpec {
     /// entry; an instrument not listed pays none (`crate::gas`).
     #[serde(default)]
     gas: BTreeMap<InstrumentId, GasSpec>,
+    /// What each listed venue charges for orders beyond the quota trading earns.
+    #[serde(default)]
+    order_quota: OrderQuotaSpecs,
     #[serde(default)]
     simulator: Option<SimulatorSpec>,
     #[serde(default)]
@@ -147,6 +151,7 @@ pub(crate) struct SimulationSpec {
     pub(crate) fees: BTreeMap<InstrumentId, SimulatedFees>,
     /// The gas each listed instrument's sends pay.
     pub(crate) gas: BTreeMap<InstrumentId, Gas>,
+    pub(crate) order_quota: OrderQuotaSpecs,
 }
 
 /// A spec's fee override for one instrument. A side it leaves out keeps the
@@ -201,6 +206,7 @@ impl SimulationSpec {
             include_funding: raw.include_funding,
             include_yield: raw.include_yield,
             holder_rewards: raw.holder_rewards,
+            order_quota: raw.order_quota,
             settlements: Schedule::new(),
             maker_rewards: None,
             include_markouts: raw.include_markouts,
@@ -292,6 +298,7 @@ impl SimulationSpec {
         if let Some(id) = (spec.holder_rewards.keys()).find(|id| !exposed.contains(id)) {
             bail!("holder_rewards.{id} is neither simulated nor held at the start");
         }
+        check_order_quota(&spec.order_quota, &simulated)?;
         let mut settlements = Schedule::new();
         if raw.include_funding {
             let root = raw

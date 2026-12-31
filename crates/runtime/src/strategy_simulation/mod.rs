@@ -15,6 +15,7 @@ mod idle_cases;
 mod lookahead;
 mod maker_rewards;
 mod order_instruments;
+mod order_quota;
 mod output;
 mod profile;
 mod records;

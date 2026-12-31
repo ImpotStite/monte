@@ -1,3 +1,4 @@
+mod activity;
 mod level_queue;
 pub(crate) mod level_queue_probe;
 mod level_venue;
@@ -37,6 +38,7 @@ use monte_execution::{
 use monte_feed::{
     BookOrder, FeedBookLevel, OrderBookUpdate, TradeUpdate, remove_orders_crossed_by,
 };
+pub use activity::{VenueActivity, VenueActivityKind};
 pub(crate) use level_queue::LevelQueuePosition;
 use level_queue::{LevelBook, LevelFeed, QueueModel};
 pub use maker_rewards::{QualifyingOrders, RewardRanges, RewardSample};
@@ -239,6 +241,8 @@ pub struct OrderBookExchangeSimulator {
     simulated_only_real_orders: BTreeSet<OrderId>,
     events: VecDeque<QueuedOrderEvent>,
     retain_logs: bool,
+    /// `None` unless asked for.
+    activity: Option<activity::ActivityLog>,
     submitted_order_count: usize,
     fill_count: usize,
     book_cross_fills: BookCrossFills,
@@ -311,6 +315,7 @@ impl OrderBookExchangeSimulator {
             simulated_only_real_orders: BTreeSet::new(),
             events: VecDeque::new(),
             retain_logs: true,
+            activity: None,
             submitted_order_count: 0,
             fill_count: 0,
             book_cross_fills: BookCrossFills::default(),
@@ -511,6 +516,7 @@ impl OrderBookExchangeSimulator {
             immediate_or_cancel,
             post_only,
         });
+        self.record_request(visible_timestamp, VenueActivityKind::Order);
         Ok(exchange_order)
     }
 
@@ -581,6 +587,7 @@ impl OrderBookExchangeSimulator {
                 None,
             );
         }
+        self.record_request(visible_timestamp, VenueActivityKind::Cancel);
         Ok(request)
     }
 
@@ -673,6 +680,7 @@ impl OrderBookExchangeSimulator {
         } else {
             self.reject_replace_with_gone_parent(timestamp, &replace, None);
         }
+        self.record_request(visible_timestamp, VenueActivityKind::Order);
         Ok(request)
     }
 
@@ -827,7 +835,8 @@ impl OrderBookExchangeSimulator {
     }
 
     /// Restamp events with when the strategy receives them.
-    fn mark_received(&self, events: &mut [OrderEvent]) {
+    fn mark_received(&mut self, events: &mut [OrderEvent]) {
+        self.record_fills(events);
         for event in events {
             let stamped = event.timestamp();
             let received = self.response_arrival(stamped);

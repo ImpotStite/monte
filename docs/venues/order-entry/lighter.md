@@ -78,9 +78,14 @@ that trading earns back.
 - **What is free:** a single `CancelOrder`, and one `sendTx` every 15 s.
 - **Starting amount:** 1,000 for a new account, shared across sub-accounts under the
   same L1 address.
-- **Earning more:** fills earn 1 per $1 traded on most markets, or 1 per $2 on
-  BTC, ETH, SOL and other majors, up to 15M.
+- **Earning more:** fills earn 1 per $2 traded, or 1 per $1 on the
+  [markets Lighter lists](https://docs.lighter.xyz/developers/reference/volume-quota#markets-earning-at-1-usd-per-quota),
+  up to 15M.
 - **Buying more:** `POST /api/v1/buyVolumeQuota` at 0.0005 USDC each, up to 30M.
+- **In a backtest:** to see this cost, set
+  [`order_quota`](../../reference/config-schema.md#order-quota) to
+  `{"LIGHTER": {"earned_per_quote": 0.5, "price_quote": 0.0005, "free_every_s": 15}}`.
+  Give the markets that earn 1 per $1 a rate of `1` in `earned_per_quote_by_instrument`.
 
 ### Size checks
 

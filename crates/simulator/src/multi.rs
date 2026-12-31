@@ -161,6 +161,23 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         }
     }
 
+    /// Keep each instrument's [`crate::VenueActivity`].
+    pub fn with_activity(mut self) -> Self {
+        let next_sequence = Arc::default();
+        for simulator in self.simulators.values_mut() {
+            simulator.log_activity(Arc::clone(&next_sequence));
+        }
+        self
+    }
+
+    /// What each instrument's requests and fills were at the venue so far, in
+    /// the order the strategy sent and received them.
+    pub fn activity(&self) -> impl Iterator<Item = (&InstrumentId, &[crate::VenueActivity])> {
+        self.simulators
+            .iter()
+            .map(|(instrument, simulator)| (instrument, simulator.activity()))
+    }
+
     /// First activation or response delivery across instruments on a common clock.
     pub fn next_work_timestamp(&self) -> Option<Timestamp> {
         self.simulators
@@ -459,6 +476,39 @@ mod tests {
             config,
         )])
         .unwrap()
+    }
+
+    #[test]
+    fn activity_is_numbered_across_instruments() {
+        let [first, last] = ["BYBIT.BTCUSDTP", "BYBIT.ETHUSDTP"].map(InstrumentId::from);
+        let config = OrderBookExchangeSimulatorConfig::new(0, 0);
+        let mut simulator = MultiInstrumentOrderBookExchangeSimulator::new([
+            (first.clone(), config),
+            (last.clone(), config),
+        ])
+        .unwrap()
+        .with_activity();
+        for (id, instrument) in [("a", &last), ("b", &first), ("c", &last)] {
+            let order = SubmitOrderRequest {
+                timestamp: 20,
+                internal_order_id: InternalOrderId::from(id),
+                actor_id: ActorId::from("Actor:test"),
+                instrument: instrument.clone(),
+                side: Side::Buy,
+                order_type: OrderType::Limit,
+                time_in_force: TimeInForce::Gtc,
+                price: 100.0,
+                quantity: 5.0,
+                post_only: true,
+                reference_price: None,
+            };
+            simulator.submit(order).unwrap();
+        }
+        let sequences: Vec<(&InstrumentId, Vec<u64>)> = simulator
+            .activity()
+            .map(|(id, activity)| (id, activity.iter().map(|activity| activity.sequence).collect()))
+            .collect();
+        assert_eq!(sequences, [(&first, vec![1]), (&last, vec![0, 2])]);
     }
 
     #[test]

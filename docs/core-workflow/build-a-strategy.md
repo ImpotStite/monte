@@ -242,6 +242,9 @@ print(states)
   Defaults are each venue's lowest-volume tier (`default_fee_bps` in
   `crates/venues/src/fees.rs`); `fees_bps` overrides them per instrument,
   for example to see what a better tier is worth.
+- **Order quota:** some venues charge for orders beyond what your trading earns.
+  Set [`order_quota`](../reference/config-schema.md#order-quota) to see that cost
+  beside `pnl`.
 - **Simplifications:** no gas, simulated orders never match each other, and
   only GTC (Good-Til-Canceled) limit and IOC (Immediate-or-Cancel) orders.
 

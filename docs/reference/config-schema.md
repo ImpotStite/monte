@@ -33,6 +33,7 @@ the [Quant Jargon Cheat Sheet](../trading-primer.md#7-quant-jargon-cheat-sheet).
   - [Fields](#fields)
   - [Order rules from the recording](#order-rules-from-the-recording)
   - [Gas](#gas)
+  - [Order quota](#order-quota)
   - [Simulator settings](#simulator-settings)
   - [Simulator Timing](#simulator-timing)
   - [Outputs](#outputs)
@@ -441,6 +442,7 @@ mixed.
 | `min_order_notionals` | no | Map of instrument to the smallest order value allowed (`price × quantity`), in the quote currency. Default: [from the recording](#order-rules-from-the-recording). |
 | `fees_bps` | no | Map of instrument to fees in bps of the order's value, such as `{"KURU2.MONUSDC": {"maker": 0, "taker": 1}}`. `maker` applies when a resting order fills, `taker` when an order trades at once, and a negative fee is a rebate paid to you. Default: the venue's lowest-volume tier, in `crates/venues/src/fees.rs`. Leaving out one side keeps its default. An instrument with no default must give both, except `PENDLELOB`, which can give only `taker_per_year`: the market's annual taker fee, from 0 to 500 bps, the most Pendle sets. The simulator scales it by the time left (see [Pendle LOB](../venues/market-data/pendle-lob.md#simulation)). Each other fee must be under 100 bps, and name a simulated instrument. |
 | `gas` | no | Map of KURU2 instrument to transaction costs. See [Gas](#gas). Default: none. |
+| `order_quota` | no | Map of venue to what it charges for orders beyond the quota that trading earns. See [Order quota](#order-quota). Default: none. |
 | `include_funding` | no | Apply [funding](../operations/data-backfill/README.md#perpetual-funding), the periodic payments between long and short holders of a perpetual, and add `funding_quote` to the summary. Fails for a perpetual without funding support. Default `false`. |
 | `funding_root` | no | Where the funding history is. Default: `MONTE_FUNDING_ROOT`, or else the `univ` directory beside `market_data_root`. |
 | `include_yield` | no | Apply [Pendle interest and maturity](../venues/market-data/pendle.md#yield-and-maturity), and add `yield_quote` to the summary. Fails when the `pyIndex` history is missing. Default `false`. |
@@ -522,6 +524,46 @@ transactions as in live trading.
 
 If the instrument's base asset isn't MON, set `mark_instrument` or `mon_price`,
 but not both.
+
+### Order quota
+
+Some venues let you send only as many orders as your trading earns, and sell you
+more. A strategy that reprices often can spend more on orders than it makes.
+Set `order_quota` to see what that would cost. For example, on Lighter
+trading earns 1 quota per 2 USDC by default, and 1 per USDC on DOGE:
+
+```json
+"order_quota": {
+  "LIGHTER": {
+    "earned_per_quote": 0.5,
+    "earned_per_quote_by_instrument": {"LIGHTER.DOGEUSDCP": 1},
+    "price_quote": 0.0005,
+    "free_every_s": 15
+  }
+}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `earned_per_quote` | required | Quota earned per unit of quote currency traded, as maker or taker. |
+| `earned_per_quote_by_instrument` | None | Map of instrument to the rate it earns at instead of `earned_per_quote`. Each must be a simulated instrument of the venue. |
+| `price_quote` | required | The price of one more unit of quota, in the quote currency. |
+| `starting` | `0` | The quota held when the run starts. Leave it at 0 to see what the strategy costs once the starting quota is gone. |
+| `free_every_s` | None | One request in every this many seconds needs no quota. |
+| `count_cancels` | `false` | Whether a cancel uses quota too. A new order or a modify always uses 1. |
+
+- **One quota per venue:** all of a venue's instruments share it, even if they earn
+  at different rates.
+- **Bought as needed:** when none is left as a request reaches the venue, its quota
+  is bought at once. Quota earned later doesn't pay for it.
+- **On the venue's clock:** a fill earns quota when it happens at the venue, even if
+  the Strategy hasn't heard of it yet.
+- **No quota on Lighter Standard:** instruments with `account_type` `"standard"` cost
+  nothing, so a batch can compare account types.
+- **Cost only:** it never refuses or delays an order.
+
+Each venue's rates are on its page: [Lighter](../venues/order-entry/lighter.md)
+and [Hyperliquid](../venues/order-entry/hyperliquid.md).
 
 ### Simulator settings
 
@@ -646,6 +688,7 @@ has:
 | `maker_rewards_quote` | Only with `maker_rewards`. `pnl` itself doesn't include it. |
 | `holder_rewards_quote` | Only with `holder_rewards`. `pnl` itself doesn't include it. |
 | `gas_quote`, `pnl_after_gas` | Only with `gas`. `pnl` itself doesn't include gas. |
+| `order_quota_quote`, `order_quota` | Only with `order_quota`. The cost of the orders beyond the quota earned, and per venue the requests that `used` quota or were `free`, and the quota `earned` and `bought`. `pnl` itself doesn't include it. |
 | `instr_stats` | Results per traded instrument, as below. |
 
 Each instrument in `instr_stats` has:

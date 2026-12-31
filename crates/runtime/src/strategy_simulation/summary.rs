@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use super::feed_silence::SilentFeedStats;
 use super::gas::InstrumentGas;
+use super::order_quota::OrderQuotaSummary;
 use super::records::SimulationResponseRecord;
 use crate::markouts::MarkoutHorizonSummary;
 
@@ -48,6 +49,12 @@ pub(crate) struct SimulationSummary {
     pub(crate) gas_quote: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) pnl_after_gas: Option<f64>,
+    /// What the orders cost beyond the quota trading earned, over the venues
+    /// the spec's `order_quota` lists. Not part of `pnl`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) order_quota_quote: Option<f64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) order_quota: BTreeMap<String, OrderQuotaSummary>,
     /// The strategy's feeds that went silent long enough to hold it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) silent_feeds: BTreeMap<InstrumentId, SilentFeedStats>,
@@ -281,6 +288,8 @@ fn finish_summary(
         holder_rewards_quote: None,
         gas_quote: None,
         pnl_after_gas: None,
+        order_quota_quote: None,
+        order_quota: BTreeMap::new(),
         silent_feeds: BTreeMap::new(),
         missing_books: BTreeMap::new(),
         instr_stats,
