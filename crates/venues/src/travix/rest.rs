@@ -345,11 +345,7 @@ fn parse_order_response(
                     "Travix {context} HTTP {status} returned empty order_id: {body}"
                 ));
             }
-            return Ok(Ok(OrderAck {
-                order_id,
-                client_order_id: parsed.client_order_id.unwrap_or_default(),
-                status: parsed.status.unwrap_or_default(),
-            }));
+            return Ok(Ok(OrderAck { order_id }));
         }
     }
     if status.is_client_error() {
@@ -434,10 +430,6 @@ pub(crate) struct PlaceOrderBody {
 #[derive(Clone, Debug)]
 pub(crate) struct OrderAck {
     pub(crate) order_id: String,
-    #[allow(dead_code)]
-    pub(crate) client_order_id: String,
-    #[allow(dead_code)]
-    pub(crate) status: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -464,10 +456,6 @@ struct OrderAckResponse {
     error: Option<ApiError>,
     #[serde(default, alias = "orderId")]
     order_id: Option<serde_json::Value>,
-    #[serde(default, alias = "clientOrderId")]
-    client_order_id: Option<String>,
-    #[serde(default)]
-    status: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -508,8 +496,14 @@ struct UserTradesResponse {
 
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct UserTradeRecord {
-    #[serde(default, alias = "tradeId", alias = "id")]
-    pub(crate) trade_id: Option<serde_json::Value>,
+    // Separate fields, not aliases: serde rejects a record that carries two
+    // names for one field.
+    #[serde(default, alias = "matchId")]
+    match_id: Option<serde_json::Value>,
+    #[serde(default, alias = "tradeId")]
+    trade_id: Option<serde_json::Value>,
+    #[serde(default)]
+    id: Option<serde_json::Value>,
     #[serde(default, alias = "orderId")]
     pub(crate) order_id: Option<serde_json::Value>,
     #[serde(default, alias = "clientOrderId")]
@@ -520,7 +514,10 @@ pub(crate) struct UserTradeRecord {
     pub(crate) price: String,
     #[serde(default, alias = "qty")]
     pub(crate) quantity: String,
-    #[serde(default, alias = "actualFee", alias = "fee")]
+    // Live trades carry both `fee` and `actual_fee`.
+    #[serde(default)]
+    fee: Option<String>,
+    #[serde(default, alias = "actualFee")]
     pub(crate) actual_fee: Option<String>,
     #[serde(default, alias = "actualRebate")]
     pub(crate) actual_rebate: Option<String>,
@@ -533,11 +530,27 @@ pub(crate) struct UserTradeRecord {
 }
 
 impl UserTradeRecord {
+    /// The venue's ID for this trade: `match_id` on the live API, or the first
+    /// other name with a usable value. Empty when there is none.
     pub(crate) fn trade_id_str(&self) -> String {
-        self.trade_id
-            .as_ref()
+        [&self.match_id, &self.trade_id, &self.id]
+            .into_iter()
+            .flatten()
             .map(value_to_string)
+            .find(|id| !id.is_empty())
             .unwrap_or_default()
+    }
+
+    /// Identifies one order's side of a trade, for deduplication. A match has
+    /// two sides, so if two of our own orders trade with each other, both
+    /// records could carry the same `match_id`.
+    pub(crate) fn dedupe_key(&self) -> Result<String, String> {
+        let trade_id = self.trade_id_str();
+        let order_id = self.order_id_str();
+        if trade_id.is_empty() {
+            return Err(format!("Travix trade on order {order_id:?} has no usable trade ID"));
+        }
+        Ok(format!("{order_id}:{trade_id}"))
     }
 
     pub(crate) fn order_id_str(&self) -> String {
@@ -559,6 +572,7 @@ impl UserTradeRecord {
         let fee = self
             .actual_fee
             .as_deref()
+            .or(self.fee.as_deref())
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|v| v.is_finite())
             .unwrap_or(0.0);
@@ -765,6 +779,18 @@ pub(crate) fn format_wallet_balances(
             kind: "position".into(),
         },
     ])
+}
+
+/// Only `order_id` matters, so the other fields may have any type.
+#[test]
+fn order_ack_reads_only_the_order_id() {
+    for body in [
+        r#"{"error":{"code":1,"message":"","details":{}},"order_id":"7","client_order_id":"","status":"CANCELED"}"#,
+        r#"{"order_id":"7","client_order_id":null,"status":0}"#,
+    ] {
+        let ack = parse_order_response("POST /api/v1/order", reqwest::StatusCode::OK, body);
+        assert_eq!(ack.unwrap().unwrap().order_id, "7");
+    }
 }
 
 #[test]

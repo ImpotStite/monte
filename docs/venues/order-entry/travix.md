@@ -46,7 +46,9 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 ## Fills and Fees
 
 - **Acceptance:** `POST /api/v1/order` ack (or earlier `v1_orders` WS update) accepts the order.
-- **Fills & exact fees:** `v1_orders` partial/full fill updates trigger `GET /api/v1/order/trades` reconciliation, emitting each fill with `trade_id`, price/quantity, venue timestamp, and exact net fee (`actual_fee - actual_rebate`, or `fee_balance_delta`).
+- **Fills & exact fees:** `v1_orders` partial/full fill updates trigger `GET /api/v1/order/trades` reconciliation, emitting each fill with its trade ID, price/quantity, venue timestamp, and exact net fee (`actual_fee - actual_rebate`, or `fee_balance_delta`).
+- **Trade IDs:** Travix names each trade by `match_id`, which becomes the fill's `fill_id`. The adapter also accepts `trade_id`, `tradeId`, and `id`. It recognizes a trade it has already handled by order ID and trade ID together, because two of our own orders that trade with each other could share one `match_id`. A trade with no usable ID stops the strategy, or refuses startup, since it could be counted twice or missed.
+- **Linking a trade to its order:** trades carry `order_id` but no client order ID, so `order_id` is the only link. Open orders, history, and `v1_orders` updates carry both IDs, so they can identify an order whose submit response was lost.
 - **Order end:** During recovery, a complete fill or a terminal report with the final cumulative quantity settles the order once all its fills are accounted for. Unsolicited venue cancels map to `Expired`.
 - **No fee overrides:** `maker_fee_bps` and `taker_fee_bps` are refused live (`fills_report_fees: true`).
 
@@ -63,7 +65,7 @@ Startup, before any order:
 1. Resolves contract pair via `GET /api/v1/contract/pairs` and `GET /api/v1/contract/pairs/{id}`, checking `instrument`, `tick_size`, and `leverage <= max_leverage`.
 2. Authenticates EVM wallet via `POST /api/v1/auth/nonce` + EIP-191 `personal_sign` + `POST /api/v1/auth/connect`.
 3. Queries `GET /api/v1/order`: refuses startup if any order rests on another pair; cancels all resting orders on the configured market.
-4. Snapshots existing trade IDs (`GET /api/v1/order/trades`) and starting position (`GET /api/v1/position`), then connects and authenticates the private WS (`{"type":"auth","token":"<jwt>"}`).
+4. Snapshots existing trades (`GET /api/v1/order/trades`), so they are not reported as new fills, and starting position (`GET /api/v1/position`), then connects and authenticates the private WS (`{"type":"auth","token":"<jwt>"}`).
 
 Shutdown:
 
@@ -84,6 +86,8 @@ A live cancellation without a final cumulative quantity starts recovery
 immediately. The worker waits for outstanding fills before publishing that
 cancellation. The worker reconciles attributable trades and private updates
 before waiting for history. A full fill can settle an order on its own.
+History also lists orders that are still open, so a history row ends an order
+only if its status is filled or canceled.
 If another trade on the same page needs an order ID lookup, the worker
 retains that trade across reconnects and blocks resumption until it can
 attribute the execution. The ledger also keeps terminal reports without
@@ -103,9 +107,10 @@ to cancel outstanding orders and stops.
 | Condition | Severity | Behavior |
 | --- | --- | --- |
 | **HTTP 429 / rate limit** | Backoff | `RejectReason::RateLimited` → strategy backoff |
-| **Uncertain submission, including HTTP 5xx** | Recoverable until the settlement deadline | Retains the client order ID across empty snapshots. Polls open orders and trades and replays queued private WebSocket updates. A trade can supply the venue order ID for later fills and buffered WebSocket updates. A partial fill leaves the remainder unresolved until confirmed open, fully filled or canceled. The 30-second settlement deadline starts when the private WebSocket reconnects and covers polls, in-flight reads, retries and position confirmation. On timeout, sweeps open orders and stops. |
+| **Uncertain submission, including HTTP 5xx** | Recoverable until the settlement deadline | Retains the client order ID across empty snapshots. Polls open orders and trades and replays queued private WebSocket updates. Live trades carry no client order ID, so a fill waits until an open order, history record, or private update links its venue order ID to the submission. A partial fill leaves the remainder unresolved until confirmed open, fully filled or canceled. The 30-second settlement deadline starts when the private WebSocket reconnects and covers polls, in-flight reads, retries and position confirmation. On timeout, sweeps open orders and stops. |
 | **WS disconnect or auth expiry** | Recoverable | Rejects a submit refused with HTTP 401 or an explicit authentication error as `Reconnecting`. Re-authenticates via wallet login, reconnects private WS, fetches `GET /api/v1/order`, `GET /api/v1/order/trades`, and `GET /api/v1/position`, reconciles fills/closures, and verifies position matches expected fills. If a settled order still appears open, recovery waits for the snapshot to catch up within the settlement deadline. Unknown open orders still stop recovery. Replays queued cancel confirmations before releasing pending cancels for orders still open. If a WebSocket update reports fills ahead of the trade feed, recovery waits for those trades even after cancellation and even when the net position matches. |
 | **Unknown order or fill** | Fatal | Per-order REST cancel + open-orders sweep and stop |
+| **Reversed trade** (any `channel_data` message on `v1_trade_reverted`) | Fatal | The message format is not known, so the adapter cannot correct the position. Per-order REST cancel + open-orders sweep and stop. Check the position on Travix before restarting |
 | **Liquidation** (`position_liquidated` on `v1_positions`) | Fatal | Per-order REST cancel + open-orders sweep and stop |
 | **Post-reconnect position drift** | Recoverable until the settlement deadline | Repeat reconciliation. If the mismatch persists, attempt cancellation and stop |
 

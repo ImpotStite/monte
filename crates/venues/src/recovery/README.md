@@ -435,6 +435,9 @@ checks position only after the ledger accounts for the orders. Travix skips the
 re-arm step because the venue has no dead-man switch.
 
 An open order, a private update or a trade can bind a client ID to its venue ID.
+Live trades carry no client ID, so in practice they wait for one of the others.
+The worker passes the ledger order ID and trade ID together as the trade ID,
+since two of our own orders that match each other could share a `match_id`.
 If an order disappears, `GET /api/v1/order/history` can supply a terminal
 status and cumulative size. The worker submits attributable trades and
 private reports to the ledger before waiting for history. A complete fill
@@ -711,7 +714,7 @@ The ledger learns every binding in a batch before applying trades. A bare
 binding establishes neither acceptance nor current exposure. When an adapter
 supplies `Snapshot.trade_order`, the ledger retains each key until publication
 and merges newly attributable trades with the current page in venue order.
-Travix uses creation time in milliseconds with trade ID as a tie breaker.
+Travix uses creation time in milliseconds, then order ID and trade ID.
 A previously published execution is never reordered.
 
 Unresolved executions and private reports block resumption. History can

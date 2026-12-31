@@ -87,8 +87,9 @@ pub(crate) struct TravixOrders {
     /// `expected_position`.
     settled_orders: HashMap<String, TrackedOrder>,
     settled_order_queue: VecDeque<String>,
-    /// Trade IDs already processed (including pre-existing trades at startup).
-    seen_trade_ids: HashSet<String>,
+    /// [`UserTradeRecord::dedupe_key`] of every trade already processed
+    /// (including pre-existing trades at startup).
+    seen_trades: HashSet<String>,
 }
 
 impl TravixOrders {
@@ -101,7 +102,7 @@ impl TravixOrders {
         margin_type: u8,
         session_tag: u64,
         starting_position: f64,
-        preexisting_trade_ids: impl IntoIterator<Item = String>,
+        preexisting_trades: impl IntoIterator<Item = String>,
     ) -> Self {
         Self {
             instrument,
@@ -118,7 +119,7 @@ impl TravixOrders {
             by_client_id: HashMap::new(),
             settled_orders: HashMap::new(),
             settled_order_queue: VecDeque::new(),
-            seen_trade_ids: preexisting_trade_ids.into_iter().collect(),
+            seen_trades: preexisting_trades.into_iter().collect(),
         }
     }
 
@@ -427,23 +428,24 @@ impl TravixOrders {
                 t.pair_name.is_empty() || t.pair_name.eq_ignore_ascii_case(&self.venue_symbol)
             })
             .collect();
-        sorted.sort_by_key(|t| (t.created_at_ms().unwrap_or(0), t.trade_id_str()));
+        sorted.sort_by_key(|t| (t.created_at_ms().unwrap_or(0), t.order_id_str(), t.trade_id_str()));
 
         sorted
     }
 
     /// Process fills from `GET /api/v1/order/trades`. Any fill for an order
-    /// this strategy did not place is fatal.
+    /// this strategy did not place is fatal, as is a trade with no usable ID.
+    /// On an error, `events` still holds the fills already counted.
     pub(crate) fn apply_trades(
         &mut self,
         trades: &[UserTradeRecord],
         now: Timestamp,
-    ) -> Result<Vec<VenueEvent>, ExecutionError> {
+        events: &mut Vec<VenueEvent>,
+    ) -> Result<(), ExecutionError> {
         let sorted = self.sorted_trades(trades);
-        let mut events = Vec::new();
         for trade in sorted {
-            let trade_id = trade.trade_id_str();
-            if trade_id.is_empty() || self.seen_trade_ids.contains(&trade_id) {
+            let key = trade.dedupe_key().map_err(ExecutionError::new)?;
+            if self.seen_trades.contains(&key) {
                 continue;
             }
             let venue_order_id = trade.order_id_str();
@@ -458,7 +460,8 @@ impl TravixOrders {
             }
             .ok_or_else(|| {
                 ExecutionError::new(format!(
-                    "Travix fill {trade_id} belongs to unknown order {venue_order_id}"
+                    "Travix fill {} belongs to unknown order {venue_order_id}",
+                    trade.trade_id_str()
                 ))
             })?;
             let internal_id = order.core.id.clone();
@@ -466,7 +469,7 @@ impl TravixOrders {
             let fill = Fill {
                 order: internal_id.clone(),
                 venue: venue_order_id.into(),
-                trade: trade_id,
+                trade: key,
                 quantity: size(quantity, self.units.quantity_step.value())?,
             };
             order
@@ -488,7 +491,7 @@ impl TravixOrders {
                 self.remove_order(&internal_id);
             }
         }
-        Ok(events)
+        Ok(())
     }
 
     fn publish_trade(
@@ -497,7 +500,7 @@ impl TravixOrders {
         now: Timestamp,
         left_book: bool,
     ) -> Result<VenueEvent, ExecutionError> {
-        let trade_id = trade.trade_id_str();
+        let key = trade.dedupe_key().map_err(ExecutionError::new)?;
         let venue = trade.order_id_str();
         let price: f64 = trade
             .price
@@ -514,7 +517,7 @@ impl TravixOrders {
             .or_else(|| self.settled_orders.get(&venue))
             .ok_or_else(|| ExecutionError::new("missing Travix fill owner"))?;
         let internal_id = order.core.id.clone();
-        self.seen_trade_ids.insert(trade_id.clone());
+        self.seen_trades.insert(key);
         let side = order.core.side;
         self.expected_position += match side {
             Side::Buy => quantity,
@@ -531,7 +534,7 @@ impl TravixOrders {
         Ok(stamp.event(OrderEvent::Filled {
             timestamp: stamp.timestamp(),
             internal_order_id: internal_id,
-            fill_id: trade_id,
+            fill_id: trade.trade_id_str(),
             liquidity,
             side,
             price,

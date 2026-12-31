@@ -8,7 +8,7 @@
 //! 3. Cancels any resting orders on our market via [`cancel_resting_at_startup`]
 //!    and refuses to start if an order rests in another market.
 //! 4. Reads the starting position from `GET /api/v1/position` and seeds
-//!    pre-existing trade IDs from `GET /api/v1/order/trades`.
+//!    pre-existing trades from `GET /api/v1/order/trades`.
 //! 5. Opens the private WebSocket (`wss://.../ws`), sends
 //!    `{"type": "auth", "token": "<jwt>"}`, and waits for `authenticated`.
 //!
@@ -230,11 +230,11 @@ fn start(
         &config.definition.venue_symbol,
         100,
     ))?;
-    let preexisting_ids: Vec<String> = preexisting_trades
-        .into_iter()
-        .map(|t| t.trade_id_str())
-        .filter(|id| !id.is_empty())
-        .collect();
+    // A trade we cannot identify now would look like a new fill later.
+    let preexisting_trades = preexisting_trades
+        .iter()
+        .map(|trade| trade.dedupe_key())
+        .collect::<Result<Vec<_>, _>>()?;
 
     let socket = runtime.block_on(open_authenticated_socket(&config.websocket_url, &auth.token))?;
 
@@ -254,7 +254,7 @@ fn start(
         margin_type,
         session_tag,
         starting_position,
-        preexisting_ids,
+        preexisting_trades,
     );
 
     Ok(Session {
@@ -577,6 +577,13 @@ impl Session {
             return serde_json::from_value(contents.clone()).map(Some)
                 .map_err(|_| Interrupt::Lost("malformed Travix order update".into()));
         }
+        // A reversed fill would leave our position wrong. Its format is
+        // unknown, so stop instead of guessing.
+        if channel.starts_with("v1_trade_reverted") {
+            return Err(Interrupt::Failed(ExecutionError::new(
+                "Travix reversed a trade, which the adapter cannot account for",
+            )));
+        }
         if channel.starts_with("v1_positions/") {
             let mut contents_obj = contents.clone();
             if let (Some(obj), Some(ws_ev)) = (
@@ -632,15 +639,10 @@ impl Session {
             Err(err) => return Some(disconnected(format!("trade sync failed: {err}"))),
         };
         let now = now_timestamp_ns();
-        match self.orders.apply_trades(&trades, now) {
-            Ok(events) => {
-                for ev in events {
-                    self.output.emit(ev);
-                }
-                None
-            }
-            Err(error) => Some(fatal(error)),
-        }
+        let mut events = Vec::new();
+        let result = self.orders.apply_trades(&trades, now, &mut events);
+        self.output.emit_all(events);
+        result.err().map(fatal)
     }
 
     async fn reconnect(&mut self, deadline: Instant) -> Result<Option<Socket>, ExecutionError> {
