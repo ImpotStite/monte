@@ -20,9 +20,10 @@
 
 ## Writing Documentation
 
-- Write all documentation for a software engineer who is new to quant
-  trading. Assume familiarity with software engineering. Explain the trading
-  concepts and Monte terminology needed to follow the page.
+- Write all documentation for a software engineer who knows crypto but is new
+  to high-frequency and quant trading. Do not explain crypto basics, such as
+  perpetuals, stablecoins, gas, nonces, or transaction receipts. Do explain the
+  trading concepts and Monte terminology needed to follow the page.
 - Start with what the reader is trying to do or understand and why it
   matters. Use a small, concrete example when it makes the behavior clearer.
 - Define trading terms and expand unfamiliar acronyms on first use. Link to

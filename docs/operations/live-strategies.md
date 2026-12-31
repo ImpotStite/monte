@@ -305,7 +305,7 @@ Which variables a strategy needs depends on how its venues sign requests:
 
 | Signs with | Variables |
 | --- | --- |
-| A private key: every on-chain venue, and off-chain ones such as Hyperliquid and Lighter | `STRATEGY_PRIVATE_KEY`. Some venues also need an API key |
+| A private key: every on-chain venue, and off-chain ones such as Hyperliquid and Lighter | Usually `STRATEGY_PRIVATE_KEY`. Some venues also need an API key |
 | API credentials only, as on Binance and OKX | The venue's own names, such as `BINANCE_API_KEY` and `BINANCE_API_SECRET` |
 
 - Each venue's page lists its variables and the format of each value, under
@@ -315,9 +315,12 @@ Which variables a strategy needs depends on how its venues sign requests:
 - `STRATEGY_PRIVATE_KEY` holds whatever key the venue signs with, which is not
   always a wallet's. On Lighter it is an API key's private key, and on Coinbase
   the key issued with the API key.
+- Two venues differ from the table. Kalshi signs with a private key, but reads it
+  from `KALSHI_PRIVATE_KEY_PEM`. Kraken uses API credentials only, but reads the
+  API secret from `STRATEGY_PRIVATE_KEY`.
 - To read a value from another variable, name it in the venue's config:
-  `private_key_env` for `STRATEGY_PRIVATE_KEY`, and fields such as `api_key_env`
-  for API credentials. See [Several Venues](#several-venues) for which venues may
+  `private_key_env` for the private key, and fields such as `api_key_env` for
+  API credentials. See [Several Venues](#several-venues) for which venues may
   share a key.
 
 Venues on EVM chains (KURU2, Crystal, UNIV3 and UNIV4) also use these:
@@ -494,6 +497,7 @@ locks only the key. Don't give two strategies different keys for one account:
 | --- | --- |
 | [Based](../venues/order-entry/based.md), [Kalshi](../venues/order-entry/kalshi.md), [Kraken](../venues/order-entry/kraken.md) spot | Always |
 | [Binance](../venues/order-entry/binance.md) perpetuals | The key cannot read the spot account |
+| [Coinbase](../venues/order-entry/coinbase.md) | Coinbase returns no portfolio ID |
 | [QFEX](../venues/order-entry/qfex.md) | `account_id` is not set |
 
 ### Several Venues

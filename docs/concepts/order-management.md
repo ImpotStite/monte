@@ -9,7 +9,8 @@ trading, shadow trading, and simulation.
   never see, including the new order created by a modify) and a venue order ID
   once acknowledged.
 - **Venue capabilities live in one table** (`monte_core::venue_capabilities`):
-  pre-ack cancels, native modifies, pipelined modifies, and required
+  cancels before the venue's [ack](../glossary.md#orders) (its reply that it
+  accepted the order), native modifies, pipelined modifies, and required
   [post-only](../trading-primer.md#7-quant-jargon-cheat-sheet) (limit orders
   that must rest passively as maker and reject if they would cross the opposite
   BBO). Live validation, the order manager, and the simulator all read it so
@@ -170,8 +171,11 @@ answers it. Nothing is queued. When the answer arrives, the Actor decides again
 what it wants. The one exception is a venue that pipelines modifies; see
 [Pipelined modifies](#pipelined-modifies).
 
-Whether a `PendingSubmit` order can be cancelled depends on which ID the venue's
-cancels name:
+A strategy may want to cancel an order before its ack arrives. Say it sends a buy
+at 100 and, 2 ms later, its fair value drops to 99. The buy is now overpriced, and
+each millisecond spent waiting for the ack is a chance for someone to sell to it.
+Whether the cancel can go out at once, while the order is `PendingSubmit`, depends
+on which ID the venue's cancels name:
 
 - **An ID we assign before sending.** The order can be cancelled straight away,
   before the ack. On Binance, for example, each order carries a
@@ -214,12 +218,16 @@ venue that allows it. Only the two ends know about modifies: the Actor asks for
 one, and the venue decides how to send it.
 
 Modifies need a venue with a **native modify**: one request that cancels the old
-order and rests the new one. Sent as a cancel and a separate submit, a modify of
-an order that has just filled would still rest the new order, so each requote
-would stack another one.
+order and rests the new one. Two separate requests would not be safe. If the old
+order had just filled, its cancel would fail but the new order would still rest.
+Repeated on each price change, that could buy far more than intended.
 
-If the new order is post-only and would cross, the venue refuses it. What happens
-to the old order then depends on the venue:
+A venue can also refuse the new order. The usual case is a
+[post-only](../trading-primer.md#7-quant-jargon-cheat-sheet) order, which must
+rest on the book, at a price that would trade immediately (**cross**). For
+example, a Quoter has a post-only bid at 98 and asks to move it to 101. If the
+lowest ask is 101 by the time the request arrives, the new bid would buy at once,
+so the venue refuses it. What happens to the old bid at 98 depends on the venue:
 
 | If the new order would cross | Venues |
 | --- | --- |
@@ -260,7 +268,9 @@ again whether to keep or reprice it.
 ### Pipelined modifies
 
 Where the venue allows it (`modify_pipelining` in the venue capability table), a
-Quoter can send another modify before its previous modify is acknowledged. Only
+Quoter can send another modify before its previous modify is acknowledged. In a
+fast market, it can then follow the price without waiting a round trip for each
+change. Only
 [Hyperliquid](../venues/order-entry/hyperliquid.md#orders) does today. A fresh
 submit still needs an acknowledgment. The order manager limits the pipeline to
 eight unanswered modifies.
@@ -293,15 +303,21 @@ side targets the oldest eligible order on that side.
 
 While a modify is in flight, an Actor sees both orders: the parent in
 `PendingCancel` and the new order in `PendingSubmit`. A Quoter treats the new
-order as its quote. Short-position limits count the pair once, as the larger of
-the two, since at most one ends up resting. For pipelined modifies, the limit
-uses the largest remaining sell quantity per shared client order ID, even when
-an intermediate order has already ended. Independent orders still count
-separately. Each canceled version waiting for fills reserves its full remaining
-quantity separately until those fills and the final cancellation or expiry
-arrive.
+order as its quote.
 
-`max_short_position` counts every open sell, whatever its status: an order in
+The short-position limit (`max_short_position`) must allow for every sell that
+could still fill. It counts a modify in flight once, as the larger of its two
+orders, since at most one ends up resting. With pipelined modifies, one order can
+have several versions in flight, and the same idea applies:
+
+| Open sells | Counted | Why |
+| --- | ---: | --- |
+| One order of 100, with modifies to 80 and then 120 in flight | 120 | Only one version can end up resting, so the largest is the worst case |
+| A separate sell of 50 | 50 | It can fill as well as the first |
+| A version the venue canceled, with 30 still to be reported as filled or canceled (`PendingFill`) | 30 | Those fills are on top of whatever the surviving version sells |
+| **Total** | **200** | |
+
+The limit counts every open sell, whatever its status: an order in
 `PendingCancel` still counts until the venue confirms the cancel, and an IOC
 until its fill, expiry, or reject. See
 [Short limit](strategies/README.md#short-limit).
