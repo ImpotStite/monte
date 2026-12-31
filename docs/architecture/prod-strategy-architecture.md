@@ -649,6 +649,8 @@ More detail:
 
 - A failed round of cancels does not end shutdown; the first error is reported at the
   end. Step 3 ends at once if the venue reports itself unhealthy.
+- A KURU2 fill that does not fit its order stops the run, but the cancels still go
+  out. The shutdown summary names the fill under `rejected_fills`.
 - A new process does not learn about orders from an earlier run, so every live
   venue cancels them at startup
   ([Orders Resting At Startup](../operations/live-strategies.md#orders-resting-at-startup)).

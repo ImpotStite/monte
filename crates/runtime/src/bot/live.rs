@@ -825,7 +825,7 @@ pub(super) struct LiveRuntime<V: LiveVenue> {
     action_diagnostics: strategy_control::StrategyActionDiagnostics,
     fill_markouts: strategy_control::FillMarkouts,
     cancel_reject_policy: CancelRejectPolicy,
-    shutdown_grace: Duration,
+    pub(super) shutdown_grace: Duration,
     /// Validity as of the last packet, so the seeded transition is logged once.
     feeds_valid: bool,
     pub(super) strategy_log: strategy_control::StrategyLog,
