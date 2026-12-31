@@ -19,7 +19,7 @@ on a private stream, Extended's account WebSocket.
 | **Position & margin** | Perps: `GET /api/v1/user/positions`, optional `leverage` set at startup · Spot: `spot/balances` − `target_base_quantity` |
 | **Startup** | Verifies market, `tick_size`, `l2Key`/`l2Vault`; cancels own market via `massCancel`; resting orders on another market stop startup |
 | **Shutdown** | One `massCancel` for the market if orders remain (`shutdown_grace_secs`: `10` s) |
-| **Dead-man switch** | Yes (`POST /api/v1/user/deadmanswitch`): `30` s countdown, refreshed every `10` s. Cleared on graceful shutdown, left armed on fatal |
+| **Dead-man switch** | Yes (`POST /api/v1/user/deadmanswitch`): `30` s countdown, refreshed every `10` s, and failed refreshes are retried. Cleared on graceful shutdown, left armed on fatal ([details](#dead-man-switch)) |
 | **Reconnect & recovery** | Refuses new orders while reconnecting, then checks orders, missed trades and the perp position before trading again |
 | **Market data** | [Extended Market Data](../market-data/extended.md) |
 
@@ -28,7 +28,9 @@ on a private stream, Extended's account WebSocket.
 - **Give each strategy its own Extended sub-account.** Startup refuses to run if orders are open on any other market, and the wallet lock refuses a second strategy on the same API key, Stark key or vault (`l2Vault`, the account's ID on Starknet).
 - **Trouble in any market stops the strategy.** A forced close or negative equity anywhere on the account cancels our orders in this market (`massCancel`) and stops trading, even if this market is fine. The events are `LIQUIDATION`, `DELEVERAGE`, `FORCE_CLOSE`, `ACCOUNT_LIQUIDATION` and `NEGATIVE_EQUITY`.
 - **Quotes expire after 1 hour if nothing touches them.** Extended requires an expiry time on limit orders, at most 90 days ahead on mainnet and 28 days on the Sepolia testnet. Monte sends `Gtc` orders with a 1-hour expiry (`GTT`, Good-Til-Time).
-- **Live order entry has not been tested with a funded account.** Order signing matches the `x10xchange/python_sdk` test vectors byte for byte, and tests cover the full order lifecycle against a fake HTTP and WebSocket server. No signed-in order has been placed on mainnet or testnet yet.
+- **Orders without post-only take about 100 ms longer:** in a live test, Extended took about 100 ms longer to book them than post-only orders, even when they could not fill. See [Request Order and Timing](#request-order-and-timing).
+- **The request limit is per IP address:** all processes on a host share it. If you run several, set [`max_requests_per_minute`](#config-fields) on each so that they add up to no more than your limit.
+- **Only part of live order entry has been tested live:** reconnects, the switch firing, post-only rejections, passive fills, and concurrent requests have not. See [Checked live](#implementation-notes).
 :::
 
 New to these terms? [Reading a venue page](README.md#reading-a-venue-page) · Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.md) · Comparison: [Order Entry](README.md#comparison).
@@ -44,7 +46,8 @@ New to these terms? [Reading a venue page](README.md#reading-a-venue-page) · Ve
 | **Modify** | Sends a new signed order that names the old one (`POST /api/v1/user/order` with `cancelId: <parent_external_id>`). See [below](#modifies) |
 | **Price grid** | Startup checks that `tick_size` is a positive integer multiple of `minPriceChange` (`price_tick`). An off-tick order is refused locally and never sent |
 | **Size & notional limits** | Whole steps of `minOrderSizeChange` (`size_step`), at least `minOrderSize`, and worth at most `maxLimitOrderValue` when set. Checked before signing (`order_rules.rs` uses `units_per_step`, matching simulation) |
-| **Rate limits** | HTTP `429` (even with an empty body) and rate-limit error codes are reported as `RateLimited`, so the strategy [waits before sending more](../../architecture/prod-strategy-architecture.md#rate-limits) |
+| **In-flight limit** | Up to 8 new orders and modifies, and 12 requests in total, can await a reply at once. Some requests wait for earlier ones. See [Request Order and Timing](#request-order-and-timing) |
+| **Rate limits** | The worker refuses new orders and modifies before they reach Extended's limit ([Rate Limit](#rate-limit)). HTTP `429` (even with an empty body) and rate-limit error codes are also reported as `RateLimited`, so the strategy [waits before sending more](../../architecture/prod-strategy-architecture.md#rate-limits) |
 
 #### Modifies
 
@@ -59,6 +62,41 @@ What a refusal does to the old order depends on where it happens:
 | A local check, or the REST reply. The request never reached the matching engine | Stays on the book (`CancelRejected(BatchRolledBack)`) | `Rejected` |
 | The same, but because the old order is already gone (`ReplacedOrderGone`) | Not on the book | `Rejected` |
 | The matching engine, after REST answered `200 OK`. The refusal arrives on the account WS, for example `POST_ONLY_FAILED` | **Canceled** | Canceled |
+
+#### Request Order and Timing
+
+The worker sends requests that do not affect each other at the same time, instead of waiting for each reply. For example, moving a bid and an ask takes one round trip, not two. It keeps reading fills and order updates meanwhile.
+
+Requests sent at the same time use separate connections, so they can arrive in any order. The worker therefore holds a request back until the reply to an earlier one when their order matters:
+
+| Request | Waits for |
+| --- | --- |
+| Any request | Earlier requests for the same order. A modify counts for both the order it replaces and the new one |
+| New order or modify | An earlier cancel or modify of our own order on the other side, if the new price would cross it. For example, with our ask at 102 moving to 105, a bid at 103 waits, but a bid at 101 does not |
+| New order | All earlier cancels, so that cancelling an order and then placing another does not briefly leave both resting |
+| Cancel-all | Every earlier request. Later requests wait for the cancel-all |
+
+At most 8 new orders and modifies are in flight at once, and 12 requests in total, so cancels always have room. A cancel also goes ahead of orders still waiting to be sent, unless one of the rules above holds it back.
+
+An account update can arrive before the reply to the request that caused it. Whichever comes first reports the outcome, and the other adds nothing. A fill can name only Extended's order ID, which the worker may first learn from the reply. It keeps such a fill until every order sent before it arrived has been answered, and stops the strategy if none owns it.
+
+**Timing seen live (2026-12-30, BTC perp, from Tokyo).** Medians, from the start of the send:
+
+| | Time |
+| --- | --- |
+| Reply to a request | about 9.5 ms |
+| Extended's own time on a post-only order | 6.5 ms |
+| Extended's own time on any other order | 106.5 ms |
+
+Extended held every order without post-only for about 100 ms, including orders that could not fill. The test covered 100 orders over 22 seconds on one market, so other markets or times may differ. Extended's docs did not mention the delay. The reply comes back before the hold ends, so it does not show that such an order is on the book yet. We have not tested whether the old order keeps resting while a modify without post-only is held. If it does, a request that waited for the reply can still cross it.
+
+#### Rate Limit
+
+By default, Extended allows 1,000 requests per minute from one IP address. The worker counts the requests it sent in the last 60 s. Once 90% of the limit is used, it refuses new orders and modifies as `RateLimited`, without sending them, and the strategy backs off for 1, 2, 4, 8, then 16 s. If orders are still refused after that, the strategy stops, as it does when Extended itself keeps refusing. Going slightly over the budget only slows the strategy down, but using it all up in under about 30 s can stop it. A refused modify leaves the original order resting. The last 10% (at least 20 requests) is kept for cancels and dead-man switch refreshes, which the worker never refuses.
+
+- **Set your limit:** it depends on the account's tier. Set `max_requests_per_minute` if yours is not 1,000.
+- **Divide it between processes:** a process counts only its own requests, not those of other strategies, recorders, or tools on the same IP address. For example, for two strategies on one host with a limit of 1,000, set `500` on each.
+- **What counts:** order requests, switch refreshes, and the reads at startup and during [recovery](#failures-and-recovery). Recovery polls quickly, so new orders can be refused for up to a minute after a long one. The count starts at zero after a restart. Periodic wallet balance reads are not counted.
 
 ## Fills and Fees
 
@@ -99,7 +137,7 @@ Startup, before any order:
 8. Opens the account WebSocket and arms the dead-man switch (`30` s countdown, refreshed every `10` s).
 9. Locks the `l2Vault` ID.
 
-If the switch cannot be armed or refreshed, trading stops. If a submit gets an answer that
+If it cannot arm the switch, the strategy does not start. If a submit gets an answer that
 does not say whether the order was placed, such as a server error, the worker
 [finds out](#recovering-an-uncertain-order) before trading again.
 
@@ -107,10 +145,19 @@ Shutdown:
 
 | Event | Behavior |
 | --- | --- |
-| **Graceful shutdown** | Cancels the market's orders if any remain (`POST /api/v1/user/order/massCancel`) and waits for them to end. Clears the dead-man switch only after confirming the account has no open orders |
+| **Graceful shutdown** | Finishes the requests already queued or in flight, then cancels the market's orders if any remain (`POST /api/v1/user/order/massCancel`) and waits for them to end. Clears the dead-man switch only after confirming the account has no open orders |
 | **Shutdown grace** | `shutdown_grace_secs` (default `10` s) |
-| **Dead-man switch** | `POST /api/v1/user/deadmanswitch` (`30` s countdown, refreshed every `10` s); cleared on graceful shutdown, left armed on fatal |
-| **Fatal / drop sweep** | Tries once to cancel the market's orders (`massCancel`). Leaves the dead-man switch armed as a backstop |
+| **Dead-man switch** | Cleared on graceful shutdown, left armed on fatal |
+| **Fatal / drop sweep** | Tries to cancel the market's orders (`massCancel`). Leaves the dead-man switch armed as a backstop. If an order was in flight or had just been answered, sends a second `massCancel` 250 ms after the last reply, even if the first has not finished, because the order may reach the book after the first |
+
+### Dead-man switch
+
+The dead-man switch protects you if Monte or its connection dies: Extended cancels every order on the account when `30` s pass without a refresh.
+
+- **Refresh:** every `10` s, alongside orders and account updates.
+- **One failure is not fatal:** each attempt gets up to `4` s, and the next starts `1` s after a failure.
+- **Stopping:** if no refresh sent in the last `25` s has succeeded, the worker cancels the market's orders and stops the strategy, `5` s before the switch could fire.
+- **Startup and recovery are stricter:** the strategy does not start without a working switch. A failed refresh or re-arm while [recovering a connection](#recovering-from-a-disconnect) stops it at once, because its open orders are not yet known.
 
 ## Failures and Recovery
 
@@ -121,6 +168,8 @@ dead-man switch armed, and stops.
 | Condition | Severity | Behavior |
 | --- | --- | --- |
 | **Local tick / size / notional check failure** | Reject | Refused immediately, nothing sent (`InvalidPrice`, `InvalidSize`, `InvalidOrder`) |
+| **Request budget used up** | Backoff | New orders and modifies are refused locally as `RateLimited`; cancels and switch refreshes still go out ([Rate Limit](#rate-limit)) |
+| **Failed switch refresh while trading** | Retry, then fatal | Retried until `25` s after the last successful one was sent, then cancels and stops ([Dead-man switch](#dead-man-switch)) |
 | **Definitive REST reject** (e.g. `POST_ONLY_FAILED`, `OrderNotLive`, `429`) | Reject / Backoff | Reported with its `RejectReason`; `429` makes the strategy back off. After a refused cancel, or a refused modify (`CancelRejected(BatchRolledBack)`), the order counts as resting again |
 | **Uncertain submit or replacement** | Recoverable until the reconnect deadline | Looks for the order until its outcome is known, for at most 60 seconds. See [below](#recovering-an-uncertain-order) |
 | **WS disconnect, 30 s silence, or ambiguous cancel transport error** | Recoverable | Refuses new orders while it reconnects and checks orders, trades and position. See [below](#recovering-from-a-disconnect) |
@@ -129,6 +178,12 @@ dead-man switch armed, and stops.
 | **Unknown fill on strategy market** | Fatal | Cancels and stops |
 | **Account liquidation, ADL, force-close, or negative equity (any market)**. In auto-deleveraging (ADL), the exchange closes some of our position to cover another trader's loss | Fatal | Cancels and stops. Checked before events from other markets are filtered out |
 | **Post-reconnect perp position mismatch** | Fatal | Cancels and stops |
+
+### Requests still in flight
+
+Before either recovery below, the worker refuses requests it has not sent yet
+(`Reconnecting`) and waits up to `10` s for the replies to those it has. One recovery can
+then settle every uncertain order.
 
 ### Recovering from a disconnect
 
@@ -149,7 +204,8 @@ The worker refuses new orders until all of this is done. It retries failed reads
 ### Recovering an uncertain order
 
 Sometimes a submit or modify gets no clear answer, so the order may or may not be on the
-book. The worker then polls until it knows:
+book. If an account update has already given the outcome, no recovery is needed. Otherwise
+the worker polls until it knows:
 
 - **What it reads:** each poll combines trades that arrived on the WebSocket with the
   latest REST page, counting each trade ID once. It looks for the order's external ID in
@@ -203,6 +259,7 @@ columns themselves.
 | `private_key_env` | No | `"STRATEGY_PRIVATE_KEY"` | Env var holding the Stark private key hex in `--secrets-env` |
 | `target_base_quantity` | Spot only | — | Required for spot live (`>= 0`); ignored on perps |
 | `leverage` | No | *(account default)* | Positive integer (`>= 1`) for perps; spot always trades at 1x |
+| `max_requests_per_minute` | No | `1000` | Extended's request limit for this process, at least `100`. The limit is per IP address, so divide it between processes on one host ([Rate Limit](#rate-limit)) |
 | `network` | No | `"mainnet"` | `"mainnet"` or `"testnet"` (Sepolia) |
 | `shutdown_grace_secs` | No | `10` | Seconds to wait for shutdown cancels |
 | `max_order_quantity` | No | *(none)* | Optional per-order base size cap |
@@ -219,7 +276,7 @@ columns themselves.
 
 | Component | Path / Value |
 | --- | --- |
-| Code | `crates/venues/src/extended/`: `mod.rs` (market defs), `signing.rs` (SNIP-12 Poseidon + RFC 6979 Stark ECDSA), `units.rs`, `orders.rs`, `rest.rs`, `live.rs`, `order_entry_tests.rs` · runtime wiring: `crates/runtime/src/extended.rs`, `order_rules.rs` |
+| Code | `crates/venues/src/extended/`: `mod.rs` (market defs), `signing.rs` (SNIP-12 Poseidon + RFC 6979 Stark ECDSA), `units.rs`, `orders.rs`, `rest.rs`, `live.rs`, `requests.rs` (which requests can go out together), `switch.rs`, `budget.rs`, `order_entry_tests.rs` · runtime wiring: `crates/runtime/src/extended.rs`, `order_rules.rs` |
 | Capabilities (`EXTENDED`) | `client_order_ids: true`, `modify: Supported { rejected_modify_keeps_parent: false, modify_pipelining: None }`, `fills_report_fees: true`, `cancel_all: true` (`massCancel` scoped to market) |
 | Tests | SNIP-12 BUY/SELL SDK vectors in `signing.rs`; fake HTTP+WS server lifecycle, reject, replace rollback, reconnect, fatal, and balance tests in `order_entry_tests.rs` |
 
@@ -230,11 +287,17 @@ columns themselves.
 - **Order nonces:** monotonically incremented per order from a millisecond-seeded counter.
 :::
 
-::: details Checked live (as of 2026-12-11)
-**Checked against live Extended mainnet:**
-- Public REST market lookup (`GET /api/v1/info/markets`) and live WebSocket streams (`orderbooks`, `orderbooks?depth=1`, `publicTrades`) on `BTC-USD` and `BTCSPOT-USD`.
+::: details Checked live (as of 2026-12-30)
+**Market data (2026-12-11):** public market lookup (`GET /api/v1/info/markets`) and WebSocket streams (`orderbooks`, `orderbooks?depth=1`, `publicTrades`) on `BTC-USD` and `BTCSPOT-USD`.
 
-**Verified in unit and fake-server tests (not yet run with funded live credentials):**
-- SNIP-12 Poseidon hashing and Stark ECDSA signatures (byte-for-byte against `x10xchange/python_sdk` BUY/SELL vectors).
-- Startup foreign-market refusal, tick multiple and `l2Key` checks, submit/ack/fill, local rejects, `cancelId` replace and failed-replace rollback, REST `429` / WS `POST_ONLY_FAILED`, reconnect recovery (prior trade seeding, missed fills, `PendingCancel` settling, position mismatch fatal), cross-market liquidation fatal, graceful shutdown + DMS clear, and spot/perp balance formatting (`crates/venues/src/extended/order_entry_tests.rs`).
+**Order entry (2026-12-30):** a supervised test on the BTC perpetual at minimum size, sending one order at a time. These worked: signing, post-only submit, modify, cancel, IOC (immediate-or-cancel) fills, fees, and shutdown.
+
+**Not yet tested live:**
+- Reconnecting and recovering orders
+- The dead-man switch firing
+- A post-only order rejected because it would cross
+- Passive fills
+- Sending requests at the same time, and the ordering rules, request budget, and switch retries that came with it
+
+These are covered by tests against a fake server (`crates/venues/src/extended/order_entry_tests.rs`). Signatures are also checked against `x10xchange/python_sdk` test vectors.
 :::
