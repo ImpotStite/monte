@@ -22,6 +22,7 @@ use monte_simulator::{
 use monte_strategy::OrderSizeRules;
 use monte_venues::fees::{
     LIGHTER_PLUS_FEE_BPS, LIGHTER_PREMIUM_FEE_BPS, LIGHTER_STANDARD_FEE_BPS, default_fee_bps,
+    hyperliquid_builder_fees,
 };
 use monte_venues::{aftermath_perps, hellotrade, hyperliquid};
 use anyhow::{Context, Result, anyhow, bail};
@@ -281,12 +282,13 @@ impl SimulationSpec {
                 limits.drawdown_shutdown = None;
             }
         }
-        spec.fees = resolve_fees(&spec.simulators, &raw.fees_bps)?;
+        let fees_bps = spec.with_recorded_builder_fees(raw.fees_bps)?;
+        spec.fees = resolve_fees(&spec.simulators, &fees_bps)?;
         for case in &mut spec.strategy_cases {
             if case.simulators.is_empty() {
                 case.simulators = spec.simulators.clone();
             }
-            case.fees = resolve_fees(&case.simulators, &raw.fees_bps)?;
+            case.fees = resolve_fees(&case.simulators, &fees_bps)?;
         }
         let order_rules = spec.resolve_order_rules(&futures_sizes)?;
         let simulated: BTreeSet<&InstrumentId> = spec
@@ -356,14 +358,68 @@ impl SimulationSpec {
         })
     }
 
+    /// Reads what the archives the run replays recorded about their markets.
+    fn recording_reader(&self) -> Result<HistoricalMarketDataReader> {
+        let feed_sources =
+            super::run::combined_feed_sources(&self.strategy_cases, &self.instruments)?;
+        Ok(
+            HistoricalMarketDataReader::new(Some(self.market_data_root.clone()))?
+                .with_feed_sources(feed_sources),
+        )
+    }
+
+    /// `fees_bps` with the sides it leaves out for a Hyperliquid builder dex's
+    /// perp, which charges what its deployer set, taken from the recording.
+    fn with_recorded_builder_fees(
+        &self,
+        mut fees_bps: BTreeMap<InstrumentId, FeeBpsSpec>,
+    ) -> Result<BTreeMap<InstrumentId, FeeBpsSpec>> {
+        let reader = self.recording_reader()?;
+        for simulator in &self.simulators {
+            let instrument = &simulator.instrument;
+            let given = fees_bps.get(instrument).copied().unwrap_or_default();
+            let builder_dex_perp = (instrument.as_str())
+                .strip_prefix("HYPERLIQUID.")
+                .is_some_and(|symbol| symbol.contains('.') && monte_core::is_perp_symbol(symbol));
+            if !builder_dex_perp || (given.maker.is_some() && given.taker.is_some()) {
+                continue;
+            }
+            let recorded = reader
+                .recorded_hyperliquid_builder_fees(instrument, self.start_ns, self.end_ns)
+                .with_context(|| format!("failed to read {instrument}'s recorded fees"))?;
+            let Some(recorded) = recorded else {
+                eprintln!(
+                    "MONTE_SIM_WARNING: {instrument}'s recording does not give one fee for the \
+                     whole run, so it pays the standard builder-dex fee; in growth mode it \
+                     would pay a tenth (set fees_bps.{instrument} to fix)"
+                );
+                continue;
+            };
+            let recorded =
+                hyperliquid_builder_fees(recorded.deployer_fee_scale, recorded.growth_mode)
+                    .with_context(|| {
+                        format!(
+                            "{instrument} recorded a deployer_fee_scale of {}, not from 0 to 10",
+                            recorded.deployer_fee_scale
+                        )
+                    })?;
+            fees_bps.insert(
+                instrument.clone(),
+                FeeBpsSpec {
+                    maker: given.maker.or(Some(recorded.maker_bps())),
+                    taker: given.taker.or(Some(recorded.taker_bps())),
+                    ..given
+                },
+            );
+        }
+        Ok(fees_bps)
+    }
+
     /// Resolve each simulated instrument's tick size from the segments
     /// overlapping `[start_ns, end_ns]`, extending the Kraken Futures rule to
     /// every other venue with a single fixed recorded tick.
     fn resolve_recorded_ticks(&mut self) -> Result<()> {
-        let feed_sources =
-            super::run::combined_feed_sources(&self.strategy_cases, &self.instruments)?;
-        let reader = HistoricalMarketDataReader::new(Some(self.market_data_root.clone()))?
-            .with_feed_sources(feed_sources);
+        let reader = self.recording_reader()?;
         let simulated: Vec<InstrumentId> = self
             .simulators
             .iter()
@@ -2839,6 +2895,98 @@ mod tests {
         let path = dir.join("simulation.json");
         fs::write(&path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
         path
+    }
+
+    /// A builder dex's perp pays what its recording says over the whole run:
+    /// a tenth in growth mode. Otherwise, and for a side the spec gives, the
+    /// spec or the default holds.
+    #[test]
+    fn a_builder_dex_perp_pays_its_recorded_fees() {
+        let dir = test_dir("recorded_builder_fees");
+        let md = dir.join("md");
+        let tsla = "HYPERLIQUID.XYZ.TSLAUSDCP";
+        for (window, growth_mode, scale) in [
+            ("1_100", Some(true), Some("1.0")),
+            ("100_200", Some(true), Some("1.0")),
+            ("200_300", Some(false), Some("1.0")),
+            ("300_400", Some(false), Some("0.5")),
+            ("400_500", None, None),
+        ] {
+            let mut definition = serde_json::json!({"instrument": tsla, "sz_decimals": 3});
+            if let Some(growth_mode) = growth_mode {
+                definition["growth_mode"] = growth_mode.into();
+            }
+            if let Some(scale) = scale {
+                definition["deployer_fee_scale"] = scale.into();
+            }
+            let segment = format!("hyperliquid/events/xyz_TSLA/1970/01/01/{window}.avro");
+            write_test_avro_with_def(&md.join(segment), &definition);
+        }
+        let fees = |start_ns, end_ns, fees_bps: serde_json::Value| {
+            let path = write_tick_spec(&dir, &md, tsla, &[], start_ns, end_ns, None);
+            let mut spec: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            spec["fees_bps"] = fees_bps;
+            fs::write(&path, spec.to_string()).unwrap();
+            let fees = SimulationSpec::from_path(&path).unwrap().fees[&tsla.into()].flat;
+            (fees.maker_bps(), fees.taker_bps())
+        };
+        let none = serde_json::json!({});
+        assert_eq!(fees(10, 190, none.clone()), (0.3, 0.9));
+        assert_eq!(fees(210, 290, none.clone()), (3.0, 9.0));
+        assert_eq!(fees(310, 390, none.clone()), (2.25, 6.75));
+        // Growth mode changed during the run, or part of it doesn't say.
+        assert_eq!(fees(110, 290, none.clone()), (3.0, 9.0));
+        assert_eq!(fees(410, 490, none), (3.0, 9.0));
+        let maker = serde_json::json!({tsla: {"maker": 0.1}});
+        assert_eq!(fees(10, 190, maker), (0.1, 0.9));
+    }
+
+    /// A native recording next to an external one says nothing about its fees,
+    /// even when it is broken.
+    #[test]
+    fn an_external_replay_ignores_native_builder_fees() {
+        let dir = test_dir("external_builder_fees");
+        let md = dir.join("md");
+        let tsla = "HYPERLIQUID.XYZ.TSLAUSDCP";
+        let path = write_tick_spec(&dir, &md, tsla, &[], 10, 190, None);
+        let strategy_path = dir.join("strategy.json");
+        let mut strategy: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&strategy_path).unwrap()).unwrap();
+        strategy["feed_settings"] = serde_json::json!({tsla: {"archive_source": "external"}});
+        fs::write(&strategy_path, strategy.to_string()).unwrap();
+        for scale in ["bad", "1.0"] {
+            write_test_avro_with_def(
+                &md.join("hyperliquid/events/xyz_TSLA/1970/01/01/1_200.avro"),
+                &serde_json::json!({"instrument": tsla, "sz_decimals": 3,
+                    "growth_mode": true, "deployer_fee_scale": scale}),
+            );
+            let fees = SimulationSpec::from_path(&path).unwrap().fees[&tsla.into()].flat;
+            assert_eq!((fees.maker_bps(), fees.taker_bps()), (3.0, 9.0), "{scale}");
+        }
+    }
+
+    /// Replay prefers a Tardis archive to a native recording beside it, so the
+    /// recording says nothing about the run's fees, even when it is broken.
+    #[test]
+    fn a_tardis_replay_ignores_native_builder_fees() {
+        let dir = test_dir("tardis_builder_fees");
+        let md = dir.join("md");
+        let tsla = "HYPERLIQUID.XYZ.TSLAUSDCP";
+        let path = write_tick_spec(&dir, &md, tsla, &[], 10, 190, None);
+        write_test_avro_with_def(
+            &md.join("tardis/hyperliquid/events/xyz:TSLA/1970/01/01/1_200.avro"),
+            &serde_json::json!({"instrument": tsla}),
+        );
+        for scale in ["bad", "1.0"] {
+            write_test_avro_with_def(
+                &md.join("hyperliquid/events/xyz_TSLA/1970/01/01/1_200.avro"),
+                &serde_json::json!({"instrument": tsla, "sz_decimals": 3,
+                    "growth_mode": true, "deployer_fee_scale": scale}),
+            );
+            let fees = SimulationSpec::from_path(&path).unwrap().fees[&tsla.into()].flat;
+            assert_eq!((fees.maker_bps(), fees.taker_bps()), (3.0, 9.0), "{scale}");
+        }
     }
 
     #[test]

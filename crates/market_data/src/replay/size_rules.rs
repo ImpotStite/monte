@@ -220,6 +220,54 @@ pub(super) fn recorded_tick_sizes(
     Ok(ticks)
 }
 
+/// What sets the fees of a Hyperliquid builder dex's perp.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RecordedBuilderFees {
+    pub deployer_fee_scale: f64,
+    pub growth_mode: bool,
+}
+
+/// What `instrument`'s recording says sets its fees over `[start, end)`.
+/// `None` if a segment does not say, as older ones don't, or if it changed.
+pub(super) fn recorded_hyperliquid_builder_fees(
+    market_data_root: &Path,
+    instrument: &str,
+    start: u64,
+    end: u64,
+) -> Result<Option<RecordedBuilderFees>> {
+    use super::recorded_markets::{MARKET_DEFINITION_KEY, market_dir_name};
+    let root = market_data_root.join("hyperliquid/events");
+    let Some(dir) = market_dir_name(&root, instrument)? else {
+        return Ok(None);
+    };
+    let mut recorded = None;
+    for path in overlapping_segments(&root.join(dir), start, end)? {
+        let Some(raw) = crate::avro_decode::read_header_metadata(&path, MARKET_DEFINITION_KEY)?
+        else {
+            return Ok(None);
+        };
+        let definition: Value = serde_json::from_slice(&raw)
+            .with_context(|| format!("invalid market_definition in {}", path.display()))?;
+        let (Some(growth_mode), Some(scale)) = (
+            definition["growth_mode"].as_bool(),
+            definition["deployer_fee_scale"].as_str(),
+        ) else {
+            return Ok(None);
+        };
+        let fees = RecordedBuilderFees {
+            deployer_fee_scale: scale.parse().with_context(|| {
+                format!("invalid deployer_fee_scale {scale:?} in {}", path.display())
+            })?,
+            growth_mode,
+        };
+        if recorded.is_some_and(|recorded| recorded != fees) {
+            return Ok(None);
+        }
+        recorded = Some(fees);
+    }
+    Ok(recorded)
+}
+
 fn overlapping_segments(
     market_dir: &Path,
     start: u64,

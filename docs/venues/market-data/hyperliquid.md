@@ -53,7 +53,7 @@ Live-only 20-level book, per-block BBO, and trade feed for Hyperliquid main-dex 
 - **Renamed markets:** `xyz:ANT` and `xyz:GOLD`, recorded before the rule as `ANTUSDCP` and `GOLDUSDCP`, are now `XYZ.ANTUSDCP` and `XYZ.GOLDUSDCP`; their older segments' sidecars name them the same way.
 - **Trading scope:** main-dex perps and HIP-4 outcomes can be traded live; builder-dex perps and spot pairs are recorded for research and simulation.
 - **Validation:** at startup and whenever the instruments file changes, the recorder looks each coin up on the info API (`HYPERLIQUID_INFO_URL`, including `outcomeMeta` when any `#<encoding>` coin is configured) and refuses any coin the venue does not list.
-- **Market definitions:** each segment header carries instrument, coin, kind, dex, base, quote, size and price decimals (plus `outcome_id`, `outcome_side`, `outcome_name`, `outcome_description`, and `deployer_fee_scale` for HIP-4 outcomes) under `market_definition`. Older segments name their market through their market directory's sidecar (`legacy-market.json`). Hyperliquid is the reference implementation of [Market Definitions](../../architecture/market-definitions.md).
+- **Market definitions:** each segment header carries instrument, coin, kind, dex, base, quote, size and price decimals (plus `outcome_id`, `outcome_side`, `outcome_name`, `outcome_description`, and `deployer_fee_scale` for HIP-4 outcomes, and `deployer_fee_scale` and `growth_mode` for builder-dex perps) under `market_definition`. Older segments name their market through their market directory's sidecar (`legacy-market.json`). Hyperliquid is the reference implementation of [Market Definitions](../../architecture/market-definitions.md).
 
 ### Book
 
@@ -115,6 +115,15 @@ HIP-4 outcomes receive only the slower snapshots. With a
 [book lead of 0 ms](../../concepts/simulator-fill-model/level-venue-measurements.md#hyperliquid),
 the simulator treats reductions as cancellations without waiting for a
 delayed trade.
+
+**Builder-dex fees:** a builder dex's perp pays the
+[fee its deployer set](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees),
+usually 3 bps maker and 9 bps taker, or a tenth of that in **growth mode**. The
+simulator reads it from the recording. The recorder checks it at startup, so a
+later change shows only after a restart. If part of the run was recorded before
+Monte saved it, it changed during the run, or the run replays an external
+or Tardis archive, the simulator warns and charges the standard 3 / 9 bps. Set
+[`fees_bps`](../../reference/config-schema.md#fields) to choose the fees yourself.
 
 ## Recording and Development
 
