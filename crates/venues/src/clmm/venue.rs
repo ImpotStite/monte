@@ -35,12 +35,14 @@ pub(super) const QTY_EPSILON: f64 = 1e-12;
 
 /// Gas limits of the executor's calls.
 ///
-/// Monad charges the gas limit, not gas used. The defaults leave about 25%
-/// above the most that simulated MonteClmmExecutor calls needed (December
-/// 2026): 523k to place and 602k to replace on Monad, on ticks where nobody has
-/// liquidity yet, and 281k to cancel. The same place needs about 445k on
-/// Ethereum, Arbitrum, and Base. An IOC needs about 28k more for each
-/// initialized tick it crosses, so its default covers about 15.
+/// Monad charges the gas limit, not gas used, so spare gas costs money on every
+/// call. Simulated MonteClmmExecutor calls (December 2026) needed at most 523k
+/// to place and 602k to replace on Monad, on ticks where nobody has liquidity
+/// yet, and 281k to cancel. The same place needs about 445k on Ethereum,
+/// Arbitrum, and Base. A replace keeps the least room, about 8%, because it is
+/// by far the most frequent call of a strategy that modifies its quotes. An
+/// IOC needs about 28k more for each initialized tick it crosses, so its
+/// default covers about 15.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClmmGas {
     pub place: u64,
@@ -55,7 +57,7 @@ impl Default for ClmmGas {
     fn default() -> Self {
         Self {
             place: 650_000,
-            replace: 750_000,
+            replace: 650_000,
             cancel: 400_000,
             ioc: 600_000,
             cancel_all_base: 200_000,

@@ -139,7 +139,7 @@ the gas used, so a higher limit costs more there on every transaction.
 | `venue.gas` field | Default | Covers |
 | --- | --- | --- |
 | `place` | `650,000` | Placing one post-only order |
-| `replace` | `750,000` | Replacing one post-only order |
+| `replace` | `650,000` | Replacing one post-only order |
 | `cancel` | `400,000` | Canceling one order, or withdrawing one that has filled |
 | `ioc` | `600,000` | One IOC swap, across about 15 initialized ticks |
 | `cancel_all_base` | `200,000` | Fixed part of a cancel-all |
