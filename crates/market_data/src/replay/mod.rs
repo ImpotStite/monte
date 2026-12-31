@@ -602,6 +602,25 @@ impl HistoricalMarketDataReader {
         matches!(self.feed_sources.get(instrument), Some(HistoricalFeedSource { source: HistoricalArchiveSource::External, .. }))
     }
 
+    /// Fail if replay gives `instrument` receive times other than those of our
+    /// own recorder, so that they cannot show how late messages reached it.
+    pub fn check_own_receive_times(&self, instrument: &InstrumentId) -> Result<()> {
+        if self.is_external(instrument) {
+            return Ok(());
+        }
+        if let Some(dir) = tardis::find_tardis_market_dir(&self.market_data_root, instrument)? {
+            bail!(
+                "{instrument} replays from Tardis's recording in {}, not your own",
+                dir.display()
+            );
+        }
+        let venue = instrument.as_str().split_once('.').map_or("", |(venue, _)| venue);
+        if venue == monte_venues::pyth::VENUE || monte_venues::databento::is_venue(venue) {
+            bail!("{instrument} replays on its data provider's clock, not your recorder's");
+        }
+        Ok(())
+    }
+
     /// The tick sizes recorded in the archives this reader replays
     /// `instrument` from over `[start_ns, end_ns)`. External and Tardis
     /// archives record none.

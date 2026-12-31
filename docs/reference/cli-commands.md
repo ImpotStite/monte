@@ -272,6 +272,10 @@ Without it, every update is shown:
 | `bbo_price` | Changes to the price of the best bid or offer |
 | `all` | Everything |
 
+With `--delays` instead, it prints how long messages took to arrive, and
+`--latency-csv PATH` saves them for a backtest. See
+[Measure Feed Delay](../core-workflow/feed-replay.md#measure-feed-delay).
+
 ## Market Data Maintenance
 
 Recorders save market data as **segments**, files of up to 15 minutes for one
