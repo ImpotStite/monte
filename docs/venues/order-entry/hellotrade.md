@@ -32,7 +32,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 
 | Aspect | Behavior |
 | --- | --- |
-| **Trader order IDs** | Chosen before send (centiseconds since 2026, never reused across restarts); cancels name it, enabling pre-ack cancels |
+| **Trader order IDs** | Chosen before send (centiseconds since 2026, never reused across restarts); cancels name it, enabling pre-ack cancels. The worker holds such a cancel until HelloTrade has processed the placement, so it cannot arrive first |
 | **Modify** | Refused (`price_change_mode: modify`): HelloTrade's `replaceOrder` keeps the old order's IDs, incompatible with the order manager's separate parent/child ([Modify](../../glossary.md#orders)) |
 | **Post-only** | Crossing post-only orders are cancelled by HelloTrade and reported as rejections (counted toward [submit-reject policy](../../architecture/prod-strategy-architecture.md#submit-rejects)) |
 | **Price grid** | Precision read from public `instruments` channel at startup; `tick_size` must land on price grid (excess decimals rejected, never rounded) |

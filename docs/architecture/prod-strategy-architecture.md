@@ -18,9 +18,8 @@
   gracefully:** the strategy stops, cancels every open order it can, and polls
   for up to the venue's grace; orders still open stay on the book. Six cancel
   rejects stop it at once.
-- **The next run cleans up.** On every live venue (KURU2, Crystal,
-  HelloTrade, Hyperliquid, Lighter, Kraken, OKX, Binance, Bitget, Bybit, and
-  Coinbase), startup cancels the orders an earlier run left resting.
+- **The next run cleans up.** On every live venue, startup cancels the orders
+  an earlier run left resting in the strategy's market.
 
 How to run it: [Running Live Strategies](../operations/live-strategies.md).
 Order states and modifies: [Order Management](../concepts/order-management.md).
@@ -149,12 +148,12 @@ Book seeding for order-by-order feeds:
 | Post-trade writer | Write JSONL and CSV records. | Each queued record. |
 | Status publisher | Serialize and publish telemetry; append the strategy log file. | Each queued message: a status at most every 250 ms unless forced, and a log batch per runtime step. While disconnected, each message tries one reconnect; on failure the message is dropped and the thread pauses 500 ms. |
 | Control listener | Forward operator commands to the main thread. | Each command. On a dropped connection, retries every 1 s until reconnected. |
-| Kuru signer | Kuru, and KURU2 with `order_entry` `direct`: assign nonces and sign. | Each order request. |
+| Kuru signer | KURU2 with `order_entry` `direct`: assign nonces and sign. | Each order request. |
 | KURU2 Relay workers (`kuru2-relay-<n>`) | KURU2 through Kuru Relay, one per trading key: take the next call from a shared queue, sign it as that key's intent, submit it, hand the `BROADCAST` hash to the receipt poller, and wait for its receipt before taking another (see [Kuru Relay order entry](kuru-relay.md)). | Each order request; checks every 5 s while idle and between orders once 5 s has passed, renewing the Relay token 2 min before expiry and reopening its socket. |
 | Send workers | On-chain venues: send transactions concurrently and decode synchronous receipts. | One per transaction, alive at most 22 s (send, one resend, slack). At most 256 at once; a refusal at that ceiling is a fatal execution error. |
-| Receipt poller | Kuru and KURU2: resolve sends that returned no receipt, and every Relay broadcast. | Every 15 ms for the first 300 ms after a send is tracked, then every 50 ms while unresolved; gives up after 30 s, or for a direct send whose nonce is still unused, after up to 5.5 min. |
-| Order-entry worker (`<venue>-oe`) | Crystal, HelloTrade, Hyperliquid, Lighter, Kraken, OKX, Binance, Bitget, Bybit, Coinbase: run the venue's order-entry client, so the main thread only enqueues requests and drains events. Crystal signs here and polls the chain for this account's order events. Market data does not pass through it. | Each request. Crystal also polls every 250 ms, at once after a send or a read's answer, and every 25 ms while behind. Websocket and REST venues (HelloTrade, Hyperliquid, Lighter, Kraken, OKX, Binance, Bitget, Bybit, Coinbase) flush queued requests over their session and maintain heartbeats/pings (see [Order Entry](../venues/order-entry/README.md#comparison)). |
-| Chain reader (`<venue>-reads`) | Crystal: makes the order-entry worker's polling reads (head, block headers, logs, receipts), so a request never waits behind a poll's round trips to the node. A poll runs until its first read not yet answered, then again with each answer. | Each read a poll asks for. |
+| Receipt poller | KURU2: resolve sends that returned no receipt, and every Relay broadcast. | Every 15 ms for the first 300 ms after a send is tracked, then every 50 ms while unresolved; gives up after 30 s, or for a direct send whose nonce is still unused, after up to 5.5 min. |
+| Order-entry worker (`<venue>-oe`) | Every venue except KURU2: run the venue's order-entry client, so the main thread only enqueues requests and drains events. Websocket and REST venues send queued requests over their session and keep it alive. On EVM venues (Crystal, UNIV3, UNIV4) it signs here and polls the chain for the account's order events. Market data does not pass through it. [Order Entry](../venues/order-entry/README.md#comparison) names each venue's worker and transport. | Each request. EVM venues also poll every 250 ms, at once after a send or a read's answer, and every 25 ms while behind. |
+| Chain reader (`<venue>-reads`) | Crystal, UNIV3 and UNIV4: makes the order-entry worker's polling reads (head, block headers, logs, receipts), so a request never waits behind a poll's round trips to the node. A poll runs until its first read not yet answered, then again with each answer. | Each read a poll asks for. |
 | Gas-price worker | On-chain venues: refresh the cached gas price, unless both fees are fixed. | 1 s between fetches. |
 | Wallet balances | With a signing key: read the strategy wallet's balances for telemetry. | 30 s between reads. |
 
@@ -162,7 +161,7 @@ Queues isolate the main loop from I/O:
 
 | Queue | Capacity | When full |
 | --- | ---: | --- |
-| Kuru commands | `4096` | Venue error. |
+| KURU2 commands | `4096` | Venue error. |
 | Order-entry worker commands | `1024` | Venue error. |
 | Strategy telemetry | `256` | Drop the status update or log batch. |
 | Strategy controls | `16` | Reject the command. |
@@ -232,9 +231,9 @@ see [LiveViewer](../core-workflow/live-viewer/README.md) for running it.
 The general decision: transaction submission and receipt handling are
 separated from the strategy loop. This section describes the KURU2 path, whose
 components keep the Kuru names (`KuruAsyncExecutionClient` and the like).
-Crystal sends and allocates nonces the same way,
-through the shared `evm::sync_send`, but sign on their order-entry thread
-(`evm::transport` and `evm::live`). For how each venue differs, see
+Crystal, UNIV3 and UNIV4 send and allocate nonces the same way, through the
+shared `evm::sync_send`, but sign on their order-entry thread (`evm::transport`
+and `evm::live`). Other venues work differently: see each venue's page in
 [Order Entry](../venues/order-entry/README.md).
 
 ### Sending
@@ -335,13 +334,13 @@ through the shared `evm::sync_send`, but sign on their order-entry thread
 Many actions can be in flight at once, across orders and sides. For one order
 (see [Order Management](../concepts/order-management.md)):
 
-- Kuru cancels by venue order id, so an order cannot be cancelled until its
+- KURU2 cancels by venue order id, so an order cannot be cancelled until its
   submit receipt arrives. Actors see `can_cancel_pending_submit = false` and
-  leave `PendingSubmit` orders alone.
+  leave `PendingSubmit` orders alone. Other venues can
+  [cancel before the ack](../concepts/order-management.md#one-cancel-in-flight).
 - An order with a cancel in flight is not cancelled again.
-- KURU2 has no native modify, but a post-only Quoter's modify goes out as one
-  in-place `replaceBySlotPacked`, so startup takes a `modify` Quoter on KURU2
-  only when it is post-only.
+- A post-only Quoter's modify goes out as one in-place `replaceBySlotPacked`, so
+  startup takes a `modify` Quoter on KURU2 only when it is post-only.
 - The Quoter's `price_change_mode` sets the per-side sequence (see
   [Actors](../concepts/actors/README.md)). In `submit_then_cancel`, a side waits for
   its replacement's receipt before cancelling the stale quote, so both rest
@@ -472,12 +471,12 @@ safety condition:
 
 ### Rate Limits
 
-A venue that refuses a request over its rate limit (`rate_limited`:
-HelloTrade's codes 4029 and 4035, Lighter's 429, or Hyperliquid's address
-budget and congestion limit) is backed off. The limit is a budget for the
-whole account, so a refusal mutes the venue: both sides and every Actor on
-it, not just the order's side. Submits and cancels back off separately, so
-cancels can still go out while submits wait:
+A venue that refuses a request over its rate limit (`rate_limited`) is backed
+off. Each adapter maps its venue's own codes to `rate_limited`, such as HTTP
+429; they are on the venue's page. The limit is a budget for the whole account,
+so a refusal mutes the venue: both sides and every Actor on it, not just the
+order's side. Submits and cancels back off separately, so cancels can still go
+out while submits wait:
 
 | Refused | Effect | Waits |
 | --- | --- | --- |
@@ -522,24 +521,28 @@ down gracefully.
 ### Graceful Shutdown
 
 - Sets the strategy to `Stopped` and requests cancels for every open order the
-  venue can cancel (on Kuru, every one with a venue order id).
+  venue can cancel. Where cancels need the venue's order ID, an order must be
+  acknowledged first.
 - Polls venue events every `250ms` for up to the venue's shutdown grace,
   repeating the cancels each time, so orders whose submit receipts arrive
   during shutdown are cancelled too. It does not read market data.
-- Grace: `5s` on Kuru and KURU2; Crystal (`30s`) and the
-  off-chain/API venues — HelloTrade, Hyperliquid, Lighter, Kraken, OKX,
-  Binance, Bitget, Bybit, and Coinbase (`10s` each) — take it from
-  `shutdown_grace_secs`.
+- Grace: `shutdown_grace_secs`, `10s` by default. These differ:
+
+  | Venue | Grace |
+  | --- | --- |
+  | [Crystal](../venues/order-entry/crystal.md), [UNIV3](../venues/order-entry/univ3.md), [UNIV4](../venues/order-entry/univ4.md) | `30s` by default, as long as a transaction can go unconfirmed |
+  | [Phoenix](../venues/order-entry/phoenix.md) | `20s` by default |
+  | [Ondo Perps](../venues/order-entry/ondo.md) | `15s`, fixed |
+  | [KURU2](../venues/order-entry/kuru2.md) | `5s`, fixed |
+
 - A failed round does not end it; the first error is reported at the end.
   It ends at once if the venue reports itself unhealthy.
 - Ends when no orders are open or the grace runs out.
 - The venue's shutdown sweep then runs even if the cancels failed or
   panicked. Orders still open after it stay on the book.
-- A new process does not learn about orders from an earlier run. Every live
-  venue (KURU2, Crystal, HelloTrade, Hyperliquid, Lighter, Kraken, OKX,
-  Binance, Bitget, Bybit, and Coinbase) cancels them at startup
+- A new process does not learn about orders from an earlier run, so every live
+  venue cancels them at startup
   ([Orders Resting At Startup](../operations/live-strategies.md#orders-resting-at-startup)).
-  Kuru never gained this, and is retired.
 
 ### Independent trading holds
 

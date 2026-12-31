@@ -11,8 +11,8 @@
   side, but wider** by `prop_skew_entry_widen` (default `0`: no widening). At
   `iterations_max` that side stops.
 - **`price_change_mode` sequences a reprice** (default `cancel_and_submit`).
-  `modify` needs a venue with a native modify (Crystal, Hyperliquid,
-  OKX, Binance), or KURU2 with `post_only`, and a single level.
+  `modify` needs a single level and a venue with a
+  [native modify](../order-management.md#modifies).
 - **`num_levels > 1` rests a ladder** spaced by `level_spacing`. The band
   applies to the innermost order; while it holds, the ladder holds.
 - **`bid_valuation` and `ask_valuation` price one side off its own Signal**
@@ -152,16 +152,16 @@ entry side, but wider:
 | `submit_then_cancel` | Submit the new order first. The old one stays resting, and no other replacement is sent while the new one is pending. Once it is accepted, cancel stale same-side orders by internal order ID. | Continuous quoting with no gap even if the new order rejects, at the cost of higher double-fill risk while both orders rest. |
 | `modify` | One request cancels the old order and submits the new price and size as a new order. Until the venue answers, the old order cannot be canceled or modified again. | Atomic single request with no double-fill gap, saving venue rate-limit budget and on-chain gas where supported. |
 
-`modify` needs a venue with a native modify: Crystal, Hyperliquid,
-OKX, and Binance. On KURU2 it needs `post_only: true`: the venue then sends each modify as one
-in-place `replaceBySlotPacked`, one transaction where a cancel-then-submit
-reprice costs two. Strategy validation, live and in simulation, rejects a
-`modify` Quoter on any other venue, from the venue capability table; see
-[Order Management](../order-management.md#modifies). On Hyperliquid the Quoter
-can reprice again before its last modify is answered
-([pipelined modifies](../order-management.md#pipelined-modifies)), and each
-reprice spends one action of the rate-limit budget where `cancel_and_submit`
-spends two.
+`modify` needs a venue with a native modify, such as Binance, OKX or
+Hyperliquid. On any other, strategy validation rejects the Quoter, live and in
+simulation. [Modifies](../order-management.md#modifies) lists the venues that have
+one, which of them limit it (KURU2 needs `post_only: true`), and whether the old
+quote survives when the new one would cross.
+
+A modify can also cost less than a cancel and a submit: one transaction instead
+of two on chain, or one request against a rate limit. Where the venue allows
+[pipelined modifies](../order-management.md#pipelined-modifies), the Quoter can
+reprice again before its last modify is answered.
 
 ## Levels
 

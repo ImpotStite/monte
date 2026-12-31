@@ -9,7 +9,7 @@ Live trading on QFEX perpetuals over the authenticated Trade WebSocket (`wss://t
 | **Auth & gas** | HMAC-SHA256 (`QFEX_API_KEY` + `QFEX_API_SECRET`, optional `account_id` / `builder_code`) · no gas |
 | **Order types** | `ALO` (Add Liquidity Only, `post_only: true`, `GTC` — **bypasses 500 ms speed bump**), `LIMIT GTC`, `LIMIT IOC` (**500 ms speed bump**) |
 | **Client order IDs** | Yes (`client_order_ids: true`; unique `client_order_id` on every `add_order`, pre-ack cancel via `cancel_order_id_type: "client_order_id"`) |
-| **Native modify** | Yes (`ModifySupport::Supported`, `ModifyPipelining::None`, `rejected_modify_keeps_parent: true`; uses venue `order_id`, replaces `order_id` on success) |
+| **Native modify** | Only for an order with no fills (`ModifySupport::UnfilledOnly`, `ModifyPipelining::None`, `rejected_modify_keeps_parent: true`; uses venue `order_id`, replaces `order_id` on success) |
 | **Fills** | Real-time `fill_response` on `fills` WS channel; recovery via `get_user_trades` |
 | **Fees** | Reported per fill (`fills_report_fees: true`); default Tier 5 single-stock rates `5.0 / 10.0` bps (commodities/indices `2.0 / 5.0` bps) |
 | **Position & margin** | Starting position & recovery check via `GET /user/positions` |
