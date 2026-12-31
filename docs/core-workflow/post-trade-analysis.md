@@ -256,7 +256,7 @@ The rest mean the same everywhere:
 | --- | --- | --- | --- |
 | `send_start_ts` | Just before writing the message | Just before the request | Just before sending the transaction |
 | `send_done_ts` | The write returned. This is not the venue's answer | Empty: the HTTP client returns only with the response | Empty: the call returns only with the transaction's result |
-| `answer_observed_ts` | The worker has the reply or order update | The worker has the response, or a later order update | The worker has read the transaction's block and logs, after the call returned |
+| `answer_observed_ts` | The worker has the reply or order update | The worker has the response, or a later order update | The receipt arrived, or the worker found another user's trade against our order on the chain |
 | `venue_ts` | The time in that message | The time in that update. The response itself often has none | The block's time |
 
 For example, suppose a venue takes 5 ms to reply:
@@ -298,12 +298,8 @@ websocket or from polling. The response time is then not recorded:
 
 - **Every request:** KURU2 through Relay, and Phoenix unless the node refuses
   the transaction.
-- **Every transaction:** Crystal, UNIV3, and UNIV4. The call returns with the
-  receipt, but the answer is recorded only once the worker has read the
-  transaction's block and logs. So `answer_observed_ts - send_start_ts` also
-  includes our own chain reads.
 - **On an RPC without `eth_sendRawTransactionSync`, or when that call returns
-  no receipt:** KURU2 direct.
+  no receipt:** KURU2 direct, Crystal, UNIV3, and UNIV4.
 - **Accepted requests:** every request on Extended, and cancels on Coinbase,
   EdgeX, and Travix. A refusal in the response is the answer.
 - **Successful cancel-alls:** Based, Binance USD-M, and Bybit.
@@ -315,7 +311,9 @@ the response is not recorded.
 to take the answer. Venue threads wake the live loop as they queue an answer (see
 [Live Data Path](../architecture/prod-strategy-architecture.md#live-data-path)), so it is the time
 to hand it over plus any strategy work already running, not a wait for the
-next market data message.
+next market data message. On Crystal, UNIV3, and UNIV4 it also includes reading
+the transaction's block and logs from the chain, which the worker does before it
+passes on the result.
 
 **Differences across hosts:** each time is the wall clock of the host that
 took it. A difference between a recorder's time (#2, #3) and the strategy's
@@ -339,7 +337,12 @@ KURU2 through Relay fills it in both. In older files it is when Relay's response
 arrived, and in newer ones when the write finished. The columns don't say which,
 so don't compare it across old and new files.
 
-`answer_observed_ts - send_start_ts` means the same in old and new files.
-`send_done_ts` never changed for orders sent over a websocket on other venues.
+On Crystal, UNIV3, and UNIV4, `answer_observed_ts` for our own transactions
+changed too. In older files it is when the worker had read the transaction's
+block and logs, after the receipt arrived. There, `send_done_ts` is normally
+the receipt's arrival, since the send usually returns with it.
+
+Everywhere else, `answer_observed_ts - send_start_ts` means the same in old and
+new files. `send_done_ts` never changed for orders sent over a websocket on other venues.
 
 Reading or syncing an old file does not convert it.

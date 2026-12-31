@@ -125,7 +125,7 @@ columns themselves.
 | Field | Source |
 | --- | --- |
 | `send_start_ts` / `send_done_ts` | `send_start_ts` just before the `eth_sendRawTransactionSync` call. `send_done_ts` stays empty: the call returns only with the receipt (the transaction's result) |
-| `answer_observed_ts` | When the worker had read the transaction's block and its logs, just before the strategy gets the result. For our own transactions this is after the call returned with the receipt, whose arrival is not recorded |
+| `answer_observed_ts` | When the receipt of our own transaction arrived: the call's return, or the poll that found it. The strategy gets the result later, once the worker has read the transaction's block and logs. For a fill in another user's transaction, when the poll had read its log. [Older files differ](../../core-workflow/post-trade-analysis.md#older-files) |
 | `venue_ts` | The block time of what a receipt or log shows, in whole seconds. None for a refusal before the chain |
 
 ## Configuration

@@ -348,8 +348,8 @@ If a send goes wrong:
   shutdown.
 
 `send_done_ts`, when the request was written, stays empty, because the call returns
-only with the receipt. On KURU2, `answer_observed_ts` is when the receipt arrived. On
-Crystal, UNIV3 and UNIV4 it is later: when the worker has also read the
+only with the receipt. `answer_observed_ts` is when the receipt arrived. On Crystal,
+UNIV3 and UNIV4 the strategy gets the result later, once the worker has also read the
 transaction's block and logs from the chain.
 For what each venue records, see
 [Latency Timestamps](../core-workflow/post-trade-analysis.md#latency-timestamps).

@@ -6,7 +6,7 @@ use crate::evm::gas_spent::GasSpent;
 use crate::evm::live::{PolledVenue, spawn_live_venue};
 use crate::evm::transport::SendWaker;
 use crate::worker::{VenueEvent, WorkerVenue};
-use monte_core::InternalOrderId;
+use monte_core::{InternalOrderId, Timestamp};
 use monte_execution::{ExecutionError, TimedActionLifecycle};
 
 pub use crate::evm::live::LiveSettings as CrystalLiveSettings;
@@ -36,6 +36,10 @@ impl<T: ChainTransport> PolledVenue for CrystalExecutionVenue<T> {
 
     fn take_action_timings(&mut self) -> Vec<TimedActionLifecycle> {
         CrystalExecutionVenue::take_action_timings(self)
+    }
+
+    fn take_answer_times(&mut self) -> Vec<(String, Timestamp)> {
+        self.transport_mut().take_answer_times()
     }
 
     fn has_left_book(&self, id: &InternalOrderId) -> bool {

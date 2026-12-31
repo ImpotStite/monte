@@ -25,6 +25,7 @@ use crate::worker::{
 };
 use monte_core::{InternalOrderId, Timestamp};
 use monte_execution::{ExecutionError, ExecutionVenue, TimedActionLifecycle};
+use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -63,6 +64,9 @@ pub trait PolledVenue: ExecutionVenue {
     fn try_poll(&mut self) -> Result<Vec<VenueEvent>, ExecutionError>;
     /// When each sent action's call started and returned.
     fn take_action_timings(&mut self) -> Vec<TimedActionLifecycle>;
+    /// When the receipt of each of our own transactions arrived, by
+    /// transaction hash, for those whose events were polled since the last call.
+    fn take_answer_times(&mut self) -> Vec<(String, Timestamp)>;
     /// The order was resting and has since left the book with nothing pending
     /// for it: a confirmed terminal state the strategy may not have seen yet.
     fn has_left_book(&self, id: &InternalOrderId) -> bool;
@@ -315,12 +319,25 @@ impl<V: PolledVenue> Worker<V> {
         }
         let polled = self.venue.try_poll();
         self.report_timings();
+        let answered: HashMap<String, Timestamp> =
+            self.venue.take_answer_times().into_iter().collect();
         match polled {
             Ok(events) => {
                 if !self.venue.poll_waiting() {
                     self.poll_failures = 0;
                 }
-                self.output.emit_all(events);
+                // Our own transaction was answered when its receipt arrived,
+                // before polling read its block. Another user's, which filled
+                // our order, was first seen by this poll.
+                let polled_at = now_timestamp_ns();
+                self.output.emit_observed(events.into_iter().map(|event| {
+                    let observed = event
+                        .event
+                        .transaction_hash()
+                        .and_then(|hash| answered.get(hash).copied())
+                        .unwrap_or(polled_at);
+                    (event, observed)
+                }));
             }
             Err(failure) => {
                 self.poll_failures += 1;
@@ -393,6 +410,9 @@ mod tests {
         }
         fn take_action_timings(&mut self) -> Vec<TimedActionLifecycle> {
             Vec::new()
+        }
+        fn take_answer_times(&mut self) -> Vec<(String, Timestamp)> {
+            self.transport.take_answer_times()
         }
         fn has_left_book(&self, _id: &InternalOrderId) -> bool {
             false
@@ -579,6 +599,9 @@ mod tests {
         }
         fn take_action_timings(&mut self) -> Vec<TimedActionLifecycle> {
             std::mem::take(&mut self.timings)
+        }
+        fn take_answer_times(&mut self) -> Vec<(String, Timestamp)> {
+            Vec::new()
         }
         fn has_left_book(&self, _id: &InternalOrderId) -> bool {
             false

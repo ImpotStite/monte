@@ -72,6 +72,36 @@ fn submits_on_the_worker_and_delivers_confirmations() {
     assert!(venue.check_health().is_ok());
 }
 
+/// Our own transaction is answered when its receipt arrives, however long
+/// polling then takes to read its block. A fill in another user's
+/// transaction is first seen by the poll.
+#[test]
+fn our_own_transactions_are_answered_when_their_receipts_arrive() {
+    let (mut venue, transport) = spawn(fast());
+    venue.submit(submit(Side::Buy)).unwrap();
+    wait_for(&mut venue, |_, _| {
+        !transport.0.lock().unwrap().sent.is_empty()
+    });
+    let polled_from = crate::worker::now_timestamp_ns();
+    {
+        let mut mock = transport.0.lock().unwrap();
+        let ours = receipt(1, vec![order_log(2, PRICE, QUOTE, 0)]);
+        mock.answer_times.push((ours.transaction_hash.clone(), 7));
+        mock.receipts.extend([ours, full_fill()]);
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut answers = Vec::new();
+    while answers.len() < 2 {
+        assert!(Instant::now() < deadline, "timed out: {answers:?}");
+        answers.extend(venue.poll_with_timing());
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(matches!(answers[0].event, OrderEvent::Accepted { .. }));
+    assert_eq!(answers[0].timing.answer_observed_ts, Some(7));
+    assert!(matches!(answers[1].event, OrderEvent::Filled { .. }));
+    assert!(answers[1].timing.answer_observed_ts.unwrap() >= polled_from);
+}
+
 /// Nothing is broadcast when the venue refuses a request, so the order manager
 /// gets a rejection and the strategy keeps running.
 #[test]

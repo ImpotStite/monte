@@ -508,6 +508,7 @@ mod tests {
             max_priority_fee_per_gas: priority_fee,
             gas_limit: 350_000,
             state: SendState::Unconfirmed,
+            answered: None,
         }
     }
 
@@ -601,6 +602,7 @@ mod tests {
                 max_priority_fee_per_gas: 10,
                 gas_limit: 350_000,
                 state: SendState::Executed(json!({"status": "0x1"})),
+                answered: None,
             },
         );
 
