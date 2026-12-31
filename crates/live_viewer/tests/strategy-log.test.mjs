@@ -93,3 +93,31 @@ test("lines that stream in during the history request follow it once", async () 
   await connected;
   assert.deepEqual(tab.texts(), ["new 1", "new 2"]);
 });
+
+test("feed statuses show only when a feed loses its book or gets one", () => {
+  const status = (instrument, ...problems) => ({
+    kind: "feed_status", level: "info", instrument, feed_status: { valid: problems.length === 0, problems },
+  });
+  const cases = [
+    [status("A"), true], // its first book
+    [status("A", "stale"), false],
+    [status("A"), false],
+    [status("A", "unseeded"), true],
+    [status("B"), true],
+    [status("A", "stale", "unseeded"), true],
+    [status("A", "stale"), false],
+    [status("A"), true],
+    [{ kind: "new_session", level: "info" }, true],
+    [status("A"), true],
+    [{ kind: "ack", level: "info" }, true],
+  ];
+  const context = vm.createContext({
+    logLines: cases.map(([entry]) => entry), els: { logErrorsOnly: { checked: false } },
+  });
+  vm.runInContext(
+    source.slice(source.indexOf("function logLineVisible("), source.indexOf("// Order actions take")), context,
+  );
+  assert.deepEqual(cases.map(([entry]) => context.logLineVisible(entry)), cases.map(([, shown]) => shown));
+  context.els.logErrorsOnly.checked = true;
+  assert.equal(context.logLineVisible(cases[3][0]), false);
+});

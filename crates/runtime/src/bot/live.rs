@@ -474,7 +474,7 @@ fn after_strategy_cycles<V: LiveVenue>(
     if let Some(summary) = maybe_handle_cancel_reject_policy(runtime, stats)? {
         return Ok(Some(summary));
     }
-    runtime.log_mode_changes(now_timestamp_ns());
+    runtime.log_mode_and_feed_changes(now_timestamp_ns());
     runtime.publish_status_if_due(comms, now_timestamp_ns());
     Ok(None)
 }
@@ -503,7 +503,7 @@ pub(super) fn between_messages<V: LiveVenue>(
     if runtime.release_expired_feed_holds(now_timestamp_ns()) {
         runtime.publish_status_if_due(comms, now_timestamp_ns());
     }
-    runtime.log_mode_changes(now_timestamp_ns());
+    runtime.log_mode_and_feed_changes(now_timestamp_ns());
     Ok(None)
 }
 
@@ -600,7 +600,7 @@ pub(super) fn graceful_shutdown<V: LiveVenue>(
     }
     // Includes the shutdown's own change to `Stopped`, and any change the
     // last cycle made before the exit that brought us here.
-    runtime.log_mode_changes(now_timestamp_ns());
+    runtime.log_mode_and_feed_changes(now_timestamp_ns());
     runtime.strategy_log.flush();
     shutdown_outcome(result, sweep)
 }
@@ -741,7 +741,7 @@ fn maybe_handle_cancel_reject_policy<V: LiveVenue>(
                 .strategy_log
                 .error(now_timestamp_ns(), format!("shutdown sweep: {error}"));
         }
-        runtime.log_mode_changes(now_timestamp_ns());
+        runtime.log_mode_and_feed_changes(now_timestamp_ns());
         runtime.strategy_log.flush();
         return shutdown_outcome(Err(CliError::Live(reason)), sweep).map(Some);
     }
@@ -829,6 +829,7 @@ pub(super) struct LiveRuntime<V: LiveVenue> {
     /// Validity as of the last packet, so the seeded transition is logged once.
     feeds_valid: bool,
     pub(super) strategy_log: strategy_control::StrategyLog,
+    feed_log: strategy_control::FeedLog,
     feed_sequences: FeedSequences,
     feed_silence: FeedSilence,
     packet_order_event_cycles: Vec<StrategyEngineOrderEventCycle>,
@@ -871,6 +872,7 @@ impl<V: LiveVenue> LiveRuntime<V> {
             shutdown_grace,
             feeds_valid: false,
             strategy_log: strategy_control::StrategyLog::disabled(),
+            feed_log: strategy_control::FeedLog::default(),
             feed_sequences: FeedSequences::default(),
             feed_silence: FeedSilence::from_config(config),
             packet_order_event_cycles: Vec::new(),
@@ -1381,15 +1383,21 @@ impl<V: LiveVenue> LiveRuntime<V> {
                 .engine
                 .strategy
                 .state
-                .set_mode(mode, "initial mode at startup");
+                .set_mode(
+                    mode,
+                    monte_strategy::ModeChangeCause::Startup,
+                    "initial mode at startup",
+                );
         }
     }
 
-    /// See [`log_mode_changes`].
-    fn log_mode_changes(&mut self, now: u64) {
+    /// See [`log_mode_changes`] and [`strategy_control::FeedLog`].
+    fn log_mode_and_feed_changes(&mut self, now: u64) {
         if log_mode_changes(&mut self.runner.engine, &mut self.strategy_log, "live", now) {
             self.status_dirty = true;
         }
+        self.feed_log
+            .log_changes(&self.runner.engine.market_data, &mut self.strategy_log, now);
     }
 
     /// The counts kept here, with the gas the venue has spent as of now.

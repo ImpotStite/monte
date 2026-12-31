@@ -1483,6 +1483,7 @@ function buildHtml() {
   const strategyChartJs = fs.readFileSync(path.join(UI_DIR, "strategy_chart.js"), "utf8");
   const strategyFiltersJs = fs.readFileSync(path.join(UI_DIR, "strategy_filters.js"), "utf8");
   const ladderMotionJs = fs.readFileSync(path.join(UI_DIR, "ladder_motion.js"), "utf8");
+  const orderLogJs = fs.readFileSync(path.join(UI_DIR, "order_log.js"), "utf8");
   const viewerJs = fs.readFileSync(path.join(UI_DIR, "viewer.js"), "utf8");
 
   return `<!doctype html>
@@ -1513,6 +1514,8 @@ ${strategyChartJs}
 ${strategyFiltersJs}
 
 ${ladderMotionJs}
+
+${orderLogJs}
 
 ${viewerJs}
 </script>

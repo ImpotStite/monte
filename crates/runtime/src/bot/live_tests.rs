@@ -564,7 +564,11 @@ fn shutdown_logs_pending_mode_changes() {
         .engine
         .strategy
         .state
-        .set_mode(StrategyMode::ReducePosition, "set before the failure");
+        .set_mode(
+            StrategyMode::ReducePosition,
+            monte_strategy::ModeChangeCause::ControlCommand,
+            "set before the failure",
+        );
     venue.state().failure = Some(ExecutionError::new("nonce moved under the venue"));
     between_messages(&mut runtime, &comms, &mut stats).unwrap_err();
 

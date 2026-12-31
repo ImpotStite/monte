@@ -108,12 +108,12 @@ fn pnl_monitor_enters_reduce_and_shutdown_modes() {
 #[test]
 fn set_mode_records_only_real_changes_and_keeps_the_latest() {
     let mut state = flat_state(DrawdownParams::new(500.0, 1500.0));
-    state.set_mode(StrategyMode::Normal, "no change");
+    state.set_mode(StrategyMode::Normal, ModeChangeCause::ControlCommand, "no change");
     assert!(state.take_mode_changes().is_empty());
 
     for _ in 0..100 {
-        state.set_mode(StrategyMode::Stopped, "stop");
-        state.set_mode(StrategyMode::Normal, "resume");
+        state.set_mode(StrategyMode::Stopped, ModeChangeCause::ControlCommand, "stop");
+        state.set_mode(StrategyMode::Normal, ModeChangeCause::ControlCommand, "resume");
     }
     let changes = state.take_mode_changes();
     assert_eq!(changes.len(), 64);
@@ -1749,7 +1749,7 @@ fn engine_stops_reduce_position_after_its_reducing_fill() {
     engine
         .strategy
         .state
-        .set_mode(StrategyMode::ReducePosition, "operator");
+        .set_mode(StrategyMode::ReducePosition, ModeChangeCause::ControlCommand, "operator");
     seed_feeds(&mut engine);
     for (timestamp, instrument, side, price) in [
         (1, "REF.MONUSDC", Side::Buy, 99.0),
@@ -1855,7 +1855,7 @@ fn a_reversed_fill_resumes_reducing_only_after_a_flat_stop() {
     let stopped = |marks_valid_since| {
         let mut state =
             flat_state(DrawdownParams::new(10.0, 20.0).with_pnl_mark_resume_delay_seconds(1.0));
-        state.set_mode(StrategyMode::ReducePosition, "operator");
+        state.set_mode(StrategyMode::ReducePosition, ModeChangeCause::ControlCommand, "operator");
         state.pnl_marks_valid_since = marks_valid_since;
         state.stop_when_flat("flat".to_owned());
         state
@@ -1877,7 +1877,7 @@ fn a_reversed_fill_resumes_reducing_only_after_a_flat_stop() {
 
     // An operator, or a shutdown, confirming the stop makes it final.
     let mut state = stopped(Some(1));
-    state.set_mode(StrategyMode::Stopped, "operator");
+    state.set_mode(StrategyMode::Stopped, ModeChangeCause::ControlCommand, "operator");
     state.resume_reducing_after_reversal(now);
     assert_eq!(state.mode, StrategyMode::Stopped);
 
@@ -9201,7 +9201,7 @@ fn rejecting_a_shared_cancel_rechecks_the_survivor_while_reducing() {
     engine
         .strategy
         .state
-        .set_mode(StrategyMode::ReducePosition, "operator");
+        .set_mode(StrategyMode::ReducePosition, ModeChangeCause::ControlCommand, "operator");
     let cancel = OrderIntent::CancelOrder {
         actor_id: ActorId::from("Quoter:runner"),
         instrument: InstrumentId::from(instrument),
@@ -9261,7 +9261,7 @@ fn cancel_only_modes_retry_venue_error_cancel_rejection() {
             .state
             .drawdown_params
             .pnl_mark_resume_delay_ns = 1_000_000_000;
-        engine.strategy.state.set_mode(mode, "cancel-only test");
+        engine.strategy.state.set_mode(mode, ModeChangeCause::ControlCommand, "cancel-only test");
         let cancel_requests = engine
             .order_manager
             .apply_intents(
@@ -9393,7 +9393,7 @@ fn stopped_already_filled_cancel_rejection_does_not_retry_cancel() {
 #[test]
 fn runtime_reevaluates_only_rejected_actor_on_cancel_rejected_when_stopped() {
     let mut state = flat_state(DrawdownParams::new(500.0, 1500.0));
-    state.set_mode(StrategyMode::Stopped, "operator stop");
+    state.set_mode(StrategyMode::Stopped, ModeChangeCause::ControlCommand, "operator stop");
     let mut runtime = StrategyRuntime::new(state);
     runtime.add_actor(ActorSlot::new(
         Box::new(StaticIntentActor::new(

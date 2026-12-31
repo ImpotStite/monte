@@ -671,7 +671,7 @@ fn keeps_strategy_log_lines_for_history_requests() {
     assert!(event.starts_with("event: strategy_log\n"));
     let history = shared.strategy_log("Strategy:test");
     assert_eq!(history.lines.len(), 1);
-    assert_eq!(history.lines[0].text, "ACK SUB Bid 120 MON @ 0.0341 USDC");
+    assert_eq!(history.lines[0].price, Some(0.0341));
     assert_eq!(
         history.lines[0].transaction_hash.as_deref(),
         Some("0xsubmit")

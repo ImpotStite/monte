@@ -1,3 +1,4 @@
+use crate::ModeChangeCause;
 use crate::ValuationBatch;
 use crate::feed_indices::FeedIndices;
 use crate::pnl_mark::{DefaultPnlMarkError, with_default_pnl_mark_signals};
@@ -855,7 +856,11 @@ impl StrategyEngine {
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
         self.strategy
             .state
-            .set_mode(StrategyMode::Stopped, "shutdown requested");
+            .set_mode(
+                StrategyMode::Stopped,
+                ModeChangeCause::Shutdown,
+                "shutdown requested",
+            );
         self.cancel_all_open_orders(timestamp, ActionTriggerType::Shutdown)
     }
 
@@ -1269,7 +1274,11 @@ impl StrategyEngine {
                         if let Some(stop_reason) = action.stop_reason {
                             self.strategy
                                 .state
-                                .set_mode(StrategyMode::Stopped, stop_reason);
+                                .set_mode(
+                                    StrategyMode::Stopped,
+                                    ModeChangeCause::SubmitRejects,
+                                    stop_reason,
+                                );
                         }
                     }
                     _ => {}
@@ -1284,7 +1293,11 @@ impl StrategyEngine {
             ) {
                 self.strategy
                     .state
-                    .set_mode(StrategyMode::Stopped, stop_reason);
+                    .set_mode(
+                        StrategyMode::Stopped,
+                        ModeChangeCause::RateLimited,
+                        stop_reason,
+                    );
             }
             self.rate_limit_backoff
                 .release_after_order_event(timestamp, &self.order_manager);

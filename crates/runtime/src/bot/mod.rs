@@ -409,7 +409,7 @@ fn run_shadow_live_loop(
     let mut parser = monte_market_data::live_consume::MarketDataParser::default();
     loop {
         drain_shadow_controls(runtime, comms, stats)?;
-        runtime.log_mode_changes(now_timestamp_ns());
+        runtime.log_mode_and_feed_changes(now_timestamp_ns());
         if runtime.release_expired_feed_holds(now_timestamp_ns()) {
             runtime.publish_status_if_due(comms, now_timestamp_ns());
         }
@@ -425,7 +425,7 @@ fn run_shadow_live_loop(
             stats.busy.ran_clock_event();
             stats.record_market_cycles(&cycles);
             drain_shadow_venue(runtime, stats)?;
-            runtime.log_mode_changes(now_timestamp_ns());
+            runtime.log_mode_and_feed_changes(now_timestamp_ns());
             runtime.publish_status_if_due(comms, now_timestamp_ns());
             continue;
         }
@@ -465,7 +465,7 @@ fn run_shadow_live_loop(
                 let cycles = runtime.on_envelope(envelope, packet_receive_ts)?;
                 stats.record_market_cycles(&cycles);
                 drain_shadow_venue(runtime, stats)?;
-                runtime.log_mode_changes(now_timestamp_ns());
+                runtime.log_mode_and_feed_changes(now_timestamp_ns());
                 runtime.publish_status_if_due(comms, now_timestamp_ns());
                 stats
                     .envelope_timings
@@ -903,6 +903,7 @@ struct ShadowRuntime {
     action_diagnostics: strategy_control::StrategyActionDiagnostics,
     fill_markouts: strategy_control::FillMarkouts,
     strategy_log: strategy_control::StrategyLog,
+    feed_log: strategy_control::FeedLog,
     feed_sequences: FeedSequences,
     feed_silence: FeedSilence,
 }
@@ -954,6 +955,7 @@ impl ShadowRuntime {
             action_diagnostics: strategy_control::StrategyActionDiagnostics::default(),
             fill_markouts,
             strategy_log: strategy_control::StrategyLog::disabled(),
+            feed_log: strategy_control::FeedLog::default(),
             feed_sequences: FeedSequences::default(),
             feed_silence: FeedSilence::from_config(config),
         })
@@ -1282,12 +1284,16 @@ impl ShadowRuntime {
                 .engine
                 .strategy
                 .state
-                .set_mode(mode, "initial mode at startup");
+                .set_mode(
+                    mode,
+                    monte_strategy::ModeChangeCause::Startup,
+                    "initial mode at startup",
+                );
         }
     }
 
-    /// See [`log_mode_changes`].
-    fn log_mode_changes(&mut self, now: u64) {
+    /// See [`log_mode_changes`] and [`strategy_control::FeedLog`].
+    fn log_mode_and_feed_changes(&mut self, now: u64) {
         if log_mode_changes(
             &mut self.runner.engine,
             &mut self.strategy_log,
@@ -1296,6 +1302,8 @@ impl ShadowRuntime {
         ) {
             self.status_dirty = true;
         }
+        self.feed_log
+            .log_changes(&self.runner.engine.market_data, &mut self.strategy_log, now);
     }
 
     fn publish_status_force(&mut self, comms: &strategy_control::StrategyComms, timestamp: u64) {
@@ -1583,7 +1591,7 @@ fn feed_cross_changes(
 }
 
 /// Log each strategy mode change since the last call, with why it changed: to
-/// stdout and the strategy log, as an error when it stops the strategy.
+/// stdout and the strategy log.
 /// Returns whether there was one, so the caller can republish status.
 fn log_mode_changes(
     engine: &mut StrategyEngine,
@@ -1593,13 +1601,8 @@ fn log_mode_changes(
 ) -> bool {
     let changes = engine.take_mode_changes();
     for change in &changes {
-        let message = change.message();
-        println!("{prefix} {message}");
-        if change.to == StrategyMode::Stopped {
-            strategy_log.error(now, message);
-        } else {
-            strategy_log.info(now, message);
-        }
+        println!("{prefix} {}", change.message());
+        strategy_log.mode_change(now, change);
     }
     !changes.is_empty()
 }
@@ -2519,10 +2522,10 @@ mod tests {
 
         runtime.apply_initial_mode(Some(StrategyMode::Stopped));
         runtime.status_dirty = false;
-        runtime.log_mode_changes(1);
+        runtime.log_mode_and_feed_changes(1);
         assert!(runtime.status_dirty);
         runtime.status_dirty = false;
-        runtime.log_mode_changes(2);
+        runtime.log_mode_and_feed_changes(2);
         assert!(!runtime.status_dirty);
 
         strategy_control::apply_control_command(
@@ -2535,6 +2538,7 @@ mod tests {
         .unwrap();
         let changes = runtime.runner.engine.take_mode_changes();
         assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].cause.code(), "control_command");
         assert_eq!(
             changes[0].message(),
             "strategy mode Stopped -> Normal: set by control command"
