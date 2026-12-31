@@ -29,6 +29,10 @@ pub(crate) struct SimulationSummary {
     pub(crate) pnl: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) max_drawdown: Option<f64>,
+    /// How `pnl` changed in each period of the run, with the spec's
+    /// `pnl_period_s`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pnl_periods: Option<super::pnl_periods::PnlPeriodsSummary>,
     /// Whether the run turned drawdown limits off. Written only when true.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) ignore_drawdown_limits: bool,
@@ -280,6 +284,7 @@ fn finish_summary(
         num_actions,
         pnl,
         max_drawdown: None,
+        pnl_periods: None,
         ignore_drawdown_limits: false,
         closed_usd: pnl - ending_mark_value,
         funding_quote: None,
@@ -368,6 +373,23 @@ fn or_last_marks(
         .ok_or_else(|| anyhow!("strategy produced no valid PnL mark during simulation"))?;
     marks.extend(engine.redemption_prices.clone());
     Ok(marks)
+}
+
+/// What the summary would report at the latest valid marks. `None` before
+/// the first marks.
+pub(super) fn pnl_at_last_marks(
+    engine: &StrategyEngine,
+    last_pnl_marks: Option<&BTreeMap<InstrumentId, f64>>,
+    last_metrics: Option<StrategyMetrics>,
+) -> Option<f64> {
+    // Borrow the marks on each cycle unless a redemption needs to override them.
+    if engine.redemption_prices.is_empty()
+        && let Some(marks) = last_pnl_marks
+    {
+        return pnl_from_valuations(&engine.strategy, marks).ok();
+    }
+    let marks = or_last_marks(None, engine, last_pnl_marks, last_metrics).ok()?;
+    pnl_from_valuations(&engine.strategy, &marks).ok()
 }
 
 pub(crate) fn ending_positions(engine: &StrategyEngine) -> BTreeMap<InstrumentId, f64> {

@@ -450,6 +450,7 @@ mixed.
 | `maker_rewards` | no | Map of `PENDLELOB` instrument, one per market, to what Pendle pays its makers: `long_per_day` and `short_per_day` in quote (default 0), and `long_range` and `short_range` (default `0.035` and `0.07`). Adds `maker_rewards_quote` to the summary. Fails when the market's `PENDLE` pool was not recorded. See [Maker rewards](../venues/market-data/pendle-lob.md#maker-rewards). Default: none. |
 | `holder_rewards` | no | Map of Pendle `PT` or `YT` to the [rewards paid for holding it](../venues/market-data/pendle.md#rewards-for-holding-pt-or-yt), such as `{"PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8": [{"apr": 0.04}]}`. Each has an `apr` from 0 to 1 (`0.04` is 4% a year) and optional `start_ns` and `end_ns`. Adds `holder_rewards_quote` to the summary. Default: none. |
 | `include_markouts` | no | Add **markouts** to the summary: how far the price moved after each fill, a measure of fill quality. They use each traded instrument's PnL mark (`pnl_mark_signal` or its default), at `0`, `1`, `2`, `4`, `8`, `16`, `32`, `64`, `128` and `256` seconds after the fill is received. Default `false`. |
+| `pnl_period_s` | no | Add `pnl_periods` to the summary: how much PnL changed in each period of this many seconds, to assess its [statistical significance](../core-workflow/build-a-strategy.md#statistical-significance-of-pnl). The run must have at least two whole periods. Default: none. |
 | `ignore_drawdown_limits` | no | Turn `drawdown_reduce` and `drawdown_shutdown` off in every case, to [compare Strategies over the whole replay](../core-workflow/build-a-strategy.md#compare-strategies-without-drawdown-limits). The strategy files keep them, and the summary still reports `max_drawdown`. Default `false`. |
 
 `include_funding` and `include_yield` also cover instruments that only have a
@@ -682,6 +683,7 @@ has:
 | `pnl` | Profit or loss, with any open position valued at its ending mark. |
 | `closed_usd` | `pnl` without the value of open positions: the net cash from trading. |
 | `max_drawdown` | The largest drawdown during the run. |
+| `pnl_periods` | Only with `pnl_period_s`. The PnL `changes` in each whole period, in order, their standard deviation `std`, the PnL volatility over all of them `total_std`, and `t_stat`, their sum over `total_std`. |
 | `ignore_drawdown_limits` | `true` when the run turned the drawdown limits off; otherwise left out. |
 | `num_actions` | Requests sent, over all instruments. A modify counts once. |
 | `funding_quote`, `yield_quote` | Only with `include_funding` or `include_yield`. |

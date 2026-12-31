@@ -17,6 +17,7 @@ mod maker_rewards;
 mod order_instruments;
 mod order_quota;
 mod output;
+mod pnl_periods;
 mod profile;
 mod records;
 mod run;

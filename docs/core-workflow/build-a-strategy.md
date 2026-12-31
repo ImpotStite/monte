@@ -42,6 +42,7 @@ Concepts: [Strategies](../concepts/strategies/README.md),
 - [Run A Strategy Simulation](#run-a-strategy-simulation)
 - [Funding in perpetual simulations](#funding-in-perpetual-simulations)
 - [Fill markouts in simulations](#fill-markouts-in-simulations)
+- [Statistical significance of PnL](#statistical-significance-of-pnl)
 - [Compare Parameterizations](#compare-parameterizations)
 - [Outputs](#outputs)
 - [Validation](#validation)
@@ -366,6 +367,49 @@ can cover far fewer fills than the short ones.
 marked to. When comparing Strategies by markout, check that it matches: a
 different mark changes the numbers even for identical fills. See
 [Fill Edge vs. Markouts](post-trade-analysis.md#fill-edge-vs-markouts).
+
+### Statistical significance of PnL
+
+A strategy that holds a position gains and loses as the price moves, so one PnL
+number can be mostly noise. Set `pnl_period_s=3600` to see how much PnL changed in
+each hour, and how the total compares with how much those changes vary:
+
+```python
+periods = result.summary["pnl_periods"]
+print(sum(periods["changes"]), periods["total_std"], periods.get("t_stat"))
+```
+
+- **`total_std`** is the PnL volatility over the whole run: the standard deviation
+  of the total PnL. A PnL of $119 with a volatility of $171 says little. $60 with
+  $39 says more.
+- **`t_stat`** is the total divided by `total_std`. As a rule of thumb, if
+  `abs(t_stat)` is below about 2, the PnL is hard to distinguish from zero.
+  A large negative value is evidence of a loss. If you tried many settings, the
+  best one needs a higher `t_stat` because of selection bias. The summary omits
+  `t_stat` when every period changed by the same amount, as in a run with no
+  starting inventory and no fills.
+- **Choose a period longer than most positions last,** and a run with at least 20
+  to 30 of them. The formula assumes that one period says nothing about the next.
+- **To compare two strategies,** run them in one batch and look at the difference
+  in each period. That removes the price moves they share:
+
+```python
+from statistics import mean, stdev
+
+a, b = (batch.summary["strategies"][name]["pnl_periods"]["changes"] for name in ("a", "b"))
+gaps = [x - y for x, y in zip(a, b)]
+spread = stdev(gaps)  # zero if both did exactly the same
+print(sum(gaps), mean(gaps) / spread * len(gaps) ** 0.5 if spread else None)
+```
+
+A high `t_stat` doesn't make up for a simulator that is wrong. It only covers
+how PnL varied within this run, so also
+[stress-test the simulator settings](#stress-test-simulator-settings) and test on
+days you didn't use to choose the strategy.
+
+A last period cut short by the end of the run is left out. While an instrument has
+no valid mark, all positions are valued at the last marks from when each had one.
+Like `pnl`, the changes don't include gas or rewards.
 
 ### Compare strategies without drawdown limits
 

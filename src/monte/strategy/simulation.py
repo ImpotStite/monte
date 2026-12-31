@@ -332,6 +332,10 @@ class StrategySimulationBatch:
     #: ``drawdown_shutdown`` off, to compare strategies over the whole window.
     #: The summary still reports ``max_drawdown``.
     ignore_drawdown_limits: bool = False
+    #: Add ``pnl_periods`` to the summary: how much PnL changed in each period
+    #: of this many seconds, such as 3600, and how the total compares with how
+    #: much those changes vary.
+    pnl_period_s: int | None = None
 
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
@@ -367,6 +371,8 @@ class StrategySimulationBatch:
             }
         if self.include_markouts:
             payload["include_markouts"] = True
+        if self.pnl_period_s is not None:
+            payload["pnl_period_s"] = self.pnl_period_s
         if self.ignore_drawdown_limits:
             payload["ignore_drawdown_limits"] = True
         _add_simulator_payload(payload, self.simulator)
@@ -526,6 +532,10 @@ class StrategySimulation:
     #: ``drawdown_shutdown`` off, to compare strategies over the whole window.
     #: The summary still reports ``max_drawdown``.
     ignore_drawdown_limits: bool = False
+    #: Add ``pnl_periods`` to the summary: how much PnL changed in each period
+    #: of this many seconds, such as 3600, and how the total compares with how
+    #: much those changes vary.
+    pnl_period_s: int | None = None
 
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
@@ -562,6 +572,8 @@ class StrategySimulation:
             }
         if self.include_markouts:
             payload["include_markouts"] = True
+        if self.pnl_period_s is not None:
+            payload["pnl_period_s"] = self.pnl_period_s
         if self.ignore_drawdown_limits:
             payload["ignore_drawdown_limits"] = True
         _add_simulator_payload(payload, self.simulator)

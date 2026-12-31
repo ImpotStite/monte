@@ -2,6 +2,7 @@ use super::gas::{Gas, GasSpec, resolve_gas};
 use super::holder_rewards::HolderRewardSpecs;
 use super::order_quota::{OrderQuotaSpecs, check_order_quota};
 use super::maker_rewards::{MakerRewards, MakerRewardsSpec};
+use super::pnl_periods::PnlPeriods;
 use super::settlement::{DEFAULT_YIELD_FEE_RATE, Schedule, add_funding, add_yield};
 use monte_config::{StrategyConfig, ValidationRegistry};
 use monte_core::fees::{MAX_FEE_BPS, valid_fee_bps};
@@ -54,6 +55,9 @@ struct RawSimulationSpec {
     holder_rewards: HolderRewardSpecs,
     #[serde(default)]
     include_markouts: bool,
+    /// Report how PnL changed in each period of this many seconds.
+    #[serde(default)]
+    pnl_period_s: Option<u64>,
     /// Replay every case with its drawdown limits off.
     #[serde(default)]
     ignore_drawdown_limits: bool,
@@ -128,6 +132,8 @@ pub(crate) struct SimulationSpec {
     /// `None` unless the spec lists `maker_rewards`.
     pub(crate) maker_rewards: Option<MakerRewards>,
     pub(crate) include_markouts: bool,
+    /// What each case starts from, if the spec sets `pnl_period_s`.
+    pub(crate) pnl_periods: Option<PnlPeriods>,
     pub(crate) ignore_drawdown_limits: bool,
     pub(crate) strategy_cases: Vec<SimulationStrategyCaseSpec>,
     pub(crate) market_data_root: PathBuf,
@@ -210,6 +216,9 @@ impl SimulationSpec {
             settlements: Schedule::new(),
             maker_rewards: None,
             include_markouts: raw.include_markouts,
+            pnl_periods: (raw.pnl_period_s)
+                .map(|period_s| PnlPeriods::new(period_s, raw.start_ns, raw.end_ns))
+                .transpose()?,
             ignore_drawdown_limits: raw.ignore_drawdown_limits,
             strategy_cases,
             kraken_futures: BTreeMap::new(),

@@ -146,6 +146,7 @@ fn run_single_simulation(
     )?;
     let mut handler =
         SimulationReplayHandler::new(runner, spec.start_ns, profile_enabled, markouts);
+    handler.pnl_periods = spec.pnl_periods.clone();
     handler.feed_silence = replay_feed_silence(spec)?;
     handler.settlements = spec.settlements.clone();
     let run_summary = if timelines.only_receive_time_without_lookahead() {
@@ -445,11 +446,9 @@ fn run_multi_simulation(
         .with_context(|| format!("failed to open post-trade CSV logs for {}", case.name))?;
         post_trade_sink.holder_rewards = HolderRewards::new(spec, &case.starting_positions)?;
         let runner = StrategyRunner::new(engine, simulator, post_trade_sink);
-        groups[group].1.push(SimulationStrategyCase::new(
-            case.name.clone(),
-            runner,
-            markouts,
-        ));
+        let mut replayed = SimulationStrategyCase::new(case.name.clone(), runner, markouts);
+        replayed.pnl_periods = spec.pnl_periods.clone();
+        groups[group].1.push(replayed);
     }
     market_data.set_max_book_depth_bps(
         book_depths
@@ -758,6 +757,7 @@ fn summarize_single_case(
         |engine| final_pnl_marks(engine, last_pnl_marks, last_metrics),
     )?;
     summary.max_drawdown = handler.max_drawdown;
+    summary.pnl_periods = (handler.pnl_periods.take()).map(|periods| periods.finish(summary.pnl));
     attach_markouts(&mut summary, handler.markouts.as_ref());
     Ok(summary)
 }
@@ -787,6 +787,7 @@ fn summarize_multi_case(
         },
     )?;
     summary.max_drawdown = case.max_drawdown;
+    summary.pnl_periods = (case.pnl_periods.take()).map(|periods| periods.finish(summary.pnl));
     attach_markouts(&mut summary, case.markouts.as_ref());
     Ok(summary)
 }
