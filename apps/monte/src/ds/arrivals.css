@@ -1,0 +1,33 @@
+/* ---- Arrivals: new rows in live lists ---- */
+
+/* A new row fades in over a brief tint that settles into the background. */
+@keyframes ds-arrive {
+  from { opacity: 0; background-color: var(--arrive-tint, var(--color-accent-soft)); }
+  30% { opacity: 1; }
+}
+.is-new { animation: ds-arrive 900ms var(--ease-out); }
+
+/* ---- Feed list: fixed height, new items slide in from the top ---- */
+.ds-feed { position: relative; overflow: hidden; }
+.ds-feed__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  transition: transform var(--duration-move) var(--ease-out);
+}
+.ds-feed__row { height: var(--feed-row); border-radius: var(--radius-sm); }
+.ds-feed__empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--color-text-subtle);
+  font-size: var(--text-md);
+}
+/* Bones stand where the rows will be, not in the middle. */
+.ds-feed__empty > .ds-skeleton { place-self: start stretch; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-feed__list { transition: none; }
+  @keyframes ds-arrive { from { opacity: 0; } }
+}

@@ -1,0 +1,35 @@
+/* One surface: the figures and the line that explains them, a hairline between. */
+.fleet { display: grid; grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); overflow: hidden; }
+.fleet__figures { display: flex; flex-direction: column; justify-content: space-between; gap: var(--space-5); padding: var(--space-5) var(--space-6); }
+.fleet__lead { display: flex; flex-direction: column; gap: var(--space-1); }
+.fleet__label { color: var(--color-text-muted); font-size: var(--text-md); }
+.fleet__pnl {
+  --rolling-lh: 1.1;
+  display: flex; align-items: baseline; gap: 0.2em;
+  font-size: var(--text-hero); font-weight: var(--weight-medium); line-height: 1.1; letter-spacing: var(--tracking-hero);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+/* A shorter window to roll in than elsewhere: at this size the next digit would show over the line under it. */
+.fleet__pnl .rolling.rolling { line-height: 1.15; }
+.fleet__unit { color: var(--color-text-subtle); font-size: var(--text-base); font-weight: var(--weight-regular); letter-spacing: 0; }
+.fleet__change { color: var(--color-text-muted); font-size: var(--text-md); font-variant-numeric: tabular-nums; }
+.fleet__change b { font-weight: var(--weight-medium); }
+
+.fleet__facts { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4) var(--space-5); margin: 0; }
+.fleet__fact { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
+.fleet__fact dt { color: var(--color-text-muted); font-size: var(--text-sm); }
+.fleet__fact dd { margin: 0; font-size: var(--text-lg); font-weight: var(--weight-medium); letter-spacing: -0.01em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.fleet__chart { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding: var(--space-4) var(--space-5) var(--space-3); border-left: 1px solid var(--color-divider); }
+.fleet__bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); flex-wrap: wrap; }
+.fleet__reporting { color: var(--color-text-muted); font-size: var(--text-sm); }
+.fleet__other { font-variant-numeric: tabular-nums; }
+
+/* Stacked, the four facts share one line while it holds them. */
+@container main (min-width: 621px) and (max-width: 860px) {
+  .fleet__facts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container main (max-width: 860px) {
+  .fleet { grid-template-columns: minmax(0, 1fr); }
+  .fleet__chart { border-left: 0; border-top: 1px solid var(--color-divider); }
+}

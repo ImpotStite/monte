@@ -1,0 +1,57 @@
+/* ---- Hold to confirm: a fill sweeps across while the button is held ---- */
+.ds-hold {
+  --hold-fg: var(--color-critical);
+  --hold-bg: var(--color-critical-soft);
+  --hold-fill: var(--color-critical-fill);
+  --hold-fill-fg: var(--color-on-critical);
+  position: relative;
+  display: inline-grid;
+  height: var(--control-height-md);
+  padding: 0;
+  border: 1px solid color-mix(in oklab, var(--hold-fg) 35%, transparent);
+  border-radius: var(--radius-pill);
+  background: var(--hold-bg);
+  color: var(--hold-fg);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform var(--duration-press) var(--ease-press);
+}
+.ds-hold:active:not(:disabled) { transform: scale(var(--press-scale)); }
+.ds-hold:disabled { opacity: 0.45; }
+
+.ds-hold__base, .ds-hold__fill {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-4);
+}
+.ds-hold__fill {
+  background: var(--hold-fill);
+  color: var(--hold-fill-fg);
+  /* Letting go pulls the fill back quickly. */
+  clip-path: inset(0 100% 0 0);
+  transition: clip-path var(--duration-base) var(--ease-out);
+}
+/* Held: the fill sweeps at constant speed, so its progress reads as time left. */
+.ds-hold[data-phase="holding"] .ds-hold__fill {
+  clip-path: inset(0 0 0 0);
+  transition: clip-path var(--hold-duration, 1200ms) linear;
+}
+.ds-hold[data-phase="sending"] .ds-hold__fill,
+.ds-hold[data-phase="done"] .ds-hold__fill { clip-path: inset(0 0 0 0); transition: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-hold:active:not(:disabled) { transform: none; }
+  .ds-hold__fill, .ds-hold[data-phase="holding"] .ds-hold__fill { transition: none; }
+  .ds-hold[data-phase="holding"] .ds-hold__fill { clip-path: inset(0 100% 0 0); }
+  .ds-hold[data-phase="holding"] { border-color: currentColor; }
+}

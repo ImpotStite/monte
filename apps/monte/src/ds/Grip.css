@@ -1,0 +1,39 @@
+/* ---- Movable cards: a header to drag, six dots to show it ---- */
+.ds-movable { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+/* Figures in a movable header can still be selected and copied. */
+.ds-movable [data-selectable] { cursor: auto; user-select: text; -webkit-user-select: text; }
+:root[data-reordering], :root[data-reordering] * { cursor: grabbing !important; }
+
+.ds-grip {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 24px;
+  margin-left: -6px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-subtle);
+  cursor: inherit;
+  transition: color var(--duration-fast) var(--ease-out), background var(--duration-fast) var(--ease-out);
+}
+/* Always on screen, so it is plain which cards move; brighter where it can be used now. */
+@media (hover: hover) and (pointer: fine) {
+  .ds-movable:hover > .ds-grip, .ds-movable:hover > * > .ds-grip { color: var(--color-text-muted); }
+}
+.ds-grip:focus-visible, :root[data-reordering] .ds-grip { color: var(--color-text-muted); }
+.ds-grip[aria-pressed="true"] { color: var(--color-accent); background: var(--color-accent-soft); }
+
+/* A slot holding a movable card: cards making room slide, the dragged one
+   follows the pointer exactly and rides above the rest. */
+.ds-slot { position: relative; min-width: 0; display: flex; flex-direction: column; transition: transform var(--duration-move) var(--ease-out); }
+.ds-slot > * { flex: 1; min-height: 0; transition: box-shadow var(--duration-base) var(--ease-out), scale var(--duration-base) var(--ease-out); }
+.ds-slot:empty { display: none; }
+.ds-slot[data-lifted] { transition: none; }
+.ds-slot[data-lifted] > * { scale: 1.01; box-shadow: var(--shadow-popover); }
+.ds-slot[data-dropping] { transition: transform var(--duration-move) var(--ease-out); }
+@media (prefers-reduced-motion: reduce) {
+  .ds-slot, .ds-slot[data-dropping], .ds-slot > * { transition: none; }
+}

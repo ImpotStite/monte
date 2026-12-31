@@ -1,0 +1,386 @@
+/* The app fills the window and does not scroll as a whole. The navigation
+   runs down the left, the bar across the top of the rest; the page
+   sits on a sheet below the bar. */
+.shell {
+  --nav-width: 248px;
+  display: grid;
+  grid-template-columns: var(--nav-width) minmax(0, 1fr);
+  transition: grid-template-columns var(--duration-move) var(--ease-drawer);
+  height: 100dvh;
+  overflow: clip;
+  background: var(--color-chrome);
+  position: relative;
+  isolation: isolate;
+}
+/* The glow in the top left corner, under everything in the window: its
+   heart sits on the corner itself, the box centred on it. */
+.shell__glow {
+  position: absolute;
+  top: 0;
+  left: -360px;
+  width: 720px;
+  height: 360px;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 1;
+  -webkit-mask-image: radial-gradient(ellipse 50% 90% at 50% 0, #000, rgb(0 0 0 / 0.5) 40%, transparent 80%);
+  mask-image: radial-gradient(ellipse 50% 90% at 50% 0, #000, rgb(0 0 0 / 0.5) 40%, transparent 80%);
+  animation: ds-fade-in var(--duration-slow) var(--ease-out);
+}
+.shell__glow canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.shell--nav-folded { --nav-width: 84px; }
+@media (prefers-reduced-motion: reduce) {
+  .shell, .brand__word, .brand__rest { transition: none; }
+}
+
+
+/* ---- Main column ---- */
+.main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+/* The sheet: a border and rounded corners all round, inset from the window. */
+.frame {
+  position: relative;
+  /* Keep sticky page headers below the top bar's popovers. */
+  isolation: isolate;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0 var(--frame-inset) var(--frame-inset) 0;
+  /* The sheet is the same black as the window: no edge, just the content. */
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+  background: var(--color-bg);
+  /* Only the page scrolls, even when focus moves programmatically. */
+  overflow: clip;
+}
+/* Page content adapts to this column's width, which the navigation changes. */
+.frame__page {
+  min-width: 0;
+  min-height: 0;
+  /* Never sideways: a column that narrows is a frame ahead of the charts
+     measuring it, which would flash a scrollbar. */
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  /* The scrollbar's space is always kept, so content never shifts sideways. */
+  scrollbar-gutter: stable;
+  container: main / inline-size;
+}
+.topbar {
+  position: relative;
+  z-index: var(--z-sticky);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: var(--topbar-height);
+  padding: 0 var(--page-gutter);
+}
+.search-pill {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: min(460px, 100%);
+  height: 40px;
+  padding: 0 var(--space-2) 0 var(--space-4);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-subtle);
+  font-size: var(--text-base);
+  text-align: left;
+}
+/* The label takes the room, so the shortcut sits at the pill's right end. */
+.search-pill__label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-pill > .ds-keycombo { margin-left: auto; }
+@media (hover: hover) { .search-pill:hover { background: var(--color-surface-raised); color: var(--color-text-muted); } }
+
+/* ---- Top bar: search on the left, fleet health and connection on the right ---- */
+/* Three columns, the middle one centred: arrows | search | health. */
+.topbar--nav {
+  container: topbar / inline-size;
+  display: grid;
+  /* The sides never go narrower than what they hold; the search gives way first. */
+  grid-template-columns: minmax(max-content, 1fr) minmax(46px, 720px) minmax(max-content, 1fr);
+  gap: var(--space-3);
+  min-width: 0;
+  padding-left: 0;
+}
+.topbar__side { display: flex; align-items: center; gap: var(--space-2); min-width: 0; height: 100%; }
+.topbar__side--start { justify-content: flex-end; }
+.topbar__side--end { justify-content: flex-end; }
+.topbar__side > * { flex: none; }
+.topbar--nav > .search-pill { width: 100%; justify-self: center; font-size: var(--text-md); }
+.history-arrows { display: inline-flex; gap: var(--space-0-5); }
+.history-arrows .ds-button:disabled { opacity: 0.35; }
+
+/* ---- Side navigation ----
+ * The mark at the top, level with the bar; under it one rounded card: the
+ * pages, every strategy by worst alert, and at its foot settings and the
+ * fold. Folded, it keeps icons and dots and loses its words.
+ */
+.sidenav {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 0 var(--frame-inset) var(--frame-inset);
+}
+.sidenav__brand {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: var(--topbar-height);
+  /* The "m" on the folded strip's centre line, folded or not. */
+  padding-left: var(--space-6);
+}
+.sidenav__card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  padding: var(--space-3);
+  border-radius: var(--radius-xl);
+  background: color-mix(in oklab, var(--color-surface), var(--color-bg) 35%);
+  overflow: hidden;
+}
+.sidenav__link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 40px;
+  /* 13px: an 18px icon centred in the folded card's 44px, so it never moves as the navigation folds. */
+  padding: 0 var(--space-3) 0 13px;
+  border-radius: var(--radius-md);
+  color: var(--color-text-muted);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  text-decoration: none;
+  flex: none;
+}
+.sidenav__link > .ds-icon { flex: none; }
+@media (hover: hover) { .sidenav__link:hover { color: var(--color-text); } }
+/* One hover mark for the whole navigation, fainter than the current page's own ground. */
+.sidenav__card { position: relative; isolation: isolate; }
+.sidenav__glide {
+  position: absolute; top: 0; left: 0; z-index: -1;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-hover);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform var(--duration-base) var(--ease-out), height var(--duration-base) var(--ease-out), width var(--duration-base) var(--ease-out), opacity var(--duration-fast) var(--ease-out);
+}
+.sidenav__glide[data-on="true"] { opacity: 1; }
+.sidenav__link--active { color: var(--color-text); background: var(--color-surface-active); }
+.sidenav__link:focus-visible, .sidenav__fold:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset-inset); }
+.sidenav__label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; transition: opacity var(--duration-base) var(--ease-out); }
+.sidenav__count { color: var(--color-text-subtle); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+
+.sidenav__section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  position: relative;
+  min-height: 18px;
+  margin: var(--space-4) 0 var(--space-1);
+  padding: 0 var(--space-3) 0 13px;
+  white-space: nowrap;
+}
+.sidenav__heading { font-size: var(--text-xs); font-weight: var(--weight-regular); color: var(--color-text-subtle); }
+.sidenav__strategies { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: var(--space-0-5); margin: 0 calc(-1 * var(--space-3)); padding: 0 var(--space-3); scrollbar-width: none; }
+/* The list item only carries the role; the link inside lays out as if it were the child. */
+.sidenav__item { display: contents; }
+.sidenav__strategy { min-height: 32px; font-size: var(--text-sm); font-weight: var(--weight-regular); }
+.sidenav__strategy.sidenav__link--active { font-weight: var(--weight-medium); }
+/* The dot sits in the icons' column, so the names line up with the pages'. */
+.sidenav__dot .ds-dot--ok { --dot-size: 6px; }
+.sidenav__dot { flex: none; display: inline-flex; justify-content: center; width: 18px; }
+
+.sidenav__foot { flex: none; display: flex; align-items: center; gap: var(--space-0-5); padding-top: var(--space-2); }
+.sidenav__foot > .sidenav__link { flex: 1; min-width: 0; }
+.sidenav__fold {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-subtle);
+  cursor: pointer;
+}
+@media (hover: hover) { .sidenav__fold:hover { color: var(--color-text); } }
+
+/*
+ * In the desktop app the bar is the window's title bar, a little shorter:
+ * the window's buttons sit over the navigation's top, the mark goes into the
+ * card, and the bar's empty parts move the window.
+ */
+/* As thin as a title bar: its centre line is the window buttons' (native.rs TRAFFIC_LIGHTS). */
+.shell--titlebar { --topbar-height: var(--desktop-titlebar-height); --topbar-control: 30px; }
+.sidenav__titlebar { flex: none; height: var(--topbar-height); }
+.shell--titlebar .sidenav__card .sidenav__brand { height: auto; padding: var(--space-3) var(--space-3) var(--space-5); }
+@media (max-width: 900px) { .shell--titlebar .sidenav__card .sidenav__brand { padding-left: 0; padding-right: 0; } }
+.shell--titlebar .topbar { gap: var(--space-2); }
+.shell--titlebar .topbar--nav > .search-pill { height: 32px; border-radius: var(--radius-sm); font-size: var(--text-sm); gap: var(--space-2); padding-left: var(--space-3); }
+.shell--titlebar .search-pill .ds-keycombo { scale: 0.85; transform-origin: right center; }
+.shell--titlebar .pulse { height: 32px; padding: 0 3px; }
+.shell--titlebar .pulse__item { height: 26px; padding: 0 var(--space-2); font-size: var(--text-sm); }
+.shell--titlebar .status-pill { height: 32px; font-size: var(--text-sm); }
+.shell--titlebar .topbar .ds-button--sm { --button-height: var(--topbar-control); }
+
+/* Folded: icons and dots only, the mark down to its "m". */
+.shell--nav-folded .sidenav__label,
+.shell--nav-folded .sidenav__count,
+.shell--nav-folded .sidenav__heading { opacity: 0; pointer-events: none; }
+.shell--nav-folded .sidenav__count { display: none; }
+/* The heading fades where it stands and a short rule takes its place: nothing below moves. */
+.sidenav__section::before { content: ""; position: absolute; left: 50%; top: 50%; width: 20px; height: 1px; margin-left: -10px; background: var(--color-divider); opacity: 0; transition: opacity var(--duration-base) var(--ease-out); }
+.shell--nav-folded .sidenav__section::before { opacity: 1; }
+.sidenav__heading { transition: opacity var(--duration-base) var(--ease-out); }
+.shell--nav-folded .sidenav__foot { flex-direction: column; align-items: stretch; }
+.shell--nav-folded .sidenav__fold { width: auto; }
+.shell--nav-folded .sidenav__brand .brand__word { width: calc(var(--brand-height) * 272 / 242); }
+.shell--nav-folded .sidenav__brand .brand__rest { opacity: 0; }
+/* Icons, dots and the mark keep their place: the card narrows over the words as they fade. */
+.shell--nav-folded .sidenav__foot { align-items: center; }
+.shell--nav-folded .sidenav__foot > .sidenav__link { flex: none; width: 46px; }
+
+.pulse { display: inline-flex; align-items: center; height: var(--control-height-md); padding: 0 var(--space-1); border-radius: var(--radius-pill); background: var(--color-surface); }
+.pulse__item { display: inline-flex; align-items: center; gap: var(--space-1-5); height: 28px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--color-text); font-size: var(--text-md); font-weight: var(--weight-medium); font-variant-numeric: tabular-nums; }
+@media (hover: hover) { .pulse__item:hover { background: var(--color-surface-active); } }
+.pulse__item--zero { color: var(--color-text-subtle); }
+.pulse__icon--critical { color: var(--color-critical); }
+.pulse__icon--warning { color: var(--color-warning); }
+.pulse__icon--ok { color: var(--color-text-subtle); }
+.pulse__item--zero .pulse__icon { opacity: 0.35; }
+/* Frozen data: the counts are unknown, so neither they nor their icons carry a colour. */
+.pulse--unknown .pulse__item { color: var(--color-text-subtle); }
+.pulse--unknown .pulse__item:hover { background: transparent; }
+
+.status-pill { display: inline-flex; align-items: center; gap: var(--space-2); height: var(--control-height-md); padding: 0 var(--space-4); border-radius: var(--radius-pill); font-size: var(--text-md); font-weight: var(--weight-medium); white-space: nowrap; background: var(--color-surface); border: 1px solid transparent; }
+.status-pill--degraded { color: var(--color-warning); }
+.status-pill--down { color: var(--color-critical); }
+.status-pill--safe { color: var(--color-text-muted); }
+/* Controls on (or refused) is the console's standing setup, not news: neutral, so amber and red keep meaning alerts and armed click trading. */
+.status-pill--controls { color: var(--color-text); cursor: pointer; }
+.status-pill--controls:hover { background: var(--color-surface-active); }
+.status-pill--controls:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.control-status { display: grid; gap: var(--space-0-5); padding: var(--space-3); width: max-content; max-width: min(300px, 84vw); font-size: var(--text-md); }
+.control-status b { font-weight: var(--weight-medium); }
+.control-status p { margin: 0; color: var(--color-text-muted); text-wrap: pretty; }
+.control-status p + b { margin-top: var(--space-3); }
+.control-status .ds-button { justify-self: start; margin-top: var(--space-3); }
+/* Armed click trading: loud on purpose, and one click away from off. */
+.status-pill--trading { color: var(--color-critical); background: var(--color-critical-soft); cursor: pointer; font: inherit; font-size: var(--text-md); font-weight: var(--weight-medium); transition: background var(--duration-base) var(--ease-out); }
+.status-pill--trading:hover { background: color-mix(in srgb, var(--color-critical-soft), var(--color-critical) 12%); }
+.status-pill--trading:focus-visible { outline: 2px solid var(--color-critical); outline-offset: 2px; }
+
+/* One phrase in two inks: the gap between them is the dot's own space. */
+.status-pill--controls .status-pill__text { margin-left: calc(-1 * var(--space-1)); color: var(--color-text-muted); }
+@container topbar (max-width: 900px) {
+  .search-pill__label, .search-pill .ds-keycombo { display: none; }
+  .topbar--nav > .search-pill { padding: 0; justify-content: center; }
+  .status-pill--controls .status-pill__text { display: none; }
+  .status-pill--trading .status-pill__text { display: none; }
+  .status-pill--controls { padding: 0 var(--space-2); }
+}
+@container topbar (max-width: 560px) {
+  .pulse, .history-arrows { display: none; }
+}
+
+/* A narrow window has no room for the navigation's words: it folds. */
+@media (max-width: 900px) {
+  .shell { --nav-width: 84px; }
+  .sidenav__label, .sidenav__count, .sidenav__heading { opacity: 0; pointer-events: none; }
+  .sidenav__count, .sidenav__heading { display: none; }
+  .sidenav__foot { flex-direction: column; align-items: stretch; }
+  .sidenav__fold { display: none; }
+  .sidenav__brand .brand__word { width: calc(var(--brand-height) * 272 / 242); }
+  .sidenav__brand .brand__rest { opacity: 0; }
+  .sidenav__link, .sidenav__brand { justify-content: center; gap: 0; padding-left: 0; padding-right: 0; }
+  .sidenav__label { display: none; }
+  .sidenav__foot { align-items: center; }
+  .sidenav__foot > .sidenav__link { flex: none; width: 46px; }
+}
+@media (max-width: 520px) {
+  .shell { grid-template-columns: minmax(0, 1fr); }
+  .sidenav { display: none; }
+}
+
+/* Every page shares one container: a readable measure, centred in the sheet,
+   so a very wide window adds even margins instead of stretching figures,
+   charts, rows and tiles apart. */
+.page {
+  --page-inline: max(var(--space-3), calc(var(--page-gutter) - var(--frame-inset) - 1px));
+  padding: var(--space-4) var(--page-inline) var(--space-12);
+  width: 100%;
+  max-width: 1680px;
+  margin: 0 auto;
+}
+.dot-sep { width: 3px; height: 3px; border-radius: 50%; background: var(--color-text-subtle); }
+
+@media (max-width: 1100px) {
+  :root { --page-gutter: var(--space-5); }
+}
+@media (max-width: 520px) {
+  :root { --page-gutter: var(--space-3); --frame-inset: var(--space-1); }
+}
+@media (max-width: 760px) {
+  :root { --page-gutter: var(--space-4); }
+}
+.brand__mark { flex: none; display: block; }
+/* The wordmark's box: full width, or just the "m" (256 of 1024 units). */
+.brand__word {
+  --brand-full: calc(var(--brand-height) * 1024 / 242);
+  display: block;
+  width: var(--brand-full);
+  overflow: hidden;
+  transition: width var(--duration-move) var(--ease-drawer);
+}
+.brand__rest { transition: opacity var(--duration-base) var(--ease-out); }
+
+/* ---- Frozen data: the backend stopped sending, what is shown is old ----
+ * Colour goes, contrast stays: last-known values must still read. A
+ * strategy's mode control keeps its colour, since stopping is always allowed
+ * and must not look disabled. A filter on a parent cannot be undone by a
+ * child, so that page is greyed around it.
+ */
+.shell main > * { transition: filter var(--duration-move) var(--ease-out); }
+.shell--frozen main > :not(.page--strategy),
+.shell--frozen .page--strategy > :not(.ds-page-header),
+.shell--frozen .page--strategy .ds-page-header__titles { filter: saturate(0); }
+
+.connection-banner {
+  position: fixed;
+  top: calc(var(--topbar-height) + var(--space-3));
+  left: 50%;
+  z-index: var(--z-popover);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: min(720px, calc(100vw - 2 * var(--space-5)));
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+  border: 1px solid color-mix(in oklab, var(--color-critical) 45%, transparent);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-popover);
+  color: var(--color-critical);
+  transform: translateX(-50%);
+  animation: connection-banner-in var(--duration-move) var(--ease-out);
+}
+.connection-banner__text { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; color: var(--color-text); font-size: var(--text-md); }
+.connection-banner__text span { color: var(--color-text-muted); }
+/* The backend lost only its market data: a warning, not the red of a lost connection. */
+.connection-banner--degraded { border-color: color-mix(in oklab, var(--color-warning) 45%, transparent); color: var(--color-warning); }
+@keyframes connection-banner-in { from { opacity: 0; transform: translate(-50%, -6px); } }
+@media (prefers-reduced-motion: reduce) {
+  .connection-banner { animation: none; }
+  .shell main > * { transition: none; }
+}
+
+.sidenav__none { padding-inline: var(--space-3); }

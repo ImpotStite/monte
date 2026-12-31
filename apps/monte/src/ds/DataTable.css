@@ -1,0 +1,52 @@
+.ds-table-scroll { overflow: auto; }
+.ds-table { width: 100%; font-size: var(--text-md); font-variant-numeric: tabular-nums; }
+.ds-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: var(--table-head);
+  padding: 0 var(--space-3);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-divider);
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+  letter-spacing: var(--tracking-caps);
+  text-align: left;
+  white-space: nowrap;
+}
+.ds-table th:first-child, .ds-table td:first-child { padding-left: var(--space-6); }
+.ds-table th:last-child, .ds-table td:last-child { padding-right: var(--space-6); }
+.ds-table th.ds-table__right, .ds-table td.ds-table__right { text-align: right; }
+/* A unit every row shares, said once in the header. */
+.ds-table__unit { color: var(--color-text-subtle); font-weight: var(--weight-regular); }
+.ds-table__sort {
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  /* As tall as the header cell, so sortable and plain headers share one centre line. */
+  height: var(--table-head); vertical-align: middle;
+  padding: 0; border: 0; background: transparent;
+  color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit;
+}
+.ds-table__sort:hover, .ds-table__sort--active { color: var(--color-text); }
+.ds-table__arrow { width: 10px; display: inline-flex; }
+.ds-table td {
+  height: var(--row-height, var(--table-row));
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--color-divider);
+  white-space: nowrap;
+}
+.ds-table tbody tr:last-child td { border-bottom: 0; }
+/* Icons, tags and boxes sit on the row's centre line; plain figures keep one baseline across it. */
+.ds-table td > :is(.ds-tag, .ds-spark, .ds-check, .market-name, .mode-cell, .sims__pick, .sims__open, svg) { vertical-align: middle; }
+.ds-table td > .severity-mark { display: flex; }
+/* Closing a card, the last row's tint follows its corners. */
+.ds-card--flush > .ds-table-scroll:last-child, .ds-card--flush > :last-child > .ds-table-scroll:last-child { border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+.ds-table--dense td { --row-height: var(--table-row-dense); }
+.ds-table--interactive tbody tr { cursor: pointer; transition: background var(--duration-fast); }
+/* Inset: an outset ring would be clipped by the scroll box around the table. */
+.ds-table--interactive tbody tr:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset-inset); }
+@media (hover: hover) { .ds-table--interactive tbody tr:hover { background: var(--color-surface-hover); } }
+.ds-table tbody tr[aria-selected="true"] { background: var(--color-surface-active); }
+.ds-table tbody tr[aria-selected="true"] td:first-child { box-shadow: inset 2px 0 0 var(--color-accent); }
+.ds-table-scroll--fixed { position: relative; overscroll-behavior: contain; }
+.ds-table-scroll--fixed > .ds-empty { position: absolute; inset: var(--table-head) 0 0; }

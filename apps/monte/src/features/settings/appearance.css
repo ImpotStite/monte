@@ -1,0 +1,145 @@
+/* ---- Settings › Appearance ---- */
+.look { display: flex; flex-direction: column; }
+.look__section { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-6); }
+.look__section + .look__section { border-top: 1px solid var(--color-divider); }
+.look__head { display: flex; flex-direction: column; gap: var(--space-1); }
+.look__title { margin: 0; font-size: var(--text-base); font-weight: var(--weight-semibold); }
+.look__detail { margin: 0; color: var(--color-text-subtle); font-size: var(--text-md); }
+
+/* Mode: three cards (ds RadioCards), no wider than they need. */
+.look__modes { max-width: 560px; }
+
+.look__tabs { border-bottom: 1px solid var(--color-divider); }
+
+/* Themes, in groups. */
+.look__group { display: flex; flex-direction: column; gap: var(--space-3); }
+/* Themes (ds RadioCards): a swatch and a name. */
+.look__themes .ds-radio-card { height: 60px; padding-block: 0; padding-left: var(--space-3); }
+/* The frame's colour, with the accent coming in from a corner. */
+.look__orb {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 78% 80%, var(--accent) 0 18%, transparent 19%),
+    linear-gradient(135deg, color-mix(in oklab, var(--frame), white 12%), var(--frame));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-text) 14%, transparent);
+}
+
+/* Custom: the console in miniature beside the two colours. */
+.look__custom { display: grid; grid-template-columns: minmax(0, 520px) minmax(220px, 300px); gap: var(--space-8); align-items: start; }
+.look__custom-controls { display: flex; flex-direction: column; gap: var(--space-4); }
+.look__field { display: flex; flex-direction: column; gap: var(--space-2); }
+.look__field-label { font-size: var(--text-md); font-weight: var(--weight-medium); }
+.look__field-row { display: flex; align-items: center; gap: var(--space-2); }
+.look__swatch { position: relative; flex: none; width: 36px; height: 36px; border-radius: var(--radius-sm); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-text) 16%, transparent); overflow: hidden; cursor: pointer; }
+/* The system picker sits invisibly over the swatch. */
+.look__swatch input { position: absolute; inset: -8px; width: calc(100% + 16px); height: calc(100% + 16px); opacity: 0; cursor: pointer; }
+.look__swatch:focus-within { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
+.look__hex {
+  width: 108px;
+  height: 36px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+  box-shadow: inset 0 0 0 1px var(--color-border);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+  text-transform: uppercase;
+}
+.look__hex:focus { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
+.look__suggest { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.look__chip { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.2); }
+.look__chip--on { box-shadow: 0 0 0 2px var(--color-surface), 0 0 0 4px var(--color-text); }
+.look__chip:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
+.look__notes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); color: var(--color-text-muted); font-size: var(--text-sm); }
+.look__notes li { display: flex; gap: var(--space-2); align-items: flex-start; line-height: 1.4; }
+.look__notes .ds-icon { flex: none; margin-top: var(--space-0-5); color: var(--color-text-subtle); }
+.look__notes .look__note--warn, .look__notes .look__note--warn .ds-icon { color: var(--color-warning); }
+
+.look__pairs { display: flex; flex-wrap: wrap; gap: var(--space-6); }
+.look__pair { display: flex; flex-direction: column; gap: var(--space-2); }
+.look__pair-label { color: var(--color-text-muted); font-size: var(--text-sm); }
+.look__swatches { display: inline-flex; align-items: center; gap: var(--space-1); }
+.look__swatches i { width: 8px; height: 8px; border-radius: 50%; }
+.look__swatches i + i { margin-right: var(--space-1); }
+
+@container main (max-width: 860px) {
+  .look__custom { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---- The miniature console ----
+   Sized in container units, so it draws the same at any width. Every colour
+   comes from the theme's tokens, set on the miniature itself. */
+.mock {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: 25% minmax(0, 1fr);
+  grid-template-rows: 9cqw minmax(0, 1fr);
+  aspect-ratio: 16 / 10.5;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--color-chrome);
+  color: var(--color-text);
+  box-shadow: 0 0 0 1px var(--color-border-strong), 0 18px 40px rgba(0, 0, 0, 0.28);
+}
+.mock, .mock * { transition: background-color var(--duration-base) var(--ease-out), color var(--duration-base) var(--ease-out), stroke var(--duration-base) var(--ease-out), fill var(--duration-base) var(--ease-out); }
+.mock i, .mock b { display: block; flex: none; }
+.mock__bar { width: var(--w, 50%); height: 1.1cqw; border-radius: 1cqw; background: color-mix(in oklab, var(--color-text) 24%, transparent); }
+.mock__bar--title { height: 1.8cqw; background: color-mix(in oklab, var(--color-text) 70%, transparent); }
+.mock__glyph { width: 1.8cqw; height: 1.8cqw; border-radius: 0.5cqw; background: color-mix(in oklab, var(--color-text) 32%, transparent); }
+.mock__dot { width: 1.4cqw; height: 1.4cqw; border-radius: 50%; }
+.mock__dot--ok { background: var(--color-ok); }
+.mock__dot--bad { background: var(--color-critical); }
+
+.mock__titlebar { grid-column: 1 / -1; display: grid; grid-template-columns: 25% minmax(0, 1fr) 25%; align-items: center; padding: 0 2.6cqw; }
+.mock__lights { display: flex; gap: 1cqw; }
+.mock__lights i { width: 1.7cqw; height: 1.7cqw; border-radius: 50%; background: color-mix(in oklab, var(--color-text) 22%, transparent); }
+.mock__search { justify-self: center; display: flex; align-items: center; gap: 1.2cqw; width: 70%; height: 4.6cqw; padding: 0 1.6cqw; border-radius: 1.2cqw; background: color-mix(in oklab, var(--color-text) 9%, transparent); }
+.mock__end { justify-self: end; display: flex; align-items: center; gap: 1cqw; }
+
+.mock__side { display: flex; flex-direction: column; gap: 0.6cqw; padding: 0.4cqw 1.6cqw 2cqw 2cqw; }
+.mock__brand { display: flex; align-items: center; height: 4.6cqw; padding: 0 1.2cqw; }
+.mock__logo { width: 6cqw; height: 2cqw; border-radius: 0.6cqw; background: var(--color-text); }
+.mock__nav { display: flex; align-items: center; gap: 1.2cqw; height: 4.2cqw; padding: 0 1.2cqw; border-radius: 1cqw; }
+.mock__nav--on { background: color-mix(in oklab, var(--color-text) 10%, transparent); }
+.mock__nav--on .mock__glyph { background: var(--color-accent); }
+.mock__nav--on .mock__bar { background: color-mix(in oklab, var(--color-text) 70%, transparent); }
+.mock__label { display: flex; align-items: center; height: 4.2cqw; padding: 1.2cqw 1.2cqw 0; }
+.mock__label .mock__bar { height: 0.9cqw; background: color-mix(in oklab, var(--color-text) 16%, transparent); }
+
+.mock__page {
+  display: flex;
+  flex-direction: column;
+  gap: 2.2cqw;
+  min-height: 0;
+  margin: 0 1.6cqw 1.6cqw 0;
+  padding: 2.8cqw 3cqw;
+  border-radius: 1.6cqw;
+  background: var(--color-bg);
+  box-shadow: 0 0 0 1px var(--color-border);
+}
+.mock__head { display: flex; align-items: center; gap: 1.4cqw; }
+.mock__tag { width: 6cqw; height: 2.4cqw; border-radius: 1.2cqw; background: var(--color-accent-soft); }
+.mock__button { margin-left: auto; width: 11cqw; height: 3.6cqw; border-radius: var(--radius-pill); background: var(--color-accent); }
+.mock__figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.6cqw; }
+.mock__figure { display: flex; flex-direction: column; gap: 1.2cqw; padding: 1.8cqw; border-radius: 1.2cqw; background: var(--color-surface); }
+.mock__value { width: 70%; height: 2.4cqw; border-radius: 0.6cqw; background: color-mix(in oklab, var(--color-text) 80%, transparent); }
+.mock__value--pos { background: var(--color-pos); }
+.mock__value--neg { background: var(--color-neg); }
+.mock__lower { flex: 1; display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 1.6cqw; min-height: 0; }
+.mock__chart { display: flex; padding: 1.6cqw 0 0; border-radius: 1.2cqw; background: var(--color-surface); overflow: hidden; min-height: 0; }
+.mock__chart svg { width: 100%; height: 100%; display: block; }
+.mock__line { fill: none; stroke: var(--color-accent); stroke-width: 1.5px; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.mock__area { fill: var(--color-accent); fill-opacity: 0.14; stroke: none; }
+.mock__book { display: flex; flex-direction: column; justify-content: center; gap: 0.8cqw; padding: 1.4cqw; border-radius: 1.2cqw; background: var(--color-surface); min-height: 0; }
+.mock__level { position: relative; display: flex; align-items: center; justify-content: flex-end; height: 2.4cqw; padding: 0 0.8cqw; }
+.mock__level .mock__bar { position: relative; }
+.mock__depth { position: absolute; top: 0; bottom: 0; left: 0; width: var(--w); border-radius: 0.5cqw; }
+.mock__depth--ask { background: var(--color-ask-soft); box-shadow: inset 0.4cqw 0 0 var(--color-ask); }
+.mock__depth--bid { background: var(--color-bid-soft); box-shadow: inset 0.4cqw 0 0 var(--color-bid); }
+.mock__spread { height: 1px; margin: 0.6cqw 0; background: var(--color-divider); }

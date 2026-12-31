@@ -48,6 +48,7 @@ from monte.market_data.sync import (
     FetchPlan,
     ObjectStore,
 )
+from monte.simulation_research import SimulationResearch
 from monte.signal_sampling.historical_dispatch import (
     command_uses_cargo_run,
     parse_timestamp_ns,
@@ -793,6 +794,7 @@ class RemoteHistoricalResearchClient:
         channel: str = DEFAULT_CHANNEL,
         refresh_manifest: bool = True,
         runner: Runner | None = None,
+        research: SimulationResearch | None = None,
     ) -> SimulationResult:
         runner = runner or _run_checked
         payload = simulation_spec_dict(simulation)
@@ -801,6 +803,8 @@ class RemoteHistoricalResearchClient:
             if isinstance(simulation, StrategySimulation)
             else _output_from_spec(payload.get("output"), "remote simulation")
         )
+        if research is not None:
+            research.validate(payload, local_output.directory)
         local_output.prepare()
 
         instruments = _simulation_instruments(payload)
@@ -891,6 +895,8 @@ class RemoteHistoricalResearchClient:
         )
         summary = _read_json(local_output.directory / "summary.json")
         emit_simulation_warnings(completed.stderr)
+        if research is not None:
+            research.publish(payload, summary)
         return SimulationResult(
             summary=summary,
             output=local_output,
@@ -907,6 +913,7 @@ class RemoteHistoricalResearchClient:
         channel: str = DEFAULT_CHANNEL,
         refresh_manifest: bool = True,
         runner: Runner | None = None,
+        research: SimulationResearch | None = None,
     ) -> SimulationBatchResult:
         runner = runner or _run_checked
         payload = simulation_spec_dict(simulation)
@@ -915,6 +922,8 @@ class RemoteHistoricalResearchClient:
             if isinstance(simulation, StrategySimulationBatch)
             else _local_simulation_case_outputs(payload)
         )
+        if research is not None:
+            research.validate(payload, *(output.directory for output in local_outputs.values()))
         for output in local_outputs.values():
             output.prepare()
 
@@ -1031,6 +1040,8 @@ class RemoteHistoricalResearchClient:
         )
         summary = _read_json(_local_simulation_batch_summary_path(local_outputs))
         emit_simulation_warnings(completed.stderr)
+        if research is not None:
+            research.publish(payload, summary)
         return SimulationBatchResult(
             summary=summary,
             outputs=local_outputs,

@@ -1,0 +1,37 @@
+/* A round mark for an asset or venue: its logo, or its initials on a tint. */
+.ds-avatar {
+  --avatar-size: 20px;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--avatar-size);
+  height: var(--avatar-size);
+  border-radius: 50%;
+  background: var(--avatar-bg, transparent);
+  color: var(--avatar-fg, var(--color-text));
+  font-size: calc(var(--avatar-size) * 0.42);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.02em;
+  line-height: 1;
+  /* Logos come in many shapes (some square with a background): clip them all to the circle. */
+  overflow: hidden;
+  isolation: isolate;
+}
+.ds-avatar > svg { display: block; width: 100%; height: 100%; }
+.ds-avatar--square { border-radius: 28%; }
+.ds-avatar--monogram { --avatar-bg: hsl(var(--avatar-hue, 250) 45% 30%); --avatar-fg: hsl(var(--avatar-hue, 250) 90% 88%); }
+[data-theme="light"] .ds-avatar--monogram { --avatar-bg: hsl(var(--avatar-hue, 250) 70% 90%); --avatar-fg: hsl(var(--avatar-hue, 250) 50% 32%); }
+
+/* An asset with its venue in the corner. */
+.ds-avatar-pair { position: relative; display: inline-flex; flex: none; }
+.ds-avatar-pair__badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  display: flex;
+  border-radius: 50%;
+  background: var(--avatar-ring, var(--color-surface));
+  /* The ring is padding, not a shadow, so the badge never bleeds past it. */
+  padding: 1.5px;
+}

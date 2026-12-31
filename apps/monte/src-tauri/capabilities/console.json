@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "console-drag",
+  "description": "The console windows have no title bar: their top bar moves the window, and a double click on it zooms. Nothing else is open to the page.",
+  "windows": ["main", "view-*"],
+  "remote": { "urls": ["http://127.0.0.1:*"] },
+  "permissions": ["core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"]
+}

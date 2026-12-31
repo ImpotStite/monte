@@ -33,6 +33,7 @@ from monte.signal_sampling.historical_research import (
     _run_checked,
     partitions_for_range,
 )
+from monte.simulation_research import SimulationResearch
 from monte.signal_sampling.sampling import _sampling_command_and_binary, _sampling_env
 from monte.signals import BlockchainAttr, BookField, Midpoint, Now
 from monte.strategy import (
@@ -1019,13 +1020,17 @@ class HistoricalResearchTests(unittest.TestCase):
             # CSVs an earlier run left that this one does not ask for.
             for name in ("actions.csv", "responses.csv"):
                 (root / name).write_text("stale\n", encoding="utf-8")
+            review = SimulationResearch(root / "review", "Test export", "Remote replay")
             with (
                 contextlib.redirect_stdout(stdout),
                 self.assertWarnsRegex(UserWarning, "^no recorded tick$") as warned,
             ):
-                result = client.run_simulation(simulation, runner=fake_runner)
+                result = client.run_simulation(simulation, runner=fake_runner, research=review)
             self.assertEqual(warned.filename, __file__)
             self.assertIn("MONTE_SIM_WARNING: no recorded tick", result.stderr)
+            self.assertEqual(json.loads((review.directory / "summary.json").read_text()), result.summary)
+            self.assertTrue((review.directory / "research.json").is_file())
+            self.assertNotIn("strategy_path", (review.directory / "simulation.json").read_text())
 
             self.assertEqual(
                 result.summary["instr_stats"]["KURU1.MONUSDC"]["num_submit_attempts"],
@@ -1359,13 +1364,17 @@ class HistoricalResearchTests(unittest.TestCase):
             for name in ("actions.csv", "responses.csv", "fills.csv", "states.csv"):
                 (root / "edge_2" / name).write_text("stale\n", encoding="utf-8")
             stdout = io.StringIO()
+            review = SimulationResearch(root / "review", "Test export", "Remote replay", baseline="edge_1")
             with (
                 contextlib.redirect_stdout(stdout),
                 self.assertWarnsRegex(UserWarning, "^no recorded tick$") as warned,
             ):
-                result = client.run_simulation_batch(batch, runner=fake_runner)
+                result = client.run_simulation_batch(batch, runner=fake_runner, research=review)
             self.assertEqual(warned.filename, __file__)
             self.assertIn("MONTE_SIM_WARNING: no recorded tick", result.stderr)
+            self.assertEqual(json.loads((review.directory / "summary.json").read_text()), result.summary)
+            self.assertTrue((review.directory / "research.json").is_file())
+            self.assertNotIn("strategy_path", (review.directory / "simulation.json").read_text())
 
             self.assertEqual(result.summary, summary)
             self.assertEqual(
