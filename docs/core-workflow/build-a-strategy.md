@@ -327,6 +327,41 @@ host. Pass `binary=` to override its path. Replay still checks coverage on
 every run. To stage funding alongside book quality checks, use
 [`--funding-spec`](../market-data-quality.md#stage-funding-for-a-simulation).
 
+### Fill categories
+
+`instr_stats.<instrument>.fills_by_category` splits an instrument's fills by how
+they came about, with the `num_fills` and `volume` (in base units) of each. It is
+always there. Every fill is in exactly one category:
+
+| Category | The fill | What it helps answer |
+| --- | --- | --- |
+| `passive_not_canceling` | Our order was resting, and the Strategy had not sent a cancel or modify for it when the fill arrived | Are the quotes good? |
+| `passive_canceling` | Our order was resting, but the Strategy had already sent a cancel or modify for it | What does canceling too slowly cost? |
+| `aggressive_gtc` | A GTC (Good-Til-Canceled) order crossed the book on arrival, because it was late or priced through the book | What do quotes that take instead of resting cost? |
+| `aggressive_ioc` | An IOC (Immediate-or-Cancel) order, which only ever takes | Is an Aggressor's edge real? |
+| `unknown` | A GTC order's fill, where the venue did not say whether it was passive or aggressive | How much of the split is missing? |
+
+The first four are always listed. `unknown` is listed only when it has fills,
+which never happens in a simulation: only some live venues do not say which side
+a fill was on. Such a fill may be a late order that took, so it is not counted as
+passive.
+
+When the liquidity is known, it and the order type decide the category:
+
+| | Passive, not canceling | Passive, canceling | Aggressive |
+| --- | --- | --- | --- |
+| **ALO** (`post_only: true`) | `passive_not_canceling` | `passive_canceling` | Impossible |
+| **GTC** | `passive_not_canceling` | `passive_canceling` | `aggressive_gtc` |
+| **IOC** | Impossible | Impossible | `aggressive_ioc` |
+
+- **A partial fill does not stop a cancel,** so one order can count in
+  `passive_canceling` more than once.
+- **An aggressive fill stays aggressive** even if the Strategy had already sent
+  a cancel for its order.
+
+For what each category's fills were worth, turn on
+[markouts](#fill-markouts-in-simulations).
+
 ### Fill markouts in simulations
 
 Fill markouts are off by default so existing configs and run times stay
@@ -362,6 +397,25 @@ that horizon's `num_unmarked` instead. For example, a fill 100 seconds before
 the end is scored through `64` seconds but not at `128` or `256`. Check
 `num_unmarked` before comparing horizons: in a short simulation, the long ones
 can cover far fewer fills than the short ones.
+
+Each entry also has `by_category`, which splits its fills into the same
+[fill categories](#fill-categories). The counts and sums add up to the entry's
+own. The first four are always there, and `unknown` only when it has fills, marked
+or not. Each has `num_fills`, `num_unmarked`, `notional_quote`, `markout_quote`,
+`fee_quote` and `net_markout_bps` (omitted when its `num_fills` is `0`):
+
+```python
+row = stats["markouts"][3]  # 4 seconds
+for category, fills in row["by_category"].items():
+    print(category, fills["num_fills"], fills.get("net_markout_bps"))
+```
+
+- **Compare categories at 1 second or later.** At `0` seconds a passive fill has
+  usually just earned part of the spread and an aggressive one has just paid it,
+  so the gap between them says little about which fills were good.
+- **To see what latency costs,** compare runs that differ only in
+  `latency_model`. With `non_alo_submit_ms` at `0`, most `aggressive_gtc` fills
+  left are from quotes priced through the book.
 
 `instr_stats.<instrument>.pnl_mark_signal` names the Signal the fills were
 marked to. When comparing Strategies by markout, check that it matches: a

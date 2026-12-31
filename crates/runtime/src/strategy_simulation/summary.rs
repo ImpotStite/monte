@@ -11,7 +11,7 @@ use super::feed_silence::SilentFeedStats;
 use super::gas::InstrumentGas;
 use super::order_quota::OrderQuotaSummary;
 use super::records::SimulationResponseRecord;
-use crate::markouts::MarkoutHorizonSummary;
+use crate::markouts::{FillCategory, MarkoutHorizonSummary};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -96,6 +96,9 @@ pub(crate) struct InstrumentStats {
     pub(crate) volume: f64,
     pub(crate) pass_volume: f64,
     pub(crate) aggr_volume: f64,
+    /// `num_fills` and `volume` split by category: every category, except
+    /// `Unknown` when it has no fills.
+    pub(crate) fills_by_category: BTreeMap<FillCategory, CategoryFills>,
     pub(crate) num_submit_attempts: usize,
     pub(crate) num_submit_rejects: usize,
     pub(crate) num_submit_successes: usize,
@@ -115,12 +118,19 @@ pub(crate) struct InstrumentStats {
     pub(crate) markouts: Option<Vec<MarkoutHorizonSummary>>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub(crate) struct CategoryFills {
+    pub(crate) num_fills: usize,
+    pub(crate) volume: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InstrumentStatsBuilder {
     num_fills: usize,
     volume: f64,
     pass_volume: f64,
     aggr_volume: f64,
+    fills_by_category: BTreeMap<FillCategory, CategoryFills>,
     num_submit_attempts: usize,
     num_submit_rejects: usize,
     num_submit_successes: usize,
@@ -138,6 +148,11 @@ impl InstrumentStatsBuilder {
             volume: 0.0,
             pass_volume: 0.0,
             aggr_volume: 0.0,
+            fills_by_category: FillCategory::ALL
+                .into_iter()
+                .filter(|category| category.always_listed())
+                .map(|category| (category, CategoryFills::default()))
+                .collect(),
             num_submit_attempts: 0,
             num_submit_rejects: 0,
             num_submit_successes: 0,
@@ -198,6 +213,16 @@ impl SimulationSummaryBuilder {
             .or_insert_with(|| InstrumentStatsBuilder::new(0.0));
         builder.observe_fill(&record.actor_type, record.liquidity, record.quantity);
         builder.observe_position(record.position_instr_after_fill);
+    }
+
+    pub(crate) fn record_fill_category(&mut self, record: &FillRecord, category: FillCategory) {
+        let builder = self
+            .stats
+            .entry(record.instrument.clone())
+            .or_insert_with(|| InstrumentStatsBuilder::new(0.0));
+        let fills = builder.fills_by_category.entry(category).or_default();
+        fills.num_fills += 1;
+        fills.volume += record.quantity;
     }
 
     pub(crate) fn record_response(
@@ -264,6 +289,7 @@ fn finish_summary(
                 volume: builder.volume,
                 pass_volume: builder.pass_volume,
                 aggr_volume: builder.aggr_volume,
+                fills_by_category: builder.fills_by_category,
                 num_submit_attempts: builder.num_submit_attempts,
                 num_submit_rejects: builder.num_submit_rejects,
                 num_submit_successes: builder.num_submit_successes,

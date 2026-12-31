@@ -699,7 +699,10 @@ Each instrument in `instr_stats` has:
   `ending_mark_price`. Positions are never added across instruments, which can
   trade in different units.
 - **Fills:** `num_fills`, and `volume` in base units, split into `pass_volume`
-  (as maker) and `aggr_volume` (as taker). On a level venue,
+  (as maker) and `aggr_volume` (as taker). `fills_by_category` splits the same
+  fills by how they came about, each with its `num_fills` and `volume`; see
+  [Fill categories](../core-workflow/build-a-strategy.md#fill-categories). On a
+  level venue,
   `num_book_cross_fills` and `book_cross_volume` are the part that came from
   [the book crossing an order](../concepts/simulator-fill-model/level-venues.md#turning-book-cross-fills-off)
   before any trade reached it. Where the book leads its trades, they are an

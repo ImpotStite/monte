@@ -416,6 +416,7 @@ fn response_cycle(event: OrderEvent) -> StrategyEngineOrderEventCycle {
         order_requests: Default::default(),
         action_records: Vec::new(),
         fill_record: None,
+        filled_while_canceling: false,
     }
 }
 

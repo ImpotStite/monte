@@ -196,6 +196,7 @@ class StrategySimulationTests(unittest.TestCase):
             "volume",
             "pass_volume",
             "aggr_volume",
+            "fills_by_category",
             "num_submit_attempts",
             "num_submit_rejects",
             "num_submit_successes",
@@ -227,6 +228,17 @@ class StrategySimulationTests(unittest.TestCase):
                 stats["pass_volume"] + stats["aggr_volume"],
                 stats["volume"],
             )
+            categories = stats["fills_by_category"]
+            self.assertEqual(
+                sum(fills["num_fills"] for fills in categories.values()), stats["num_fills"]
+            )
+            for total, names in (
+                ("pass_volume", ("passive_not_canceling", "passive_canceling")),
+                ("aggr_volume", ("aggressive_gtc", "aggressive_ioc")),
+            ):
+                self.assertAlmostEqual(
+                    sum(categories[name]["volume"] for name in names), stats[total]
+                )
         self.assertAlmostEqual(summary["closed_usd"] + mark_value, summary["pnl"])
 
     def test_lighter_order_entry_mode(self) -> None:

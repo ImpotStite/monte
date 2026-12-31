@@ -689,6 +689,7 @@ impl OrderManager {
                 .unwrap_or(&first.internal_order_id);
             // The adapter matched price and size in venue units. The original
             // floats can differ even when both orders encode identically.
+            let mut all_canceling = true;
             for key in &fill.candidates {
                 let member = self.orders.get(key).ok_or_else(invalid)?;
                 if member.modify_root.as_ref().unwrap_or(key) != root
@@ -704,12 +705,14 @@ impl OrderManager {
                 {
                     return Err(invalid());
                 }
+                all_canceling &= member.status == OrderStatus::PendingSubmitAndCancel;
             }
             LiveOrder {
                 internal_order_id: id.clone(),
                 venue_order_id: Some(fill.venue_order_id),
                 group_members: Some(fill.candidates.into_boxed_slice()),
                 status: OrderStatus::Canceled,
+                filled_while_canceling: all_canceling,
                 remaining_quantity: 0.0,
                 replaced_by: None,
                 parent_internal_order_id: None,
@@ -902,6 +905,7 @@ impl OrderManager {
             group_members: None,
             fill_ids: FillIds::default(),
             reversed_fill_ids: FillIds::default(),
+            filled_while_canceling: false,
         };
         self.index_resting_order(&order);
         if order.is_open_ioc() {

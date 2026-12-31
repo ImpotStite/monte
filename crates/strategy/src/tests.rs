@@ -9308,6 +9308,50 @@ fn cancel_only_modes_retry_venue_error_cancel_rejection() {
     }
 }
 
+/// One poll can hold several fills of an order. Each keeps whether we were
+/// canceling it when that fill was applied.
+#[test]
+fn each_fill_of_a_group_records_whether_its_order_was_being_canceled() {
+    let options = RuntimeBuildOptions::new(0.01).with_strategy_id("Strategy:engine");
+    let (mut engine, bid_id, _) = quote_with_ask_resting(options);
+    engine
+        .on_order_event(OrderEvent::Accepted {
+            timestamp: 7,
+            internal_order_id: bid_id.clone(),
+            venue_order_id: VenueOrderId::from("bid-venue"),
+            transaction_hash: None,
+        })
+        .unwrap();
+    engine.request_shutdown_cancels(1_000_000_000).unwrap();
+    let order = engine.order_manager.live_order(&bid_id).unwrap().clone();
+    let fill = |timestamp, fill_id: &str| OrderEvent::Filled {
+        timestamp,
+        internal_order_id: bid_id.clone(),
+        fill_id: fill_id.to_owned(),
+        liquidity: monte_execution::FillLiquidity::Passive,
+        side: order.side,
+        price: order.price,
+        quantity: order.quantity / 4.0,
+        fee_quote: 0.0,
+        transaction_hash: None,
+        left_book: false,
+    };
+    let cycles = engine
+        .on_order_events(vec![
+            fill(1_001_000_000, "canceling"),
+            OrderEvent::CancelRejected {
+                timestamp: 1_002_000_000,
+                internal_order_id: bid_id.clone(),
+                reason: RejectReason::RateLimited("busy".to_owned()),
+                transaction_hash: None,
+            },
+            fill(1_003_000_000, "resting"),
+        ])
+        .unwrap();
+    let flags: Vec<bool> = cycles.iter().map(|cycle| cycle.filled_while_canceling).collect();
+    assert_eq!(flags, [true, false, false]);
+}
+
 #[test]
 fn stopped_rate_limited_cancel_rejection_still_respects_backoff() {
     let options = RuntimeBuildOptions::new(0.01).with_strategy_id("Strategy:engine");

@@ -7,7 +7,7 @@ use super::pnl_periods::PnlPeriods;
 use super::profile::{SimulationHandlerProfile, profile_start, record_profile_counter};
 use super::records::{SimulationStateRecord, record_latest_metrics_and_state};
 use super::settlement::{Schedule, Settlement, next_deadline, settle, trigger};
-use crate::markouts::FillMarkouts;
+use crate::markouts::{FillCategory, FillMarkouts};
 use anyhow::{Result, anyhow};
 use monte_core::{BookEvent, InstrumentId, SignalId, Timestamp};
 use monte_engine::{ClockTick, EventLoopHandler, MarketDataEngine, MarketDataPacket};
@@ -205,6 +205,11 @@ impl SimulationReplayHandler {
             &mut self.cancelled_orders,
             &mut self.filled_orders,
         );
+        if let Some(fill) = &cycle.fill_record
+            && let Some(category) = FillCategory::of_cycle(cycle, &self.runner.engine)
+        {
+            self.runner.post_trade_sink.record_fill_category(fill, category);
+        }
         self.runner.post_trade_sink.write_response_for_event(
             cycle.response_order_event.as_ref(),
             cycle.fill_record.as_ref(),
@@ -711,6 +716,11 @@ impl SimulationStrategyCase {
             &mut self.cancelled_orders,
             &mut self.filled_orders,
         );
+        if let Some(fill) = &cycle.fill_record
+            && let Some(category) = FillCategory::of_cycle(cycle, &self.runner.engine)
+        {
+            self.runner.post_trade_sink.record_fill_category(fill, category);
+        }
         self.runner.post_trade_sink.write_response_for_event(
             cycle.response_order_event.as_ref(),
             cycle.fill_record.as_ref(),

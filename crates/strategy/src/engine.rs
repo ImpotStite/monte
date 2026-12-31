@@ -264,6 +264,10 @@ pub struct StrategyEngineOrderEventCycle {
     pub order_requests: monte_execution::OrderRequests,
     pub action_records: Vec<ActionRecord>,
     pub fill_record: Option<FillRecord>,
+    /// Whether the fill reached us after we sent a cancel, or a modify, for its
+    /// order. Kept here because a later event of the same poll can change the
+    /// order before this cycle is recorded.
+    pub filled_while_canceling: bool,
 }
 
 /// Responses already applied before a group failed. The runner can write
@@ -1250,6 +1254,7 @@ impl StrategyEngine {
         let applied_order_event = self.order_manager.apply_order_event(event)?;
         let mut metrics = None;
         let mut fill_record = None;
+        let mut filled_while_canceling = false;
         let mut actor_order_event = None;
         let response_bbo = self
             .order_manager
@@ -1320,6 +1325,7 @@ impl StrategyEngine {
                     &order.instrument,
                     Fill::new(*side, *price, *quantity, *fee_quote),
                 );
+                filled_while_canceling = order.filled_while_canceling;
             }
             if let OrderEvent::FillReversed {
                 side,
@@ -1370,6 +1376,7 @@ impl StrategyEngine {
             order_requests: Default::default(),
             action_records: Vec::new(),
             fill_record,
+            filled_while_canceling,
         };
         Ok((cycle, actor_order_event))
     }
