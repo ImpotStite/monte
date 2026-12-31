@@ -857,7 +857,7 @@ Each line is one JSON entry tagged with its batch `sequence`:
   Match on both: a `fill_id` may not be unique across orders.
 - **Rejects:** `reject`, `cancel_reject`, and `modify_reject` include a stable
   `reject_reason` code (such as `order_already_filled`, `replaced_order_gone`,
-  `post_only_would_cross`, or `reverted`) alongside the venue's raw `message`.
+  `post_only_would_cross`, `post_only_mode`, or `reverted`) alongside the venue's raw `message`.
 - **Mode transitions:** `mode_change` has an object of the same name, such as
   `{"from":"Normal","to":"Stopped","reason":"drawdown_shutdown"}`, and a
   `message` with the details. `reason` is one of `startup`, `control_command`,

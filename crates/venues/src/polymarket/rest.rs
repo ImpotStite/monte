@@ -720,8 +720,11 @@ pub fn classify_submit_reject(status: Option<StatusCode>, message: &str) -> Reje
     {
         return RejectReason::RateLimited(message.to_owned());
     }
-    if lower.contains("post_only_mode")
-        || lower.contains("post-only")
+    // The whole venue is refusing orders that cross, post-only or not.
+    if lower.contains("post_only_mode") || lower.contains("post-only mode") {
+        return RejectReason::PostOnlyMode(message.to_owned());
+    }
+    if lower.contains("post-only")
         || lower.contains("post only")
         || lower.contains("crosses book")
         || lower.contains("would cross")
@@ -804,13 +807,16 @@ mod tests {
             classify_submit_reject(Some(StatusCode::TOO_EARLY), "matching engine restarting"),
             RejectReason::RateLimited(_)
         ));
-        assert!(matches!(
-            classify_submit_reject(
-                Some(StatusCode::SERVICE_UNAVAILABLE),
-                "post_only_mode: crossing orders rejected"
-            ),
-            RejectReason::PostOnlyWouldCross(_)
-        ));
+        for message in [
+            "post_only_mode",
+            "post_only_mode: crossing orders rejected",
+            "Service temporarily in post-only mode",
+        ] {
+            assert!(matches!(
+                classify_submit_reject(Some(StatusCode::SERVICE_UNAVAILABLE), message),
+                RejectReason::PostOnlyMode(_)
+            ));
+        }
         assert!(is_definitive_submit_reject(
             StatusCode::SERVICE_UNAVAILABLE,
             &extract_error_message(

@@ -1373,7 +1373,7 @@ fn nex_restart_rejects_do_not_trigger_ambiguous_disconnect_recovery() {
     wait_for_connections(&server, &mut venue, 1);
     assert_eq!(server.state.lock().unwrap().ws_connections, 1);
 
-    // 1. HTTP 503 with post_only_mode is a definitive PostOnlyWouldCross reject,
+    // 1. HTTP 503 with post_only_mode is a definitive PostOnlyMode reject,
     // NOT an ambiguous 5xx that disconnects and runs cancel-market-orders recovery.
     server.state.lock().unwrap().reject_post_order_with = Some((
         503,
@@ -1387,7 +1387,7 @@ fn nex_restart_rejects_do_not_trigger_ambiguous_disconnect_recovery() {
         &evs[0],
         OrderEvent::Rejected {
             internal_order_id,
-            reason: RejectReason::PostOnlyWouldCross(_),
+            reason: RejectReason::PostOnlyMode(_),
             ..
         } if internal_order_id.as_str() == "nex-503"
     ));

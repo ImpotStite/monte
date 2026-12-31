@@ -55,8 +55,10 @@ New to these terms? [Reading a venue page](README.md#reading-a-venue-page) · Ve
 #### Post-only while the engine restarts
 
 Around a restart of NEX, Polymarket's matching engine, an order can be refused with HTTP
-`503` and `post_only_mode`. This is a definite refusal, also reported as
-`PostOnlyWouldCross`.
+`503` and `post_only_mode`. This is a definite refusal, reported as `PostOnlyMode`
+rather than `PostOnlyWouldCross`: the venue is refusing every order that would trade
+at once, including IOC orders, so a strategy cannot hedge or flatten there until it
+ends. Both are [expected rejects](../../concepts/order-management.md#rejects).
 
 #### IOC orders
 
