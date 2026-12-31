@@ -450,7 +450,8 @@ impl<P: ClmmProtocol> OnchainVenue for PoolVenue<P> {
     /// recording reads each pool at its own newest archived snapshot block,
     /// and a pool with nothing archived at the oldest of them. With nothing
     /// archived at all, live recording seeds at the block before its configured
-    /// start (`START_BLOCK - 1`, or `finalized - 1` when `START_BLOCK` is unset).
+    /// start (`START_BLOCK - 1`, or `finalized - 1` when `START_BLOCK` is unset),
+    /// or at the finalized head if that is earlier.
     async fn seed(
         &self,
         root: &Path,
@@ -461,14 +462,14 @@ impl<P: ClmmProtocol> OnchainVenue for PoolVenue<P> {
             SeedTarget::ResumeOr(_) => self.archived_frontiers(root)?,
         };
         if !frontiers.is_empty() && frontiers.iter().all(Option::is_none) {
-            let fallback = target.block();
+            let number = target.finalized_block_number(&self.rpc).await?;
             eprintln!(
                 "{}: nothing archived; seeding pools at block {} to start from {}",
                 P::VENUE,
-                fallback.number,
-                fallback.number + 1
+                number,
+                number + 1
             );
-            frontiers = vec![Some(fallback.number); self.pools.len()];
+            frontiers = vec![Some(number); self.pools.len()];
         }
         let oldest = frontiers.iter().flatten().min().copied();
         let Some(oldest) = oldest else {

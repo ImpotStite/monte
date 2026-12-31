@@ -23,7 +23,7 @@ pub(crate) mod speculative;
 pub(crate) mod test_chain;
 pub(crate) mod window_writer;
 
-use crate::evm_rpc::RpcLog;
+use crate::evm_rpc::{EvmRpcClient, RpcLog};
 use monte_engine::MarketDataUpdate;
 use anyhow::Result;
 use apache_avro::{Schema, types::Value as AvroValue};
@@ -206,7 +206,7 @@ pub(crate) enum SeedTarget<'a> {
     /// Follow mode: resume as late as the archive reaches; if nothing is
     /// archived yet, a venue that seeds from chain state seeds as of this
     /// block (`start - 1`, where `start` is `START_BLOCK` or the finalized
-    /// head).
+    /// head), or as of the finalized head if that is earlier.
     ResumeOr(&'a BlockRef),
 }
 
@@ -217,6 +217,16 @@ impl<'a> SeedTarget<'a> {
         match self {
             Self::At(at) | Self::ResumeOr(at) => at,
         }
+    }
+
+    /// The block to read chain state at when nothing is archived:
+    /// [`Self::block`], or the finalized head when that is not final yet.
+    /// State read at a block that is later reorganized away would stay in the
+    /// book, because recording applies only finalized blocks' logs. The engine
+    /// replays from an earlier seed up to `start`.
+    pub(crate) async fn finalized_block_number(self, rpc: &EvmRpcClient) -> Result<u64> {
+        let (finalized, _) = rpc.finalized_head().await?;
+        Ok(self.block().number.min(finalized))
     }
 }
 

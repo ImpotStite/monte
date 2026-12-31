@@ -362,13 +362,16 @@ impl OnchainVenue for PendleVenue {
         };
         if !frontiers.is_empty() && frontiers.iter().all(Option::is_none) {
             let fallback = target.block();
+            let number = target.finalized_block_number(&self.rpc).await?;
             eprintln!(
                 "{VENUE}: nothing archived; seeding pools at block {} to start from {}",
-                fallback.number,
-                fallback.number + 1
+                number,
+                number + 1
             );
-            block_ts_cache.insert(fallback.number, u64::try_from(fallback.timestamp_ns)?);
-            frontiers = vec![Some(fallback.number); self.pools.len()];
+            if number == fallback.number {
+                block_ts_cache.insert(number, u64::try_from(fallback.timestamp_ns)?);
+            }
+            frontiers = vec![Some(number); self.pools.len()];
         }
         let Some(oldest) = frontiers.iter().flatten().min().copied() else {
             return Ok(None);

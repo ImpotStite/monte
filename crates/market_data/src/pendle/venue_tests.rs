@@ -1446,7 +1446,7 @@ async fn pendle_follow_on_empty_archive_honors_explicit_start_block() {
     let rpc = EvmRpcClient::new(url, None, 5).unwrap();
 
     // Serve block headers from FakeChain and inject a PT swap at block 110
-    // (between explicit START_BLOCK 105 and finalized head 180).
+    // (between explicit START_BLOCK 105 and finalized head 230).
     struct SwapAt110(RpcLogSource);
     impl crate::onchain::source::LogSource for SwapAt110 {
         async fn logs(
@@ -1534,7 +1534,7 @@ async fn pendle_follow_on_empty_archive_honors_explicit_start_block() {
     };
 
     // Fresh follow run on an empty archive with explicit START_BLOCK=105 must
-    // seed at 104 and begin recording at 105 rather than skipping to finalized+1 (181).
+    // seed at 104 and begin recording at 105 rather than skipping to finalized+1 (231).
     let mut engine = Engine::open(make_venue(), &source, &settings, 105)
         .await
         .unwrap();
@@ -1581,4 +1581,16 @@ async fn pendle_follow_on_empty_archive_honors_explicit_start_block() {
         160,
         "non-empty archive must resume from archived snapshot block + 1"
     );
+
+    // START_BLOCK ahead of the finalized head: the block before it could still
+    // be reorganized away, so seed at the finalized head and replay from there.
+    let ahead = TempDir::new("pendle_follow_start_block_ahead");
+    let settings = EngineSettings {
+        root: ahead.path(),
+        ..settings
+    };
+    let engine = Engine::open(make_venue(), &source, &settings, 240)
+        .await
+        .unwrap();
+    assert_eq!(engine.next_block(), 231);
 }
