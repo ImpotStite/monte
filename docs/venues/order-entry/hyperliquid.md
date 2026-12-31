@@ -268,6 +268,7 @@ HIP-4 outcome market (`encoding = 10 * outcome + side` with `side ∈ {0, 1}`; e
 | `tick_size` | Yes | — | Perps: must fit Hyperliquid's 5-sig-fig price grid around mid. HIP-4 outcomes: strictly in `(0, 1)` with ≤ 5 decimals |
 | `leverage` | Perps only | — | Whole number ≤ `maxLeverage` for main-dex perps; refused for fully-collateralized HIP-4 outcomes |
 | `target_base_quantity` | HIP-4 outcomes only | — | Neutral outcome-share balance held when flat (`>= 0`); refused for perps |
+| `private_key_env` | No | `STRATEGY_PRIVATE_KEY` | Env var holding the API wallet's private key |
 | `account_address` | When an API wallet trades the master account directly | Signer address | Account traded; wallet lock claims both key and account |
 | `vault_address` | When trading sub-account/vault | *(none)* | Sub-account or vault address (`vaultAddress` on every signed action); signed by master key/API wallet; mutually exclusive with `account_address` |
 | `network` | No | `"mainnet"` | `"mainnet"` or `"testnet"` |

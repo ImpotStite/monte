@@ -20,7 +20,7 @@ Live trading on **Based** (**Atlas** on LayerZero's Zero chain) over Based's Bin
 | **Market data** | [Based (Atlas) Market Data](../market-data/based.md) |
 
 ::: warning Watch out
-- **One market per Based account and API key:** the `listenKey` stream is account-wide (`KeyUse::Unshared`). Config validation refuses two Based venues sharing an API key, startup refuses orders resting on another symbol, and any fill on another symbol or unknown order is **fatal**.
+- **One market per Based account and API key:** the `listenKey` stream is account-wide (`KeyUse::Unshared`). Config validation refuses two Based venues sharing an API key, startup refuses orders resting on another symbol, and any fill on another symbol or unknown order is **fatal**. The wallet lock covers only the API key, so never give two strategies different keys for one account.
 - **Spot is wired, not yet live-tested:** only perpetual markets have been exercised against live `api.based.trade`.
 :::
 

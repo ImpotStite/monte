@@ -68,7 +68,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 
 - **Margin mode & leverage:** inherited from the Lighter account; adapter does not change them.
 - **One account, one strategy:** use sub-accounts to isolate strategy positions.
-- **Starting position:** read from the account; see [Position At Startup](../../operations/live-strategies.md#position-at-startup).
+- **Starting position:** read from the account (`GET /api/v1/account`); see [Position At Startup](../../operations/live-strategies.md#position-at-startup).
 
 ## Startup and Shutdown
 

@@ -23,6 +23,7 @@ Live trading on Kalshi binary Event markets (`trade-api/v2/portfolio/events/orde
 - **Legacy `/portfolio/orders` write endpoints are gone (`410 Gone`):** event order writes use `/trade-api/v2/portfolio/events/orders` with single-book `side: "bid" | "ask"` on the YES book and fixed-point dollar strings (`price` up to 4 decimals, `count` up to 2 decimals). Perp writes use `/trade-api/v2/margin/orders`.
 - **Single-book YES convention for events:** strategies quote and receive fills on the YES book (`Buy` = `bid` YES, `Sell` = `ask` YES). Event positions are signed YES contracts (long YES positive, short YES / long NO negative), offset by `target_base_quantity`.
 - **No ticker-scoped cancel-all:** both `DELETE /portfolio/events/orders` and `DELETE /margin/orders` cancel across the entire account/subaccount, so `cancel_all` is `false` and shutdown cancels resting orders individually by `order_id`.
+- **One strategy per account or subaccount:** the wallet lock covers only the API key, so it cannot stop two strategies that use different keys for one account.
 - **Live validation** covered Event order submission, amendment, cancellation, and six one-contract round trips. In five round trips through the Rust order tracker, all ten fills matched REST with no duplicates. Perp order entry and disconnect recovery have only been tested against a simulated exchange.
 :::
 

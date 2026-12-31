@@ -151,7 +151,7 @@ stops because it cannot infer the execution prices or fees.
 
 ### Operational caveats
 
-- **One writer per wallet:** the runtime locks `solana-<authority>` (the base58 address, case kept) across processes, and a Phoenix venue shares its key with no other venue, nor its `keypair_path`.
+- **One writer per wallet:** the runtime locks `solana-<authority>` (the base58 address, case kept) across processes, and a venue shares its key or `keypair_path` only with other Phoenix venues of the same strategy.
 - **Fund the wallet with SOL** for transaction and priority fees, and the trader account with USDC collateral, before starting.
 - **Compute budget:** if transactions fail with `ComputationalBudgetExceeded`, raise `compute_unit_limit`.
 

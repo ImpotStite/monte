@@ -46,9 +46,14 @@ Use these level-two headings in order.
 2. **Fills and Fees** explains fill identification, deduplication, fee assets,
    conversion and handling of missing or unexpected fees.
 3. **Position and Margin** explains how balances or positions become signed
-   inventory and which account settings the worker checks.
+   inventory and which account settings the worker checks. Name the API endpoint
+   or chain read that gives the starting position.
 4. **Startup and Shutdown** walks through checks, locks, cancellation scope,
-   timeouts and final cleanup in execution order.
+   timeouts and final cleanup in execution order. Say whether the wallet lock
+   covers the account or only the API key. If only the key, two strategies with
+   different keys could trade one account without seeing each other's position:
+   warn about it under **Watch out**, and add the venue to the table in
+   [One Wallet Per Strategy](../operations/live-strategies.md#one-wallet-per-strategy).
 5. **Failures and Recovery** uses a failure handling table with columns
    **Condition**, **Severity** and **Behavior**. Cover rate limits, disconnects,
    unknown orders or fills, position mismatches and failed recovery. Say

@@ -132,7 +132,7 @@ Shutdown:
 | `max_order_quote_notional` | No | *(none)* | Optional per-order quote notional cap |
 | `private_key_env` | No | `STRATEGY_PRIVATE_KEY` | Env var holding the EOA signing key |
 
-- **Secrets:** EOA private key (native gas `MON`/`ETH`/`HYPE` only) + per-chain RPC env var (`RPC_URL` on Monad; `ETHEREUM_RPC_URL`, `HYPEREVM_RPC_URL`, `BASE_RPC_URL`, `ARBITRUM_RPC_URL`, `ELYSIUM_RPC_URL`).
+- **Secrets:** EOA private key (native gas `MON`/`ETH`/`HYPE` only) + per-chain RPC env var (`RPC_URL` on Monad; `ETHEREUM_RPC_URL`, `HYPEREVM_RPC_URL`, `BASE_RPC_URL`, `ARBITRUM_RPC_URL`, `ELYSIUM_RPC_URL`), an `https://` address. Optional: [gas fee limits](../../operations/live-strategies.md#secrets).
 
 ## Implementation Notes
 

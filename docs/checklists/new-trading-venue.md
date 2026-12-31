@@ -208,9 +208,13 @@ for an on-chain one.
   [Order Entry Page Standard](order-entry-page-standard.md). Add the venue to the
   venue and comparison tables in `docs/venues/order-entry/README.md`, the venue
   table in `docs/README.md`, and the sidebar in `apps/docs/.vitepress/config.mts`.
-- Add the venue to the lists in `docs/operations/live-strategies.md` and
-  `docs/reference/config-schema.md` as a short entry that links to its page. Keep
-  the details on the page itself; see
+- Add the venue's `type` and required fields to
+  [Venue fields](../reference/config-schema.md#venue-fields). The other shared
+  pages state each rule once and list only the venues that differ: add a row there
+  only if this venue breaks the rule. Check
+  [Order Management](../concepts/order-management.md) (cancels before the ack,
+  modifies) and [Running Live Strategies](../operations/live-strategies.md)
+  (resting orders at startup, wallet locks). Everything else goes on its page; see
   [Where venue details go](new-market-data-source.md#where-venue-details-go).
 - When a bug adds a rule to this checklist, check the existing venues for the same
   bug.

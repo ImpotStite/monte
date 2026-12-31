@@ -534,7 +534,7 @@ the venue pages, and both shared lists were missing venues.
 | What you are documenting | Where it goes |
 | --- | --- |
 | Feed quirks, precision, limits, recorder entries, environment variables | The venue's market data page |
-| Order types, signing, fees, rejects, `runtime.json` fields | The venue's order entry page |
+| Order types, signing, credentials, fees, rejects, startup and shutdown, wallet locks, latency timestamps, `runtime.json` fields | The venue's order entry page, in the section the [page standard](order-entry-page-standard.md) gives |
 | A rule or concept that applies to many venues | The shared page, without a paragraph per venue |
 | A venue that breaks the shared rule | A row in a small table beside that rule: the venue, a few words, and a link to its page |
 | A comparison across venues, such as simulator measurements | The shared page, since the comparison is the point |

@@ -120,10 +120,17 @@ Shutdown:
 | `network` | No | `"mainnet"` | `"mainnet"` (Monad chain `143`) or `"testnet"` (chain `10143`); startup refuses an `RPC_URL` serving another chain |
 | `pending_timeout_secs` | No | `30` | Must exceed `22` (longest send duration) |
 | `shutdown_grace_secs` | No | `30` | Seconds to wait for shutdown cancels |
+| `private_key_env` | No | `STRATEGY_PRIVATE_KEY` | Env var holding the wallet key |
 | `max_order_quantity` | No | *(none)* | Optional per-order base size cap |
 | `max_order_quote_notional` | No | *(none)* | Optional per-order quote notional cap; unknown fields (including legacy `confirmations`, `gas_limit_cap`) rejected |
 
-- **Secrets:** wallet private key + `RPC_URL`.
+### Secrets (`secrets.env`)
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `STRATEGY_PRIVATE_KEY` | Required | The wallet's private key. Override with `private_key_env` |
+| `RPC_URL` | Required | `https://` Monad node address |
+| `MAX_FEE_PER_GAS_WEI`, `MAX_PRIORITY_FEE_PER_GAS_WEI` | Follow the network | [Gas fee limits](../../operations/live-strategies.md#secrets) |
 
 ## Implementation Notes
 

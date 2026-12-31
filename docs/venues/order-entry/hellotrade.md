@@ -51,7 +51,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 
 - **Cross margin:** `leverage` (whole number, e.g. `5` for 5x) is set via signed REST `update_leverage` before session open; exceeding `maxLeverage` stops startup. When holding a position, startup waits until account summary reflects the new leverage.
 - **Margin reservation:** `free collateral * leverage` caps the total notional the strategy can hold and quote — each order reserves `notional / leverage` of free collateral (exceeding it rejects with `4100 Insufficient margin`), without moving the cross-margin liquidation price.
-- **Starting position:** read from the account; see [Position At Startup](../../operations/live-strategies.md#position-at-startup).
+- **Starting position:** read from the account (`GET /account_summary`); see [Position At Startup](../../operations/live-strategies.md#position-at-startup).
 
 ## Startup and Shutdown
 

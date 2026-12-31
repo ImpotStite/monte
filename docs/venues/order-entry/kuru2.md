@@ -128,6 +128,7 @@ In `secrets.env`:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `STRATEGY_PRIVATE_KEY` | Required | Trading key ([which key](#funding-and-account)). Override with `private_key_env` |
 | `RPC_URL` | Required | Primary `https://` Monad JSON-RPC endpoint (non-`https://` refused) |
 | `RECONCILE_RPC_URL` | Required (unless `--disable-kuru2-reconcile`) | Independent second `https://` Monad JSON-RPC host for Multicall3 slot + balance reconciliation |
 | `KURU2_RECONCILE_INTERVAL_SECS` | `30` | Reconciliation interval in seconds (`1`–`300`) |
