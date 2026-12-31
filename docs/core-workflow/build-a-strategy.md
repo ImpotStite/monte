@@ -545,7 +545,10 @@ For remote runs, call `expanded = stress.to_batch()`, pass `expanded` to
   to its summary under `strategies`.
 - `summary_json`: the path of the same summary on disk, `summary.json` in the
   run's directory. Every run writes it; a batch writes each case's own summary
-  in that case's directory.
+  in that case's directory. If one case's directory contains all the others
+  (such as `run/` for a baseline and `run/tuned/` for a tuned variant), a remote
+  batch's `run/summary.json` holds only that outer case. Use
+  `result.summary["strategies"]` to read every case.
 
 `SimulationOutput(directory, csvs)` names the directory for the run's
 `simulation.json`, `strategy.json`, and `summary.json`, and which CSVs to write there as

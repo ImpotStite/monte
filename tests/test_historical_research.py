@@ -1437,6 +1437,47 @@ class HistoricalResearchTests(unittest.TestCase):
             self.assertIn("edge_2", remote_run)
             self.assertIn("summary.json", remote_run)
 
+    def test_remote_simulation_batch_preserves_case_and_batch_summaries(self) -> None:
+        client = RemoteHistoricalResearchClient(
+            RemoteHistoricalResearchConfig(host="research", colo="fal")
+        )
+        cases = {"edge_1": {"pnl": 1}, "edge_2": {"pnl": 2}}
+        summary = {"strategies": cases}
+
+        def fake_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+            if argv[0] == "scp" and argv[-2].startswith("research:"):
+                data = json.dumps(summary).encode()
+                info = tarfile.TarInfo("summary.json")
+                info.size = len(data)
+                with tarfile.open(argv[-1], "w:gz") as archive:
+                    archive.addfile(info, io.BytesIO(data))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            other_file = root / "batch_summary.json"
+            other_file.write_text("keep me")
+            outputs = {"edge_1": SimulationOutput(root), "edge_2": SimulationOutput(root / "edge_2")}
+            spec = {
+                "strategy_cases": [
+                    {"name": name, "strategy": {}, "output": output.to_dict()}
+                    for name, output in outputs.items()
+                ],
+                "instruments": ["KURU1.MONUSDC"],
+                "start_ns": 1,
+                "end_ns": 2,
+            }
+            with contextlib.redirect_stdout(io.StringIO()):
+                result = client.run_simulation_batch(
+                    spec, prefetch=False, prefetch_funding=False, runner=fake_runner
+                )
+
+            self.assertEqual(result.summary, summary)
+            self.assertEqual(json.loads(result.stdout), summary)
+            for name, output in outputs.items():
+                self.assertEqual(json.loads(output.summary_json.read_text()), cases[name])
+            self.assertEqual(other_file.read_text(), "keep me")
+
 
 class ColoResearchConfigTests(unittest.TestCase):
     def test_a_config_defaults_to_its_colos_trees_and_prefixes(self) -> None:

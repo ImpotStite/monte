@@ -1024,7 +1024,7 @@ class RemoteHistoricalResearchClient:
             copy_start = time.perf_counter()
             runner(self._scp_from_argv(remote_archive_path, archive_path))
             summary_path = _local_simulation_batch_summary_path(local_outputs)
-            _extract_remote_simulation_batch_results(
+            summary = _extract_remote_simulation_batch_results(
                 archive_path,
                 outputs=local_outputs,
                 case_dirs=remote_case_dirs,
@@ -1034,11 +1034,10 @@ class RemoteHistoricalResearchClient:
 
         print(
             "remote simulation batch copied back to "
-            f"{_local_simulation_batch_summary_path(local_outputs).parent} "
+            f"{summary_path.parent} "
             f"in {copy_elapsed:.3f}s",
             flush=True,
         )
-        summary = _read_json(_local_simulation_batch_summary_path(local_outputs))
         emit_simulation_warnings(completed.stderr)
         if research is not None:
             research.publish(payload, summary)
@@ -1719,7 +1718,7 @@ def _extract_remote_simulation_batch_results(
     outputs: Mapping[str, SimulationOutput],
     case_dirs: Mapping[str, str],
     summary_path: Path,
-) -> None:
+) -> JsonObject:
     with tarfile.open(archive_path, "r:gz") as archive:
         _extract_archive_file(archive, "summary.json", summary_path)
         _extract_optional_archive_file(
@@ -1728,7 +1727,10 @@ def _extract_remote_simulation_batch_results(
         # Each case gets its own summary beside its CSVs, as a local batch
         # writes it. A one-case batch prints that case's summary alone, at
         # its own directory's summary.json.
-        strategies = _read_json(summary_path).get("strategies")
+        # A case can write its own summary to the same path as the batch.
+        # Keep the full result before writing the per-case files.
+        summary = _read_json(summary_path)
+        strategies = summary.get("strategies")
         if isinstance(strategies, dict):
             for name, output in outputs.items():
                 output.summary_json.parent.mkdir(parents=True, exist_ok=True)
@@ -1742,6 +1744,7 @@ def _extract_remote_simulation_batch_results(
                     f"{case_dirs[name]}/{csv_name}",
                     output.directory / csv_name,
                 )
+        return summary
 
 
 def _run_checked(argv: list[str]) -> subprocess.CompletedProcess[str]:
