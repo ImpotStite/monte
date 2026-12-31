@@ -948,6 +948,10 @@ fn simulator_configs<'a>(
         let config = OrderBookExchangeSimulatorConfig {
             fees: fees.flat,
             taker_fee_per_year_bps: fees.taker_per_year,
+            pendle_lob_pt_decimals: spec
+                .pendle_lob_pt_decimals
+                .get(&simulator.instrument)
+                .copied(),
             split_maker_taker: simulator.order_entry_mode
                 == super::spec::OrderEntryMode::SplitMakerTaker,
             lighter_account_type: simulator.account_type.map(Into::into),

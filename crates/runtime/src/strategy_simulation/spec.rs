@@ -11,7 +11,8 @@ use monte_engine::SourceExchange;
 use monte_execution::FeeBps;
 use monte_market_data::replay::{
     HistoricalMarketDataReader, RecordedTicks, recorded_base_asset,
-    recorded_kraken_futures_definition, recorded_size_rules, size_units_for_step,
+    recorded_kraken_futures_definition, recorded_pendle_lob_pt_decimals, recorded_size_rules,
+    size_units_for_step,
 };
 use monte_simulator::{
     DEFAULT_CANCEL_AHEAD_EXPONENT, KrakenFuturesRules, LatencyLeg, LatencyModel, LatencySample,
@@ -144,6 +145,7 @@ pub(crate) struct SimulationSpec {
     pub(crate) init_ns: Option<Timestamp>,
     pub(crate) default_tick_size: f64,
     pub(crate) kraken_futures: BTreeMap<InstrumentId, KrakenFuturesRules>,
+    pub(crate) pendle_lob_pt_decimals: BTreeMap<InstrumentId, u8>,
     pub(crate) tick_sizes: BTreeMap<InstrumentId, f64>,
     pub(crate) size_steps: BTreeMap<InstrumentId, f64>,
     pub(crate) min_order_notionals: BTreeMap<InstrumentId, f64>,
@@ -223,6 +225,7 @@ impl SimulationSpec {
             ignore_drawdown_limits: raw.ignore_drawdown_limits,
             strategy_cases,
             kraken_futures: BTreeMap::new(),
+            pendle_lob_pt_decimals: BTreeMap::new(),
             market_data_root: raw.market_data_root,
             // Two names for one market (`KURU1.MONUSDC`, `KURU1.MONUSDC`) read
             // as one instrument; replay it once.
@@ -242,6 +245,15 @@ impl SimulationSpec {
         let mut futures_sizes = BTreeMap::new();
         for simulator in &spec.simulators {
             let instrument = &simulator.instrument;
+            if SourceExchange::from_instrument(instrument) == SourceExchange::PendleLob {
+                if let Some(pt_decimals) =
+                    recorded_pendle_lob_pt_decimals(&spec.market_data_root, instrument.as_str())?
+                {
+                    spec.pendle_lob_pt_decimals
+                        .insert(instrument.clone(), pt_decimals);
+                }
+                continue;
+            }
             if SourceExchange::from_instrument(instrument) != SourceExchange::KrakenFutures {
                 continue;
             }
@@ -3190,6 +3202,70 @@ mod tests {
                 .tick_sizes
                 .contains_key(&InstrumentId::from("BYBIT.BTCUSDTP"))
         );
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pendle_lob_spec_reads_pt_decimals_from_market_definition() {
+        let dir = test_dir("pendle_lob_pt_decimals");
+        let md = dir.join("md");
+        let inst_6 = "PENDLELOB.1.PT_USD3_28JAN2027_111111";
+        let inst_18 = "PENDLELOB.1.PT_STRCX_28JAN2027_222222";
+        write_test_avro_with_def(
+            &md.join("pendlelob/events/1_0x111111_pt/1970/01/01/1_100.avro"),
+            &serde_json::json!({"instrument": inst_6, "pt_decimals": 6}),
+        );
+        write_test_avro_with_def(
+            &md.join("pendlelob/events/1_0x222222_pt/1970/01/01/1_100.avro"),
+            &serde_json::json!({"instrument": inst_18, "pt_decimals": 18}),
+        );
+
+        for (inst, expected) in [(inst_6, 6u8), (inst_18, 18u8)] {
+            let case_dir = dir.join(format!("case_{expected}"));
+            fs::create_dir_all(&case_dir).unwrap();
+            fs::write(
+                case_dir.join("strategy.json"),
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "actors": [],
+                    "signals": [],
+                    "feeds": [{"instrument": inst}],
+                    "pnl_monitor_params": {"drawdown_reduce": 1, "drawdown_shutdown": 2}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let sim_path = case_dir.join("simulation.json");
+            fs::write(
+                &sim_path,
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "strategy_path": "strategy.json",
+                    "market_data_root": md,
+                    "instruments": [inst],
+                    "start_ns": 10,
+                    "end_ns": 90,
+                    "default_tick_size": 0.000001,
+                    "fees_bps": {inst: {"maker": 0.0, "taker": 5.0}},
+                    "simulator": {
+                        "instrument": inst,
+                        "latency_model": {
+                            "type": "constant_receive",
+                            "alo_submit_ms": 0,
+                            "non_alo_submit_ms": 0,
+                            "cancel_ms": 0
+                        }
+                    }
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let spec = SimulationSpec::from_path(&sim_path).unwrap();
+            assert_eq!(
+                spec.pendle_lob_pt_decimals.get(&InstrumentId::from(inst)),
+                Some(&expected),
+                "{inst}"
+            );
+        }
 
         fs::remove_dir_all(dir).unwrap();
     }

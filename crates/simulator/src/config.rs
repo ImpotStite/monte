@@ -161,6 +161,11 @@ pub struct OrderBookExchangeSimulatorConfig {
     /// taker side of `fees` with the contract's fee, which falls with the time
     /// left. Setting this on any other venue is rejected.
     pub taker_fee_per_year_bps: Option<f64>,
+    /// On `PENDLELOB`, `pt_decimals` from the recorded `market_definition`
+    /// segment header (e.g. `6` or `18`). When `None`, the simulator falls back
+    /// to inferring 6 vs. 18 decimals from observed quantities. Setting this on
+    /// any other venue is rejected.
+    pub pendle_lob_pt_decimals: Option<u8>,
     /// Lighter tier. Defaults to Premium.
     /// Setting this on any other venue is rejected.
     pub lighter_account_type: Option<LighterAccountType>,
@@ -244,6 +249,7 @@ impl OrderBookExchangeSimulatorConfig {
             fill_on_book_cross: true,
             fees: FeeBps::ZERO,
             taker_fee_per_year_bps: None,
+            pendle_lob_pt_decimals: None,
             split_maker_taker: false,
             lighter_account_type: None,
             kraken_futures: None,
@@ -290,6 +296,11 @@ impl OrderBookExchangeSimulatorConfig {
 
     pub fn with_lighter_account_type(mut self, account_type: LighterAccountType) -> Self {
         self.lighter_account_type = Some(account_type);
+        self
+    }
+
+    pub fn with_pendle_lob_pt_decimals(mut self, pt_decimals: u8) -> Self {
+        self.pendle_lob_pt_decimals = Some(pt_decimals);
         self
     }
 
