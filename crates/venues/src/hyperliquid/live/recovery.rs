@@ -162,8 +162,13 @@ impl Session {
 
     async fn open_and_cancel_all(&mut self) -> Result<Socket, String> {
         let updates = &mut self.handshake_updates;
-        let mut socket =
-            open_session(&self.websocket_url, &self.rest.account, |v| updates.push(v)).await?;
+        let mut socket = open_session(
+            &self.websocket_url,
+            &self.rest.account,
+            self.orders.subscribes_to_funding(),
+            |v| updates.push(v),
+        )
+        .await?;
         let mut first_error = None;
         for (id, post, count) in self.orders.cancel_all_posts(now_timestamp_ns())? {
             send_text(&mut socket, post).await?;

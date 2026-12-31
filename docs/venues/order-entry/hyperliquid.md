@@ -17,6 +17,7 @@ on the same WebSocket.
 | **Native modify** | `batchModify` by `cloid`: same `cloid`, new venue order ID (`oid`), [pipelined](#modifies) · a post-only modify that would cross leaves nothing resting |
 | **Fills** | `userFills` WebSocket stream |
 | **Fees** | Reported per fill (negative for maker rebate on perps; `fills_report_fees: true`; fee config keys refused) |
+| **Funding** | Perps: `userFundings` WebSocket stream, counted in the strategy's PnL. See [Fills and Fees](#fills-and-fees) |
 | **Position & margin** | Perps: cross margin, `leverage` required. HIP-4 outcomes: fully collateralized, `target_base_quantity` required. See [Position and Margin](#position-and-margin) |
 | **Startup** | Cancels own coin; resting orders on another coin stop startup |
 | **Shutdown** | Cancels each order by `cloid`, in batches of up to 50 (`shutdown_grace_secs`: `10` s) |
@@ -102,6 +103,7 @@ New to these terms? [Reading a venue page](README.md#reading-a-venue-page) · Ve
 - **Fees** come with each fill (`fee`), so `maker_fee_bps` and `taker_fee_bps` are refused:
   - Perps: a negative fee is a maker rebate.
   - HIP-4 outcomes, charged in USDC: 0 to open (mint) shares. To close or settle, the account's spot fee rate × `(1 + deployerFeeScale)`.
+- **Funding (perps):** each payment in `userFundings` counts once, by its `time`, and only for the traded coin. `usdc` is positive when we receive it. Every subscription starts with the account's last 100 payments across all coins (measured 2026-12-29). Those from before startup don't count. After a reconnect, the ones not seen before do.
 
 ## Position and Margin
 
@@ -117,7 +119,7 @@ runs these checks every time, before allowing new orders:
 1. Reads the coin from `meta` (perps) or `outcomeMeta` (HIP-4 outcomes). Checks the instrument ID, the USDC quote (outcomes), leverage (perps), and `tick_size`. A perp's tick is checked against its current mid price (`allMids`). An outcome's can be any tick in `(0, 1)` with at most 5 decimals, and needs no mid price.
 2. Lists `openOrders`, cancels orders on this coin by `oid`, and confirms they are gone. Orders on other coins stop startup.
 3. Sets cross-margin leverage for perps, logs the request budget, and warns if the [account mode](#account--funding) makes orders slower.
-4. Opens the WebSocket and subscribes to `orderUpdates` and `userFills`.
+4. Opens the WebSocket and subscribes to `orderUpdates` and `userFills`, plus `userFundings` for perps.
 5. Repeats the open-order check and cancellation, to catch orders that became visible during setup.
 6. Reads the current position as the new session's starting position (`clearinghouseState` for perps, `spotClearinghouseState` under `+<encoding>` for outcomes). A failed position read stops startup.
 7. Applies the dead-man switch policy from `MONTE_HL_DMS_REFUSAL_POLICY`.
