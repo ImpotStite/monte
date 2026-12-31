@@ -4,7 +4,7 @@ use crate::{
     PostTradeSink,
 };
 use monte_core::{OrderType, ResponseLifecycleTimestamps, Side, TimeInForce, Timestamp};
-use monte_execution::OrderEvent;
+use monte_execution::{FillLiquidity, OrderEvent};
 use std::{
     collections::{BTreeMap, VecDeque},
     fs::File,
@@ -86,6 +86,10 @@ pub(crate) const RESPONSES_CSV_HEADER: &[&str] = &[
     "best_bid_quantity",
     "best_ask_price",
     "best_ask_quantity",
+    "liquidity",
+    "while_canceling",
+    "time_in_force",
+    "post_only",
 ];
 
 #[derive(Clone, Debug)]
@@ -695,10 +699,7 @@ pub(crate) fn write_action_csv_row(
     row.field_option_f64(record.bbo.best_bid_quantity)?;
     row.field_option_f64(record.bbo.best_ask_price)?;
     row.field_option_f64(record.bbo.best_ask_quantity)?;
-    match record.post_only {
-        Some(value) => row.field_bool(value),
-        None => row.empty_field(),
-    }?;
+    write_option_bool(row, record.post_only)?;
     let trigger = record.market_data_trigger.as_deref();
     row.field_option_str(trigger.map(|t| t.exchange.as_str()))?;
     row.field_option_str(trigger.map(|t| t.instrument.as_str()))?;
@@ -893,7 +894,8 @@ pub(crate) fn write_response_csv_row(
             row.field_option_f64(bbo.as_ref().and_then(|bbo| bbo.best_bid_price))?;
             row.field_option_f64(bbo.as_ref().and_then(|bbo| bbo.best_bid_quantity))?;
             row.field_option_f64(bbo.as_ref().and_then(|bbo| bbo.best_ask_price))?;
-            row.field_option_f64(bbo.as_ref().and_then(|bbo| bbo.best_ask_quantity))
+            row.field_option_f64(bbo.as_ref().and_then(|bbo| bbo.best_ask_quantity))?;
+            write_order_terms(row, action)
         }
         PostTradeResponseRecord::Fill(record) => {
             row.field_u64(record.timestamp)?;
@@ -905,7 +907,10 @@ pub(crate) fn write_response_csv_row(
             row.field_display_escaped(&record.actor_id)?;
             row.field_str(&record.actor_type)?;
             context.write_internal_order_id(row, record.internal_order_id.as_str())?;
-            row.field_option_str(record.group_venue_order_id.as_ref().map(|oid| oid.as_str()))?;
+            // A log from an older build has only the group's.
+            let venue_order_id = record.venue_order_id.as_ref();
+            let venue_order_id = venue_order_id.or(record.group_venue_order_id.as_ref());
+            row.field_option_str(venue_order_id.map(|oid| oid.as_str()))?;
             row.field_str(&record.fill_id)?;
             row.field_option_str(record.transaction_hash.as_deref())?;
             row.field_display_escaped(&record.instrument)?;
@@ -922,7 +927,15 @@ pub(crate) fn write_response_csv_row(
             row.field_option_f64(record.bbo.best_bid_price)?;
             row.field_option_f64(record.bbo.best_bid_quantity)?;
             row.field_option_f64(record.bbo.best_ask_price)?;
-            row.field_option_f64(record.bbo.best_ask_quantity)
+            row.field_option_f64(record.bbo.best_ask_quantity)?;
+            row.field_str(match record.liquidity {
+                FillLiquidity::Passive => "passive",
+                FillLiquidity::Aggressive => "aggressive",
+                FillLiquidity::Unknown => "unknown",
+            })?;
+            write_option_bool(row, record.while_canceling)?;
+            row.field_option_str(record.time_in_force.map(TimeInForce::as_str))?;
+            write_option_bool(row, record.post_only)
         }
     }
 }
@@ -968,7 +981,8 @@ fn write_response_event_csv_row(
         row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_bid_price))?;
         row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_bid_quantity))?;
         row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_ask_price))?;
-        return row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_ask_quantity));
+        row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_ask_quantity))?;
+        return write_order_terms(row, Some(action));
     }
 
     row.field_u64(timestamp)?;
@@ -990,7 +1004,28 @@ fn write_response_event_csv_row(
     row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_bid_price))?;
     row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_bid_quantity))?;
     row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_ask_price))?;
-    row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_ask_quantity))
+    row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_ask_quantity))?;
+    write_order_terms(row, None)
+}
+
+/// The columns from `liquidity` on, for a row that is not a fill: the first
+/// two describe only fills.
+fn write_order_terms(
+    row: &mut CsvRow<'_, impl Write>,
+    action: Option<&ActionRecord>,
+) -> io::Result<()> {
+    row.empty_field()?;
+    row.empty_field()?;
+    let time_in_force = action.and_then(|action| action.time_in_force);
+    row.field_option_str(time_in_force.map(TimeInForce::as_str))?;
+    write_option_bool(row, action.and_then(|action| action.post_only))
+}
+
+fn write_option_bool(row: &mut CsvRow<'_, impl Write>, value: Option<bool>) -> io::Result<()> {
+    match value {
+        Some(value) => row.field_bool(value),
+        None => row.empty_field(),
+    }
 }
 
 fn write_response_event_remaining_quantity(
@@ -1091,6 +1126,10 @@ mod tests {
             ("price", "99.5"),
             ("quantity", "2"),
             ("fee_quote", "0.25"),
+            ("liquidity", ""),
+            ("while_canceling", ""),
+            ("time_in_force", "gtc"),
+            ("post_only", "false"),
         ] {
             let index = RESPONSES_CSV_HEADER.iter().position(|name| *name == column);
             assert_eq!(last[index.unwrap()], value, "{column}");

@@ -9349,6 +9349,11 @@ fn each_fill_of_a_group_records_whether_its_order_was_being_canceled() {
         ])
         .unwrap();
     let flags: Vec<bool> = cycles.iter().map(|cycle| cycle.filled_while_canceling).collect();
+    for cycle in &cycles {
+        if let Some(record) = &cycle.fill_record {
+            assert_eq!(record.while_canceling, Some(cycle.filled_while_canceling));
+        }
+    }
     assert_eq!(flags, [true, false, false]);
 }
 

@@ -3475,11 +3475,7 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(stats["aggr_volume"], 0.0)
             self.assertEqual(stats["num_submit_rejects"], 18)
             for name in ("actions.csv", "responses.csv", "fills.csv", "states.csv"):
-                self.assertEqual(
-                    (tmp / name).read_text(encoding="utf-8"),
-                    (fixture / name).read_text(encoding="utf-8"),
-                    f"Extended simulation fixture mismatch in {name}",
-                )
+                self.assert_matches_fixture(tmp, fixture, name)
 
     def test_polymarket_btcupdown5m_up_simulation_matches_fixtures(self) -> None:
         """POLYMARKET.BTC-UPDOWN-5M-1796977800_UP_6C76E172, a level venue with
@@ -3517,11 +3513,7 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(stats["aggr_volume"], 0.0)
             self.assertEqual(stats["num_submit_rejects"], 0)
             for name in ("actions.csv", "responses.csv", "fills.csv", "states.csv"):
-                self.assertEqual(
-                    (tmp / name).read_text(encoding="utf-8"),
-                    (fixture / name).read_text(encoding="utf-8"),
-                    f"Polymarket simulation fixture mismatch in {name}",
-                )
+                self.assert_matches_fixture(tmp, fixture, name)
 
     def test_ondo_btcusdp_simulation(self) -> None:
         """Ten fills from recorded buys and thirteen from crossing images."""
@@ -3573,11 +3565,7 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(stats["num_cancel_attempts"], 1)
             self.assertEqual(stats["num_cancel_successes"], 1)
             for name in ("actions.csv", "responses.csv", "fills.csv", "states.csv"):
-                self.assertEqual(
-                    (tmp / name).read_text(encoding="utf-8"),
-                    (fixture / name).read_text(encoding="utf-8"),
-                    f"QFEX simulation fixture mismatch in {name}",
-                )
+                self.assert_matches_fixture(tmp, fixture, name)
 
     def test_phoenix_relisting_during_warmup_is_rejected(self) -> None:
         fixture = self.FIXTURES / "simulations" / "phoenix_solusdcp_2026-12-22"
@@ -3657,11 +3645,7 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(stats["num_cancel_attempts"], 23)
             self.assertEqual(stats["num_cancel_successes"], 23)
             for name in ("actions.csv", "responses.csv", "fills.csv", "states.csv"):
-                self.assertEqual(
-                    (tmp / name).read_text(encoding="utf-8"),
-                    (fixture / name).read_text(encoding="utf-8"),
-                    f"Phoenix simulation fixture mismatch in {name}",
-                )
+                self.assert_matches_fixture(tmp, fixture, name)
 
     def test_lighter_account_type_standard_applies_zero_fees_and_given_latency(self) -> None:
         fixture = self.FIXTURES / "simulations" / "lighter_btcusdcp_2026-10-26_023020_023120"

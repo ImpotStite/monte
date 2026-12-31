@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import unittest
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -296,6 +297,8 @@ class SimulationMarkoutsTest(unittest.TestCase):
                 .summary
             )
             expected = self._fills_by_category(output)
+            with output.fills_csv.open(newline="") as handle:
+                fill_rows = list(csv.DictReader(handle))
         stats = summary["instr_stats"]["KURU2.MONUSDC"]
         markouts = stats["markouts"]
         self.assertEqual(
@@ -318,6 +321,17 @@ class SimulationMarkoutsTest(unittest.TestCase):
             for category, (count, _, _) in expected.items():
                 fills = row["by_category"][category]
                 self.assertEqual(fills["num_fills"] + fills["num_unmarked"], count)
+
+        # The columns of fills.csv alone give the same categories.
+        by_columns: Counter[str] = Counter()
+        for fill in fill_rows:
+            if fill["liquidity"] == "aggressive":
+                by_columns[f"aggressive_{fill['time_in_force']}"] += 1
+            elif fill["while_canceling"] == "true":
+                by_columns["passive_canceling"] += 1
+            else:
+                by_columns["passive_not_canceling"] += 1
+        self.assertEqual(by_columns, {name: count for name, (count, *_) in expected.items()})
 
     def test_a_mark_on_another_venue_scores_both_legs(self) -> None:
         """Hyperliquid's midpoint is the PnL mark of the Lighter leg too."""

@@ -137,8 +137,9 @@ Each response row includes:
   response and the new order's accept or reject.
 - `response_detail` reason for rejects, when available.
 - Strategy, Actor, internal order, venue order, and transaction identifiers.
-- Instrument, side, price, quantity, and remaining quantity, when known from
-  the originating action or fill.
+- Instrument, side, price, quantity, remaining quantity, `time_in_force`, and
+  `post_only`, when known from the originating action or fill.
+- `liquidity` and `while_canceling`, which only [fills](#fill-data) have.
 - Fair value and best bid/offer at response time, when available.
 - Live only: when the venue's answer was observed and applied; see
   [Latency Timestamps](#latency-timestamps).
@@ -162,7 +163,13 @@ and post-trade edge. Each fill record includes:
 
 - Timestamp, Strategy ID, Actor ID and type of the Actor that owned the order.
 - Order identifier, and the fill's transaction hash on on-chain venues.
+- `venue_order_id`: the venue's ID for the order, if it had given one by then.
 - Fill side, price, and quantity; remaining order quantity, if applicable.
+- `liquidity`: `passive` if our order was resting (maker), `aggressive` if it
+  took on arrival (taker), or `unknown` if the venue did not say.
+- `while_canceling`: `true` if the fill reached the Strategy after it had sent
+  a cancel, or a modify, for the order.
+- `time_in_force` (`gtc` or `ioc`) and `post_only` of the order.
 - Fee amount.
 - Instrument position after the fill (`position_instr_after_fill`).
 - That Actor's fair value and its `is_valid` at fill time.
@@ -176,6 +183,27 @@ Fill edge uses the same sign convention as
 buy_fill_edge_bps  = (fair_value_at_fill / fill_price - 1) * 10,000
 sell_fill_edge_bps = (fill_price / fair_value_at_fill - 1) * 10,000
 ```
+
+### Why did this fill happen?
+
+A Quoter means to rest and be filled there, so its fills can go wrong in two
+ways: the cancel arrives too late, or the order itself does. For example, a GTC
+bid at 100 sent when the best ask was 101 takes if the ask has dropped to 99 by
+the time it arrives. These columns of `fills.csv` tell the cases apart:
+
+| Fill | `liquidity` | `time_in_force` | `while_canceling` | Category |
+| --- | --- | --- | --- | --- |
+| Rested, and still wanted | `passive` | `gtc` | `false` | `passive_not_canceling` |
+| Rested, but the cancel was too late | `passive` | `gtc` | `true` | `passive_canceling` |
+| Crossed on arrival, because it was late or priced through the book | `aggressive` | `gtc` | either | `aggressive_gtc` |
+| Took on purpose, as an Aggressor does | any | `ioc` | either | `aggressive_ioc` |
+
+The last column is the fill's [category](build-a-strategy.md#fill-categories) in
+a simulation's summary. A GTC fill whose `liquidity` is `unknown` is in the
+`unknown` category, since it may have taken.
+
+An order with `post_only` set is never meant to take, so it should have no
+`aggressive` fills. Files from older builds do not have these columns.
 
 ### Fill Edge vs. Markouts
 
