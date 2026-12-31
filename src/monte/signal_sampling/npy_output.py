@@ -240,6 +240,19 @@ class _JoinedArray:
             raise ValueError("joined npy header changed size")
 
 
+def _window_rows(shard: NpySamples, start_ns: int, end_ns: int) -> Iterator[Any]:
+    import numpy as np
+
+    # Replay preserves file order, so a row in the lookahead padding can
+    # precede a row inside the window. Bound copies even for wide tables.
+    rows = max(1, _CHUNK_CELLS // max(1, len(shard.schema)))
+    for start in range(0, max(1, len(shard.ts)), rows):
+        block = slice(start, start + rows)
+        ts = shard.ts[block]
+        keep = (start_ns <= ts) & (ts < end_ns)
+        yield block if keep.all() else start + np.flatnonzero(keep)
+
+
 def _join_shards(shards: Sequence[tuple[Path, int, int]], staged: Path, stack: ExitStack) -> int:
     import numpy as np
 
@@ -259,21 +272,20 @@ def _join_shards(shards: Sequence[tuple[Path, int, int]], staged: Path, stack: E
             schema = shard.schema
         elif shard.schema != schema:
             raise ValueError(f"sampling shard {path} columns changed")
-        bounds = np.array([start_ns, end_ns], dtype=np.uint64)
-        kept = slice(*np.searchsorted(shard.ts, bounds, side="left"))
-        append("ts.npy", shard.ts[kept])
-        append("columns.npy", shard.values[kept])
-        if shard._integers is not None:
-            append("integers.npy", shard._integers[kept])
+        for kept in _window_rows(shard, start_ns, end_ns):
+            append("ts.npy", shard.ts[kept])
+            append("columns.npy", shard.values[kept])
+            if shard._integers is not None:
+                append("integers.npy", shard._integers[kept])
         if shard._text is None:
             continue
 
-        indices = shard._text[kept]
         offsets, encoded = shard._strings
         # Repeated strings can refer back to any earlier row. Find the span
         # needed by this window before shifting its indices into the joined file.
         first, last = len(offsets), 0
-        for chunk in _chunks(indices):
+        for kept in _window_rows(shard, start_ns, end_ns):
+            chunk = shard._text[kept]
             used = chunk[chunk >= 0]
             if used.size:
                 first = min(first, int(used.min()))
@@ -283,7 +295,8 @@ def _join_shards(shards: Sequence[tuple[Path, int, int]], staged: Path, stack: E
         begin, end = int(offsets[first]), int(offsets[last])
         if "text_offsets.npy" not in outputs:
             append("text_offsets.npy", offsets[:1])
-        for chunk in _chunks(indices):
+        for kept in _window_rows(shard, start_ns, end_ns):
+            chunk = shard._text[kept]
             append("text.npy", np.where(chunk < 0, -1, chunk + (strings - first)))
         for chunk in _chunks(offsets[first + 1 : last + 1]):
             append("text_offsets.npy", chunk - np.uint64(begin) + np.uint64(byte_count))

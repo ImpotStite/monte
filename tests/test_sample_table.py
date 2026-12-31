@@ -174,6 +174,24 @@ class ReadSampleTableTests(unittest.TestCase):
         self.assertEqual(samples.column("key").tolist(), ["a", "b", "c", None, "d", "c"])
         self.assertEqual(np.load(output / "text_offsets.npy").tolist(), [0, 1, 2, 3, 4])
 
+    def test_joining_shards_filters_each_row_in_replay_order(self) -> None:
+        a = self.write_text_shard("a", [120, 100, 210], ["late", "first", "later"])
+        b = self.write_text_shard("b", [120, 100, 110, 120], ["second", "early", None, "second"])
+        schema = [{"name": "key", "type": "text"}, {"name": "id", "type": "integer"}]
+        for path, ids in ((a, [1, 2, 3]), (b, [4, 5, 6, 7])):
+            (path / "columns.json").write_text(json.dumps(schema), encoding="utf-8")
+            integers = np.array(ids, dtype="<i8").reshape(-1, 1) + 2**53
+            np.save(path / "integers.npy", integers)
+            np.save(path / "columns.npy", integers.astype("<f8"))
+
+        output = self.root / "out"
+        with patch("monte.signal_sampling.npy_output._CHUNK_CELLS", 4):
+            concatenate_npy_shards([(a, 0, 110), (b, 110, 300)], output)
+        samples = load_npy_samples(output)
+        self.assertEqual(samples.ts.tolist(), [100, 120, 110, 120])
+        self.assertEqual(samples.column("key").tolist(), ["first", "second", None, "second"])
+        self.assertEqual(samples.column("id").tolist(), [2**53 + i for i in (2, 4, 6, 7)])
+
     def test_joining_npy_shards_trims_rows_and_renumbers_text(self) -> None:
         base = 1792421221000000001
         shards = [
