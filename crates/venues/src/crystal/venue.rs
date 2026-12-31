@@ -224,7 +224,7 @@ impl<T: ChainTransport> CrystalExecutionVenue<T> {
         Ok(events)
     }
 
-    /// When each sent action's call started and returned, for the strategy's
+    /// When each sent action's call started, for the strategy's
     /// action records. A replace is timed under its new order.
     pub fn take_action_timings(&mut self) -> Vec<TimedActionLifecycle> {
         self.collect_timings();

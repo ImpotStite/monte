@@ -1,5 +1,5 @@
 use super::*;
-use crate::worker::wait_for_timings;
+use crate::worker::{WriteTime, assert_sent_and_answered, wait_for_send_timings};
 use monte_core::{ActorId, InstrumentId, InternalOrderId, OrderType, Side, TimeInForce};
 use monte_execution::{ExecutionVenue, OrderEvent, RejectReason, SubmitOrderRequest};
 use serde_json::json;
@@ -298,6 +298,15 @@ fn refuses_foreign_orders() {
     assert!(live::start(rest, "11".repeat(32), 0.1).is_err());
     assert_eq!(n.load(Ordering::SeqCst), 0);
 }
+/// The HTTP client returns only with the response, so `send_done_ts` stays
+/// empty; the response still times the answer.
+#[test]
+fn a_rest_send_leaves_send_done_ts_empty() {
+    let (rest, _) = fake(Scenario::Fill);
+    let (mut venue, _) = live::start(rest, "11".repeat(32), 0.1).unwrap();
+    venue.submit(submit("a", 45000.)).unwrap();
+    assert_sent_and_answered(&mut venue, "a", WriteTime::Unmeasured);
+}
 #[test]
 fn sweeps_timing_rejects_and_fills() {
     let (rest, n) = fake(Scenario::Fill);
@@ -307,7 +316,7 @@ fn sweeps_timing_rejects_and_fills() {
         venue.submit(submit(id, price)).unwrap();
     }
     assert_eq!(
-        wait_for_timings(&mut venue, 3),
+        wait_for_send_timings(&mut venue, 3, WriteTime::Unmeasured),
         vec![("a".into(), true), ("b".into(), true), ("c".into(), false)]
     );
     let mut events = vec![];
@@ -513,7 +522,7 @@ fn a_refused_cancel_stops() {
     let (mut venue, _) = live::start(rest, "11".repeat(32), 0.1).unwrap();
     let order = submit("cancel", 45000.);
     venue.submit(order.clone()).unwrap();
-    wait_for_timings(&mut venue, 1);
+    wait_for_send_timings(&mut venue, 1, WriteTime::Unmeasured);
     venue
         .cancel(monte_execution::CancelOrderRequest {
             internal_order_id: order.internal_order_id,
@@ -534,7 +543,7 @@ fn cancel_timeout_still_reports_an_observed_partial_fill() {
     let mut order = submit("cancel", 45000.);
     order.quantity = 0.003;
     venue.submit(order.clone()).unwrap();
-    wait_for_timings(&mut venue, 1);
+    wait_for_send_timings(&mut venue, 1, WriteTime::Unmeasured);
     venue
         .cancel(monte_execution::CancelOrderRequest {
             internal_order_id: order.internal_order_id,
@@ -569,7 +578,7 @@ fn shutdown_drops_queued_submits() {
     venue.submit(submit("stale", 45000.)).unwrap();
     venue.verify_shutdown().unwrap();
     assert_eq!(
-        wait_for_timings(&mut venue, 2),
+        wait_for_send_timings(&mut venue, 2, WriteTime::Unmeasured),
         vec![("first".into(), true), ("stale".into(), false)]
     );
 }
@@ -611,7 +620,7 @@ fn cancels_by_client_id_and_waits_for_terminal_status() {
             venue_order_id: None,
         })
         .unwrap();
-    assert_eq!(wait_for_timings(&mut venue, 2).len(), 2);
+    assert_eq!(wait_for_send_timings(&mut venue, 2, WriteTime::Unmeasured).len(), 2);
     for _ in 0..150 {
         if venue.poll_with_timing().iter().any(|e| {
             matches!(e.event, OrderEvent::CancelAccepted { .. })

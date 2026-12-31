@@ -346,7 +346,7 @@ columns themselves.
 
 | Field | Source |
 | --- | --- |
-| `send_start_ts` / `send_done_ts` | Just before and just after the gRPC v2 `ExecuteTransaction` call. Encoding and signing come first |
+| `send_start_ts` / `send_done_ts` | `send_start_ts` just before the gRPC v2 `ExecuteTransaction` call, after encoding and signing. `send_done_ts` stays empty: the call returns only with the execution result |
 | `answer_observed_ts` | When the worker received the execution result, the reconciliation outcome, or the finalized checkpoint event with a maker fill (checkpoints come about every 225 ms) |
 | `venue_ts` | The transaction's `timestamp_ms` when reported, or the checkpoint's timestamp for a passive fill or an outside cancel. None for a refusal before the chain |
 
@@ -402,7 +402,7 @@ omitted), `call_package_override` + `package_version_override`, `feed_mode`
   `crates/venues/src/aftermath_perps/order_entry/worker.rs` owns the Sui gRPC
   transport, `AddressBalanceGas`, `UntimedRequests`, and finalized
   `CheckpointFeed` maker-fill task on `aftermath-perps-oe`. Every request is
-  timed (`send_start_ts` / `send_done_ts` around `execute`, default timing for
+  timed (`send_start_ts` before `execute`, default timing for
   refused/dropped requests), verified by
   `every_request_is_timed_sent_or_not_including_submit_cancel_and_reconcile`.
 - **Signing vectors:** `crates/venues/tests/sui_signing_vectors.rs` pins

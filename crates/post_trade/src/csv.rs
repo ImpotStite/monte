@@ -1445,6 +1445,38 @@ mod tests {
         assert!(responses.contains("101,10,11,12,13,14,accepted"));
     }
 
+    /// A REST or RPC send has a start but no measured end. The empty column
+    /// and JSON null read back as they were written, and the start is kept.
+    #[test]
+    fn a_send_without_a_done_time_round_trips() {
+        let action = ActionRecord {
+            lifecycle_timestamps: ActionLifecycleTimestamps {
+                send_start_ts: Some(7),
+                send_done_ts: None,
+                ..ActionLifecycleTimestamps::default()
+            },
+            ..submit_action()
+        };
+        let line = serde_json::to_string(&PostTradeRecord::Action(action.clone())).unwrap();
+        assert_eq!(
+            serde_json::from_str::<PostTradeRecord>(&line).unwrap(),
+            PostTradeRecord::Action(action.clone())
+        );
+
+        let mut writer = CsvPostTradeWriter::create_in_memory().unwrap();
+        writer
+            .write_record(PostTradeRecord::Action(action))
+            .unwrap();
+        let [actions, ..] = writer.into_strings();
+        let mut lines = actions.lines();
+        let header: Vec<_> = lines.next().unwrap().split(',').collect();
+        let row: Vec<_> = lines.next().unwrap().split(',').collect();
+        assert_eq!(header.len(), row.len());
+        let column = |name| row[header.iter().position(|column| *column == name).unwrap()];
+        assert_eq!(column("send_start_ts"), "7");
+        assert_eq!(column("send_done_ts"), "");
+    }
+
     impl CsvPostTradeWriter<Vec<u8>, Vec<u8>> {
         pub(crate) fn create_in_memory() -> io::Result<Self> {
             let actions_csv = CsvFile::with_header(Vec::new(), ACTIONS_CSV_HEADER)?;

@@ -266,26 +266,22 @@ enum RestTaskDone {
     Submit {
         internal_order_id: InternalOrderId,
         send_start_ts: u64,
-        send_done_ts: u64,
         result: RestCallResult,
     },
     Cancel {
         internal_order_id: InternalOrderId,
         send_start_ts: u64,
-        send_done_ts: u64,
         result: RestCallResult,
     },
     Modify {
         parent_id: InternalOrderId,
         child_id: InternalOrderId,
         send_start_ts: u64,
-        send_done_ts: u64,
         result: RestCallResult,
     },
     CancelAll {
         internal_order_ids: Vec<InternalOrderId>,
         send_start_ts: u64,
-        send_done_ts: u64,
         result: RestCallResult,
     },
     DeadManRefresh(Result<(), String>),
@@ -430,12 +426,11 @@ impl Session {
         for deferred in self.orders.drain_deferred_cancels() {
             let rest = self.rest.clone();
             self.inflight_rest.spawn(async move {
-                let (send_start_ts, send_done_ts, result) =
+                let (send_start_ts, result) =
                     rest.cancel_order(&deferred.params).await;
                 RestTaskDone::Cancel {
                     internal_order_id: deferred.internal_order_id,
                     send_start_ts,
-                    send_done_ts,
                     result,
                 }
             });
@@ -452,12 +447,11 @@ impl Session {
                         self.untimed.take_id(id, now_ns);
                         let rest = self.rest.clone();
                         self.inflight_rest.spawn(async move {
-                            let (send_start_ts, send_done_ts, result) =
+                            let (send_start_ts, result) =
                                 rest.place_order(&prepared.params).await;
                             RestTaskDone::Submit {
                                 internal_order_id: prepared.internal_order_id,
                                 send_start_ts,
-                                send_done_ts,
                                 result,
                             }
                         });
@@ -475,12 +469,11 @@ impl Session {
                         self.untimed.take_id(id, now_ns);
                         let rest = self.rest.clone();
                         self.inflight_rest.spawn(async move {
-                            let (send_start_ts, send_done_ts, result) =
+                            let (send_start_ts, result) =
                                 rest.cancel_order(&prepared.params).await;
                             RestTaskDone::Cancel {
                                 internal_order_id: prepared.internal_order_id,
                                 send_start_ts,
-                                send_done_ts,
                                 result,
                             }
                         });
@@ -498,13 +491,12 @@ impl Session {
                         self.untimed.take_id(child_id, now_ns);
                         let rest = self.rest.clone();
                         self.inflight_rest.spawn(async move {
-                            let (send_start_ts, send_done_ts, result) =
+                            let (send_start_ts, result) =
                                 rest.modify_order(&prepared.params).await;
                             RestTaskDone::Modify {
                                 parent_id: prepared.parent_id,
                                 child_id: prepared.child_id,
                                 send_start_ts,
-                                send_done_ts,
                                 result,
                             }
                         });
@@ -529,12 +521,11 @@ impl Session {
                 }
                 let rest = self.rest.clone();
                 self.inflight_rest.spawn(async move {
-                    let (send_start_ts, send_done_ts, result) =
+                    let (send_start_ts, result) =
                         rest.cancel_all_open_orders_timed().await;
                     RestTaskDone::CancelAll {
                         internal_order_ids: covered,
                         send_start_ts,
-                        send_done_ts,
                         result,
                     }
                 });
@@ -549,14 +540,13 @@ impl Session {
             RestTaskDone::Submit {
                 internal_order_id,
                 send_start_ts,
-                send_done_ts,
                 result,
             } => {
                 self.untimed.sent(
                     &self.output,
                     [&internal_order_id],
                     send_start_ts,
-                    Some(send_done_ts),
+                    None,
                 );
                 let events = self
                     .orders
@@ -568,14 +558,13 @@ impl Session {
             RestTaskDone::Cancel {
                 internal_order_id,
                 send_start_ts,
-                send_done_ts,
                 result,
             } => {
                 self.untimed.sent(
                     &self.output,
                     [&internal_order_id],
                     send_start_ts,
-                    Some(send_done_ts),
+                    None,
                 );
                 let events = self
                     .orders
@@ -588,11 +577,10 @@ impl Session {
                 parent_id,
                 child_id,
                 send_start_ts,
-                send_done_ts,
                 result,
             } => {
                 self.untimed
-                    .sent(&self.output, [&child_id], send_start_ts, Some(send_done_ts));
+                    .sent(&self.output, [&child_id], send_start_ts, None);
                 let events = self
                     .orders
                     .on_modify_reply(&parent_id, &child_id, result, now_ns)
@@ -603,14 +591,13 @@ impl Session {
             RestTaskDone::CancelAll {
                 internal_order_ids,
                 send_start_ts,
-                send_done_ts,
                 result,
             } => {
                 self.untimed.sent(
                     &self.output,
                     internal_order_ids.iter(),
                     send_start_ts,
-                    Some(send_done_ts),
+                    None,
                 );
                 let events = self
                     .orders

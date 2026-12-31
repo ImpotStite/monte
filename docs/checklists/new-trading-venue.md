@@ -147,8 +147,10 @@ cannot apply to the venue, and say why in the PR description.
   and say what each holds under **Timestamps** on the venue's page. Add a row to
   "These venues differ" there only if none of its transport patterns fits.
   - Time every request (`WorkerOutput::time`), or its action record is never
-    written: `send_start_ts` (after signing) and `send_done_ts` around the send,
-    plus `receipt_poll_start_ts` when polling receipts. Use default timing when
+    written: `send_start_ts` (after signing), `send_done_ts` once the request is
+    written, and `receipt_poll_start_ts` when polling receipts. Leave
+    `send_done_ts` empty if the client returns only with the response, as
+    `reqwest` does: never record the response's time there. Use default timing when
     nothing is sent: a request refused, already covered, or dropped in recovery
     or after a fatal.
   - On every response, set `answer_observed_ts` on receipt, and `venue_ts` to the

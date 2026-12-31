@@ -1707,6 +1707,39 @@ fn wallet_balances_return_spot_base_first_and_perp_deposited_collateral() {
     assert_eq!(spot[1].kind, "deposited");
 }
 
+/// The HTTP client returns only with the response, so `send_done_ts` stays
+/// empty. The account stream answers an accepted order, and the response a
+/// refused one.
+#[test]
+fn a_rest_send_leaves_send_done_ts_empty() {
+    use crate::worker::{WriteTime, assert_sent_and_answered};
+
+    let server = FakeServer::start(FakeState::default());
+    let (mut venue, _) = connect_extended_live_venue(server.config()).unwrap();
+    venue
+        .submit(submit_req("accepted", Side::Buy, 49_990.0, 0.01, true))
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let client_id = loop {
+        if let Some(placed) = server.state.lock().unwrap().placed_bodies.first() {
+            break placed["id"].as_str().unwrap().to_owned();
+        }
+        assert!(std::time::Instant::now() < deadline, "nothing was placed");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    crate::recovery_conformance::Fixture::order_update(&server, "1", &client_id, false);
+    assert_sent_and_answered(&mut venue, "accepted", WriteTime::Unmeasured);
+
+    server.state.lock().unwrap().reject_next_place = Some((
+        400,
+        json!({"status": "ERROR", "error": {"code": 1140, "message": "refused"}}).to_string(),
+    ));
+    venue
+        .submit(submit_req("refused", Side::Buy, 49_990.0, 0.01, true))
+        .unwrap();
+    assert_sent_and_answered(&mut venue, "refused", WriteTime::Unmeasured);
+}
+
 #[test]
 fn submits_queued_during_reconnect_dms_rearm_are_refused() {
     let server = FakeServer::start(FakeState::default());
@@ -1740,7 +1773,7 @@ fn submits_queued_during_reconnect_dms_rearm_are_refused() {
         "expected Reconnecting(recovering) for stale-bid, got {events:?}"
     );
     assert_eq!(
-        crate::worker::wait_for_timings(&mut venue, 1),
+        crate::worker::wait_for_send_timings(&mut venue, 1, crate::worker::WriteTime::Unmeasured),
         [("stale-bid".to_owned(), false)]
     );
     assert!(
@@ -1753,7 +1786,7 @@ fn submits_queued_during_reconnect_dms_rearm_are_refused() {
         .submit(submit_req("fresh-bid", Side::Buy, 49_990.0, 0.01, true))
         .unwrap();
     assert_eq!(
-        crate::worker::wait_for_timings(&mut venue, 1),
+        crate::worker::wait_for_send_timings(&mut venue, 1, crate::worker::WriteTime::Unmeasured),
         [("fresh-bid".to_owned(), true)]
     );
     assert_eq!(server.state.lock().unwrap().placed_bodies.len(), 1);
@@ -2331,9 +2364,9 @@ fn a_held_reply_does_not_delay_other_requests_or_fills() {
     assert!(matches!(events.as_slice(), [OrderEvent::Filled { .. }]), "{events:?}");
 
     // Each request is timed once, the held one last.
-    let mut timed = crate::worker::wait_for_timings(&mut venue, 4);
+    let mut timed = crate::worker::wait_for_send_timings(&mut venue, 4, crate::worker::WriteTime::Unmeasured);
     release.send(()).unwrap();
-    timed.extend(crate::worker::wait_for_timings(&mut venue, 1));
+    timed.extend(crate::worker::wait_for_send_timings(&mut venue, 1, crate::worker::WriteTime::Unmeasured));
     assert_eq!(timed.last().unwrap(), &("held".to_owned(), true));
     std::thread::sleep(Duration::from_millis(50));
     assert!(venue.poll_action_lifecycle_timestamps().is_empty());
@@ -2450,7 +2483,7 @@ fn events_before_the_reply_give_one_outcome() {
         reason: RejectReason::PostOnlyWouldCross(_), ..
     }]), "{events:?}");
     release.send(()).unwrap();
-    assert_eq!(crate::worker::wait_for_timings(&mut venue, 3).len(), 3);
+    assert_eq!(crate::worker::wait_for_send_timings(&mut venue, 3, crate::worker::WriteTime::Unmeasured).len(), 3);
 
     // An acceptance, then a reply that does not say what happened: nothing is
     // left to recover.
@@ -2462,7 +2495,7 @@ fn events_before_the_reply_give_one_outcome() {
     let events = poll_events(&mut venue, 1);
     assert!(matches!(events.as_slice(), [OrderEvent::Accepted { .. }]), "{events:?}");
     release.send(()).unwrap();
-    assert_eq!(crate::worker::wait_for_timings(&mut venue, 1).len(), 1);
+    assert_eq!(crate::worker::wait_for_send_timings(&mut venue, 1, crate::worker::WriteTime::Unmeasured).len(), 1);
     std::thread::sleep(Duration::from_millis(100));
     assert!(venue.poll().is_empty());
     assert_eq!(server.state.lock().unwrap().history_reads, 0);
@@ -2598,7 +2631,7 @@ fn a_lost_connection_recovers_every_submit_in_flight_once() {
         .collect();
     accepted.sort();
     assert_eq!(accepted, ids);
-    let mut timed = crate::worker::wait_for_timings(&mut venue, 5);
+    let mut timed = crate::worker::wait_for_send_timings(&mut venue, 5, crate::worker::WriteTime::Unmeasured);
     timed.sort();
     let timed: Vec<_> = timed.iter().map(|(id, sent)| (id.as_str(), *sent)).collect();
     assert_eq!(timed, [("a", false), ("a", true), ("b", true), ("c", true), ("late", false)]);
@@ -2637,7 +2670,7 @@ fn a_fatal_error_cancels_again_once_submits_in_flight_have_landed() {
         assert_eq!(st.requests.last().unwrap(), MASS_CANCEL);
         assert!(!st.dms_countdowns.contains(&0), "the switch must stay armed");
     }
-    let mut timed = crate::worker::wait_for_timings(&mut venue, 2);
+    let mut timed = crate::worker::wait_for_send_timings(&mut venue, 2, crate::worker::WriteTime::Unmeasured);
     timed.sort();
     assert_eq!(timed, [("late".to_owned(), false), ("late".to_owned(), true)]);
 }
@@ -2680,7 +2713,7 @@ fn a_cancel_refused_while_its_submit_is_in_flight_is_timed_after_it() {
         let events = poll_events(&mut venue, 1);
         assert!(matches!(events.as_slice(), [OrderEvent::CancelRejected { .. }]), "{events:?}");
         release.send(()).unwrap();
-        let timed = crate::worker::wait_for_timings(&mut venue, 2);
+        let timed = crate::worker::wait_for_send_timings(&mut venue, 2, crate::worker::WriteTime::Unmeasured);
         assert_eq!(timed, [("a".to_owned(), true), ("a".to_owned(), false)], "fatal: {fatal}");
     }
 }
@@ -2768,7 +2801,7 @@ fn past_the_request_budget_only_cancels_and_refreshes_go_out() {
     for i in 0..100 {
         venue.submit(submit_req(&format!("s{i}"), Side::Buy, 46600.0, 0.001, true)).unwrap();
     }
-    assert_eq!(crate::worker::wait_for_timings(&mut venue, 101).len(), 101);
+    assert_eq!(crate::worker::wait_for_send_timings(&mut venue, 101, crate::worker::WriteTime::Unmeasured).len(), 101);
     let refused = poll_events(&mut venue, 20);
     assert!(refused.iter().all(|event| matches!(event, OrderEvent::Rejected {
         reason: RejectReason::RateLimited(_), ..

@@ -1046,6 +1046,19 @@ fn perp_reconnect_reconciles_missed_fill_and_position() {
     )));
 }
 
+/// The HTTP client returns only with the response, so `send_done_ts` stays
+/// empty; the response still times the answer.
+#[test]
+fn a_rest_send_leaves_send_done_ts_empty() {
+    let server = FakeKalshiServer::start(FakeState::new(KalshiCategory::Event, "KXTIME"));
+    let cfg = test_config(&server, KalshiCategory::Event, "KXTIME");
+    let (mut venue, _) = connect_kalshi_live_venue(cfg).unwrap();
+    venue
+        .submit(make_submit("timed", "KALSHI.KXTIME", Side::Buy, 0.55, 1.0, true))
+        .unwrap();
+    crate::worker::assert_sent_and_answered(&mut venue, "timed", crate::worker::WriteTime::Unmeasured);
+}
+
 #[test]
 fn every_request_is_timed_sent_or_not() {
     let server = FakeKalshiServer::start(FakeState::new(KalshiCategory::Event, "KXTIME"));
@@ -1084,8 +1097,9 @@ fn every_request_is_timed_sent_or_not() {
         } if internal_order_id.as_str() == "venue-cross"
     )));
 
-    crate::worker::assert_timings_unordered(
+    crate::worker::assert_send_timings_unordered(
         &mut venue,
+        crate::worker::WriteTime::Unmeasured,
         [
             ("local-bad", false),
             ("venue-cross", true),

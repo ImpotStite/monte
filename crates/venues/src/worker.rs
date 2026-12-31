@@ -429,8 +429,11 @@ impl UntimedRequests {
     }
 
     /// Time the requests a send carried, oldest first: it started at
-    /// `started` and returned at `done`, `None` when it failed. An ID not
-    /// taken, such as a replace's cancel of its old order, is skipped.
+    /// `started`, and we finished writing it at `done`. `done` is `None` when
+    /// the write failed, or when nothing measures it, as with an HTTP client
+    /// that returns only with the response; never pass the response's time.
+    /// An ID not taken, such as a replace's cancel of its old order, is
+    /// skipped.
     pub(crate) fn sent<'a>(
         &mut self,
         output: &WorkerOutput,
@@ -775,13 +778,35 @@ pub(crate) fn wait_for_events(
     panic!("timed out; events so far: {events:?}");
 }
 
-/// Wait for `count` action timings from `venue`, and say for each whose it
-/// is and whether it was sent: with when the worker took it, a later start
-/// and a later answer, or with none of them. Part of a send fails the test.
+/// Whether a venue measures when it finished writing a request.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WriteTime {
+    /// A websocket write returns once it is done.
+    Measured,
+    /// An HTTP or gRPC client returns only with the response.
+    Unmeasured,
+}
+
+/// Wait for `count` action timings from a venue that sends over a websocket,
+/// and say for each whose it is and whether it was sent: with when the worker
+/// took it, a later start and a later end of the write, or with none of them.
+/// Part of a send fails the test.
 #[cfg(test)]
 pub(crate) fn wait_for_timings(
     venue: &mut impl ExecutionVenue,
     count: usize,
+) -> Vec<(String, bool)> {
+    wait_for_send_timings(venue, count, WriteTime::Measured)
+}
+
+/// [`wait_for_timings`], for a venue whose sends have the given `write` time.
+/// An unmeasured one must be left empty.
+#[cfg(test)]
+pub(crate) fn wait_for_send_timings(
+    venue: &mut impl ExecutionVenue,
+    count: usize,
+    write: WriteTime,
 ) -> Vec<(String, bool)> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let mut timings = Vec::new();
@@ -802,8 +827,10 @@ pub(crate) fn wait_for_timings(
                 timing.send_start_ts,
                 timing.send_done_ts,
             ) {
-                (Some(received), Some(start), Some(done)) => {
-                    assert!(received <= start && start <= done, "{timing:?}");
+                (Some(received), Some(start), done) => {
+                    assert_eq!(done.is_some(), write == WriteTime::Measured, "{timing:?}");
+                    assert!(received <= start, "{timing:?}");
+                    assert!(done.is_none_or(|done| start <= done), "{timing:?}");
                     true
                 }
                 (None, None, None) => false,
@@ -814,6 +841,61 @@ pub(crate) fn wait_for_timings(
         .collect()
 }
 
+/// Wait until `venue` has sent a request for `id` and had its answer. The
+/// answer must be seen after the send started, and after the write where that
+/// is measured. An answer the venue gave no time for must be stamped between
+/// the two, never with zero.
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn assert_sent_and_answered(
+    venue: &mut impl ExecutionVenue,
+    id: &str,
+    write: WriteTime,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let (mut sent, mut answer) = (None, None);
+    let (sent, answer) = loop {
+        sent = sent.or_else(|| {
+            venue
+                .poll_action_lifecycle_timestamps()
+                .into_iter()
+                .find(|timed| {
+                    timed.internal_order_id.as_str() == id && timed.timing.send_start_ts.is_some()
+                })
+        });
+        answer = answer.or_else(|| {
+            venue
+                .poll_with_timing()
+                .into_iter()
+                .find(|timed| timed.event.internal_order_id().as_str() == id)
+        });
+        if let (Some(sent), Some(answer)) = (&sent, &answer) {
+            break (sent.timing, answer.clone());
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out; sent {sent:?}, answer {answer:?}"
+        );
+        thread::sleep(Duration::from_millis(2));
+    };
+    let start = sent.send_start_ts.unwrap();
+    assert_eq!(
+        sent.send_done_ts.is_some(),
+        write == WriteTime::Measured,
+        "{sent:?}"
+    );
+    let observed = answer.timing.answer_observed_ts.unwrap();
+    assert!(start <= sent.send_done_ts.unwrap_or(start), "{sent:?}");
+    assert!(
+        sent.send_done_ts.unwrap_or(start) <= observed && observed <= now_timestamp_ns(),
+        "{sent:?} {answer:?}"
+    );
+    if answer.timing.venue_ts.is_none() {
+        let stamped = answer.event.timestamp();
+        assert!(start <= stamped && stamped <= observed, "{sent:?} {answer:?}");
+    }
+}
+
 /// Each request produces one timing, including locally rejected requests.
 #[cfg(test)]
 #[track_caller]
@@ -821,8 +903,19 @@ pub(crate) fn assert_timings<const N: usize>(
     venue: &mut impl ExecutionVenue,
     expected: [(&str, bool); N],
 ) {
+    assert_send_timings(venue, WriteTime::Measured, expected);
+}
+
+/// [`assert_timings`], for a venue whose sends have the given `write` time.
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn assert_send_timings<const N: usize>(
+    venue: &mut impl ExecutionVenue,
+    write: WriteTime,
+    expected: [(&str, bool); N],
+) {
     assert_eq!(
-        wait_for_timings(venue, N),
+        wait_for_send_timings(venue, N, write),
         expected.map(|(id, sent)| (id.to_owned(), sent))
     );
 }
@@ -833,9 +926,21 @@ pub(crate) fn assert_timings<const N: usize>(
 #[track_caller]
 pub(crate) fn assert_timings_unordered<const N: usize>(
     venue: &mut impl ExecutionVenue,
+    expected: [(&str, bool); N],
+) {
+    assert_send_timings_unordered(venue, WriteTime::Measured, expected);
+}
+
+/// [`assert_timings_unordered`], for a venue whose sends have the given
+/// `write` time.
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn assert_send_timings_unordered<const N: usize>(
+    venue: &mut impl ExecutionVenue,
+    write: WriteTime,
     mut expected: [(&str, bool); N],
 ) {
-    let mut actual = wait_for_timings(venue, N);
+    let mut actual = wait_for_send_timings(venue, N, write);
     actual.sort_unstable();
     expected.sort_unstable();
     assert_eq!(actual, expected.map(|(id, sent)| (id.to_owned(), sent)));

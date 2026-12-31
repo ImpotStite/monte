@@ -33,7 +33,8 @@ pub(super) struct WriteDone {
     pub(super) kind: WriteKind,
     pub(super) id: InternalOrderId,
     pub(super) send_start_ts: Timestamp,
-    pub(super) send_done_ts: Timestamp,
+    /// When the reply arrived, or the request failed.
+    pub(super) reply_ts: Timestamp,
     pub(super) result: Result<Result<OrderAck, RejectReason>, String>,
 }
 
@@ -101,7 +102,7 @@ impl Writes {
                 kind: WriteKind::Submit,
                 id,
                 send_start_ts,
-                send_done_ts: now_timestamp_ns(),
+                reply_ts: now_timestamp_ns(),
                 result,
             }
         });
@@ -123,7 +124,7 @@ impl Writes {
                 kind: WriteKind::Cancel,
                 id,
                 send_start_ts,
-                send_done_ts: now_timestamp_ns(),
+                reply_ts: now_timestamp_ns(),
                 result,
             }
         });

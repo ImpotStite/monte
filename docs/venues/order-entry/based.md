@@ -130,7 +130,7 @@ columns themselves.
 
 | Field | Source |
 | --- | --- |
-| `send_start_ts` / `send_done_ts` | Just before the signed REST request, and when its response arrives |
+| `send_start_ts` / `send_done_ts` | `send_start_ts` just before the signed REST request. `send_done_ts` stays empty: the HTTP client returns only with the response |
 | `answer_observed_ts` | When the worker had the REST reply or `ORDER_TRADE_UPDATE` |
 | `venue_ts` | `updateTime` or `transactTime` on a REST reply, `T` or `E` on `ORDER_TRADE_UPDATE`, rejections included. None for a local refusal or an error reply |
 

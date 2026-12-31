@@ -158,7 +158,7 @@ fn send_latency() {
             let timing_tx = timing_tx.clone();
             sender
                 .send::<Value>(signed, String::new(), move |outcome, timing| {
-                    assert!(matches!(outcome, SendOutcome::Receipt(_)));
+                    assert!(matches!(outcome, SendOutcome::Receipt(..)));
                     let start = timing.send_start_ts.unwrap();
                     timing_tx
                         .send([enqueued, received, handed_off, start])

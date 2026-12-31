@@ -157,9 +157,9 @@ columns themselves.
 
 | Field | Through Relay | Direct |
 | --- | --- | --- |
-| `send_start_ts` / `send_done_ts` | Just before the Relay call, after signing, and when Relay answers with the transaction hash. A resend keeps the first start time. Older files start before signing | Just before and just after the `eth_sendRawTransactionSync` call, which returns the receipt (the transaction's result) |
+| `send_start_ts` / `send_done_ts` | Just before the Relay call, after signing, and just after writing it to Relay's WebSocket. Relay's answer, which carries the transaction hash, is not recorded. A resend keeps the first start time and takes the last write's `send_done_ts`. Older files start before signing | `send_start_ts` just before the `eth_sendRawTransactionSync` call. `send_done_ts` stays empty: the call returns only with the receipt (the transaction's result) |
 | `receipt_poll_start_ts` | Every order's receipt is polled | Only when the send returns no receipt |
-| `answer_observed_ts` | When the poll found the receipt | Equal to `send_done_ts`, or when the poll found the receipt |
+| `answer_observed_ts` | When the poll found the receipt | When the call returned with the receipt, or when the poll found the receipt |
 | `venue_ts` | The receipt's block time, in whole seconds | The block time on the receipt's logs, in whole seconds |
 
 ## Configuration

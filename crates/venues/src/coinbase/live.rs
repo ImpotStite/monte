@@ -572,7 +572,7 @@ impl Session {
                         &self.output,
                         [&internal_order_id],
                         outcome.send_start_ts,
-                        Some(outcome.send_done_ts),
+                        None,
                     );
                     let events =
                         self.orders
@@ -585,13 +585,12 @@ impl Session {
                 Err(RestError::RateLimited {
                     message,
                     send_start_ts,
-                    send_done_ts,
                 }) => {
                     untimed.sent(
                         &self.output,
                         [&internal_order_id],
                         send_start_ts,
-                        Some(send_done_ts),
+                        None,
                     );
                     let events = self.orders.apply_create_reply(
                         &internal_order_id,
@@ -608,10 +607,9 @@ impl Session {
                 Err(RestError::Auth {
                     message,
                     send_start_ts,
-                    send_done_ts,
                 }) => {
                     if let Some(start) = send_start_ts {
-                        untimed.sent(&self.output, [&internal_order_id], start, send_done_ts);
+                        untimed.sent(&self.output, [&internal_order_id], start, None);
                     } else {
                         untimed.not_sent(&self.output, &internal_order_id);
                     }
@@ -620,13 +618,12 @@ impl Session {
                 Err(RestError::Transport {
                     message,
                     send_start_ts,
-                    send_done_ts,
                 }) => {
                     untimed.sent(
                         &self.output,
                         [&internal_order_id],
                         send_start_ts,
-                        Some(send_done_ts),
+                        None,
                     );
                     Some(disconnected(message))
                 }
@@ -640,7 +637,7 @@ impl Session {
                             &self.output,
                             ids,
                             outcome.send_start_ts,
-                            Some(outcome.send_done_ts),
+                            None,
                         );
                         let mut seen = std::collections::HashSet::with_capacity(outcome.results.len());
                         for item in &outcome.results {
@@ -667,9 +664,8 @@ impl Session {
                     Err(RestError::RateLimited {
                         message,
                         send_start_ts,
-                        send_done_ts,
                     }) => {
-                        untimed.sent(&self.output, ids, send_start_ts, Some(send_done_ts));
+                        untimed.sent(&self.output, ids, send_start_ts, None);
                         let events = self.orders.reject_cancels(
                             &cancels,
                             RejectReason::RateLimited(message),
@@ -681,10 +677,9 @@ impl Session {
                     Err(RestError::Auth {
                         message,
                         send_start_ts,
-                        send_done_ts,
                     }) => {
                         if let Some(start) = send_start_ts {
-                            untimed.sent(&self.output, ids, start, send_done_ts);
+                            untimed.sent(&self.output, ids, start, None);
                         } else {
                             for id in ids {
                                 untimed.not_sent(&self.output, id);
@@ -695,9 +690,8 @@ impl Session {
                     Err(RestError::Transport {
                         message,
                         send_start_ts,
-                        send_done_ts,
                     }) => {
-                        untimed.sent(&self.output, ids, send_start_ts, Some(send_done_ts));
+                        untimed.sent(&self.output, ids, send_start_ts, None);
                         Some(disconnected(message))
                     }
                 }

@@ -124,8 +124,8 @@ columns themselves.
 
 | Field | Source |
 | --- | --- |
-| `send_start_ts` / `send_done_ts` | Just before and just after the `eth_sendRawTransactionSync` call, which returns the receipt (the transaction's result) |
-| `answer_observed_ts` | When the worker had the answer: the call's return, or the log poll that found a fill |
+| `send_start_ts` / `send_done_ts` | `send_start_ts` just before the `eth_sendRawTransactionSync` call. `send_done_ts` stays empty: the call returns only with the receipt (the transaction's result) |
+| `answer_observed_ts` | When the worker had read the transaction's block and its logs, just before the strategy gets the result. For our own transactions this is after the call returned with the receipt, whose arrival is not recorded |
 | `venue_ts` | The block time of what a receipt or log shows, in whole seconds. None for a refusal before the chain |
 
 ## Configuration
@@ -175,7 +175,7 @@ columns themselves.
 | Component | Path / Value |
 | --- | --- |
 | Code | `crates/venues/src/crystal/` (`crystal-oe` thread); shared worker/sweep in `crates/venues/src/evm/live.rs` |
-| Send timing | One thread per transaction via `eth_sendRawTransactionSync` ([Sending](../../architecture/prod-strategy-architecture.md#sending), [Nonces](../../architecture/prod-strategy-architecture.md#nonces)); `send_start_ts` / `send_done_ts` are call start and receipt times |
+| Send timing | One thread per transaction via `eth_sendRawTransactionSync` ([Sending](../../architecture/prod-strategy-architecture.md#sending), [Nonces](../../architecture/prod-strategy-architecture.md#nonces)); `send_start_ts` is the call start, and `send_done_ts` stays empty |
 | Gas limits (`abi.rs`) | Limit / replace `350,000` · Cancel `250,000` · IOC `600,000` |
 | Capabilities (`CRYSTAL`) | `client_order_ids: true` (`replaceOrder` keeps cloid), `modify: Supported` (`rejected_modify_keeps_parent: true`), `requires_post_only: true`, `min_notional_covers_ioc: false`, `fills_report_fees: true`, `cancel_all: false` |
 | Checked live | No funded order has been placed through the adapter yet |

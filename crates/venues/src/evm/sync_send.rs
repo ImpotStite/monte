@@ -22,7 +22,7 @@ use super::nonce::{NonceSequence, is_nonce_error};
 use super::rpc::{JsonRpc, RpcCallError};
 use super::send_threads::SendThreads;
 use crate::worker::now_timestamp_ns;
-use monte_core::ActionLifecycleTimestamps;
+use monte_core::{ActionLifecycleTimestamps, Timestamp};
 use serde::Deserialize;
 use serde_json::json;
 use sha3::{Digest, Keccak256};
@@ -86,8 +86,8 @@ impl SignedTransaction {
 
 /// How a send ended.
 pub(crate) enum SendOutcome<R> {
-    /// The node answered with the receipt.
-    Receipt(R),
+    /// The node answered with the receipt, at this time.
+    Receipt(R, Timestamp),
     /// The transaction may be live, but no receipt came back; it was resent
     /// once. Poll its hash.
     Unconfirmed,
@@ -196,7 +196,7 @@ impl SyncSender {
     }
 
     /// Send on a thread of its own, then call `done` there with the outcome and
-    /// the call's start and end times. `label` names the send in logs.
+    /// the call's start time. `label` names the send in logs.
     ///
     /// Refuses once `MAX_IN_FLIGHT_SENDS` are outstanding: at that point sends
     /// are not completing, which the venue's receipt deadline already treats as
@@ -254,7 +254,7 @@ impl SyncSender {
             .recv_timeout(MAX_SEND_DURATION)
             .map_err(|_| EvmError::new(format!("{venue} {label} send did not return")))?;
         match outcome {
-            SendOutcome::Receipt(receipt) => Ok(receipt),
+            SendOutcome::Receipt(receipt, _) => Ok(receipt),
             SendOutcome::Refused(error) => Err(EvmError::new(format!(
                 "{venue} {label} refused: {}",
                 error.message
@@ -314,7 +314,7 @@ impl SyncSender {
                 .rpc
                 .nullable::<R>("eth_sendRawTransactionSync", json!([hex_data(&signed.raw)]));
             match result {
-                Ok(Some(receipt)) => SendOutcome::Receipt(receipt),
+                Ok(Some(receipt)) => SendOutcome::Receipt(receipt, now_timestamp_ns()),
                 Ok(None) => self.unconfirmed(&signed, &label, "no receipt".to_owned()),
                 Err(error) if error.code == Some(METHOD_NOT_FOUND_CODE) => {
                     if !self.sync_unsupported.swap(true, Ordering::Relaxed) {
@@ -347,11 +347,10 @@ impl SyncSender {
                 Err(error) => self.refused(&signed, error),
             }
         };
-        // The call returns with the receipt (or broadcast acknowledgement), so
-        // submit-done is recorded here.
+        // The call returns only with the node's answer, so nothing measures
+        // `send_done_ts`, when the request was written.
         let timing = ActionLifecycleTimestamps {
             send_start_ts: Some(send_start_ts),
-            send_done_ts: Some(now_timestamp_ns()),
             ..ActionLifecycleTimestamps::default()
         };
         done(outcome, timing);
@@ -505,9 +504,12 @@ mod tests {
 
         let (outcome, timing) = outcome(&sender, 0);
 
-        assert!(matches!(outcome, SendOutcome::Receipt(receipt) if receipt["status"] == "0x1"));
-        let (start, done) = (timing.send_start_ts.unwrap(), timing.send_done_ts.unwrap());
-        assert!(start <= done);
+        let SendOutcome::Receipt(receipt, answered) = outcome else {
+            panic!("no receipt");
+        };
+        assert_eq!(receipt["status"], "0x1");
+        assert!(timing.send_start_ts.unwrap() <= answered);
+        assert_eq!(timing.send_done_ts, None);
         server.join().unwrap();
     }
 

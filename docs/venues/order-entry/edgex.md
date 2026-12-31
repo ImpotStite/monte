@@ -124,7 +124,7 @@ columns themselves.
 
 | Field | Source |
 | --- | --- |
-| `send_start_ts` / `send_done_ts` | Just before the signed REST request, and when its response arrives |
+| `send_start_ts` / `send_done_ts` | `send_start_ts` just before the signed REST request. `send_done_ts` stays empty: the HTTP client returns only with the response |
 | `answer_observed_ts` | When the worker had the response. Status and fills are polled, so this includes the wait for the next poll |
 | `venue_ts` | `updatedTime` on an order status, `createdTime` on a fill. None for a create's acknowledgment |
 

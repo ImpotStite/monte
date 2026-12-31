@@ -138,6 +138,7 @@ fn a_sync_receipt_is_returned_once_polling_reaches_its_block() {
     assert_eq!(timings.len(), 1);
     assert_eq!(timings[0].0, hash);
     assert!(timings[0].1.send_start_ts.is_some());
+    assert_eq!(timings[0].1.send_done_ts, None);
     server.join().unwrap();
 }
 
@@ -159,7 +160,7 @@ fn a_receipt_from_the_send_needs_no_receipt_call() {
         .sent_tx
         .send(Sent {
             hash: hash.clone(),
-            outcome: SendOutcome::Receipt(executed(&hash, 10, "0x0")),
+            outcome: SendOutcome::Receipt(executed(&hash, 10, "0x0"), 1),
             timing: ActionLifecycleTimestamps::default(),
         })
         .unwrap();
@@ -199,6 +200,7 @@ fn a_partial_sync_receipt_is_fetched_in_full() {
             hash: hash.clone(),
             outcome: SendOutcome::Receipt(
                 json!({"transactionHash": hash, "blockNumber": "0xa", "blockHash": block_hash(10)}),
+                1,
             ),
             timing: ActionLifecycleTimestamps::default(),
         })

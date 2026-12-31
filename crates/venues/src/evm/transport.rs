@@ -87,7 +87,7 @@ pub trait ChainTransport {
     fn fault(&self) -> Option<ExecutionError> {
         None
     }
-    /// When each send's call started and returned, by transaction hash, since
+    /// When each send's call started, by transaction hash, since
     /// the last call.
     fn send_timings(&mut self) -> Vec<(String, ActionLifecycleTimestamps)> {
         Vec::new()
@@ -480,12 +480,12 @@ impl RpcTransport {
                 continue;
             };
             match outcome {
-                SendOutcome::Receipt(receipt) if is_full_receipt(&receipt) => {
+                SendOutcome::Receipt(receipt, _) if is_full_receipt(&receipt) => {
                     pending.state = SendState::Executed(receipt)
                 }
                 // Polling places a receipt in its block by hash and index;
                 // without them, ask for the full receipt.
-                SendOutcome::Receipt(_) | SendOutcome::Unconfirmed => {
+                SendOutcome::Receipt(..) | SendOutcome::Unconfirmed => {
                     pending.state = SendState::Unconfirmed
                 }
                 SendOutcome::Refused(refusal) => {

@@ -547,12 +547,7 @@ impl Session {
             }
         };
         let observed = now_timestamp_ns();
-        timing.sent(
-            out,
-            cmd.internal_order_ids(),
-            start,
-            result.is_ok().then_some(observed),
-        );
+        timing.sent(out, cmd.internal_order_ids(), start, None);
         let reply = result?;
         if reply.code != "SUCCESS" {
             // Never infer a definitive create refusal from free-form error text.

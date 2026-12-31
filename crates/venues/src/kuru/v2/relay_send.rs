@@ -285,6 +285,12 @@ impl Kuru2Relay {
         }
     }
 
+    /// When the last [`Self::submit`]'s last attempt was written to Relay's
+    /// socket. `None` if it signed nothing, or that attempt was not written.
+    fn send_done_ts(&self) -> Option<Timestamp> {
+        self.send_start_ts.and(self.client.written_ts())
+    }
+
     fn keep_session(&mut self) {
         if let Err(error) = self.client.keep_alive() {
             eprintln!("KURU2 Relay login or socket failed while idle: {error}");
@@ -784,7 +790,7 @@ fn run_worker(
         let action_timing = ActionLifecycleTimestamps {
             worker_receive_ts: relay.send_start_ts.map(|_| worker_receive_ts),
             send_start_ts: relay.send_start_ts,
-            send_done_ts: relay.send_start_ts.map(|_| now_timestamp_ns()),
+            send_done_ts: relay.send_done_ts(),
             ..ActionLifecycleTimestamps::default()
         };
         let internal_order_id = &request.request.internal_order_id;
@@ -1111,6 +1117,8 @@ mod tests {
         // with the first, not the resend.
         let started_ms = relay.send_start_ts.unwrap() / 1_000_000;
         assert!(started_ms >= nonce(first) && started_ms < nonce(second));
+        // It ended with the resend's write.
+        assert!(relay.send_done_ts().unwrap() / 1_000_000 >= nonce(second));
     }
 
     #[test]
@@ -1156,6 +1164,8 @@ mod tests {
         // Nothing was written to the socket on an upgrade 401, so no superseded
         // header needs chain verification.
         assert!(relay.take_superseded_intents().is_empty());
+        assert!(relay.send_start_ts.is_some());
+        assert_eq!(relay.send_done_ts(), None);
         assert_eq!(server.join().unwrap().len(), 6);
     }
 
@@ -1232,6 +1242,7 @@ mod tests {
         let error = relay.submit(&intent(), [0xab; 32]).unwrap_err();
         assert!(error.is_signing_closed());
         assert!(relay.send_start_ts.is_none());
+        assert_eq!(relay.send_done_ts(), None);
     }
 
     #[test]

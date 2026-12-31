@@ -16,8 +16,9 @@
 //! - Handles `WorkerCommand`s (`Submit`, `Cancel`, `Replace` -> rejected as
 //!   unsupported, `CancelAll` -> per-order cancels). Requests go out
 //!   concurrently, so replies and private updates can arrive in any order.
-//! - Times every request with `WorkerOutput::time` (`send_start_ts` /
-//!   `send_done_ts` around HTTP sends, default timing for locally refused or
+//! - Times every request with `WorkerOutput::time` (`send_start_ts` just
+//!   before each HTTP send; `send_done_ts` stays empty, since the client
+//!   returns only with the reply; default timing for locally refused or
 //!   dropped commands) and tracks all queued requests via `UntimedRequests`.
 //! - Receives real-time `v1_orders/<user_id>` and `v1_positions/<user_id>`
 //!   frames on the private WebSocket, syncing exact fill IDs and fees from
@@ -500,23 +501,23 @@ impl Session {
                 return Some(fatal(ExecutionError::new(format!("Travix request failed: {error}"))));
             }
         };
-        let WriteDone { kind, id, send_start_ts, send_done_ts, result } = done;
+        let WriteDone { kind, id, send_start_ts, reply_ts, result } = done;
         self.untimed.sent(
             &self.output,
             [&id],
             send_start_ts,
-            result.is_ok().then_some(send_done_ts),
+            None,
         );
         match (kind, result) {
             (WriteKind::Submit, Ok(Ok(ack))) => {
-                match self.orders.on_submit_ack(&id, &ack, send_done_ts) {
+                match self.orders.on_submit_ack(&id, &ack, reply_ts) {
                     Ok(events) => self.output.emit_all(events),
                     Err(error) => return Some(fatal(error)),
                 }
             }
             (WriteKind::Submit, Ok(Err(reason))) => {
                 let reconnect = matches!(reason, RejectReason::Reconnecting(_));
-                match self.orders.on_submit_reject(&id, reason, send_done_ts) {
+                match self.orders.on_submit_reject(&id, reason, reply_ts) {
                     Ok(events) => self.output.emit_all(events),
                     Err(conflict) => return Some(disconnected(conflict)),
                 }
@@ -529,7 +530,7 @@ impl Session {
             (WriteKind::Cancel, Ok(Ok(_ack))) => {}
             (WriteKind::Cancel, Ok(Err(reason))) => {
                 self.output
-                    .emit_all(self.orders.on_cancel_reject(&id, reason, send_done_ts));
+                    .emit_all(self.orders.on_cancel_reject(&id, reason, reply_ts));
             }
             // The request may have reached the venue.
             (_, Err(err)) => return Some(disconnected(err)),

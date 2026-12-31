@@ -228,7 +228,7 @@ columns themselves.
 
 | Field | Source |
 | --- | --- |
-| `send_start_ts` / `send_done_ts` | Just before the signed REST request, and when its response arrives |
+| `send_start_ts` / `send_done_ts` | `send_start_ts` just before the signed REST request. `send_done_ts` stays empty: the HTTP client returns only with the response |
 | `answer_observed_ts` | When the worker had the REST reply or account WebSocket `ORDER` / `TRADE` |
 | `venue_ts` | An `ORDER` update's `updatedTime` or a `TRADE`'s `createdTime`. None for a REST refusal or local check |
 

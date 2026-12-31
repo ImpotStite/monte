@@ -558,6 +558,20 @@ fn startup_cancels_own_resting_orders_and_refuses_foreign_market_orders() {
     assert!(err.to_string().contains("other markets"), "{err}");
 }
 
+/// The HTTP client returns only with the response, so `send_done_ts` stays
+/// empty; the response still times the answer.
+#[test]
+fn a_rest_send_leaves_send_done_ts_empty() {
+    let server = FakeTravixServer::start(FakeState::default());
+    let signer = TravixSigner::from_private_key_hex(TEST_KEY).unwrap();
+    let mut venue =
+        spawn_live_venue_with(test_config(&server), signer, RecoveryLimits::default()).unwrap();
+    venue
+        .submit(submit_req("timed", Side::Buy, 50000.0, 0.002, true))
+        .unwrap();
+    crate::worker::assert_sent_and_answered(&mut venue, "timed", crate::worker::WriteTime::Unmeasured);
+}
+
 #[test]
 fn submit_fill_cancel_reject_and_every_request_is_timed_sent_or_not() {
     let server = FakeTravixServer::start(FakeState::default());
@@ -599,7 +613,7 @@ fn submit_fill_cancel_reject_and_every_request_is_timed_sent_or_not() {
     let timings = venue.poll_action_lifecycle_timestamps();
     assert_eq!(timings.len(), 1);
     assert!(timings[0].timing.send_start_ts.is_some());
-    assert!(timings[0].timing.send_done_ts.is_some());
+    assert!(timings[0].timing.send_done_ts.is_none());
 
     // 3. Accepted submit + WS fill + exact fee from /api/v1/order/trades.
     venue
@@ -2457,7 +2471,11 @@ fn stuck_submits_do_not_delay_cancels_or_fills() {
     let events = wait_events(&mut venue, count);
     assert_eq!(events.len(), count);
     assert!(events.iter().all(|e| matches!(e.event, OrderEvent::Accepted { .. })), "{events:?}");
-    let timings = crate::worker::wait_for_timings(&mut venue, count + 1);
+    let timings = crate::worker::wait_for_send_timings(
+        &mut venue,
+        count + 1,
+        crate::worker::WriteTime::Unmeasured,
+    );
     assert!(timings.iter().all(|(_, sent)| *sent), "{timings:?}");
     venue.check_health().unwrap();
 }

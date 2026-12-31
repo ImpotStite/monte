@@ -759,6 +759,34 @@ fn linear_startup_cancels_resting_sets_leverage_and_refuses_other_symbol() {
     drop(venue);
 }
 
+/// A Trade WS send records when its write returned. The REST cancel-all has
+/// no such time: its client returns only with the response.
+#[test]
+fn only_the_websocket_sends_record_send_done_ts() {
+    let server = FakeBybitServer::start(FakeBybitState::linear());
+    let (mut venue, _) = spawn_live_venue_with(server.config(), fast_limits()).unwrap();
+    venue
+        .submit(submit_req(
+            "BYBIT.BTCUSDTP",
+            "timed",
+            Side::Buy,
+            80_000.0,
+            0.002,
+            TimeInForce::Gtc,
+            true,
+        ))
+        .unwrap();
+    crate::worker::assert_sent_and_answered(
+        &mut venue,
+        "timed",
+        crate::worker::WriteTime::Measured,
+    );
+    venue
+        .cancel_all(vec![cancel_req("BYBIT.BTCUSDTP", "timed", Side::Buy)])
+        .unwrap();
+    crate::worker::assert_sent_and_answered(&mut venue, "timed", crate::worker::WriteTime::Unmeasured);
+}
+
 #[test]
 fn linear_submit_fill_cancel_and_post_only_cross() {
     let server = FakeBybitServer::start(FakeBybitState::linear());

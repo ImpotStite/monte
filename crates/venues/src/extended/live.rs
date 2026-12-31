@@ -367,8 +367,6 @@ struct HeldTrade {
 struct RestReply {
     request: u64,
     started: Timestamp,
-    /// `None` when the request failed.
-    done: Option<Timestamp>,
     result: Result<(u16, String), String>,
 }
 
@@ -496,7 +494,6 @@ impl SessionState {
             RestReply {
                 request,
                 started,
-                done: result.is_ok().then(now_timestamp_ns),
                 result,
             }
         });
@@ -518,7 +515,9 @@ impl SessionState {
             output,
             sent.command.internal_order_ids(),
             reply.started,
-            reply.done,
+            // The HTTP client returns only with the response, so nothing
+            // measures when the request was written.
+            None,
         );
         match &sent.command {
             WorkerCommand::Submit(req) => {

@@ -214,7 +214,7 @@ columns themselves.
 
 | Field | Source |
 | --- | --- |
-| `send_start_ts` / `send_done_ts` | Just before the `sendTransaction` call, after the blockhash fetch and signing, and when the node replies. A transport error leaves `send_done_ts` empty. A cancel held until its order appears on the account starts when it is sent, not when it was requested |
+| `send_start_ts` / `send_done_ts` | `send_start_ts` just before the `sendTransaction` call, after the blockhash fetch and signing. `send_done_ts` stays empty: the call returns only with the node's reply. A cancel held until its order appears on the account starts when it is sent, not when it was requested |
 | `receipt_poll_start_ts` | The first poll of the transaction's signature status |
 | `answer_observed_ts` | When the worker had the answer: a `traderState` row or trade, a confirmed signature status, or the node's refusal |
 | `venue_ts` | A fill's `tradeHistory` `timestamp`, in whole seconds. None for an acknowledgment, cancel, expiry, a fill read only from an order row's size, or a local refusal |

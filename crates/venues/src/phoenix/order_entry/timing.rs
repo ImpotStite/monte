@@ -33,11 +33,13 @@ impl ActionTimings {
             }));
     }
 
+    /// The requests a transaction carried went out at `started`; `signature`
+    /// is set if a node may have it. `sendTransaction` returns only with the
+    /// node's reply, so nothing measures `send_done_ts`.
     pub(super) fn sent(
         &mut self,
         ids: &[InternalOrderId],
         started: Timestamp,
-        done: Option<Timestamp>,
         signature: Option<&str>,
     ) {
         for id in ids {
@@ -49,7 +51,6 @@ impl ActionTimings {
                 let timing = ActionLifecycleTimestamps {
                     worker_receive_ts: Some(request.received),
                     send_start_ts: Some(started),
-                    send_done_ts: done,
                     ..Default::default()
                 };
                 request.state = match signature {

@@ -192,7 +192,7 @@ columns themselves.
 
 | Field | Source |
 | --- | --- |
-| `send_start_ts` / `send_done_ts` | Just before the REST request, after EIP-712 signing, and when its response arrives |
+| `send_start_ts` / `send_done_ts` | `send_start_ts` just before the REST request, after EIP-712 signing. `send_done_ts` stays empty: the HTTP client returns only with the response |
 | `answer_observed_ts` | When the worker had the REST reply or User WebSocket `order` / `trade` |
 | `venue_ts` | `match_time_micro` on a trade (or `matchtime` / `timestamp`), and `timestamp` on an order. None for a REST reply or local check |
 

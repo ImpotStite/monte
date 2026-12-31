@@ -1227,6 +1227,27 @@ fn every_request_is_timed_sent_or_not() {
     assert_eq!(venue.name(), "Binance");
 }
 
+/// A WebSocket API send records when its write returned. The REST cancel-all
+/// has no such time: its client returns only with the response.
+#[test]
+fn only_the_websocket_sends_record_send_done_ts() {
+    let fake = FakeBinance::start(Category::Perp);
+    let (mut venue, _) =
+        spawn_live_venue_with(fake.config(Category::Perp), RecoveryLimits::default()).unwrap();
+    venue
+        .submit(submit("timed", "BINANCE.BTCUSDTP", Side::Buy, 80000.0, 0.01, true))
+        .unwrap();
+    crate::worker::assert_sent_and_answered(
+        &mut venue,
+        "timed",
+        crate::worker::WriteTime::Measured,
+    );
+    venue
+        .cancel_all(vec![cancel("timed", "BINANCE.BTCUSDTP", Side::Buy)])
+        .unwrap();
+    crate::worker::assert_sent_and_answered(&mut venue, "timed", crate::worker::WriteTime::Unmeasured);
+}
+
 #[test]
 fn perp_modify_sends_total_orig_qty_and_handles_racing_pre_modify_fills() {
     use super::orders::classify_reject;
