@@ -222,6 +222,7 @@ test("loads coverage from database with bounded time predicate", async () => {
   assert.match(capturedQuery, /segment_start_ns < \$1/);
   // Each colo's recordings are a separate copy; coverage shows only one.
   assert.match(capturedQuery, /WHERE colo = \$3/);
+  assert.match(capturedQuery, /AND stream <> 'funding'/);
   // A summary reads periods merged in the database, not every segment.
   assert.match(capturedQuery, /GROUP BY exchange, instrument_id, stream, period/);
   assert.doesNotMatch(capturedQuery, /object_key/);
@@ -334,8 +335,9 @@ test("lists valid colos across the whole configured table with ten-minute cachin
   const res = fakeResponse();
   await sendColos(res, async sql => {
     assert.equal(sql.match(/FROM "custom"\."segments"/g).length, 2);
-    assert.match(sql, /WHERE colo > locations\.colo\s+ORDER BY colo LIMIT 1/);
-    assert.doesNotMatch(sql, /segment_start_ns|segment_end_ns|DISTINCT/);
+    // A colo with only funding, such as the funding collector's, is left out.
+    assert.match(sql, /SELECT DISTINCT colo FROM streams WHERE stream <> 'funding'/);
+    assert.doesNotMatch(sql, /segment_start_ns|segment_end_ns/);
     return ["fra2", "invalid-name", null, "nyc"].map(colo => ({ colo }));
   }, '"custom"."segments"');
   assert.equal(res.statusCode, 200);

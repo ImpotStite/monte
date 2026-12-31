@@ -5,19 +5,25 @@ const fs = require("node:fs");
 const path = require("node:path");
 const handlers = {
   "/api/coverage": require("./api/coverage"),
+  "/api/instruments": require("./api/instruments"),
   "/api/hourly-stats": require("./api/hourly-stats"),
 };
 const pages = {
   "/": "index.html",
-  "/coverage": "index.html",
+  "/coverage": "coverage.html",
   "/index.html": "index.html",
   "/coverage.html": "coverage.html",
+  "/instrument": "instrument.html",
+  "/instrument.html": "instrument.html",
   "/stats": "stats.html",
   "/stats.html": "stats.html",
   "/instrument-family.js": "instrument-family.js",
   "/stats-instruments.js": "stats-instruments.js",
   "/stats-table.js": "stats-table.js",
   "/stats-charts.js": "stats-charts.js",
+  "/filter-menu.js": "filter-menu.js",
+  "/instruments-table.js": "instruments-table.js",
+  "/instruments.css": "instruments.css",
   "/theme.css": "theme.css",
   "/theme-toggle.js": "theme-toggle.js",
 };

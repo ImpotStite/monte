@@ -344,7 +344,9 @@ but still report their trades, so an RPI trade must not change the visible book.
 - Wire the recorder into deployment and UI lists:
   `src/monte/deployment/recorded_instruments.py`,
   `src/monte/deployment/services.py`, `src/monte/deployment/cpu_isolation.py`,
-  and `supportedExchanges` in `data-dashboard/index.html`.
+  and `supportedExchanges` in `data-dashboard/coverage.html`. If its book or trades
+  are in a stream named like one of `SIDE_STREAMS` in
+  `data-dashboard/lib/instruments-core.js`, change that list too.
 
 ## Validation on recorded data
 

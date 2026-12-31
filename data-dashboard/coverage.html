@@ -1,9 +1,1241 @@
 <!doctype html>
-<meta charset="utf-8">
-<title>Market Data Availability</title>
-<script>
-  location.replace("/" + location.search + location.hash);
-</script>
-<noscript>
-  <a href="/">Market Data Availability</a>
-</noscript>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script>
+    try {
+      if (localStorage.getItem("data-dashboard-theme") === "dark") document.documentElement.dataset.theme = "dark";
+    } catch (_) { /* Storage can be unavailable in private browsing. */ }
+  </script>
+  <title>Market Data Availability</title>
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <style>
+
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 14px;
+      line-height: 1.35;
+    }
+
+    main {
+      width: 100%;
+      margin: 0;
+      padding: 24px 16px 36px;
+    }
+
+    .top-tabs {
+      background: var(--panel);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .top-tabs-inner {
+      width: 100%;
+      height: 50px;
+      display: flex;
+      align-items: flex-end;
+      gap: 4px;
+      margin: 0;
+      padding: 0 16px;
+    }
+
+    .top-tab {
+      min-width: 128px;
+      height: 42px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid transparent;
+      border-bottom: 0;
+      border-radius: 8px 8px 0 0;
+      padding: 0 16px;
+      color: var(--muted);
+      text-decoration: none;
+      font-weight: 720;
+      white-space: nowrap;
+    }
+
+    .top-tab:hover {
+      color: var(--ink);
+      background: var(--hover-weak);
+    }
+
+    .top-tab[aria-current="page"] {
+      color: var(--accent);
+      background: var(--bg);
+      border-color: var(--line);
+      box-shadow: inset 0 3px 0 var(--accent);
+    }
+
+    header {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 20px;
+      margin-bottom: 18px;
+    }
+
+    h1 {
+      margin: 0 0 4px;
+      font-size: 28px;
+      font-weight: 720;
+      letter-spacing: 0;
+    }
+
+    .source {
+      color: var(--muted);
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }
+
+    .status {
+      min-width: 220px;
+      text-align: right;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .page-status { margin-top: 20px; padding: 10px 0; text-align: right; }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: end;
+      margin-bottom: 16px;
+      padding: 14px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+
+    /* 30 squares, 29 gaps, grid padding, and both navigation buttons with gaps. */
+    .date-picker { flex: 1 1 1138px; min-width: 0; max-width: calc(30 * 32px + 29 * 4px + 6px + 2 * 20px + 2 * 8px); }
+    .date-picker-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin-bottom: 8px; color: var(--muted); font-size: 11px; }
+    .range-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 16px; margin-left: auto; }
+    .range-date-control { display: inline-flex; align-items: center; gap: 5px; }
+    .range-date-control button { width: 22px; height: 22px; padding: 0; font-size: 15px; }
+    .calendar-navigation { display: flex; align-items: center; gap: 8px; }
+    .calendar-navigation > button { flex: 0 0 20px; width: 20px; height: 68px; padding: 5px 4px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--panel); color: var(--ink); }
+    .calendar-navigation > button::before { content: ""; display: block; width: 100%; height: 100%; background: currentColor; clip-path: polygon(100% 0, 0 50%, 100% 100%); }
+    .calendar-navigation > #calendarLater::before { clip-path: polygon(0 0, 100% 50%, 0 100%); }
+    .calendar-navigation > button:hover { background: var(--hover); border-color: var(--ink); }
+    .calendar-navigation > button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+    .date-squares { display: grid; flex: 1; min-width: 0; grid-template-columns: repeat(auto-fit, 32px); justify-content: center; gap: 4px; padding: 3px; }
+    .date-squares .date-square {
+      flex: 0 0 32px; width: 32px; height: 32px; padding: 2px 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      border: 1px solid var(--line-strong); border-radius: 3px;
+      background: var(--panel); color: var(--ink); font: 11px var(--font-data); letter-spacing: 0;
+    }
+    .square-month { font-size: 8px; line-height: 10px; text-transform: uppercase; }
+    .date-squares .date-square.selected { background: var(--date-selected); border-color: var(--date-selected); color: white; }
+    .date-squares .date-square.preview { background: var(--date-preview-bg); border-color: var(--date-preview-border); color: var(--date-preview-ink); }
+    .date-squares .date-square.endpoint { box-shadow: inset 0 0 0 1px var(--date-endpoint); }
+    .date-squares .date-square.monday { border-width: 2px; }
+    .date-squares .date-square:focus-visible { outline: 2px solid var(--date-selected); outline-offset: 2px; }
+    .toolbar > .date-field { flex: 0 1 220px; width: 100%; max-width: 220px; min-width: 0; }
+    .toolbar-spacer { flex: 1 1 0; }
+
+    label {
+      display: grid;
+      gap: 5px;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 650;
+      text-transform: uppercase;
+    }
+
+    input {
+      width: 100%;
+      height: 36px;
+      border: 1px solid var(--line-strong);
+      border-radius: 6px;
+      padding: 0 10px;
+      color: var(--ink);
+      background: var(--panel);
+      font: inherit;
+      font-variant-numeric: tabular-nums;
+    }
+
+    button {
+      height: 36px;
+      border: 1px solid var(--line-strong);
+      border-radius: 6px;
+      padding: 0 12px;
+      background: var(--panel);
+      color: var(--ink);
+      font: inherit;
+      font-weight: 650;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    button.primary {
+      border-color: var(--accent);
+      background: var(--accent);
+      color: #fff;
+    }
+
+    button:disabled {
+      cursor: not-allowed;
+      opacity: 0.54;
+    }
+
+    button.primary:disabled {
+      cursor: progress;
+      opacity: 0.68;
+    }
+
+    .date-field,
+    .range-field {
+      display: grid;
+      gap: 5px;
+    }
+
+    .field-label {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 650;
+      text-transform: uppercase;
+    }
+
+    .date-stepper {
+      display: grid;
+      grid-template-columns: 36px minmax(0, 1fr) 36px;
+      gap: 5px;
+    }
+
+    .date-stepper button,
+    .range-stepper button {
+      padding: 0;
+      font-size: 16px;
+      letter-spacing: 0;
+      line-height: 1;
+      text-transform: none;
+    }
+
+    .range-field {
+      flex: 0 0 auto;
+    }
+
+    .range-stepper {
+      display: flex;
+      gap: 6px;
+    }
+
+    .range-stepper button {
+      width: 36px;
+      min-width: 36px;
+      height: 36px;
+      color: var(--accent-text);
+      background: var(--accent-weak);
+      border-color: var(--accent);
+    }
+
+    .range-stepper button:hover:not(:disabled) {
+      color: var(--white);
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .daily-grid { display: flex; flex-wrap: wrap; gap: 5px; }
+    .coverage-day {
+      position: relative;
+      display: grid;
+      place-items: center;
+      flex: 0 0 30px;
+      width: 30px;
+      height: 30px;
+      border: 1px solid var(--line-soft);
+      border-radius: 3px;
+      overflow: hidden;
+      background: var(--panel);
+      color: var(--ink);
+      font: 10px var(--font-data);
+    }
+    .coverage-day > span { display: flex; flex-direction: column; align-items: center; line-height: 12px; }
+    .coverage-day::before {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      height: var(--fill);
+      background: var(--coverage-fill);
+    }
+    .coverage-day span { position: relative; }
+    .coverage-day:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    .summary {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+
+    #expandExchanges { align-self: center; }
+    .filters { align-self: center; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .colo-picker { display: flex; align-items: center; gap: 6px; }
+    .colo-picker select { height: 36px; padding: 0 8px; border: 1px solid var(--line-strong); font-size: 14px; cursor: pointer; }
+    .filter { position: relative; }
+    .filter-trigger { display: flex; align-items: center; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--panel); }
+    .filter-trigger button { border: 0; background: transparent; }
+    .filter-trigger.active { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
+    .filter-trigger.active button { color: inherit; }
+    .filter-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 10; width: 310px; max-width: calc(100vw - 32px); padding: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 8px 24px var(--popover-shadow); }
+    .filter-actions { display: flex; justify-content: space-between; gap: 6px; margin: 8px 0; }
+    .filter-actions button, .filter-option button { height: 28px; padding: 0 7px; font-size: 12px; }
+    .filter-options { max-height: min(320px, 45vh); overflow: auto; }
+    .filter-option { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
+    .filter-option label { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; text-transform: none; color: var(--ink); font-size: 13px; cursor: pointer; }
+    .filter-option input { width: 15px; height: 15px; flex-shrink: 0; }
+    .filter-option label span { overflow-wrap: anywhere; }
+    .filter-count { color: var(--muted); font-variant-numeric: tabular-nums; }
+    .filter-no-matches { padding: 12px 0; color: var(--muted); }
+    .filter-menu[hidden], .filter-option[hidden], .filter-no-matches[hidden] { display: none; }
+
+    .metric {
+      min-height: 82px;
+      padding: 13px 14px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+
+    .metric .label {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 650;
+      text-transform: uppercase;
+    }
+
+    .metric .value {
+      margin-top: 7px;
+      font-size: 23px;
+      font-weight: 760;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .metric .sub {
+      margin-top: 3px;
+      color: var(--muted);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      overflow-wrap: anywhere;
+    }
+
+    .warnings {
+      display: none;
+      margin-bottom: 16px;
+      padding: 11px 14px;
+      border: 1px solid var(--warn-border);
+      background: var(--warn-panel);
+      color: var(--warn);
+      border-radius: 8px;
+    }
+
+    .exchange {
+      margin-bottom: 10px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    summary {
+      display: grid;
+      grid-template-columns: 1fr repeat(5, minmax(92px, auto));
+      gap: 12px;
+      align-items: center;
+      padding: 12px 14px;
+      cursor: pointer;
+      list-style: none;
+      font-variant-numeric: tabular-nums;
+    }
+
+    summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .exchange-name {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-weight: 760;
+    }
+
+    .caret {
+      width: 0;
+      height: 0;
+      border-top: 5px solid transparent;
+      border-bottom: 5px solid transparent;
+      border-left: 7px solid var(--muted);
+      transition: transform 120ms ease;
+    }
+
+    details[open] .caret {
+      transform: rotate(90deg);
+    }
+
+    .pill {
+      display: inline-flex;
+      justify-content: center;
+      min-width: 70px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--accent-weak);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 720;
+    }
+
+    .coverage-good {
+      color: var(--ok);
+    }
+
+    .coverage-warn {
+      color: var(--warn);
+    }
+
+    .coverage-bad {
+      color: var(--bad);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      border-top: 1px solid var(--line);
+      font-variant-numeric: tabular-nums;
+    }
+
+    th,
+    td {
+      padding: 9px 14px;
+      border-bottom: 1px solid var(--line);
+      text-align: right;
+      vertical-align: top;
+    }
+
+    th:first-child,
+    td:first-child,
+    th:nth-child(2),
+    td:nth-child(2) {
+      text-align: left;
+    }
+
+    th {
+      color: var(--muted);
+      background: var(--hover-weak);
+      font-size: 12px;
+      font-weight: 720;
+      text-transform: uppercase;
+    }
+
+    tr:last-child td {
+      border-bottom: 0;
+    }
+
+    .empty {
+      display: none;
+      padding: 28px;
+      border: 1px dashed var(--line-strong);
+      border-radius: 8px;
+      background: var(--panel);
+      color: var(--muted);
+      text-align: center;
+    }
+
+    @media (max-width: 960px) {
+      .toolbar-spacer { display: none; }
+      .toolbar > .date-field { max-width: none; }
+      header,
+      .toolbar {
+        display: grid;
+        grid-template-columns: 1fr;
+      }
+
+      .status {
+        text-align: left;
+      }
+
+      .header-actions {
+        align-items: flex-start;
+        justify-content: space-between;
+      }
+
+      .summary {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      summary {
+        grid-template-columns: 1fr 86px;
+      }
+
+      summary > :nth-child(n+3) {
+        display: none;
+      }
+
+      table {
+        display: block;
+        overflow-x: auto;
+      }
+    }
+  </style>
+  <link rel="stylesheet" href="/theme.css?v=mds-2026-3">
+</head>
+<body>
+  <nav class="top-tabs" aria-label="Dashboard views">
+    <div class="top-tabs-inner">
+      <a class="brand-link" href="/" aria-label="monte home"><svg class="brand-logo" role="img" aria-label="monte" width="102" height="24" viewBox="0 0 1024 242" fill="none" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" clip-rule="evenodd" fill="currentColor" d="M727.5 0.5L725 4.5L724.5 61.5L720.5 65L694.5 65.2L690.5 67.5L690 97.5L692.5 100.5L694.5 101L720.5 101.2L724.8 105.5L725 205.5L726.2 208.5L729.5 210.2L754.5 210.2L758.5 211.5L760.5 216.5L760.5 237.5L761.5 240.5L763.5 242L793.5 241.8L796 238.5L796 211.5L794.8 208.5L791.5 206.8L764.5 206.5L762.5 205.5L760.8 202.5L760.5 106.5L763.5 101.8L767.5 100.8L827.5 100.8L829.5 99.8L831.2 95.5L830.8 68.5L829.5 66.5L825.5 65.2L763.5 64.5L761 61.5L760.5 58.5L759.8 2.5L756.5 0ZM34.5 65.5L28.5 68.5L21.5 75.2L3.2 93.5L0.2 99.5L0 235.5L1.2 239.5L3.5 241.5L31.5 241.8L34.2 239.5L35.5 236.5L35.5 107.5L38.5 102.2L42.5 100.8L103.5 100.8L106.5 101.5L109.8 105.5L110.2 235.5L112.5 240.5L116.5 242L141.5 241.8L145.5 238.5L146 106.5L147 103.5L151.5 100.8L217.5 101.5L220.8 105.5L221.2 107.5L221.2 236.5L222.5 239.5L226.5 242L256.2 241.5L255.8 101.5L254.5 99.2L251.5 97.5L232.5 97.2L227.5 95.5L225.2 90.5L224.8 70.5L221.5 66.5L216.5 65.2L180.5 65.2L177.5 66.2L150.5 91.8L147.5 93.8L144.5 94L140.5 92.5L116.5 68.5L112.5 66L107.5 65ZM330.5 65.5L326.5 66.5L322.5 69.2L295.2 96.5L291.2 103.5L291.2 207.5L295.5 210.2L316.5 210.2L320.5 211.5L322.8 215.5L323.2 239.5L326.5 242L429.5 242L432.5 240.8L463.8 210.5L467.5 203.5L467.8 101.5L466.8 99.5L462.5 97.2L438.5 96.5L435.8 91.5L435.8 69.5L432.5 65.5ZM532.5 65.2L528.5 68.5L528.2 92.5L527 95.5L523.5 97.2L500.5 97.2L498.2 98.5L496.5 102.5L496.5 236.5L498.5 241.5L528.5 242L530.5 241.2L532 238.5L532.2 105.5L533.5 102.5L536.5 101L633.5 101L636.5 102.5L637.8 105.5L638.2 239.5L641.5 242L669.5 242L672.5 240.5L673.2 104.5L669.8 97.5L641.5 69.2L634.5 65.5ZM886.5 65.5L879.5 68.5L849.5 98.5L847.5 102.5L847.2 206.5L849.5 209.5L851.5 210L873.5 210L877.2 211.5L878.8 214.5L879 238.5L882.5 241.8L988.5 241.8L990.5 240.5L991.8 237.5L991.8 210.5L988.5 206.8L887.5 206.5L884.5 205.5L882.8 202.5L883 182.5L884.5 179.8L886.5 178.8L1019.5 178.8L1021.5 178L1024 174.5L1023.8 100.5L1021.5 97.5L1019.5 97L994.5 96.5L991.8 92.5L991.8 69.5L988.5 65.5ZM330 101.5L425.5 100.8L430.5 102.5L432.2 106.5L432.2 200.5L431.5 203.5L429.5 205.5L426.5 206.8L332.5 206.8L328.5 205.5L326.2 200.5L326.2 107.5L327.5 103.5ZM885.2 101.5L984.5 101L987.2 102.5L988.5 106.5L988.2 139.5L986.5 141.8L983.5 143L885.5 142.5L883 139.5L882.5 127.5L882.5 105.5Z"/></svg></a>
+      <a class="top-tab" href="/">Instruments</a>
+      <a class="top-tab" href="/stats">Stats</a>
+      <button type="button" class="theme-toggle" id="themeToggle" title="Switch to dark mode" aria-label="Switch to dark mode" aria-pressed="false"><svg class="theme-moon" aria-hidden="true" width="18" height="18" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M233.54,142.23a8,8,0,0,0-8-2,88.08,88.08,0,0,1-109.8-109.8,8,8,0,0,0-10-10,104.84,104.84,0,0,0-52.91,37A104,104,0,0,0,136,224a103.09,103.09,0,0,0,62.52-20.88,104.84,104.84,0,0,0,37-52.91A8,8,0,0,0,233.54,142.23ZM188.9,190.34A88,88,0,0,1,65.66,67.11a89,89,0,0,1,31.4-26A106,106,0,0,0,96,56,104.11,104.11,0,0,0,200,160a106,106,0,0,0,14.92-1.06A89,89,0,0,1,188.9,190.34Z"/></svg><svg class="theme-sun" aria-hidden="true" width="18" height="18" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M120,40V16a8,8,0,0,1,16,0V40a8,8,0,0,1-16,0Zm72,88a64,64,0,1,1-64-64A64.07,64.07,0,0,1,192,128Zm-16,0a48,48,0,1,0-48,48A48.05,48.05,0,0,0,176,128ZM58.34,69.66A8,8,0,0,0,69.66,58.34l-16-16A8,8,0,0,0,42.34,53.66Zm0,116.68-16,16a8,8,0,0,0,11.32,11.32l16-16a8,8,0,0,0-11.32-11.32ZM192,72a8,8,0,0,0,5.66-2.34l16-16a8,8,0,0,0-11.32-11.32l-16,16A8,8,0,0,0,192,72Zm5.66,114.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32-11.32ZM48,128a8,8,0,0,0-8-8H16a8,8,0,0,0,0,16H40A8,8,0,0,0,48,128Zm80,80a8,8,0,0,0-8,8v24a8,8,0,0,0,16,0V216A8,8,0,0,0,128,208Zm112-88H216a8,8,0,0,0,0,16h24a8,8,0,0,0,0-16Z"/></svg></button>
+    </div>
+  </nav>
+  <main>
+    <form class="toolbar" id="rangeForm">
+      <div class="filters" aria-label="Availability filters">
+        <label class="colo-picker">Colo
+          <select id="colo">
+            <option value="" disabled>Default</option>
+          </select>
+        </label>
+        <div class="filter" data-filter="exchange"></div>
+        <div class="filter" data-filter="family"></div>
+        <button type="button" id="resetFilters">Reset filters</button>
+      </div>
+      <div class="toolbar-spacer" aria-hidden="true"></div>
+      <input id="startInput" type="hidden"><input id="endInput" type="hidden">
+      <div class="date-picker">
+        <div class="date-picker-heading"><span id="calendarLabel" aria-live="polite">Past 60 days · UTC</span><div class="range-controls" id="rangeControls">
+          <span class="range-date-control"><span>Start date: <span id="startDateLabel" aria-live="polite"></span></span><button type="button" data-bound="start" data-step="-1" aria-label="Start date minus one day">−</button><button type="button" data-bound="start" data-step="1" aria-label="Start date plus one day">+</button></span>
+          <span class="range-date-control"><span>End date: <span id="endDateLabel" aria-live="polite"></span></span><button type="button" data-bound="end" data-step="-1" aria-label="End date minus one day">−</button><button type="button" data-bound="end" data-step="1" aria-label="End date plus one day">+</button></span>
+        </div></div>
+        <div class="calendar-navigation">
+          <button type="button" id="calendarEarlier" aria-label="Show 15 days earlier" title="Show 15 days earlier"></button>
+          <div id="dateSquares" class="date-squares" role="group" aria-label="Select a UTC date range"></div>
+          <button type="button" id="calendarLater" aria-label="Show 15 days later" title="Show 15 days later"></button>
+        </div>
+      </div>
+      <button type="button" id="expandExchanges" disabled>Expand</button>
+      <div class="toolbar-spacer" aria-hidden="true"></div>
+    </form>
+    <section class="summary" id="summary"></section>
+    <section class="warnings" id="warnings"></section>
+    <section id="exchanges"></section>
+    <section class="empty" id="empty">No closed catalog segments overlap this time range.</section>
+    <div class="status page-status" id="status" role="status">idle</div>
+  </main>
+
+  <script src="/instrument-family.js"></script>
+  <script>
+    const els = {
+      colo: document.getElementById("colo"),
+      form: document.getElementById("rangeForm"),
+      start: document.getElementById("startInput"),
+      end: document.getElementById("endInput"),
+      expand: document.getElementById("expandExchanges"),
+      status: document.getElementById("status"),
+      summary: document.getElementById("summary"),
+      warnings: document.getElementById("warnings"),
+      exchanges: document.getElementById("exchanges"),
+      empty: document.getElementById("empty"),
+    };
+
+    const nf = new Intl.NumberFormat();
+    const pct = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const dayMs = 24 * 60 * 60 * 1000;
+    // The longest range /api/coverage serves (MAX_RANGE_DAYS in lib/coverage-core.js).
+    const maxRangeDays = 92;
+    let rangeNotice = "";
+    let coverageData = null;
+    let calendarEnd = todayDateString(), pendingStart = null, hoverDate = null;
+    const dates = document.getElementById("dateSquares");
+    const exchangeOpenState = new Map();
+    const filterState = { exchange: null, family: null };
+    const filterNames = { exchange: "exchanges", family: "families" };
+
+    function addColo(colo) {
+      if (![...els.colo.options].some(option => option.value === colo)) {
+        els.colo.add(new Option(colo, colo));
+      }
+    }
+
+    function showColo(colo) {
+      // Keep valid links and server defaults usable even if discovery fails.
+      if (!/^[a-z][a-z0-9]{1,15}$/.test(colo || "")) colo = "";
+      if (colo) addColo(colo);
+      els.colo.value = colo;
+    }
+
+    async function loadColos() {
+      try {
+        const response = await fetch("/api/coverage?colos=1");
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        // A late list must never override a more recent selection.
+        for (const colo of (await response.json()).colos) addColo(colo);
+      } catch (error) {
+        console.warn("Could not list recording locations", error);
+      }
+    }
+
+    function readFilters() {
+      const params = new URLSearchParams(window.location.search);
+      showColo(params.get("colo") || "");
+      for (const key of Object.keys(filterState)) {
+        filterState[key] = params.has(key) ? new Set(params.getAll(key).filter(Boolean)) : null;
+      }
+      if (filterState.exchange !== null) {
+        filterState.exchange = new Set([...filterState.exchange].map(currentExchange));
+      }
+      // Keep existing shared product links useful after the filter rename.
+      if (!params.has("family") && params.has("product")) {
+        filterState.family = new Set(params.getAll("product").filter(Boolean).map(product => instrumentFamily(product)));
+      }
+    }
+
+    function matchesFilter(key, value) {
+      return filterState[key] === null || filterState[key].has(value);
+    }
+
+    function filterOptions(key) {
+      // Keep supported venues selectable even when the date range has no data.
+      const supportedExchanges = [
+        "AFPERPS", "ARCUS", "ARCX", "ASTER", "ATLAS", "BASED", "BATS", "BINANCE", "BITGET", "BULK", "BULLET", "BYBIT", "CDC", "COINBASE", "CRYSTAL", "DB", "EDGX",
+        "EDGEX", "EXTENDED", "GATE", "GUM", "HELLOTRADE", "HYPERLIQUID", "IEXG", "KALSHI", "KRAKEN", "KUCOIN", "KURU1", "LIGHTER", "OKX", "ONDO",
+        "PENDLE", "PENDLELOB", "PHOENIX", "POLYMARKET", "PYTH", "QFEX", "SLIPSTREAM", "TRAVIX", "UNIV3", "UNIV4", "XNAS", "XNYS",
+      ];
+      const counts = new Map(key === "exchange" ? supportedExchanges.map(name => [name, 0]) : []);
+      const optionExchanges = new Map();
+      for (const option of coverageData?.available_instruments || []) {
+        if (!optionExchanges.has(option.exchange)) optionExchanges.set(option.exchange, { name: option.exchange, instruments: [] });
+        optionExchanges.get(option.exchange).instruments.push({ raw_id: option.raw_id });
+      }
+      for (const exchange of optionExchanges.size ? optionExchanges.values() : coverageData?.exchanges || []) {
+        for (const instrument of exchange.instruments || []) {
+          const family = instrumentFamily(instrument.raw_id, exchange.name);
+          const value = key === "exchange" ? exchange.name : family;
+          if (!counts.has(value)) counts.set(value, 0);
+          if (key === "exchange" ? matchesFilter("family", family) : matchesFilter("exchange", exchange.name)) {
+            counts.set(value, counts.get(value) + 1);
+          }
+        }
+      }
+      for (const value of filterState[key] || []) if (!counts.has(value)) counts.set(value, 0);
+      return [...counts].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
+    }
+
+    function writeFilters() {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("product");
+      for (const key of Object.keys(filterState)) {
+        url.searchParams.delete(key);
+        if (filterState[key] !== null) {
+          if (!filterState[key].size) url.searchParams.append(key, "");
+          for (const value of filterState[key]) url.searchParams.append(key, value);
+        }
+      }
+      window.history.replaceState(window.history.state, "", url);
+    }
+
+    function renderFilters() {
+      document.querySelectorAll("[data-filter]").forEach((root) => {
+        const key = root.dataset.filter;
+        if (!root.innerHTML) {
+          root.innerHTML = `<div class="filter-trigger"><button type="button" aria-expanded="false" aria-controls="${key}Menu" data-action="toggle"></button><button type="button" data-action="clear" aria-label="Clear ${key} filter" hidden>×</button></div>
+            <div class="filter-menu" id="${key}Menu" hidden>
+              <input type="search" aria-label="Search ${filterNames[key]}" placeholder="Search ${filterNames[key]}">
+              <div class="filter-actions"><button type="button" data-action="none">Deselect All</button><button type="button" data-action="all">Select All</button></div>
+              <div class="filter-options"></div><div class="filter-no-matches" hidden>No matches</div>
+            </div>`;
+        }
+        const selected = filterState[key];
+        const title = selected === null ? `All ${filterNames[key]}` : selected.size === 1 ? [...selected][0] : `${selected.size} ${filterNames[key]}`;
+        root.querySelector('[data-action="toggle"]').textContent = `${title} ▾`;
+        root.querySelector('[data-action="clear"]').hidden = selected === null;
+        root.querySelector('.filter-trigger').classList.toggle('active', selected !== null);
+        const focusedRow = document.activeElement.closest('.filter-option');
+        const focusedValue = focusedRow && root.contains(focusedRow) ? focusedRow.dataset.value : null;
+        const focusedControl = document.activeElement.tagName === 'INPUT' ? 'input' : 'button';
+        root.querySelector('.filter-options').innerHTML = filterOptions(key).map(([value, count]) => `<div class="filter-option" data-value="${esc(value)}"><label><input type="checkbox" ${matchesFilter(key, value) ? "checked" : ""}><span>${esc(value)}</span></label><span class="filter-count">${count}</span><button type="button" data-action="only" aria-label="Only ${esc(value)}">Only</button></div>`).join('');
+        searchFilter(root);
+        if (focusedValue !== null) {
+          [...root.querySelectorAll('.filter-option')].find((row) => row.dataset.value === focusedValue)?.querySelector(focusedControl).focus();
+        }
+      });
+    }
+
+    function searchFilter(root) {
+      const search = root.querySelector('input[type="search"]').value.trim().toLowerCase();
+      let visible = 0;
+      root.querySelectorAll('.filter-option').forEach((row) => {
+        row.hidden = !row.dataset.value.toLowerCase().includes(search);
+        if (!row.hidden) visible++;
+      });
+      root.querySelector('.filter-no-matches').hidden = visible > 0;
+    }
+
+    function closeFilters() {
+      document.querySelectorAll('[data-filter]').forEach((root) => {
+        root.querySelector('.filter-menu').hidden = true;
+        root.querySelector('[data-action="toggle"]').setAttribute('aria-expanded', 'false');
+        root.querySelector('input[type="search"]').value = '';
+        searchFilter(root);
+      });
+    }
+
+    function applyFilters() {
+      writeFilters();
+      renderFilters();
+      if (loadedFilterKey !== coverageFilterKey()) loadCoverage();
+    }
+
+    function setDefaultDateRange() {
+      const yesterday = addUtcDays(todayDateString(), -1);
+      commitDateRange(yesterday, yesterday, "range");
+    }
+
+    function todayDateString() {
+      return new Date().toISOString().slice(0, 10);
+    }
+
+    function dateToMs(value) {
+      const date = String(value || "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return NaN;
+      return Date.parse(`${date}T00:00:00Z`);
+    }
+
+    function dateFromMs(ms) {
+      return new Date(ms).toISOString().slice(0, 10);
+    }
+
+    function addUtcDays(value, days) {
+      const ms = dateToMs(value);
+      return Number.isFinite(ms) ? dateFromMs(ms + days * dayMs) : "";
+    }
+
+    function inputToIso(value) {
+      const trimmed = String(value || "").trim();
+      if (!trimmed || /(?:Z|[+-]\d{2}:\d{2})$/i.test(trimmed)) return trimmed;
+      return `${trimmed.length === 16 ? `${trimmed}:00` : trimmed}Z`;
+    }
+
+    function restoreDateInput(value) {
+      const trimmed = String(value || "").trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+      const date = new Date(inputToIso(trimmed));
+      return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : "";
+    }
+
+    function commitDateRange(startDate, endDate, changedField) {
+      const today = todayDateString();
+      const todayMs = dateToMs(today);
+      let start = restoreDateInput(startDate);
+      let end = restoreDateInput(endDate);
+      if (!start || !end) return false;
+
+      if (dateToMs(start) > todayMs) start = today;
+      if (dateToMs(end) > todayMs) end = today;
+      if (dateToMs(start) > dateToMs(end)) {
+        if (changedField === "start") {
+          end = start;
+        } else {
+          start = end;
+        }
+      }
+      // Keep the bound just set and move the other one within the API's limit.
+      rangeNotice = "";
+      if ((dateToMs(end) - dateToMs(start)) / dayMs + 1 > maxRangeDays) {
+        if (changedField === "end") {
+          start = addUtcDays(end, 1 - maxRangeDays);
+        } else {
+          end = addUtcDays(start, maxRangeDays - 1);
+        }
+        rangeNotice = `Ranges are limited to ${maxRangeDays} days; showing ${start} – ${end}.`;
+      }
+
+      els.start.value = start;
+      els.end.value = end;
+      updateDateControls();
+      return true;
+    }
+
+    function shiftDate(field, days) {
+      const start = field === "start" ? addUtcDays(els.start.value, days) : els.start.value;
+      const end = field === "end" ? addUtcDays(els.end.value, days) : els.end.value;
+      return commitDateRange(start, end, field);
+    }
+
+    function shiftRange(days) {
+      if (days > 0 && dateToMs(els.end.value) >= dateToMs(todayDateString())) return false;
+      return commitDateRange(addUtcDays(els.start.value, days), addUtcDays(els.end.value, days), "range");
+    }
+
+    function updateDateControls() {
+      paintDateSquares();
+      const today = todayDateString();
+      els.end.setCustomValidity("");
+      // Reassigning max can clear the native date editor's incomplete segments.
+      if (els.start.max !== today) els.start.max = today;
+      if (els.end.max !== today) els.end.max = today;
+      const startMs = dateToMs(els.start.value);
+      const endMs = dateToMs(els.end.value);
+      const todayMs = dateToMs(today);
+      document.querySelectorAll("[data-shift-field='start'][data-days='1']").forEach((button) => {
+        button.disabled = !Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs >= endMs;
+      });
+      document.querySelectorAll("[data-shift-field='end'][data-days='-1']").forEach((button) => {
+        button.disabled = !Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs;
+      });
+      document.querySelectorAll("[data-shift-field='end'][data-days='1'], [data-shift-range='1']").forEach((button) => {
+        button.disabled = !Number.isFinite(endMs) || endMs >= todayMs;
+      });
+    }
+
+    function validateDateRange() {
+      updateDateControls();
+      const startMs = dateToMs(els.start.value);
+      const endMs = dateToMs(els.end.value);
+      const todayMs = dateToMs(todayDateString());
+      let message = "";
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+        message = "Enter valid UTC dates.";
+      } else if (endMs > todayMs) {
+        message = "End date cannot be after today.";
+      } else if (startMs > endMs) {
+        message = "Start date must be on or before end date.";
+      }
+      els.end.setCustomValidity(message);
+      return message === "";
+    }
+
+    function selectedRequestWindow() {
+      if (!validateDateRange()) return null;
+      const start = `${els.start.value}T00:00:00Z`;
+      const end = els.end.value === todayDateString()
+        ? new Date().toISOString()
+        : `${addUtcDays(els.end.value, 1)}T00:00:00Z`;
+      return { start, end };
+    }
+
+    function setLoading(loading) {
+      els.status.textContent = loading ? "loading" : `updated ${new Date().toISOString().slice(11, 19)}Z`;
+    }
+
+    let coverageRequest = 0;
+    let coverageAbort;
+    let loadedFilterKey;
+    function coverageFilterKey() {
+      return JSON.stringify(Object.values(filterState).map(values => values === null ? null : [...values].sort()));
+    }
+    async function loadCoverage({ refresh = false } = {}) {
+      const windowRange = selectedRequestWindow();
+      if (!windowRange) {
+        els.end.reportValidity();
+        return;
+      }
+      els.empty.style.display = "none";
+      els.warnings.style.display = "none";
+      if (coverageData && coverageData.colo !== els.colo.value) {
+        // Don't show the previous location's coverage under the new label.
+        coverageData = null;
+        loadedFilterKey = undefined;
+        els.summary.replaceChildren();
+        els.exchanges.replaceChildren();
+        updateExpandButton();
+        renderFilters();
+      }
+      const request = ++coverageRequest;
+      coverageAbort?.abort();
+      coverageAbort = new AbortController();
+      const filterKey = coverageFilterKey();
+      setLoading(true);
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set("start", els.start.value);
+        url.searchParams.set("end", els.end.value);
+        window.history.replaceState(window.history.state, "", url);
+        const params = new URLSearchParams({ start: windowRange.start, end: windowRange.end, summary: "1" });
+        // Which colo's recordings to show: ?colo=tok on the page; otherwise the
+        // server's DATA_DASHBOARD_COLO, else fal.
+        if (url.searchParams.get("colo")) params.set("colo", url.searchParams.get("colo"));
+        if (refresh) params.set("refresh", "1");
+        if (filterState.exchange !== null) {
+          if (!filterState.exchange.size) params.append("exchange", "");
+          for (const exchange of filterState.exchange) params.append("exchange", exchange);
+        }
+        if (filterState.family !== null) {
+          if (!filterState.family.size) params.append("family", "");
+          for (const family of filterState.family) params.append("family", family);
+        }
+        const response = await fetch(`/api/coverage?${params}`, { signal: coverageAbort.signal });
+        const payload = await response.json();
+        if (!response.ok) {
+          const error = new Error(payload.error || `HTTP ${response.status}`);
+          error.payload = payload;
+          throw error;
+        }
+        if (request !== coverageRequest) return;
+        showColo(payload.colo);
+        loadedFilterKey = filterKey;
+        coverageData = payload;
+        renderFilters();
+        render(payload);
+      } catch (error) {
+        if (request !== coverageRequest || error.name === "AbortError") return;
+        els.status.textContent = "error";
+        els.warnings.textContent = [rangeNotice, error.message].filter(Boolean).join(" | ");
+        els.warnings.style.display = "block";
+        // A refused range still names every market in it, so the exchange
+        // filter can narrow it.
+        if (error.payload?.available_instruments) {
+          coverageData = { available_instruments: error.payload.available_instruments, exchanges: [] };
+          renderFilters();
+        }
+        els.summary.innerHTML = "";
+        els.exchanges.innerHTML = "";
+        updateExpandButton();
+        els.empty.style.display = "block";
+      } finally {
+        if (request === coverageRequest) setLoading(false);
+      }
+    }
+
+    function render(data) {
+      for (const exchange of els.exchanges.querySelectorAll("details.exchange")) {
+        exchangeOpenState.set(exchange.dataset.exchange, exchange.open);
+      }
+      els.summary.innerHTML = [
+        metric("Exchanges", data.exchange_count, `${data.instrument_count} instruments`),
+        metric("Segments", nf.format(data.file_count), "closed catalog windows"),
+        metric("Data", humanBytes(data.data_size_bytes), `${nf.format(data.data_size_bytes)} bytes`),
+        metric("Coverage", `${pct.format(data.coverage_pct)}%`, humanDuration(data.covered_ns)),
+        metric("Range", humanDuration(data.end_ns - data.start_ns), `${fmtIso(data.start)} - ${fmtIso(data.end)}`),
+        metric("Updated", timePart(data.generated_at), datePart(data.generated_at)),
+      ].join("");
+
+      const warnings = [...(rangeNotice ? [rangeNotice] : []), ...(data.warnings || [])];
+      if (warnings.length) {
+        els.warnings.style.display = "block";
+        els.warnings.textContent = warnings.join(" | ");
+      } else {
+        els.warnings.style.display = "none";
+        els.warnings.textContent = "";
+      }
+
+      els.exchanges.innerHTML = (data.exchanges || []).map(renderExchange).join("");
+      updateExpandButton();
+      els.empty.style.display = data.exchanges && data.exchanges.length ? "none" : "block";
+      els.empty.textContent = "No closed catalog segments match this time range and these filters.";
+    }
+
+    function metric(label, value, sub) {
+      return `<div class="metric"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div><div class="sub">${esc(sub)}</div></div>`;
+    }
+
+    function renderExchange(exchange) {
+      const rows = (exchange.instruments || []).map(renderInstrument).join("");
+      const open = exchangeOpenState.get(exchange.name) ?? (filterState.exchange !== null || filterState.family !== null);
+      return `
+        <details class="exchange" data-exchange="${esc(exchange.name)}" ${open ? "open" : ""}>
+          <summary>
+            <div class="exchange-name"><span class="caret"></span>${esc(exchange.name)}</div>
+            <span class="pill ${coverageClass(exchange.coverage_pct)}">${pct.format(exchange.coverage_pct)}%</span>
+            <span>${nf.format(exchange.instrument_count)} instruments</span>
+            <span>${nf.format(exchange.file_count)} segments</span>
+            <span>${humanBytes(exchange.data_size_bytes)}</span>
+            <span>${humanDuration(exchange.covered_ns)}</span>
+          </summary>
+          <div class="table-scroll">
+          <table>
+            <colgroup>
+              <col style="width: 240px">
+              <col style="width: 140px">
+              <col style="width: 100px">
+              <col style="width: 100px">
+              <col style="width: 110px">
+              <col style="width: 110px">
+              <col>
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Instrument</th>
+                <th>Raw</th>
+                <th>Coverage</th>
+                <th>Segments</th>
+                <th>Data</th>
+                <th>Covered</th>
+                <th style="text-align: left">Daily coverage · UTC</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+          </div>
+        </details>
+      `;
+    }
+
+    function renderInstrument(instrument) {
+      return `
+        <tr>
+          <td>${esc(instrument.id)}</td>
+          <td>${esc(instrument.raw_id)}</td>
+          <td class="${coverageClass(instrument.coverage_pct)}">${pct.format(instrument.coverage_pct)}%</td>
+          <td>${nf.format(instrument.file_count)}</td>
+          <td>${humanBytes(instrument.data_size_bytes)}</td>
+          <td>${humanDuration(instrument.covered_ns)}</td>
+          <td><div class="daily-grid" aria-label="${esc(instrument.id)} daily UTC coverage">
+            ${(coverageData.daily_dates || []).map((date, index) => {
+              const value = Math.max(0, Math.min(100, instrument.daily_coverage?.[index] || 0));
+              const label = `${date} UTC: ${pct.format(value)}% covered within the selected range`;
+              const month = new Date(`${date}T00:00:00Z`).toLocaleDateString("en", { month: "short", timeZone: "UTC" });
+              const dayLabel = `<span>${month}</span><span>${date.slice(-2)}</span>`;
+              return `<div class="coverage-day" tabindex="0" role="img" aria-label="${esc(label)}" title="${esc(label)}" style="--fill:${value}%"><span aria-hidden="true">${dayLabel}</span></div>`;
+            }).join("")}
+          </div></td>
+        </tr>
+      `;
+    }
+
+    function coverageClass(value) {
+      if (value >= 99.5) return "coverage-good";
+      if (value >= 95) return "coverage-warn";
+      return "coverage-bad";
+    }
+
+    function humanBytes(bytes) {
+      const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+      let value = Number(bytes || 0);
+      let unit = 0;
+      while (value >= 1024 && unit < units.length - 1) {
+        value /= 1024;
+        unit += 1;
+      }
+      return `${value >= 10 || unit === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
+    }
+
+    function humanDuration(ns) {
+      let seconds = Math.max(0, Math.round(Number(ns || 0) / 1e9));
+      const hours = Math.floor(seconds / 3600);
+      seconds -= hours * 3600;
+      const minutes = Math.floor(seconds / 60);
+      seconds -= minutes * 60;
+      if (hours) return `${hours}h ${minutes}m`;
+      if (minutes) return `${minutes}m ${seconds}s`;
+      return `${seconds}s`;
+    }
+
+    function fmtIso(value) {
+      return String(value || "").replace(/\.\d{3}Z$/, "Z").replace("T", " ");
+    }
+
+    function datePart(value) {
+      return fmtIso(value).slice(0, 10) || "bucket catalog";
+    }
+
+    function timePart(value) {
+      return fmtIso(value).slice(11) || "";
+    }
+
+    function esc(value) {
+      return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function updateExpandButton() {
+      const exchanges = [...els.exchanges.querySelectorAll("details.exchange")];
+      els.expand.textContent = exchanges.length && exchanges.every(exchange => exchange.open) ? "Collapse" : "Expand";
+      els.expand.disabled = exchanges.length === 0;
+    }
+
+    els.expand.addEventListener("click", () => {
+      const exchanges = [...els.exchanges.querySelectorAll("details.exchange")];
+      const open = !exchanges.every(exchange => exchange.open);
+      for (const exchange of exchanges) exchange.open = open;
+      updateExpandButton();
+    });
+    els.exchanges.addEventListener("toggle", event => {
+      const exchange = event.target;
+      if (!exchange.matches("details.exchange")) return;
+      exchangeOpenState.set(exchange.dataset.exchange, exchange.open);
+      updateExpandButton();
+    }, true);
+
+    function renderDateSquares() {
+      document.getElementById("calendarLabel").textContent = `${addUtcDays(calendarEnd, -59)} – ${calendarEnd} · UTC`;
+      dates.innerHTML = Array.from({ length: 60 }, (_, index) => {
+        const date = addUtcDays(calendarEnd, index - 59);
+        const weekday = new Date(`${date}T00:00:00Z`).toLocaleDateString("en", { weekday: "short", timeZone: "UTC" });
+        const month = new Date(`${date}T00:00:00Z`).toLocaleDateString("en", { month: "short", timeZone: "UTC" });
+        return `<button type="button" class="date-square${weekday === "Mon" ? " monday" : ""}" data-date="${date}" aria-label="${weekday}, ${date} UTC" title="${weekday}, ${date} UTC" aria-pressed="false"><span class="square-month">${month}</span><span>${date.slice(-2)}</span></button>`;
+      }).join("");
+      paintDateSquares();
+    }
+    function paintDateSquares() {
+      const from = pendingStart || els.start.value;
+      const to = pendingStart ? (hoverDate || pendingStart) : els.end.value;
+      const [left, right] = [from, to].sort();
+      for (const button of dates.querySelectorAll("[data-date]")) {
+        const date = button.dataset.date;
+        const selected = date >= left && date <= right;
+        button.disabled = date > todayDateString();
+        button.classList.toggle("selected", selected);
+        button.classList.toggle("preview", selected && pendingStart !== null);
+        button.classList.toggle("endpoint", selected && (date === left || date === right));
+        button.setAttribute("aria-pressed", String(selected));
+      }
+      document.getElementById("startDateLabel").textContent = pendingStart ? left : els.start.value;
+      document.getElementById("endDateLabel").textContent = pendingStart ? right : els.end.value;
+      for (const button of document.querySelectorAll("[data-bound]")) {
+        const bound = button.dataset.bound;
+        const date = addUtcDays(els[bound].value, Number(button.dataset.step));
+        button.disabled = !date || date > todayDateString() || (bound === "start" ? date > els.end.value : date < els.start.value);
+      }
+    }
+    for (const [id, days] of [["calendarEarlier", -15], ["calendarLater", 15]]) {
+      document.getElementById(id).addEventListener("click", () => {
+        calendarEnd = addUtcDays(calendarEnd, days);
+        renderDateSquares();
+      });
+    }
+    document.getElementById("rangeControls").addEventListener("click", event => {
+      const button = event.target.closest("[data-bound]");
+      if (!button || button.disabled) return;
+      pendingStart = hoverDate = null;
+      if (shiftDate(button.dataset.bound, Number(button.dataset.step))) loadCoverage();
+    });
+    dates.addEventListener("click", event => {
+      const button = event.target.closest("[data-date]");
+      if (!button || button.disabled) return;
+      const date = button.dataset.date;
+      if (pendingStart === null) {
+        pendingStart = date; hoverDate = null; paintDateSquares();
+      } else {
+        const [start, end] = [pendingStart, date].sort();
+        pendingStart = hoverDate = null;
+        // The date just clicked stays if the range must be shortened.
+        if (commitDateRange(start, end, date === end ? "end" : "start")) loadCoverage();
+      }
+    });
+    function previewDate(event) {
+      const button = event.target.closest("[data-date]");
+      if (pendingStart === null || !button || button.disabled) return;
+      hoverDate = button.dataset.date;
+      paintDateSquares();
+    }
+    dates.addEventListener("pointerover", previewDate);
+    dates.addEventListener("focusin", previewDate);
+    dates.addEventListener("pointerleave", () => { hoverDate = null; paintDateSquares(); });
+    dates.addEventListener("keydown", event => {
+      if (event.key === "Escape") { pendingStart = hoverDate = null; paintDateSquares(); }
+    });
+    els.colo.addEventListener("change", () => {
+      const url = new URL(window.location.href);
+      url.searchParams.set("colo", els.colo.value);
+      window.history.pushState(null, "", url);
+      loadCoverage();
+    });
+    els.form.addEventListener("submit", event => {
+      event.preventDefault();
+      pendingStart = hoverDate = null;
+      loadCoverage({ refresh: true });
+    });
+
+    readFilters();
+    writeFilters();
+    renderFilters();
+    document.querySelectorAll('[data-filter]').forEach((root) => {
+      const key = root.dataset.filter;
+      root.addEventListener('input', (event) => {
+        if (event.target.type === 'search') searchFilter(root);
+      });
+      root.addEventListener('change', (event) => {
+        if (event.target.type !== 'checkbox') return;
+        const value = event.target.closest('.filter-option').dataset.value;
+        if (filterState[key] === null) filterState[key] = new Set(filterOptions(key).map(([value]) => value));
+        if (event.target.checked) filterState[key].add(value); else filterState[key].delete(value);
+        applyFilters();
+      });
+      root.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const button = event.target.closest('button');
+        if (!button) return;
+        const action = button.dataset.action;
+        if (action === 'toggle') {
+          const menu = root.querySelector('.filter-menu');
+          const open = menu.hidden;
+          closeFilters();
+          if (open) {
+            menu.hidden = false;
+            menu.style.left = '0px';
+            const overflow = menu.getBoundingClientRect().right - window.innerWidth + 16;
+            if (overflow > 0) menu.style.left = `${-overflow}px`;
+            button.setAttribute('aria-expanded', 'true');
+            root.querySelector('input[type="search"]').focus();
+          }
+          return;
+        }
+        if (action === 'clear' || action === 'all') filterState[key] = null;
+        if (action === 'none') filterState[key] = new Set();
+        if (action === 'only') filterState[key] = new Set([button.closest('.filter-option').dataset.value]);
+        applyFilters();
+      });
+    });
+    document.getElementById('resetFilters').addEventListener('click', () => {
+      filterState.exchange = filterState.family = null;
+      closeFilters();
+      applyFilters();
+    });
+    document.addEventListener('click', (event) => { if (!event.target.closest('[data-filter]')) closeFilters(); });
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      const root = document.activeElement.closest('[data-filter]');
+      closeFilters();
+      root?.querySelector('[data-action="toggle"]').focus();
+    });
+    window.addEventListener('popstate', () => {
+      pendingStart = hoverDate = null;
+      readFilters();
+      closeFilters();
+      renderFilters();
+      setDefaultDateRange();
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('start') || params.has('end')) {
+        commitDateRange(params.get('start') || els.start.value, params.get('end') || els.end.value, "range");
+      }
+      loadCoverage();
+    });
+
+    renderDateSquares();
+    setDefaultDateRange();
+    const initialParams = new URLSearchParams(window.location.search);
+    if (initialParams.has("start") || initialParams.has("end")) {
+      commitDateRange(initialParams.get("start") || els.start.value, initialParams.get("end") || els.end.value, "range");
+    }
+    loadColos();
+    loadCoverage();
+  </script>
+  <script src="/theme-toggle.js?v=1"></script>
+</body>
+</html>

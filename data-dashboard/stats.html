@@ -191,30 +191,21 @@
     .date-squares .date-square:focus-visible { outline: 2px solid var(--date-selected); outline-offset: 2px; }
     .toolbar > button { width: auto; }
     .page-status { margin-top: 20px; text-align: right; padding: 10px 0; color: var(--muted); font-size: 13px; white-space: nowrap; }
-    .instrument-picker { flex: 0 0 100%; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .instrument-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .instrument-picker button { background: var(--panel); color: var(--ink); border-color: var(--line-strong); }
-    .instrument-buttons { display: contents; }
-    .instrument-buttons button { height: 25px; padding: 0 9px; border-radius: 999px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; letter-spacing: 0; }
-    .instrument-buttons[hidden] { display: none; }
-    .instrument-buttons button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: white; }
-    .instrument-no-matches { color: var(--muted); }
-    .filter { position: relative; }
-    .filter-trigger { display: flex; align-items: center; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--panel); }
-    .filter-trigger button { border: 0; background: transparent; }
-    .filter-trigger.active { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
-    .filter-trigger.active button { color: inherit; }
-    .filter-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 10; width: 310px; max-width: calc(100vw - 32px); padding: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 8px 24px var(--popover-shadow); }
-    .filter-actions { display: flex; justify-content: space-between; gap: 6px; margin: 8px 0; }
-    .filter-actions button, .filter-option button { height: 28px; padding: 0 7px; font-size: 12px; }
-    .filter-options { max-height: min(320px, 45vh); overflow: auto; }
-    .filter-option { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
-    .filter-option label { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; text-transform: none; color: var(--ink); font-size: 13px; cursor: pointer; }
-    .filter-option input { width: 15px; height: 15px; flex-shrink: 0; }
-    .filter-option label span { overflow-wrap: anywhere; }
-    .filter-count { color: var(--muted); font-variant-numeric: tabular-nums; }
-    .filter-no-matches { padding: 12px 0; color: var(--muted); }
-    .filter-menu[hidden], .filter-option[hidden], .filter-no-matches[hidden] { display: none; }
+    .instrument-row { flex: 0 0 100%; min-width: 0; }
+    .instrument-search { position: relative; width: min(360px, 100%); }
+    .instrument-search input { font-size: 14px; }
+    #matches {
+      position: absolute; z-index: 10; inset: calc(100% + 6px) 0 auto;
+      max-height: min(320px, 45vh); overflow: auto; overscroll-behavior: contain;
+      border: 1px solid var(--line-strong); border-radius: 4px;
+      background: var(--panel); box-shadow: var(--menu-shadow);
+      font: 13px var(--font-data); overflow-wrap: anywhere;
+    }
+    #matches > div { padding: 8px 10px; }
+    #matches [role="option"] { cursor: pointer; }
+    #matches [role="option"]:hover { background: var(--hover); }
+    #matches [aria-selected="true"] { background: var(--accent-weak); color: var(--accent-text); }
+
     #source:not([hidden]) { margin-bottom: 14px; }
     .pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 16px 0 10px; font-size: 13px; }
     .pagination[hidden] { display: none; }
@@ -336,7 +327,7 @@
   <nav class="top-tabs" aria-label="Dashboard views">
     <div class="top-tabs-inner">
       <a class="brand-link" href="/" aria-label="monte home"><svg class="brand-logo" role="img" aria-label="monte" width="102" height="24" viewBox="0 0 1024 242" fill="none" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" clip-rule="evenodd" fill="currentColor" d="M727.5 0.5L725 4.5L724.5 61.5L720.5 65L694.5 65.2L690.5 67.5L690 97.5L692.5 100.5L694.5 101L720.5 101.2L724.8 105.5L725 205.5L726.2 208.5L729.5 210.2L754.5 210.2L758.5 211.5L760.5 216.5L760.5 237.5L761.5 240.5L763.5 242L793.5 241.8L796 238.5L796 211.5L794.8 208.5L791.5 206.8L764.5 206.5L762.5 205.5L760.8 202.5L760.5 106.5L763.5 101.8L767.5 100.8L827.5 100.8L829.5 99.8L831.2 95.5L830.8 68.5L829.5 66.5L825.5 65.2L763.5 64.5L761 61.5L760.5 58.5L759.8 2.5L756.5 0ZM34.5 65.5L28.5 68.5L21.5 75.2L3.2 93.5L0.2 99.5L0 235.5L1.2 239.5L3.5 241.5L31.5 241.8L34.2 239.5L35.5 236.5L35.5 107.5L38.5 102.2L42.5 100.8L103.5 100.8L106.5 101.5L109.8 105.5L110.2 235.5L112.5 240.5L116.5 242L141.5 241.8L145.5 238.5L146 106.5L147 103.5L151.5 100.8L217.5 101.5L220.8 105.5L221.2 107.5L221.2 236.5L222.5 239.5L226.5 242L256.2 241.5L255.8 101.5L254.5 99.2L251.5 97.5L232.5 97.2L227.5 95.5L225.2 90.5L224.8 70.5L221.5 66.5L216.5 65.2L180.5 65.2L177.5 66.2L150.5 91.8L147.5 93.8L144.5 94L140.5 92.5L116.5 68.5L112.5 66L107.5 65ZM330.5 65.5L326.5 66.5L322.5 69.2L295.2 96.5L291.2 103.5L291.2 207.5L295.5 210.2L316.5 210.2L320.5 211.5L322.8 215.5L323.2 239.5L326.5 242L429.5 242L432.5 240.8L463.8 210.5L467.5 203.5L467.8 101.5L466.8 99.5L462.5 97.2L438.5 96.5L435.8 91.5L435.8 69.5L432.5 65.5ZM532.5 65.2L528.5 68.5L528.2 92.5L527 95.5L523.5 97.2L500.5 97.2L498.2 98.5L496.5 102.5L496.5 236.5L498.5 241.5L528.5 242L530.5 241.2L532 238.5L532.2 105.5L533.5 102.5L536.5 101L633.5 101L636.5 102.5L637.8 105.5L638.2 239.5L641.5 242L669.5 242L672.5 240.5L673.2 104.5L669.8 97.5L641.5 69.2L634.5 65.5ZM886.5 65.5L879.5 68.5L849.5 98.5L847.5 102.5L847.2 206.5L849.5 209.5L851.5 210L873.5 210L877.2 211.5L878.8 214.5L879 238.5L882.5 241.8L988.5 241.8L990.5 240.5L991.8 237.5L991.8 210.5L988.5 206.8L887.5 206.5L884.5 205.5L882.8 202.5L883 182.5L884.5 179.8L886.5 178.8L1019.5 178.8L1021.5 178L1024 174.5L1023.8 100.5L1021.5 97.5L1019.5 97L994.5 96.5L991.8 92.5L991.8 69.5L988.5 65.5ZM330 101.5L425.5 100.8L430.5 102.5L432.2 106.5L432.2 200.5L431.5 203.5L429.5 205.5L426.5 206.8L332.5 206.8L328.5 205.5L326.2 200.5L326.2 107.5L327.5 103.5ZM885.2 101.5L984.5 101L987.2 102.5L988.5 106.5L988.2 139.5L986.5 141.8L983.5 143L885.5 142.5L883 139.5L882.5 127.5L882.5 105.5Z"/></svg></a>
-      <a class="top-tab" href="/">Availability</a>
+      <a class="top-tab" href="/">Instruments</a>
       <a class="top-tab" href="/stats" aria-current="page">Stats</a>
       <button type="button" class="theme-toggle" id="themeToggle" title="Switch to dark mode" aria-label="Switch to dark mode" aria-pressed="false"><svg class="theme-moon" aria-hidden="true" width="18" height="18" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M233.54,142.23a8,8,0,0,0-8-2,88.08,88.08,0,0,1-109.8-109.8,8,8,0,0,0-10-10,104.84,104.84,0,0,0-52.91,37A104,104,0,0,0,136,224a103.09,103.09,0,0,0,62.52-20.88,104.84,104.84,0,0,0,37-52.91A8,8,0,0,0,233.54,142.23ZM188.9,190.34A88,88,0,0,1,65.66,67.11a89,89,0,0,1,31.4-26A106,106,0,0,0,96,56,104.11,104.11,0,0,0,200,160a106,106,0,0,0,14.92-1.06A89,89,0,0,1,188.9,190.34Z"/></svg><svg class="theme-sun" aria-hidden="true" width="18" height="18" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M120,40V16a8,8,0,0,1,16,0V40a8,8,0,0,1-16,0Zm72,88a64,64,0,1,1-64-64A64.07,64.07,0,0,1,192,128Zm-16,0a48,48,0,1,0-48,48A48.05,48.05,0,0,0,176,128ZM58.34,69.66A8,8,0,0,0,69.66,58.34l-16-16A8,8,0,0,0,42.34,53.66Zm0,116.68-16,16a8,8,0,0,0,11.32,11.32l16-16a8,8,0,0,0-11.32-11.32ZM192,72a8,8,0,0,0,5.66-2.34l16-16a8,8,0,0,0-11.32-11.32l-16,16A8,8,0,0,0,192,72Zm5.66,114.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32-11.32ZM48,128a8,8,0,0,0-8-8H16a8,8,0,0,0,0,16H40A8,8,0,0,0,48,128Zm80,80a8,8,0,0,0-8,8v24a8,8,0,0,0,16,0V216A8,8,0,0,0,128,208Zm112-88H216a8,8,0,0,0,0,16h24a8,8,0,0,0,0-16Z"/></svg></button>
     </div>
@@ -345,8 +336,14 @@
     <div class="source" id="source" hidden></div>
 
     <form class="toolbar" id="statsForm">
-      <select id="instrumentSelect" hidden aria-label="Instrument"></select>
-      <div class="instrument-picker" id="instrumentPicker"></div>
+      <div class="instrument-row">
+        <div class="instrument-search">
+          <input id="search" type="search" role="combobox" autocomplete="off" placeholder="Search instruments"
+            aria-label="Search instruments" aria-keyshortcuts="Control+K Meta+K Escape"
+            aria-controls="matches" aria-expanded="false" aria-autocomplete="list">
+          <div id="matches" role="listbox" aria-label="Instruments" hidden></div>
+        </div>
+      </div>
       <div class="date-picker">
         <div class="date-picker-heading"><span id="calendarLabel" aria-live="polite">Past 60 days · UTC</span><div class="range-controls" id="rangeControls">
           <span class="range-date-control"><span>Start date: <span id="startDateLabel" aria-live="polite"></span></span><button type="button" data-bound="start" data-step="-1" aria-label="Start date minus one day">−</button><button type="button" data-bound="start" data-step="1" aria-label="Start date plus one day">+</button></span>
@@ -409,12 +406,10 @@
 
   <script src="/stats-charts.js?v=20260924-1"></script>
   <script src="/stats-table.js"></script>
-  <script src="/instrument-family.js"></script>
-  <script src="/stats-instruments.js?v=20260922-6"></script>
+  <script src="/stats-instruments.js?v=8"></script>
   <script>
     const els = {
       form: document.getElementById("statsForm"),
-      instrument: document.getElementById("instrumentSelect"),
       dates: document.getElementById("dateSquares"),
       calendarLabel: document.getElementById("calendarLabel"),
       calendarEarlier: document.getElementById("calendarEarlier"),
@@ -549,7 +544,7 @@
         ? `No data in requested range; showing ${data.fallback_date} UTC` : "";
       els.source.hidden = !data.fallback_date;
       els.error.style.display = "none";
-      setOptions(els.instrument, data.instruments || [], state.instrument);
+      instrumentSearch.setData(data.instruments || [], state.instrument);
       availableDates = new Set(data.dates || []);
       pendingStart = hoverDate = null;
       renderDateSquares();
@@ -576,19 +571,13 @@
       if (hourlyRows.length) renderCharts();
     }).observe(els.charts);
 
-    function setOptions(select, values, selected) {
-      select.innerHTML = values.map((value) => {
-        const text = esc(value);
-        return `<option value="${text}"${value === selected ? " selected" : ""}>${text}</option>`;
-      }).join("");
-      select.disabled = values.length === 0;
-      instrumentPicker.setData(values, selected);
-    }
-
-    const instrumentPicker = createStatsInstrumentPicker(document.getElementById("instrumentPicker"), value => {
-      els.instrument.value = value;
-      els.instrument.dispatchEvent(new Event("change"));
-    });
+    const instrumentSearch = createStatsInstrumentSearch(
+      document.getElementById("search"), document.getElementById("matches"), instrument => {
+        pendingStart = hoverDate = null;
+        availableDates = new Set();
+        renderDateSquares();
+        loadStats({ instrument }, { urlMode: "push" });
+      });
 
     function updateTableRows() {
       for (const button of els.granularity.querySelectorAll("[data-granularity]")) {
@@ -785,7 +774,7 @@
         state.start = start;
         state.end = end;
         paintDateSquares();
-        loadStats({ instrument: els.instrument.value, start, end }, { urlMode: "push" });
+        loadStats({ start, end }, { urlMode: "push" });
       }
     });
     function previewDate(event) {
@@ -801,14 +790,8 @@
       if (event.key === "Escape") { pendingStart = hoverDate = null; paintDateSquares(); }
     });
     els.form.addEventListener("submit", event => { event.preventDefault(); loadStats(); });
-    els.instrument.addEventListener("change", () => {
-      pendingStart = hoverDate = null;
-      availableDates = new Set();
-      renderDateSquares();
-      loadStats({ instrument: els.instrument.value }, { urlMode: "push" });
-    });
     window.addEventListener("popstate", () => {
-      instrumentPicker.restore();
+      instrumentSearch.close();
       Object.assign(state, readUrlSelection());
       loadStats();
     });
