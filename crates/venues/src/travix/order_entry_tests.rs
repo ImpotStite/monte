@@ -59,6 +59,16 @@ struct FakeState {
     canceled_ids: Vec<String>,
     reject_next_submit: Option<(i64, String)>,
     ws_tx: Option<mpsc::UnboundedSender<WsControl>>,
+    connects: usize,
+    /// Apply submits, or cancels, but hold back the replies.
+    hold_submits: bool,
+    hold_cancels: bool,
+    held_submits: usize,
+    held_cancels: usize,
+    /// Trade reads to answer without the newest trade.
+    lagging_reads: usize,
+    trade_reads: usize,
+    hang_trade_reads: bool,
 }
 
 enum WsControl {
@@ -142,7 +152,11 @@ async fn handle_ws(stream: TcpStream, state: Arc<Mutex<FakeState>>) {
         ))
         .await;
     let (tx, mut rx) = mpsc::unbounded_channel::<WsControl>();
-    state.lock().unwrap().ws_tx = Some(tx);
+    {
+        let mut st = state.lock().unwrap();
+        st.ws_tx = Some(tx);
+        st.connects += 1;
+    }
 
     loop {
         tokio::select! {
@@ -239,6 +253,9 @@ async fn handle_http(mut stream: TcpStream, state: Arc<Mutex<FakeState>>) {
         if sent {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+    if path == "/api/v1/order/trades" && state.lock().unwrap().hang_trade_reads {
+        std::future::pending::<()>().await;
     }
     let (status, resp_body) = match (method, path) {
         ("POST", "/api/v1/auth/nonce") => (
@@ -386,7 +403,12 @@ async fn handle_http(mut stream: TcpStream, state: Arc<Mutex<FakeState>>) {
         }
         ("GET", "/api/v1/order/trades") => {
             let mut st = state.lock().unwrap();
-            if std::mem::take(&mut st.lag_trade) {
+            st.trade_reads += 1;
+            if st.lagging_reads > 0 {
+                st.lagging_reads -= 1;
+                let listed = st.trades.len().saturating_sub(1);
+                ("200 OK", json!({"trades": st.trades[..listed]}))
+            } else if std::mem::take(&mut st.lag_trade) {
                 st.positions.push(json!({"pair_name": "BTC-USDC", "side": 1, "quantity": "0.001"}));
                 ("200 OK", json!({"trades":[]}))
             } else if !st.open_orders.is_empty() && std::mem::take(&mut st.fail_first_trade_read) {
@@ -416,12 +438,33 @@ async fn handle_http(mut stream: TcpStream, state: Arc<Mutex<FakeState>>) {
         _ => ("404 Not Found", json!({"error": {"code": 404, "message": "not found"}})),
     };
 
+    if path.starts_with("/api/v1/order") && matches!(method, "POST" | "DELETE") {
+        hold_reply(&state, method == "POST").await;
+    }
     let body_bytes = resp_body.to_string();
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_bytes}",
         body_bytes.len()
     );
     let _ = stream.write_all(response.as_bytes()).await;
+}
+
+async fn hold_reply(state: &Mutex<FakeState>, submit: bool) {
+    let count = |st: &mut FakeState, change: isize| {
+        let held = if submit { &mut st.held_submits } else { &mut st.held_cancels };
+        *held = held.checked_add_signed(change).unwrap();
+    };
+    count(&mut state.lock().unwrap(), 1);
+    loop {
+        {
+            let st = state.lock().unwrap();
+            if !(if submit { st.hold_submits } else { st.hold_cancels }) {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    count(&mut state.lock().unwrap(), -1);
 }
 
 fn wait_events(venue: &mut crate::WorkerVenue, min: usize) -> Vec<monte_execution::TimedOrderEvent> {
@@ -462,6 +505,7 @@ fn test_config(server: &FakeTravixServer) -> TravixLiveConfig {
         private_key_hex: TEST_KEY.into(),
         leverage: Some(10),
         margin_type: Some(2),
+        max_requests_in_flight: None,
     }
 }
 
@@ -1989,13 +2033,20 @@ fn push_live_order(server: &FakeTravixServer, order_id: &str, status: u8, filled
 
 /// Connect to a server that already holds one trade from an earlier session.
 fn connect_with_old_trade() -> (FakeTravixServer, crate::WorkerVenue) {
+    connect_with_limit(None)
+}
+
+fn connect_with_limit(
+    max_requests_in_flight: Option<usize>,
+) -> (FakeTravixServer, crate::WorkerVenue) {
     let server = FakeTravixServer::start(FakeState {
         trades: vec![live_trade("1000", "4611686018800000000", "0.005", 1_798_672_000_000)],
         ..Default::default()
     });
     let signer = TravixSigner::from_private_key_hex(TEST_KEY).unwrap();
     let limits = RecoveryLimits { poll: Duration::from_millis(20), ..Default::default() };
-    let venue = spawn_live_venue_with(test_config(&server), signer, limits).unwrap();
+    let config = TravixLiveConfig { max_requests_in_flight, ..test_config(&server) };
+    let venue = spawn_live_venue_with(config, signer, limits).unwrap();
     (server, venue)
 }
 
@@ -2353,4 +2404,278 @@ fn live_position_is_read_with_its_sign() {
         "confirmed_quantity": "0", "margin_type": 1, "position_scope": 0
     }])).unwrap();
     assert_eq!(super::rest::net_position_for_pair(&positions, "BTC-USDC").unwrap(), 0.0012);
+}
+
+fn wait_until(server: &FakeTravixServer, what: &str, done: impl Fn(&FakeState) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done(&server.state.lock().unwrap()) {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn cancel_req(id: &str, venue_id: &str) -> CancelOrderRequest {
+    CancelOrderRequest {
+        timestamp: 2,
+        internal_order_id: InternalOrderId::from(id),
+        actor_id: ActorId::from("test"),
+        instrument: InstrumentId::from("TRAVIX.BTCUSDCP"),
+        side: Side::Buy,
+        venue_order_id: Some(venue_id.into()),
+    }
+}
+
+#[test]
+fn stuck_submits_do_not_delay_cancels_or_fills() {
+    use super::requests::DEFAULT_MAX_IN_FLIGHT as MAX_IN_FLIGHT;
+    let (server, mut venue) = connect_with_old_trade();
+    let filled = accept_order(&mut venue, "filled", 0.003);
+    let canceled = accept_order(&mut venue, "canceled", 0.003);
+    let _ = venue.poll_action_lifecycle_timestamps();
+
+    server.state.lock().unwrap().hold_submits = true;
+    let count = MAX_IN_FLIGHT + 2;
+    for i in 0..count {
+        venue.submit(submit_req(&format!("stuck-{i}"), Side::Buy, 49000.0, 0.002, true)).unwrap();
+    }
+    wait_until(&server, "the submits", |st| st.held_submits == MAX_IN_FLIGHT);
+
+    // A cancel is sent, and a fill is read and published, past stuck submits.
+    venue.cancel(cancel_req("canceled", &canceled)).unwrap();
+    wait_until(&server, "the cancel", |st| st.canceled_ids.contains(&canceled));
+    push_live_order(&server, &canceled, 3, "0");
+    let events = wait_events(&mut venue, 1);
+    assert!(matches!(events[0].event, OrderEvent::CancelAccepted { .. }), "{events:?}");
+    server.state.lock().unwrap().trades.push(live_trade("1001", &filled, "0.003", 1_798_672_313_948));
+    push_live_order(&server, &filled, 2, "0.003");
+    let events = wait_events(&mut venue, 1);
+    assert_live_fill(&events[0].event, "1001", 0.003, true);
+
+    // The two submits over the limit wait for a slot.
+    assert_eq!(server.state.lock().unwrap().held_submits, MAX_IN_FLIGHT);
+    server.state.lock().unwrap().hold_submits = false;
+    let events = wait_events(&mut venue, count);
+    assert_eq!(events.len(), count);
+    assert!(events.iter().all(|e| matches!(e.event, OrderEvent::Accepted { .. })), "{events:?}");
+    let timings = crate::worker::wait_for_timings(&mut venue, count + 1);
+    assert!(timings.iter().all(|(_, sent)| *sent), "{timings:?}");
+    venue.check_health().unwrap();
+}
+
+#[test]
+fn cancels_in_flight_are_limited() {
+    // Set in the config, instead of the default.
+    const MAX_IN_FLIGHT: usize = 3;
+    let (server, mut venue) = connect_with_limit(Some(MAX_IN_FLIGHT));
+    let count = MAX_IN_FLIGHT + 2;
+    let orders: Vec<_> = (0..count)
+        .map(|i| (format!("o-{i}"), accept_order(&mut venue, &format!("o-{i}"), 0.002)))
+        .collect();
+    server.state.lock().unwrap().hold_cancels = true;
+    for (id, venue_id) in &orders {
+        venue.cancel(cancel_req(id, venue_id)).unwrap();
+    }
+    wait_until(&server, "the cancels", |st| st.held_cancels == MAX_IN_FLIGHT);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(server.state.lock().unwrap().canceled_ids.len(), MAX_IN_FLIGHT);
+    server.state.lock().unwrap().hold_cancels = false;
+    wait_until(&server, "the rest", |st| st.canceled_ids.len() == count);
+}
+
+#[test]
+fn a_trade_rest_has_not_listed_yet_is_read_again_without_reconnecting() {
+    let (server, mut venue) = connect_with_old_trade();
+    let oid = accept_order(&mut venue, "maker", 0.003);
+    {
+        let mut st = server.state.lock().unwrap();
+        st.lagging_reads = 3;
+        st.trades.push(live_trade("1001", &oid, "0.003", 1_798_672_313_948));
+    }
+    push_live_order(&server, &oid, 2, "0.003");
+    let events = wait_events(&mut venue, 1);
+    assert_eq!(events.len(), 1);
+    assert_live_fill(&events[0].event, "1001", 0.003, true);
+    let st = server.state.lock().unwrap();
+    assert_eq!(st.connects, 1);
+    assert_eq!(st.trade_reads, 5, "one at startup, three behind, one complete");
+}
+
+#[test]
+fn a_trade_missing_for_too_long_starts_recovery() {
+    let (server, mut venue) = connect_with_old_trade();
+    let oid = accept_order(&mut venue, "maker", 0.003);
+    {
+        let mut st = server.state.lock().unwrap();
+        st.lagging_reads = usize::MAX;
+        st.trades.push(live_trade("1001", &oid, "0.003", 1_798_672_313_948));
+        st.positions = vec![json!({"pair_name": "BTC-USDC", "side": 1, "quantity": "0.003"})];
+    }
+    push_live_order(&server, &oid, 2, "0.003");
+    wait_until(&server, "a reconnect", |st| st.connects == 2);
+    server.state.lock().unwrap().lagging_reads = 0;
+    let events = wait_events(&mut venue, 1);
+    assert_live_fill(&events[0].event, "1001", 0.003, true);
+}
+
+#[test]
+fn fills_on_other_orders_do_not_postpone_recovery() {
+    let (server, mut venue) = connect_with_old_trade();
+    let missing = accept_order(&mut venue, "missing", 0.003);
+    let others: Vec<_> = (0..12)
+        .map(|i| accept_order(&mut venue, &format!("o-{i}"), 0.003))
+        .collect();
+    push_live_order(&server, &missing, 2, "0.003");
+    for (i, order) in others.iter().enumerate() {
+        let trade = live_trade(&format!("20{i:02}"), order, "0.003", 1_798_672_313_948);
+        server.state.lock().unwrap().trades.push(trade);
+        push_live_order(&server, order, 2, "0.003");
+        std::thread::sleep(Duration::from_millis(300));
+        if server.state.lock().unwrap().connects == 2 {
+            return;
+        }
+    }
+    panic!("no recovery while other orders kept filling");
+}
+
+#[test]
+fn a_hung_trade_read_starts_recovery() {
+    let (server, mut venue) = connect_with_old_trade();
+    let order = accept_order(&mut venue, "maker", 0.003);
+    server.state.lock().unwrap().hang_trade_reads = true;
+    push_live_order(&server, &order, 2, "0.003");
+    wait_until(&server, "a reconnect", |st| st.connects == 2);
+}
+
+/// The trade names only an order ID that the held reply would have supplied.
+#[test]
+fn a_fill_read_before_its_submit_is_answered_waits_for_the_answer() {
+    let (server, mut venue) = connect_with_old_trade();
+    let first = accept_order(&mut venue, "first", 0.003);
+    let other = accept_order(&mut venue, "other", 0.003);
+    server.state.lock().unwrap().hold_submits = true;
+    venue.submit(submit_req("second", Side::Buy, 50000.0, 0.002, true)).unwrap();
+    wait_until(&server, "the submit", |st| st.held_submits == 1);
+    {
+        let mut st = server.state.lock().unwrap();
+        let second = st.open_orders.keys().find(|id| **id != first && **id != other).unwrap().clone();
+        st.trades.push(live_trade("1001", &second, "0.002", 1_798_672_313_900));
+        st.trades.push(live_trade("1002", &first, "0.003", 1_798_672_313_948));
+    }
+    push_live_order(&server, &first, 2, "0.003");
+    let events = wait_events(&mut venue, 1);
+    assert_eq!(events.len(), 1);
+    assert_live_fill(&events[0].event, "1002", 0.003, true);
+
+    // However long the answer takes, cancels still go out.
+    std::thread::sleep(Duration::from_millis(2500));
+    venue.cancel(cancel_req("other", &other)).unwrap();
+    wait_until(&server, "the cancel", |st| st.canceled_ids.contains(&other));
+    server.state.lock().unwrap().hold_submits = false;
+    let events = wait_events(&mut venue, 2);
+    assert!(matches!(events[0].event, OrderEvent::Accepted { .. }), "{events:?}");
+    assert_live_fill(&events[1].event, "1001", 0.002, true);
+    assert_eq!(server.state.lock().unwrap().connects, 1);
+}
+
+#[test]
+fn only_a_submit_unanswered_when_a_trade_was_read_can_explain_it() {
+    let mut orders = test_orders();
+    let first = submit_req("first", Side::Buy, 50000.0, 0.002, true);
+    orders.prepare_submit(&first).unwrap();
+    let page = live_trades([live_trade("1001", "foreign", "0.002", 1_798_672_313_948)]);
+    assert!(apply_trades(&mut orders, &page, 1).unwrap().is_empty());
+    assert!(orders.holds_trades());
+
+    // The first submit turns out to be another order. A later submit cannot
+    // have caused the trade, so nothing explains it.
+    orders.prepare_submit(&submit_req("later", Side::Buy, 50000.0, 0.002, true)).unwrap();
+    let ack = super::rest::OrderAck { order_id: "7".into() };
+    orders.on_submit_ack(&first.internal_order_id, &ack, 2).unwrap();
+    let error = apply_trades(&mut orders, &page, 3).unwrap_err();
+    assert!(error.to_string().contains("unknown order"), "{error}");
+}
+
+#[test]
+fn recovery_waits_for_submits_in_flight_and_refuses_queued_ones() {
+    use super::requests::DEFAULT_MAX_IN_FLIGHT as MAX_IN_FLIGHT;
+    let (server, mut venue) = connect_with_old_trade();
+    server.state.lock().unwrap().hold_submits = true;
+    for i in 0..=MAX_IN_FLIGHT {
+        venue.submit(submit_req(&format!("o-{i}"), Side::Buy, 49000.0, 0.002, true)).unwrap();
+    }
+    wait_until(&server, "the submits", |st| st.held_submits == MAX_IN_FLIGHT);
+    server.drop_ws();
+    let events = wait_events(&mut venue, 1);
+    assert!(
+        matches!(&events[0].event, OrderEvent::Rejected {
+            internal_order_id, reason: RejectReason::Reconnecting(_), ..
+        } if internal_order_id.as_str() == format!("o-{MAX_IN_FLIGHT}")),
+        "{events:?}"
+    );
+    assert_eq!(server.state.lock().unwrap().connects, 1, "recovered with submits in flight");
+    server.state.lock().unwrap().hold_submits = false;
+    let events = wait_events(&mut venue, MAX_IN_FLIGHT);
+    assert_eq!(events.len(), MAX_IN_FLIGHT);
+    assert!(events.iter().all(|e| matches!(e.event, OrderEvent::Accepted { .. })), "{events:?}");
+    wait_until(&server, "recovery", |st| st.position_reads == 2);
+    assert!(venue.poll().is_empty());
+    venue.check_health().unwrap();
+    assert_eq!(server.state.lock().unwrap().open_orders.len(), MAX_IN_FLIGHT);
+}
+
+#[test]
+fn shutdown_cancels_an_order_whose_submit_was_in_flight() {
+    let (server, mut venue) = connect_with_old_trade();
+    let resting = accept_order(&mut venue, "resting", 0.002);
+    {
+        let mut st = server.state.lock().unwrap();
+        st.hold_submits = true;
+    }
+    venue.submit(submit_req("late", Side::Buy, 49000.0, 0.002, true)).unwrap();
+    wait_until(&server, "the submit", |st| st.held_submits == 1);
+    let late = {
+        let mut st = server.state.lock().unwrap();
+        let late = st.open_orders.keys().find(|id| **id != resting).unwrap().clone();
+        // Hide it from the first sweep, as a lagging REST list would.
+        st.open_orders.remove(&late);
+        late
+    };
+    let stopping = std::thread::spawn(move || drop(venue));
+    wait_until(&server, "the first sweep", |st| st.canceled_ids.contains(&resting));
+    assert!(!server.state.lock().unwrap().canceled_ids.contains(&late));
+    server.state.lock().unwrap().hold_submits = false;
+    stopping.join().unwrap();
+    wait_until(&server, "the last sweep", |st| st.canceled_ids.contains(&late));
+}
+
+#[test]
+fn a_reply_after_the_private_stream_ended_the_order_adds_no_event() {
+    let mut orders = test_orders();
+    let request = submit_req("a", Side::Buy, 50000.0, 0.002, true);
+    let body = orders.prepare_submit(&request).unwrap();
+    let report = |status: u8| {
+        serde_json::from_value(json!({
+            "order_id": "7", "client_order_id": body.client_order_id, "pair_id": 1,
+            "status": status, "filled_quantity": "0"
+        }))
+        .unwrap()
+    };
+    let refused = || RejectReason::VenueError("refused".into());
+    let id = &request.internal_order_id;
+
+    // Once the stream names the order, a refusal contradicts it.
+    orders.on_ws_order_update(&report(0), 1).unwrap();
+    assert!(orders.on_submit_reject(id, refused(), 2).is_err());
+    let conflict = super::rest::OrderAck { order_id: "8".into() };
+    assert!(orders.on_submit_ack(id, &conflict, 2).is_err());
+
+    let ack = super::rest::OrderAck { order_id: "7".into() };
+    assert_eq!(orders.on_submit_ack(id, &ack, 3).unwrap().len(), 1);
+    orders.prepare_cancel(&cancel_req("a", "7")).unwrap();
+    let closed = orders.on_ws_order_update(&report(3), 4).unwrap().events;
+    assert!(matches!(closed[0].event, OrderEvent::CancelAccepted { .. }));
+    let gone = RejectReason::OrderNotLive("gone".into());
+    assert!(orders.on_cancel_reject(id, gone, 5).is_empty());
+    assert!(orders.on_submit_ack(id, &ack, 5).unwrap().is_empty());
+    assert!(orders.on_submit_reject(id, refused(), 5).unwrap().is_empty());
 }

@@ -21,7 +21,7 @@ Live trading on Travix perpetuals using EIP-191 wallet-login Bearer JWT over RES
 
 ::: warning Watch out
 - **Live funded-account order entry has not yet been run:** tested against an in-process fake Travix REST + WS server only.
-- **Fills incur an extra REST round trip:** the `v1_orders` WebSocket does not carry per-trade fees or fill details, so each fill update triggers a `GET /api/v1/order/trades` REST lookup before `monte` emits the fill and updates inventory.
+- **Fills incur an extra REST round trip:** the `v1_orders` WebSocket does not carry per-trade fees or fill details, so each fill update triggers a `GET /api/v1/order/trades` REST lookup before `monte` emits the fill and updates inventory. Orders keep going out during the lookup, so a strategy can briefly quote on its old position.
 - **Unconfirmed default fees:** Travix has not published a public fee schedule, so `default_fee_bps` is `None`. Live fills read exact fees from `GET /api/v1/order/trades`; simulations must specify explicit `fees_bps`.
 - **No pre-ack cancels and no modify:** `client_order_ids: false` means `OrderManager` holds cancels until `Accepted` supplies `venue_order_id`. `price_change_mode: modify` is refused.
 - **One wallet, one strategy:** wallet lock claims the derived EVM address; open orders on another contract pair stop startup.
@@ -38,6 +38,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 | **IOC** | `time_in_force: 2` |
 | **Post-only** | `time_in_force: 4`; crossing maps to `PostOnlyWouldCross` |
 | **Cancellation** | `DELETE /api/v1/order/{order_id}?contract_pair_id={pair_id}`. `OrderManager` waits for `venue_order_id` (`client_order_ids: false`); direct cancel of an unacked order fails locally with `InvalidOrder` |
+| **Concurrency** | Up to `max_requests_in_flight` submits (default 16) and, separately, as many cancels await a reply at once. The rest wait their turn, and a stuck submit never delays a cancel. This is not a rate limit: with fast replies the adapter can still send many requests per second. A cancel and a submit sent together can arrive in either order, so with `cancel_and_submit` both orders can briefly rest |
 | **Modify** | Refused at startup (`price_change_mode: modify`) |
 | **Local checks** | `tick_size` must be an integer multiple of `price_tick`. Off-tick (`InvalidPrice`), off `quantity_step` or outside `[min_quantity, max_quantity]` (`InvalidSize`), and `< min_notional` (`BelowMinimumValue`) fail fast locally before HTTP send |
 | **Send times** | `send_start_ts` and `send_done_ts` recorded around each REST call (`sent: false` on local reject) |
@@ -47,6 +48,8 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 
 - **Acceptance:** `POST /api/v1/order` ack (or earlier `v1_orders` WS update) accepts the order.
 - **Fills & exact fees:** `v1_orders` partial/full fill updates trigger `GET /api/v1/order/trades` reconciliation, emitting each fill with its trade ID, price/quantity, venue timestamp, and exact net fee (`actual_fee - actual_rebate`, or `fee_balance_delta`).
+- **Late trades:** the trade list can lag behind `v1_orders`. The worker reads it again after 50 ms, then less often, and keeps trading meanwhile. If reported fills are still missing after 2 seconds, or one read takes that long, it reconnects and recovers.
+- **Fills before the ack:** a trade can be listed before the submit that caused it is answered. The worker holds such a trade until every submit that could have caused it is answered, without reconnecting. If none did, the trade is on an unknown order and the strategy stops.
 - **Trade IDs:** Travix names each trade by `match_id`, which becomes the fill's `fill_id`. The adapter also accepts `trade_id`, `tradeId`, and `id`. It recognizes a trade it has already handled by order ID and trade ID together, because two of our own orders that trade with each other could share one `match_id`. A trade with no usable ID stops the strategy, or refuses startup, since it could be counted twice or missed.
 - **Linking a trade to its order:** trades carry `order_id` but no client order ID, so `order_id` is the only link. Open orders, history, and `v1_orders` updates carry both IDs, so they can identify an order whose submit response was lost.
 - **Order end:** During recovery, a complete fill or a terminal report with the final cumulative quantity settles the order once all its fills are accounted for. Unsolicited venue cancels map to `Expired`.
@@ -77,6 +80,12 @@ Shutdown:
 | **Fatal / drop sweep** | Same per-order REST cancel + open-orders sweep before exiting |
 
 ## Failures and Recovery
+
+Before recovering or stopping, the worker waits for the answer to each request
+already sent, which can take up to the 15-second HTTP timeout. Otherwise an
+order could reach the book after the worker had checked for open orders. It
+refuses requests that are still queued with `Reconnecting`. When stopping, it
+cancels the orders it knows of first, then sweeps again after the wait.
 
 RecoveryManager keeps confirmed resting orders. It checks open orders,
 recent trades, and queued private updates before verifying position. When
@@ -144,6 +153,7 @@ to cancel outstanding orders and stops.
 | `private_key_env` | No | `STRATEGY_PRIVATE_KEY` | Env var holding hex EVM private key |
 | `leverage` | No | Market `default_leverage` | Positive integer ≤ `max_leverage` |
 | `margin_type` | No | `2` | `2` (cross) or `1` (isolated) |
+| `max_requests_in_flight` | No | `16` | Most submits, and separately cancels, awaiting a reply at once. Set it to at least the number of orders a full reprice sends, or part of the reprice waits |
 | `shutdown_grace_secs` | No | `10` | Seconds to wait for shutdown cancels |
 | `max_order_quantity` | No | *(none)* | Optional per-order base size cap |
 | `max_order_quote_notional` | No | *(none)* | Optional per-order quote notional cap; `maker_fee_bps` / `taker_fee_bps` refused |
@@ -156,6 +166,7 @@ to cancel outstanding orders and stops.
 | EIP-191 login signing | `crates/venues/src/travix/signing.rs` |
 | Order state | `crates/venues/src/travix/orders.rs` |
 | Recovery adapter | `crates/venues/src/travix/orders/recovery.rs` |
+| Requests in flight | `crates/venues/src/travix/requests.rs` |
 | REST client & reject mapping | `crates/venues/src/travix/rest.rs` |
 | Unit validation & formatting | `crates/venues/src/travix/units.rs` |
 | Runtime wiring | `crates/runtime/src/travix.rs` |

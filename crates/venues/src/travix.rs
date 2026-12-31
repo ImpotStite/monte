@@ -18,6 +18,7 @@ mod live;
 #[cfg(test)]
 mod order_entry_tests;
 mod orders;
+mod requests;
 pub(crate) mod rest;
 mod signing;
 mod units;
