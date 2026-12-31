@@ -427,6 +427,9 @@ PYTHONPATH=src python3 scripts/market_data/sync.py fetch-partition \
   --execute
 ```
 
+If the download leaves no local manifest, `fetch-partition --execute`
+reports the missing manifest and exits with a nonzero status.
+
 ## Market Stats
 
 [Market stats](../operations/market-stats.md) are hourly figures for a market, such
