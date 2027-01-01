@@ -367,12 +367,15 @@ impl App {
                     }
                 }
             }
-            for (conn, error) in lost {
-                let room = &mut rooms[conn.room_idx];
+            // Empty every lost book first: giving up on one room exits.
+            for (conn, _) in &lost {
                 // A zero limit preserves the exit without a marker.
-                if conn.has_book && room.reconnects.limit > 0 {
+                if conn.has_book && rooms[conn.room_idx].reconnects.limit > 0 {
                     self.forget_books(&conn.targets)?;
                 }
+            }
+            for (conn, error) in lost {
+                let room = &mut rooms[conn.room_idx];
                 let others_record = connections.iter().any(|other| other.has_book);
                 let delay =
                     room.reconnects

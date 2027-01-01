@@ -738,6 +738,23 @@ fn a_dead_market_stops_the_recorder_only_when_no_other_records() {
     assert_eq!(books[0].len(), 2, "{books:?}");
 }
 
+/// The first of two markets lost together gives up, and both books are emptied.
+#[test]
+fn giving_up_empties_every_lost_book() {
+    use Session::*;
+    let plan = vec![Closes, Closes, Stalls, Empty];
+    let (result, books) = record_sessions(
+        "pendle_lob_both",
+        vec![(SUSDE_MARKET, plan.clone()), (USDAT_MARKET, plan)],
+    );
+    let error = result.unwrap_err();
+    assert!(error.to_string().contains("gave up after 2"), "{error:#}");
+    for books in books {
+        assert_eq!(books.len(), 6, "{books:?}");
+        assert_eq!(books[5], "Snapshot []", "{books:?}");
+    }
+}
+
 /// Pendle sends no book after maturity. One quiet matured market must not stop
 /// the others, whether it matures before or while recording.
 #[test]
