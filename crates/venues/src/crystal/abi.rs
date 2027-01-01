@@ -154,14 +154,31 @@ fn scaled(value: f64, numerator: BigUint, denominator: BigUint) -> Result<u128> 
         .ok_or_else(|| error("raw value exceeds u128"))
 }
 
-/// Monad charges the gas limit, not gas used, so these track `eth_estimateGas`
-/// on MON/USDC (October 2026, at most ~162k for a limit, ~135k for a replace,
-/// ~122k for a cancel) with headroom for a cold price level. IOC was not
-/// measured on Crystal; it takes KURU2's one-level IOC limit.
-const LIMIT_GAS: u64 = 350_000;
-const REPLACE_GAS: u64 = 350_000;
-const CANCEL_GAS: u64 = 250_000;
-const IOC_GAS: u64 = 600_000;
+/// Gas limits of the router calls.
+///
+/// Monad charges the gas limit, not gas used. The defaults leave headroom over
+/// what simulated calls on MON/USDC needed (December 2026): at most 291k to
+/// place (an account's first order), 199k to replace, and 189k to cancel. An
+/// IOC needed 365k for one price level and 620k for eight, about 36k a level, so
+/// its default covers about 15.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CrystalGas {
+    pub place: u64,
+    pub replace: u64,
+    pub cancel: u64,
+    pub ioc: u64,
+}
+
+impl Default for CrystalGas {
+    fn default() -> Self {
+        Self {
+            place: 350_000,
+            replace: 350_000,
+            cancel: 250_000,
+            ioc: 900_000,
+        }
+    }
+}
 
 /// Explicit raw-unit contract calls. user=0 acts as the signing account.
 /// Only deposited balances or wallet balances are used; never router slot 0.
@@ -189,12 +206,12 @@ pub enum CrystalCall {
 
 impl CrystalCall {
     /// The gas limit to send this call with.
-    pub fn gas_limit(&self) -> u64 {
+    pub fn gas_limit(&self, gas: &CrystalGas) -> u64 {
         match self {
-            Self::Limit { .. } => LIMIT_GAS,
-            Self::Ioc { .. } => IOC_GAS,
-            Self::Cancel { .. } => CANCEL_GAS,
-            Self::Replace { .. } => REPLACE_GAS,
+            Self::Limit { .. } => gas.place,
+            Self::Ioc { .. } => gas.ioc,
+            Self::Cancel { .. } => gas.cancel,
+            Self::Replace { .. } => gas.replace,
         }
     }
 

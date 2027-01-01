@@ -138,7 +138,7 @@ Shutdown:
 | --- | --- | --- |
 | **The market moved first (`PostOnlyWouldCross`, `OrderNotLive`)** | Reject | Expected. The transaction succeeds and reports `LimitRejected`, so it is never treated as an unexpected revert |
 | **IOC limit already passed** | None | The executor checks the pool price first and reports a swap of zero, so the order ends `Expired`. An executor deployed without this check reverts, and the order is rejected as `Reverted` |
-| **Unexpected on-chain revert** | Reject | Reported as `RejectReason::Reverted` |
+| **Unexpected on-chain revert** | Reject | Reported as `RejectReason::Reverted`. The transaction is traced (`debug_traceTransaction`), which delays the reject by up to 2 s, to report `transaction reverted: out of gas`; without a trace, or for another cause, the reason is `transaction reverted` |
 | **A poll of the chain fails** | Retry | Tries again from the same block. 20 failures in a row stop the strategy, with the fatal sweep |
 | **Something else used the account's nonce, or the worker is unhealthy** | Fatal | Runs `sweep_after_fatal` + `v3CancelAll` and stops |
 
@@ -185,6 +185,7 @@ columns themselves.
 | `executor_address` | Yes | — | Pre-funded `MonteClmmExecutor` contract address |
 | `tick_size` | Yes | — | Strategy price step |
 | `range_tick_spacings` | No | `1` | Width of LP range orders in `tick_spacing` multiples |
+| `gas` | No | [Defaults](#gas) | Gas limits of the transactions, such as `{"place": 700000}` |
 | `pending_timeout_secs` | No | Transport default | Timeout waiting on unconfirmed sent txs |
 | `target_base_quantity` | Yes | — | Executor named-base balance held when flat |
 | `shutdown_grace_secs` | No | `30` | Seconds to wait for shutdown cancels |
@@ -206,6 +207,29 @@ chain's node address, which must be `https://`:
 
 Optional: [gas fee limits](../../operations/live-strategies.md#secrets).
 
+### Gas
+
+Every transaction is sent with a fixed gas limit, without asking the node for an
+estimate. One that needs more runs out of gas and fails: the order is rejected
+with `transaction reverted: out of gas`. Monad charges the whole gas limit, not
+the gas used, so a higher limit costs more there on every transaction.
+
+| `venue.gas` field | Default | Covers |
+| --- | --- | --- |
+| `place` | `650,000` | Placing one post-only order |
+| `replace` | `650,000` | Replacing one post-only order |
+| `cancel` | `400,000` | Canceling one order, or withdrawing one that has filled |
+| `ioc` | `600,000` | One IOC swap, across about 15 initialized ticks |
+| `cancel_all_base` | `200,000` | Fixed part of a cancel-all |
+| `cancel_all_per_order` | `200,000` | Added for each order the cancel-all burns |
+
+The defaults come from simulated transactions in December 2026. A post-only place needed up to 523k and a replace up to 602k on Monad,
+both on ticks where nobody has liquidity yet: the pool must then set up its
+storage for the tick, which makes the first order on a tick the dearest. The same
+place needed about 445k on Ethereum, Arbitrum, and Base with Uniswap v3. A swap
+needs about 28k more for each initialized tick it crosses, so raise `ioc` for
+large IOC orders.
+
 ## Implementation Notes
 
 | Component | Path / Value |
@@ -214,4 +238,4 @@ Optional: [gas fee limits](../../operations/live-strategies.md#secrets).
 | Shared CLMM core | `crates/venues/src/clmm/{math,abi,venue,live}.rs` |
 | UNIV3 adapter & runtime | `crates/venues/src/univ3/oe.rs`, `crates/runtime/src/univ3.rs` |
 | Simulator | `QueueModel::Clmm` in `crates/simulator/src/simulator/` |
-| Gas limits | Swap `350,000` · Place `450,000` · Cancel `400,000` · Replace `650,000` · CancelAll `200,000 + 300,000/order` |
+| Gas limits | Defaults in `ClmmGas` (`crates/venues/src/clmm/venue.rs`); see [Gas](#gas) |

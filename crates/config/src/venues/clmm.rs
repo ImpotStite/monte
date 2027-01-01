@@ -5,6 +5,41 @@ use crate::validation::{
 use monte_core::InstrumentId;
 use serde::Deserialize;
 
+/// `venue.gas`: gas limits of the venue's transactions, each defaulting to
+/// `monte_venues::clmm::venue::ClmmGas`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClmmGasConfig {
+    #[serde(default)]
+    pub place: Option<u64>,
+    #[serde(default)]
+    pub replace: Option<u64>,
+    #[serde(default)]
+    pub cancel: Option<u64>,
+    #[serde(default)]
+    pub ioc: Option<u64>,
+    #[serde(default)]
+    pub cancel_all_base: Option<u64>,
+    /// Added to `cancel_all_base` for each order the cancel-all burns.
+    #[serde(default)]
+    pub cancel_all_per_order: Option<u64>,
+}
+
+fn validate_clmm_gas(gas: Option<ClmmGasConfig>, errors: &mut Vec<ValidationError>) {
+    let gas = gas.unwrap_or_default();
+    validate_nonzero_options(
+        &[
+            (gas.place, "venue.gas.place"),
+            (gas.replace, "venue.gas.replace"),
+            (gas.cancel, "venue.gas.cancel"),
+            (gas.ioc, "venue.gas.ioc"),
+            (gas.cancel_all_base, "venue.gas.cancel_all_base"),
+            (gas.cancel_all_per_order, "venue.gas.cancel_all_per_order"),
+        ],
+        errors,
+    );
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Univ3VenueConfig {
@@ -27,6 +62,8 @@ pub struct Univ3VenueConfig {
     /// `tick_spacing` (defaults to `1`).
     #[serde(default)]
     pub range_tick_spacings: Option<u32>,
+    #[serde(default)]
+    pub gas: Option<ClmmGasConfig>,
     #[serde(default)]
     pub pending_timeout_secs: Option<u64>,
     #[serde(default)]
@@ -79,6 +116,8 @@ pub struct Univ4VenueConfig {
     /// `tick_spacing` (defaults to `1`).
     #[serde(default)]
     pub range_tick_spacings: Option<u32>,
+    #[serde(default)]
+    pub gas: Option<ClmmGasConfig>,
     #[serde(default)]
     pub pending_timeout_secs: Option<u64>,
     #[serde(default)]
@@ -197,6 +236,7 @@ pub(crate) fn validate_univ3_venue(venue: &Univ3VenueConfig, errors: &mut Vec<Va
             "must be positive",
         ));
     }
+    validate_clmm_gas(venue.gas, errors);
     validate_nonzero_options(
         &[
             (venue.pending_timeout_secs, "venue.pending_timeout_secs"),
@@ -278,6 +318,7 @@ pub(crate) fn validate_univ4_venue(venue: &Univ4VenueConfig, errors: &mut Vec<Va
             "must be positive",
         ));
     }
+    validate_clmm_gas(venue.gas, errors);
     validate_nonzero_options(
         &[
             (venue.pending_timeout_secs, "venue.pending_timeout_secs"),
@@ -310,6 +351,7 @@ mod tests {
             hooks: None,
             executor_address: Some("0x1111111111111111111111111111111111111111".to_owned()),
             range_tick_spacings: Some(2),
+            gas: None,
             pending_timeout_secs: None,
             shutdown_grace_secs: None,
             max_order_quantity: None,
@@ -339,6 +381,22 @@ mod tests {
     }
 
     #[test]
+    fn gas_limits_are_optional_named_and_positive() {
+        let mut venue = valid_v4();
+        venue.gas = Some(serde_json::from_str(r#"{"place": 700000}"#).unwrap());
+        assert_eq!(venue.gas.unwrap().place, Some(700_000));
+        assert_eq!(venue.gas.unwrap().replace, None);
+        let mut errors = Vec::new();
+        validate_univ4_venue(&venue, &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        venue.gas = Some(serde_json::from_str(r#"{"cancel_all_per_order": 0}"#).unwrap());
+        validate_univ4_venue(&venue, &mut errors);
+        assert_eq!(errors[0].path, "venue.gas.cancel_all_per_order");
+        assert!(serde_json::from_str::<ClmmGasConfig>(r#"{"swap": 1}"#).is_err());
+    }
+
+    #[test]
     fn resolves_and_validates_clmm_chain_id_and_univ3_factory() {
         let mut elysium_v4 = valid_v4();
         elysium_v4.instrument = Some(InstrumentId::from("UNIV4.99901.HYPEUSDC_3000"));
@@ -362,6 +420,7 @@ mod tests {
             pool_address: Some("0x6c9a33e3b592c0d65b3ba59355d5be0d38259285".to_owned()),
             executor_address: Some("0x1111111111111111111111111111111111111111".to_owned()),
             range_tick_spacings: Some(1),
+            gas: None,
             pending_timeout_secs: None,
             shutdown_grace_secs: None,
             max_order_quantity: None,
@@ -407,6 +466,7 @@ mod tests {
             pool_address: Some(ZERO_ADDRESS.to_owned()),
             executor_address: Some(ZERO_ADDRESS.to_owned()),
             range_tick_spacings: Some(1),
+            gas: None,
             pending_timeout_secs: None,
             shutdown_grace_secs: None,
             max_order_quantity: None,

@@ -22,6 +22,7 @@ pub(super) fn apply(
         _ => None,
     };
     if !receipt.success {
+        let reverted = || RejectReason::Reverted(format!("Crystal {}", receipt.revert_reason()));
         match (&pending, &replacement) {
             (_, Some(replacement)) if !state.orders[&replacement.parent].live => {
                 events.push(replacement.parent_gone(timestamp, tx));
@@ -432,8 +433,4 @@ fn rejected(
             transaction_hash,
         },
     }
-}
-
-fn reverted() -> RejectReason {
-    RejectReason::Reverted("Crystal transaction reverted".to_owned())
 }

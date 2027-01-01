@@ -42,9 +42,9 @@ pub use bybit::{
     BybitCategoryConfig, BybitNetworkConfig, BybitVenueConfig, DEFAULT_BYBIT_API_KEY_ENV,
     DEFAULT_BYBIT_API_SECRET_ENV,
 };
-pub use clmm::{Univ3VenueConfig, Univ4VenueConfig};
+pub use clmm::{ClmmGasConfig, Univ3VenueConfig, Univ4VenueConfig};
 pub use coinbase::{CoinbaseVenueConfig, DEFAULT_COINBASE_API_KEY_NAME_ENV};
-pub use crystal::{CrystalNetworkConfig, CrystalVenueConfig};
+pub use crystal::{CrystalGasConfig, CrystalNetworkConfig, CrystalVenueConfig};
 pub use extended::{DEFAULT_EXTENDED_API_KEY_ENV, ExtendedNetworkConfig, ExtendedVenueConfig};
 pub use hellotrade::{HelloTradeNetworkConfig, HelloTradeVenueConfig};
 pub use hyperliquid::{HyperliquidNetworkConfig, HyperliquidVenueConfig};

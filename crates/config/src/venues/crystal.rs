@@ -5,6 +5,21 @@ use crate::validation::{
 use monte_core::InstrumentId;
 use serde::Deserialize;
 
+/// `venue.gas`: gas limits of the venue's transactions, each defaulting to
+/// `monte_venues::crystal::CrystalGas`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrystalGasConfig {
+    #[serde(default)]
+    pub place: Option<u64>,
+    #[serde(default)]
+    pub replace: Option<u64>,
+    #[serde(default)]
+    pub cancel: Option<u64>,
+    #[serde(default)]
+    pub ioc: Option<u64>,
+}
+
 /// A Crystal market traded through Crystal's router. Market parameters (scale
 /// factor, tick, minimum size, token decimals) are read from chain at startup,
 /// so only what the chain cannot say is configured here.
@@ -30,6 +45,8 @@ pub struct CrystalVenueConfig {
     /// router approval (false). Required: the two need different funding.
     #[serde(default)]
     pub deposited_balances: Option<bool>,
+    #[serde(default)]
+    pub gas: Option<CrystalGasConfig>,
     /// How long a sent transaction may go unconfirmed before the venue stops.
     #[serde(default)]
     pub pending_timeout_secs: Option<u64>,
@@ -87,8 +104,13 @@ pub(crate) fn validate_crystal_venue(
             "required: true settles from Crystal deposits, false from the wallet",
         ));
     }
+    let gas = venue.gas.unwrap_or_default();
     validate_nonzero_options(
         &[
+            (gas.place, "venue.gas.place"),
+            (gas.replace, "venue.gas.replace"),
+            (gas.cancel, "venue.gas.cancel"),
+            (gas.ioc, "venue.gas.ioc"),
             (venue.pending_timeout_secs, "venue.pending_timeout_secs"),
             (venue.shutdown_grace_secs, "venue.shutdown_grace_secs"),
         ],

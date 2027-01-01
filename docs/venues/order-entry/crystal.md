@@ -156,6 +156,7 @@ columns themselves.
 | `target_base_quantity` | Yes | — | Base balance held when flat |
 | `router_address` | No | Crystal mainnet router | Optional contract override; required with `network` `"testnet"` |
 | `network` | No | `"mainnet"` | `"mainnet"` (Monad chain `143`) or `"testnet"` (chain `10143`); startup refuses an `RPC_URL` serving another chain |
+| `gas` | No | [Defaults](#gas) | Gas limits of the transactions, such as `{"ioc": 1200000}` |
 | `pending_timeout_secs` | No | `30` | Must exceed `22` (longest send duration) |
 | `shutdown_grace_secs` | No | `30` | Seconds to wait for shutdown cancels |
 | `private_key_env` | No | `STRATEGY_PRIVATE_KEY` | Env var holding the wallet key |
@@ -170,12 +171,31 @@ columns themselves.
 | `RPC_URL` | Required | `https://` Monad node address |
 | `MAX_FEE_PER_GAS_WEI`, `MAX_PRIORITY_FEE_PER_GAS_WEI` | Follow the network | [Gas fee limits](../../operations/live-strategies.md#secrets) |
 
+### Gas
+
+Every transaction is sent with a fixed gas limit. Monad charges the whole limit,
+not the gas used. A transaction that needs more fails, and its order is rejected
+with `Crystal transaction reverted: out of gas`. Naming that cause takes a trace
+(`debug_traceTransaction`), which delays the reject by up to 2 s; without one the reason is
+`Crystal transaction reverted`.
+
+| `venue.gas` field | Default | Covers |
+| --- | --- | --- |
+| `place` | `350,000` | Placing one post-only order |
+| `replace` | `350,000` | Replacing one order |
+| `cancel` | `250,000` | Canceling one order |
+| `ioc` | `900,000` | One IOC order, across about 15 price levels |
+
+The defaults come from simulated transactions in December 2026. An IOC needed
+365k to fill one price level and 620k for eight, about 36k a level, so raise
+`ioc` for large IOC orders.
+
 ## Implementation Notes
 
 | Component | Path / Value |
 | --- | --- |
 | Code | `crates/venues/src/crystal/` (`crystal-oe` thread); shared worker/sweep in `crates/venues/src/evm/live.rs` |
 | Send timing | One thread per transaction via `eth_sendRawTransactionSync` ([Sending](../../architecture/prod-strategy-architecture.md#sending), [Nonces](../../architecture/prod-strategy-architecture.md#nonces)); `send_start_ts` is the call start, and `send_done_ts` stays empty |
-| Gas limits (`abi.rs`) | Limit / replace `350,000` · Cancel `250,000` · IOC `600,000` |
+| Gas limits | Defaults in `CrystalGas` (`abi.rs`); see [Gas](#gas) |
 | Capabilities (`CRYSTAL`) | `client_order_ids: true` (`replaceOrder` keeps cloid), `modify: Supported` (`rejected_modify_keeps_parent: true`), `requires_post_only: true`, `min_notional_covers_ioc: false`, `fills_report_fees: true`, `cancel_all: false` |
 | Checked live | No funded order has been placed through the adapter yet |

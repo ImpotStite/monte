@@ -1,7 +1,7 @@
 mod reconcile;
 use super::{
-    ChainReceipt, ChainTransport, CrystalCall, CrystalEvent, CrystalMarketParams, Result, error,
-    invalid_order, not_live,
+    ChainReceipt, ChainTransport, CrystalCall, CrystalEvent, CrystalGas, CrystalMarketParams,
+    Result, error, invalid_order, not_live,
 };
 use monte_core::{InternalOrderId, OrderType, Side, TimeInForce, VenueOrderId};
 use monte_execution::{
@@ -55,6 +55,7 @@ pub struct CrystalExecutionVenue<T> {
     router: String,
     owner: String,
     deposited_balances: bool,
+    gas: CrystalGas,
     state: State,
     health: Option<ExecutionError>,
     /// Send times not yet taken, keyed by the order each action is for.
@@ -86,6 +87,7 @@ impl<T: ChainTransport> CrystalExecutionVenue<T> {
             router,
             owner,
             deposited_balances,
+            gas: CrystalGas::default(),
             state: State {
                 next_cloid: 1,
                 ..State::default()
@@ -94,6 +96,11 @@ impl<T: ChainTransport> CrystalExecutionVenue<T> {
             timings: Vec::new(),
             fatal_sweep: None,
         })
+    }
+
+    pub fn with_gas(mut self, gas: CrystalGas) -> Self {
+        self.gas = gas;
+        self
     }
 
     /// Cancel the account's resting orders with `sweep` after a fatal error.
@@ -249,7 +256,7 @@ impl<T: ChainTransport> CrystalExecutionVenue<T> {
         // check_health reports.
         let hash = self
             .transport
-            .send(data, call.gas_limit())
+            .send(data, call.gas_limit(&self.gas))
             .map_err(|error| error.rejecting_as(RejectReason::NotSent))?;
         if self.state.pending.insert(hash, (id, action)).is_some() {
             self.health = Some(error("duplicate Crystal transaction hash"));

@@ -6,7 +6,7 @@ use super::abi::{
     ClmmTarget, LIMIT_CANCELED_SIG, LIMIT_PLACED_SIG, LIMIT_REPLACED_SIG, SWAP_EXECUTED_SIG,
     V3_POOL_SWAP_SIG,
 };
-use super::venue::{ClmmExecutionVenue, ClmmPoolParams};
+use super::venue::{ClmmExecutionVenue, ClmmGas, ClmmPoolParams};
 use crate::evm::abi::{Word, event_topic_hex, int_word, uint_word};
 use crate::evm::hex::{address_hex, hex_data};
 use crate::evm::transport::{ChainLog, ChainReceipt, ChainTransport};
@@ -178,6 +178,7 @@ fn ioc_swap_fills_and_reports_pre_fee_price_and_positive_fee() {
         transaction_hash: tx_hash.clone(),
         timestamp: 2_000,
         success: true,
+        out_of_gas: false,
         logs: vec![
             ChainLog {
                 address: address_hex(&POOL_MANAGER),
@@ -262,6 +263,7 @@ fn ioc_swap_whose_limit_had_passed_expires() {
             transaction_hash,
             timestamp: 2_000,
             success: true,
+            out_of_gas: false,
             logs: vec![ChainLog {
                 address: address_hex(&EXECUTOR),
                 topics: vec![
@@ -323,6 +325,7 @@ fn settle_ioc(
         transaction_hash,
         timestamp: 2_000,
         success: true,
+        out_of_gas: false,
         logs: vec![ChainLog {
             address: address_hex(&EXECUTOR),
             topics: vec![
@@ -440,6 +443,7 @@ fn v4_swap(venue: &mut ClmmExecutionVenue<FakeTransport>, tx: &str, timestamp: u
         transaction_hash: tx.to_owned(),
         timestamp,
         success: true,
+        out_of_gas: false,
         logs: vec![ChainLog {
             address: address_hex(&POOL_MANAGER),
             topics: vec![event_topic_hex(super::abi::V4_POOL_SWAP_SIG), pool],
@@ -470,6 +474,7 @@ fn limit_receipt(
         transaction_hash,
         timestamp,
         success: true,
+        out_of_gas: false,
         logs: vec![ChainLog {
             address: address_hex(&EXECUTOR),
             topics: vec![event_topic_hex(signature), pool, topic_u64(cloid)],
@@ -566,6 +571,7 @@ fn limit_order_auto_burns_when_pool_swap_crosses_far_edge_and_credits_rebate() {
         transaction_hash: "0xother".to_owned(),
         timestamp: 3_000,
         success: true,
+        out_of_gas: false,
         logs: vec![ChainLog {
             address: address_hex(&POOL),
             topics: vec![event_topic_hex(V3_POOL_SWAP_SIG)],
@@ -688,6 +694,7 @@ fn cancel_after_reverted_replace(base_remaining: u128, quote_received: u128) -> 
         transaction_hash: replace_tx,
         timestamp: 4_000,
         success: false,
+        out_of_gas: false,
         logs: vec![],
     });
     limit_canceled(
@@ -744,6 +751,7 @@ fn atomic_replace_accepts_the_child() {
         transaction_hash: rep_tx,
         timestamp: 4_000,
         success: true,
+        out_of_gas: false,
         logs: vec![ChainLog {
             address: address_hex(&EXECUTOR),
             topics: vec![
@@ -821,6 +829,7 @@ fn limit_rejected_post_only_would_cross_maps_to_expected_reject() {
         transaction_hash: tx_hash,
         timestamp: 2_000,
         success: true,
+        out_of_gas: false,
         logs: vec![ChainLog {
             address: address_hex(&EXECUTOR),
             topics: vec![
@@ -910,6 +919,7 @@ fn missing_expected_log_on_confirmed_receipt_latches_unhealthy() {
         transaction_hash: tx_hash,
         timestamp: 2_000,
         success: true,
+        out_of_gas: false,
         logs: vec![],
     });
 
@@ -951,6 +961,7 @@ fn inverted_v4_ioc_buy_and_sell_swaps_encode_and_reconcile_in_named_base() {
         transaction_hash: buy_tx,
         timestamp: 2_000,
         success: true,
+        out_of_gas: false,
         logs: vec![ChainLog {
             address: address_hex(&EXECUTOR),
             topics: vec![
@@ -1015,6 +1026,7 @@ fn inverted_v4_ioc_buy_and_sell_swaps_encode_and_reconcile_in_named_base() {
         transaction_hash: sell_tx,
         timestamp: 3_000,
         success: true,
+        out_of_gas: false,
         logs: vec![ChainLog {
             address: address_hex(&EXECUTOR),
             topics: vec![
@@ -1106,6 +1118,7 @@ fn v4_protocol_fee_changes_fill_accounting_but_never_the_limit() {
             transaction_hash: buy_tx,
             timestamp: 2_000,
             success: true,
+            out_of_gas: false,
             logs: vec![ChainLog {
                 address: address_hex(&EXECUTOR),
                 topics: vec![
@@ -1386,6 +1399,7 @@ fn inverted_v4_replace_and_sell_auto_burn_respect_boundaries() {
         transaction_hash: rep_tx,
         timestamp: 3_000,
         success: true,
+        out_of_gas: false,
         logs: vec![ChainLog {
             address: address_hex(&EXECUTOR),
             topics: vec![
@@ -1522,6 +1536,7 @@ fn inverted_v3_ioc_swaps_and_limit_auto_burn_settle_in_named_base() {
         transaction_hash: buy_tx,
         timestamp: 2_000,
         success: true,
+        out_of_gas: false,
         logs: vec![ChainLog {
             address: address_hex(&EXECUTOR),
             topics: vec![
@@ -1585,6 +1600,7 @@ fn inverted_v3_ioc_swaps_and_limit_auto_burn_settle_in_named_base() {
         transaction_hash: sell_tx,
         timestamp: 3_000,
         success: true,
+        out_of_gas: false,
         logs: vec![ChainLog {
             address: address_hex(&EXECUTOR),
             topics: vec![
@@ -1662,6 +1678,7 @@ fn inverted_v3_ioc_swaps_and_limit_auto_burn_settle_in_named_base() {
         transaction_hash: "0xv3-below-upper".to_owned(),
         timestamp: 4_500,
         success: true,
+        out_of_gas: false,
         logs: vec![ChainLog {
             address: address_hex(&POOL),
             topics: vec![event_topic_hex(V3_POOL_SWAP_SIG)],
@@ -1687,6 +1704,7 @@ fn inverted_v3_ioc_swaps_and_limit_auto_burn_settle_in_named_base() {
         transaction_hash: "0xv3-at-upper".to_owned(),
         timestamp: 5_000,
         success: true,
+        out_of_gas: false,
         logs: vec![ChainLog {
             address: address_hex(&POOL),
             topics: vec![event_topic_hex(V3_POOL_SWAP_SIG)],
@@ -1770,6 +1788,63 @@ fn duplicate_cancel_while_place_is_pending_is_rejected() {
     assert_eq!(venue.transport().sent.len(), 2);
 }
 
+/// Each call is sent with its own limit from `ClmmGas`, and a cancel-all has
+/// room for every order the executor rests, not only those asked for.
+#[test]
+fn each_call_is_sent_with_its_configured_gas_limit() {
+    let params = v3_params();
+    let instrument = params.instrument.clone();
+    let gas = ClmmGas {
+        place: 1,
+        replace: 2,
+        cancel: 3,
+        ioc: 4,
+        cancel_all_base: 100,
+        cancel_all_per_order: 10,
+    };
+    let mut venue = ClmmExecutionVenue::new(FakeTransport::default(), params)
+        .unwrap()
+        .with_gas(gas);
+    let submit = |venue: &mut ClmmExecutionVenue<FakeTransport>, id: &str, tif, post_only| {
+        venue
+            .submit(submit_req(
+                &instrument,
+                id,
+                Side::Buy,
+                tif,
+                0.025,
+                10.0,
+                post_only,
+            ))
+            .unwrap();
+    };
+    let cancel = |id: &str| CancelOrderRequest {
+        timestamp: 2_000,
+        internal_order_id: InternalOrderId::from(id),
+        venue_order_id: None,
+        actor_id: ActorId::from("actor"),
+        instrument: instrument.clone(),
+        side: Side::Buy,
+    };
+    submit(&mut venue, "ioc", TimeInForce::Ioc, false);
+    submit(&mut venue, "a", TimeInForce::Gtc, true);
+    submit(&mut venue, "b", TimeInForce::Gtc, true);
+    submit(&mut venue, "c", TimeInForce::Gtc, true);
+    venue.cancel(cancel("a")).unwrap();
+    venue.cancel_all(vec![cancel("b")]).unwrap();
+    let sent: Vec<u64> = venue
+        .transport()
+        .sent
+        .iter()
+        .map(|(_, _, gas)| *gas)
+        .collect();
+    assert_eq!(sent, [4, 1, 1, 1, 3, 130]);
+
+    let defaults = ClmmGas::default();
+    assert_eq!(defaults.cancel_all(1), 400_000);
+    assert_eq!(defaults.cancel_all(12), 2_600_000);
+}
+
 #[test]
 fn reverted_actions_emit_expected_rejections_and_clear_auto_burn() {
     let params = v3_params();
@@ -1793,6 +1868,7 @@ fn reverted_actions_emit_expected_rejections_and_clear_auto_burn() {
         transaction_hash: swap_tx,
         timestamp: 1_100,
         success: false,
+        out_of_gas: false,
         logs: vec![],
     });
     let events = venue.poll();
@@ -1822,6 +1898,7 @@ fn reverted_actions_emit_expected_rejections_and_clear_auto_burn() {
         transaction_hash: place_rev_tx,
         timestamp: 1_200,
         success: false,
+        out_of_gas: true,
         logs: vec![],
     });
     let events = venue.poll();
@@ -1829,9 +1906,10 @@ fn reverted_actions_emit_expected_rejections_and_clear_auto_burn() {
         events.as_slice(),
         [OrderEvent::Rejected {
             internal_order_id,
-            reason: RejectReason::Reverted(_),
+            reason: RejectReason::Reverted(reason),
             ..
         }] if internal_order_id.as_str() == "place-rev"
+            && reason == "transaction reverted: out of gas"
     ));
 
     // 3. Place live limit order (cloid 3), then revert CancelLimit, auto-burn,
@@ -1874,6 +1952,7 @@ fn reverted_actions_emit_expected_rejections_and_clear_auto_burn() {
         transaction_hash: cancel_rev_tx,
         timestamp: 1_500,
         success: false,
+        out_of_gas: false,
         logs: vec![],
     });
     let events = venue.poll();
@@ -1891,6 +1970,7 @@ fn reverted_actions_emit_expected_rejections_and_clear_auto_burn() {
         transaction_hash: "0xswap-cross".to_owned(),
         timestamp: 1_600,
         success: true,
+        out_of_gas: false,
         logs: vec![ChainLog {
             address: address_hex(&POOL),
             topics: vec![event_topic_hex(V3_POOL_SWAP_SIG)],
@@ -1911,6 +1991,7 @@ fn reverted_actions_emit_expected_rejections_and_clear_auto_burn() {
         transaction_hash: auto_burn_tx,
         timestamp: 1_700,
         success: false,
+        out_of_gas: false,
         logs: vec![],
     });
     assert!(venue.poll().is_empty());
@@ -1935,6 +2016,7 @@ fn reverted_actions_emit_expected_rejections_and_clear_auto_burn() {
         transaction_hash: rep_rev_tx,
         timestamp: 1_800,
         success: false,
+        out_of_gas: false,
         logs: vec![],
     });
     let events = venue.poll();
@@ -1961,6 +2043,7 @@ fn reverted_actions_emit_expected_rejections_and_clear_auto_burn() {
         transaction_hash: cancel_all_rev_tx,
         timestamp: 1_900,
         success: false,
+        out_of_gas: false,
         logs: vec![],
     });
     let events = venue.poll();
@@ -1997,6 +2080,7 @@ fn reverted_actions_emit_expected_rejections_and_clear_auto_burn() {
         transaction_hash: rep_gone_tx,
         timestamp: 2_100,
         success: false,
+        out_of_gas: false,
         logs: vec![],
     });
     let events = venue.poll();
@@ -2072,6 +2156,7 @@ fn replace_limit_rejected_distinguishes_order_not_live_from_post_only_cross() {
         transaction_hash: rep_cross_tx,
         timestamp: 2_100,
         success: true,
+        out_of_gas: false,
         logs: vec![ChainLog {
             address: address_hex(&EXECUTOR),
             topics: vec![
@@ -2123,6 +2208,7 @@ fn replace_limit_rejected_distinguishes_order_not_live_from_post_only_cross() {
         transaction_hash: rep_not_live_tx,
         timestamp: 2_200,
         success: true,
+        out_of_gas: false,
         logs: vec![ChainLog {
             address: address_hex(&EXECUTOR),
             topics: vec![
@@ -2171,6 +2257,7 @@ fn reconcile_filters_by_cloid_guards_zero_base_swap_and_computes_straight_fee0_r
         transaction_hash: swap_tx,
         timestamp: 1_000,
         success: true,
+        out_of_gas: false,
         logs: vec![
             ChainLog {
                 address: address_hex(&EXECUTOR),
@@ -2229,6 +2316,7 @@ fn reconcile_filters_by_cloid_guards_zero_base_swap_and_computes_straight_fee0_r
         transaction_hash: place_tx,
         timestamp: 2_000,
         success: true,
+        out_of_gas: false,
         logs: vec![
             // Foreign cloid LimitRejected must NOT reject cloid 2.
             ChainLog {
@@ -2300,6 +2388,7 @@ fn reconcile_filters_by_cloid_guards_zero_base_swap_and_computes_straight_fee0_r
         transaction_hash: cancel_tx,
         timestamp: 4_000,
         success: true,
+        out_of_gas: false,
         logs: vec![
             // Foreign cloid LimitCanceled must be ignored.
             ChainLog {
@@ -2367,6 +2456,7 @@ fn reconcile_filters_by_cloid_guards_zero_base_swap_and_computes_straight_fee0_r
         transaction_hash: p_tx,
         timestamp: 5_000,
         success: true,
+        out_of_gas: false,
         logs: vec![ChainLog {
             address: address_hex(&EXECUTOR),
             topics: vec![
@@ -2412,6 +2502,7 @@ fn reconcile_filters_by_cloid_guards_zero_base_swap_and_computes_straight_fee0_r
         transaction_hash: r_tx,
         timestamp: 5_200,
         success: true,
+        out_of_gas: false,
         logs: vec![
             // Wrong new_cloid (1 -> 99) and wrong old_cloid (99 -> 2).
             ChainLog {
@@ -2563,6 +2654,7 @@ fn sell_rejects_zero_net_input_and_stops_on_unexpected_debits() {
             transaction_hash,
             timestamp: 2_000,
             success: true,
+            out_of_gas: false,
             logs: vec![ChainLog {
                 address: address_hex(&EXECUTOR),
                 topics: vec![event_topic_hex(SWAP_EXECUTED_SIG), pool, topic_u64(1)],
@@ -2611,6 +2703,7 @@ fn a_failed_receipt_keeps_the_other_fills_in_its_poll_and_sends_nothing_more() {
             transaction_hash,
             timestamp: 3_000,
             success: true,
+            out_of_gas: false,
             logs: vec![ChainLog {
                 address: address_hex(&EXECUTOR),
                 topics: vec![
@@ -2683,6 +2776,7 @@ fn a_dust_fill_at_its_limit_reports_the_limit_and_keeps_the_cash() {
             transaction_hash,
             timestamp: 2_000,
             success: true,
+            out_of_gas: false,
             logs: vec![ChainLog {
                 address: address_hex(&EXECUTOR),
                 topics: vec![event_topic_hex(SWAP_EXECUTED_SIG), pool, topic_u64(1)],
