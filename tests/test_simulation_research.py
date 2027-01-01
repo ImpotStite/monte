@@ -111,7 +111,8 @@ class SimulationResearchTests(unittest.TestCase):
 
         batch = StrategySimulationBatch([
             SimulationCase("A", strategy, SimulationOutput(self.root / "a")),
-            SimulationCase("B", strategy, SimulationOutput(self.root / "b"), starting_positions={MARKET: 1}),
+            SimulationCase("B", strategy, SimulationOutput(self.root / "b"), starting_positions={MARKET: 1},
+                           target_base_quantities={MARKET: 5}),
         ], **options)
         report = SimulationResearch(self.root / "batch", "Question", "Trial 2", baseline="B")
         summary = {"strategies": {"A": CASE, "B": CASE}}
@@ -121,5 +122,5 @@ class SimulationResearchTests(unittest.TestCase):
         self.assertEqual(notes["baseline"], "B")
         spec = json.loads((report.directory / "simulation.json").read_bytes())
         self.assertEqual(spec["strategy_cases"], [
-            {"name": "A"}, {"name": "B", "starting_positions": {MARKET: 1}},
+            {"name": "A"}, {"name": "B", "starting_positions": {MARKET: 1}, "target_base_quantities": {MARKET: 5}},
         ])

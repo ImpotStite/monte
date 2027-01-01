@@ -426,7 +426,7 @@ mixed.
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `strategy_path` | yes, unless a batch | The strategy config file. A Strategy can't be written inline. |
-| `strategy_cases` | yes for a batch | Cases, each with `strategy_path`, `output`, an optional `name` (default `strategy_<n>`), optional `starting_positions` that replace the ones below for that case, and optional `simulators` (covering the exact same instruments as the top-level `simulator`/`simulators`) that replace the simulator settings for that case. |
+| `strategy_cases` | yes for a batch | Cases, each with `strategy_path`, `output`, an optional `name` (default `strategy_<n>`), optional `starting_positions` and `target_base_quantities` that replace the ones below for that case, and optional `simulators` (covering the exact same instruments as the top-level `simulator`/`simulators`) that replace the simulator settings for that case. |
 | `market_data_root` | yes | The directory holding recorded market data. |
 | `instruments` | yes | The instruments to replay, at least one: those traded and those Signals read. |
 | `start_ns` | yes | When trading starts. |
@@ -436,6 +436,7 @@ mixed.
 | `simulators` | one of `simulator`, `simulators` | A list of them, one per traded instrument. |
 | `output` | no | Which result files to write. See [Outputs](#outputs). |
 | `starting_positions` | no | Map of instrument to position, in base units, that every case starts with, such as `{"KURU2.MONUSDC": -50000}`. Default: zero. |
+| `target_base_quantities` | no | Map of simulated spot or outcome instrument, or Pendle `PT` or `YT`, to the base balance it holds when flat, like a live venue's `target_base_quantity`. Positions count from it. See [Keeping a stock of tokens](../concepts/strategies/README.md#keeping-a-stock-of-tokens). Default: zero. |
 | `default_tick_size` | yes | Positive fallback price step for simulated instruments with neither `tick_sizes` nor a recorded tick for the replay window (emits a warning). |
 | `tick_sizes` | no | Map of instrument to price step. Must be a positive whole multiple of every recorded tick in `[start_ns, end_ns]`; when omitted, uses the recorded tick if available, else `default_tick_size` with a warning. See [Tick sizes](#tick-sizes). |
 | `size_steps` | no | Map of instrument to quantity step. An Actor's orders that reduce a position are rounded to it. Default: [from the recording](#order-rules-from-the-recording). |

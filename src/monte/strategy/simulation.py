@@ -231,6 +231,8 @@ class SimulationCase:
     starting_positions: Mapping[str, int | float] | None = None
     #: Replaces the batch's ``simulator`` for this case.
     simulator: SimulatorConfigInput | None = None
+    #: Replaces the batch's ``target_base_quantities`` for this case.
+    target_base_quantities: Mapping[str, int | float] | None = None
 
     @property
     def strategy_json_path(self) -> Path:
@@ -244,6 +246,8 @@ class SimulationCase:
         }
         if self.starting_positions is not None:
             payload["starting_positions"] = dict(self.starting_positions)
+        if self.target_base_quantities is not None:
+            payload["target_base_quantities"] = dict(self.target_base_quantities)
         if self.simulator is not None:
             if isinstance(self.simulator, SimulatorConfig):
                 payload["simulators"] = [self.simulator.to_dict()]
@@ -308,6 +312,11 @@ class StrategySimulationBatch:
     #: Where the run starts, per instrument; unlisted instruments start flat.
     #: Simulation-only: a live run starts from the account.
     starting_positions: Mapping[str, int | float] = field(default_factory=dict)
+    #: The base balance a simulated spot or outcome instrument holds when flat,
+    #: like ``target_base_quantity`` live: ``{"PENDLELOB.143.YT_...": 10_000}``.
+    #: Positions count from it, so a Quoter keeps this stock instead of selling
+    #: it, and ``pnl`` is the gain over holding it.
+    target_base_quantities: Mapping[str, int | float] = field(default_factory=dict)
     config_json: Path | None = None
     include_funding: bool = False
     funding_root: Path | None = None
@@ -394,6 +403,8 @@ class StrategySimulationBatch:
             }
         if self.starting_positions:
             payload["starting_positions"] = dict(self.starting_positions)
+        if self.target_base_quantities:
+            payload["target_base_quantities"] = dict(self.target_base_quantities)
         return canonicalize_payload(payload)
 
     def to_json(self, *, indent: int | None = 2) -> str:
@@ -508,6 +519,11 @@ class StrategySimulation:
     #: Where the run starts, per instrument; unlisted instruments start flat.
     #: Simulation-only: a live run starts from the account.
     starting_positions: Mapping[str, int | float] = field(default_factory=dict)
+    #: The base balance a simulated spot or outcome instrument holds when flat,
+    #: like ``target_base_quantity`` live: ``{"PENDLELOB.143.YT_...": 10_000}``.
+    #: Positions count from it, so a Quoter keeps this stock instead of selling
+    #: it, and ``pnl`` is the gain over holding it.
+    target_base_quantities: Mapping[str, int | float] = field(default_factory=dict)
     strategy_json: Path | None = None
     include_funding: bool = False
     funding_root: Path | None = None
@@ -595,6 +611,8 @@ class StrategySimulation:
             }
         if self.starting_positions:
             payload["starting_positions"] = dict(self.starting_positions)
+        if self.target_base_quantities:
+            payload["target_base_quantities"] = dict(self.target_base_quantities)
         return canonicalize_payload(payload)
 
     def to_json(self, *, indent: int | None = 2) -> str:

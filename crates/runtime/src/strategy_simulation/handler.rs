@@ -51,6 +51,7 @@ fn update_last_marks(
 pub(crate) struct SimulationReplayHandler {
     pub(crate) runner: SimulationRunner,
     pub(crate) settlements: Schedule,
+    pub(crate) target_base_quantities: BTreeMap<InstrumentId, f64>,
     pub(crate) markouts: Option<FillMarkouts>,
     pub(crate) start_ns: Timestamp,
     pub(crate) submitted_orders: usize,
@@ -87,6 +88,7 @@ impl SimulationReplayHandler {
         Self {
             runner,
             settlements: Schedule::new(),
+            target_base_quantities: BTreeMap::new(),
             markouts,
             start_ns,
             submitted_orders: 0,
@@ -296,7 +298,8 @@ impl SimulationReplayHandler {
             let marks = engine
                 .market_data
                 .signal_snapshots_for(engine.pnl_mark_signals.values());
-            settle(engine, &self.runner.venue, &rows, &marks)?;
+            let targets = &self.target_base_quantities;
+            settle(engine, &self.runner.venue, targets, &rows, &marks)?;
             trigger(&rows)
         } else if released {
             ActionTriggerType::FeedHoldReleased
@@ -537,6 +540,7 @@ pub(crate) struct SimulationStrategyCase {
     pub(crate) name: String,
     pub(crate) runner: SimulationRunner,
     pub(crate) markouts: Option<FillMarkouts>,
+    pub(crate) target_base_quantities: BTreeMap<InstrumentId, f64>,
     pub(crate) submitted_orders: usize,
     pub(crate) cancel_requests: usize,
     pub(crate) cancelled_orders: usize,
@@ -564,6 +568,7 @@ impl SimulationStrategyCase {
             name,
             runner,
             markouts,
+            target_base_quantities: BTreeMap::new(),
             submitted_orders: 0,
             cancel_requests: 0,
             cancelled_orders: 0,
@@ -1249,7 +1254,14 @@ impl CaseGroup {
             let marks = self.fair_value_snapshots(shared);
             for case in &mut self.cases {
                 let marks = case.seen(&self.deferred, &marks);
-                settle(&mut case.runner.engine, &case.runner.venue, rows, marks)?;
+                let targets = &case.target_base_quantities;
+                settle(
+                    &mut case.runner.engine,
+                    &case.runner.venue,
+                    targets,
+                    rows,
+                    marks,
+                )?;
             }
         }
         self.valuation_batch.capture(&shared.market_data);

@@ -130,7 +130,7 @@ fn run_single_simulation(
         .filter(|&instrument| engine.market_data.feeds.contains_key(instrument))
         .cloned()
         .collect();
-    post_trade_sink.holder_rewards = HolderRewards::new(spec, &case.starting_positions)?;
+    post_trade_sink.holder_rewards = HolderRewards::new(spec, case)?;
     let runner = StrategyRunner::new(engine, simulator, post_trade_sink);
     let replay =
         replay_for_instruments(spec, &instruments, init_ns, replay_end_ns(spec, &timelines))?;
@@ -150,6 +150,7 @@ fn run_single_simulation(
     handler.pnl_periods = spec.pnl_periods.clone();
     handler.feed_silence = replay_feed_silence(spec)?;
     handler.settlements = spec.settlements.clone();
+    handler.target_base_quantities = case.target_base_quantities.clone();
     let run_summary = if timelines.only_receive_time_without_lookahead() {
         #[cfg(feature = "profiling")]
         let replay_load_start = profile_start(profile.enabled());
@@ -443,10 +444,11 @@ fn run_multi_simulation(
             event_groups.copies[group].clone(),
         )
         .with_context(|| format!("failed to open post-trade CSV logs for {}", case.name))?;
-        post_trade_sink.holder_rewards = HolderRewards::new(spec, &case.starting_positions)?;
+        post_trade_sink.holder_rewards = HolderRewards::new(spec, case)?;
         let runner = StrategyRunner::new(engine, simulator, post_trade_sink);
         let mut replayed = SimulationStrategyCase::new(case.name.clone(), runner, markouts);
         replayed.pnl_periods = spec.pnl_periods.clone();
+        replayed.target_base_quantities = case.target_base_quantities.clone();
         groups[group].1.push(replayed);
     }
     market_data.set_max_book_depth_bps(
@@ -1415,6 +1417,7 @@ mod tests {
             strategy,
             output: OutputSpec::default(),
             starting_positions: BTreeMap::new(),
+            target_base_quantities: BTreeMap::new(),
             simulators: Vec::new(),
             fees: BTreeMap::new(),
         }

@@ -4642,6 +4642,118 @@ class StrategySimulationTests(unittest.TestCase):
             ):
                 unrecorded.run(self.REPO_ROOT, cargo=cargo or "cargo")
 
+    def test_a_quoter_keeps_its_target_base_quantity(self) -> None:
+        """A stock held when flat changes no order and no PnL. Only the rewards
+        given up by selling out of it, or earned above it, are counted."""
+        cargo = shutil.which("cargo")
+        if cargo is None and not os.environ.get("MONTE_STRATEGY_SIMULATION_BINARY"):
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        yt = "PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15C"
+        mid = Midpoint(yt)
+        actor: dict[str, object] = dict(
+            valuation=mid, instrument=yt, quantity=100.0, iterations_max=5,
+            baseline_edge_bps=1.0, prop_skew_entry=0, prop_skew_exit=1500.0,
+        )
+        strategy = Strategy(
+            actors=[
+                Quoter(
+                    **{**actor, "prop_skew_exit": 0}, iterations_widen=5, prop_maintain=0.5,
+                    price_change_mode="cancel_and_submit", post_only=True,
+                ),
+                Aggressor(**actor),
+            ],
+            pnl_mark_signal=mid,
+            pnl_monitor_params={
+                "drawdown_reduce": 500,
+                "drawdown_shutdown": 1000,
+                "pnl_mark_resume_delay_seconds": 0,
+            },
+            max_short_position=1000.0,
+        )
+        start_ns, end_ns = 1_797_428_031_000_000_000, 1_797_428_313_000_000_000
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def output(name: str) -> SimulationOutput:
+                return SimulationOutput(root / name, SIMULATION_CSVS)
+
+            # Starting 500 below the stock makes the strategy trade while short.
+            single = StrategySimulation(
+                strategy=strategy,
+                market_data_root=self.FIXTURES / "market_data",
+                init_ns=1_797_428_020_000_000_000,
+                start_ns=start_ns,
+                end_ns=end_ns,
+                output=output("single"),
+                simulator=SimulatorConfig(yt, receive_latency(10)),
+                instruments=[yt],
+                tick_sizes={yt: 1e-6},
+                fees_bps={yt: {"taker_per_year": 14.414}},
+                starting_positions={yt: -500.0},
+                target_base_quantities={yt: 10_000},
+                holder_rewards={yt: [{"apr": 0.5}]},
+            )
+            alone = single.run(self.REPO_ROOT, cargo=cargo or "cargo").summary
+            batch = StrategySimulationBatch(
+                cases=[
+                    SimulationCase("stock", strategy, output("stock")),
+                    SimulationCase("none", strategy, output("none"), target_base_quantities={}),
+                ],
+                market_data_root=single.market_data_root,
+                init_ns=single.init_ns,
+                start_ns=start_ns,
+                end_ns=end_ns,
+                simulator=single.simulator,
+                instruments=single.instruments,
+                tick_sizes=single.tick_sizes,
+                fees_bps=single.fees_bps,
+                starting_positions=single.starting_positions,
+                target_base_quantities=single.target_base_quantities,
+                holder_rewards=single.holder_rewards,
+            )
+            cases = batch.run(self.REPO_ROOT, cargo=cargo or "cargo").summary["strategies"]
+            self.assertEqual(cases["stock"], alone)
+
+            none = dict(cases["none"])
+            rewards = alone.pop("holder_rewards_quote")
+            none_rewards = none.pop("holder_rewards_quote")
+            self.assertEqual(alone, none)
+            for name in ("actions.csv", "responses.csv", "fills.csv", "states.csv"):
+                text = (root / "stock" / name).read_text()
+                self.assertEqual(text, (root / "none" / name).read_text(), name)
+
+            with (root / "stock" / "fills.csv").open() as handle:
+                fills = list(csv.DictReader(handle))
+            self.assertGreater(len(fills), 0)
+            position, since, expected, longs = -500.0, start_ns, 0.0, 0.0
+            held = [
+                (int(f["timestamp"]), float(f["quantity"]) * (1 if f["side"] == "buy" else -1))
+                for f in fills
+            ]
+            for at, change in [*held, (end_ns, 0.0)]:
+                rate = 0.5 * (at - since) / (365 * 86_400e9)
+                expected += position * rate
+                longs += max(position, 0.0) * rate
+                position, since = position + change, at
+            self.assertLess(expected, 0.0)
+            self.assertAlmostEqual(rewards, expected, places=12)
+            self.assertAlmostEqual(none_rewards, longs, places=12)
+
+            for targets, error in (
+                ({yt: -1}, "must be finite and not negative"),
+                ({"KURU2.MONUSDC": 1}, "is not simulated"),
+            ):
+                wrong = replace(single, target_base_quantities=targets)
+                with self.assertRaisesRegex(RuntimeError, error):
+                    wrong.run(self.REPO_ROOT, cargo=cargo or "cargo")
+            perp = replace(
+                self._simulation(output("perp")),
+                simulator=SimulatorConfig("LIGHTER.BTCUSDCP", receive_latency(0)),
+                target_base_quantities={"LIGHTER.BTCUSDCP": 1},
+            )
+            with self.assertRaisesRegex(RuntimeError, "holds no base balance"):
+                perp.run(self.REPO_ROOT, cargo=cargo or "cargo")
+
 
 if __name__ == "__main__":
     unittest.main()

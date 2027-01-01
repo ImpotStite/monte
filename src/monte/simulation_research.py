@@ -16,7 +16,7 @@ _PHASES = ("training", "validation", "out_of_sample", "unspecified")
 _SETTINGS = (
     "start_ns", "end_ns", "init_ns", "instruments", "default_tick_size",
     "tick_sizes", "size_steps", "min_order_notionals", "fees_bps", "gas",
-    "simulator", "simulators", "starting_positions", "include_funding",
+    "simulator", "simulators", "starting_positions", "target_base_quantities", "include_funding",
     "include_yield", "yield_fee_rate", "ignore_drawdown_limits",
 )
 
@@ -137,7 +137,7 @@ class SimulationResearch:
             review["funding_digest"] = sha256(str(spec["funding_root"]).encode()).hexdigest()
         if rows:
             review["strategy_cases"] = [
-                {"name": name, **{key: row[key] for key in ("starting_positions", "simulators")
+                {"name": name, **{key: row[key] for key in ("starting_positions", "target_base_quantities", "simulators")
                                   if row.get(key) is not None}}
                 for name, row in zip(names, rows)
             ]

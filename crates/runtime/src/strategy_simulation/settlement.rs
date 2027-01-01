@@ -117,6 +117,7 @@ pub(super) fn trigger(rows: &[(InstrumentId, Settlement)]) -> ActionTriggerType 
 pub(super) fn settle(
     engine: &mut monte_strategy::StrategyEngine,
     venue: &monte_simulator::MultiInstrumentOrderBookExchangeSimulator,
+    target_base_quantities: &BTreeMap<InstrumentId, f64>,
     rows: &[(InstrumentId, Settlement)],
     marks: &BTreeMap<SignalId, SignalSnapshot>,
 ) -> Result<()> {
@@ -146,8 +147,11 @@ pub(super) fn settle(
             }
             // Shorting YT is holding PT funded by borrowed SY, which costs the
             // whole interest: Pendle's fee comes out of the holder's share.
+            // Selling out of the target quantity only gives up that share.
             Settlement::Yield { gross, net } => {
-                yield_quote += position * if position > 0.0 { net } else { gross };
+                let interest = |held: f64| held * if held > 0.0 { net } else { gross };
+                let target = target_base_quantities.get(id).copied().unwrap_or(0.0);
+                yield_quote += interest(target + position) - interest(target);
             }
             Settlement::Redemption { price } => {
                 engine.redemption_prices.insert(id.clone(), *price);
@@ -194,16 +198,18 @@ mod tests {
         hold_marking(
             name,
             cases,
+            0.0,
             rows,
             &[(PT, "Midpoint:pt"), (YT, "Midpoint:yt")],
         )
     }
 
     /// [`hold`], with positions only on the instruments of `marked`, each
-    /// marked to the signal beside it.
+    /// marked to the signal beside it, and `target` YT held when flat.
     fn hold_marking(
         name: &str,
         cases: &[(f64, f64)],
+        target: f64,
         rows: &[(Timestamp, &str, Settlement)],
         marked: &[(&str, &str)],
     ) -> Vec<SimulationSummary> {
@@ -254,6 +260,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         // The index did not move in this recording.
         assert!(spec.settlements.is_empty());
+        for case in &mut spec.strategy_cases {
+            case.target_base_quantities.insert(YT.into(), target);
+        }
         for (at, id, row) in rows {
             let at = spec.settlements.entry(*at).or_default();
             at.push(((*id).into(), row.clone()));
@@ -294,6 +303,26 @@ mod tests {
         assert_eq!(alone[0], with[0]);
     }
 
+    /// With 1,000 YT held when flat, a short only gives up the interest those
+    /// tokens would have received, until it exceeds them.
+    #[test]
+    fn interest_counts_from_the_target_quantity() {
+        const NAME: &str = "target";
+        let cases = [(0.0, 0.0), (0.0, 500.0), (0.0, -400.0), (0.0, -1500.0)];
+        let marked = [(PT, "Midpoint:pt"), (YT, "Midpoint:yt")];
+        let row = Settlement::interest(0.01, DEFAULT_YIELD_FEE_RATE);
+        let rows = [(START + 90 * SECOND, YT, row)];
+        let run = |cases: &[_]| hold_marking(NAME, cases, 1000.0, &rows, &marked);
+        let batch = run(&cases);
+        let unpaid = hold(NAME, &cases, &[]);
+        let expected = [0.0, 4.75, -3.8, -9.5 - 5.0];
+        for (i, expected) in expected.into_iter().enumerate() {
+            assert_close(batch[i].yield_quote.unwrap(), expected);
+            assert_close(batch[i].pnl - unpaid[i].pnl, expected);
+            assert_eq!(run(&cases[i..=i])[0], batch[i]);
+        }
+    }
+
     #[test]
     fn matured_tokens_are_marked_at_what_they_redeem_for() {
         const NAME: &str = "maturity";
@@ -325,11 +354,11 @@ mod tests {
         for (price, sign) in [(1.0, 1.0), (0.0, -1.0)] {
             let rows = [(START + 60 * SECOND, PT, Settlement::Redemption { price })];
             let cases = [(1000.0, 0.0), (-500.0, 0.0), (0.0, 0.0)];
-            let batch = hold_marking(NAME, &cases, &rows, &[(PT, "Midpoint:pt")]);
+            let batch = hold_marking(NAME, &cases, 0.0, &rows, &[(PT, "Midpoint:pt")]);
             for (case, summary) in cases.iter().zip(&batch) {
                 assert_eq!(summary.instr_stats[&PT.into()].ending_mark_price, price);
                 assert_eq!(
-                    &hold_marking(NAME, &[*case], &rows, &[(PT, "Midpoint:pt")])[0],
+                    &hold_marking(NAME, &[*case], 0.0, &rows, &[(PT, "Midpoint:pt")])[0],
                     summary
                 );
             }
@@ -350,10 +379,10 @@ mod tests {
         for price in [1.0, 0.0] {
             let rows = [(START + 60 * SECOND, PT, Settlement::Redemption { price })];
             let cases = [(1000.0, 0.0), (-500.0, 0.0)];
-            let batch = hold_marking(NAME, &cases, &rows, &lost);
+            let batch = hold_marking(NAME, &cases, 0.0, &rows, &lost);
             for ((case, summary), kept) in cases.iter().zip(&batch).zip(hold(NAME, &cases, &rows)) {
                 // Alone, a case takes the single-strategy replay path.
-                let alone = &hold_marking(NAME, &[*case], &rows, &lost)[0];
+                let alone = &hold_marking(NAME, &[*case], 0.0, &rows, &lost)[0];
                 for summary in [summary, alone] {
                     let stats = &summary.instr_stats;
                     assert_eq!(stats[&PT.into()].ending_mark_price, price);

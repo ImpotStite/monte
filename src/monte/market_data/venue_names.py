@@ -39,6 +39,7 @@ INSTRUMENT_KEYED_FIELDS = frozenset(
         "earned_per_quote_by_instrument",
         "holder_rewards",
         "starting_positions",
+        "target_base_quantities",
         "feed_settings",
         "feed_overrides",
         "max_order_price_deviation_bps",

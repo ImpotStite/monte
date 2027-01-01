@@ -1,7 +1,7 @@
 //! Rewards paid for holding a Pendle token on top of its yield, such as a
 //! campaign that hands MON to `YT` holders. The spec gives the rates, since no
 //! recording has them, and the summary reports the total apart from `pnl`.
-use super::spec::SimulationSpec;
+use super::spec::{SimulationSpec, SimulationStrategyCaseSpec};
 use anyhow::{Context, Result, ensure};
 use monte_core::{InstrumentId, Timestamp};
 use monte_market_data::pendle::yields::token_and_maturity;
@@ -45,6 +45,8 @@ impl Reward {
 #[derive(Clone, Debug, PartialEq)]
 struct Holding {
     rewards: Vec<Reward>,
+    /// Tokens held when flat, whose own rewards are not counted.
+    target: f64,
     position: f64,
     since: Timestamp,
     earned: f64,
@@ -52,12 +54,14 @@ struct Holding {
 
 impl Holding {
     fn accrue(&mut self, to: Timestamp) {
-        // A short holds no token, so it earns nothing.
-        if self.position > 0.0 {
+        // A short holds no token, so it earns nothing. Selling out of the
+        // target quantity gives up what those tokens would have earned.
+        let extra = (self.target + self.position).max(0.0) - self.target;
+        if extra != 0.0 {
             let per_token: f64 = (self.rewards.iter())
                 .map(|reward| reward.per_token(self.since, to))
                 .sum();
-            self.earned += self.position * per_token;
+            self.earned += extra * per_token;
         }
         self.since = self.since.max(to);
     }
@@ -74,11 +78,12 @@ impl HolderRewards {
     /// `None` when the spec lists no rewards.
     pub(crate) fn new(
         spec: &SimulationSpec,
-        starting_positions: &BTreeMap<InstrumentId, f64>,
+        case: &SimulationStrategyCaseSpec,
     ) -> Result<Option<Self>> {
         Self::build(
             &spec.holder_rewards,
-            starting_positions,
+            &case.target_base_quantities,
+            &case.starting_positions,
             spec.start_ns,
             spec.end_ns,
         )
@@ -86,6 +91,7 @@ impl HolderRewards {
 
     fn build(
         specs: &HolderRewardSpecs,
+        target_base_quantities: &BTreeMap<InstrumentId, f64>,
         starting_positions: &BTreeMap<InstrumentId, f64>,
         start: Timestamp,
         end: Timestamp,
@@ -95,6 +101,7 @@ impl HolderRewards {
             .map(|(id, rewards)| {
                 let holding = Holding {
                     rewards: resolve(id, rewards, start, end)?,
+                    target: target_base_quantities.get(id).copied().unwrap_or(0.0),
                     position: starting_positions.get(id).copied().unwrap_or(0.0),
                     since: start,
                     earned: 0.0,
@@ -185,9 +192,21 @@ mod tests {
         position: f64,
         end: Timestamp,
     ) -> Result<HolderRewards> {
+        build_above(0.0, id, rewards, position, end)
+    }
+
+    /// [`build`], with `target` tokens held when flat.
+    fn build_above(
+        target: f64,
+        id: &str,
+        rewards: serde_json::Value,
+        position: f64,
+        end: Timestamp,
+    ) -> Result<HolderRewards> {
         let specs = serde_json::from_value(json!({ id: rewards }))?;
+        let targets = BTreeMap::from([(id.into(), target)]);
         let positions = BTreeMap::from([(id.into(), position)]);
-        Ok(HolderRewards::build(&specs, &positions, START, end)?.unwrap())
+        Ok(HolderRewards::build(&specs, &targets, &positions, START, end)?.unwrap())
     }
 
     fn assert_close(actual: f64, expected: f64) {
@@ -204,6 +223,19 @@ mod tests {
         rewards.set_position(&yt, START + 6 * DAY, 2000.0);
         rewards.set_position(&"KURU2.MONUSDC".into(), START + 7 * DAY, 9e9);
         assert_close(rewards.total_quote(), 0.2 + 0.3 + 0.0 + 0.8);
+    }
+
+    #[test]
+    fn rewards_count_from_the_target_quantity() {
+        let yt = YT.into();
+        let rate = json!([{"apr": 0.0365}]);
+        let mut rewards = build_above(1000.0, YT, rate, 0.0, START + 10 * DAY).unwrap();
+        // 1,000 tokens earn 0.1 a day: flat changes nothing, a short gives up
+        // what it sold, and past the target there is nothing left to give up.
+        rewards.set_position(&yt, START + 2 * DAY, -400.0);
+        rewards.set_position(&yt, START + 3 * DAY, -1500.0);
+        rewards.set_position(&yt, START + 5 * DAY, 500.0);
+        assert_close(rewards.total_quote(), 0.0 - 0.04 - 0.2 + 0.25);
     }
 
     #[test]
@@ -232,7 +264,8 @@ mod tests {
 
     #[test]
     fn no_rewards_means_no_total() {
-        let none = HolderRewards::build(&BTreeMap::new(), &BTreeMap::new(), START, MATURITY);
+        let flat = BTreeMap::new();
+        let none = HolderRewards::build(&BTreeMap::new(), &flat, &flat, START, MATURITY);
         assert!(none.unwrap().is_none());
     }
 }

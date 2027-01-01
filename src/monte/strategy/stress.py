@@ -454,6 +454,7 @@ class StressTest:
                         output=SimulationOutput(out_dir, case.output.csvs),
                         strategy_json=None,
                         starting_positions=case.starting_positions,
+                        target_base_quantities=case.target_base_quantities,
                         simulator=self.scenarios[scenario_name],
                     )
                 )

@@ -105,6 +105,11 @@ struct RawSimulationSpec {
     /// own. Unlisted instruments start flat.
     #[serde(default)]
     starting_positions: BTreeMap<InstrumentId, f64>,
+    /// The base balance each simulated spot or outcome instrument holds when
+    /// flat, like a live venue's `target_base_quantity`, unless the case sets
+    /// its own. Positions count from it. Default: zero.
+    #[serde(default)]
+    target_base_quantities: BTreeMap<InstrumentId, f64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -119,6 +124,9 @@ struct RawSimulationCaseSpec {
     /// Replaces the spec's `starting_positions` for this case.
     #[serde(default)]
     starting_positions: Option<BTreeMap<InstrumentId, f64>>,
+    /// Replaces the spec's `target_base_quantities` for this case.
+    #[serde(default)]
+    target_base_quantities: Option<BTreeMap<InstrumentId, f64>>,
     /// Replaces the spec's `simulators` for this case. Must cover the batch's
     /// simulated instruments, each once.
     #[serde(default)]
@@ -191,6 +199,7 @@ pub(crate) struct SimulationStrategyCaseSpec {
     pub(crate) strategy: StrategyConfig,
     pub(crate) output: OutputSpec,
     pub(crate) starting_positions: BTreeMap<InstrumentId, f64>,
+    pub(crate) target_base_quantities: BTreeMap<InstrumentId, f64>,
     pub(crate) simulators: Vec<SimulatorSpec>,
     pub(crate) fees: BTreeMap<InstrumentId, SimulatedFees>,
 }
@@ -320,6 +329,9 @@ impl SimulationSpec {
         }
         if let Some(id) = (spec.holder_rewards.keys()).find(|id| !exposed.contains(id)) {
             bail!("holder_rewards.{id} is neither simulated nor held at the start");
+        }
+        for case in &spec.strategy_cases {
+            check_target_base_quantities(case, &simulated)?;
         }
         check_order_quota(&spec.order_quota, &simulated)?;
         let mut settlements = Schedule::new();
@@ -848,6 +860,7 @@ impl RawSimulationSpec {
                 strategy,
                 output,
                 starting_positions: self.starting_positions.clone(),
+                target_base_quantities: self.target_base_quantities.clone(),
                 simulators: Vec::new(),
                 fees: BTreeMap::new(),
             }]);
@@ -887,12 +900,36 @@ impl RawSimulationSpec {
                         .starting_positions
                         .clone()
                         .unwrap_or_else(|| self.starting_positions.clone()),
+                    target_base_quantities: case
+                        .target_base_quantities
+                        .clone()
+                        .unwrap_or_else(|| self.target_base_quantities.clone()),
                     simulators,
                     fees: BTreeMap::new(),
                 })
             })
             .collect()
     }
+}
+
+/// As live, only a venue that holds the base token itself can have a target.
+fn check_target_base_quantities(
+    case: &SimulationStrategyCaseSpec,
+    simulated: &BTreeSet<&InstrumentId>,
+) -> Result<()> {
+    for (id, &target) in &case.target_base_quantities {
+        let field = format!("{}: target_base_quantities.{id}", case.name);
+        anyhow::ensure!(
+            target.is_finite() && target >= 0.0,
+            "{field} must be finite and not negative, not {target}"
+        );
+        anyhow::ensure!(simulated.contains(id), "{field} is not simulated");
+        anyhow::ensure!(
+            !monte_core::is_perp_instrument(id.as_str()),
+            "{field} is a perpetual, which holds no base balance"
+        );
+    }
+    Ok(())
 }
 
 fn load_strategy_choice(

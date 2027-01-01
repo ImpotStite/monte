@@ -341,6 +341,7 @@ Name each activity by what it does, and qualify it with **replay** or
   base-token buffer to sell from; a live run starts at
   `base_balance - target_base_quantity` so that neutral buffer counts as
   position `0`.
+  - In a simulation: the spec's `target_base_quantities`, per instrument.
 - **Global position**: positions in several instruments converted into an
   equivalent position by a global position projector, which states the
   conversion explicitly.

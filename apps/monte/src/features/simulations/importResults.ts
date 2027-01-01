@@ -118,14 +118,17 @@ export async function importResults(selection: Iterable<File>): Promise<Imported
 
   // Retain a fingerprint of all declared replay conditions, never raw paths.
   // A case's own starting positions and simulators replace the common ones.
-  const shared = { ...spec, strategy_path: undefined, strategy_cases: undefined, output: undefined, starting_positions: undefined };
+  const shared = { ...spec, strategy_path: undefined, strategy_cases: undefined, output: undefined, starting_positions: undefined, target_base_quantities: undefined };
   const sharedHash = await hash(JSON.stringify([shared, notes.dataset, notes.revision, study.cutoff]));
   const start_ns = Number(start);
   const end_ns = Number(end);
   const cases: SimulationCase[] = await Promise.all(rows.map(async (row, index) => {
     const summary = summaries[index];
+    const targets = row.target_base_quantities ?? spec.target_base_quantities;
     const conditions = await hash(JSON.stringify([sharedHash, row.starting_positions ?? spec.starting_positions ?? {}, summary.gas_quote != null,
-      ...(row.simulators == null ? [] : [row.simulators])]));
+      ...(row.simulators == null ? [] : [row.simulators]),
+      // Keyed, so it cannot be mistaken for the simulators above.
+      ...(targets == null ? [] : [{ target_base_quantities: targets }])]));
     return {
       id: `${id}--${index + 1}`, run_id: id, name: batch.length ? names[index] : title,
       summary, start_ns, end_ns, replay: { start, end, conditions, phase: study.phase, baseline: names[index] === study.baseline },

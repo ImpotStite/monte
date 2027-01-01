@@ -173,6 +173,10 @@ test("exact replay time, fees and case-specific positions govern comparison", as
   const batch = await importResults([file("run/simulation.json", { ...spec, strategy_cases }),
     file("run/summary.json", { strategies: { a: result, b: result } })]);
   assert.match(comparisonWarning(batch.cases), /conditions/);
+  const targets = [{ name: "a" }, { name: "b", target_base_quantities: { "X.AUSDC": 2 } }];
+  const stocked = await importResults([file("run/simulation.json", { ...spec, strategy_cases: targets }),
+    file("run/summary.json", { strategies: { a: result, b: result } })]);
+  assert.match(comparisonWarning(stocked.cases), /conditions/);
   const simulators = [{ instrument: "X.AUSDC", latency_model: { type: "constant_receive", cancel_ms: 20 } }];
   const stressed = await importResults([
     file("run/simulation.json", { ...spec, strategy_cases: [{ name: "a" }, { name: "b", simulators }] }),

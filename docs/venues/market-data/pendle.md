@@ -193,7 +193,9 @@ it, and the strategy receives 4.75 in the `accountingAsset`.
 - **Pendle's fee.** A holder receives the interest minus `yield_fee_rate`,
   default `0.05`. That is `interestFeeRate()` on the current yield contract
   factories. Older ones charge `0.03`. A short position pays the interest in
-  full: Pendle's fee comes out of the holder's share.
+  full: Pendle's fee comes out of the holder's share. If the strategy is
+  selling from a [stock it keeps](../../concepts/strategies/README.md#keeping-a-stock-of-tokens),
+  it only gives up that share.
 - **Maturity.** From the maturity in the instrument ID, the PnL mark is 1 for
   `PT` and 0 for `YT`, in place of the mark signal, whose book is gone. The
   position stays open at that mark. The contract settles `YT` on the first
@@ -256,7 +258,9 @@ in the `accountingAsset`. The summary reports the total as
   run, and always stops at maturity. Rewards on the same token add up. When a
   rate changes during the run, list one entry per period.
 - **Position.** Each position earns for exactly as long as it is held. A short
-  position earns and pays nothing.
+  position earns and pays nothing, unless it sells from a
+  [stock the strategy keeps](../../concepts/strategies/README.md#keeping-a-stock-of-tokens):
+  it then gives up the rewards on what it sold.
 - **Outside `pnl`.** The reward changes no order, `pnl` or drawdown. Add
   `holder_rewards_quote` to `pnl` for the total. It values the reward token at
   the price behind your `apr`, and ignores any later move.

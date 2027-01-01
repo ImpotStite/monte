@@ -58,6 +58,40 @@ Every config key: [Strategy Config](config.md). Pricing and sizing orders:
     otherwise, e.g. `{"KURU2.MONUSDC": -50_000}` starts short 50,000 MON.
 - **A spot account must still hold enough base tokens** to support selling.
 
+### Keeping a stock of tokens
+
+A Quoter steers its position back to zero. If a simulation starts long 10,000
+`YT` through `starting_positions`, the Quoter sells them. To have it quote
+around that stock instead, declare the stock as the balance held when flat,
+as `target_base_quantity` does live:
+
+```python
+YT = "PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8"
+StrategySimulation(
+    ...,
+    target_base_quantities={YT: 10_000},
+)
+```
+
+- **Positions count from the stock.** This run holds 10,000 `YT` at position
+  0. After selling 400 it holds 9,600, at position -400, and the Quoter buys
+  back. Add `starting_positions={YT: 500}` to start with 10,500 instead.
+- **Every result is the gain over holding the stock,** as live. `pnl` leaves
+  out the stock's own price moves, and its
+  [interest](../../venues/market-data/pendle.md#yield-and-maturity) and
+  [holder rewards](../../venues/market-data/pendle.md#rewards-for-holding-pt-or-yt).
+  For the stock's own return, simulate holding it: a Strategy that never
+  trades, with the stock in `starting_positions`.
+- **Selling from the stock gives up income.** At position -400, the run loses
+  the interest after Pendle's fee and the holder rewards of 400 `YT`. Without
+  the stock, it would be a real short, which pays the interest in full and
+  loses no rewards.
+- **Nothing stops the Strategy from selling more than it holds.** Set
+  [`max_short_position`](#short-limit) to the stock, or less.
+- **Orders and fills are the same as without the stock,** unless the change in
+  interest trips a [drawdown limit](#pnl-monitor). Perpetuals hold no base
+  tokens, so they cannot have a stock.
+
 ### Short limit
 
 `max_short_position` is the Strategy-level short limit, per instrument,
