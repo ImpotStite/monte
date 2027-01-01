@@ -283,10 +283,7 @@ impl OrderBookExchangeSimulator {
     /// Take the depth our IOCs took from `other`, the book of the market's
     /// other token.
     fn take_mirrored_depth(&mut self, other: &Self) {
-        let QueueModel::PendleLob(model) = self.queue_model else {
-            return;
-        };
-        for (key, quantity) in self.pendle_lob.take_mirrored(model, &other.pendle_lob) {
+        for (key, quantity) in self.pendle_lob.take_mirrored(&other.pendle_lob) {
             self.level_book.aggress(key, quantity);
         }
     }

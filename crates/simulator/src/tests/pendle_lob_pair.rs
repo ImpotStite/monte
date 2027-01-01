@@ -296,6 +296,25 @@ fn iocs_on_both_tokens_between_the_two_images_share_the_depth() {
     }
 }
 
+/// A level our IOC took leaves the book while a small one right next to it, whose
+/// price is rounded by more than the gap, gets a new price.
+#[test]
+fn a_taken_level_that_leaves_takes_nothing_from_its_neighbor() {
+    let next = START + 180 * SEC;
+    for first in [PT, YT] {
+        let mut market = Market::new();
+        market.show(START, BIDS, &[(0.065, 1_000.0), (0.064_99, 1.0)]);
+        market.take(first, START + SEC, "a", Side::Buy, 1_000.0);
+        market.0.advance_to(START + SEC);
+        for token in [first, 1 - first] {
+            market.show_on(token, (next, next), BIDS, &[(0.064_99, 1.0)]);
+        }
+        market.take(first, next + SEC, "b", Side::Buy, 5.0);
+        market.0.advance_to(next + SEC);
+        assert_filled(&mut market, &[("a", 1_000.0), ("b", 1.0)]);
+    }
+}
+
 /// With unequal latency, the first IOC at the venue takes the depth, whichever
 /// was sent first.
 #[test]

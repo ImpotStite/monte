@@ -435,11 +435,6 @@ impl RealPriceSlice {
         (at(old.clock) - self.price).abs() <= drift + rounding
     }
 
-    /// Whether the book of the market's other token shows this level at `other`.
-    fn complements(&self, other: &Self) -> bool {
-        (1.0 - self.price - other.price).abs() <= f64::EPSILON
-    }
-
     fn carry_from(&mut self, old: &Self) {
         self.previous_price = Some(old.price);
         self.aggressed = old.aggressed.min(self.quantity);
@@ -925,30 +920,19 @@ impl PendleLobState {
     /// Take what our IOCs took from `other`, the book of the market's other
     /// token. Returns the key of each level this took more from, and how much.
     ///
-    /// Until both have their new image, the two show one level at prices of
-    /// different times, so those compare at constant implied rate.
-    pub(super) fn take_mirrored(
-        &mut self,
-        model: PendleLobModel,
-        other: &Self,
-    ) -> Vec<(LevelKey, f64)> {
+    /// Until both have their new image, one still shows the price that a level
+    /// had in the last image of the other. A level that left has no such match.
+    pub(super) fn take_mirrored(&mut self, other: &Self) -> Vec<(LevelKey, f64)> {
         let mut added = Vec::new();
         for (other_key, taken) in other.slices().filter(|(_, s)| s.aggressed > QTY_EPSILON) {
             let side = opposite_side(other_key.side());
-            let level = RealPriceSlice {
-                price: 1.0 - taken.price,
-                ..*taken
-            };
             let own = || self.slices().filter(|(key, _)| key.side() == side);
-            let same = own().find(|(_, s)| s.complements(taken)).or_else(|| {
-                let distance = |s: &RealPriceSlice| {
-                    (model.implied_price_at(level.price, level.clock, s.clock) - s.price).abs()
-                };
-                own()
-                    .filter(|(_, s)| s.reprices(&level, model))
-                    // A level both books show at one time is another one.
-                    .filter(|(_, s)| !other.slices().any(|(_, o)| o.complements(s)))
-                    .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
+            let at = |a: f64, b: f64| (1.0 - a - b).abs() <= f64::EPSILON;
+            let was_at = |a: Option<f64>, b| a.is_some_and(|a| at(a, b));
+            let same = own().find(|(_, s)| at(s.price, taken.price)).or_else(|| {
+                own().find(|(_, s)| {
+                    was_at(s.previous_price, taken.price) || was_at(taken.previous_price, s.price)
+                })
             });
             let Some((key, price)) = same.map(|(key, slice)| (key, slice.price)) else {
                 continue;
