@@ -254,15 +254,6 @@ impl SimulationSpec {
                     spec.pendle_lob_pt_decimals
                         .insert(instrument.clone(), pt_decimals);
                 }
-                if let Some(precision_decimal) = recorded_pendle_lob_precision_decimal(
-                    &spec.market_data_root,
-                    instrument.as_str(),
-                    spec.start_ns,
-                    spec.end_ns,
-                )? {
-                    spec.pendle_lob_precision_decimals
-                        .insert(instrument.clone(), precision_decimal);
-                }
                 continue;
             }
             if SourceExchange::from_instrument(instrument) != SourceExchange::KrakenFutures {
@@ -313,6 +304,7 @@ impl SimulationSpec {
             }
             case.fees = resolve_fees(&case.simulators, &fees_bps)?;
         }
+        spec.resolve_pendle_lob_precision()?;
         let order_rules = spec.resolve_order_rules(&futures_sizes)?;
         let simulated: BTreeSet<&InstrumentId> = spec
             .simulators
@@ -436,6 +428,28 @@ impl SimulationSpec {
             );
         }
         Ok(fees_bps)
+    }
+
+    /// Read each `PENDLELOB` market's precision from every segment the
+    /// simulator replays. Warmup counts: its images fill the first book.
+    fn resolve_pendle_lob_precision(&mut self) -> Result<()> {
+        let (start, end) = super::run::replay_window(self);
+        for simulator in &self.simulators {
+            let instrument = &simulator.instrument;
+            if SourceExchange::from_instrument(instrument) != SourceExchange::PendleLob {
+                continue;
+            }
+            if let Some(precision_decimal) = recorded_pendle_lob_precision_decimal(
+                &self.market_data_root,
+                instrument.as_str(),
+                start,
+                end,
+            )? {
+                self.pendle_lob_precision_decimals
+                    .insert(instrument.clone(), precision_decimal);
+            }
+        }
+        Ok(())
     }
 
     /// Resolve each simulated instrument's tick size from the segments
@@ -3333,6 +3347,81 @@ mod tests {
                 "{inst}"
             );
         }
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The recorder can restart at another precision. Warmup images and packets
+    /// read ahead for the order latency reach the simulator too.
+    #[test]
+    fn pendle_lob_precision_covers_warmup_and_lookahead() {
+        let dir = test_dir("pendle_lob_precision_window");
+        let md = dir.join("md");
+        let inst = "PENDLELOB.1.PT_USD3_28JAN2027_111111";
+        const S: u64 = 1_000_000_000;
+        for (start, end, precision) in [(1, 100, 2), (100, 200, 3), (200, 300, 1)] {
+            write_test_avro_with_def(
+                &md.join(format!(
+                    "pendlelob/events/1_0x111111_pt/1970/01/01/{}_{}.avro",
+                    start * S,
+                    end * S
+                )),
+                &serde_json::json!({"instrument": inst, "precision_decimal": precision}),
+            );
+        }
+        fs::write(
+            dir.join("strategy.json"),
+            serde_json::json!({
+                "actors": [],
+                "signals": [],
+                "feeds": [{"instrument": inst}],
+                "pnl_monitor_params": {"drawdown_reduce": 1, "drawdown_shutdown": 2}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let precision = |init: Option<u64>, start: u64, end: u64, latency_ms: u64| {
+            let path = dir.join("simulation.json");
+            fs::write(
+                &path,
+                serde_json::json!({
+                    "strategy_path": "strategy.json",
+                    "market_data_root": md,
+                    "instruments": [inst],
+                    "init_ns": init.map(|init| init * S),
+                    "start_ns": start * S,
+                    "end_ns": end * S,
+                    "default_tick_size": 0.000001,
+                    "fees_bps": {inst: {"maker": 0.0, "taker": 5.0}},
+                    "simulator": {
+                        "instrument": inst,
+                        "latency_model": {
+                            "type": "constant_receive",
+                            "alo_submit_ms": latency_ms,
+                            "non_alo_submit_ms": latency_ms,
+                            "cancel_ms": latency_ms,
+                            "fill_delta_vs_md_ms": -(latency_ms as i64)
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            SimulationSpec::from_path(&path)
+                .map(|spec| spec.pendle_lob_precision_decimals[&InstrumentId::from(inst)])
+                .map_err(|error| format!("{error:#}"))
+        };
+        assert_eq!(precision(None, 120, 190, 0), Ok(3));
+        assert_eq!(precision(Some(105), 105, 190, 0), Ok(3));
+        let changed = "changed precision_decimal";
+        // The default warmup, then a longer one, reach the first segment.
+        let error = precision(None, 105, 190, 0).unwrap_err();
+        assert!(error.contains(changed), "{error}");
+        let error = precision(Some(50), 120, 190, 0).unwrap_err();
+        assert!(error.contains(changed), "{error}");
+        // Read-ahead reaches the last one.
+        let error = precision(None, 120, 199, 2_000).unwrap_err();
+        assert!(error.contains(changed), "{error}");
 
         fs::remove_dir_all(dir).unwrap();
     }
