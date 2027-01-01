@@ -66,7 +66,9 @@ Why both? The Python signal sampling and strategy simulation tests compile and r
 - Keep `MONTE_CARGO_PROFILE` unset (`dev`) when running tests so overflow checks and `debug_assert!`s stay active.
 - Or run `./scripts/test.sh` to execute the full CI-equivalent suite (Rust tests, profiling feature check, deterministic live-bot simulation tests, prebuilt Python tests, JS tests, and docs link check).
 - Changes that touch only Markdown (`*.md`) or non-doctest comments can skip running the suites locally (CI still runs them).
-- CI runs `cargo nextest run --workspace --locked`, doctests, `--features profiling` checks, deterministic live-bot `simulation_test`, the full Python and JS suites, docs link checks, and `cargo deny check advisories bans sources` on every pull request (see [.github/workflows/tests.yml](.github/workflows/tests.yml) and [.github/workflows/advisories.yml](.github/workflows/advisories.yml)).
+- Run `cargo fmt --all` before committing Rust changes; CI fails on unformatted code.
+- To skip formatting-only commits in `git blame`, run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once. GitHub does this automatically.
+- CI runs `cargo fmt --all -- --check`, `cargo nextest run --workspace --locked`, doctests, `--features profiling` checks, deterministic live-bot `simulation_test`, the full Python and JS suites, docs link checks, and `cargo deny check advisories bans sources` on every pull request (see [.github/workflows/tests.yml](.github/workflows/tests.yml) and [.github/workflows/advisories.yml](.github/workflows/advisories.yml)).
 
 ---
 

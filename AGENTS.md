@@ -62,6 +62,13 @@
   `target/debug`. Keep `target/release` if services run from this checkout: they
   use its binaries.
 
+## Rust Formatting
+
+- Run `cargo fmt --all` before committing Rust changes. CI fails if
+  `cargo fmt --all -- --check` finds a difference.
+- If it rewrites files you did not touch, your branch predates the repo-wide
+  format or `main` has drifted: find out which before committing them.
+
 ## Running Tests
 
 - Before opening a PR, run the full Rust and Python suites sequentially (never
