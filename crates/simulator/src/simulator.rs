@@ -6,7 +6,9 @@ mod maker_rewards;
 mod pendle_amm;
 mod pendle_fee;
 mod pendle_lob;
+mod pendle_pair;
 pub(crate) use pendle_lob::PendleRest;
+pub(crate) use pendle_pair::PendlePair;
 mod traits;
 
 use crate::{
@@ -213,6 +215,8 @@ pub struct OrderBookExchangeSimulator {
     /// Per-bucket exact-price depth and cached pricing clock for `PENDLELOB`,
     /// kept empty on all price-keyed venues.
     pendle_lob: pendle_lob::PendleLobState,
+    /// `Some` while a [`PendlePair`] shares a trade between two simulators.
+    pendle_reached: Option<Vec<pendle_pair::Reached>>,
     /// Book timestamp and consumed-liquidity carryover state for `PENDLE` AMM.
     pendle_amm: pendle_amm::PendleAmmState,
     /// Whether the venue is order-by-order, so updates remove the real orders
@@ -303,6 +307,7 @@ impl OrderBookExchangeSimulator {
                 }
             }),
             pendle_lob: pendle_lob::PendleLobState::default(),
+            pendle_reached: None,
             pendle_amm: pendle_amm::PendleAmmState::default(),
             instrument,
             config,
@@ -869,23 +874,27 @@ impl OrderBookExchangeSimulator {
 
     fn run_due_actions(&mut self, timestamp: Timestamp) {
         while let Some((due, _)) = self.next_due_action(timestamp) {
-            match due {
-                DueAction::Submission(submit_index) => {
-                    let pending = self.pending_submissions.remove(submit_index);
-                    self.activate_submission(pending);
-                }
-                DueAction::Cancel(cancel_index) => {
-                    let pending = self.pending_cancels.remove(cancel_index);
-                    self.activate_cancel(pending);
-                }
-                DueAction::Replace(replace_index) => {
-                    let pending = self.pending_replaces.remove(replace_index);
-                    self.activate_replace(pending);
-                }
-                DueAction::OrderEvent(event_index) => {
-                    let pending = self.pending_order_events.remove(event_index);
-                    self.events.push_back(pending.queued);
-                }
+            self.run_due_action(due);
+        }
+    }
+
+    fn run_due_action(&mut self, due: DueAction) {
+        match due {
+            DueAction::Submission(submit_index) => {
+                let pending = self.pending_submissions.remove(submit_index);
+                self.activate_submission(pending);
+            }
+            DueAction::Cancel(cancel_index) => {
+                let pending = self.pending_cancels.remove(cancel_index);
+                self.activate_cancel(pending);
+            }
+            DueAction::Replace(replace_index) => {
+                let pending = self.pending_replaces.remove(replace_index);
+                self.activate_replace(pending);
+            }
+            DueAction::OrderEvent(event_index) => {
+                let pending = self.pending_order_events.remove(event_index);
+                self.events.push_back(pending.queued);
             }
         }
     }

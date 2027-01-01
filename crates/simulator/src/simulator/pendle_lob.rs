@@ -271,6 +271,14 @@ impl PendleLobModel {
         (range.start() - below..=range.end() + above).contains(&apy)
     }
 
+    /// The `PT` price that goes with `price` on this instrument.
+    pub(super) fn pt_side_price(self, price: f64) -> f64 {
+        match self.kind {
+            PendleLobKind::Pt => price,
+            PendleLobKind::Yt => 1.0 - price,
+        }
+    }
+
     /// The `PT` price of an implied APY.
     pub(super) fn pt_price(self, apy: f64, timestamp: Timestamp) -> f64 {
         let years = self.expiry_ns.saturating_sub(timestamp) as f64 / YEAR_NS;
@@ -907,6 +915,37 @@ impl PendleLobState {
         {
             slice.aggressed = (slice.aggressed + quantity).min(slice.quantity);
         }
+    }
+
+    /// Side, displayed price and quantity of each level our IOCs took from.
+    pub(super) fn taken(&self) -> impl Iterator<Item = (Side, f64, f64)> + '_ {
+        self.buckets.iter().flat_map(|(key, bucket)| {
+            let taken = bucket.slices.iter().filter(|s| s.aggressed > QTY_EPSILON);
+            taken.map(|s| (key.side(), s.price, s.aggressed))
+        })
+    }
+
+    /// Raise what our IOCs took from the level displayed at `price` to
+    /// `quantity`. Returns its key and what this added.
+    pub(super) fn take_at_least(
+        &mut self,
+        side: Side,
+        price: f64,
+        quantity: f64,
+    ) -> Option<(LevelKey, f64)> {
+        self.buckets
+            .iter_mut()
+            .filter(|(key, _)| key.side() == side)
+            .find_map(|(key, bucket)| {
+                let slice = bucket
+                    .slices
+                    .iter_mut()
+                    .find(|s| (s.price - price).abs() <= f64::EPSILON)?;
+                let added = quantity.min(slice.quantity) - slice.aggressed;
+                slice.aggressed += added.max(0.0);
+                Some((*key, added))
+            })
+            .filter(|(_, added)| *added > QTY_EPSILON)
     }
 }
 

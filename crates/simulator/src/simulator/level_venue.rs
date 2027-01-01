@@ -410,13 +410,8 @@ impl OrderBookExchangeSimulator {
             else {
                 continue;
             };
-            remaining -= self.fill_simulated_order(
-                timestamp,
-                &local_order_id,
-                fill_price,
-                remaining,
-                FillLiquidity::Passive,
-            );
+            remaining -=
+                self.fill_from_trade(timestamp, &local_order_id, fill_price, remaining, fill_ts);
         }
         quantity - remaining
     }
@@ -558,13 +553,7 @@ impl OrderBookExchangeSimulator {
                     QueueModel::PendleLob(_) => *fill_price,
                     _ => price,
                 };
-                filled += self.fill_simulated_order(
-                    timestamp,
-                    id,
-                    paid,
-                    available.max(0.0),
-                    FillLiquidity::Passive,
-                );
+                filled += self.fill_from_trade(timestamp, id, paid, available.max(0.0), fill_ts);
             }
             if cutoff.is_none() {
                 break;

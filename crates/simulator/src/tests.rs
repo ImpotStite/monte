@@ -2,6 +2,7 @@ mod delayed_trade_reference;
 mod latency_trace;
 mod maker_rewards;
 mod matching_clocks;
+mod pendle_lob_pair;
 mod pendle_lob_queue;
 mod shuffled_trades;
 

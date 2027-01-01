@@ -1,10 +1,10 @@
 use crate::{
     BookCrossFills, LatencyTrace, OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig,
     RewardRanges, RewardSample, SimulatedFillLogRecord, SimulatedOrderLogRecord, SimulatorClock,
-    SimulatorTimeline, supports_venue_time,
+    SimulatorTimeline, simulator::PendlePair, supports_venue_time,
 };
 use monte_core::{InstrumentId, Timestamp};
-use monte_engine::{MarketDataPacket, SourceExchange};
+use monte_engine::{MarketDataPacket, MarketDataUpdate, SourceExchange};
 use monte_execution::{
     BatchSendError, CancelOrderRequest, ExecutionError, ExecutionVenue, OrderEvent, OrderRequest,
     ReplaceOrderRequest, SubmitOrderRequest,
@@ -24,6 +24,8 @@ pub struct SimulatedGas {
 
 pub struct MultiInstrumentOrderBookExchangeSimulator {
     simulators: BTreeMap<InstrumentId, OrderBookExchangeSimulator>,
+    /// `PENDLELOB` markets simulated on both `PT` and `YT`, which share one book.
+    pendle_pairs: Vec<PendlePair>,
     gas_limits: BTreeMap<InstrumentId, GasLimits>,
     gas: BTreeMap<InstrumentId, SimulatedGas>,
 }
@@ -70,6 +72,7 @@ impl MultiInstrumentOrderBookExchangeSimulator {
             ));
         }
         Ok(Self {
+            pendle_pairs: PendlePair::find(&simulators)?,
             simulators,
             gas_limits: BTreeMap::new(),
             gas: BTreeMap::new(),
@@ -204,6 +207,7 @@ impl MultiInstrumentOrderBookExchangeSimulator {
     }
 
     pub fn advance_to(&mut self, timestamp: Timestamp) {
+        self.advance_pendle_pairs(None, timestamp);
         for simulator in self.simulators.values_mut() {
             simulator.advance_to(timestamp);
         }
@@ -216,14 +220,20 @@ impl MultiInstrumentOrderBookExchangeSimulator {
     pub fn on_market_data_packet_at(&mut self, packet: &MarketDataPacket, timestamp: Timestamp) {
         self.advance_to(timestamp);
         for update in packet.updates() {
-            if let Some(simulator) = self.simulators.get_mut(update.instrument()) {
+            if self.simulators.contains_key(update.instrument()) {
                 let mut restamped = update.clone();
                 restamped
                     .header
                     .source_received_timestamp_ns
                     .get_or_insert(update.timestamp());
                 restamped.set_timestamp(timestamp);
-                simulator.on_market_data_update(&restamped);
+                if !self.share_pendle_trade(None, &restamped) {
+                    self.simulators
+                        .get_mut(update.instrument())
+                        .expect("checked above")
+                        .on_market_data_update(&restamped);
+                    self.share_pendle_depth(update);
+                }
             }
         }
     }
@@ -243,6 +253,7 @@ impl MultiInstrumentOrderBookExchangeSimulator {
     }
 
     pub fn advance_timeline_to(&mut self, timeline: SimulatorTimeline, timestamp: Timestamp) {
+        self.advance_pendle_pairs(Some(timeline), timestamp);
         for simulator in self.simulators.values_mut() {
             if simulator.config().timeline() == timeline {
                 simulator.advance_to(timestamp);
@@ -300,9 +311,7 @@ impl MultiInstrumentOrderBookExchangeSimulator {
 
     pub fn on_market_data_packet(&mut self, packet: &MarketDataPacket) {
         for update in packet.updates() {
-            for simulator in self.simulators.values_mut() {
-                simulator.on_market_data_update(update);
-            }
+            self.on_market_data_update(None, update);
         }
     }
 
@@ -312,10 +321,54 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         packet: &MarketDataPacket,
     ) {
         for update in packet.updates() {
-            for simulator in self.simulators.values_mut() {
-                if simulator.config().timeline() == timeline {
-                    simulator.on_market_data_update(update);
-                }
+            self.on_market_data_update(Some(timeline), update);
+        }
+    }
+
+    /// Apply `update` to the simulators on `timeline`, or to all.
+    fn on_market_data_update(
+        &mut self,
+        timeline: Option<SimulatorTimeline>,
+        update: &MarketDataUpdate,
+    ) {
+        self.advance_pendle_pairs(timeline, update.timestamp());
+        let shared = self.share_pendle_trade(timeline, update);
+        for simulator in self.simulators.values_mut() {
+            if timeline.is_some_and(|timeline| simulator.config().timeline() != timeline) {
+                continue;
+            }
+            if shared {
+                simulator.advance_to(update.timestamp());
+            } else {
+                simulator.on_market_data_update(update);
+            }
+        }
+        self.share_pendle_depth(update);
+    }
+
+    fn advance_pendle_pairs(&mut self, timeline: Option<SimulatorTimeline>, timestamp: Timestamp) {
+        for pair in &self.pendle_pairs {
+            if pair.runs_on(timeline) {
+                pair.advance_to(&mut self.simulators, timestamp);
+            }
+        }
+    }
+
+    /// Whether `update` is a trade that a [`PendlePair`] took care of.
+    fn share_pendle_trade(
+        &mut self,
+        timeline: Option<SimulatorTimeline>,
+        update: &MarketDataUpdate,
+    ) -> bool {
+        self.pendle_pairs
+            .iter_mut()
+            .any(|pair| pair.runs_on(timeline) && pair.on_trade(&mut self.simulators, update))
+    }
+
+    fn share_pendle_depth(&mut self, update: &MarketDataUpdate) {
+        for pair in &self.pendle_pairs {
+            if pair.contains(update.instrument()) {
+                pair.share_taken_depth(&mut self.simulators);
             }
         }
     }
@@ -388,6 +441,19 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         events
     }
 
+    /// The simulator to send a request for `instrument` to.
+    fn order_entry(
+        &mut self,
+        instrument: &InstrumentId,
+    ) -> Result<&mut OrderBookExchangeSimulator, ExecutionError> {
+        for pair in &self.pendle_pairs {
+            if pair.contains(instrument) {
+                pair.align_sequences(&mut self.simulators);
+            }
+        }
+        self.simulator_for_mut(instrument)
+    }
+
     fn simulator_for_mut(
         &mut self,
         instrument: &InstrumentId,
@@ -402,16 +468,16 @@ impl MultiInstrumentOrderBookExchangeSimulator {
 
 impl ExecutionVenue for MultiInstrumentOrderBookExchangeSimulator {
     fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError> {
-        self.simulator_for_mut(&request.instrument)?.submit(request)
+        self.order_entry(&request.instrument)?.submit(request)
     }
 
     fn replace(&mut self, request: ReplaceOrderRequest) -> Result<(), ExecutionError> {
-        self.simulator_for_mut(&request.submit.instrument)?
+        self.order_entry(&request.submit.instrument)?
             .replace(request)
     }
 
     fn cancel(&mut self, request: CancelOrderRequest) -> Result<(), ExecutionError> {
-        self.simulator_for_mut(&request.instrument)?.cancel(request)
+        self.order_entry(&request.instrument)?.cancel(request)
     }
 
     /// Every simulator's pending events, in time order. Polled on every
@@ -465,7 +531,7 @@ mod tests {
     use super::*;
     use crate::config::LevelQueueModel;
     use monte_core::{ActorId, InternalOrderId, OrderType, Side, TimeInForce};
-    use monte_engine::{BookSnapshot, MarketDataUpdate};
+    use monte_engine::BookSnapshot;
     use monte_feed::{FeedBookLevel, TradeUpdate};
 
     fn single_level_sim(model: LevelQueueModel) -> MultiInstrumentOrderBookExchangeSimulator {

@@ -208,7 +208,9 @@ Simulator rejection reason IDs:
 ## Current Assumptions
 
 - **One executable instrument per simulator.** Strategy simulation wraps one
-  per instrument in `MultiInstrumentOrderBookExchangeSimulator`.
+  per instrument in `MultiInstrumentOrderBookExchangeSimulator`. Instruments do
+  not share liquidity, except the `PT` and `YT` of a PENDLELOB market, which
+  [show the same orders](level-venues.md#pendle-lob-apy-keyed-levels).
 - **GTC limit and IOC orders only.** Other order shapes, and modifies to
   anything but a GTC limit order, return an `ExecutionError`.
 - **Fees, and gas only where `gas` lists the instrument.** A passive fill

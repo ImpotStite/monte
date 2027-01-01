@@ -511,6 +511,15 @@ to the shared level-image queue engine:
   a `PT` bid and a `YT` ask past their submitted price, and the order manager
   accepts it. A `PT` ask and a `YT` bid never fill past theirs. Its price must be strictly between 0 and 1, also in a replacement.
   An IOC fills slice by slice, at each slice's exact `accountingAsset` price.
+- **`PT` and `YT` together:** a `PT` bid and a `YT` ask at the same rate wait for
+  the same takers, and the two books show the same orders. So when a Strategy
+  trades both instruments of a market, their orders share the liquidity. The
+  recorder prints each on-chain fill once per instrument, and the simulator
+  counts the two prints as one trade: it fills our orders on both, best rate
+  first and oldest first at one rate, up to its size. For example, a trade of
+  130 reaching a `PT` bid and a `YT` ask of 100 each fills 130 in total, not
+  200. Depth an IOC takes on one instrument is gone from the other. Both
+  instruments need the same `fill_delta_vs_md_ms`.
 - **Expiry:** as soon as simulated time reaches or passes `expiry_ns` (`T <= 0`,
   parsed from the instrument ID), snapshots, trades, and pending submissions or
   replacements invalidate the book and clear simulated liquidity even without a
