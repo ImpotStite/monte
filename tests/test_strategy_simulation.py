@@ -3948,6 +3948,57 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertAlmostEqual(stats["aggr_volume"], 1000.0)
         self.assertEqual(stats["num_submit_rejects"], 16)
 
+    def test_uniswap_gas_pays_for_each_request_and_filled_order(self) -> None:
+        """On Uniswap every request is a transaction, and one more withdraws
+        each resting order that filled. Gas leaves trading alone."""
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        instrument = "UNIV4.143.MONUSDC_500"
+        fixture = self.FIXTURES / "simulations" / "univ4_monusdc_500_2026-11-29_074510_080000"
+        config = json.loads((fixture / "simulation.json").read_text())
+        quantity = float(json.loads((fixture / "strategy.json").read_text())["actors"][0]["quantity"])
+        config["gas"] = {instrument: {"mark_instrument": instrument}}
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            config["market_data_root"] = str(self.FIXTURES / "market_data")
+            config["output"] = {
+                f"{name}_csv": str(tmp_path / f"{name}.csv") for name in ("actions", "fills")
+            }
+            shutil.copyfile(fixture / "strategy.json", tmp_path / "strategy.json")
+            config_path = tmp_path / "simulation.json"
+            config_path.write_text(json.dumps(config))
+            completed = run_strategy_simulation_binary(config_path, self.REPO_ROOT, cargo=cargo)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            actions, fills = (
+                list(csv.DictReader((tmp_path / f"{name}.csv").read_text().splitlines()))
+                for name in ("actions", "fills")
+            )
+        summary = json.loads(completed.stdout)
+        gas = summary["instr_stats"][instrument].pop("gas")
+        plain = json.loads((fixture / "result.json").read_text())
+        self.assertEqual({key: summary[key] for key in plain}, plain)
+
+        resting = Counter()
+        for fill in fills:
+            if fill["actor_type"] == "Quoter":
+                resting[fill["internal_order_id"]] += float(fill["quantity"])
+        withdrawn = sum(filled >= quantity - 1e-6 for filled in resting.values())
+        self.assertGreater(withdrawn, 0)
+        counts = Counter(row["action_type"] for row in actions)
+        self.assertGreater(counts["modify"], 0)
+        self.assertGreater(counts["ioc_submit"], 0)
+        self.assertEqual(gas["calls"], len(actions) + withdrawn)
+        self.assertEqual(
+            gas["gas"],
+            650_000 * (counts["submit"] + counts["modify"])
+            + 400_000 * (counts["cancel"] + withdrawn)
+            + 600_000 * counts["ioc_submit"],
+        )
+        self.assertAlmostEqual(gas["gas_mon"], gas["gas"] * 100e-9)
+        mark = summary["instr_stats"][instrument]["ending_mark_price"]
+        self.assertAlmostEqual(summary["gas_quote"], gas["gas_mon"] * mark)
+
     def test_pendle_lob_gas_pays_for_cancels_and_takes(self) -> None:
         """On PENDLELOB cancels and IOCs pay gas and posting is free. The cost
         follows `prices`, leaves trading alone, and equals what the run's own

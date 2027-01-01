@@ -103,6 +103,8 @@ its width, so its average price is further from the market, and which earns fees
 until it is removed.
 See [Uniswap pricing](univ4.md#using-pre-fee-prices).
 
+Gas is left out unless you set [`gas`](../../reference/config-schema.md#gas).
+
 ## Recording and Development
 
 Shared on-chain recorder setup: [On-chain Venue Recording](../../operations/recorder-setup/onchain.md).

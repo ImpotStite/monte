@@ -726,7 +726,7 @@ fn summarize_case(
     let mut summary = runner
         .post_trade_sink
         .summary(&runner.engine, &ending_mark_prices)?;
-    add_gas_to_summary(&mut summary, gas, runner.venue.gas(), &ending_mark_prices)?;
+    add_gas_to_summary(&mut summary, gas, &runner.venue.gas(), &ending_mark_prices)?;
     for (instrument, stats) in &mut summary.instr_stats {
         let fills = runner.venue.book_cross_fills(instrument);
         stats.num_book_cross_fills = fills.map(|fills| fills.count);
@@ -926,6 +926,9 @@ fn simulator_from_spec(
         MultiInstrumentOrderBookExchangeSimulator::new(simulator_configs(spec, case))?;
     for (instrument, gas) in &spec.gas {
         simulator = simulator.with_gas_limits(instrument.clone(), gas.limits())?;
+        if let Some(limit) = gas.fill_limit() {
+            simulator = simulator.with_gas_per_fill(instrument, limit)?;
+        }
         if let Some(prices) = gas.prices() {
             simulator = simulator.with_gas_prices(instrument.clone(), prices)?;
         }

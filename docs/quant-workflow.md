@@ -45,8 +45,7 @@ flowchart LR
   the exact same regime.
 - **Account for fees and on-chain gas:** simulation deducts default venue fees
   (override via `fees_bps`), but does **not** charge on-chain gas by default. Set
-  [`gas`](reference/config-schema.md#gas) on KURU2 and Pendle, and account for it
-  separately on other on-chain venues.
+  [`gas`](reference/config-schema.md#gas) on KURU2, Crystal, Uniswap and Pendle.
 
 ## 1. Explore And Verify Data
 

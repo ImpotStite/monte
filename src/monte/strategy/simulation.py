@@ -297,7 +297,7 @@ class StrategySimulationBatch:
     #: fee instead: ``{"taker_per_year": 20.16}``.
     fees_bps: Mapping[str, Mapping[str, int | float]] = field(default_factory=dict)
     #: Gas to charge each listed instrument's transactions, on KURU2 as with
-    #: ``direct`` order entry, and on Pendle:
+    #: ``direct`` order entry, and on Crystal, Uniswap and Pendle:
     #: ``{"KURU2.MONUSDC": {"priority_fee_gwei": 2}}``. Unlisted instruments
     #: pay none. See the config schema's Gas section.
     gas: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
@@ -498,7 +498,7 @@ class StrategySimulation:
     #: fee instead: ``{"taker_per_year": 20.16}``.
     fees_bps: Mapping[str, Mapping[str, int | float]] = field(default_factory=dict)
     #: Gas to charge each listed instrument's transactions, on KURU2 as with
-    #: ``direct`` order entry, and on Pendle:
+    #: ``direct`` order entry, and on Crystal, Uniswap and Pendle:
     #: ``{"KURU2.MONUSDC": {"priority_fee_gwei": 2}}``. Unlisted instruments
     #: pay none. See the config schema's Gas section.
     gas: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)

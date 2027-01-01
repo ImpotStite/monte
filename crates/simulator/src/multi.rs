@@ -36,10 +36,21 @@ pub struct SimulatedGas {
     pub quote: f64,
 }
 
+impl SimulatedGas {
+    fn add(&mut self, limit: u64, price: GasPrice) {
+        self.calls += 1;
+        self.gas += limit;
+        self.native += limit as f64 * price.native;
+        self.quote += limit as f64 * price.quote;
+    }
+}
+
 pub struct MultiInstrumentOrderBookExchangeSimulator {
     simulators: BTreeMap<InstrumentId, OrderBookExchangeSimulator>,
     gas_limits: BTreeMap<InstrumentId, GasLimits>,
     gas_prices: BTreeMap<InstrumentId, GasPrices>,
+    /// Gas paid once more for each resting order that fully fills.
+    gas_per_fill: BTreeMap<InstrumentId, u64>,
     gas: BTreeMap<InstrumentId, SimulatedGas>,
 }
 
@@ -88,6 +99,7 @@ impl MultiInstrumentOrderBookExchangeSimulator {
             simulators,
             gas_limits: BTreeMap::new(),
             gas_prices: BTreeMap::new(),
+            gas_per_fill: BTreeMap::new(),
             gas: BTreeMap::new(),
         })
     }
@@ -133,9 +145,35 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         Ok(self)
     }
 
-    /// The gas each metered instrument's sends have paid so far.
-    pub fn gas(&self) -> &BTreeMap<InstrumentId, SimulatedGas> {
-        &self.gas
+    /// Charge a metered `instrument` one more transaction of `limit` gas for
+    /// each resting order that fully fills, on a venue where a filled order
+    /// must be withdrawn.
+    pub fn with_gas_per_fill(
+        mut self,
+        instrument: &InstrumentId,
+        limit: u64,
+    ) -> Result<Self, ExecutionError> {
+        self.simulator_for_mut(instrument)?.keep_resting_fills();
+        self.gas_per_fill.insert(instrument.clone(), limit);
+        Ok(self)
+    }
+
+    fn gas_price(&self, instrument: &InstrumentId, timestamp: Timestamp) -> GasPrice {
+        self.gas_prices
+            .get(instrument)
+            .map_or_else(GasPrice::default, |prices| prices(timestamp))
+    }
+
+    /// The gas each metered instrument has paid so far.
+    pub fn gas(&self) -> BTreeMap<InstrumentId, SimulatedGas> {
+        let mut gas = self.gas.clone();
+        for (instrument, &limit) in &self.gas_per_fill {
+            let spent = gas.entry(instrument.clone()).or_default();
+            for &filled in self.simulators[instrument].resting_fills() {
+                spent.add(limit, self.gas_price(instrument, filled));
+            }
+        }
+        gas
     }
 
     /// Sample `instrument`'s orders at each of `ranges`, oldest first, to work
@@ -178,19 +216,13 @@ impl MultiInstrumentOrderBookExchangeSimulator {
             let Some(first) = own.first() else {
                 continue;
             };
-            let price = self
-                .gas_prices
-                .get(instrument)
-                .map_or_else(GasPrice::default, |prices| prices(first.timestamp()));
+            let price = self.gas_price(instrument, first.timestamp());
             let spent = self
                 .gas
                 .get_mut(instrument)
                 .expect("every metered instrument has a total");
             for limit in limits(own) {
-                spent.calls += 1;
-                spent.gas += limit;
-                spent.native += limit as f64 * price.native;
-                spent.quote += limit as f64 * price.quote;
+                spent.add(limit, price);
             }
         }
     }

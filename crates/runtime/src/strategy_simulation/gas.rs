@@ -1,20 +1,20 @@
 //! The gas a simulated strategy's transactions pay, for KURU2 with `direct`
-//! order entry (through Relay, Kuru pays) and for Pendle. The simulator splits
-//! each cycle's requests into transactions, on KURU2 as the live venue does
-//! (`monte_venues::kuru::plan_calls`) and on Pendle as its contracts allow
-//! (`super::pendle_gas`), and charges each its gas. Monad charges a
+//! order entry (through Relay, Kuru pays), Crystal, Uniswap and Pendle. The
+//! simulator splits each cycle's requests into transactions, as the live venue
+//! does (`monte_venues::kuru::plan_calls`, `super::dex_gas`) or, on Pendle, as
+//! its contracts allow (`super::pendle_gas`), and charges each its gas. Monad charges a
 //! transaction's gas limit; most chains charge the gas it uses. Gas is paid in
 //! the chain's native token, valued at the ending PnL mark of
 //! `mark_instrument`, as the PnL values an open position, unless the spec
 //! gives the token's price.
 
-use super::pendle_gas::{PendleGas, pendle_gas};
 use super::summary::SimulationSummary;
-use anyhow::{Context, Result, bail};
+use super::{dex_gas::DexGas, pendle_gas::PendleGas};
+use anyhow::{Context, Result, anyhow, bail};
 use monte_core::{InstrumentId, Timestamp};
 use monte_execution::OrderRequest;
 use monte_simulator::{GasLimits, GasPrice, GasPrices, SimulatedGas};
-use monte_venues::evm::chains::bills_gas_limit;
+use monte_venues::evm::chains::{MONAD_CHAIN_ID, chain_spec};
 use monte_venues::kuru::{plan_calls, v2::Kuru2Gas};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -29,8 +29,8 @@ const WEI_PER_GWEI: f64 = 1e9;
 const WEI_PER_NATIVE: f64 = 1e18;
 
 /// A spec's `gas` entry for one instrument. Gas amounts it leaves out are the
-/// live KURU2 venue's defaults, or what Pendle transactions were measured to
-/// pay; set them as the KURU2 venue config's `gas` sets them.
+/// live venue's defaults, or what its transactions were measured to pay; set
+/// them as the venue config's `gas` sets them.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GasSpec {
@@ -43,6 +43,10 @@ pub(crate) struct GasSpec {
     packed_base: Option<u64>,
     #[serde(default)]
     packed_per_op: Option<u64>,
+    #[serde(default)]
+    place: Option<u64>,
+    #[serde(default)]
+    replace: Option<u64>,
     #[serde(default)]
     cancel: Option<u64>,
     #[serde(default)]
@@ -94,6 +98,11 @@ enum GasFee {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum VenueGas {
     Kuru2(Kuru2Gas),
+    Dex {
+        gas: DexGas,
+        /// Whether an order that filled takes a transaction to withdraw.
+        withdraws_fills: bool,
+    },
     Pendle(PendleGas),
 }
 
@@ -116,8 +125,21 @@ impl Gas {
                 .iter()
                 .map(|call| limits.call_limit(call))
                 .collect(),
+            VenueGas::Dex { gas, .. } => gas.limits(requests),
             VenueGas::Pendle(limits) => limits.limits(requests),
         })
+    }
+
+    /// The gas of the transaction that withdraws each filled resting order, on
+    /// a venue that needs one.
+    pub(crate) fn fill_limit(&self) -> Option<u64> {
+        match self.limits {
+            VenueGas::Dex {
+                gas,
+                withdraws_fills: true,
+            } => Some(gas.cancel),
+            _ => None,
+        }
     }
 
     /// The price of gas by time, if it changes during the run.
@@ -194,13 +216,42 @@ impl GasSpec {
     /// The venue's gas amounts with the spec's own applied, and whether its
     /// chain is Monad.
     fn venue_gas(&self, instrument: &InstrumentId) -> Result<(VenueGas, bool)> {
-        let refuse =
-            |fields: &[(&str, Option<u64>)]| match fields.iter().find(|(_, gas)| gas.is_some()) {
-                Some((name, _)) => bail!("gas.{instrument}.{name} does not apply to this venue"),
-                None => Ok(()),
-            };
-        if instrument.as_str().starts_with("KURU2.") {
-            refuse(&[("cancel", self.cancel), ("cancel_extra", self.cancel_extra)])?;
+        let mut parts = instrument.as_str().split('.');
+        let venue = parts.next().unwrap_or_default();
+        let applicable: &[&str] = match venue {
+            "KURU2" => &["packed_base", "packed_per_op", "ioc"],
+            "CRYSTAL" | "UNIV3" | "UNIV4" => &["place", "replace", "cancel", "ioc"],
+            "PENDLELOB" => &["cancel", "cancel_extra", "ioc"],
+            // The pool holds no orders to cancel.
+            "PENDLE" => &["ioc"],
+            _ => bail!(
+                "gas.{instrument}: gas is simulated only for KURU2 direct order entry, \
+                 CRYSTAL, UNIV3, UNIV4, PENDLE and PENDLELOB"
+            ),
+        };
+        for (name, gas) in [
+            ("packed_base", self.packed_base),
+            ("packed_per_op", self.packed_per_op),
+            ("place", self.place),
+            ("replace", self.replace),
+            ("cancel", self.cancel),
+            ("cancel_extra", self.cancel_extra),
+            ("ioc", self.ioc),
+        ] {
+            if gas.is_some() && !applicable.contains(&name) {
+                bail!("gas.{instrument}.{name} does not apply to {venue}");
+            }
+        }
+        let dex = |defaults: DexGas, withdraws_fills| VenueGas::Dex {
+            gas: DexGas {
+                place: self.place.unwrap_or(defaults.place),
+                replace: self.replace.unwrap_or(defaults.replace),
+                cancel: self.cancel.unwrap_or(defaults.cancel),
+                ioc: self.ioc.unwrap_or(defaults.ioc),
+            },
+            withdraws_fills,
+        };
+        if venue == "KURU2" {
             let defaults = Kuru2Gas::default();
             let gas = Kuru2Gas {
                 packed_base: self.packed_base.unwrap_or(defaults.packed_base),
@@ -209,33 +260,32 @@ impl GasSpec {
             };
             return Ok((VenueGas::Kuru2(gas), true));
         }
-        let Some((chain_id, defaults)) = pendle_gas(instrument)? else {
-            bail!(
-                "gas.{instrument}: gas is simulated only for KURU2 direct order entry, \
-                 PENDLE and PENDLELOB"
-            );
-        };
-        refuse(&[
-            ("packed_base", self.packed_base),
-            ("packed_per_op", self.packed_per_op),
-        ])?;
-        if instrument.as_str().starts_with("PENDLE.") {
-            // The pool holds no orders to cancel.
-            refuse(&[("cancel", self.cancel), ("cancel_extra", self.cancel_extra)])?;
+        if venue == "CRYSTAL" {
+            return Ok((dex(DexGas::crystal(), false), true));
         }
-        let gas = PendleGas {
-            cancel: self.cancel.unwrap_or(defaults.cancel),
-            cancel_extra: self.cancel_extra.unwrap_or(defaults.cancel_extra),
-            ioc: self.ioc.unwrap_or(defaults.ioc),
+        let chain_id: u64 = parts
+            .next()
+            .and_then(|chain_id| chain_id.parse().ok())
+            .ok_or_else(|| anyhow!("gas.{instrument}: its ID does not name a chain"))?;
+        let chain = chain_spec(chain_id)
+            .ok_or_else(|| anyhow!("gas.{instrument}: unknown chain {chain_id}"))?;
+        let gas = if venue.starts_with("UNI") {
+            dex(DexGas::uniswap(chain.bills_gas_limit), true)
+        } else {
+            let defaults = PendleGas::measured(venue == "PENDLELOB", chain.bills_gas_limit);
+            VenueGas::Pendle(PendleGas {
+                cancel: self.cancel.unwrap_or(defaults.cancel),
+                cancel_extra: self.cancel_extra.unwrap_or(defaults.cancel_extra),
+                ioc: self.ioc.unwrap_or(defaults.ioc),
+            })
         };
-        // The Monads are the only chains that bill the limit.
-        Ok((VenueGas::Pendle(gas), bills_gas_limit(chain_id)))
+        Ok((gas, chain_id == MONAD_CHAIN_ID))
     }
 
     fn native_price(
         &self,
         instrument: &InstrumentId,
-        on_kuru2: bool,
+        records_base: bool,
         base_asset: impl Fn(&InstrumentId) -> Result<Option<String>>,
     ) -> Result<NativePrice> {
         let changing = self.prices.iter().any(|point| point.native_price.is_some());
@@ -258,9 +308,9 @@ impl GasSpec {
             check_native_price(instrument, "native_price", price)?;
             return Ok(NativePrice::Fixed(price));
         }
-        if !on_kuru2 {
+        if !records_base {
             bail!(
-                "gas.{instrument}: its mark cannot price the chain's native token; \
+                "gas.{instrument}: nothing says what the chain's native token is worth; \
                  set native_price or mark_instrument"
             );
         }
@@ -307,13 +357,16 @@ pub(crate) fn resolve_gas(
                 check_fee(instrument, "base_fee_gwei", base_fee)?;
                 GasFee::FixedGwei(base_fee + priority_fee)
             };
-            let on_kuru2 = matches!(limits, VenueGas::Kuru2(_));
+            // These name their base asset in their recordings.
+            let records_base = ["KURU2.", "CRYSTAL."]
+                .iter()
+                .any(|venue| instrument.as_str().starts_with(venue));
             Ok((
                 instrument.clone(),
                 Gas {
                     limits,
                     fee,
-                    native_price: spec.native_price(instrument, on_kuru2, &base_asset)?,
+                    native_price: spec.native_price(instrument, records_base, &base_asset)?,
                     on_monad,
                 },
             ))
@@ -631,6 +684,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn crystal_and_uniswap_pay_for_every_request() {
+        let ioc = || OrderRequest::Submit(submit(true));
+        let requests = || {
+            [
+                OrderRequest::Submit(submit(false)),
+                OrderRequest::Replace(ReplaceOrderRequest {
+                    cancel: cancel(),
+                    submit: submit(false),
+                }),
+                OrderRequest::Cancel(cancel()),
+                ioc(),
+            ]
+        };
+        // Crystal's own mark prices MON, as on KURU2.
+        let crystal = resolve_one("CRYSTAL.MONUSDC", GasSpec::default(), mon_base).unwrap();
+        assert_eq!(
+            crystal.limits()(&requests()),
+            [350_000, 350_000, 250_000, 900_000]
+        );
+        assert_eq!(crystal.fill_limit(), None);
+
+        let monad = resolve_one("UNIV4.143.MONUSDC_500", fixed_price(), mon_base).unwrap();
+        assert!(monad.on_monad);
+        assert_eq!(
+            monad.limits()(&requests()),
+            [650_000, 650_000, 400_000, 600_000]
+        );
+        assert_eq!(monad.fill_limit(), Some(400_000));
+
+        let spec = GasSpec {
+            base_fee_gwei: Some(0.1),
+            cancel: Some(130_000),
+            ..fixed_price()
+        };
+        let ethereum = resolve_one("UNIV3.1.WETHUSDC_500", spec, eth_base).unwrap();
+        assert!(!ethereum.on_monad);
+        assert_eq!(
+            ethereum.limits()(&requests()),
+            [270_000, 290_000, 130_000, 120_000]
+        );
+        assert_eq!(ethereum.fill_limit(), Some(130_000));
+        assert!(resolve_one("UNIV4.143.MONUSDC_500", GasSpec::default(), mon_base).is_err());
+    }
+
     fn point(start_ns: Timestamp, base_fee_gwei: f64, native_price: Option<f64>) -> GasPricePoint {
         GasPricePoint {
             start_ns,
@@ -696,7 +794,7 @@ mod tests {
             (
                 vec![point(0, 1.0, None)],
                 GasSpec::default(),
-                "cannot price",
+                "nothing says",
             ),
             (
                 vec![point(0, 1.0, token)],

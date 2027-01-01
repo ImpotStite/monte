@@ -441,7 +441,7 @@ mixed.
 | `size_steps` | no | Map of instrument to quantity step. An Actor's orders that reduce a position are rounded to it. Default: [from the recording](#order-rules-from-the-recording). |
 | `min_order_notionals` | no | Map of instrument to the smallest order value allowed (`price × quantity`), in the quote currency. Default: [from the recording](#order-rules-from-the-recording). |
 | `fees_bps` | no | Map of instrument to fees in bps of the order's value, such as `{"KURU2.MONUSDC": {"maker": 0, "taker": 1}}`. `maker` applies when a resting order fills, `taker` when an order trades at once, and a negative fee is a rebate paid to you. Default: the venue's lowest-volume tier, in `crates/venues/src/fees.rs`, or for a Hyperliquid builder dex's perp, [what its recording says](../venues/market-data/hyperliquid.md#simulation). Leaving out one side keeps its default. An instrument with no default must give both, except `PENDLELOB`, which can give only `taker_per_year`: the market's annual taker fee, from 0 to 500 bps, the most Pendle sets. The simulator scales it by the time left (see [Pendle LOB](../venues/market-data/pendle-lob.md#simulation)). Each other fee must be under 100 bps, and name a simulated instrument. |
-| `gas` | no | Map of `KURU2`, `PENDLE` or `PENDLELOB` instrument to transaction costs. See [Gas](#gas). Default: none. |
+| `gas` | no | Map of `KURU2`, `CRYSTAL`, `UNIV3`, `UNIV4`, `PENDLE` or `PENDLELOB` instrument to transaction costs. See [Gas](#gas). Default: none. |
 | `order_quota` | no | Map of venue to what it charges for orders beyond the quota that trading earns. See [Order quota](#order-quota). Default: none. |
 | `include_funding` | no | Apply [funding](../operations/data-backfill/README.md#perpetual-funding), the periodic payments between long and short holders of a perpetual, and add `funding_quote` to the summary. Fails for a perpetual without funding support. Default `false`. |
 | `funding_root` | no | Where the funding history is. Default: `MONTE_FUNDING_ROOT`, or else the `univ` directory beside `market_data_root`. |
@@ -527,6 +527,8 @@ counts as a transaction depends on the venue:
 | Venue | Transactions |
 | --- | --- |
 | `KURU2` | Orders are grouped as in live trading with `direct` order entry. Through Relay, Kuru pays, so don't set `gas`. |
+| `CRYSTAL` | Each order, modify and cancel is one. |
+| `UNIV3`, `UNIV4` | Each order, modify and cancel is one. So is withdrawing each resting order once it has filled, as live trading does ([auto-burn](../venues/order-entry/univ3.md)). |
 | `PENDLELOB` | Posting an order only signs an offer and costs nothing. Each IOC is one transaction, filled or not. All the cancels an instrument sends at once share one. A modify pays for its cancel. |
 | `PENDLE` | Each IOC is one transaction, filled or not. |
 
@@ -535,15 +537,30 @@ counts as a transaction depends on the venue:
 | `base_fee_gwei` | `100` on Monad, required elsewhere | The network's price per unit of gas. |
 | `priority_fee_gwei` | `0` | A tip on top of it. |
 | `native_price` | None | A fixed price of the native token in the quote currency. `mon_price` is the same field. |
-| `mark_instrument` | On KURU2, the instrument itself if its recorded base asset is MON | The instrument whose PnL mark at the end of the run prices the native token, instead of `native_price`. |
+| `mark_instrument` | On KURU2 and Crystal, the instrument itself if its recorded base asset is MON | The instrument whose PnL mark at the end of the run prices the native token, instead of `native_price`. |
 | `prices` | None | Prices that change during the run. See [Changing gas prices](#changing-gas-prices). |
 | `packed_base`, `packed_per_op`, `ioc` | `420000`, `100000`, `600000` | KURU2 gas limits, as in the venue config's [`gas`](../venues/order-entry/kuru2.md#gas). |
+| `place`, `replace`, `cancel`, `ioc` | Below | Crystal and Uniswap gas for each of these. Withdrawing a filled Uniswap order costs `cancel`. |
 | `cancel`, `cancel_extra`, `ioc` | Below | Pendle gas: a transaction that cancels one order, each further order it cancels, and an IOC. `PENDLE` takes only `ioc`. |
 
 Set only one of `mark_instrument`, `native_price` and a `native_price` in
-`prices`. Pendle needs one of them, because neither a PT nor a YT prices the
-native token. The quote currency is the market's `accountingAsset`: if that is ETH
+`prices`. Uniswap and Pendle need one of them. On a Uniswap pool whose base is the
+native token, such as `UNIV4.143.MONUSDC_500`, set `mark_instrument` to the pool itself.
+Neither a PT nor a YT prices the native token. On Pendle, the quote currency is the market's `accountingAsset`: if that is ETH
 and gas is paid in ETH, `native_price` is `1`.
+
+**Crystal's and Uniswap's defaults** are the limits live trading sends on Monad, which
+charges the gas limit ([Crystal](../venues/order-entry/crystal.md#gas),
+[Uniswap](../venues/order-entry/univ3.md#gas)). If your venue config changes them, set the
+same values here. Other chains charge the gas used, so Uniswap's defaults there are
+close to what simulated calls used on Ethereum, Arbitrum and Base in late December 2026.
+All were within 25% of these numbers, for small swaps that cross few ticks:
+
+| Chain | `place` | `replace` | `cancel` | `ioc` |
+| --- | --- | --- | --- | --- |
+| Crystal (Monad) | `350000` | `350000` | `250000` | `900000` |
+| Uniswap on Monad | `650000` | `650000` | `400000` | `600000` |
+| Uniswap elsewhere | `270000` | `290000` | `120000` | `120000` |
 
 **Pendle's defaults** come from transactions of late December 2026. Monad charges the gas
 limit, not the gas used, so its numbers include the margin senders usually leave:

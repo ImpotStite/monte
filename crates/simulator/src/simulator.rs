@@ -234,6 +234,8 @@ pub struct OrderBookExchangeSimulator {
     /// Our orders that have fully filled, so a later cancel of one is refused
     /// as already filled, not as unknown.
     filled_orders: FilledOrders,
+    /// When each of our resting orders fully filled at the venue, if kept.
+    resting_fills: Option<Vec<Timestamp>>,
     real_queues: BTreeMap<LevelKey, VecDeque<OrderId>>,
     real_order_locations: BTreeMap<OrderId, LevelKey>,
     real_orders: BTreeMap<OrderId, RealOrderState>,
@@ -317,6 +319,7 @@ impl OrderBookExchangeSimulator {
             pending_order_events: Vec::new(),
             live_orders: BTreeMap::new(),
             filled_orders: FilledOrders::default(),
+            resting_fills: None,
             real_queues: BTreeMap::new(),
             real_order_locations: BTreeMap::new(),
             real_orders: BTreeMap::new(),
@@ -763,6 +766,16 @@ impl OrderBookExchangeSimulator {
                 queued,
             });
         }
+    }
+
+    /// Keep [`Self::resting_fills`] from here on.
+    pub(crate) fn keep_resting_fills(&mut self) {
+        self.resting_fills.get_or_insert_default();
+    }
+
+    /// When each of our resting orders fully filled at the venue.
+    pub(crate) fn resting_fills(&self) -> &[Timestamp] {
+        self.resting_fills.as_deref().unwrap_or_default()
     }
 
     /// Every event emitted so far, each stamped when the strategy receives
@@ -1802,6 +1815,11 @@ impl OrderBookExchangeSimulator {
         let terminal_post_only = if fully_filled {
             let order = self.live_orders.remove(local_order_id).unwrap();
             self.filled_orders.insert(local_order_id);
+            if liquidity == FillLiquidity::Passive
+                && let Some(filled) = &mut self.resting_fills
+            {
+                filled.push(timestamp);
+            }
             self.remove_pending_cancels_for(local_order_id);
             Some(order.post_only)
         } else {

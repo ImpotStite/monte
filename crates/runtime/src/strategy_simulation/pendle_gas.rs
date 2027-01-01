@@ -2,10 +2,8 @@
 //! not trade live. Posting an order on `PENDLELOB` only signs an offer, which
 //! costs nothing; canceling it or taking liquidity is a transaction.
 
-use anyhow::{Result, anyhow, bail};
-use monte_core::{InstrumentId, OrderType};
+use monte_core::OrderType;
 use monte_execution::OrderRequest;
-use monte_venues::evm::chains::{bills_gas_limit, chain_spec};
 
 /// What each Pendle transaction pays gas for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,7 +23,7 @@ impl PendleGas {
     /// takes a single maker's order; each further one adds about 140k, or
     /// 500k on Monad. The cost of canceling further orders is from
     /// `eth_estimateGas` on `cancelBatch`, with the same margin.
-    fn measured(takes_orders: bool, bills_gas_limit: bool) -> Self {
+    pub(super) fn measured(takes_orders: bool, bills_gas_limit: bool) -> Self {
         let (cancel, cancel_extra) = if bills_gas_limit {
             (122_000, 50_000)
         } else {
@@ -64,23 +62,4 @@ impl PendleGas {
         }
         limits
     }
-}
-
-/// A Pendle instrument's chain and default gas, or `None` on another venue.
-pub(super) fn pendle_gas(instrument: &InstrumentId) -> Result<Option<(u64, PendleGas)>> {
-    let mut parts = instrument.as_str().split('.');
-    let takes_orders = match parts.next() {
-        Some("PENDLELOB") => true,
-        Some("PENDLE") => false,
-        _ => return Ok(None),
-    };
-    let chain_id = parts
-        .next()
-        .and_then(|chain_id| chain_id.parse().ok())
-        .ok_or_else(|| anyhow!("gas.{instrument}: its ID does not name a chain"))?;
-    if chain_spec(chain_id).is_none() {
-        bail!("gas.{instrument}: unknown chain {chain_id}");
-    }
-    let gas = PendleGas::measured(takes_orders, bills_gas_limit(chain_id));
-    Ok(Some((chain_id, gas)))
 }

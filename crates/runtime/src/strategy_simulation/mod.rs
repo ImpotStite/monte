@@ -6,6 +6,7 @@
 mod batch;
 mod cli;
 mod csv;
+mod dex_gas;
 mod event_groups;
 mod feed_silence;
 mod gas;

@@ -94,6 +94,8 @@ A `Fill` updates the maker and its remaining depth together. At the same price, 
 trade without a tracked maker can fill only orders at the front. The feed omits AMM
 activity.
 
+Gas is left out unless you set [`gas`](../../reference/config-schema.md#gas).
+
 ## Recording and Development
 
 Shared on-chain recorder setup: [On-chain Venue Recording](../../operations/recorder-setup/onchain.md) and [On-chain Recording Engine](../../reference/market-data-spec/onchain-engine.md).
