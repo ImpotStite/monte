@@ -127,6 +127,17 @@
 - When adding a new trading (order-entry) venue, read and follow
   `docs/checklists/new-trading-venue.md` before writing code.
 
+## Venue Logic Changes
+
+- Before changing or reviewing exchange-specific code (market data parsers,
+  order entry adapters) or the order state machine, read and follow
+  `docs/checklists/changing-venue-logic.md`.
+- Do not change venue logic based on a guess about what the venue might do.
+  Cite its docs, recorded data, or a real observation. Network failures, such
+  as lost replies and disconnects, need no such evidence: always tolerate them.
+- Fix the general problem in shared code where the rule holds across venues,
+  rather than adding a special case to one adapter.
+
 ## Exchange Simulator
 
 - Simulating strategies together in a batch must give each the same result as
