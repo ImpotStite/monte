@@ -264,6 +264,29 @@ class TestNatsAuthUnit(unittest.TestCase):
             self.assertEqual(spec.control_subject, "custom.demo.control")
             self.assertTrue(spec.has_cli_nats_url)
 
+    def test_live_sim_units_get_the_subjects_their_bot_uses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "runtime.json"
+            config.write_text('{"strategy_id": "demo"}', encoding="utf-8")
+            live, paper = "monte-strategy-live.service", "monte-strategy-paper.service"
+            for unit, mode in ((live, "--live"), (paper, "--live-sim")):
+                (Path(tmp) / unit).write_text(
+                    f"[Service]\nExecStart=/bin/monte_bot --config {config} {mode}\n",
+                    encoding="utf-8",
+                )
+
+            specs = nats_auth.discover_strategy_units(tmp)
+            self.assertEqual([spec.strategy_id for spec in specs], ["demo", "demo_sim"])
+            users = nats_auth.users_for_deployment(_sample_config(), specs)
+            user = next(user for user in users if user.unit == paper)
+            self.assertIn("strategy.demo_sim.status", user.publish)
+
+            self.assertEqual(
+                nats_auth.discover_strategy_units(tmp, strategy_ids={paper: "demo_sim"}), specs
+            )
+            with self.assertRaisesRegex(ValueError, f"{paper}: .*'demo'.*'demo_sim'"):
+                nats_auth.discover_strategy_units(tmp, strategy_ids={paper: "demo"})
+
     def test_collect_strategies_discovers_by_default_and_explicit_entries_win(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

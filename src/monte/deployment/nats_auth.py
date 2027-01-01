@@ -780,17 +780,20 @@ def _parse_strategy_unit(
                 has_cli_nats_url = True
             idx += 1
 
+    def bot_id(path: str | None) -> str | None:
+        # Matches `crates/runtime/src/bot/live_sim.rs::isolate_live_sim_config`.
+        config_id = _read_strategy_id_from_json(path)
+        return f"{config_id}_sim" if config_id and "--live-sim" in tokens else config_id
+
     # Matches `crates/runtime/src/bot/mod.rs::strategy_id_for_config`:
     # `strategy_id` comes from `--config <RUNTIME_JSON>` (never `--prod-strategy-id`).
-    config_id = _read_strategy_id_from_json(config_json_path)
+    config_id = bot_id(config_json_path)
     if strategy_id and config_id and subject_token(strategy_id) != subject_token(config_id):
         raise ValueError(
             f"{unit_path.name}: strategy ID {strategy_id!r} was passed, but its config "
-            f"{config_json_path!r} says {config_id!r}, which the bot uses; pass that ID or none"
+            f"{config_json_path!r} gives {config_id!r}, which the bot uses; pass that ID or none"
         )
-    strategy_id = (
-        strategy_id or config_id or _read_strategy_id_from_json(strategy_json_path)
-    )
+    strategy_id = strategy_id or config_id or bot_id(strategy_json_path)
     if not strategy_id:
         raise ValueError(
             f"{unit_path.name}: could not read strategy_id from --config "

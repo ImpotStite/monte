@@ -247,10 +247,11 @@ authorization {
   `enforce` include every `monte-strategy-*.service` unit on the host, stopped
   ones too. If a unit's strategy ID can't be read from its config, they stop and
   name the unit; pass `--strategy UNIT.service:STRATEGY_ID` to supply it, or to
-  add a unit with another name. They also stop if that ID contradicts the unit's
-  config, if two units share an ID (such as a replaced unit that was never
-  removed), or if a unit file can't be read. `--no-discover-strategies` includes only the
-  strategies you pass, so any other strategy loses access once auth is enforced:
+  add a unit with another name. The ID of a `--live-sim` unit ends in `_sim`.
+  They also stop if that ID contradicts the unit's config, if two units share an
+  ID (such as a replaced unit that was never removed), or if a unit file can't be
+  read. `--no-discover-strategies` includes only the strategies you pass, so any
+  other strategy loses access once auth is enforced:
   1. **Install per-unit credentials while NATS stays open:**
      ```sh
      sudo python3 /srv/monte/scripts/deployment/nats-auth.py prepare \
