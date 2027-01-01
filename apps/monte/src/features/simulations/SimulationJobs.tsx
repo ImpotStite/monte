@@ -31,6 +31,7 @@ function JobRow({ job, busy, onCancel, onOpen, onAnalyze, latest }: {
           {job.fills != null && ` · ${job.fills} of 24 fills`}
         </div>
         {job.error && <p role="alert">{job.error}</p>}
+        {job.warnings?.map((warning, i) => <p key={i}>{warning}</p>)}
       </div>
       {active && <Button size="sm" disabled={!!busy || job.status === "cancelling"} onClick={onCancel}>Cancel run</Button>}
       {onAnalyze && <Button size="sm" variant="ghost" disabled={!!busy} onClick={onAnalyze}>Analyze</Button>}

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
+import { caseAlerts, casePauses,
   COMPARE_LIMIT, caseFigures, compareColor, dailyPnl, pnlParts, positionPath, reasonLabel, setCompare, simView, tabsFor, toggleCompare, windowAround, quoted, sinceStart,
 } from "../src/lib/simulations.ts";
 import type { SimulationCase, SimulationFill } from "../src/lib/types.ts";
@@ -117,4 +117,32 @@ test("quoted carries the currency, and never on a missing amount", () => {
   assert.equal(quoted(-0.85, "ETH"), "\u22120.85 ETH");
   assert.equal(quoted(12.4, ""), "+12.40");
   assert.equal(quoted(null, "USDC"), "—");
+});
+
+test("caseAlerts says why a case stopped trading, and nothing for one that ran throughout", () => {
+  assert.deepEqual(caseAlerts({ summary: { pnl: 1, instr_stats: {} } }), []);
+  const alerts = caseAlerts({ summary: {
+    reduce_position_mode: { at_ns: 1e18, cause: "drawdown_reduce", reason: "drawdown 5.1000 reached drawdown_reduce 5" },
+    stopped_mode: { at_ns: 1.00000006e18, cause: "flat", reason: "flat" },
+    missing_books: { "X.AUSDC": { open_since_ns: 1e18 } },
+    silent_feeds: { "Y.AUSDC": { holds: 1, held_seconds: 200 } },
+    ignore_drawdown_limits: true,
+  } });
+  assert.deepEqual(alerts.map(alert => [alert.key, Boolean(alert.early)]), [
+    ["reduced", false], ["stopped", true], ["book-X.AUSDC", true], ["silent-Y.AUSDC", false], ["limits", false],
+  ]);
+  assert.match(alerts[0].text, /2001-09-09 01:46:40 UTC: drawdown 5\.1000 reached/);
+  assert.match(alerts[1].text, /Stopped mode at 2001-09-09 01:47:40 UTC/);
+  assert.match(alerts[3].text, /1 time, which paused trading for 3m 20s/);
+});
+
+test("casePauses adds up the causes, as a share of the run", () => {
+  const sim = { start_ns: 0, end_ns: 100e9, summary: {} };
+  assert.equal(casePauses(sim), null);
+  const pauses = casePauses({ ...sim, summary: { paused: {
+    feeds_invalid: { count: 2, seconds: 15 }, pnl_marks_invalid: { count: 1, seconds: 10.0691 },
+  } } })!;
+  assert.equal(pauses.time, "25.1s");
+  assert.ok(Math.abs(pauses.share! - 0.250691) < 1e-9);
+  assert.match(pauses.causes[0], /^15s in 2 pauses: a feed was missing/);
 });

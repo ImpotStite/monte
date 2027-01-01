@@ -3,7 +3,7 @@
 // simulations pages have chosen to show (the cases to compare, the open tab).
 
 import { useSyncExternalStore } from "react";
-import { signed } from "./format.ts";
+import { duration, nsToMs, plural, signed } from "./format.ts";
 import { parseMarket, quoteOf } from "./market.ts";
 import type { SimulationCase, SimulationDetail, SimulationFill, SimulationInstrumentStats } from "./types.ts";
 
@@ -88,6 +88,69 @@ export function caseFigures(sim: SimulationCase): CaseFigures {
     maxExposure: stats.length === 1 && (!local || (stats[0].min_position != null && stats[0].max_position != null)) ? t.exposure : null,
     quote: quotes ? (quotes.size === 1 ? [...quotes][0] : "") : quoteOf(sim.instruments ?? []),
   };
+}
+
+export interface CaseAlert { key: string; text: string; /** The strategy stopped trading before the run ended. */ early?: boolean }
+
+const PAUSES: Record<string, string> = {
+  feeds_invalid: "a feed was missing, crossed or silent",
+  pnl_marks_invalid: "a PnL mark was invalid, or just valid again",
+  outside_trading_hours: "outside trading hours",
+};
+
+/**
+ * What to know before reading a case's figures: why the strategy stopped
+ * trading, and what it traded without. Empty for a case that ran throughout.
+ */
+export function caseAlerts(sim: Pick<SimulationCase, "summary">): CaseAlert[] {
+  const { stopped_mode: stopped, reduce_position_mode: reduced, missing_books, silent_feeds, ignore_drawdown_limits } = sim.summary ?? {};
+  const at = (ns: number) => {
+    const ms = nsToMs(ns);
+    return ms == null ? "an unknown time" : `${new Date(ms).toISOString().slice(0, 19).replace("T", " ")} UTC`;
+  };
+  const alerts: CaseAlert[] = [];
+  if (reduced) alerts.push({ key: "reduced", text: `Only reduced its position from ${at(reduced.at_ns)}: ${reduced.reason}.` });
+  if (stopped) alerts.push({ key: "stopped", early: true, text: `Entered Stopped mode at ${at(stopped.at_ns)}: ${stopped.reason}.` });
+  for (const [instrument, book] of Object.entries(missing_books ?? {})) {
+    alerts.push({ key: `book-${instrument}`, early: true, text: `Lost the ${instrument} book at ${at(book.open_since_ns)} and never got it back, so it stopped trading.` });
+  }
+  for (const [instrument, feed] of Object.entries(silent_feeds ?? {})) {
+    alerts.push({ key: `silent-${instrument}`, text: `${instrument} went silent ${feed.holds} ${plural(feed.holds, "time")}, which paused trading for ${pauseTime(feed.held_seconds)}.` });
+  }
+  if (ignore_drawdown_limits) alerts.push({ key: "limits", text: "Ran with the drawdown limits off." });
+  return alerts;
+}
+
+/** Short pauses keep their decimals: "0.07s", "12.4s", then "3m 20s". */
+function pauseTime(seconds: number): string {
+  return seconds < 60 ? `${Number(seconds.toPrecision(3))}s` : duration(seconds * 1000);
+}
+
+/** Time the case could send no new order, without being in Stopped mode. Null when the summary predates it or has none. */
+export function casePauses(sim: Pick<SimulationCase, "summary" | "start_ns" | "end_ns">) {
+  const entries = Object.entries(sim.summary?.paused ?? {});
+  if (!entries.length) return null;
+  const seconds = entries.reduce((sum, [, pause]) => sum + pause.seconds, 0);
+  return {
+    time: pauseTime(seconds),
+    share: sim.end_ns > sim.start_ns ? seconds * 1e9 / (sim.end_ns - sim.start_ns) : null,
+    causes: entries.map(([cause, pause]) => `${pauseTime(pause.seconds)} in ${pause.count} ${plural(pause.count, "pause")}: ${PAUSES[cause] ?? reasonLabel(cause).toLowerCase()}`),
+  };
+}
+
+/** Why the venue refused a case's requests, most frequent first. */
+export function rejectReasons(sim: Pick<SimulationCase, "summary">): { reason: string; submits: number; cancels: number }[] {
+  const rows = new Map<string, { reason: string; submits: number; cancels: number }>();
+  for (const stats of Object.values(sim.summary?.instr_stats ?? {})) {
+    for (const [key, reasons] of [["submits", stats.submit_reject_reasons], ["cancels", stats.cancel_reject_reasons]] as const) {
+      for (const [reason, count] of Object.entries(reasons ?? {})) {
+        const row = rows.get(reason) ?? { reason, submits: 0, cancels: 0 };
+        row[key] += count;
+        rows.set(reason, row);
+      }
+    }
+  }
+  return [...rows.values()].sort((a, b) => b.submits + b.cancels - a.submits - a.cancels);
 }
 
 /**

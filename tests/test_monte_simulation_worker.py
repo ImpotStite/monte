@@ -55,9 +55,9 @@ class SimulationWorkerTests(unittest.TestCase):
         binary.start()
         self.addCleanup(binary.stop)
 
-    def invoke(self, action, proposal=None):
+    def invoke(self, action, proposal=None, log=None):
         out = io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(log or io.StringIO()):
             worker.main(action, proposal)
         return json.loads(out.getvalue())
 
@@ -162,13 +162,20 @@ class SimulationWorkerTests(unittest.TestCase):
             stats = dict(num_fills=0, volume=0, pass_volume=0, num_submit_attempts=1, num_submit_rejects=0)
             case = dict(pnl=0, instr_stats={"X.AUSDC": stats})
             options["stdout"].write(json.dumps({"strategies": {"A": case, "B": case}}).encode())
+            options["stderr"].write(f"reading {self.root}\nMONTE_SIM_WARNING: no recorded tick\n".encode())
 
         plan = self.invoke("catalog")["plans"][1]
         self.assertNotIn(str(self.root), json.dumps(plan))
         self.assertNotIn("private", json.dumps(plan))
         with patch.object(worker.subprocess, "run", side_effect=simulate) as run:
-            report = self.invoke(plan["id"])
+            progress = io.StringIO()
+            report = self.invoke(plan["id"], log=progress)
             run.assert_called_once()
+        # The simulator's warnings reach the page, without its other output.
+        self.assertEqual(
+            progress.getvalue().splitlines(),
+            ["running", "MONTE_SIM_WARNING: no recorded tick", "publishing"],
+        )
         self.assertEqual(set(report), {"simulation.json", "summary.json", "research.json"})
         self.assertNotIn(str(self.root), json.dumps(report))
         self.assertNotIn("strategy_path", report["simulation.json"])

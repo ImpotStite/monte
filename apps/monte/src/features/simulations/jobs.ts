@@ -36,6 +36,8 @@ export interface Job {
   ended?: number;
   fills?: number;
   error?: string;
+  /** What the simulator warned about, such as a tick size it had to assume. */
+  warnings?: string[];
 }
 
 export interface Runner {
@@ -103,7 +105,8 @@ export async function fetchRunner(signal: AbortSignal, command?: string): Promis
     || !result.plans.every(validPlan) || !Array.isArray(result.jobs)
     || !result.jobs.every(job => job && id.test(job.id) && Object.hasOwn(stages, job.status)
       && validPlan(job.plan) && Number.isFinite(job.started) && (job.ended == null || Number.isFinite(job.ended))
-      && (job.error == null || typeof job.error === "string") && (job.fills == null || Number.isSafeInteger(job.fills)))) {
+      && (job.error == null || typeof job.error === "string") && (job.fills == null || Number.isSafeInteger(job.fills))
+      && (job.warnings == null || (Array.isArray(job.warnings) && job.warnings.every(warning => typeof warning === "string"))))) {
     throw new Error("Unexpected simulation runner response.");
   }
   return result;

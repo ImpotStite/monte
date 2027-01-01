@@ -11,7 +11,7 @@ import {
 } from "../../ds/index.ts";
 import * as f from "../../lib/format.ts";
 import {
-  COMPARE_LIMIT, caseAmount, caseById, caseFigures, comparisonWarning, compareColor, compareDashed, isImported, quoted, setBaseline, setCompare, setCompareView, setHistory, setSimulationSource, sinceStart, toggleCompare, useSimView,
+  COMPARE_LIMIT, caseAlerts, caseAmount, caseById, caseFigures, comparisonWarning, compareColor, compareDashed, isImported, quoted, setBaseline, setCompare, setCompareView, setHistory, setSimulationSource, sinceStart, toggleCompare, useSimView,
   type CaseFigures, type CompareView, type SimulationSource,
 } from "../../lib/simulations.ts";
 import { dayLabel } from "../../lib/timeTicks.ts";
@@ -62,6 +62,16 @@ function CaseSwatch({ id }: { id: string }) {
   );
 }
 
+/** Says in the list that a case's figures need a second look, and why. */
+function AlertTag({ sim }: { sim: SimulationCase }) {
+  const alerts = caseAlerts(sim);
+  if (!alerts.length) return null;
+  const why = alerts.map(alert => alert.text).join(" ");
+  return <span className="sim__alerted" data-tip={why} tabIndex={0}>
+    {alerts.some(alert => alert.early) ? "Stopped trading early" : "Has warnings"}<span className="sr-only">: {why}</span>
+  </span>;
+}
+
 /** A case's row: its figures worked out once per render. */
 interface Row { sim: SimulationCase; fig: CaseFigures }
 
@@ -109,6 +119,7 @@ function columns(run: SimulationRun, chosen: string[], toast: ToastFn): Column<R
           <a className="sims__name" href={routeHref({ page: "simulations", id: sim.id })} onClick={event => event.stopPropagation()}>{sim.name}</a>
           {sim.replay?.baseline && <span className="muted">Suggested baseline</span>}
           {sim.strategy ? <span className="muted">{sim.strategy}</span> : null}
+          <AlertTag sim={sim} />
         </span>
       ),
     },
@@ -400,6 +411,7 @@ function CompareCard({ ids, runs, figuresView }: { ids: string[]; runs: Simulati
   const { baseline: choice } = useSimView();
   const mismatch = comparisonWarning(cases);
   const reference = mismatch ? undefined : baselineOf(cases, choice);
+  const early = cases.filter(sim => caseAlerts(sim).some(alert => alert.early));
   const phases = new Set(cases.map(sim => sim.replay?.phase ?? "unspecified"));
   const phaseLabel = phases.size === 1 ? PHASES[[...phases][0] as Phase] : "Mixed phases";
   const metrics = metricsFor(local)
@@ -430,6 +442,7 @@ function CompareCard({ ids, runs, figuresView }: { ids: string[]; runs: Simulati
       <div className="sims__compare-body">
         {mixed && !mismatch ? <Notice tone="warning">These cases quote in {listOf(quotes)}: amounts are not comparable.</Notice> : null}
         {mismatch && <Notice tone="warning">{mismatch} Rankings, deltas and bars are unavailable.</Notice>}
+        {early.length > 0 && <Notice tone="warning">{listOf(early.map(sim => sim.name))} stopped trading before the end of the run. Open the case to see why.</Notice>}
         {local && phases.size > 1 && <div className="sims__meta">
           {cases.map(sim => <span className="sims__phase" key={sim.id}><CaseSwatch id={sim.id} />{sim.name}
             <PhaseTag phase={sim.replay?.phase as Phase} /></span>)}

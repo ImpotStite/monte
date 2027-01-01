@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Button, Card, CardBody, CardHeader, DataTable, useConfirm, useToast, type Column } from "../../ds/index.ts";
 import * as f from "../../lib/format.ts";
-import { setCompare, simView } from "../../lib/simulations.ts";
+import { reasonLabel, rejectReasons, setCompare, simView } from "../../lib/simulations.ts";
 import type { SimulationCase, SimulationInstrumentStats } from "../../lib/types.ts";
 import { MarketName } from "../assets/MarketIdentity.tsx";
 import { importResults, noteLabels, type ImportedRun } from "./importResults.ts";
@@ -78,8 +78,16 @@ const columns: Column<InstrumentRow>[] = [
   { key: "mark", header: "End mark", align: "right", render: row => f.price(row.ending_mark_price) },
 ];
 
+type ReasonRow = ReturnType<typeof rejectReasons>[number];
+const reasonColumns: Column<ReasonRow>[] = [
+  { key: "reason", header: "Reason", render: row => reasonLabel(row.reason) },
+  { key: "submits", header: "Submits", align: "right", render: row => row.submits.toLocaleString("en-US") },
+  { key: "cancels", header: "Cancels", align: "right", render: row => row.cancels.toLocaleString("en-US") },
+];
+
 export function ImportedResults({ run, sim }: { run: ImportedRun; sim: SimulationCase }) {
   const rows = sim.instruments.map(instrument => ({ instrument, ...sim.summary.instr_stats![instrument] }));
+  const reasons = rejectReasons(sim);
   const keys = Object.keys(noteLabels) as (keyof typeof noteLabels)[];
   return (
     <>
@@ -87,6 +95,10 @@ export function ImportedResults({ run, sim }: { run: ImportedRun; sim: Simulatio
         <CardHeader title="Execution summary" subtitle="The summary has no PnL history or maximum drawdown." />
         <DataTable label="Execution by instrument" columns={columns} rows={rows} rowKey={row => row.instrument} />
       </Card>
+      {reasons.length > 0 && <Card flush>
+        <CardHeader title="Why the venue refused" subtitle="Rejected submits and cancels, over all instruments" />
+        <DataTable label="Rejects by reason" columns={reasonColumns} rows={reasons} rowKey={row => row.reason} dense />
+      </Card>}
       {Object.keys(run.notes).length > 0 && (
         <Card>
           <CardHeader title="Research notes" subtitle="Provided with this run · Unverified" />

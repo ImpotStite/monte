@@ -147,3 +147,16 @@ test("the suggested baseline remains selected when a batch exceeds four cases", 
   const cases = Array.from({ length: 6 }, (_, index) => ({ id: String(index), replay: { baseline: index === 5 } }));
   assert.deepEqual(comparisonIds({ cases }), ["0", "1", "2", "5"]);
 });
+
+test("a run shows what the simulator warned about, up to a limit", async () => {
+  const { send, calls } = harness();
+  const { ticket } = (await send()).data;
+  await send(`/${ticket}/start/${plan.id}`, "POST");
+  calls[0].progress("running");
+  assert.equal((await send()).data.jobs[0].warnings, undefined);
+  for (let i = 0; i < 20; i++) calls[0].progress("running", undefined, `assumed tick ${i}`);
+  const { warnings } = (await send()).data.jobs[0];
+  assert.equal(warnings.length, 16);
+  assert.equal(warnings[0], "assumed tick 0");
+  calls[0].resolve({});
+});

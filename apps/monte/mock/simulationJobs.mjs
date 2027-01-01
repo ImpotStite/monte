@@ -61,6 +61,7 @@ export function runWorker(action, progress, signal, env = process.env, proposal)
     });
     createInterface({ input: child.stderr }).on("line", line => {
       if (line === "running" || line === "publishing") progress(line);
+      else if (line.startsWith("MONTE_SIM_WARNING: ")) progress("running", undefined, line.slice(19, 519));
       else if (/^fills \d+$/.test(line)) progress("running", Number(line.slice(6)));
     });
     child.on("error", () => { failure = "Could not start the worker. Check Python 3."; });
@@ -101,8 +102,10 @@ export function createSimulationJobs(execute = runWorker, ask = process.env.MONT
     if (jobs.length > 5) jobs.pop();
     const controller = new AbortController();
     active = controller;
-    const update = (status, fills) => {
-      if (!controller.signal.aborted) Object.assign(job, { status, fills });
+    const update = (status, fills, warning) => {
+      if (controller.signal.aborted) return;
+      Object.assign(job, { status, fills });
+      if (warning && (job.warnings ??= []).length < 16) job.warnings.push(warning);
     };
     execute(plan.id, update, controller.signal, undefined, proposal).then(report => {
       if (controller.signal.aborted) return;

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { importResults } from "../src/features/simulations/importResults.ts";
-import { caseFigures, isImported, setCompare, simView, toggleCompare } from "../src/lib/simulations.ts";
+import { caseAlerts, caseFigures, isImported, rejectReasons, setCompare, simView, toggleCompare } from "../src/lib/simulations.ts";
 
 function file(path: string, value: unknown) {
   const name = path.split("/").at(-1)!;
@@ -228,4 +228,32 @@ test("declared gas and closing valuation must agree with the summary", async () 
     file("run/result.json", { ...result, closed_usd, instr_stats: { "X.AUSDC": marked } })]);
   await load(-9);
   await assert.rejects(load(10), /ending marks/);
+});
+
+test("what cut a run short survives the import, and leaves the ID of other runs alone", async () => {
+  const load = (summary: unknown) => importResults([file("run/simulation.json", spec), file("run/summary.json", summary)]);
+  const plain = await load(result);
+  assert.deepEqual(Object.keys(plain.cases[0].summary), ["pnl", "instr_stats"]);
+  assert.equal((await load({ ...result, ignore_drawdown_limits: false, paused: {} })).id, plain.id);
+
+  const alerts = {
+    stopped_mode: { at_ns: 1.5e9, cause: "submit_rejects", reason: "10 rejects in a row" },
+    paused: { feeds_invalid: { count: 1, seconds: 0.25 } },
+    missing_books: { "X.AUSDC": { open_since_ns: 1.75e9 } },
+    silent_feeds: { "Y.BUSDC": { holds: 2, held_seconds: 1.5 } },
+  };
+  const rejected = { ...stats, submit_reject_reasons: { invalid_tick: 1 } };
+  const run = await load({ ...result, ...alerts, instr_stats: { "X.AUSDC": rejected } });
+  const { summary } = run.cases[0];
+  for (const [key, value] of Object.entries(alerts)) assert.deepEqual(summary[key as keyof typeof summary], value);
+  assert.equal(caseAlerts(run.cases[0]).length, 3);
+  assert.deepEqual(rejectReasons(run.cases[0]), [{ reason: "invalid_tick", submits: 1, cancels: 0 }]);
+  assert.notEqual(run.id, plain.id);
+
+  for (const [bad, message] of [
+    [{ stopped_mode: { at_ns: 1 } }, /stopped_mode/],
+    [{ paused: { feeds_invalid: { count: 1, seconds: -1 } } }, /paused/],
+    [{ missing_books: { "no dot": { open_since_ns: 1 } } }, /missing_books/],
+    [{ instr_stats: { "X.AUSDC": { ...rejected, submit_reject_reasons: { invalid_tick: 2 } } } }, /reject reasons/],
+  ] as const) await assert.rejects(load({ ...result, ...bad }), message);
 });

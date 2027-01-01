@@ -190,9 +190,14 @@ def replay(plan: Plan, work: Path) -> dict:
     config.write_text(json.dumps(plan.spec), encoding="utf-8")
     # The binary reads data roots relative to the repository, and strategy
     # files relative to the config. No control credentials are inherited.
-    with (work / "summary").open("w+b") as result:
+    with (work / "summary").open("w+b") as result, (work / "log").open("w+b") as log:
         subprocess.run([str(BINARY.resolve()), "--config", str(config)], cwd=ROOT, env={},
-                       stdin=subprocess.DEVNULL, stdout=result, stderr=subprocess.DEVNULL, check=True)
+                       stdin=subprocess.DEVNULL, stdout=result, stderr=log, check=True)
+        log.seek(0)
+        # Only the simulator's own warnings: other lines can hold local paths.
+        for line in log.read(LIMIT).decode(errors="replace").splitlines():
+            if line.startswith("MONTE_SIM_WARNING: "):
+                print(line, file=sys.stderr, flush=True)
         if result.tell() > LIMIT:
             raise ValueError("Summary too large")
         result.seek(0)

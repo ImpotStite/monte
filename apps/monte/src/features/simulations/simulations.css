@@ -147,6 +147,10 @@
 /* ---- One case ---- */
 .sim__badge { margin-left: var(--space-2); vertical-align: middle; }
 .sim__figures { margin-top: 0; }
+.ds-notice + .sim__figures { margin-top: var(--space-4); }
+.sim__alerted { color: var(--color-warning); font-size: var(--text-xs); }
+.sim__alert { margin: 0; overflow-wrap: anywhere; }
+.sim__alert + .sim__alert { margin-top: var(--space-1); }
 .sim__stack { display: flex; flex-direction: column; gap: var(--space-4); }
 .sim__time { font-variant-numeric: tabular-nums; color: var(--color-text-muted); }
 

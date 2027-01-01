@@ -232,10 +232,16 @@ export interface SimulationInstrumentStats {
   num_submit_rejects?: number;
   num_cancel_attempts?: number;
   num_cancel_rejects?: number;
+  /** The rejects by reason, as the simulator names it. */
+  submit_reject_reasons?: Record<string, number>;
+  cancel_reject_reasons?: Record<string, number>;
   min_position?: number;
   max_position?: number;
   ending_mark_price?: number;
 }
+
+/** When and why the strategy entered a mode. */
+export interface SimulationEnteredMode { at_ns: number; cause: string; reason: string }
 
 export interface SimulationSummary {
   pnl?: number;
@@ -243,6 +249,18 @@ export interface SimulationSummary {
   /** Only for specs that list gas. */
   gas_quote?: number;
   pnl_after_gas?: number;
+  /** The run turned the strategy's drawdown limits off. */
+  ignore_drawdown_limits?: boolean;
+  /** Set when the run ended in Stopped mode. */
+  stopped_mode?: SimulationEnteredMode;
+  /** The first time the strategy entered ReducePosition mode. */
+  reduce_position_mode?: SimulationEnteredMode;
+  /** Time without new orders outside Stopped mode, by cause. */
+  paused?: Record<string, { count: number; seconds: number }>;
+  /** Books the strategy needs that were still lost at the end of the run. */
+  missing_books?: Record<string, { open_since_ns: number }>;
+  /** Feeds that went silent long enough to hold the strategy. */
+  silent_feeds?: Record<string, { holds: number; held_seconds: number }>;
   instr_stats?: Record<string, SimulationInstrumentStats>;
 }
 

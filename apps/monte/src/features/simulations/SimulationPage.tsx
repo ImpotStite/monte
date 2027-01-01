@@ -5,13 +5,13 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  Button, Card, CardHeader, CompareTable, DataTable, EmptyState, IconButton, Legend, PageHeader, Segmented, Stat, StatGroup, Tabs, Tag, TimeChart,
+  Button, Card, CardHeader, CompareTable, DataTable, EmptyState, IconButton, Legend, Notice, PageHeader, Segmented, Stat, StatGroup, Tabs, Tag, TimeChart,
   holdHeight, useAutoHeight, useToast, type Column, type Marker, type TabItem,
 } from "../../ds/index.ts";
 import * as f from "../../lib/format.ts";
 import { parseMarket, quoteOf, venueName } from "../../lib/market.ts";
 import {
-  COMPARE_LIMIT, caseAmount, caseFigures, dailyPnl, fillsBetween, isImported, pnlParts, positionPath, quoted, reasonLabel, setSimTab, tabsFor, useSimView, windowAround, type SimTab,
+  COMPARE_LIMIT, caseAlerts, caseAmount, caseFigures, casePauses, dailyPnl, fillsBetween, isImported, pnlParts, positionPath, quoted, reasonLabel, setSimTab, tabsFor, useSimView, windowAround, type SimTab,
 } from "../../lib/simulations.ts";
 import { dayLabel, dayTimeLabel } from "../../lib/timeTicks.ts";
 import type { SimulationCase, SimulationDetail, SimulationFill } from "../../lib/types.ts";
@@ -49,6 +49,7 @@ const moneyOf = (sim: SimulationDetail) => {
 function Figures({ sim }: { sim: SimulationCase & { fills?: SimulationFill[] } }) {
   const local = isImported(sim.id);
   const fig = caseFigures(sim);
+  const pauses = casePauses(sim);
   const stats = Object.values(sim.summary.instr_stats ?? {});
   const submits = stats.reduce((sum, s) => sum + (Number(s.num_submit_attempts) || 0), 0);
   const rejects = stats.reduce((sum, s) => sum + (Number(s.num_submit_rejects) || 0), 0);
@@ -69,6 +70,7 @@ function Figures({ sim }: { sim: SimulationCase & { fills?: SimulationFill[] } }
         <Stat label="Fills" value={fig.fills.toLocaleString("en-US")} sub={local ? undefined : `${f.money(fig.volume, fig.quote)} filled`} />
         <Stat label="Passive" info="Share of the volume that rested on the book rather than crossed the spread" value={f.percent(fig.passiveShare, 0)} sub={meanMarkout != null ? `Markout 16s ${f.signed(meanMarkout, 3)} a fill` : undefined} />
         <Stat label="Rejects" info="Share of submits the venue refused" value={f.percent(fig.rejectRate, 1)} tone={fig.rejectRate != null && fig.rejectRate > 0.01 ? "warning" : ""} sub={`${rejects.toLocaleString("en-US")} of ${submits.toLocaleString("en-US")} submits`} />
+        {pauses && <Stat label="Paused" info={`Time without new orders. ${pauses.causes.join(". ")}.`} value={pauses.time} sub={pauses.share != null ? `${f.percent(pauses.share, 1)} of the run` : undefined} />}
         <Stat label="Max position" info="The furthest from flat the case went, either side" value={local ? baseQuantity(fig.maxExposure) : f.compact(fig.maxExposure)} sub={stats.length === 1 ? `Ended at ${local ? baseQuantity(stats[0].ending_position) : f.compact(stats[0].ending_position)}` : undefined} />
       </StatGroup>
     </Card>
@@ -469,6 +471,7 @@ function CaseHeader({ sim, run }: { sim: SimulationCase; run?: ImportedRun }) {
   const { compare } = useSimView();
   const toast = useToast();
   const compared = compare.includes(sim.id);
+  const alerts = caseAlerts(sim);
   // Full, the button stays focusable (aria-disabled): its tip is reachable, and a press says why.
   const full = !compared && isImported(compare[0]) === Boolean(run) && compare.length >= COMPARE_LIMIT;
   return (
@@ -499,6 +502,9 @@ function CaseHeader({ sim, run }: { sim: SimulationCase; run?: ImportedRun }) {
           </>
         }
       />
+      {alerts.length > 0 && <Notice tone="warning">
+        {alerts.map(alert => <p key={alert.key} className="sim__alert">{alert.text}</p>)}
+      </Notice>}
       <Figures sim={sim} />
     </>
   );

@@ -472,6 +472,12 @@ The demonstration uses synthetic figures and runs no simulation.
   different instruments separate and checks positions, fills, volume and PnL
   for consistency. Sparse state records cannot establish a PnL curve or
   maximum drawdown.
+- A case that stopped trading before the end, lost a book for good, began only
+  reducing its position, had a silent feed or ran without its drawdown limits
+  says so above its figures, in the list and, when it stopped trading, in the
+  comparison. **Paused** is the time it could send no new orders, and **Why the
+  venue refused** counts its rejects by reason. Summaries written before these
+  fields existed show only what they have.
 - Rankings, deltas and bars require the same phase, instruments, exact time window, a
   known common quote and matching declared replay conditions. These include
   fees, gas, simulator settings, data source, initial positions and any
