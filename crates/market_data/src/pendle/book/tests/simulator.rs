@@ -930,8 +930,8 @@ fn buying_and_selling_back_cost_what_the_contract_charges() {
     assert!(median < 0.01 && worst < 0.15, "{median} {worst}");
 }
 
-/// A sale past what we had bought continues on the drawn bids, and no part of
-/// it may print below its limit.
+/// A sale past what we had bought continues on the drawn bids, and may not
+/// print below its limit.
 #[test]
 fn selling_back_respects_the_limit() {
     let state = balanced_pool();
@@ -939,10 +939,11 @@ fn selling_back_respects_the_limit() {
     for market in [pt_market(), yt_market()] {
         let snapshot = PendlePoolBook::new(market, state.clone(), t).book_snapshot(t);
         let bought: f64 = snapshot.asks[..10].iter().map(|l| l.quantity()).sum();
-        let best_bid = snapshot.bids[0].price;
-        // The pool as drawn bids less than this until the purchase lifts it.
+        // Part of the price rise our purchase causes: a sale that wants it
+        // stops before it has returned everything.
+        let rise = snapshot.asks[9].price - snapshot.asks[0].price;
         for (limit, expected) in [
-            (best_bid * 1.000_01, 0.0..bought),
+            (snapshot.bids[0].price + 0.25 * rise, 1.0..bought - 1.0),
             (snapshot.bids[5].price, bought..3.0 * bought),
             (snapshot.asks[0].price * 1.01, 0.0..1e-12),
         ] {
@@ -955,9 +956,6 @@ fn selling_back_respects_the_limit() {
             let before = sim.fill_log().len();
             let sold = ioc(Side::Sell, &mut sim, &snapshot, "sell", limit, 3.0 * bought);
             assert!(expected.contains(&sold), "{sold} of {bought} at {limit}");
-            if expected.end > 1.0 {
-                assert!(sold > 0.0);
-            }
             assert!(
                 sim.fill_log()[before..]
                     .iter()

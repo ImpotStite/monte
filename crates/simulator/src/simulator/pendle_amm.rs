@@ -228,17 +228,6 @@ fn average_price(book: &LevelBook, side: Side, quantity: f64) -> Option<f64> {
 pub(super) struct SwapProgress {
     quantity: f64,
     cost: f64,
-    /// What this swap has given back of our earlier swaps the other way.
-    returned: f64,
-}
-
-/// The next part of a swap.
-pub(super) struct SwapStep {
-    /// The level it takes, or `None` when it gives back tokens that earlier
-    /// swaps the other way had moved.
-    pub(super) level: Option<LevelKey>,
-    pub(super) quantity: f64,
-    pub(super) price: f64,
 }
 
 impl SwapProgress {
@@ -249,22 +238,14 @@ impl SwapProgress {
     /// its end, so a swap of `q` after `c` already taken costs `q * P(c + q)`,
     /// where `P(x)` is the average price of the first `x` tokens. Walking the
     /// remaining levels instead would charge `c * (P(c + q) - P(c))` too much.
-    ///
-    /// `opposite` is what our swaps the other way still hold. This swap moves
-    /// the pool back through it before it reaches the drawn levels.
-    pub(super) fn next_step(
+    pub(super) fn next_level(
         &mut self,
-        kind: PendleLobKind,
         book: &LevelBook,
         side: Side,
         limit: f64,
         remaining: f64,
-        opposite: f64,
-    ) -> Option<SwapStep> {
+    ) -> Option<(LevelKey, f64, f64)> {
         let resting = opposite_side(side);
-        if opposite > QTY_EPSILON {
-            return self.give_back(kind, book, side, limit, remaining, opposite);
-        }
         let (mut start, mut cost) = (0.0, 0.0);
         for (key, size) in book.curve_levels(resting) {
             let taken = book.aggressed_at(key);
@@ -282,19 +263,11 @@ impl SwapProgress {
             if !limit_price_crosses_resting(side, limit, level) {
                 return None;
             }
-            let average = (cost + (end - start) * level) / end;
-            let price = if self.returned > 0.0 {
-                // The whole swap pays the price at its end, so the part that
-                // gave tokens back gets worse as the swap goes further.
-                let price = (total * average - self.cost) / quantity;
-                if !(price > 0.0 && limit_price_crosses_resting(side, limit, price)) {
-                    return None;
-                }
-                price
-            } else if end - total <= QTY_EPSILON {
-                // Nothing was taken before this swap, so the level price is exact.
+            // Nothing was taken before this swap, so the level price is exact.
+            let price = if end - total <= QTY_EPSILON {
                 level
             } else {
+                let average = (cost + (end - start) * level) / end;
                 let price = (total * average - self.cost) / quantity;
                 match side {
                     Side::Buy => price.min(level),
@@ -303,66 +276,110 @@ impl SwapProgress {
             };
             self.quantity = total;
             self.cost += quantity * price;
-            return Some(SwapStep {
-                level: Some(key),
-                quantity,
-                price,
-            });
+            return Some((key, quantity, price));
         }
         None
     }
+}
 
-    /// Move the pool back towards where it is drawn. The price there is the
-    /// one our earlier swaps paid, with the pool's fee on the other side.
-    fn give_back(
-        &mut self,
+/// A swap that starts by returning what our swaps the other way hold.
+pub(super) struct ReturnSwap {
+    /// The quantity it returns.
+    pub(super) returned: f64,
+    /// What it then takes of the drawn levels.
+    pub(super) taken: Vec<(LevelKey, f64)>,
+    /// The contract charges the whole swap one price, the one at its end.
+    pub(super) price: f64,
+}
+
+impl ReturnSwap {
+    /// Plan a swap of up to `size` while earlier ones the other way hold
+    /// `held`. It goes as far as the price of the whole swap meets `limit`, so
+    /// repeating an exhausted order fills nothing.
+    pub(super) fn plan(
         kind: PendleLobKind,
         book: &LevelBook,
         side: Side,
         limit: f64,
-        remaining: f64,
-        opposite: f64,
-    ) -> Option<SwapStep> {
-        let resting = opposite_side(side);
-        // Stop at each boundary of the levels our earlier swaps took, so a
-        // limit can fill part of the way.
-        let mut boundary = 0.0;
-        for (_, size) in book.curve_levels(side) {
-            if boundary + size >= opposite - QTY_EPSILON {
-                break;
-            }
-            boundary += size;
-        }
-        let quantity = (opposite - boundary).min(remaining);
-        let end = opposite - quantity;
+        size: f64,
+        held: f64,
+    ) -> Option<Self> {
         let pt = |price: f64| match kind {
             PendleLobKind::Pt => price,
             PendleLobKind::Yt => 1.0 - price,
         };
-        // Without a drawn side to read the fee from, this is the price at the
-        // drawn pool, which is worse for us than the one further along.
-        let drawn = average_price(book, resting, 0.0)?;
-        let average = match (
-            average_price(book, side, 0.0),
-            average_price(book, side, end),
-        ) {
+        // The price at the pool as drawn. Without the other side to read the
+        // fee from, use it throughout: it is worse for us than the one before.
+        let drawn = average_price(book, opposite_side(side), 0.0)?;
+        let origin = average_price(book, side, 0.0);
+        let price_at = |left: f64| match (origin, average_price(book, side, left)) {
             // Both sides charge the same fee factor on PT, at any point.
             (Some(origin), Some(there)) => pt(pt(there) * pt(drawn) / pt(origin)),
             _ => drawn,
         };
-        let total = self.quantity + quantity;
-        let price = (total * average - self.cost) / quantity;
-        if !(price > 0.0 && price < 1.0 && limit_price_crosses_resting(side, limit, price)) {
-            return None;
+        let meets = |price: f64| {
+            price > 0.0 && price < 1.0 && limit_price_crosses_resting(side, limit, price)
+        };
+
+        // Stop where the size ends, or else at a boundary of the levels that
+        // our earlier swaps took.
+        let end = (held - size).max(0.0);
+        let mut stops = vec![end];
+        let mut depth = 0.0;
+        for (_, quantity) in book.curve_levels(side) {
+            depth += quantity;
+            if depth >= held {
+                break;
+            }
+            if depth > end {
+                stops.push(depth);
+            }
         }
-        self.quantity = total;
-        self.cost += quantity * price;
-        self.returned += quantity;
-        Some(SwapStep {
-            level: None,
-            quantity,
+        // The price only gets worse on the way, so the first that fits is the
+        // furthest.
+        let (left, price) = stops
+            .into_iter()
+            .map(|left| (left, price_at(left)))
+            .find(|&(_, price)| meets(price))?;
+        let mut swap = Self {
+            returned: held - left,
+            taken: Vec::new(),
             price,
-        })
+        };
+        let mut remaining = size - swap.returned;
+        if left > 0.0 {
+            return Some(swap);
+        }
+
+        let (mut start, mut cost) = (0.0, 0.0);
+        for (key, quantity) in book.curve_levels(opposite_side(side)) {
+            let level = key.price();
+            if remaining <= QTY_EPSILON || !meets(level) {
+                break;
+            }
+            let before = book.aggressed_at(key);
+            let take = (quantity - before).min(remaining);
+            if take > QTY_EPSILON {
+                let inside = before + take;
+                let average = if start == 0.0 {
+                    // The level price is the average at its end. Applied from
+                    // its start, it would drop on all we return at once.
+                    drawn + (level - drawn) * (inside / quantity)
+                } else {
+                    (cost + inside * level) / (start + inside)
+                };
+                // At the end of a level, rounding must not pass its price.
+                swap.price = match side {
+                    Side::Buy => average.min(level),
+                    Side::Sell => average.max(level),
+                };
+                swap.taken.push((key, take));
+                remaining -= take;
+            }
+            start += quantity;
+            cost += quantity * level;
+        }
+        Some(swap)
     }
 }
 

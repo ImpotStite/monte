@@ -2042,6 +2042,9 @@ impl OrderBookExchangeSimulator {
         local_order_id: &InternalOrderId,
         held: bool,
     ) {
+        if self.match_pendle_return(timestamp, local_order_id) {
+            return;
+        }
         let mut amm_swap = pendle_amm::SwapProgress::default();
         while let Some((side, limit_price, remaining_size)) = self
             .live_orders
@@ -2086,24 +2089,12 @@ impl OrderBookExchangeSimulator {
                         )
                     },
                 ),
-                QueueModel::PendleAmm(model) => amm_swap
-                    .next_step(
-                        model.kind,
-                        &self.level_book,
-                        side,
-                        limit_price,
-                        remaining_size,
-                        self.pendle_amm.consumed(&self.level_book, side),
-                    )
-                    .map(|step| {
-                        if let Some(key) = step.level {
-                            self.level_book.aggress(key, step.quantity);
-                            self.pendle_amm.record_fill(key.side(), step.quantity);
-                        } else {
-                            self.pendle_amm
-                                .give_back(&mut self.level_book, side, step.quantity);
-                        }
-                        (step.quantity, step.price)
+                QueueModel::PendleAmm(_) => amm_swap
+                    .next_level(&self.level_book, side, limit_price, remaining_size)
+                    .map(|(key, quantity, price)| {
+                        self.level_book.aggress(key, quantity);
+                        self.pendle_amm.record_fill(key.side(), quantity);
+                        (quantity, price)
                     }),
                 QueueModel::Levels(_) => {
                     self.level_book
@@ -2133,6 +2124,49 @@ impl OrderBookExchangeSimulator {
                 FillLiquidity::Aggressive,
             );
         }
+    }
+
+    /// On a Pendle pool, a swap first moves the pool back through what our
+    /// swaps the other way hold. Returns false when they hold nothing.
+    fn match_pendle_return(
+        &mut self,
+        timestamp: Timestamp,
+        local_order_id: &InternalOrderId,
+    ) -> bool {
+        let QueueModel::PendleAmm(model) = self.queue_model else {
+            return false;
+        };
+        let Some(order) = self.live_orders.get(local_order_id) else {
+            return false;
+        };
+        let (side, limit, size) = (order.side, order.price, order.remaining_size);
+        let held = self.pendle_amm.consumed(&self.level_book, side);
+        if held <= QTY_EPSILON {
+            return false;
+        }
+        let Some(swap) =
+            pendle_amm::ReturnSwap::plan(model.kind, &self.level_book, side, limit, size, held)
+        else {
+            return true;
+        };
+        self.pendle_amm
+            .give_back(&mut self.level_book, side, swap.returned);
+        let mut quantity = swap.returned;
+        for (key, taken) in swap.taken {
+            self.level_book.aggress(key, taken);
+            self.pendle_amm.record_fill(key.side(), taken);
+            quantity += taken;
+        }
+        if quantity > QTY_EPSILON {
+            self.fill_simulated_order(
+                timestamp,
+                local_order_id,
+                swap.price,
+                quantity,
+                FillLiquidity::Aggressive,
+            );
+        }
+        true
     }
 
     fn expire_ioc_remainder(&mut self, timestamp: Timestamp, local_order_id: &InternalOrderId) {

@@ -136,7 +136,7 @@ changes nothing: what was taken stays taken.
   swap pays the price at its end: with `c` bought before, a sale of `q < c`
   gets `q * P(c - q) / f^2` on `PT`, where `f` is the pool's fee factor, read
   from the gap between the two drawn sides. A `YT` price is 1 minus the `PT`
-  price. Repeated round trips therefore do not exhaust the pool. When fees
+  price. The limit applies to that one price, as on chain. Repeated round trips therefore do not exhaust the pool. When fees
   hide the asks, the sale pays the price at the drawn pool instead, which is
   lower. On 40 live pools on 1 January 2027, selling back `YT` worth 2% of
   the pool's `PT` was 0.003% off the contract at the median, 0.027% at worst.
