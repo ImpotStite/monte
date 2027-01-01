@@ -1329,7 +1329,7 @@ class DeploymentServicesTests(unittest.TestCase):
                             {
                                 "chain_id": cid,
                                 "market_address": ("0x" + shared_addr[2:].upper()) if idx % 2 else shared_addr,
-                                "precision_decimal": -3 + (idx % 7),
+                                "precision_decimal": idx % 4,
                             }
                             for idx, cid in enumerate(all_9)
                         ],
@@ -1354,9 +1354,10 @@ class DeploymentServicesTests(unittest.TestCase):
                 {**susde, "chain_id": 196, "expected_pt_instrument": "PENDLELOB.4663.PT_SUSDE_28JAN2027_9BF15C"},
                 r"expected_pt_instrument must match PENDLELOB\.196\.PT_",
             ),
-            ({**susde, "precision_decimal": 4}, r"precision_decimal must be an integer between -3 and 3"),
-            ({**susde, "precision_decimal": -4}, r"precision_decimal must be an integer between -3 and 3"),
-            ({**susde, "precision_decimal": True}, r"precision_decimal must be an integer between -3 and 3"),
+            ({**susde, "precision_decimal": 4}, r"precision_decimal must be an integer between 0 and 3"),
+            ({**susde, "precision_decimal": -1}, r"precision_decimal must be an integer between 0 and 3"),
+            ({**susde, "precision_decimal": -4}, r"precision_decimal must be an integer between 0 and 3"),
+            ({**susde, "precision_decimal": True}, r"precision_decimal must be an integer between 0 and 3"),
             (
                 {**susde, "expected_pt_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C"},
                 r"expected_pt_instrument must match PENDLELOB\.143\.PT_",

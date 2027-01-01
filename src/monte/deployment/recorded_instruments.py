@@ -445,10 +445,10 @@ def _check_pendle_lob_entry(name: str, item: dict[str, Any]) -> None:
     )
     if PRECISION_DECIMAL_KEY in item:
         precision = item[PRECISION_DECIMAL_KEY]
-        if isinstance(precision, bool) or not isinstance(precision, int) or not -3 <= precision <= 3:
+        if isinstance(precision, bool) or not isinstance(precision, int) or not 0 <= precision <= 3:
             raise ValueError(
                 f"recorder {name}: invalid instrument {item!r}; "
-                "precision_decimal must be an integer between -3 and 3"
+                "precision_decimal must be an integer between 0 and 3"
             )
 
 
