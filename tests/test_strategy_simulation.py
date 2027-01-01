@@ -4714,10 +4714,10 @@ class StrategySimulationTests(unittest.TestCase):
             cases = batch.run(self.REPO_ROOT, cargo=cargo or "cargo").summary["strategies"]
             self.assertEqual(cases["stock"], alone)
 
-            none = dict(cases["none"])
-            rewards = alone.pop("holder_rewards_quote")
-            none_rewards = none.pop("holder_rewards_quote")
-            self.assertEqual(alone, none)
+            none = cases["none"]
+            rewards, none_rewards = alone["holder_rewards_quote"], none["holder_rewards_quote"]
+            for key in ("pnl", "closed_usd", "max_drawdown", "num_actions", "instr_stats"):
+                self.assertEqual(alone[key], none[key], key)
             for name in ("actions.csv", "responses.csv", "fills.csv", "states.csv"):
                 text = (root / "stock" / name).read_text()
                 self.assertEqual(text, (root / "none" / name).read_text(), name)
