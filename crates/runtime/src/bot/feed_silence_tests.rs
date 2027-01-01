@@ -1023,3 +1023,45 @@ fn deferred_images_match_full_live_recovery() {
     }
     assert!(actions > 0, "the comparison must include orders");
 }
+
+/// A Quoter priced by a Pendle market pulls its quotes the moment that market
+/// matures, though nothing arrives then and no other event is due.
+#[test]
+fn quotes_priced_by_a_market_are_pulled_when_it_matures() {
+    let config = fair_config("", "PENDLELOB.143.PT_AAA_14JAN2027_AAAAAA");
+    let mut live = live_runtime(&config);
+    assert_maturity_pulls_quotes(&mut live);
+
+    let sink = open_post_trade_sink(&config, &crate::bot::tests::test_output()).unwrap();
+    let mut shadow = ShadowRuntime::from_config(&config, sink, 0).unwrap();
+    shadow.apply_initial_mode(Some(StrategyMode::Normal));
+    assert_maturity_pulls_quotes(&mut shadow);
+}
+
+fn assert_maturity_pulls_quotes(runtime: &mut impl LiveLoop) {
+    const MATURITY_NS: u64 = 1_799_884_800 * SECOND;
+    let sent_ns = MATURITY_NS - 5 * SECOND;
+    let arrivals = ["PENDLELOB.143.PT_AAA_14JAN2027_AAAAAA", "KURU2.MONUSDC"].map(|instrument| {
+        let book = monte_engine::BookSnapshot::new(
+            sent_ns,
+            instrument,
+            vec![monte_feed::FeedBookLevel::aggregate(0.98, 100_000.0)],
+            vec![monte_feed::FeedBookLevel::aggregate(0.99, 100_000.0)],
+        );
+        arrival(sent_ns, MarketDataPacket::book_snapshot(book))
+    });
+    // Stop well before Kuru's own silence limit.
+    let run = deliver(runtime, arrivals, MATURITY_NS + 10 * SECOND);
+    assert!(
+        run.open_orders_at(MATURITY_NS - 1) > 0,
+        "quoting until then"
+    );
+    assert_eq!(run.open_orders_at(MATURITY_NS), 0, "every quote is pulled");
+    assert!(
+        run.actions
+            .contains(&(MATURITY_NS, ActionTriggerType::FeedHoldReleased)),
+        "{:?}",
+        run.actions
+    );
+    assert!(run.stale_changes.is_empty(), "{:?}", run.stale_changes);
+}

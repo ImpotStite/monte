@@ -950,6 +950,12 @@ impl<V: LiveVenue> LiveRuntime<V> {
     /// [`FeedSilence`].
     fn hold_silent_feeds(&mut self, now: u64) -> Result<Vec<StrategyEngineCycle>, CliError> {
         let now = self.runner.engine.market_data.set_live_now_ns(now);
+        if self
+            .feed_silence
+            .end_matured(&mut self.runner.engine.market_data, now)
+        {
+            self.feed_sequences.release_cycle_due = true;
+        }
         let holds = self
             .feed_silence
             .hold_silent(&mut self.runner.engine.market_data, now);

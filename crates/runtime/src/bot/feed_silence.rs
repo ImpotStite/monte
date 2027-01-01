@@ -157,6 +157,13 @@ impl FeedSilence {
         self.inner.next_check_ns()
     }
 
+    /// End the feeds whose market has matured by `now_ns`. Returns whether any
+    /// did: an Actor that one of them priced then has orders to cancel, which
+    /// takes a cycle, and no packet may come to run it.
+    pub(super) fn end_matured(&mut self, market_data: &mut MarketDataEngine, now_ns: u64) -> bool {
+        !self.inner.end_matured(market_data, now_ns).is_empty()
+    }
+
     pub(super) fn hold_silent(
         &mut self,
         market_data: &mut MarketDataEngine,
