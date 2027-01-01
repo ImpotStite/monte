@@ -1,0 +1,5 @@
+# Commits that only reformat code. GitHub's blame view skips them; to do the
+# same locally: git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# chore: apply cargo fmt to the workspace (#1473)
+538aac514491eef35053a5614fc35a7045f60e29
