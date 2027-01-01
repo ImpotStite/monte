@@ -518,8 +518,10 @@ to the shared level-image queue engine:
   counts the two prints as one trade: it fills our orders on both, best rate
   first and oldest first at one rate, up to its size. For example, a trade of
   130 reaching a `PT` bid and a `YT` ask of 100 each fills 130 in total, not
-  200. Depth an IOC takes on one instrument is gone from the other. Both
-  instruments need the same `fill_delta_vs_md_ms`.
+  200. Depth an IOC takes on one instrument is gone from the other. A
+  negative `fill_delta_vs_md_ms` matches orders against later market data, so
+  if one instrument sets it, the other needs the same value. Zero and positive
+  values only delay the report of a fill, and can differ.
 - **Expiry:** as soon as simulated time reaches or passes `expiry_ns` (`T <= 0`,
   parsed from the instrument ID), snapshots, trades, and pending submissions or
   replacements invalidate the book and clear simulated liquidity even without a

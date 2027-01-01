@@ -70,8 +70,8 @@ impl PendlePair {
             let timeline = simulator.config().timeline();
             if other.config().timeline() != timeline {
                 return Err(ExecutionError::new(format!(
-                    "{pt} and {yt} share one order book, so their simulators need the same \
-                     fill_delta_vs_md_ms"
+                    "{pt} and {yt} share one order book, so a negative \
+                     fill_delta_vs_md_ms on one must be the same on the other"
                 )));
             }
             pairs.push(Self {
@@ -283,13 +283,11 @@ impl OrderBookExchangeSimulator {
     /// Take the depth our IOCs took from `other`, the book of the market's
     /// other token.
     fn take_mirrored_depth(&mut self, other: &Self) {
-        for (side, price, quantity) in other.pendle_lob.taken() {
-            let mirrored =
-                self.pendle_lob
-                    .take_at_least(opposite_side(side), 1.0 - price, quantity);
-            if let Some((key, added)) = mirrored {
-                self.level_book.aggress(key, added);
-            }
+        let QueueModel::PendleLob(model) = self.queue_model else {
+            return;
+        };
+        for (key, quantity) in self.pendle_lob.take_mirrored(model, &other.pendle_lob) {
+            self.level_book.aggress(key, quantity);
         }
     }
 }

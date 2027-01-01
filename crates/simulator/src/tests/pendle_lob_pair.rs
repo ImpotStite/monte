@@ -270,6 +270,32 @@ fn an_ioc_between_the_two_images_takes_from_both() {
     assert_filled(&mut market, &[("a", 600.0), ("b", 400.0)]);
 }
 
+/// Until the second image arrives, the two books show one level at two prices.
+#[test]
+fn iocs_on_both_tokens_between_the_two_images_share_the_depth() {
+    let next = START + 180 * SEC;
+    for (first, refreshed) in [(PT, PT), (YT, PT), (PT, YT), (YT, YT)] {
+        // The second level must stay untouched.
+        let asks = &[(0.065, 1_000.0), (0.064_99, 500.0)];
+        let mut market = Market::new();
+        market.show(START, BIDS, asks);
+        market.show_on(refreshed, (next, next), BIDS, asks);
+        let limit = (pt_price(0.065, START) + pt_price(0.064_99, next)) / 2.0;
+        let limit = limit.max(pt_price(0.065, next));
+        for (token, id) in [(first, "a"), (1 - first, "b")] {
+            market.send_as(token, next, id, Side::Buy, limit, 600.0, true);
+            market.0.advance_to(next);
+        }
+        assert_filled(&mut market, &[("a", 600.0), ("b", 400.0)]);
+        market.show_on(1 - refreshed, (next, next), BIDS, asks);
+        for (token, id) in [(PT, "c"), (YT, "d")] {
+            market.take(token, next, id, Side::Buy, 400.0);
+            market.0.advance_to(next);
+        }
+        assert_filled(&mut market, &[("c", 400.0), ("d", 100.0)]);
+    }
+}
+
 /// With unequal latency, the first IOC at the venue takes the depth, whichever
 /// was sent first.
 #[test]
@@ -294,17 +320,31 @@ fn two_markets_do_not_share_trades() {
     assert_filled(&mut market, &[("a", 100.0)]);
 }
 
+/// A negative delta matches against later market data, so it must be shared. Any
+/// other only delays the report.
 #[test]
 fn a_market_matches_on_one_timeline() {
-    let config = OrderBookExchangeSimulatorConfig::new(0, 0);
-    let early = config.with_fill_delta_vs_md_ms(-5);
-    let configs = [(IDS[PT], config), (IDS[YT], early)];
-    let error = MultiInstrumentOrderBookExchangeSimulator::new(
-        configs.map(|(id, config)| (InstrumentId::from(id), config)),
-    )
-    .err()
-    .unwrap();
-    assert!(format!("{error:?}").contains("fill_delta_vs_md_ms"));
+    let build = |deltas: [i64; 2]| {
+        let config =
+            |ms| OrderBookExchangeSimulatorConfig::new(10, 10).with_fill_delta_vs_md_ms(ms);
+        MultiInstrumentOrderBookExchangeSimulator::new(
+            [PT, YT].map(|token| (InstrumentId::from(IDS[token]), config(deltas[token]))),
+        )
+    };
+    for deltas in [[0, -5], [-5, 20], [-5, -6]] {
+        let error = build(deltas).err().unwrap();
+        assert!(format!("{error:?}").contains("fill_delta_vs_md_ms"));
+    }
+    build([-5, -5]).unwrap_or_else(|error| panic!("{error:?}"));
+    for deltas in [[0, 20], [20, 30]] {
+        let mut market = Market(build(deltas).unwrap());
+        market.show(START, BIDS, ASKS);
+        market.send(PT, START + SEC, "a", Side::Buy, 0.070, 100.0);
+        market.send(YT, START + SEC, "b", Side::Buy, 0.070, 100.0);
+        market.trade(START + 5 * SEC, Side::Sell, 0.071, 130.0);
+        market.0.advance_to(START + 6 * SEC);
+        assert_filled(&mut market, &[("a", 100.0), ("b", 30.0)]);
+    }
 }
 
 /// Whether an order is sent on `PT` or as its mirror on `YT` changes nothing to

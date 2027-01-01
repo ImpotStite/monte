@@ -435,6 +435,11 @@ impl RealPriceSlice {
         (at(old.clock) - self.price).abs() <= drift + rounding
     }
 
+    /// Whether the book of the market's other token shows this level at `other`.
+    fn complements(&self, other: &Self) -> bool {
+        (1.0 - self.price - other.price).abs() <= f64::EPSILON
+    }
+
     fn carry_from(&mut self, old: &Self) {
         self.previous_price = Some(old.price);
         self.aggressed = old.aggressed.min(self.quantity);
@@ -917,35 +922,52 @@ impl PendleLobState {
         }
     }
 
-    /// Side, displayed price and quantity of each level our IOCs took from.
-    pub(super) fn taken(&self) -> impl Iterator<Item = (Side, f64, f64)> + '_ {
-        self.buckets.iter().flat_map(|(key, bucket)| {
-            let taken = bucket.slices.iter().filter(|s| s.aggressed > QTY_EPSILON);
-            taken.map(|s| (key.side(), s.price, s.aggressed))
-        })
+    /// Take what our IOCs took from `other`, the book of the market's other
+    /// token. Returns the key of each level this took more from, and how much.
+    ///
+    /// Until both have their new image, the two show one level at prices of
+    /// different times, so those compare at constant implied rate.
+    pub(super) fn take_mirrored(
+        &mut self,
+        model: PendleLobModel,
+        other: &Self,
+    ) -> Vec<(LevelKey, f64)> {
+        let mut added = Vec::new();
+        for (other_key, taken) in other.slices().filter(|(_, s)| s.aggressed > QTY_EPSILON) {
+            let side = opposite_side(other_key.side());
+            let level = RealPriceSlice {
+                price: 1.0 - taken.price,
+                ..*taken
+            };
+            let own = || self.slices().filter(|(key, _)| key.side() == side);
+            let same = own().find(|(_, s)| s.complements(taken)).or_else(|| {
+                let distance = |s: &RealPriceSlice| {
+                    (model.implied_price_at(level.price, level.clock, s.clock) - s.price).abs()
+                };
+                own()
+                    .filter(|(_, s)| s.reprices(&level, model))
+                    // A level both books show at one time is another one.
+                    .filter(|(_, s)| !other.slices().any(|(_, o)| o.complements(s)))
+                    .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
+            });
+            let Some((key, price)) = same.map(|(key, slice)| (key, slice.price)) else {
+                continue;
+            };
+            let slices = &mut self.buckets.get_mut(&key).unwrap().slices;
+            let slice = slices.iter_mut().find(|s| s.price == price).unwrap();
+            let more = taken.aggressed.min(slice.quantity) - slice.aggressed;
+            if more > QTY_EPSILON {
+                slice.aggressed += more;
+                added.push((key, more));
+            }
+        }
+        added
     }
 
-    /// Raise what our IOCs took from the level displayed at `price` to
-    /// `quantity`. Returns its key and what this added.
-    pub(super) fn take_at_least(
-        &mut self,
-        side: Side,
-        price: f64,
-        quantity: f64,
-    ) -> Option<(LevelKey, f64)> {
+    fn slices(&self) -> impl Iterator<Item = (LevelKey, &RealPriceSlice)> {
         self.buckets
-            .iter_mut()
-            .filter(|(key, _)| key.side() == side)
-            .find_map(|(key, bucket)| {
-                let slice = bucket
-                    .slices
-                    .iter_mut()
-                    .find(|s| (s.price - price).abs() <= f64::EPSILON)?;
-                let added = quantity.min(slice.quantity) - slice.aggressed;
-                slice.aggressed += added.max(0.0);
-                Some((*key, added))
-            })
-            .filter(|(_, added)| *added > QTY_EPSILON)
+            .iter()
+            .flat_map(|(&key, bucket)| bucket.slices.iter().map(move |slice| (key, slice)))
     }
 }
 
