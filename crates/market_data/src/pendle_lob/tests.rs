@@ -1139,17 +1139,70 @@ fn recorder_with_flushed_snapshot() -> (std::path::PathBuf, super::App, i64, i64
         &mut app.instruments[0],
         snap_ts,
         app.last_rotation_ns,
-        vec![crate::level_events::Level {
+        vec![super::parse::ApyLevel {
             price: 0.99,
             size: 100.0,
+            implied_apy: Some(0.0515),
         }],
-        vec![crate::level_events::Level {
+        vec![super::parse::ApyLevel {
             price: 0.995,
             size: 100.0,
+            implied_apy: None,
         }],
     );
     app.flush_all().unwrap();
     (tmp, app, base_ns, snap_ts)
+}
+
+#[test]
+fn archive_keeps_each_levels_implied_apy() {
+    use apache_avro::{from_value, types::Value};
+
+    #[derive(serde::Deserialize)]
+    struct Row {
+        payload: Snapshot,
+    }
+    #[derive(serde::Deserialize)]
+    struct Snapshot {
+        bids: Vec<Level>,
+        asks: Vec<Level>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Level {
+        price: f64,
+        implied_apy: Option<f64>,
+    }
+
+    let (tmp, mut app, base_ns, _) = recorder_with_flushed_snapshot();
+    app.close_writers().unwrap();
+    let files = segment_files(&tmp.join("pendlelob").join("events"));
+    assert_eq!(files.len(), 1);
+    let rows: Vec<Value> = apache_avro::Reader::new(std::fs::File::open(&files[0]).unwrap())
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(rows.len(), 1);
+    let Snapshot { bids, asks } = from_value::<Row>(&rows[0]).unwrap().payload;
+    assert_eq!((bids[0].price, bids[0].implied_apy), (0.99, Some(0.0515)));
+    assert_eq!((asks[0].price, asks[0].implied_apy), (0.995, None));
+
+    // Replay skips the rate and still reads the book.
+    let replayed = HistoricalMarketDataReader::new(Some(tmp.clone()))
+        .unwrap()
+        .load_packets(
+            &InstrumentId::from(SUSDE_PT),
+            (base_ns - 1_000_000_000) as u64,
+            (base_ns + 5_000_000_000) as u64,
+        )
+        .unwrap();
+    let book = replayed[0].updates()[0].as_book_snapshot().unwrap();
+    assert_eq!((book.bids[0].price, book.bids[0].quantity()), (0.99, 100.0));
+    assert_eq!(
+        (book.asks[0].price, book.asks[0].quantity()),
+        (0.995, 100.0)
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]

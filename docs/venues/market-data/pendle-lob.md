@@ -71,7 +71,7 @@ Each `order-book` snapshot must include at least one of the following arrays. An
 - `shortYieldEntries`: makers offering to buy `PT` (equivalently sell `YT`).
 - `longYieldEntries`: makers offering to sell `PT` (equivalently buy `YT`).
 
-Each entry reports `pySize` (in `10^pt_decimals` `PT`/`YT` units) and `notionalSize` (in `10^pt_decimals` `accountingAsset` units). Normalization computes:
+Each entry reports `pySize` (in `10^pt_decimals` `PT`/`YT` units), `notionalSize` (in `10^pt_decimals` `accountingAsset` units) and `impliedApy`, the annual rate Pendle groups the level by (see [Implied APY of each level](#implied-apy-of-each-level)). Normalization computes:
 
 ```text
 pt_price = notionalSize / pySize      (strictly in (0, 1))
@@ -86,6 +86,26 @@ size     = pySize / 10^pt_decimals
 - **Duplicate prices & edge entries:** the recorder rounds the integer ratio once so equal prices stay equal at different sizes. Distinct wire entries that normalize to the same `f64` price have their quantities summed into a single level. Entries with zero size, or with `notionalSize >= pySize` (price at or above 1), are skipped. A ratio that is strictly below 1 in integers but rounds up to 1 in `f64` is kept at the last price below 1, so the paired price stays positive and the two prices still sum to 1. If a tiny PT price produces a YT price that rounds to 1, both books omit the level. The recorder checks for a crossed PT book before calculating YT prices so rounding cannot hide a cross on YT.
 - **Rate:** about 0.2 snapshots/s per market, or one every 5 seconds.
 - **Live stream subjects:** publishes normalized envelopes on `md.pendlelob.<symbol>.default` (with `.` replaced by `_`, e.g. `md.pendlelob.143_pt_susde_28jan2027_9bf15c.default`).
+
+#### Implied APY of each level
+
+Makers choose a rate, not a price, so the rate tells you which orders a level
+holds even as its price drifts toward maturity. The archive keeps the one Pendle
+sends, as `impliedApy` on each snapshot level: `0.0477` is 4.77% a year. It is
+the same on `PT` and `YT`, on the grid that `precision_decimal` sets.
+
+It cannot be recomputed exactly from the price, because Pendle reuses prices for
+up to about 3 minutes and does not say when it computed them. On 1 January 2027,
+across the recordable precision-3 books of 60 markets, converting each price at
+its receive time gave Pendle's rate for only 473 of 980 levels, and missed by
+more than 0.001% for 108.
+
+- **Null** when Pendle sends no rate, or when entries with different rates
+  normalize to the same price. Neither occurred in 1,056 entries that day.
+- **Absent from older archives.** Segments recorded before this field was added
+  still replay. Their rates are lost.
+- **Archive only.** Live messages, the Feed, Signals and the simulator do not
+  carry it. The [simulator](#simulation) still works rates out from prices.
 
 ### What the book does not show
 
