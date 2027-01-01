@@ -2292,6 +2292,8 @@ class StrategySimulationTests(unittest.TestCase):
             plain, _ = self._run_kuru2_gas_simulation(Path(tmp), modify=True, gas=None)
         self.assertNotIn("order_quota", plain)
         self.assertNotIn("order_quota_quote", plain)
+        self.assertNotIn("pnl_all_in", plain)
+        gas = {"KURU2.MONUSDC": {"mark_instrument": "KURU2.MONUSDC"}}
         for count_cancels in (False, True):
             rates = {
                 "earned_per_quote": 0.02,
@@ -2304,7 +2306,7 @@ class StrategySimulationTests(unittest.TestCase):
                 summary, actions = self._run_kuru2_gas_simulation(
                     Path(tmp),
                     modify=not count_cancels,
-                    gas=None,
+                    gas=gas if count_cancels else None,
                     order_quota={"KURU2": rates},
                 )
                 with (Path(tmp) / "fills.csv").open() as handle:
@@ -2340,6 +2342,10 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertAlmostEqual(quota["bought"], bought)
             self.assertAlmostEqual(quota["cost_quote"], bought * 0.0005)
             self.assertEqual(summary["order_quota_quote"], quota["cost_quote"])
+            net = summary["pnl_after_gas"] if count_cancels else summary["pnl"]
+            self.assertAlmostEqual(
+                summary["pnl_all_in"], net - summary["order_quota_quote"], places=12
+            )
             if not count_cancels:
                 self.assertEqual({key: summary[key] for key in plain}, plain)
 
@@ -2422,6 +2428,7 @@ class StrategySimulationTests(unittest.TestCase):
                 self.assertAlmostEqual(
                     summary["pnl_after_gas"], summary["pnl"] - summary["gas_quote"]
                 )
+                self.assertEqual(summary["pnl_all_in"], summary["pnl_after_gas"])
                 if not modify:
                     # Gas leaves trading alone: the ungassed run's fills and PnL.
                     self.assertEqual(
@@ -4091,6 +4098,7 @@ class StrategySimulationTests(unittest.TestCase):
             yt_run = sim_yt.run(self.REPO_ROOT, cargo=cargo or "cargo")
             yt_summary = dict(yt_run.summary)
             holder_rewards_quote = yt_summary.pop("holder_rewards_quote")
+            pnl_all_in = yt_summary.pop("pnl_all_in")
             self.assert_summary_pnl_identity(yt_summary)
             yt_stats = yt_run.summary["instr_stats"][susde_yt]
             self.assertGreater(yt_stats["aggr_volume"], 0.0)
@@ -4127,6 +4135,7 @@ class StrategySimulationTests(unittest.TestCase):
                 position, since = position + change, at
             self.assertGreater(expected, 0.0)
             self.assertAlmostEqual(holder_rewards_quote, expected, places=12)
+            self.assertAlmostEqual(pnl_all_in, yt_summary["pnl"] + expected, places=12)
             self.assertNotIn("holder_rewards_quote", pt_run.summary)
             batch = StrategySimulationBatch(
                 cases=[
@@ -4598,6 +4607,7 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertNotIn("maker_rewards", plain.to_dict())
             without = plain.run(self.REPO_ROOT, cargo=cargo or "cargo").summary
             self.assertNotIn("maker_rewards_quote", without)
+            self.assertNotIn("pnl_all_in", without)
 
             single = replace(
                 simulation(on, susde_yt),
@@ -4607,6 +4617,7 @@ class StrategySimulationTests(unittest.TestCase):
             rewards = summary["maker_rewards_quote"]
             self.assertGreater(rewards, 0.0)
             self.assertLess(rewards, 20.0 * 282 / 86_400)
+            self.assertEqual(summary["pnl_all_in"], summary["pnl"] + rewards)
             for key in ("pnl", "closed_usd", "max_drawdown", "num_actions", "instr_stats"):
                 self.assertEqual(summary[key], without[key], key)
             for name in ("actions.csv", "responses.csv"):
@@ -4633,6 +4644,7 @@ class StrategySimulationTests(unittest.TestCase):
             for name in ("one", "two"):
                 batched = result.summary["strategies"][name]
                 self.assertEqual(batched["maker_rewards_quote"], rewards)
+                self.assertEqual(batched["pnl_all_in"], summary["pnl_all_in"])
 
             unrecorded = replace(
                 simulation(missing, usdat_yt), maker_rewards={usdat_yt: {"long_per_day": 1.0}}

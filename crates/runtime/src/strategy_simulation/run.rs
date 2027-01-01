@@ -297,6 +297,7 @@ fn run_single_simulation(
     summary.order_quota_quote = total_quota_cost(&summary.order_quota);
     let rewards = &handler.runner.post_trade_sink.holder_rewards;
     summary.holder_rewards_quote = rewards.as_ref().map(HolderRewards::total_quote);
+    summary.add_pnl_all_in();
     summary.ignore_drawdown_limits = spec.ignore_drawdown_limits;
     summary.silent_feeds = handler.feed_silence.stats(|_| true);
     summary.missing_books = missing_books(&handler.runner.engine);
@@ -648,6 +649,7 @@ fn run_multi_simulation(
             summary.order_quota_quote = total_quota_cost(&summary.order_quota);
             let rewards = &case.runner.post_trade_sink.holder_rewards;
             summary.holder_rewards_quote = rewards.as_ref().map(HolderRewards::total_quote);
+            summary.add_pnl_all_in();
             summary.ignore_drawdown_limits = spec.ignore_drawdown_limits;
             summary.silent_feeds = feed_silence.stats(|instrument| case.reads_feed(instrument));
             summary.missing_books = missing_books(&case.runner.engine);

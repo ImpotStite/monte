@@ -681,6 +681,7 @@ has:
 | Field | Meaning |
 | --- | --- |
 | `pnl` | Profit or loss, with any open position valued at its ending mark. |
+| `pnl_all_in` | Only with `maker_rewards`, `holder_rewards`, `gas` or `order_quota`. `pnl` plus the rewards, minus the gas and the order quota cost. See [PnL with rewards and costs](../core-workflow/build-a-strategy.md#pnl-with-rewards-and-costs). |
 | `closed_usd` | `pnl` without the value of open positions: the net cash from trading. |
 | `max_drawdown` | The largest drawdown during the run. |
 | `pnl_periods` | Only with `pnl_period_s`. The PnL `changes` in each whole period, in order, their standard deviation `std`, the PnL volatility over all of them `total_std`, and `t_stat`, their sum over `total_std`. |

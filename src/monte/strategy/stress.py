@@ -9,7 +9,7 @@ import math
 import os
 from pathlib import Path
 import re
-from typing import Any, Literal, Mapping, Sequence
+from typing import Any, Literal, Mapping, Sequence, get_args
 import warnings
 
 from .simulation import (
@@ -22,7 +22,16 @@ from .simulation import (
     StrategySimulationBatch,
 )
 
+StressMetric = Literal["pnl", "pnl_after_gas", "pnl_all_in"]
+
 _TIE_EPS = 1e-12
+#: What the summary reports outside ``pnl`` and counts in ``pnl_all_in``.
+_BESIDE_PNL = (
+    "maker_rewards_quote",
+    "holder_rewards_quote",
+    "gas_quote",
+    "order_quota_quote",
+)
 _SAFE_SEGMENT_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -67,18 +76,34 @@ def _pnl_mark_signature(case: SimulationCase) -> str:
 
 def _extract_metric(
     summary: Mapping[str, Any],
-    metric: Literal["pnl", "pnl_after_gas"],
+    metric: StressMetric,
     strategy: str,
     scenario: str,
 ) -> float:
     raw = summary.get(metric)
-    if raw is None and metric == "pnl_after_gas":
+    if raw is None and metric == "pnl_all_in":
+        # Falling back to ``pnl`` is right only when nothing was left out of it.
+        left_out = [name for name in _BESIDE_PNL if name in summary]
+        if left_out:
+            raise ValueError(
+                f"strategy {strategy!r} under scenario {scenario!r} reports "
+                f"{', '.join(left_out)} but no pnl_all_in; run it again with a Monte "
+                "version that reports pnl_all_in"
+            )
+    if raw is None and metric != "pnl":
         raw = summary.get("pnl")
     if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
         raise ValueError(
             f"strategy {strategy!r} under scenario {scenario!r} has invalid {metric}: {raw!r}"
         )
     return float(raw)
+
+
+def _check_metric(metric: str | None) -> None:
+    if metric is not None and metric not in get_args(StressMetric):
+        raise ValueError(
+            f"metric must be one of {', '.join(get_args(StressMetric))}, not {metric!r}"
+        )
 
 
 @dataclass(frozen=True)
@@ -105,7 +130,7 @@ class StressReport:
     base: str
     scenarios: tuple[str, ...]
     strategies: tuple[str, ...]
-    metric: Literal["pnl", "pnl_after_gas"]
+    metric: StressMetric
     rows: tuple[StrategyStressRow, ...]
     winners_by_scenario: Mapping[str, tuple[str, ...]]
     consistent_winner: str | None
@@ -123,7 +148,9 @@ class StressReport:
         strategies: Sequence[str] | None = None,
         outputs: Mapping[str, Mapping[str, SimulationOutput]] | None = None,
         batch_result: SimulationBatchResult | None = None,
+        metric: StressMetric | None = None,
     ) -> StressReport:
+        _check_metric(metric)
         strategy_names = tuple(strategies) if strategies is not None else tuple(summaries.keys())
         if not strategy_names:
             raise ValueError("stress report requires at least one strategy")
@@ -147,12 +174,13 @@ class StressReport:
                         f"missing summary for strategy {strategy!r} under scenario {scenario!r}"
                     )
 
-        has_gas = any(
-            summaries[strategy][scenario].get("pnl_after_gas") is not None
-            for strategy in strategy_names
-            for scenario in scenario_names
-        )
-        metric: Literal["pnl", "pnl_after_gas"] = "pnl_after_gas" if has_gas else "pnl"
+        if metric is None:
+            has_gas = any(
+                summaries[strategy][scenario].get("pnl_after_gas") is not None
+                for strategy in strategy_names
+                for scenario in scenario_names
+            )
+            metric = "pnl_after_gas" if has_gas else "pnl"
 
         pnls: dict[str, dict[str, float]] = {}
         for strategy in strategy_names:
@@ -232,6 +260,20 @@ class StressReport:
             batch_result=batch_result,
         )
 
+    def _not_counted(self) -> list[str]:
+        """The summary amounts that ``metric`` leaves out."""
+        counted: tuple[str, ...] = ()
+        if self.metric == "pnl_all_in":
+            counted = _BESIDE_PNL
+        elif self.metric == "pnl_after_gas":
+            counted = ("gas_quote",)
+        reported = [s for by_scenario in self.summaries.values() for s in by_scenario.values()]
+        return [
+            name
+            for name in _BESIDE_PNL
+            if name not in counted and any(summary.get(name) for summary in reported)
+        ]
+
     def table(self) -> str:
         """Render a plain-text comparison table and winner summary."""
         headers = (
@@ -301,6 +343,12 @@ class StressReport:
                     "Winner: no single strategy wins every scenario "
                     f"(smallest worst gap: {', '.join(safest)} at {best_gap:.4f})."
                 )
+        not_counted = self._not_counted()
+        if not_counted:
+            lines.append(
+                f"Not counted in {self.metric}: {', '.join(not_counted)}. "
+                'Set metric="pnl_all_in" to include them.'
+            )
         return "\n".join(lines)
 
 
@@ -328,8 +376,13 @@ class StressTest:
     base: str | None = None
     config_json: Path | None = None
     output_dir: Path | str | None = None
+    #: What to rank by. ``None`` uses ``pnl_after_gas`` when a summary has it,
+    #: else ``pnl``. ``"pnl_all_in"`` also counts the rewards and order quota
+    #: the batch asks for.
+    metric: StressMetric | None = None
 
     def __post_init__(self) -> None:
+        _check_metric(self.metric)
         if not self.batch.cases:
             raise ValueError("stress test requires at least one strategy case")
         seen_names: set[str] = set()
@@ -507,6 +560,7 @@ class StressTest:
             strategies=strategy_names,
             outputs=outputs,
             batch_result=batch_result,
+            metric=self.metric,
         )
 
     def run(

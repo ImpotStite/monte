@@ -139,6 +139,54 @@ class SimulationStressTests(unittest.TestCase):
         self.assertIn("Metric: pnl_after_gas", table)
         self.assertIn("Winner: quiet wins every scenario (2/2).", table)
 
+    def test_all_in_metric_ranks_with_rewards_and_order_costs(self) -> None:
+        """"busy" trades best, but what it pays for orders beats its lead, and
+        "patient" earns the most in rewards."""
+
+        def summary(pnl: float, rewards: float, quota: float) -> dict[str, float]:
+            return {
+                "pnl": pnl,
+                "maker_rewards_quote": rewards,
+                "order_quota_quote": quota,
+                "pnl_all_in": pnl + rewards - quota,
+            }
+
+        summaries = {
+            "busy": {"base": summary(5.0, 1.0, 4.0)},
+            "patient": {"base": summary(1.0, 3.0, 0.5)},
+        }
+        default = StressReport.from_summaries(summaries, base="base")
+        self.assertEqual((default.metric, default.consistent_winner), ("pnl", "busy"))
+        self.assertIn(
+            "Not counted in pnl: maker_rewards_quote, order_quota_quote.", default.table()
+        )
+
+        report = StressReport.from_summaries(summaries, base="base", metric="pnl_all_in")
+        self.assertEqual(report.consistent_winner, "patient")
+        self.assertEqual([row.base_pnl for row in report.rows], [2.0, 3.5])
+        self.assertIn("Metric: pnl_all_in", report.table())
+        self.assertNotIn("Not counted", report.table())
+
+        # With gas, the default ranks after gas and still leaves the rest out.
+        for by_scenario in summaries.values():
+            by_scenario["base"] |= {"gas_quote": 0.1, "pnl_after_gas": 1.0}
+        table = StressReport.from_summaries(summaries, base="base").table()
+        self.assertIn(
+            "Not counted in pnl_after_gas: maker_rewards_quote, order_quota_quote.", table
+        )
+
+    def test_all_in_metric_without_a_total(self) -> None:
+        # Nothing is reported beside the PnL, so the PnL is the total.
+        plain = {"s": {"base": {"pnl": 2.0}}}
+        report = StressReport.from_summaries(plain, base="base", metric="pnl_all_in")
+        self.assertEqual(report.rows[0].base_pnl, 2.0)
+        # A runner from before ``pnl_all_in`` must not rank as if it had it.
+        old = {"s": {"base": {"pnl": 2.0, "maker_rewards_quote": 1.0}}}
+        with self.assertRaisesRegex(ValueError, "maker_rewards_quote but no pnl_all_in"):
+            StressReport.from_summaries(old, base="base", metric="pnl_all_in")
+        with self.assertRaisesRegex(ValueError, "metric must be one of"):
+            StressReport.from_summaries(plain, base="base", metric="profit")  # type: ignore[arg-type]
+
     def test_single_strategy_table_omits_wins_every_scenario_line(self) -> None:
         report = StressReport.from_summaries(
             {"only": {"base": {"pnl": 1.0}, "slow": {"pnl": -0.5}}},
@@ -294,7 +342,10 @@ class SimulationStressTests(unittest.TestCase):
                 end_ns=2,
                 simulator=sim_base,
             )
-            stress = StressTest(batch, scenarios={"base": sim_base, "slow": sim_slow}, base="base")
+            scenarios = {"base": sim_base, "slow": sim_slow}
+            with self.assertRaisesRegex(ValueError, "metric must be one of"):
+                StressTest(batch, scenarios, metric="profit")  # type: ignore[arg-type]
+            stress = StressTest(batch, scenarios, base="base", metric="pnl_all_in")
             expanded = stress.to_batch()
             # Simulate a remote runner (e.g. run_simulation_batch) returning SimulationBatchResult.
             fake_result = SimulationBatchResult(
@@ -311,6 +362,7 @@ class SimulationStressTests(unittest.TestCase):
                 stderr="",
             )
             report = stress.report(fake_result)
+            self.assertEqual(report.metric, "pnl_all_in")
             rows = {row.strategy: row for row in report.rows}
             self.assertTrue(rows["s1"].sign_changes)
             self.assertEqual(rows["s2"].worst_gap_to_best, 1.0)

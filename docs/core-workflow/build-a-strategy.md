@@ -327,6 +327,32 @@ host. Pass `binary=` to override its path. Replay still checks coverage on
 every run. To stage funding alongside book quality checks, use
 [`--funding-spec`](../market-data-quality.md#stage-funding-for-a-simulation).
 
+### PnL with rewards and costs
+
+`pnl` covers trading: fills, fees, and funding or Pendle interest when you turn
+them on. Other amounts are estimates built on rates you supply, so the summary
+reports them beside `pnl`. When a run sets any of these, the summary also has
+`pnl_all_in`, which adds them all up:
+
+| Setting | Summary field | In `pnl_all_in` |
+| --- | --- | --- |
+| [`maker_rewards`](../venues/market-data/pendle-lob.md#maker-rewards) | `maker_rewards_quote` | Added |
+| [`holder_rewards`](../venues/market-data/pendle.md#rewards-for-holding-pt-or-yt) | `holder_rewards_quote` | Added |
+| [`gas`](../reference/config-schema.md#gas) | `gas_quote` | Subtracted |
+| [`order_quota`](../reference/config-schema.md#order-quota) | `order_quota_quote` | Subtracted |
+
+For example, a Strategy with a `pnl` of 5 that earns 1 in maker rewards and
+spends 4 on orders has a `pnl_all_in` of 2. One with a `pnl` of 1 that earns 3
+and spends 0.5 has 3.5, so it is the better of the two.
+
+- **Only what you set counts.** `pnl_all_in` cannot tell you that a cost is
+  missing: without `gas`, for instance, it leaves gas out.
+- **The rest stays on `pnl`.** `max_drawdown`, `pnl_periods` and `markouts` do
+  not include these amounts, and neither do the Strategy's drawdown limits.
+
+To rank Strategies by it, see
+[Stress-Test Simulator Settings](#stress-test-simulator-settings).
+
 ### Fill categories
 
 `instr_stats.<instrument>.fills_by_category` splits an instrument's fills by how
@@ -607,9 +633,14 @@ highest PnL across scenarios, whether the sign flips, how many scenarios it
 won (ties share the win), and its **worst gap to the best strategy** (the
 largest deficit behind the scenario winner — the smallest worst gap points to
 the safest choice when you do not know which simulator setting is true). It
-uses `pnl_after_gas` when the summary includes gas and `pnl` otherwise, and
+ranks by `pnl_after_gas` when the summary includes gas and `pnl` otherwise, and
 keeps every `(strategy, scenario)` summary in `report.summaries` so you can
 compare markouts or fill counts too.
+
+Neither counts rewards or the cost of order quota, which can change the winner.
+If your batch sets them, pass `metric="pnl_all_in"` to `StressTest` to rank by
+[`pnl_all_in`](#pnl-with-rewards-and-costs). Otherwise, the table names what it
+left out.
 
 Keep three points in mind when choosing and reading scenarios:
 

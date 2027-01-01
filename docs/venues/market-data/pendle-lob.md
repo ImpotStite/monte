@@ -214,7 +214,9 @@ print(summary["pnl"], summary["maker_rewards_quote"])
 ```
 
 `maker_rewards_quote` is **not part of `pnl`**. It never changes what the
-Strategy does, its positions or its drawdown.
+Strategy does, its positions or its drawdown. The summary's
+[`pnl_all_in`](../../core-workflow/build-a-strategy.md#pnl-with-rewards-and-costs)
+includes it.
 
 ### How Pendle splits the rewards
 

@@ -59,6 +59,10 @@ pub(crate) struct SimulationSummary {
     pub(crate) order_quota_quote: Option<f64>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) order_quota: BTreeMap<String, OrderQuotaSummary>,
+    /// `pnl` with every reward and cost reported beside it. Written only when
+    /// the spec asks for at least one of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pnl_all_in: Option<f64>,
     /// The strategy's feeds that went silent long enough to hold it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) silent_feeds: BTreeMap<InstrumentId, SilentFeedStats>,
@@ -67,6 +71,19 @@ pub(crate) struct SimulationSummary {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) missing_books: BTreeMap<InstrumentId, MissingBook>,
     pub(crate) instr_stats: BTreeMap<InstrumentId, InstrumentStats>,
+}
+
+impl SimulationSummary {
+    /// Set `pnl_all_in` from the amounts outside `pnl`, once they are all in.
+    /// Funding and Pendle interest are already part of `pnl`.
+    pub(crate) fn add_pnl_all_in(&mut self) {
+        let rewards = [self.maker_rewards_quote, self.holder_rewards_quote];
+        let costs = [self.gas_quote, self.order_quota_quote];
+        if rewards.iter().chain(&costs).any(Option::is_some) {
+            let total = |amounts: [Option<f64>; 2]| amounts.into_iter().flatten().sum::<f64>();
+            self.pnl_all_in = Some(self.pnl + total(rewards) - total(costs));
+        }
+    }
 }
 
 /// A book still missing, or crossed, at the end of a run.
@@ -321,6 +338,7 @@ fn finish_summary(
         pnl_after_gas: None,
         order_quota_quote: None,
         order_quota: BTreeMap::new(),
+        pnl_all_in: None,
         silent_feeds: BTreeMap::new(),
         missing_books: BTreeMap::new(),
         instr_stats,

@@ -257,9 +257,11 @@ in the `accountingAsset`. The summary reports the total as
   rate changes during the run, list one entry per period.
 - **Position.** Each position earns for exactly as long as it is held. A short
   position earns and pays nothing.
-- **Outside `pnl`.** The reward changes no order, `pnl` or drawdown. Add
-  `holder_rewards_quote` to `pnl` for the total. It values the reward token at
-  the price behind your `apr`, and ignores any later move.
+- **Outside `pnl`.** The reward changes no order, `pnl` or drawdown. For the
+  total, read
+  [`pnl_all_in`](../../core-workflow/build-a-strategy.md#pnl-with-rewards-and-costs).
+  The reward token is valued at the price behind your `apr`, and any later move
+  is ignored.
 
 **Where to find today's rate:**
 
