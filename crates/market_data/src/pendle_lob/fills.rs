@@ -63,6 +63,9 @@ const DEDUP_CAPACITY: usize = 4_096;
 const REORG_LOOKBACK: usize = 16;
 /// RPC request timeout for `PendleLimitRouter` fill polling.
 const RPC_TIMEOUT_SECS: u64 = 15;
+/// Wait between attempts once a chain's RPC has failed at startup or for
+/// longer than the silence limit.
+const STALLED_RETRY: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 10_000 });
 
 pub(crate) fn order_filled_v2_topic() -> &'static str {
     &ORDER_FILLED_V2_TOPIC
@@ -439,8 +442,75 @@ impl From<monte_venues::evm::EvmError> for FillPollError {
     }
 }
 
-/// Spawn one background fill watcher per configured chain. Any fatal error is
-/// delivered on the returned channel so the recorder exits fail-closed.
+/// Whether a chain's fill cursor is advancing.
+///
+/// Fills stay on chain, so a watcher waits out an RPC outage and resumes from
+/// its cursor. Exiting would also stop the books of every chain, and Pendle
+/// never sends a missed book again.
+struct Progress {
+    chain_id: u64,
+    silence_limit: Duration,
+    last: Instant,
+    stalled: bool,
+}
+
+impl Progress {
+    fn new(cfg: &ChainFillConfig) -> Self {
+        Self {
+            chain_id: cfg.chain_id,
+            silence_limit: cfg.silence_limit,
+            last: Instant::now(),
+            stalled: false,
+        }
+    }
+
+    fn advanced(&mut self, block: u64) {
+        if self.stalled {
+            eprintln!(
+                "{VENUE} chain {} fills resumed at block {block} after {:?}",
+                self.chain_id,
+                self.last.elapsed()
+            );
+        }
+        self.last = Instant::now();
+        self.stalled = false;
+    }
+
+    /// Report a failed poll, and slow down once the cursor has stalled.
+    async fn failed(&mut self, err: &anyhow::Error) {
+        if self.last.elapsed() <= self.silence_limit {
+            eprintln!("{err:#}; retrying on next poll tick");
+            return;
+        }
+        self.stalled = true;
+        eprintln!(
+            "{err:#}; {VENUE} chain {} fills stalled for {:?}, books keep recording; \
+             retrying in {STALLED_RETRY:?}",
+            self.chain_id,
+            self.last.elapsed()
+        );
+        tokio::time::sleep(STALLED_RETRY).await;
+    }
+}
+
+/// Repeat a startup call until the chain's RPC answers.
+async fn until_ok<T, F: Future<Output = Result<T>>>(call: impl Fn() -> F) -> T {
+    loop {
+        match call().await {
+            Ok(value) => return value,
+            Err(err) => {
+                eprintln!(
+                    "{err:#}; fills not started, books keep recording; retrying in {STALLED_RETRY:?}"
+                );
+                tokio::time::sleep(STALLED_RETRY).await;
+            }
+        }
+    }
+}
+
+/// Spawn one background fill watcher per configured chain. Any fatal error,
+/// such as an RPC for the wrong chain, is delivered on the returned channel so
+/// the recorder exits fail-closed. An RPC that is down is not fatal.
 pub(super) fn spawn_fill_watchers(
     chains: Vec<ChainFillConfig>,
 ) -> Option<mpsc::Receiver<Result<Vec<DispatchedFill>>>> {
@@ -574,10 +644,12 @@ async fn watch_chain_fills(
     tx: &mpsc::Sender<Result<Vec<DispatchedFill>>>,
 ) -> Result<()> {
     let rpc = EvmRpcClient::new(cfg.http_url.clone(), cfg.ws_url.clone(), RPC_TIMEOUT_SECS)?;
-    let chain_hex: String = rpc
-        .rpc("eth_chainId", json!([]))
-        .await
-        .with_context(|| format!("{VENUE} chain {} eth_chainId failed", cfg.chain_id))?;
+    let chain_hex: String = until_ok(|| async {
+        rpc.rpc("eth_chainId", json!([]))
+            .await
+            .with_context(|| format!("{VENUE} chain {} eth_chainId failed", cfg.chain_id))
+    })
+    .await;
     let rpc_chain_id = parse_hex_u64(&chain_hex)?;
     ensure!(
         rpc_chain_id == cfg.chain_id,
@@ -585,15 +657,17 @@ async fn watch_chain_fills(
         cfg.chain_id
     );
 
-    let code: String = rpc
-        .rpc("eth_getCode", json!([&cfg.limit_router, "latest"]))
-        .await
-        .with_context(|| {
-            format!(
-                "{VENUE} chain {} eth_getCode({}) failed",
-                cfg.chain_id, cfg.limit_router
-            )
-        })?;
+    let code: String = until_ok(|| async {
+        rpc.rpc("eth_getCode", json!([&cfg.limit_router, "latest"]))
+            .await
+            .with_context(|| {
+                format!(
+                    "{VENUE} chain {} eth_getCode({}) failed",
+                    cfg.chain_id, cfg.limit_router
+                )
+            })
+    })
+    .await;
     let trimmed_code = code.trim();
     ensure!(
         trimmed_code.len() > 2 && trimmed_code != "0x0",
@@ -620,20 +694,23 @@ async fn watch_chain_fills(
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let start_header = fetch_block_header(&rpc, cfg.chain_id, "latest")
-        .await?
-        .ok_or_else(|| {
-            anyhow!(
-                "{VENUE} chain {} initial eth_getBlockByNumber(latest) returned null",
-                cfg.chain_id
-            )
-        })?;
+    let start_header = until_ok(|| async {
+        fetch_block_header(&rpc, cfg.chain_id, "latest")
+            .await?
+            .ok_or_else(|| {
+                anyhow!(
+                    "{VENUE} chain {} initial eth_getBlockByNumber(latest) returned null",
+                    cfg.chain_id
+                )
+            })
+    })
+    .await;
     let mut canonical_blocks = VecDeque::with_capacity(REORG_LOOKBACK);
     canonical_blocks.push_back((start_header.number, start_header.hash));
 
-    let mut py_indices = seed_py_indices(&rpc, cfg.chain_id, &yt_addresses).await?;
+    let mut py_indices = until_ok(|| seed_py_indices(&rpc, cfg.chain_id, &yt_addresses)).await;
     let mut dedup = Deduplicator::new();
-    let mut last_rpc_ok = Instant::now();
+    let mut progress = Progress::new(&cfg);
     let mut pending_head: Option<u64> = None;
 
     let mut ws_sub = if rpc.has_websocket() {
@@ -713,17 +790,11 @@ async fn watch_chain_fills(
                     "{VENUE} chain {} eth_getBlockByNumber(latest) returned null",
                     cfg.chain_id
                 );
-                if last_rpc_ok.elapsed() > cfg.silence_limit {
-                    return Err(err);
-                }
-                eprintln!("{err:#}; retrying on next poll tick");
+                progress.failed(&err).await;
                 continue;
             }
             Err(err) => {
-                if last_rpc_ok.elapsed() > cfg.silence_limit {
-                    return Err(err);
-                }
-                eprintln!("{err:#}; retrying on next poll tick");
+                progress.failed(&err).await;
                 continue;
             }
         };
@@ -737,28 +808,26 @@ async fn watch_chain_fills(
                 Ok(plan) => plan,
                 Err(FillPollError::Fatal(err)) => return Err(err),
                 Err(FillPollError::Transient(err)) => {
-                    if last_rpc_ok.elapsed() > cfg.silence_limit {
-                        return Err(err);
-                    }
-                    eprintln!("{err:#}; retrying on next poll tick");
+                    progress.failed(&err).await;
                     continue;
                 }
             };
 
         let Some((scan_from, mut rewind_ancestor)) = scan_plan else {
             if pending_head.is_some_and(|w| w > http_head.number) {
-                if last_rpc_ok.elapsed() > cfg.silence_limit {
-                    bail!(
+                if progress.last.elapsed() > cfg.silence_limit {
+                    let err = anyhow!(
                         "{VENUE} chain {} HTTP head {} lagged observed head {:?} past silence limit {:?}",
                         cfg.chain_id,
                         http_head.number,
                         pending_head,
                         cfg.silence_limit
                     );
+                    progress.failed(&err).await;
                 }
             } else {
                 pending_head = None;
-                last_rpc_ok = Instant::now();
+                progress.advanced(http_head.number);
             }
             continue;
         };
@@ -796,7 +865,7 @@ async fn watch_chain_fills(
                     record_canonical_block(&mut canonical_blocks, to_header.number, to_header.hash);
                     // A moving WS head can stay ahead even as every scan
                     // succeeds. Only a lack of cursor progress is silence.
-                    last_rpc_ok = Instant::now();
+                    progress.advanced(to_header.number);
                     if pending_head.is_some_and(|w| to_header.number >= w) {
                         pending_head = None;
                     }
@@ -807,10 +876,7 @@ async fn watch_chain_fills(
                 }
                 Err(FillPollError::Fatal(err)) => return Err(err),
                 Err(FillPollError::Transient(err)) => {
-                    if last_rpc_ok.elapsed() > cfg.silence_limit {
-                        return Err(err);
-                    }
-                    eprintln!("{err:#}; retrying on next poll tick");
+                    progress.failed(&err).await;
                     break;
                 }
             }

@@ -1021,6 +1021,96 @@ fn fill_watcher_fails_closed_on_chain_id_mismatch() {
     );
 }
 
+/// A chain whose RPC is down must not cost the books, which Pendle never sends
+/// again. Fills start once the RPC answers.
+#[test]
+fn an_rpc_down_at_startup_does_not_stop_the_books() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let rest = runtime.block_on(serve_json(|_, _| (200, susde_api_json())));
+    let ws_url = runtime.block_on(serve_fake_socketio(HashMap::from([(
+        socket_room(143, SUSDE_MARKET, 3),
+        RoomScript {
+            frames: vec![susde_frame(
+                "994500000000000000000",
+                "1988200000000000000000",
+            )],
+            close_after: false,
+        },
+    )])));
+    // Down for a second from the first call, however late this test starts.
+    let first_call = std::sync::OnceLock::new();
+    let heads = std::sync::atomic::AtomicU64::new(100);
+    let rpc = runtime.block_on(serve_json(move |_, body| {
+        let id = body["id"].clone();
+        let down_since = first_call.get_or_init(std::time::Instant::now);
+        if down_since.elapsed() < Duration::from_secs(1) {
+            let error = json!({"code": -32000, "message": "node is starting"});
+            return (200, json!({"jsonrpc": "2.0", "id": id, "error": error}));
+        }
+        let result = match body["method"].as_str().unwrap() {
+            "eth_chainId" => json!("0x8f"),
+            "eth_getCode" => json!("0x6080"),
+            "eth_call" => json!(format!("0x{:064x}", 1_000_000_000_000_000_000u128)),
+            "eth_getBlockByNumber" => {
+                let tag = body["params"][0].as_str().unwrap();
+                let n = if tag == "latest" {
+                    heads
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                        .min(101)
+                } else {
+                    u64::from_str_radix(&tag[2..], 16).unwrap()
+                };
+                json!({"number": format!("0x{n:x}"), "timestamp": format!("0x{n:x}"),
+                    "hash": format!("0x{n:064x}"), "parentHash": format!("0x{:064x}", n - 1)})
+            }
+            "eth_getLogs"
+                if body["params"][0]["topics"][0] == super::fills::order_filled_v2_topic() =>
+            {
+                json!([make_susde_fill_log(
+                    "0x65",
+                    &format!("0x{:064x}", 101),
+                    &format!("0x{}", "a".repeat(64)),
+                    "0x4",
+                    0,
+                    900_000_000_000_000_000_000,
+                    1_000_000_000_000_000_000_000,
+                    900_000_000_000_000_000_000,
+                )])
+            }
+            "eth_getLogs" => json!([]),
+            method => panic!("unexpected {method}"),
+        };
+        (200, json!({"jsonrpc": "2.0", "id": id, "result": result}))
+    }));
+    with_recorder_env(
+        "pendle_lob_rpc_down",
+        &[json!({"chain_id": 143, "market_address": SUSDE_MARKET, "kind": "pt"})],
+        &[
+            ("PENDLE_LOB_REST_URL", Some(&rest)),
+            ("PENDLE_LOB_WS_URL", Some(&ws_url)),
+            ("PENDLE_LOB_ENABLE_FILLS", Some("true")),
+            ("PENDLE_LOB_FILLS_POLL_MS", Some("50")),
+            ("PENDLE_LOB_SILENCE_SECONDS", Some("5")),
+            ("RPC_URL", Some(&rpc)),
+            ("RPC_WEBSOCKET_URL", None),
+            ("RUN_SECONDS", Some("3")),
+        ],
+        |root| {
+            let before_ns = (now_timestamp_ns().unwrap() - 60_000_000_000) as u64;
+            run_until_done(&runtime, run_from_env).unwrap();
+            let after_ns = (now_timestamp_ns().unwrap() + 60_000_000_000) as u64;
+            let reader = HistoricalMarketDataReader::new(Some(root.join("market_data"))).unwrap();
+            let packets = reader
+                .load_packets(&InstrumentId::from(SUSDE_PT), before_ns, after_ns)
+                .unwrap();
+            let updates: Vec<_> = packets.iter().flat_map(|p| p.updates()).collect();
+            assert!(updates[0].as_book_snapshot().is_some());
+            let trades = updates.iter().filter_map(|u| u.as_trade_update());
+            assert_eq!(trades.map(|t| t.price).collect::<Vec<_>>(), [0.9]);
+        },
+    );
+}
+
 fn make_susde_fill_log(
     block_hex: &str,
     block_hash: &str,
@@ -1780,7 +1870,7 @@ fn ws_ahead_of_http_empty_logs_does_not_skip_block() {
 }
 
 #[tokio::test]
-async fn advancing_http_cursor_stays_live_behind_ws_then_times_out_when_stalled() {
+async fn a_stalled_http_head_does_not_stop_the_recorder() {
     use super::fills::{ChainFillConfig, WatchedTarget, spawn_fill_watchers};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1844,18 +1934,15 @@ async fn advancing_http_cursor_stays_live_behind_ws_then_times_out_when_stalled(
         }],
     }])
     .unwrap();
-    let err = tokio::time::timeout(Duration::from_secs(4), rx.recv())
-        .await
-        .expect("a stalled cursor must time out")
-        .unwrap()
-        .unwrap_err();
+    // 16 advancing polls take 0.8 s, then the head stalls past the limit.
+    let msg = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+    assert!(msg.is_err(), "the watcher stopped: {msg:?}");
+    let polls = height.load(Ordering::SeqCst);
+    assert!(polls > 116, "the head never stalled: {polls}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(
-        height.load(Ordering::SeqCst) > 116,
-        "watcher failed while advancing: {err:#}"
-    );
-    assert!(
-        err.to_string().contains("silent") || err.to_string().contains("lagged"),
-        "{err:#}"
+        height.load(Ordering::SeqCst) > polls,
+        "a stalled watcher must keep polling"
     );
 }
 
@@ -1894,6 +1981,8 @@ async fn run_probe(case: Probe) {
     };
     let calls = Arc::new(AtomicU64::new(0));
     let scans = Arc::new(AtomicU64::new(0));
+    // Log reads fail for longer than the 1 s silence limit, then recover.
+    let outage_ends = tokio::time::Instant::now() + Duration::from_millis(1400);
     let c = calls.clone();
     let l = scans.clone();
     let ancestor_probes = AtomicU64::new(0);
@@ -1950,14 +2039,14 @@ async fn run_probe(case: Probe) {
             }
             "eth_getLogs" => {
                 l.fetch_add(1, Ordering::SeqCst);
-                if case == Probe::Stall {
+                if case == Probe::Stall && tokio::time::Instant::now() < outage_ends {
                     return (
                         200,
                         json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"block unavailable"}}),
                     );
                 }
                 let n = if case == Probe::Fork { 100 } else { 101 };
-                let target = hash(n, 1);
+                let target = hash(n, u64::from(case != Probe::Stall));
                 if body["params"][0]["blockHash"] == target
                     && body["params"][0]["topics"][0] == order_filled_v2_topic()
                 {
@@ -1999,11 +2088,12 @@ async fn run_probe(case: Probe) {
         }],
     }])
     .unwrap();
-    let msg = tokio::time::timeout(Duration::from_millis(1800), rx.recv()).await;
+    let wait = if case == Probe::Stall { 4000 } else { 1800 };
+    let msg = tokio::time::timeout(Duration::from_millis(wait), rx.recv()).await;
     let heads = calls.load(Ordering::SeqCst);
     let logs = scans.load(Ordering::SeqCst);
     match case {
-        Probe::Fork | Probe::Index => {
+        Probe::Fork | Probe::Index | Probe::Stall => {
             let batch = msg
                 .unwrap_or_else(|_| {
                     panic!("missed fill after {heads} heads and {logs} log queries")
@@ -2012,10 +2102,6 @@ async fn run_probe(case: Probe) {
                 .unwrap();
             assert_eq!(batch[0].fill.price, 0.9);
         }
-        Probe::Stall => assert!(
-            matches!(msg, Ok(Some(Err(_)))),
-            "no timeout after {heads} heads and {logs} failed scans"
-        ),
         Probe::Quiet => assert!(
             msg.is_err(),
             "healthy provider stopped after {heads} heads: {msg:?}"
@@ -2031,7 +2117,7 @@ async fn historical_index_uses_the_fill_fork() {
     run_probe(Probe::Index).await
 }
 #[tokio::test]
-async fn stale_http_heads_do_not_reset_stalled_scan_timeout() {
+async fn a_stalled_scan_resumes_and_keeps_the_outage_fills() {
     run_probe(Probe::Stall).await
 }
 #[tokio::test]
