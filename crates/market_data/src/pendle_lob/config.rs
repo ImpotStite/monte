@@ -10,7 +10,7 @@ use crate::recorder_common::{
     run_seconds_env,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use monte_venues::evm::chains::MONAD_CHAIN_ID;
+use monte_venues::evm::chains::{ChainSpec, MONAD_CHAIN_ID};
 use monte_venues::evm::hex::{address_hex, parse_contract_address};
 use monte_venues::pendle::definition::PendleTokenKind;
 use monte_venues::pendle_lob::{
@@ -231,6 +231,17 @@ fn fills_poll_interval_env() -> Result<Duration> {
     }
 }
 
+/// What to log for a chain that records books but no trades, because its RPC
+/// is not set and nothing says that this is wanted.
+pub(super) fn no_trades_warning(spec: &ChainSpec) -> String {
+    format!(
+        "{VENUE} chain {}: warning: {} is not set, so only books are recorded, not trades. \
+         A simulation on this recording cannot fill resting orders. Set it, or set \
+         PENDLE_LOB_ENABLE_FILLS=true to use public RPCs, or =false to hide this warning",
+        spec.chain_id, spec.http_rpc_env
+    )
+}
+
 pub(super) fn resolve_fill_chains(
     instruments: &[InstrumentConfig],
     silence_limit: Duration,
@@ -268,7 +279,10 @@ pub(super) fn resolve_fill_chains(
         let env_http = env_var_any(&[spec.http_rpc_env]);
         let env_ws = env_var_any(&[spec.ws_rpc_env]);
         let (http_url, ws_url) = match (mode, env_http) {
-            (FillsMode::Auto, None) => continue,
+            (FillsMode::Auto, None) => {
+                eprintln!("{}", no_trades_warning(spec));
+                continue;
+            }
             (_, Some(http)) => (http, env_ws),
             (FillsMode::Required, None) => {
                 let default_http = spec.default_http_rpc.ok_or_else(|| {

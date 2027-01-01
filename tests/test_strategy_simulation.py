@@ -4596,7 +4596,10 @@ class StrategySimulationTests(unittest.TestCase):
             off, on, batch, missing = roots
             plain = simulation(off, susde_yt)
             self.assertNotIn("maker_rewards", plain.to_dict())
-            without = plain.run(self.REPO_ROOT, cargo=cargo or "cargo").summary
+            # This recording has no trades, so the Quoter's orders cannot fill.
+            no_trades = f"^{susde_yt} has no trades in this replay"
+            with self.assertWarnsRegex(UserWarning, no_trades):
+                without = plain.run(self.REPO_ROOT, cargo=cargo or "cargo").summary
             self.assertNotIn("maker_rewards_quote", without)
 
             single = replace(
@@ -4614,7 +4617,7 @@ class StrategySimulationTests(unittest.TestCase):
 
             case = replace(single, output=SimulationOutput(batch, SIMULATION_CSVS))
             other = SimulationOutput(batch / "two", SIMULATION_CSVS)
-            result = StrategySimulationBatch(
+            both = StrategySimulationBatch(
                 cases=[
                     SimulationCase("one", case.strategy, case.output),
                     SimulationCase("two", case.strategy, other),
@@ -4629,7 +4632,10 @@ class StrategySimulationTests(unittest.TestCase):
                 fees_bps=case.fees_bps,
                 starting_positions=case.starting_positions,
                 maker_rewards=case.maker_rewards,
-            ).run(self.REPO_ROOT, cargo=cargo or "cargo")
+            )
+            with self.assertWarnsRegex(UserWarning, no_trades) as warned:
+                result = both.run(self.REPO_ROOT, cargo=cargo or "cargo")
+            self.assertEqual(len(warned.warnings), 1, "one warning for the whole batch")
             for name in ("one", "two"):
                 batched = result.summary["strategies"][name]
                 self.assertEqual(batched["maker_rewards_quote"], rewards)

@@ -263,6 +263,7 @@ fn run_single_simulation(
     if handler.packets_in_window == 0 {
         bail!("historical replay loaded no packets in the requested simulation window");
     }
+    warn_of_missing_trades([&handler.runner.venue]);
     let engine = &handler.runner.engine;
     ensure_feeds_seeded(
         "the strategy",
@@ -620,6 +621,7 @@ fn run_multi_simulation(
             .feeds_never_seeded_in(&handler.shared.market_data);
         ensure_feeds_seeded(&format!("strategy case {}", case.name), unseeded)?;
     }
+    warn_of_missing_trades(handler.cases().map(|case| &case.runner.venue));
 
     let mut summaries = BTreeMap::new();
     let specs: BTreeMap<_, _> = (spec.strategy_cases.iter())
@@ -674,6 +676,25 @@ fn run_multi_simulation(
     }
 
     Ok(summaries)
+}
+
+/// Warn once per instrument, whatever the number of cases, when its resting
+/// orders could not fill for lack of any trade in the replay.
+fn warn_of_missing_trades<'a>(
+    venues: impl IntoIterator<Item = &'a MultiInstrumentOrderBookExchangeSimulator>,
+) {
+    let instruments: BTreeSet<_> = venues
+        .into_iter()
+        .flat_map(MultiInstrumentOrderBookExchangeSimulator::rested_without_trades)
+        .collect();
+    for instrument in instruments {
+        eprintln!(
+            "MONTE_SIM_WARNING: {instrument} has no trades in this replay, so none of its \
+             resting orders could fill. Either nobody traded, or its recorder ran without an \
+             RPC for the chain and recorded only the book (see \"Enabling fill ingestion\" in \
+             docs/venues/market-data/pendle-lob.md)"
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

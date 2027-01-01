@@ -6288,6 +6288,55 @@ fn pendle_lob_apy_queue_survives_time_decay_matches_trades_and_handles_ioc_and_e
 }
 
 #[test]
+fn pendle_lob_reports_orders_that_rested_without_any_trade() {
+    let inst = "PENDLELOB.143.PT_USDAT_14JAN2027_88C5D8";
+    let t = 1_797_428_124_904_301_372;
+    let bid = 0.994_670_457_507_056_8;
+    let run = |time_in_force, trade: bool| {
+        let config = OrderBookExchangeSimulatorConfig::new(0, 0)
+            .with_fees(monte_execution::FeeBps::new(0.0, 5.0).unwrap());
+        let mut sim = OrderBookExchangeSimulator::new(inst, config);
+        sim.on_book_snapshot(&BookSnapshot {
+            instrument: InstrumentId::from(inst),
+            timestamp: t,
+            bids: vec![monte_core::BookLevel::new(bid, 500.0).into()],
+            asks: vec![monte_core::BookLevel::new(0.994_734_227_537_310_7, 500.0).into()],
+            curves: None,
+        });
+        let ioc = time_in_force == TimeInForce::Ioc;
+        sim.submit(SubmitOrderRequest {
+            timestamp: t + 1,
+            internal_order_id: InternalOrderId::from("order"),
+            actor_id: ActorId::from("Quoter:q"),
+            instrument: InstrumentId::from(inst),
+            side: Side::Buy,
+            order_type: if ioc {
+                OrderType::Ioc
+            } else {
+                OrderType::Limit
+            },
+            time_in_force,
+            price: bid,
+            quantity: 10.0,
+            post_only: !ioc,
+            reference_price: None,
+        })
+        .unwrap();
+        sim.advance_to(t + 1);
+        if trade {
+            // Too small to reach our order: what counts is that one printed.
+            let trade = TradeUpdate::new(t + 2, Side::Sell, bid, 1.0);
+            sim.on_trade_update(&InstrumentId::from(inst), &trade);
+        }
+        sim.rested_without_trades()
+    };
+    assert!(run(TimeInForce::Gtc, false));
+    assert!(!run(TimeInForce::Gtc, true));
+    // An IOC fills from the book, so it needs no trade.
+    assert!(!run(TimeInForce::Ioc, false));
+}
+
+#[test]
 fn pendle_lob_ioc_preserves_exact_price_depth_within_apy_bucket() {
     let inst = "PENDLELOB.143.PT_USDAT_14JAN2027_88C5D8";
     let mut sim = OrderBookExchangeSimulator::new(

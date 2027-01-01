@@ -248,6 +248,10 @@ pub struct OrderBookExchangeSimulator {
     book_cross_fills: BookCrossFills,
     order_log: Vec<SimulatedOrderLogRecord>,
     fill_log: Vec<SimulatedFillLogRecord>,
+    /// Whether an order of ours rested, and whether a trade printed, on
+    /// `PENDLELOB`. See [`Self::rested_without_trades`].
+    pendle_order_rested: bool,
+    pendle_trade_seen: bool,
     /// Samples our orders for Pendle's maker rewards, when asked to.
     reward_meter: Option<maker_rewards::RewardMeter>,
 }
@@ -330,6 +334,8 @@ impl OrderBookExchangeSimulator {
             book_cross_fills: BookCrossFills::default(),
             order_log: Vec::new(),
             fill_log: Vec::new(),
+            pendle_order_rested: false,
+            pendle_trade_seen: false,
             reward_meter: None,
         }
     }
@@ -420,6 +426,13 @@ impl OrderBookExchangeSimulator {
             }
             fills
         })
+    }
+
+    /// Whether orders of ours rested on a `PENDLELOB` market whose replay had
+    /// no trade. Only a trade fills them there, and a recorder without an RPC
+    /// for the chain records none.
+    pub fn rested_without_trades(&self) -> bool {
+        self.pendle_order_rested && !self.pendle_trade_seen
     }
 
     pub fn submit_generic(
@@ -1148,6 +1161,7 @@ impl OrderBookExchangeSimulator {
             return;
         }
         if let QueueModel::PendleLob(model) = &mut self.queue_model {
+            self.pendle_trade_seen = true;
             model.observe_quantities(std::iter::once(update.size));
             let model = *model;
             if self.invalidate_if_pendle_expired(update.timestamp) {
@@ -2027,6 +2041,7 @@ impl OrderBookExchangeSimulator {
             None,
         );
         let crossing_rests = !pending.immediate_or_cancel && self.crossing_orders_rest();
+        self.pendle_order_rested |= crossing_rests;
         if !crossing_rests && (!pending.post_only || !matches!(self.queue_model, QueueModel::Clmm))
         {
             self.match_crossing_order(pending.visible_timestamp, &local_order_id, pending.held);

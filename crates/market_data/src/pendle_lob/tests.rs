@@ -2192,6 +2192,18 @@ fn multichain_expand_entries_and_resolve_fill_chains_cover_all_nine_chains() {
 }
 
 #[test]
+fn a_chain_without_an_rpc_warns_that_its_trades_are_not_recorded() {
+    let base = monte_venues::evm::chains::chain_spec(8453).unwrap();
+    let warning = super::config::no_trades_warning(base);
+    for part in [
+        "chain 8453: warning: BASE_RPC_URL is not set",
+        "PENDLE_LOB_ENABLE_FILLS=true",
+    ] {
+        assert!(warning.contains(part), "{warning}");
+    }
+}
+
+#[test]
 fn normalize_fill_handles_mixed_sy_pt_decimals_and_routed_settlements() {
     use super::fills::{LimitOrderType, RawOrderFilledV2, normalize_fill};
     use monte_core::Side;

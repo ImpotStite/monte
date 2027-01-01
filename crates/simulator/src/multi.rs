@@ -361,6 +361,14 @@ impl MultiInstrumentOrderBookExchangeSimulator {
             .and_then(OrderBookExchangeSimulator::book_cross_fills)
     }
 
+    /// The instruments with [`OrderBookExchangeSimulator::rested_without_trades`].
+    pub fn rested_without_trades(&self) -> impl Iterator<Item = &InstrumentId> {
+        self.simulators
+            .iter()
+            .filter(|(_, simulator)| simulator.rested_without_trades())
+            .map(|(instrument, _)| instrument)
+    }
+
     /// Check only emitted events. Scheduled actions become visible when
     /// the replay advances their simulator. No cutoff means a full poll.
     pub fn has_pollable_events(&self, until: Option<Timestamp>) -> bool {
