@@ -1294,6 +1294,11 @@ fn validates_iteration_params() {
             "global position params require global_position_projector",
         ),
         (
+            "\"iterations_max\": 100,\n          \"baseline_edge_bps\": 1,",
+            "\"iterations_max\": 100,\n          \"global_reduce_only\": true,\n          \"baseline_edge_bps\": 1,",
+            "Aggressor:a1.global_reduce_only: requires global_position_projector",
+        ),
+        (
             "\"quantity\": 1000,\n          \"iterations_widen\"",
             "\"quantity\": 0,\n          \"iterations_widen\"",
             "Quoter:q1.quantity: must be positive",

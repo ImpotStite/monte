@@ -260,7 +260,12 @@ actor_config! {
 
 actor_config! {
     /// Takes liquidity with IOCs when the edge is there.
-    AggressorConfig {}
+    AggressorConfig {
+        /// Trade only to reduce the global position. Needs
+        /// `global_position_projector`.
+        #[serde(default)]
+        pub global_reduce_only: bool,
+    }
 }
 
 fn one_level() -> u64 {

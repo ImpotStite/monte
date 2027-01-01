@@ -4,7 +4,8 @@
   `aggressor_buy_price` when the best ask is at or below it, sells at
   `aggressor_sell_price` when the best bid is at or above it, and otherwise
   does nothing.
-- **Every IOC is `quantity`,** whatever the best level shows. Its limit
+- **Every IOC is `quantity`,** less any [reduce-only](#parameters) trim,
+  whatever the best level shows. Its limit
   keeps every unit it fills within the edge, so it may fill past the best
   level; what does not fill expires.
 - **Unanswered IOCs count toward a limit.** The side that grows the position
@@ -116,6 +117,7 @@ On top of the [shared parameters](README.md#shared-parameters) (and the
 
 | Parameter | Default | Effect |
 | --- | --- | --- |
+| `global_reduce_only` | `False` | Trade only to reduce the [global position](global-position.md#hedge-on-another-venue), sizing each IOC so it cannot go past flat. Needs `global_position_projector`. |
 | `iterations_max_with_inflights` | `iterations_max` | The side that grows the position stops once the filled position plus that side's unanswered IOCs reaches this many iterations. At least `iterations_max`. |
 
 It takes none of the Quoter's order-maintenance parameters: `prop_maintain`,

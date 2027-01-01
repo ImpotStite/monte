@@ -447,7 +447,7 @@ Their other parameters are listed on the Actor pages:
 | --- | --- |
 | Both types: `instrument`, `valuation`, `quantity`, `baseline_edge_bps`, `iterations_max`, `prop_skew_entry`, `prop_skew_exit` | [Shared Parameters](../actors/README.md#shared-parameters) |
 | Quoter only, such as `iterations_widen`, `prop_maintain`, `price_change_mode`, `post_only` and `num_levels` | [Quoter](../actors/quoter.md#parameters) |
-| Aggressor only: `iterations_max_with_inflights` | [Aggressor](../actors/aggressor.md#parameters) |
+| Aggressor only: `iterations_max_with_inflights` and `global_reduce_only` | [Aggressor](../actors/aggressor.md#parameters) |
 | Either type, to react to a combined position | [Global Position](../actors/global-position.md#parameters) |
 
 #### An edge that follows volatility

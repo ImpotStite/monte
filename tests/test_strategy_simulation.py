@@ -857,6 +857,79 @@ class StrategySimulationTests(unittest.TestCase):
                 self.assertNotEqual(instr_stats[instrument]["ending_position"], 0)
                 self.assertEqual(instr_stats[instrument]["aggr_volume"], 0)
 
+    def test_global_reduce_only_aggressor_hedges_a_quoter_on_another_venue(self) -> None:
+        """A Quoter fills on KURU2 while an Aggressor on Bybit perps, which only
+        reduces the global position, hedges those fills."""
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+
+        quoted, hedge = "KURU2.MONUSDC", "BYBIT.MONUSDTP"
+        valuation = Midpoint("COINBASE.MONUSD")
+        strategy = Strategy(
+            actors=[
+                Quoter(
+                    valuation=valuation,
+                    instrument=quoted,
+                    quantity=10_000,
+                    iterations_widen=10,
+                    iterations_max=10,
+                    baseline_edge_bps=2,
+                    prop_skew_entry=0,
+                    prop_skew_exit=0,
+                    prop_maintain=0.2,
+                ),
+                Aggressor(
+                    valuation=Midpoint(hedge),
+                    instrument=hedge,
+                    quantity=100_000,
+                    iterations_max=10,
+                    baseline_edge_bps=1,
+                    prop_skew_entry=0,
+                    prop_skew_exit=0,
+                    global_iterations_max=0.1,
+                    prop_skew_global_entry=0,
+                    prop_skew_global_exit=21,
+                    global_position_projector=LinearProjector([quoted, hedge], [1, 1]),
+                    global_reduce_only=True,
+                ),
+            ],
+            pnl_mark_signal={quoted: Midpoint(quoted), hedge: Midpoint(hedge)},
+            pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1000},
+        )
+        with TemporaryDirectory() as tmp:
+            output = SimulationOutput(Path(tmp), ("fills",))
+            StrategySimulation(
+                strategy=strategy,
+                market_data_root=self.FIXTURES / "market_data",
+                start_ns=self.START_NS,
+                end_ns=self.END_NS,
+                output=output,
+                simulator=[
+                    SimulatorConfig(quoted, receive_latency(400)),
+                    SimulatorConfig(hedge, receive_latency(50)),
+                ],
+                instruments=[quoted, hedge, "COINBASE.MONUSD"],
+                tick_sizes={quoted: 0.000001, hedge: 0.00001},
+            ).run(self.REPO_ROOT, cargo=cargo)
+            with output.fills_csv.open() as handle:
+                fills = list(csv.DictReader(handle))
+
+        net = 0.0
+        hedged = Counter()
+        for row in fills:
+            signed = float(row["quantity"]) * (1 if row["side"] == "buy" else -1)
+            if row["instrument"] == hedge:
+                # Every hedge fill shrinks the net position without passing flat.
+                self.assertLess(signed * net, 0, row)
+                self.assertLessEqual(abs(signed), abs(net) + 1e-6, row)
+            hedged[row["instrument"]] += 1
+            net += signed
+        self.assertGreater(hedged[quoted], 5)
+        self.assertGreater(hedged[hedge], 5)
+        # Bybit trades whole MON, so less than one is left.
+        self.assertLess(abs(net), 1)
+
     def test_hyperliquid_lighter_monusdcp_global_position_simulation_matches_fixtures(
         self,
     ) -> None:

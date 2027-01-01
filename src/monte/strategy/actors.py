@@ -404,10 +404,14 @@ class Aggressor(Actor):
     position plus their unfilled quantity on that side reaches
     `iterations_max_with_inflights` (default `iterations_max`; at least
     `iterations_max`, for a buffer when in-flight IOCs often miss), and likewise
-    `global_iterations_max_with_inflights` against `global_iterations_max`."""
+    `global_iterations_max_with_inflights` against `global_iterations_max`.
+
+    With `global_reduce_only` it trades only to reduce the global position, and
+    never past flat, as when it hedges what other Actors fill."""
 
     iterations_max_with_inflights: int | float | None
     global_iterations_max_with_inflights: int | float | None
+    global_reduce_only: bool
 
     def __init__(
         self,
@@ -425,7 +429,10 @@ class Aggressor(Actor):
         global_position_projector_output_index: int | None = None,
         iterations_max_with_inflights: int | float | None = None,
         global_iterations_max_with_inflights: int | float | None = None,
+        global_reduce_only: bool = False,
     ) -> None:
+        if global_reduce_only and global_position_projector is None:
+            raise ValueError("global_reduce_only requires global_position_projector")
         _check_iterations("", None, iterations_max, None)
         _check_with_inflights("", iterations_max, iterations_max_with_inflights)
         global_params = _normalize_global_position_params(
@@ -457,6 +464,7 @@ class Aggressor(Actor):
         object.__setattr__(
             self, "global_iterations_max_with_inflights", global_iterations_max_with_inflights
         )
+        object.__setattr__(self, "global_reduce_only", global_reduce_only)
 
     def _params_for_hash(self) -> JsonObject:
         payload = super()._params_for_hash()
@@ -468,4 +476,6 @@ class Aggressor(Actor):
             payload["global_iterations_max_with_inflights"] = (
                 self.global_iterations_max_with_inflights
             )
+        if self.global_reduce_only:
+            payload["global_reduce_only"] = True
         return payload

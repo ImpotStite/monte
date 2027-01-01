@@ -29,6 +29,7 @@ Read [Actors](README.md) first for local edge, skew, and limits. Related:
 - [LinearProjector](#linearprojector)
 - [Global Skew](#global-skew)
 - [Python Construction](#python-construction)
+- [Hedge On Another Venue](#hedge-on-another-venue)
 - [Parameters](#parameters)
 
 ## LinearProjector
@@ -109,6 +110,58 @@ kuru2_quoter = Quoter(
 The [two-instrument example](../strategies/config.md#example-two-instruments)
 shows a full Strategy.
 
+## Hedge On Another Venue
+
+A Quoter can earn the spread on one venue while an
+[Aggressor](aggressor.md) hedges its fills on another. Give the Aggressor
+`global_reduce_only`: it then trades only to reduce the global position, with
+each IOC sized to what is left after its unanswered IOCs.
+
+```python
+from monte.signals import Midpoint
+from monte.strategy import Aggressor, LinearProjector
+
+hedger = Aggressor(
+    valuation=Midpoint("BYBIT.MONUSDTP"),
+    instrument="BYBIT.MONUSDTP",
+    quantity=100_000,           # most one IOC can hedge
+    iterations_max=10,          # room for a 1,000,000 MON hedge position
+    baseline_edge_bps=1,
+    prop_skew_entry=0,
+    prop_skew_exit=0,
+    global_iterations_max=0.1,  # full skew at a net 10,000 MON
+    prop_skew_global_entry=0,
+    prop_skew_global_exit=21,   # there, cross by up to 20 bps
+    global_position_projector=LinearProjector(
+        instruments=["KURU2.MONUSDC", "BYBIT.MONUSDTP"],
+        weights=[1, 1],
+    ),
+    global_reduce_only=True,
+)
+```
+
+- **The skew makes it cross the spread.** With `prop_skew_global_exit` above 1,
+  the edge on the reducing side turns negative as the global position grows:
+  here from `1` bps when flat to `1 * (1 - 21) = -20` bps at a net 10,000 MON.
+- **That edge is also the price limit.** It hedges once the edge reaches the
+  best price, and never pays more than 20 bps through its valuation. A larger
+  `global_iterations_max` leaves small positions unhedged for longer.
+- **Polymarket buys can go past flat.** They spend a fixed amount of USDC, so
+  a better price brings more shares; see its
+  [IOC orders](../../venues/order-entry/polymarket.md#orders).
+- **It reacts to fills.** Every fill in the Strategy re-evaluates each Actor,
+  so it does not wait for its own market to move.
+- **Use one hedger per global position.** An Actor counts only its own
+  unanswered IOCs, so two could hedge the same fill.
+- **Leave room on the hedge venue.** `iterations_max` still limits this
+  instrument's own position, which offsets the quoted one.
+- **It can fail to hedge.** The Quoter keeps quoting while the hedge venue
+  refuses orders, its valuation is invalid, or its price moves past the limit.
+  Give the Quoter a `global_iterations_max` too, so it stops adding to the net
+  position.
+- **For partial hedges or correlated assets,** change the
+  [projector's weights](#linearprojector).
+
 ## Parameters
 
 | Parameter | Effect |
@@ -118,6 +171,7 @@ shows a full Strategy.
 | `global_iterations_max` | Global position, in iterations of this Actor's `quantity`, at which the side that grows it stops, in addition to `iterations_max`. An Aggressor's global skew reaches full effect here. |
 | `global_iterations_max_with_inflights` | Aggressor only, default `global_iterations_max`: stops the side once the global position plus this Actor's in-flight IOCs on it reaches this. At least `global_iterations_max`. |
 | `global_iterations_widen` | Quoter only: where global skew reaches full effect and the global widen starts. Needs `global_iterations_max >= global_iterations_widen > 0`. |
+| `global_reduce_only` | Aggressor only, default `False`: trade only to [reduce the global position](#hedge-on-another-venue), never past flat. |
 | `prop_skew_global_entry` | Widen the side that increases global position. |
 | `prop_skew_global_exit` | Tighten the side that reduces global position. |
 | `prop_skew_global_entry_widen` | Quoter only, default `0`: extra widening of that side from `global_iterations_widen` on. |

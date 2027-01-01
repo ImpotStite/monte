@@ -523,6 +523,18 @@ class StrategyDefinitionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     Aggressor(**{**aggressor, **changes})
 
+        # Written only when set, for the same reason.
+        self.assertNotIn("global_reduce_only", unbuffered)
+        reducing = Aggressor(
+            **aggressor, **global_aggressor, global_reduce_only=True
+        ).to_json()
+        self.assertIs(reducing["global_reduce_only"], True)
+        self.assertNotEqual(reducing["id"], unbuffered["id"])
+        with self.assertRaisesRegex(
+            ValueError, "^global_reduce_only requires global_position_projector"
+        ):
+            Aggressor(**aggressor, global_reduce_only=True)
+
     def test_actor_global_position_params_require_projector(self) -> None:
         with self.assertRaisesRegex(ValueError, "global_position_projector"):
             _quoter(Midpoint("OKX.MONUSDT"), global_iterations_widen=10, global_iterations_max=10)

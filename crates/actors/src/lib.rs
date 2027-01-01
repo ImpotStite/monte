@@ -3360,6 +3360,117 @@ mod tests {
         );
     }
 
+    /// An Aggressor that would trade both sides of `crossed_book`, but only to
+    /// reduce the global position.
+    fn global_reduce_only_aggressor() -> Aggressor {
+        Aggressor::new(
+            ActorParams::new(
+                "Aggressor:a1",
+                "KURU1.MONUSDC",
+                1000.0,
+                IterationLimits::aggressor(100.0),
+                1.0,
+                0.5,
+                0.25,
+            )
+            .with_global_skew(IterationLimits::aggressor(100.0), 0.0, 0.0),
+        )
+        .with_global_reduce_only(true)
+    }
+
+    fn ioc_sizes(intents: Vec<OrderIntent>) -> Vec<(Side, f64)> {
+        intents
+            .into_iter()
+            .map(|intent| match intent {
+                OrderIntent::SubmitIoc { side, quantity, .. } => (side, quantity),
+                other => panic!("expected an IOC, got {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn aggressor_global_reduce_only_sizes_iocs_to_the_global_position() {
+        let aggressor = global_reduce_only_aggressor();
+        // This instrument's own position never decides the side.
+        for instrument_position in [-5_000.0, 0.0, 5_000.0] {
+            let mut context = ctx(instrument_position, StrategyMode::Normal, true, vec![]);
+            context.book = Cow::Owned(crossed_book());
+            for (global_position, expected) in [
+                (0.0, vec![]),
+                (300.0, vec![(Side::Sell, 300.0)]),
+                (-300.0, vec![(Side::Buy, 300.0)]),
+                // `quantity` is still the most one IOC takes.
+                (2_500.0, vec![(Side::Sell, 1000.0)]),
+                (-2_500.0, vec![(Side::Buy, 1000.0)]),
+            ] {
+                context.global_position = Some(global_position);
+                assert_eq!(
+                    ioc_sizes(aggressor.on_signal_update(&context)),
+                    expected,
+                    "instrument {instrument_position}, global {global_position}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn aggressor_global_reduce_only_counts_in_flight_iocs_as_filled() {
+        let aggressor = global_reduce_only_aggressor();
+        let mut context = ctx(0.0, StrategyMode::Normal, true, vec![]);
+        context.book = Cow::Owned(crossed_book());
+        context.global_position = Some(500.0);
+        context.in_flight_ioc.sell = 300.0;
+        assert_eq!(
+            ioc_sizes(aggressor.on_signal_update(&context)),
+            [(Side::Sell, 200.0)]
+        );
+
+        // The rest is already on its way: a further IOC could go past flat.
+        for in_flight in [500.0, 600.0] {
+            context.in_flight_ioc.sell = in_flight;
+            assert!(aggressor.on_signal_update(&context).is_empty());
+        }
+    }
+
+    #[test]
+    fn aggressor_global_reduce_only_keeps_the_venue_size_rules() {
+        let aggressor = global_reduce_only_aggressor();
+        let mut context = ctx(0.0, StrategyMode::Normal, true, vec![]);
+        context.book = Cow::Owned(crossed_book());
+        // Whole units only, so the fraction is left over.
+        context.order_rules.size_units = Some(1.0);
+        context.global_position = Some(12.7);
+        assert_eq!(
+            ioc_sizes(aggressor.on_signal_update(&context)),
+            [(Side::Sell, 12.0)]
+        );
+
+        context.order_rules.min_quantity = 20.0;
+        assert!(aggressor.on_signal_update(&context).is_empty());
+    }
+
+    #[test]
+    fn aggressor_global_reduce_only_also_respects_reduce_position() {
+        let aggressor = global_reduce_only_aggressor();
+        let mut context = ctx(-200.0, StrategyMode::ReducePosition, true, vec![]);
+        context.book = Cow::Owned(crossed_book());
+
+        // Buying back this leg stops at the smaller of the two positions.
+        context.global_position = Some(-50.0);
+        assert_eq!(
+            ioc_sizes(aggressor.on_signal_update(&context)),
+            [(Side::Buy, 50.0)]
+        );
+        context.global_position = Some(-500.0);
+        assert_eq!(
+            ioc_sizes(aggressor.on_signal_update(&context)),
+            [(Side::Buy, 200.0)]
+        );
+        // Selling would reduce the global position but grow this short.
+        context.global_position = Some(500.0);
+        assert!(aggressor.on_signal_update(&context).is_empty());
+    }
+
     #[test]
     fn aggressor_reduce_only_size_leaves_out_in_flight_iocs() {
         let aggressor = sample_aggressor();

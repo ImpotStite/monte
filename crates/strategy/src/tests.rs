@@ -5059,12 +5059,13 @@ fn builder_refuses_invalid_iteration_limits_without_validation() {
     }
 }
 
-/// Checks that the build refuses `iterations_max_with_inflights` below `iterations_max`.
+/// Checks that the build refuses `iterations_max_with_inflights` below
+/// `iterations_max`, and `global_reduce_only` without a global position.
 ///
 /// A config can be built without validation, so the build checks it too.
 #[test]
-fn runtime_refuses_aggressor_iterations_max_with_inflights_below_iterations_max() {
-    let aggressor = |with_inflights: &str| {
+fn runtime_refuses_invalid_aggressor_params() {
+    let aggressor = |param: &str| {
         let json = format!(
             r#"{{
               "actors": [{{
@@ -5074,7 +5075,7 @@ fn runtime_refuses_aggressor_iterations_max_with_inflights_below_iterations_max(
                 "instrument": "KURU1.MONUSDC",
                 "quantity": 1000,
                 "iterations_max": 100,
-                {with_inflights}
+                {param}
                 "baseline_edge_bps": 10,
                 "prop_skew_entry": 0,
                 "prop_skew_exit": 0
@@ -5094,6 +5095,61 @@ fn runtime_refuses_aggressor_iterations_max_with_inflights_below_iterations_max(
     assert_eq!(aggressor(r#""iterations_max_with_inflights": 120,"#), None);
     let error = aggressor(r#""iterations_max_with_inflights": 90,"#).expect("must be refused");
     assert!(error.contains("iterations_max_with_inflights"), "{error}");
+    assert_eq!(aggressor(r#""global_reduce_only": false,"#), None);
+    let error = aggressor(r#""global_reduce_only": true,"#).expect("must be refused");
+    assert!(
+        error.contains("requires global_position_projector"),
+        "{error}"
+    );
+}
+
+/// With `global_reduce_only` the global position is an order size, so it must
+/// be in the traded instrument's units.
+#[test]
+fn runtime_refuses_global_reduce_only_on_another_instruments_output() {
+    let build = |global_reduce_only: bool, output_index: usize| {
+        let json = format!(
+            r#"{{
+              "actors": [{{
+                "id": "Aggressor:a1",
+                "type": "Aggressor",
+                "valuation": "Midpoint:fair",
+                "instrument": "KURU1.MONUSDC",
+                "quantity": 1000,
+                "iterations_max": 100,
+                "baseline_edge_bps": 10,
+                "prop_skew_entry": 0,
+                "prop_skew_exit": 0,
+                "global_iterations_max": 10,
+                "prop_skew_global_entry": 0,
+                "prop_skew_global_exit": 0,
+                "global_position_projector": "LinearProjector:net",
+                "global_position_projector_output_index": {output_index},
+                "global_reduce_only": {global_reduce_only}
+              }}],
+              "global_position_projectors": [{{
+                "id": "LinearProjector:net",
+                "type": "LinearProjector",
+                "instruments": ["REF.MONUSDC", "KURU1.MONUSDC"],
+                "weights": [1, 100]
+              }}],
+              "signals": [{{"id": "Midpoint:fair", "type": "Midpoint", "instrument": "REF.MONUSDC"}}],
+              "feeds": [{{"instrument": "KURU1.MONUSDC"}}, {{"instrument": "REF.MONUSDC"}}],
+              "pnl_monitor_params": {{"drawdown_reduce": 500, "drawdown_shutdown": 1500}}
+            }}"#
+        );
+        let config = StrategyConfig::from_json(&json).unwrap();
+        StrategyRuntime::from_config(&config, &RuntimeBuildOptions::new(0.01))
+            .err()
+            .map(|error| error.to_string())
+    };
+    assert_eq!(build(true, 1), None);
+    assert_eq!(build(false, 0), None);
+    let error = build(true, 0).expect("must be refused");
+    assert!(
+        error.contains("must be KURU1.MONUSDC's output with global_reduce_only"),
+        "{error}"
+    );
 }
 
 #[test]

@@ -240,6 +240,13 @@ impl GlobalPositionProjector {
         }
     }
 
+    /// The instrument whose units output `index` is in.
+    fn output_instrument(&self, index: usize) -> Option<&InstrumentId> {
+        match self {
+            Self::Linear(projector) => projector.instruments.get(index),
+        }
+    }
+
     pub fn project(&self, positions: &BTreeMap<InstrumentId, f64>) -> Vec<f64> {
         match self {
             Self::Linear(projector) => projector.project(positions),
@@ -1577,7 +1584,30 @@ fn build_actor_slot(
                 .with_levels(num_levels, level_spacing),
             )
         }
-        ActorConfig::Aggressor(_) => Box::new(monte_actors::Aggressor::new(params)),
+        ActorConfig::Aggressor(aggressor) => {
+            if aggressor.global_reduce_only {
+                let Some((projector, index)) = &global_projector_ref else {
+                    return Err(StrategyBuildError::InvalidField {
+                        owner,
+                        field: "global_reduce_only",
+                        message: "requires global_position_projector".to_owned(),
+                    });
+                };
+                // The global position is an order size here, so it must be in
+                // this instrument's units.
+                if global_projectors[projector].output_instrument(*index) != Some(&instrument) {
+                    return Err(StrategyBuildError::InvalidField {
+                        owner,
+                        field: "global_position_projector_output_index",
+                        message: format!("must be {instrument}'s output with global_reduce_only"),
+                    });
+                }
+            }
+            Box::new(
+                monte_actors::Aggressor::new(params)
+                    .with_global_reduce_only(aggressor.global_reduce_only),
+            )
+        }
     };
 
     let mut slot = ActorSlot::new(actor, valuation, instrument, tick_size)

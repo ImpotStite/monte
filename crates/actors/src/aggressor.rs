@@ -8,11 +8,47 @@ use crate::{Actor, ActorContext, ActorParams, OrderIntent};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Aggressor {
     params: ActorParams,
+    global_reduce_only: bool,
 }
 
 impl Aggressor {
     pub fn new(params: ActorParams) -> Self {
-        Self { params }
+        Self {
+            params,
+            global_reduce_only: false,
+        }
+    }
+
+    /// Trades only to reduce the global position, and never past flat.
+    pub fn with_global_reduce_only(mut self, global_reduce_only: bool) -> Self {
+        self.global_reduce_only = global_reduce_only;
+        self
+    }
+
+    /// The size of an IOC on `side`: the configured `quantity`, clipped to what
+    /// is left to reduce. `in_flight` is the signed quantity of this Actor's
+    /// unanswered IOCs on `side`, counted as if they fill.
+    fn ioc_quantity(&self, side: Side, ctx: &ActorContext, in_flight: f64) -> f64 {
+        let quantity = order_quantity(
+            side,
+            self.params.quantity,
+            ctx.mode,
+            ctx.instrument_position + in_flight,
+            &ctx.order_rules,
+        );
+        if !self.global_reduce_only {
+            return quantity;
+        }
+        let position = ctx.global_position.unwrap_or(0.0) + in_flight;
+        let left = match side {
+            Side::Buy => -position,
+            Side::Sell => position,
+        };
+        if left <= 0.0 {
+            0.0
+        } else {
+            ctx.order_rules.on_grid(quantity.min(left))
+        }
     }
 }
 
@@ -71,13 +107,7 @@ impl Actor for Aggressor {
                 side: Side::Buy,
                 limit_price: price,
                 quantity: tradable(
-                    order_quantity(
-                        Side::Buy,
-                        self.params.quantity,
-                        ctx.mode,
-                        ctx.instrument_position + buy_in_flight,
-                        &ctx.order_rules,
-                    ),
+                    self.ioc_quantity(Side::Buy, ctx, buy_in_flight),
                     price,
                     &ctx.order_rules,
                 ),
@@ -105,13 +135,7 @@ impl Actor for Aggressor {
                 side: Side::Sell,
                 limit_price: price,
                 quantity: tradable(
-                    order_quantity(
-                        Side::Sell,
-                        self.params.quantity,
-                        ctx.mode,
-                        ctx.instrument_position + sell_in_flight,
-                        &ctx.order_rules,
-                    ),
+                    self.ioc_quantity(Side::Sell, ctx, sell_in_flight),
                     price,
                     &ctx.order_rules,
                 ),

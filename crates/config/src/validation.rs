@@ -438,6 +438,16 @@ pub(crate) fn validate_actors(
             ));
         }
 
+        if let ActorConfig::Aggressor(aggressor) = actor
+            && aggressor.global_reduce_only
+            && fields.global_position_projector.is_none()
+        {
+            errors.push(ValidationError::new(
+                format!("{owner}.global_reduce_only"),
+                "requires global_position_projector",
+            ));
+        }
+
         // Iterations divide by the quantity, so it must be positive.
         validate_positive_option(Some(fields.quantity), &format!("{owner}.quantity"), errors);
         if let Some(edge) = fields.baseline_edge_bps.fixed() {
