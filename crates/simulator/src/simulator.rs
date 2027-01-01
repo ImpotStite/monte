@@ -252,6 +252,13 @@ pub struct OrderBookExchangeSimulator {
     reward_meter: Option<maker_rewards::RewardMeter>,
 }
 
+/// What a late PENDLELOB print must leave alone.
+struct SetAside {
+    newer_orders: BTreeMap<InternalOrderId, SimulatedOrder>,
+    level_book: LevelBook,
+    pendle_lob: pendle_lob::PendleLobState,
+}
+
 impl OrderBookExchangeSimulator {
     pub fn new(
         instrument: impl Into<InstrumentId>,
@@ -970,7 +977,13 @@ impl OrderBookExchangeSimulator {
         if update.instrument() != &self.instrument || self.missed_before_reseed(update) {
             return;
         }
+        let set_aside = self.set_aside_for_late_print(update);
         self.apply_market_data_update(update);
+        if let Some(aside) = set_aside {
+            self.live_orders.extend(aside.newer_orders);
+            self.level_book = aside.level_book;
+            self.pendle_lob = aside.pendle_lob;
+        }
         let received = update.header.source_received_timestamp_ns;
         self.level_book
             .note_reseed(received.unwrap_or(update.timestamp()));
@@ -990,6 +1003,30 @@ impl OrderBookExchangeSimulator {
                 .header
                 .venue_timestamp_ns
                 .is_some_and(|at| self.level_book.predates_reseed(resting_side, at))
+    }
+
+    /// The PENDLELOB recorder adds the fills of an RPC outage once it ends. Only
+    /// orders that were resting then can have met the taker, and the book
+    /// already shows what it took. So hide the newer orders from such a print,
+    /// and return them with the book to put back after it.
+    fn set_aside_for_late_print(&mut self, update: &MarketDataUpdate) -> Option<SetAside> {
+        let block = update.header.venue_timestamp_ns?;
+        if !matches!(self.queue_model, QueueModel::PendleLob(_))
+            || !matches!(update.payload, MarketDataUpdatePayload::PublicTrade(_))
+            || update.timestamp().saturating_sub(block) <= pendle_lob::LATE_PRINT_NS
+            || self.invalidate_if_pendle_expired(update.timestamp())
+        {
+            return None;
+        }
+        let (resting, newer_orders) = std::mem::take(&mut self.live_orders)
+            .into_iter()
+            .partition(|(_, order)| order.accepted_timestamp <= block);
+        self.live_orders = resting;
+        Some(SetAside {
+            newer_orders,
+            level_book: self.level_book.clone(),
+            pendle_lob: self.pendle_lob.clone(),
+        })
     }
 
     fn apply_market_data_update(&mut self, update: &MarketDataUpdate) {
@@ -1160,37 +1197,23 @@ impl OrderBookExchangeSimulator {
             if venue_timestamp.is_none() {
                 error += model.drift(update.price, pricing_ts, pendle_lob::PRINT_DELAY_NS);
             }
-            // The recorder adds the fills of an RPC outage once it ends. Only
-            // orders that were resting then can have met the taker, and the
-            // book already shows what it took.
-            let late = update.timestamp.saturating_sub(pricing_ts) > pendle_lob::LATE_PRINT_NS;
-            let set_aside = late.then(|| {
-                let (resting, newer) = std::mem::take(&mut self.live_orders)
-                    .into_iter()
-                    .partition(|(_, order)| order.accepted_timestamp <= pricing_ts);
-                self.live_orders = resting;
-                (newer, self.level_book.clone())
-            });
-            if let Some(print) = self.match_pendle_print(
+            let Some(print) = self.match_pendle_print(
                 model,
                 resting_side,
                 (update.price, update.size),
                 pricing_ts,
                 error,
-            ) {
-                self.fill_level_trade(
-                    update.timestamp,
-                    resting_side,
-                    print.key,
-                    update.size,
-                    batch,
-                    Some(print),
-                );
-            }
-            if let Some((mut newer, book)) = set_aside {
-                self.live_orders.append(&mut newer);
-                self.level_book = book;
-            }
+            ) else {
+                return;
+            };
+            self.fill_level_trade(
+                update.timestamp,
+                resting_side,
+                print.key,
+                update.size,
+                batch,
+                Some(print),
+            );
             return;
         }
         if matches!(self.queue_model, QueueModel::Levels(_)) {
