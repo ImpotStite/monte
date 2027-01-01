@@ -20,8 +20,8 @@ use super::{
     output::SimulationPostTradeSink,
     spec::{SimulationSpec, SimulationStrategyCaseSpec},
     summary::{
-        SimulationRunSummary, SimulationSummary, final_pnl_marks, final_pnl_marks_from_snapshots,
-        missing_books,
+        SimulationRunSummary, SimulationSummary, ending_positions, final_pnl_marks,
+        final_pnl_marks_from_snapshots, missing_books,
     },
 };
 use crate::markouts::FillMarkouts;
@@ -270,9 +270,15 @@ fn run_single_simulation(
     )?;
 
     #[cfg(feature = "profiling")]
-    let mut summary = summarize_single_case(&mut handler, &case.output, &spec.gas, &mut profile)?;
+    let mut summary = summarize_single_case(
+        &mut handler,
+        &case.output,
+        spec.end_ns,
+        &spec.gas,
+        &mut profile,
+    )?;
     #[cfg(not(feature = "profiling"))]
-    let mut summary = summarize_single_case(&mut handler, &case.output, &spec.gas)?;
+    let mut summary = summarize_single_case(&mut handler, &case.output, spec.end_ns, &spec.gas)?;
 
     #[cfg(feature = "profiling")]
     if profile.enabled() {
@@ -631,10 +637,17 @@ fn run_multi_simulation(
         for (case, fair_values) in group.cases_with_final_signals(&final_fair_values) {
             let case_spec = specs[case.name.as_str()];
             #[cfg(feature = "profiling")]
-            let summary =
-                summarize_multi_case(case, case_spec, fair_values, &spec.gas, &mut profile)?;
+            let summary = summarize_multi_case(
+                case,
+                case_spec,
+                fair_values,
+                spec.end_ns,
+                &spec.gas,
+                &mut profile,
+            )?;
             #[cfg(not(feature = "profiling"))]
-            let summary = summarize_multi_case(case, case_spec, fair_values, &spec.gas)?;
+            let summary =
+                summarize_multi_case(case, case_spec, fair_values, spec.end_ns, &spec.gas)?;
             let mut summary = summary;
             let state = &case.runner.engine.strategy.state;
             summary.funding_quote = spec.include_funding.then_some(state.funding_quote);
@@ -740,10 +753,12 @@ fn summarize_case(
 fn summarize_single_case(
     handler: &mut SimulationReplayHandler,
     output: &super::spec::OutputSpec,
+    end_ns: Timestamp,
     gas: &BTreeMap<InstrumentId, Gas>,
     #[cfg(feature = "profiling")] profile: &mut SimulationProfile,
 ) -> Result<SimulationSummary> {
-    let last_pnl_marks = handler.last_pnl_marks.as_ref();
+    handler.record_each_pnl_mark(end_ns);
+    let last_pnl_marks = handler.last_pnl_marks.get();
     let last_metrics = handler.last_metrics;
     let mut summary = summarize_case(
         "default",
@@ -758,6 +773,7 @@ fn summarize_single_case(
         profile,
         |engine| final_pnl_marks(engine, last_pnl_marks, last_metrics),
     )?;
+    summary.stale_marks = (handler.last_pnl_marks).stale(&ending_positions(&handler.runner.engine));
     summary.max_drawdown = handler.max_drawdown;
     summary.pnl_periods = (handler.pnl_periods.take()).map(|periods| periods.finish(summary.pnl));
     attach_markouts(&mut summary, handler.markouts.as_ref());
@@ -768,10 +784,12 @@ fn summarize_multi_case(
     case: &mut SimulationStrategyCase,
     case_spec: &SimulationStrategyCaseSpec,
     final_fair_values: &BTreeMap<SignalId, monte_signals::SignalSnapshot>,
+    end_ns: Timestamp,
     gas: &BTreeMap<InstrumentId, Gas>,
     #[cfg(feature = "profiling")] profile: &mut SimulationProfile,
 ) -> Result<SimulationSummary> {
-    let last_pnl_marks = case.last_pnl_marks.as_ref();
+    case.record_each_pnl_mark(end_ns, final_fair_values);
+    let last_pnl_marks = case.last_pnl_marks.get();
     let last_metrics = case.last_metrics;
     let mut summary = summarize_case(
         &case.name,
@@ -788,6 +806,7 @@ fn summarize_multi_case(
             final_pnl_marks_from_snapshots(engine, final_fair_values, last_pnl_marks, last_metrics)
         },
     )?;
+    summary.stale_marks = (case.last_pnl_marks).stale(&ending_positions(&case.runner.engine));
     summary.max_drawdown = case.max_drawdown;
     summary.pnl_periods = (case.pnl_periods.take()).map(|periods| periods.finish(summary.pnl));
     attach_markouts(&mut summary, case.markouts.as_ref());

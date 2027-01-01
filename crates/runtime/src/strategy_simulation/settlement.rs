@@ -369,6 +369,42 @@ mod tests {
         }
     }
 
+    /// One instrument's mark goes invalid after 30 seconds. The other keeps
+    /// its own, and the summary names the position valued at an old mark.
+    #[test]
+    fn losing_one_mark_does_not_freeze_the_others() {
+        const NAME: &str = "one-stale-mark";
+        let lost = [(PT, "Midpoint:pt"), (YT, "TimeToExpiry:30s")];
+        let cases = [(100_000.0, 0.0), (100_000.0, 1.0)];
+        let kept = &hold(NAME, &cases[..1], &[])[0];
+        assert!(kept.stale_marks.is_empty());
+        let batch = hold_marking(NAME, &cases, &[], &lost);
+        for (case, summary) in cases.iter().zip(&batch) {
+            // Alone, a case takes the single-strategy replay path.
+            assert_eq!(&hold_marking(NAME, &[*case], &[], &lost)[0], summary);
+            let mark = |summary: &SimulationSummary| {
+                let stats = &summary.instr_stats[&PT.into()];
+                stats.ending_mark_price
+            };
+            assert_eq!(mark(summary), mark(kept));
+        }
+        assert!(kept.pnl.abs() > 1e-3, "the PT mark must move: {}", kept.pnl);
+        assert_close(batch[0].pnl, kept.pnl);
+        let changes = |summary: &SimulationSummary| {
+            let periods = summary.pnl_periods.as_ref().unwrap();
+            periods.changes.clone()
+        };
+        assert_eq!(changes(&batch[0]), changes(kept));
+        // Flat in YT, its old mark does not matter.
+        assert!(batch[0].stale_marks.is_empty());
+        let stale = &batch[1].stale_marks;
+        assert_eq!(stale.keys().collect::<Vec<_>>(), [&YT.into()]);
+        let since = stale[&YT.into()].open_since_ns;
+        // The first packet after the signal expires shows it.
+        let seconds = (since - START) / SECOND;
+        assert!((30..60).contains(&seconds), "{seconds}");
+    }
+
     #[test]
     fn maturity_is_scheduled_only_inside_the_window() {
         let schedule = |start, end| {

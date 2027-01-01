@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use super::feed_silence::SilentFeedStats;
 use super::gas::InstrumentGas;
+use super::last_marks::StaleMark;
 use super::order_quota::OrderQuotaSummary;
 use super::records::SimulationResponseRecord;
 use crate::markouts::{FillCategory, MarkoutHorizonSummary};
@@ -66,6 +67,10 @@ pub(crate) struct SimulationSummary {
     /// run, so it stopped trading early.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) missing_books: BTreeMap<InstrumentId, MissingBook>,
+    /// The open positions whose PnL mark was invalid at the end of the run, so
+    /// `pnl` values them at an older one.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) stale_marks: BTreeMap<InstrumentId, StaleMark>,
     pub(crate) instr_stats: BTreeMap<InstrumentId, InstrumentStats>,
 }
 
@@ -323,6 +328,7 @@ fn finish_summary(
         order_quota: BTreeMap::new(),
         silent_feeds: BTreeMap::new(),
         missing_books: BTreeMap::new(),
+        stale_marks: BTreeMap::new(),
         instr_stats,
     })
 }
@@ -384,7 +390,7 @@ pub(crate) fn final_pnl_marks_from_snapshots(
     )
 }
 
-/// `marks`, or the last ones the run had if any instrument's is invalid now.
+/// `marks`, or each instrument's latest valid one if any is invalid now.
 /// Those can predate a maturity, so what matured is still marked at what it
 /// redeems for.
 fn or_last_marks(

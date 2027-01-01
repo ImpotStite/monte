@@ -1933,23 +1933,24 @@ impl StrategyEngine {
         &self,
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
     ) -> Option<BTreeMap<InstrumentId, f64>> {
-        let mut valuations = BTreeMap::new();
-        for (instrument, signal_id) in &self.pnl_mark_signals {
-            if let Some(price) = self.redemption_prices.get(instrument) {
-                valuations.insert(instrument.clone(), *price);
-                continue;
-            }
-            let snapshot = fair_values.get(signal_id)?;
-            if !snapshot.is_valid {
-                return None;
-            }
-            let value = snapshot.value.as_f64()?;
-            if !value.is_finite() {
-                return None;
-            }
-            valuations.insert(instrument.clone(), value);
-        }
-        Some(valuations)
+        self.each_pnl_mark_from(fair_values)
+            .map(|(instrument, mark)| Some((instrument.clone(), mark?)))
+            .collect()
+    }
+
+    /// Each instrument's PnL mark, or `None` where it is invalid.
+    pub fn each_pnl_mark_from<'a>(
+        &'a self,
+        fair_values: &'a BTreeMap<SignalId, SignalSnapshot>,
+    ) -> impl Iterator<Item = (&'a InstrumentId, Option<f64>)> {
+        self.pnl_mark_signals.iter().map(|(instrument, signal_id)| {
+            let mark = self.redemption_prices.get(instrument).copied().or_else(|| {
+                let snapshot = fair_values.get(signal_id)?;
+                let value = snapshot.value.as_f64()?;
+                (snapshot.is_valid && value.is_finite()).then_some(value)
+            });
+            (instrument, mark)
+        })
     }
 
     fn signal_snapshots(&mut self) -> BTreeMap<SignalId, SignalSnapshot> {

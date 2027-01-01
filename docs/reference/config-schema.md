@@ -691,6 +691,7 @@ has:
 | `holder_rewards_quote` | Only with `holder_rewards`. `pnl` itself doesn't include it. |
 | `gas_quote`, `pnl_after_gas` | Only with `gas`. `pnl` itself doesn't include gas. |
 | `order_quota_quote`, `order_quota` | Only with `order_quota`. The cost of the orders beyond the quota earned, and per venue the requests that `used` quota or were `free`, and the quota `earned` and `bought`. `pnl` itself doesn't include it. |
+| `stale_marks` | Only when an open position's [PnL mark](../concepts/strategies/README.md#default-pnl-mark) was invalid at the end. Per instrument, `open_since_ns` is when it became invalid. `pnl` values that position at its last valid mark, and the others at their latest. |
 | `instr_stats` | Results per traded instrument, as below. |
 
 Each instrument in `instr_stats` has:

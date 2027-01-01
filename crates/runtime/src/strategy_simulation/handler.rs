@@ -1,5 +1,6 @@
 use super::feed_silence::ReplayFeedSilence;
 use super::idle_cases::IdleCases;
+use super::last_marks::LastMarks;
 use super::lookahead::LookaheadReplayHandler;
 use super::output::SimulationPostTradeSink;
 use super::pnl_periods::PnlPeriods;
@@ -24,30 +25,6 @@ use std::collections::{BTreeMap, BTreeSet};
 type SimulationRunner =
     StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, SimulationPostTradeSink>;
 
-fn update_last_marks(
-    last: &mut Option<BTreeMap<InstrumentId, f64>>,
-    valuations: &BTreeMap<InstrumentId, f64>,
-) {
-    if let Some(previous) = last
-        && previous.len() == 1
-        && valuations.len() == 1
-        && let Some(mut entry) = previous.first_entry()
-        && let Some((instrument, value)) = valuations.first_key_value()
-        && entry.key() == instrument
-    {
-        *entry.get_mut() = *value;
-        return;
-    }
-    match last {
-        Some(last) if last.keys().eq(valuations.keys()) => {
-            for (last, value) in last.values_mut().zip(valuations.values()) {
-                *last = *value;
-            }
-        }
-        last => *last = Some(valuations.clone()),
-    }
-}
-
 pub(crate) struct SimulationReplayHandler {
     pub(crate) runner: SimulationRunner,
     pub(crate) settlements: Schedule,
@@ -62,7 +39,7 @@ pub(crate) struct SimulationReplayHandler {
     pub(crate) max_drawdown: Option<f64>,
     /// `None` unless the spec sets `pnl_period_s`.
     pub(crate) pnl_periods: Option<PnlPeriods>,
-    pub(crate) last_pnl_marks: Option<BTreeMap<InstrumentId, f64>>,
+    pub(crate) last_pnl_marks: LastMarks,
     pub(crate) state_records: Vec<SimulationStateRecord>,
     pub(crate) feed_silence: ReplayFeedSilence,
     last_wakeup_ns: Timestamp,
@@ -97,7 +74,7 @@ impl SimulationReplayHandler {
             last_metrics: None,
             max_drawdown: None,
             pnl_periods: None,
-            last_pnl_marks: None,
+            last_pnl_marks: LastMarks::default(),
             state_records: Vec::new(),
             feed_silence: ReplayFeedSilence::new(BTreeMap::new(), BTreeSet::new(), start_ns),
             last_wakeup_ns: 0,
@@ -126,7 +103,7 @@ impl SimulationReplayHandler {
 
     fn record_pnl_period(&mut self, at: Timestamp, metrics: Option<StrategyMetrics>) {
         if let Some(periods) = &mut self.pnl_periods {
-            let marks = self.last_pnl_marks.as_ref();
+            let marks = self.last_pnl_marks.get();
             periods.record_cycle(at, metrics, &self.runner.engine, marks, self.last_metrics);
         }
     }
@@ -142,7 +119,10 @@ impl SimulationReplayHandler {
             &mut self.max_drawdown,
             &mut self.state_records,
         );
-        self.record_latest_pnl_mark_signals(cycle.pnl_mark_values.as_ref());
+        match &cycle.pnl_mark_values {
+            Some(marks) => self.last_pnl_marks.record_all(marks),
+            None => self.record_each_pnl_mark(timestamp),
+        }
         // Cycle metrics precede end-of-packet mark updates.
         self.record_pnl_period(timestamp, None);
         count_order_requests(
@@ -244,7 +224,7 @@ impl SimulationReplayHandler {
             &mut self.state_records,
         );
         self.record_pnl_period(event_timestamp, cycle.metrics);
-        self.record_latest_pnl_marks_from_engine();
+        self.record_latest_pnl_marks_from_engine(event_timestamp);
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.record_order_event_cycle, record_start);
         Ok(())
@@ -314,20 +294,24 @@ impl SimulationReplayHandler {
         Ok(())
     }
 
-    /// Runs for every strategy cycle, so the marks are copied into the map
-    /// already held when it has the same instruments, which it always does
-    /// once one cycle has marked, rather than cloned into a new one.
-    fn record_latest_pnl_mark_signals(&mut self, valuations: Option<&BTreeMap<InstrumentId, f64>>) {
-        let Some(valuations) = valuations else {
-            return;
-        };
-        update_last_marks(&mut self.last_pnl_marks, valuations);
+    fn record_latest_pnl_marks_from_engine(&mut self, at: Timestamp) {
+        match self.runner.engine.pnl_mark_values() {
+            Some(marks) => self.last_pnl_marks.record_all(&marks),
+            None => self.record_each_pnl_mark(at),
+        }
     }
 
-    fn record_latest_pnl_marks_from_engine(&mut self) {
-        if let Some(valuations) = self.runner.engine.pnl_mark_values() {
-            self.last_pnl_marks = Some(valuations);
+    pub(super) fn record_each_pnl_mark(&mut self, at: Timestamp) {
+        // Nothing to update before the first valid marks.
+        if self.last_pnl_marks.get().is_none() {
+            return;
         }
+        let engine = &self.runner.engine;
+        let snapshots = engine
+            .market_data
+            .signal_snapshots_for(engine.pnl_mark_signals.values());
+        self.last_pnl_marks
+            .record_each(at, engine.each_pnl_mark_from(&snapshots));
     }
 }
 
@@ -545,7 +529,7 @@ pub(crate) struct SimulationStrategyCase {
     pub(crate) max_drawdown: Option<f64>,
     /// `None` unless the spec sets `pnl_period_s`.
     pub(crate) pnl_periods: Option<PnlPeriods>,
-    pub(crate) last_pnl_marks: Option<BTreeMap<InstrumentId, f64>>,
+    pub(crate) last_pnl_marks: LastMarks,
     pub(crate) state_records: Vec<SimulationStateRecord>,
     /// First peer deadline whose notifications this case has yet to see.
     pending_since: Option<Timestamp>,
@@ -571,7 +555,7 @@ impl SimulationStrategyCase {
             last_metrics: None,
             max_drawdown: None,
             pnl_periods: None,
-            last_pnl_marks: None,
+            last_pnl_marks: LastMarks::default(),
             state_records: Vec::new(),
             pending_since: None,
             skip_peer_deadline: false,
@@ -616,7 +600,7 @@ impl SimulationStrategyCase {
 
     fn record_pnl_period(&mut self, at: Timestamp, metrics: Option<StrategyMetrics>) {
         if let Some(periods) = &mut self.pnl_periods {
-            let marks = self.last_pnl_marks.as_ref();
+            let marks = self.last_pnl_marks.get();
             periods.record_cycle(at, metrics, &self.runner.engine, marks, self.last_metrics);
         }
     }
@@ -639,11 +623,11 @@ impl SimulationStrategyCase {
         // The engine has already resolved the marks, including any signal tail.
         // Warmup cycles can be empty even with valid snapshots.
         if let Some(marks) = cycle.pnl_mark_values.take() {
-            self.last_pnl_marks = Some(marks);
+            self.last_pnl_marks.record_all(&marks);
         } else if let Some(marks) = shared_marks {
-            update_last_marks(&mut self.last_pnl_marks, marks);
+            self.last_pnl_marks.record_all(marks);
         } else {
-            self.record_latest_pnl_marks_from(fair_values);
+            self.record_latest_pnl_marks_from(timestamp, fair_values);
         }
         // Cycle metrics precede end-of-packet mark updates.
         self.record_pnl_period(timestamp, None);
@@ -752,14 +736,28 @@ impl SimulationStrategyCase {
             &mut self.state_records,
         );
         self.record_pnl_period(event_timestamp, cycle.metrics);
-        self.record_latest_pnl_marks_from(fair_values);
+        self.record_latest_pnl_marks_from(event_timestamp, fair_values);
         Ok(())
     }
 
-    fn record_latest_pnl_marks_from(&mut self, fair_values: &BTreeMap<SignalId, SignalSnapshot>) {
-        if let Some(valuations) = self.runner.engine.pnl_mark_values_from(fair_values) {
-            self.last_pnl_marks = Some(valuations);
+    fn record_latest_pnl_marks_from(
+        &mut self,
+        at: Timestamp,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+    ) {
+        match self.runner.engine.pnl_mark_values_from(fair_values) {
+            Some(marks) => self.last_pnl_marks.record_all(&marks),
+            None => self.record_each_pnl_mark(at, fair_values),
         }
+    }
+
+    pub(super) fn record_each_pnl_mark(
+        &mut self,
+        at: Timestamp,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+    ) {
+        self.last_pnl_marks
+            .record_each(at, self.runner.engine.each_pnl_mark_from(fair_values));
     }
 }
 
@@ -1529,7 +1527,7 @@ impl CaseGroup {
     fn flush_warmup_marks(&mut self) {
         if let Some(marks) = self.pending_warmup_marks.take() {
             for case in &mut self.cases {
-                update_last_marks(&mut case.last_pnl_marks, &marks);
+                case.last_pnl_marks.record_all(&marks);
             }
         }
     }
