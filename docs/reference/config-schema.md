@@ -582,13 +582,14 @@ limit, not the gas used, so its numbers include the margin senders usually leave
 
 #### Changing gas prices
 
-On Ethereum, the price of gas can change several times over in a day. List `prices` to charge
-each transaction the price at the time it is sent:
+On Ethereum, the price of gas moves a lot within a day: on 24 December 2026, its hourly median
+went from 0.07 to 0.50 gwei. List `prices` to charge each transaction the price at the
+time it is sent:
 
 ```json
 "prices": [
-  {"start_ns": 1798070400000000000, "base_fee_gwei": 0.12, "native_price": 1520},
-  {"start_ns": 1798074000000000000, "base_fee_gwei": 0.95, "native_price": 1534}
+  {"start_ns": 1798070400000000000, "base_fee_gwei": 0.098, "native_price": 1524},
+  {"start_ns": 1798074000000000000, "base_fee_gwei": 0.070, "native_price": 1523}
 ]
 ```
 
