@@ -91,7 +91,13 @@ impl StrategyMode {
 pub struct RestingOrder {
     pub internal_order_id: InternalOrderId,
     pub side: Side,
+    /// What the order rests at now. On `PENDLELOB` an order fixes a rate, so
+    /// its price moves with time from the one submitted.
     pub price: f64,
+    /// How far the venue's displayed price for this order can be from `price`.
+    /// Nonzero only where the price of a resting order moves with time, which
+    /// also takes it off the tick grid.
+    pub price_slack: f64,
     /// Remaining quantity.
     pub remaining_quantity: f64,
     /// Quantity already filled on this order.
@@ -1623,6 +1629,7 @@ mod tests {
                 internal_order_id: InternalOrderId::from("resting-buy"),
                 side: Side::Buy,
                 price: 99.99,
+                price_slack: 0.0,
                 remaining_quantity: 1000.0,
                 filled_quantity: 0.0,
                 status: ActorOrderStatus::Resting,
@@ -1633,6 +1640,7 @@ mod tests {
                 internal_order_id: InternalOrderId::from("resting-sell"),
                 side: Side::Sell,
                 price: 100.01,
+                price_slack: 0.0,
                 remaining_quantity: 1000.0,
                 filled_quantity: 0.0,
                 status: ActorOrderStatus::Resting,
@@ -1798,6 +1806,7 @@ mod tests {
             internal_order_id: InternalOrderId::from("pending-buy"),
             side: Side::Buy,
             price: 100.0,
+            price_slack: 0.0,
             remaining_quantity: 1000.0,
             filled_quantity: 0.0,
             status: ActorOrderStatus::PendingSubmit,
@@ -1824,6 +1833,7 @@ mod tests {
             internal_order_id: InternalOrderId::from("pending-buy"),
             side: Side::Buy,
             price: 100.0,
+            price_slack: 0.0,
             remaining_quantity: 1000.0,
             filled_quantity: 0.0,
             status: ActorOrderStatus::PendingSubmit,
@@ -2324,6 +2334,7 @@ mod tests {
             internal_order_id: InternalOrderId::from(id),
             side: Side::Buy,
             price,
+            price_slack: 0.0,
             remaining_quantity: 1000.0,
             filled_quantity: 0.0,
             status: ActorOrderStatus::Resting,
@@ -2376,6 +2387,7 @@ mod tests {
             internal_order_id: InternalOrderId::from("old-buy"),
             side: Side::Buy,
             price: 100.0,
+            price_slack: 0.0,
             remaining_quantity: 1000.0,
             filled_quantity: 0.0,
             status: ActorOrderStatus::Resting,
@@ -2386,6 +2398,7 @@ mod tests {
             internal_order_id: InternalOrderId::from("new-buy"),
             side: Side::Buy,
             price: 99.98,
+            price_slack: 0.0,
             remaining_quantity: 1000.0,
             filled_quantity: 0.0,
             status: ActorOrderStatus::PendingSubmit,
@@ -2847,6 +2860,7 @@ mod tests {
             internal_order_id: InternalOrderId::from("sell-neg"),
             side: Side::Sell,
             price: 99.99,
+            price_slack: 0.0,
             remaining_quantity: 1000.0,
             filled_quantity: 0.0,
             status: ActorOrderStatus::Resting,
@@ -2904,6 +2918,7 @@ mod tests {
             internal_order_id: InternalOrderId::from("sell-zero"),
             side: Side::Sell,
             price: 100.0,
+            price_slack: 0.0,
             remaining_quantity: 1000.0,
             filled_quantity: 0.0,
             status: ActorOrderStatus::Resting,
@@ -2968,6 +2983,7 @@ mod tests {
             internal_order_id: InternalOrderId::from("buy-1"),
             side: Side::Buy,
             price: 1.0,
+            price_slack: 0.0,
             remaining_quantity: 1000.0,
             filled_quantity: 0.0,
             status: ActorOrderStatus::Resting,
@@ -3574,6 +3590,7 @@ mod tests {
             internal_order_id: InternalOrderId::from(format!("resting-{side:?}-{price}")),
             side,
             price,
+            price_slack: 0.0,
             remaining_quantity,
             filled_quantity: 0.0,
             status: ActorOrderStatus::Resting,

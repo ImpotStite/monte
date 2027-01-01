@@ -10,6 +10,7 @@ name = "monte_core"
 path = "src/lib.rs"
 
 [dependencies]
+libm.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true

@@ -1,6 +1,8 @@
 use super::*;
 #[path = "hold_tests.rs"]
 mod hold_tests;
+#[path = "pendle_lob_tests.rs"]
+mod pendle_lob_tests;
 use crate::feed_indices::FeedIndices;
 use crate::pnl_mark::DefaultPnlMarkError;
 use monte_actors::{
@@ -529,6 +531,7 @@ fn runtime_price_collar_excludes_own_resting_orders_from_book_reference() {
                 internal_order_id: InternalOrderId::from("Strategy:s|Quoter:q1|sell|1"),
                 side: Side::Sell,
                 price: 50.0,
+                price_slack: 0.0,
                 remaining_quantity: 10.0,
                 filled_quantity: 0.0,
                 status: ActorOrderStatus::Resting,
@@ -539,6 +542,7 @@ fn runtime_price_collar_excludes_own_resting_orders_from_book_reference() {
                 internal_order_id: InternalOrderId::from("Strategy:s|Quoter:q1|buy|1"),
                 side: Side::Buy,
                 price: 99.0,
+                price_slack: 0.0,
                 remaining_quantity: 5.0,
                 filled_quantity: 0.0,
                 status: ActorOrderStatus::PendingCancel,
@@ -2130,6 +2134,7 @@ fn runtime_short_limit_counts_a_sell_until_its_cancel_is_confirmed() {
             internal_order_id: InternalOrderId::from("resting-sell"),
             side: Side::Sell,
             price: 100.0,
+            price_slack: 0.0,
             remaining_quantity: 100.0,
             filled_quantity: 0.0,
             status: ActorOrderStatus::Resting,
@@ -2224,6 +2229,7 @@ fn runtime_short_limit_counts_a_modify_in_flight_once() {
                 internal_order_id: InternalOrderId::from("old-sell"),
                 side: Side::Sell,
                 price: 100.0,
+                price_slack: 0.0,
                 remaining_quantity: 100.0,
                 filled_quantity: 0.0,
                 status: ActorOrderStatus::PendingCancel,
@@ -2234,6 +2240,7 @@ fn runtime_short_limit_counts_a_modify_in_flight_once() {
                 internal_order_id: InternalOrderId::from("new-sell"),
                 side: Side::Sell,
                 price: 101.0,
+                price_slack: 0.0,
                 remaining_quantity: 120.0,
                 filled_quantity: 0.0,
                 status: ActorOrderStatus::PendingSubmit,
@@ -2380,6 +2387,7 @@ fn runtime_short_limit_for_modify_counts_only_added_sell_quantity() {
             internal_order_id: InternalOrderId::from("resting-sell"),
             side: Side::Sell,
             price: 100.0,
+            price_slack: 0.0,
             remaining_quantity: 100.0,
             filled_quantity: 0.0,
             status: ActorOrderStatus::Resting,
@@ -2428,6 +2436,7 @@ fn runtime_short_limit_converts_blocked_modify_to_cancel() {
             internal_order_id: InternalOrderId::from("resting-sell"),
             side: Side::Sell,
             price: 100.0,
+            price_slack: 0.0,
             remaining_quantity: 100.0,
             filled_quantity: 0.0,
             status: ActorOrderStatus::Resting,
@@ -2961,6 +2970,7 @@ fn edge_signal_alone_maintains_reprices_pulls_and_restores_quotes() {
             internal_order_id: InternalOrderId::from(format!("resting-{price}")),
             side,
             price,
+            price_slack: 0.0,
             remaining_quantity: 1000.0,
             filled_quantity: 0.0,
             status: ActorOrderStatus::Resting,
@@ -3355,6 +3365,7 @@ fn a_side_valuation_turning_invalid_cancels_only_its_side() {
         internal_order_id: InternalOrderId::from("resting-buy"),
         side: Side::Buy,
         price: 99.98,
+        price_slack: 0.0,
         remaining_quantity: 1000.0,
         filled_quantity: 0.0,
         status: ActorOrderStatus::Resting,
@@ -3365,6 +3376,7 @@ fn a_side_valuation_turning_invalid_cancels_only_its_side() {
         internal_order_id: InternalOrderId::from("resting-sell"),
         side: Side::Sell,
         price: 101.03,
+        price_slack: 0.0,
         remaining_quantity: 1000.0,
         filled_quantity: 0.0,
         status: ActorOrderStatus::Resting,
@@ -3560,6 +3572,7 @@ fn quoter_replenishes_fully_filled_side_on_fill_wakeup() {
             internal_order_id: InternalOrderId::from("resting-sell"),
             side: Side::Sell,
             price: 100.02,
+            price_slack: 0.0,
             remaining_quantity: 1000.0,
             filled_quantity: 0.0,
             status: ActorOrderStatus::Resting,
@@ -10007,6 +10020,7 @@ fn batch_quote_hold_requires_current_orders_position_mode_and_valuation() {
         internal_order_id: InternalOrderId::from(format!("resting-{price}")),
         side,
         price,
+        price_slack: 0.0,
         remaining_quantity: 500.0,
         filled_quantity: 500.0,
         status: ActorOrderStatus::Resting,

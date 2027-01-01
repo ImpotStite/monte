@@ -1157,6 +1157,7 @@ impl StrategyEngine {
         }
         if let Some(last_applied) = last_applied {
             let timestamp = last_applied.timestamp();
+            self.strategy.now = timestamp;
             // A fill is what makes every Actor re-evaluate, so it is the
             // trigger of a group that has one.
             let trigger_event = last_fill.unwrap_or(last_applied);
@@ -1412,6 +1413,7 @@ impl StrategyEngine {
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
         #[cfg(feature = "profiling")]
         let cycle_start = profile_start(self.profile.enabled());
+        self.strategy.now = timestamp;
         let prior_mode = self.strategy.state.mode;
         let (shared_marks, actor_valuation_changed, cached) = match &books {
             CycleBooks::Shared { feeds, .. } => (

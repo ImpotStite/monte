@@ -1377,6 +1377,7 @@ fn resting_order_from_live_order(order: &LiveOrder) -> RestingOrder {
         internal_order_id: order.internal_order_id.clone(),
         side: order.side,
         price: order.price,
+        price_slack: 0.0,
         remaining_quantity: order.remaining_quantity,
         filled_quantity: order.filled_quantity,
         status: actor_order_status(order.status),

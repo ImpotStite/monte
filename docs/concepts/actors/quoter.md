@@ -74,6 +74,22 @@ An existing order is repriced when:
 
 Otherwise it stays; the band edges are inclusive.
 
+### Orders that rest at a rate
+
+On [`PENDLELOB`](../../venues/market-data/pendle-lob.md#simulation) an order
+fixes an implied rate, so its price moves with time. The Quoter measures the
+edge at the order's price now, not at the price it submitted. For example, an
+ask for a Yield Token (`YT`) 13 days before maturity loses about 0.3% of its
+price in an hour. If fair value has not moved, an edge of 50 bps is down to
+about 18, and the ask is repriced. If fair value fell with it, the rate has not
+moved and the ask stays.
+
+Pendle's displayed prices can be up to 200 s old, so the order's price is only
+known to within 200 s of this drift. The Quoter keeps an order that could still
+be inside the band, and does not tighten one for a gain within this margin plus
+one tick. The margin is negligible far from maturity, but on a `YT` it reaches
+about 0.2% of the price one day before it, and 5% one hour before.
+
 ## Worked example
 
 ```python

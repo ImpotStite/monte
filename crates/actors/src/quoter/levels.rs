@@ -18,8 +18,8 @@
 
 use monte_core::Side;
 
-use super::{QuoterPriceChangeMode, active_replacement_status, improves_quote, same_grid_value};
-use crate::helpers::{edge_bps, grid_index_to_price, order_quantity, snap_to_grid_index};
+use super::{QuoterPriceChangeMode, active_replacement_status, same_grid_value};
+use crate::helpers::{grid_index_to_price, order_quantity, snap_to_grid_index};
 use crate::{
     Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, OrderIntent,
     Quoter, RestingOrder, StrategyMode,
@@ -40,6 +40,7 @@ impl Quoter {
         band: (f64, f64),
         intents: &mut Vec<OrderIntent>,
     ) {
+        let spacing = self.price_grid(ctx);
         let levels = self.desired_levels(ctx, side, raw_price, band);
         let live: Vec<&RestingOrder> = side_orders(ctx, side)
             .filter(|order| active_replacement_status(order.status))
@@ -50,11 +51,19 @@ impl Quoter {
         let mut kept = vec![false; live.len()];
         let mut missing = Vec::new();
         for (level_index, level) in levels.iter().enumerate() {
-            let matching = live.iter().enumerate().position(|(index, order)| {
-                !kept[index]
-                    && same_grid_value(order.price, level.price)
-                    && order.remaining_quantity <= level.quantity + 1e-9
-            });
+            let matching = live
+                .iter()
+                .enumerate()
+                .filter(|(index, order)| {
+                    !kept[*index]
+                        && on_level(order, level.price, spacing)
+                        && order.remaining_quantity <= level.quantity + 1e-9
+                })
+                .min_by(|(_, a), (_, b)| {
+                    let off = |order: &RestingOrder| (order.price - level.price).abs();
+                    off(a).total_cmp(&off(b))
+                })
+                .map(|(index, _)| index);
             match matching {
                 Some(index) => kept[index] = true,
                 None => missing.push((level_index, *level)),
@@ -67,7 +76,12 @@ impl Quoter {
         let missing: Vec<Level> = missing
             .into_iter()
             .filter(|(level_index, _)| ladder_empty || *level_index + 1 < self.num_levels)
-            .map(|(_, level)| level)
+            // Levels spaced from an order off the grid are off it too.
+            .map(|(_, level)| Level {
+                price: grid_index_to_price((level.price / spacing).round(), spacing),
+                ..level
+            })
+            .filter(|level| self.can_rest_at(level.price))
             .collect();
         let stale = live
             .iter()
@@ -235,7 +249,8 @@ impl Quoter {
 
     /// The grid index of the innermost live order, if it should stay the
     /// innermost level: the same maintain and improve rules a single-level
-    /// Quoter applies to its one order.
+    /// Quoter applies to its one order. Where the price of a resting order moves
+    /// with time, the index has a fraction, and the ladder moves with it.
     fn maintained_inner_index(
         &self,
         ctx: &ActorContext,
@@ -251,26 +266,24 @@ impl Quoter {
                 Side::Buy => left.price.total_cmp(&right.price),
                 Side::Sell => right.price.total_cmp(&left.price),
             })?;
-        let index = (inner.price / spacing).round();
-        if !same_grid_value(grid_index_to_price(index, spacing), inner.price) {
-            return None;
+        let mut index = inner.price / spacing;
+        if inner.price_slack == 0.0 {
+            index = index.round();
+            if !same_grid_value(grid_index_to_price(index, spacing), inner.price) {
+                return None;
+            }
         }
 
-        let resting_edge_bps = edge_bps(side, inner.price, fair_value);
-        let (cancel_outward_edge_bps, cancel_inward_edge_bps) = band;
-        if resting_edge_bps < cancel_outward_edge_bps
-            || (resting_edge_bps > cancel_inward_edge_bps
-                && improves_quote(
-                    side,
-                    inner.price,
-                    grid_index_to_price(submit_index, spacing),
-                ))
-        {
-            None
-        } else {
-            Some(index)
-        }
+        let desired_price = grid_index_to_price(submit_index, spacing);
+        (!self.leaves_band(ctx, side, inner, desired_price, fair_value, band)).then_some(index)
     }
+}
+
+/// Whether `order` can be the one of the level at `price`. One whose price
+/// moves with time can be off it by less than a level.
+fn on_level(order: &RestingOrder, price: f64, spacing: f64) -> bool {
+    same_grid_value(order.price, price)
+        || (order.price_slack > 0.0 && (order.price - price).abs() < spacing)
 }
 
 pub(super) fn side_orders<'c>(

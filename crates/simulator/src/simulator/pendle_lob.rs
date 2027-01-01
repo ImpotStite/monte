@@ -29,6 +29,8 @@ use super::{
     LevelBook, LevelFeed, LevelKey, LevelQueuePosition, OrderBookExchangeSimulator, QueueModel,
 };
 use crate::util::{QTY_EPSILON, limit_price_crosses_resting, opposite_side, side_rank};
+use monte_core::pendle::{MAX_PRICE_AGE_NS, price_at_rate};
+pub(super) use monte_core::pendle::{PendleToken as PendleLobKind, parse_pendle_instrument};
 use monte_core::{BookLevel, InstrumentId, Side, Timestamp};
 use monte_engine::BookSnapshot;
 use monte_feed::FeedBookLevel;
@@ -41,9 +43,6 @@ const YEAR_NS: f64 = 365.0 * 86_400.0 * 1_000_000_000.0;
 const APY_BUCKET_SCALE: f64 = 100_000.0;
 /// Minimum positive quantized APY bucket (`0.001%`) so keys stay strictly in `(0, 1)`.
 const MIN_QUANTIZED_APY: f64 = 1.0 / APY_BUCKET_SCALE;
-/// How long Pendle can keep serving the price it computed for a level. Its
-/// cache was refreshed every 180 s on 16 December 2026.
-const MAX_PRICE_AGE_NS: Timestamp = 200 * 1_000_000_000;
 /// Time between two refreshes of that cache.
 const REFRESH_NS: Timestamp = 180 * 1_000_000_000;
 /// Margin for an image priced before we received the previous one.
@@ -59,13 +58,6 @@ const MIN_SATURATED_KEY: f64 = f64::MIN_POSITIVE;
 /// Saturated upper bound in `(0, 1)` when implied APY overflows `f64` or
 /// rounds to `1.0` near maturity on `YT`. Strictly above every finite APY key.
 const MAX_SATURATED_KEY: f64 = 1.0_f64.next_down();
-
-/// Whether a `PENDLELOB` instrument quotes Principal Tokens or Yield Tokens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PendleLobKind {
-    Pt,
-    Yt,
-}
 
 /// Whether a `PENDLELOB` market's token decimals are explicitly known from its
 /// recorded `market_definition` or inferred from observed quantities.
@@ -306,30 +298,7 @@ impl PendleLobModel {
     /// Returns `price` verbatim when `from_ts == to_ts`, at/past maturity, or
     /// for out-of-range prices.
     pub(super) fn implied_price_at(self, price: f64, from_ts: Timestamp, to_ts: Timestamp) -> f64 {
-        if from_ts == to_ts
-            || from_ts >= self.expiry_ns
-            || to_ts >= self.expiry_ns
-            || !(price > 0.0 && price < 1.0)
-            || !price.is_finite()
-        {
-            return price;
-        }
-        let pt_price = match self.kind {
-            PendleLobKind::Pt => price,
-            PendleLobKind::Yt => 1.0 - price,
-        };
-        if !(pt_price > 0.0 && pt_price < 1.0) {
-            return price;
-        }
-        let ratio = (self.expiry_ns - to_ts) as f64 / (self.expiry_ns - from_ts) as f64;
-        let pt_at_to = libm::exp(libm::log(pt_price) * ratio);
-        if !(pt_at_to > 0.0 && pt_at_to < 1.0 && pt_at_to.is_finite()) {
-            return price;
-        }
-        match self.kind {
-            PendleLobKind::Pt => pt_at_to,
-            PendleLobKind::Yt => 1.0 - pt_at_to,
-        }
+        price_at_rate(self.kind, self.expiry_ns, price, from_ts, to_ts)
     }
 }
 
@@ -1161,91 +1130,10 @@ impl OrderBookExchangeSimulator {
     }
 }
 
-/// Parse `<prefix><chain_id>.<PT|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>` into
-/// `(kind, expiry_utc_seconds)` with no external date crate dependency.
-pub(super) fn parse_pendle_instrument(
-    prefix: &str,
-    instrument: &str,
-) -> Option<(PendleLobKind, u64)> {
-    let rest = instrument.strip_prefix(prefix)?;
-    let (chain_str, body) = rest.split_once('.')?;
-    if chain_str.is_empty() || !chain_str.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let (kind_str, after_kind) = body.split_once('_')?;
-    let kind = match kind_str {
-        "PT" => PendleLobKind::Pt,
-        "YT" => PendleLobKind::Yt,
-        _ => return None,
-    };
-    let (before_addr, addr6) = after_kind.rsplit_once('_')?;
-    if addr6.len() != 6 || !addr6.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let (asset, date_str) = before_addr.rsplit_once('_')?;
-    if asset.is_empty() {
-        return None;
-    }
-    let expiry_s = parse_ddmmmyyyy_utc_seconds(date_str)?;
-    Some((kind, expiry_s))
-}
-
 /// Parse `PENDLELOB.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>` into
 /// `(kind, expiry_utc_seconds)` with no external date crate dependency.
 fn parse_instrument(instrument: &str) -> Option<(PendleLobKind, u64)> {
     parse_pendle_instrument("PENDLELOB.", instrument)
-}
-
-/// Convert `DDMMMYYYY` to `00:00:00 UTC` Unix seconds using Howard Hinnant's
-/// civil-from-days inverse (`days_from_civil`).
-fn parse_ddmmmyyyy_utc_seconds(raw: &str) -> Option<u64> {
-    if raw.len() != 9 || !raw.is_ascii() {
-        return None;
-    }
-    let day: u32 = raw[0..2].parse().ok()?;
-    let month: u32 = match &raw[2..5] {
-        "JAN" => 1,
-        "FEB" => 2,
-        "MAR" => 3,
-        "APR" => 4,
-        "MAY" => 5,
-        "JUN" => 6,
-        "JUL" => 7,
-        "AUG" => 8,
-        "SEP" => 9,
-        "OCT" => 10,
-        "NOV" => 11,
-        "DEC" => 12,
-        _ => return None,
-    };
-    let year: i64 = raw[5..9].parse().ok()?;
-    if !(1970..=9999).contains(&year) || day == 0 {
-        return None;
-    }
-    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap {
-                29
-            } else {
-                28
-            }
-        }
-        _ => return None,
-    };
-    if day > max_day {
-        return None;
-    }
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = (y - era * 400) as u64;
-    let m = month as u64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (day as u64) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days_since_epoch = era * 146_097 + (doe as i64) - 719_468;
-    u64::try_from(days_since_epoch).ok()?.checked_mul(86_400)
 }
 
 #[cfg(test)]
@@ -1408,42 +1296,6 @@ mod tests {
             at(ours.price, clock, 0),
             known
         ));
-    }
-
-    /// Days are counted one by one from 1 January 2024.
-    #[test]
-    fn dates_follow_the_calendar() {
-        const MONTHS: [(&str, u32); 12] = [
-            ("JAN", 31),
-            ("FEB", 28),
-            ("MAR", 31),
-            ("APR", 30),
-            ("MAY", 31),
-            ("JUN", 30),
-            ("JUL", 31),
-            ("AUG", 31),
-            ("SEP", 30),
-            ("OCT", 31),
-            ("NOV", 30),
-            ("DEC", 31),
-        ];
-        let mut day_number = 19_723;
-        for year in 2024..2032 {
-            for (month, days) in MONTHS {
-                let days = days + u32::from(month == "FEB" && year % 4 == 0);
-                for day in 1..=days {
-                    assert_eq!(
-                        parse_ddmmmyyyy_utc_seconds(&format!("{day:02}{month}{year}")),
-                        Some(day_number * 86_400)
-                    );
-                    day_number += 1;
-                }
-                for day in [0, days + 1] {
-                    let raw = format!("{day:02}{month}{year}");
-                    assert_eq!(parse_ddmmmyyyy_utc_seconds(&raw), None, "{raw}");
-                }
-            }
-        }
     }
 
     #[test]

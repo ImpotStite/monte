@@ -11,8 +11,9 @@ use monte_config::{
     ActorConfig, ActorFields, GlobalPositionProjectorConfig, IterationConfig, PnlMonitorParams,
     PriceChangeMode, PriceSignalConfig, QuoterConfig, StrategyConfig,
 };
+use monte_core::pendle::PendleLobInstrument;
 use monte_core::venue_capabilities::venue_capabilities_for_instrument;
-use monte_core::{ActorId, BookEvent, InstrumentId, Side, SignalId, StrategyId};
+use monte_core::{ActorId, BookEvent, InstrumentId, Side, SignalId, StrategyId, Timestamp};
 use monte_engine::SourceExchange;
 use monte_execution::{CancelOrderIdentifier, OrderManager};
 use monte_signals::{SignalNotification, SignalSnapshot, SignalUpdate};
@@ -42,7 +43,12 @@ pub struct ActorSlot {
     /// Aftermath values orders at its mark. Use the PnL mark as a proxy,
     /// with zero until a valid mark arrives. Other venues use the order price.
     pub(crate) minimum_mark: Option<f64>,
+    /// At their submitted prices; see [`Self::resting_orders_at`].
     pub resting_orders: Vec<RestingOrder>,
+    /// Set on `PENDLELOB`, where the price of a resting order moves with time.
+    pendle_lob: Option<PendleLobInstrument>,
+    /// When each of `resting_orders` was submitted. Filled on `PENDLELOB` only.
+    submitted_at: Vec<Timestamp>,
     pub in_flight_ioc: InFlightIoc,
     pub can_cancel_pending_submit: bool,
     pub global_position_projector: Option<String>,
@@ -61,6 +67,29 @@ impl ActorSlot {
         let actor = self.actor.id();
         manager.resting_orders_into(actor, &self.instrument, &mut self.resting_orders);
         self.in_flight_ioc = manager.in_flight_ioc_for(actor, &self.instrument);
+        if self.pendle_lob.is_some() {
+            self.submitted_at.clear();
+            self.submitted_at
+                .extend(self.resting_orders.iter().map(|order| {
+                    manager
+                        .live_order(&order.internal_order_id)
+                        .expect("a resting order is in the order manager")
+                        .created_timestamp
+                }));
+        }
+    }
+
+    /// The resting orders at what they are worth at `now`.
+    fn resting_orders_at(&self, now: Timestamp) -> Cow<'_, [RestingOrder]> {
+        let Some(instrument) = self.pendle_lob else {
+            return Cow::Borrowed(&self.resting_orders);
+        };
+        let mut orders = self.resting_orders.clone();
+        for (order, &submitted) in orders.iter_mut().zip(&self.submitted_at) {
+            (order.price, order.price_slack) =
+                instrument.resting_price(order.price, submitted, now);
+        }
+        Cow::Owned(orders)
     }
 
     pub fn new(
@@ -69,6 +98,7 @@ impl ActorSlot {
         instrument: impl Into<InstrumentId>,
         tick_size: f64,
     ) -> Self {
+        let instrument = instrument.into();
         Self {
             actor,
             actor_type: "Actor".to_owned(),
@@ -77,7 +107,9 @@ impl ActorSlot {
             ask_valuation: None,
             edge_signal: None,
             order_reference_price: None,
-            instrument: instrument.into(),
+            pendle_lob: PendleLobInstrument::parse(&instrument),
+            submitted_at: Vec::new(),
+            instrument,
             tick_size,
             order_rules: OrderSizeRules::default(),
             minimum_mark: None,
@@ -265,6 +297,8 @@ pub struct StrategyRuntime {
     actors: Vec<ActorSlot>,
     order_reference_price: Option<PriceSignalConfig>,
     pub(crate) reference_wakeups: Vec<InstrumentId>,
+    /// The time of the cycle the Actors run in, which the engine sets.
+    pub(crate) now: Timestamp,
     quote_hold: Option<(f64, HoldRange)>,
     positions_by_instrument: BTreeMap<InstrumentId, f64>,
     starting_positions_by_instrument: BTreeMap<InstrumentId, f64>,
@@ -432,6 +466,7 @@ impl StrategyRuntime {
             actors: Vec::new(),
             order_reference_price: None,
             reference_wakeups: Vec::new(),
+            now: 0,
             quote_hold: None,
             trading_holds: Default::default(),
             positions_by_instrument: BTreeMap::new(),
@@ -1125,7 +1160,7 @@ impl StrategyRuntime {
                 tick_size: slot.tick_size,
                 order_rules: slot.actor_order_rules(),
                 can_cancel_pending_submit: slot.can_cancel_pending_submit,
-                resting_orders: Cow::Borrowed(&slot.resting_orders),
+                resting_orders: slot.resting_orders_at(self.now),
                 in_flight_ioc: slot.in_flight_ioc,
                 submits_muted: self
                     .submit_muted_venues

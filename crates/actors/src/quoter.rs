@@ -110,7 +110,12 @@ impl Quoter {
     /// Whether a limit order can rest at `price`. A `PENDLELOB` order rests at
     /// an implied rate, which only a price below 1 has.
     fn can_rest_at(&self, price: f64) -> bool {
-        price > 0.0 && (price < 1.0 || !self.params.instrument.as_str().starts_with("PENDLELOB."))
+        price > 0.0 && (price < 1.0 || !self.rests_at_a_rate())
+    }
+
+    /// Whether the price of a resting order moves with time.
+    fn rests_at_a_rate(&self) -> bool {
+        self.params.instrument.as_str().starts_with("PENDLELOB.")
     }
 
     fn price_grid(&self, ctx: &ActorContext) -> f64 {
@@ -141,6 +146,8 @@ impl Actor for Quoter {
                 QuoterPriceChangeMode::CancelAndSubmit | QuoterPriceChangeMode::Modify
             )
             || self.params.global_skew.is_some()
+            // The range would only be right at one moment.
+            || self.rests_at_a_rate()
             || !position.is_finite()
         {
             return None;
@@ -417,7 +424,7 @@ impl Quoter {
 
         if self.price_change_mode == QuoterPriceChangeMode::SubmitThenCancel {
             if let Some(desired_order) =
-                desired_resting_order(ctx, side, desired_price, desired_quantity)
+                self.desired_resting_order(ctx, side, desired_price, desired_quantity)
             {
                 if replacement_is_live(desired_order.status) {
                     self.cancel_stale_orders(ctx, side, desired_price, desired_quantity, intents);
@@ -448,7 +455,7 @@ impl Quoter {
             resting = side_orders(ctx, side)
                 .find(|order| {
                     active_replacement_status(order.status)
-                        && same_grid_value(order.price, desired_price)
+                        && self.at_price(ctx, order, desired_price)
                         && order.remaining_quantity <= desired_quantity
                 })
                 .or_else(|| side_orders(ctx, side).find(|order| must_wait_for_ack(order)))
@@ -466,15 +473,74 @@ impl Quoter {
             return;
         };
 
-        let resting_edge_bps = edge_bps(side, resting.price, fair_value);
-        let (cancel_outward_edge_bps, cancel_inward_edge_bps) = band;
-        if resting_edge_bps < cancel_outward_edge_bps
-            || (resting_edge_bps > cancel_inward_edge_bps
-                && improves_quote(side, resting.price, desired_price))
+        if self.leaves_band(ctx, side, resting, desired_price, fair_value, band)
             || resting.remaining_quantity > desired_quantity
         {
             self.reprice_side(ctx, side, resting, desired_price, desired_quantity, intents);
         }
+    }
+
+    /// Whether `order` has too little edge, or has too much and `desired_price`
+    /// improves on it. Within its `price_slack`, an order gets the benefit of
+    /// the doubt both ways.
+    pub(super) fn leaves_band(
+        &self,
+        ctx: &ActorContext,
+        side: Side,
+        order: &RestingOrder,
+        desired_price: f64,
+        fair_value: f64,
+        (cancel_outward_edge_bps, cancel_inward_edge_bps): (f64, f64),
+    ) -> bool {
+        let (widest, tightest) = match side {
+            Side::Buy => (
+                // The slack can exceed the price in the last minutes before maturity.
+                (order.price - order.price_slack).max(f64::MIN_POSITIVE),
+                order.price + order.price_slack,
+            ),
+            Side::Sell => (
+                order.price + order.price_slack,
+                order.price - order.price_slack,
+            ),
+        };
+        edge_bps(side, widest, fair_value) < cancel_outward_edge_bps
+            || (edge_bps(side, tightest, fair_value) > cancel_inward_edge_bps
+                && improves_quote(side, order.price, desired_price)
+                && (order.price_slack == 0.0 || !self.at_price(ctx, order, desired_price)))
+    }
+
+    /// Whether `order` already rests at `price`, a multiple of the price grid.
+    /// An order whose price moves with time leaves the grid, so there this
+    /// allows one step on top of the slack: a new order would rest no closer.
+    fn at_price(&self, ctx: &ActorContext, order: &RestingOrder, price: f64) -> bool {
+        same_grid_value(order.price, price)
+            || (order.price_slack > 0.0
+                && (order.price - price).abs() <= order.price_slack + self.price_grid(ctx))
+    }
+
+    fn same_quote(
+        &self,
+        ctx: &ActorContext,
+        order: &RestingOrder,
+        desired_price: f64,
+        desired_quantity: f64,
+    ) -> bool {
+        self.at_price(ctx, order, desired_price)
+            && (order.remaining_quantity - desired_quantity).abs() <= 1e-9
+    }
+
+    fn desired_resting_order<'c>(
+        &self,
+        ctx: &'c ActorContext<'_>,
+        side: Side,
+        desired_price: f64,
+        desired_quantity: f64,
+    ) -> Option<&'c RestingOrder> {
+        ctx.resting_orders.iter().find(|order| {
+            order.side == side
+                && self.same_quote(ctx, order, desired_price, desired_quantity)
+                && active_replacement_status(order.status)
+        })
     }
 
     /// `(cancel_outward_edge_bps, cancel_inward_edge_bps)` around
@@ -536,7 +602,7 @@ impl Quoter {
         intents: &mut Vec<OrderIntent>,
     ) {
         if !(self.post_only && post_only_price_crosses_book(ctx, side, desired_price))
-            && same_grid_value(resting.price, desired_price)
+            && self.at_price(ctx, resting, desired_price)
             && same_grid_value(resting.remaining_quantity, desired_quantity)
         {
             return;
@@ -604,7 +670,7 @@ impl Quoter {
     ) {
         for order in ctx.resting_orders.iter().filter(|order| {
             order.side == side
-                && !same_quote(order, desired_price, desired_quantity)
+                && !self.same_quote(ctx, order, desired_price, desired_quantity)
                 && cancelable_resting_status(order.status, ctx.can_cancel_pending_submit)
         }) {
             intents.push(OrderIntent::CancelOrder {
@@ -672,27 +738,9 @@ fn post_only_price_crosses_book(ctx: &ActorContext, side: Side, price: f64) -> b
     }
 }
 
-fn desired_resting_order<'c>(
-    ctx: &'c ActorContext<'_>,
-    side: Side,
-    desired_price: f64,
-    desired_quantity: f64,
-) -> Option<&'c RestingOrder> {
-    ctx.resting_orders.iter().find(|order| {
-        order.side == side
-            && same_quote(order, desired_price, desired_quantity)
-            && active_replacement_status(order.status)
-    })
-}
-
 // Absolute tolerances can swallow an entire tick on small-price instruments.
 fn same_grid_value(a: f64, b: f64) -> bool {
     (a - b).abs() <= 4.0 * f64::EPSILON * a.abs().max(b.abs())
-}
-
-fn same_quote(order: &RestingOrder, desired_price: f64, desired_quantity: f64) -> bool {
-    same_grid_value(order.price, desired_price)
-        && (order.remaining_quantity - desired_quantity).abs() <= 1e-9
 }
 
 fn has_pending_submit(ctx: &ActorContext, side: Side) -> bool {
