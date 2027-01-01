@@ -16,8 +16,9 @@ Key rules:
 - **Simulation runs the same code as live.** Signals, Actors, and the order
   manager run unchanged; the exchange simulator stands in for the venue.
 - **Simulated fills pay fees,** by default each venue's lowest-volume tier;
-  set `fees_bps` to simulate others. Gas is not charged: account for it on
-  on-chain venues separately.
+  set `fees_bps` to simulate others. Gas is not charged by default: on KURU2 and
+  Pendle, set [`gas`](../reference/config-schema.md#gas) to see `pnl_after_gas`,
+  and elsewhere on chain account for it separately.
 - **Simulate out of sample from the fitting period** before trading live, and
   review when the valuation was invalid or produced outliers.
 - **Compare parameter sets in one batch.** It reads data and evaluates Signals
@@ -246,7 +247,8 @@ print(states)
 - **Order quota:** some venues charge for orders beyond what your trading earns.
   Set [`order_quota`](../reference/config-schema.md#order-quota) to see that cost
   beside `pnl`.
-- **Simplifications:** no gas, simulated orders never match each other, and
+- **Simplifications:** no gas unless you set
+  [`gas`](../reference/config-schema.md#gas), simulated orders never match each other, and
   only GTC (Good-Til-Canceled) limit and IOC (Immediate-or-Cancel) orders.
 
 The full rules: [Execution And Simulator Semantics](../concepts/execution-and-simulator-semantics.md)
@@ -691,8 +693,9 @@ file are numbered the same whichever CSVs a run writes, so
 ## Validation
 
 Simulated PnL is after trading fees at the instrument's default tier, or
-`fees_bps`, but before gas. Include gas in a separate cost analysis for
-on-chain venues.
+`fees_bps`, but before gas. On KURU2 and Pendle, set
+[`gas`](../reference/config-schema.md#gas) to add `pnl_after_gas`. Include gas in a
+separate cost analysis for other on-chain venues.
 
 Before live trading:
 

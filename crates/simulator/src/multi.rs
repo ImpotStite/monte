@@ -15,16 +15,31 @@ use std::{collections::BTreeMap, sync::Arc};
 /// requests in one `send_batch`, for a venue whose transactions pay gas.
 pub type GasLimits = Box<dyn Fn(&[OrderRequest]) -> Vec<u64> + Send + Sync>;
 
-/// The transactions sent for one instrument and the gas their limits total.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What one unit of gas costs at some time.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GasPrice {
+    pub native: f64,
+    /// 0 when only the run's end says what the native token is worth.
+    pub quote: f64,
+}
+
+/// The [`GasPrice`] at a time of the run.
+pub type GasPrices = Box<dyn Fn(Timestamp) -> GasPrice + Send + Sync>;
+
+/// The transactions sent for one instrument and the gas their limits total,
+/// with its cost when the gas is metered with [`GasPrices`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SimulatedGas {
     pub calls: u64,
     pub gas: u64,
+    pub native: f64,
+    pub quote: f64,
 }
 
 pub struct MultiInstrumentOrderBookExchangeSimulator {
     simulators: BTreeMap<InstrumentId, OrderBookExchangeSimulator>,
     gas_limits: BTreeMap<InstrumentId, GasLimits>,
+    gas_prices: BTreeMap<InstrumentId, GasPrices>,
     gas: BTreeMap<InstrumentId, SimulatedGas>,
 }
 
@@ -72,6 +87,7 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         Ok(Self {
             simulators,
             gas_limits: BTreeMap::new(),
+            gas_prices: BTreeMap::new(),
             gas: BTreeMap::new(),
         })
     }
@@ -102,6 +118,18 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         self.simulator_for_mut(&instrument)?;
         self.gas.insert(instrument.clone(), SimulatedGas::default());
         self.gas_limits.insert(instrument, limits);
+        Ok(self)
+    }
+
+    /// Price each of `instrument`'s transactions when it is sent, for gas
+    /// whose price changes during the run.
+    pub fn with_gas_prices(
+        mut self,
+        instrument: InstrumentId,
+        prices: GasPrices,
+    ) -> Result<Self, ExecutionError> {
+        self.simulator_for_mut(&instrument)?;
+        self.gas_prices.insert(instrument, prices);
         Ok(self)
     }
 
@@ -147,9 +175,13 @@ impl MultiInstrumentOrderBookExchangeSimulator {
                     .collect();
                 &filtered
             };
-            if own.is_empty() {
+            let Some(first) = own.first() else {
                 continue;
-            }
+            };
+            let price = self
+                .gas_prices
+                .get(instrument)
+                .map_or_else(GasPrice::default, |prices| prices(first.timestamp()));
             let spent = self
                 .gas
                 .get_mut(instrument)
@@ -157,6 +189,8 @@ impl MultiInstrumentOrderBookExchangeSimulator {
             for limit in limits(own) {
                 spent.calls += 1;
                 spent.gas += limit;
+                spent.native += limit as f64 * price.native;
+                spent.quote += limit as f64 * price.quote;
             }
         }
     }

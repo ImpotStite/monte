@@ -86,8 +86,9 @@ struct RawSimulationSpec {
     /// (`monte_venues::fees::default_fee_bps`), each side on its own.
     #[serde(default)]
     fees_bps: BTreeMap<InstrumentId, FeeBpsSpec>,
-    /// Gas to charge each KURU2 instrument's sends, as with `direct` order
-    /// entry; an instrument not listed pays none (`crate::gas`).
+    /// Gas to charge each listed instrument's sends, on KURU2 as with `direct`
+    /// order entry, and on Pendle; an instrument not listed pays none
+    /// (`super::gas`).
     #[serde(default)]
     gas: BTreeMap<InstrumentId, GasSpec>,
     /// What each listed venue charges for orders beyond the quota trading earns.
@@ -357,7 +358,7 @@ impl SimulationSpec {
                 )
             })
             .transpose()?;
-        let gas = resolve_gas(&simulated, &raw.gas, |instrument| {
+        let gas = resolve_gas(&simulated, &raw.gas, spec.start_ns, |instrument| {
             recorded_base_asset(&spec.market_data_root, instrument.as_str())
                 .with_context(|| format!("failed to read {instrument}'s recorded base asset"))
         })?;

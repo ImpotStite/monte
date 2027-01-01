@@ -296,9 +296,10 @@ class StrategySimulationBatch:
     #: no default must give both. ``PENDLELOB`` markets take their annual taker
     #: fee instead: ``{"taker_per_year": 20.16}``.
     fees_bps: Mapping[str, Mapping[str, int | float]] = field(default_factory=dict)
-    #: Gas to charge each listed KURU2 instrument's calls, as with ``direct``
-    #: order entry: ``{"KURU2.MONUSDC": {"priority_fee_gwei": 2}}``. Unlisted
-    #: instruments pay none. See the config schema's Gas section.
+    #: Gas to charge each listed instrument's transactions, on KURU2 as with
+    #: ``direct`` order entry, and on Pendle:
+    #: ``{"KURU2.MONUSDC": {"priority_fee_gwei": 2}}``. Unlisted instruments
+    #: pay none. See the config schema's Gas section.
     gas: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     #: What each listed venue charges for orders beyond the quota trading earns:
     #: ``{"LIGHTER": {"earned_per_quote": 0.5, "price_quote": 0.0005,
@@ -496,9 +497,10 @@ class StrategySimulation:
     #: no default must give both. ``PENDLELOB`` markets take their annual taker
     #: fee instead: ``{"taker_per_year": 20.16}``.
     fees_bps: Mapping[str, Mapping[str, int | float]] = field(default_factory=dict)
-    #: Gas to charge each listed KURU2 instrument's calls, as with ``direct``
-    #: order entry: ``{"KURU2.MONUSDC": {"priority_fee_gwei": 2}}``. Unlisted
-    #: instruments pay none. See the config schema's Gas section.
+    #: Gas to charge each listed instrument's transactions, on KURU2 as with
+    #: ``direct`` order entry, and on Pendle:
+    #: ``{"KURU2.MONUSDC": {"priority_fee_gwei": 2}}``. Unlisted instruments
+    #: pay none. See the config schema's Gas section.
     gas: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     #: What each listed venue charges for orders beyond the quota trading earns:
     #: ``{"LIGHTER": {"earned_per_quote": 0.5, "price_quote": 0.0005,

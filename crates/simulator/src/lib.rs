@@ -24,7 +24,9 @@ pub use config::{
     OrderBookExchangeSimulatorConfigError, RequestLatency, SimulatorClock, SimulatorTimeline,
 };
 pub use latency_trace::{LatencyLeg, LatencySample, LatencyTrace, LatencyTraceError};
-pub use multi::{GasLimits, MultiInstrumentOrderBookExchangeSimulator, SimulatedGas};
+pub use multi::{
+    GasLimits, GasPrice, GasPrices, MultiInstrumentOrderBookExchangeSimulator, SimulatedGas,
+};
 pub use orders::{
     SimulatedCancelRequest, SimulatedExchangeOrder, SimulatedOrder, SimulatedReplaceRequest,
 };

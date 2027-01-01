@@ -554,7 +554,11 @@ fn a_metered_instrument_pays_gas_for_its_own_requests_in_each_batch() {
         .unwrap();
 
     // The Crystal request is neither metered nor counted toward Kuru's batch.
-    assert_eq!(simulator.gas()[&kuru], SimulatedGas { calls: 2, gas: 400 });
+    let spent = |simulator: &MultiInstrumentOrderBookExchangeSimulator| {
+        let spent = simulator.gas()[&kuru];
+        (spent.calls, spent.gas)
+    };
+    assert_eq!(spent(&simulator), (2, 400));
     assert_eq!(simulator.gas().len(), 1);
     assert_eq!(simulator.submitted_order_count(), 3);
 
@@ -567,7 +571,7 @@ fn a_metered_instrument_pays_gas_for_its_own_requests_in_each_batch() {
         ])
         .unwrap_err();
     assert_eq!(error.sent_internal_order_ids.len(), 1);
-    assert_eq!(simulator.gas()[&kuru], SimulatedGas { calls: 3, gas: 500 });
+    assert_eq!(spent(&simulator), (3, 500));
     assert!(
         MultiInstrumentOrderBookExchangeSimulator::new(vec![(
             kuru,

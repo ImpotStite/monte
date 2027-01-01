@@ -108,7 +108,8 @@ The `PendleAmm` fill model uses neither a FIFO queue nor a book lead. IOC swaps
 their recorded fee-inclusive prices without de-grossing (a swap after earlier
 ones pays less, see below), and `default_fee_bps`
 is `0 / 0` so swap fees are not double-counted (simulations can still pass an
-explicit `fees_bps` override).
+explicit `fees_bps` override). Gas is left out too, unless you set
+[`gas`](../../reference/config-schema.md#gas).
 
 ### Consumed liquidity invariants
 

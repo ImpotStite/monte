@@ -2368,7 +2368,7 @@ class StrategySimulationTests(unittest.TestCase):
                     gas={"KURU2.MONUSDC": {}},
                     market_data_root=legacy_root,
                 )
-        self.assertIn("set mark_instrument or mon_price", str(raised.exception))
+        self.assertIn("set mark_instrument or native_price", str(raised.exception))
 
     def test_kuru2_gas_charges_each_call_its_limit(self) -> None:
         """Each KURU2 call pays its gas limit at base fee plus tip, valued at
@@ -3947,6 +3947,116 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertAlmostEqual(stats["pass_volume"], 2200.0)
         self.assertAlmostEqual(stats["aggr_volume"], 1000.0)
         self.assertEqual(stats["num_submit_rejects"], 16)
+
+    def test_pendle_lob_gas_pays_for_cancels_and_takes(self) -> None:
+        """On PENDLELOB cancels and IOCs pay gas and posting is free. The cost
+        follows `prices`, leaves trading alone, and equals what the run's own
+        actions add up to."""
+        cargo = shutil.which("cargo")
+        if cargo is None and not os.environ.get("MONTE_STRATEGY_SIMULATION_BINARY"):
+            self.skipTest("cargo is required to run the Rust simulation backend")
+
+        instrument = "PENDLELOB.143.YT_SUSDE_28JAN2027_9BF15C"
+        start_ns = 1_797_428_031_000_000_000
+        change_ns = start_ns + 120_000_000_000
+        val = Midpoint(instrument)
+        common = {"valuation": val, "instrument": instrument, "quantity": 100.0}
+        simulation = StrategySimulation(
+            strategy=Strategy(
+                actors=[
+                    Quoter(
+                        **common,
+                        iterations_widen=5,
+                        iterations_max=5,
+                        baseline_edge_bps=60.0,
+                        prop_skew_entry=0,
+                        prop_skew_exit=0,
+                        prop_maintain=0.5,
+                        price_change_mode="cancel_and_submit",
+                        post_only=True,
+                    ),
+                    Aggressor(
+                        **common,
+                        iterations_max=5,
+                        baseline_edge_bps=1.0,
+                        prop_skew_entry=0,
+                        prop_skew_exit=1500.0,
+                    ),
+                ],
+                pnl_mark_signal=val,
+                pnl_monitor_params={
+                    "drawdown_reduce": 500,
+                    "drawdown_shutdown": 1000,
+                    "pnl_mark_resume_delay_seconds": 0,
+                },
+                max_short_position=1000.0,
+            ),
+            market_data_root=self.FIXTURES / "market_data",
+            init_ns=1_797_428_020_000_000_000,
+            start_ns=start_ns,
+            end_ns=1_797_428_313_000_000_000,
+            output=SimulationOutput(Path("unused"), ()),
+            simulator=SimulatorConfig(instrument, receive_latency(10)),
+            instruments=[instrument],
+            tick_sizes={instrument: 1e-6},
+            fees_bps={instrument: {"taker_per_year": 14.414}},
+            starting_positions={instrument: 500.0},
+        )
+        prices = [
+            {"start_ns": start_ns, "base_fee_gwei": 100, "native_price": 0.02},
+            {"start_ns": change_ns, "base_fee_gwei": 150, "native_price": 0.01},
+        ]
+        with TemporaryDirectory() as tmp:
+            runs = {}
+            for name, gas in {
+                "plain": {},
+                "fixed": {"native_price": 0.02, "priority_fee_gwei": 2},
+                "changing": {"prices": prices},
+            }.items():
+                root = Path(tmp) / name
+                root.mkdir()
+                runs[name] = replace(
+                    simulation,
+                    output=SimulationOutput(root, SIMULATION_CSVS),
+                    gas={instrument: gas} if gas else {},
+                ).run(self.REPO_ROOT, cargo=cargo or "cargo").summary
+            with (Path(tmp) / "changing" / "actions.csv").open() as handle:
+                actions = list(csv.DictReader(handle))
+
+        cancels = Counter(
+            int(row["timestamp"]) for row in actions if row["action_type"] == "cancel"
+        )
+        takes = [int(row["timestamp"]) for row in actions if row["action_type"] == "ioc_submit"]
+        calls = [(at, 122_000 + 50_000 * (n - 1)) for at, n in cancels.items()]
+        calls += [(at, 1_500_000) for at in takes]
+        self.assertTrue(takes)
+        self.assertTrue(cancels)
+        self.assertTrue(any(row["action_type"] == "submit" for row in actions))
+        self.assertTrue(min(calls)[0] < change_ns < max(calls)[0])
+        gas_used = sum(gas for _, gas in calls)
+        mon = [(gas * (100e-9 if at < change_ns else 150e-9), at) for at, gas in calls]
+        quote = sum(cost * (0.02 if at < change_ns else 0.01) for cost, at in mon)
+
+        plain = runs["plain"]
+        self.assertNotIn("gas_quote", plain)
+        for name in ("fixed", "changing"):
+            summary = runs[name]
+            gas = summary["instr_stats"][instrument].pop("gas")
+            self.assertEqual((gas["calls"], gas["gas"]), (len(calls), gas_used))
+            self.assertNotIn("gas_native", gas)
+            expected = (
+                (gas_used * 102e-9, gas_used * 102e-9 * 0.02)
+                if name == "fixed"
+                else (sum(cost for cost, _ in mon), quote)
+            )
+            self.assertAlmostEqual(gas["gas_mon"], expected[0], places=9)
+            self.assertAlmostEqual(gas["gas_quote"], expected[1], places=9)
+            self.assertEqual(summary.pop("gas_quote"), gas["gas_quote"])
+            self.assertAlmostEqual(
+                summary.pop("pnl_after_gas"), plain["pnl"] - gas["gas_quote"]
+            )
+            # Gas leaves everything else alone.
+            self.assertEqual({key: summary[key] for key in plain}, plain)
 
     def test_pendle_lob_monad_pt_and_yt_simulation(self) -> None:
         """PENDLELOB PT (6 decimals, USDat) and YT (18 decimals, sUSDe) over

@@ -45,6 +45,15 @@ impl OrderRequest {
         }
     }
 
+    /// When the strategy sent the request.
+    pub fn timestamp(&self) -> Timestamp {
+        match self {
+            Self::Submit(request) => request.timestamp,
+            Self::Replace(request) => request.submit.timestamp,
+            Self::Cancel(request) => request.timestamp,
+        }
+    }
+
     pub fn side(&self) -> Side {
         match self {
             Self::Submit(request) => request.side,

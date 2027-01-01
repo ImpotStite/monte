@@ -18,7 +18,7 @@ simulation, deployment, and live trading.
 | An example script fails after `Using monte v... release binaries` | The checkout is newer than the release it downloaded, so the two disagree. | Re-run with `--build` to compile the checkout ([Quickstart](quickstart.md#release-binaries-or-your-own-build)). |
 | `ModuleNotFoundError: No module named 'monte'` | `PYTHONPATH` is not pointing at `src`. | Prefix Python commands with `PYTHONPATH=src` (e.g. `PYTHONPATH=src python3 ...`). |
 | Signal values are blank in `samples.csv` or Actor places no orders | A Signal's `is_valid` is `false` (book not yet seeded, spread wider than filter, or insufficient depth). | Add warmup (`init_ts` before `start_ts`), check spread/depth limits (`max_depth_bps`), and inspect invalid rates before fitting ([Signals](concepts/signals.md#validity)). |
-| Simulation PnL ignores on-chain gas | Simulator charges default venue trading fees (`fees_bps`), not EVM gas. | Account for gas separately on on-chain venues (KURU2, Crystal); see [Build A Strategy](core-workflow/build-a-strategy.md). |
+| Simulation PnL ignores on-chain gas | Simulator charges default venue trading fees (`fees_bps`), not EVM gas. | Set [`gas`](reference/config-schema.md#gas) on KURU2 and Pendle. Account for it separately on other on-chain venues; see [Build A Strategy](core-workflow/build-a-strategy.md). |
 | `Quoter` or `Strategy` fails to build on `quantity` | Configured `quantity` is off the venue's size grid or below its minimum quantity. | Use a valid grid multiple above the venue minimum; `quantity` is never auto-rounded ([Order size rules](concepts/actors/README.md#order-size-rules-and-minimums)). |
 
 ## Deployment & Recording

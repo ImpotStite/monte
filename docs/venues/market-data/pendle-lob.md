@@ -186,6 +186,8 @@ Counters overlap. The largest costs included comparisons and Avro schema parsing
 - **Taker fee:** makers pay nothing. Takers pay a fee on the PT value of the fill, even when they trade YT, and it falls with the time left. YT costs little, so the fee can be several percent of what a YT trade costs: on 24 December 2026, buying 518 YT-USDat on Monad for 1.93 USDat cost 0.058 more in fees (3%). Set `fees_bps` to the market's annual rate, for example `{"PENDLELOB.143.YT_USDAT_14JAN2027_88C5D8": {"taker_per_year": 20.16}}`. The current rate is `feeRate` in Pendle's [market list](https://api-v2.pendle.finance/core/v1/143/markets/active) times 10,000. Pendle sets it per market and changes it every few days: this market moved between 13.8 and 23.6 bps from August to December 2026. For a past period, call `getLnFeeRateRoot(<YT address>)` on the limit router at a block of that period, then `feeRate = exp(result / 1e18) - 1`. A flat `taker` also works, but `fees_bps` must stay below 100 bps, too little for most YT. With `f = (1 + feeRate)^(years left)`, the fee is `pt_price * size` times:
   - `1 - 1/f` when the taker sells PT or buys YT.
   - `f - 1` when the taker buys PT or sells YT.
+- **Gas:** left out by default. Set [`gas`](../../reference/config-schema.md#gas) to
+  charge each cancel and IOC; posting an order is free. The summary then has `pnl_after_gas`.
 - **Receive time only:** `supports_venue_time` is `false` because Socket.IO snapshots have no venue timestamp. Block time determines the APY of a fill. Receive time determines when the simulator processes it.
 
 See [Pendle LOB (APY-Keyed Levels)](../../concepts/simulator-fill-model/level-venues.md#pendle-lob-apy-keyed-levels) for details.

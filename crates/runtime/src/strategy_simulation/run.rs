@@ -915,7 +915,7 @@ fn runtime_options(
 }
 
 /// The simulator for a case whose strategy is `engine`, which must mark every
-/// instrument a `gas` entry prices MON by.
+/// instrument whose mark a `gas` entry prices by.
 fn simulator_from_spec(
     spec: &SimulationSpec,
     case: &SimulationStrategyCaseSpec,
@@ -926,6 +926,9 @@ fn simulator_from_spec(
         MultiInstrumentOrderBookExchangeSimulator::new(simulator_configs(spec, case))?;
     for (instrument, gas) in &spec.gas {
         simulator = simulator.with_gas_limits(instrument.clone(), gas.limits())?;
+        if let Some(prices) = gas.prices() {
+            simulator = simulator.with_gas_prices(instrument.clone(), prices)?;
+        }
     }
     if let Some(rewards) = &spec.maker_rewards {
         simulator = rewards.meter(simulator)?;

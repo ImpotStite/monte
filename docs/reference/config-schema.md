@@ -441,7 +441,7 @@ mixed.
 | `size_steps` | no | Map of instrument to quantity step. An Actor's orders that reduce a position are rounded to it. Default: [from the recording](#order-rules-from-the-recording). |
 | `min_order_notionals` | no | Map of instrument to the smallest order value allowed (`price × quantity`), in the quote currency. Default: [from the recording](#order-rules-from-the-recording). |
 | `fees_bps` | no | Map of instrument to fees in bps of the order's value, such as `{"KURU2.MONUSDC": {"maker": 0, "taker": 1}}`. `maker` applies when a resting order fills, `taker` when an order trades at once, and a negative fee is a rebate paid to you. Default: the venue's lowest-volume tier, in `crates/venues/src/fees.rs`, or for a Hyperliquid builder dex's perp, [what its recording says](../venues/market-data/hyperliquid.md#simulation). Leaving out one side keeps its default. An instrument with no default must give both, except `PENDLELOB`, which can give only `taker_per_year`: the market's annual taker fee, from 0 to 500 bps, the most Pendle sets. The simulator scales it by the time left (see [Pendle LOB](../venues/market-data/pendle-lob.md#simulation)). Each other fee must be under 100 bps, and name a simulated instrument. |
-| `gas` | no | Map of KURU2 instrument to transaction costs. See [Gas](#gas). Default: none. |
+| `gas` | no | Map of `KURU2`, `PENDLE` or `PENDLELOB` instrument to transaction costs. See [Gas](#gas). Default: none. |
 | `order_quota` | no | Map of venue to what it charges for orders beyond the quota that trading earns. See [Order quota](#order-quota). Default: none. |
 | `include_funding` | no | Apply [funding](../operations/data-backfill/README.md#perpetual-funding), the periodic payments between long and short holders of a perpetual, and add `funding_quote` to the summary. Fails for a perpetual without funding support. Default `false`. |
 | `funding_root` | no | Where the funding history is. Default: `MONTE_FUNDING_ROOT`, or else the `univ` directory beside `market_data_root`. |
@@ -508,23 +508,86 @@ Kalshi (multiple price-range steps), and Uniswap, `PENDLE` and other AMMs,
 
 ### Gas
 
-Gas is the fee paid to a blockchain to run a transaction. Set this only to
-simulate KURU2 with `direct` order entry; through Relay, Kuru pays.
+Gas is the fee paid to a blockchain to run a transaction. A simulation leaves it
+out unless `gas` lists the instrument. Trading itself doesn't change: the summary
+adds `gas_quote` and `pnl_after_gas` beside `pnl`.
 
-Each transaction costs its gas limit times `base_fee_gwei + priority_fee_gwei`,
-paid in MON (1 gwei is a billionth of a MON). Orders are grouped into
-transactions as in live trading.
+For example, this charges a strategy on a Pendle market on Ethereum:
+
+```json
+"gas": {
+  "PENDLELOB.1.PT_SUSDE_25FEB2027_643C3A": {"base_fee_gwei": 0.5, "native_price": 1537}
+}
+```
+
+Each transaction costs its gas times `base_fee_gwei + priority_fee_gwei`, paid in
+the chain's native token, such as ETH or MON (1 gwei is a billionth of it). What
+counts as a transaction depends on the venue:
+
+| Venue | Transactions |
+| --- | --- |
+| `KURU2` | Orders are grouped as in live trading with `direct` order entry. Through Relay, Kuru pays, so don't set `gas`. |
+| `PENDLELOB` | Posting an order only signs an offer and costs nothing. Each IOC is one transaction, filled or not. All the cancels an instrument sends at once share one. A modify pays for its cancel. |
+| `PENDLE` | Each IOC is one transaction, filled or not. |
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `base_fee_gwei` | `100` | The network's price per unit of gas. |
+| `base_fee_gwei` | `100` on Monad, required elsewhere | The network's price per unit of gas. |
 | `priority_fee_gwei` | `0` | A tip on top of it. |
-| `packed_base`, `packed_per_op`, `ioc` | `420000`, `100000`, `600000` | Gas limits, as in the venue config's [`gas`](../venues/order-entry/kuru2.md#gas). |
-| `mark_instrument` | The instrument itself, if its recorded base asset is MON | The instrument whose PnL mark at the end of the run converts MON to the quote currency. |
-| `mon_price` | None | A fixed MON price in the quote currency, instead of `mark_instrument`. |
+| `native_price` | None | A fixed price of the native token in the quote currency. `mon_price` is the same field. |
+| `mark_instrument` | On KURU2, the instrument itself if its recorded base asset is MON | The instrument whose PnL mark at the end of the run prices the native token, instead of `native_price`. |
+| `prices` | None | Prices that change during the run. See [Changing gas prices](#changing-gas-prices). |
+| `packed_base`, `packed_per_op`, `ioc` | `420000`, `100000`, `600000` | KURU2 gas limits, as in the venue config's [`gas`](../venues/order-entry/kuru2.md#gas). |
+| `cancel`, `cancel_extra`, `ioc` | Below | Pendle gas: a transaction that cancels one order, each further order it cancels, and an IOC. `PENDLE` takes only `ioc`. |
 
-If the instrument's base asset isn't MON, set `mark_instrument` or `mon_price`,
-but not both.
+Set only one of `mark_instrument`, `native_price` and a `native_price` in
+`prices`. Pendle needs one of them, because neither a PT nor a YT prices the
+native token. The quote currency is the market's `accountingAsset`: if that is ETH
+and gas is paid in ETH, `native_price` is `1`.
+
+**Pendle's defaults** come from transactions of late December 2026. Monad charges the gas
+limit, not the gas used, so its numbers include the margin senders usually leave:
+
+| Chain | `cancel` | `cancel_extra` | `ioc` on `PENDLELOB` | `ioc` on `PENDLE` |
+| --- | --- | --- | --- | --- |
+| Monad | `122000` | `50000` | `1500000` | `900000` |
+| Others | `65000` | `32000` | `570000` | `350000` |
+
+- **A swap's gas varies.** Depending on the token and the side, the medians were up to about
+  50% above or 25% below these. An IOC on `PENDLELOB` is assumed to take one maker's order;
+  each further one adds about 140,000, or 500,000 on Monad.
+- **Few samples.** Some medians come from fewer than 10 transactions, and only Monad,
+  Ethereum and Arbitrum were measured. Set your own numbers where gas decides the result.
+- **Aggregators cost more.** Paying with another token through one takes 0.7 to
+  1.4 million gas.
+- **Data fees are left out.** Base and some other layer 2 chains also charge for the
+  data a transaction posts to Ethereum.
+
+#### Changing gas prices
+
+On Ethereum, the price of gas can change several times over in a day. List `prices` to charge
+each transaction the price at the time it is sent:
+
+```json
+"prices": [
+  {"start_ns": 1798070400000000000, "base_fee_gwei": 0.12, "native_price": 1520},
+  {"start_ns": 1798074000000000000, "base_fee_gwei": 0.95, "native_price": 1534}
+]
+```
+
+- Each entry applies until the next one. The first must start at or before the run's
+  `start_ns`.
+- `prices` replaces `base_fee_gwei`. `priority_fee_gwei` is still added.
+- `native_price` is optional, but give it in every entry or in none. Without it, the
+  total is converted at `native_price` or `mark_instrument`.
+
+`scripts/simulation/gas_prices.py` builds the list from the chain's blocks and
+DefiLlama's token prices:
+
+```sh
+python3 scripts/simulation/gas_prices.py --chain-id 1 \
+  --start 2026-12-24T00:00Z --end 2026-12-25T00:00Z > gas_prices.json
+```
 
 ### Order quota
 
@@ -710,7 +773,8 @@ Each instrument in `instr_stats` has:
 - **Requests:** `num_submit_attempts`, `num_submit_successes` and
   `num_submit_rejects`, and the same three for cancels. A modify counts as one
   submit attempt and one cancel attempt.
-- **When asked for:** `gas` (`calls`, `gas`, `gas_mon`, `gas_quote`), and
+- **When asked for:** `gas` (`calls`, the number of transactions, `gas`,
+  `gas_mon` or, off Monad, `gas_native`, and `gas_quote`), and
   `markouts` with the `pnl_mark_signal` they used. Only compare markouts that
   use the same mark.
 

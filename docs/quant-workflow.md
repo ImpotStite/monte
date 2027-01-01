@@ -44,8 +44,9 @@ flowchart LR
   or stale-reference guards as Signals so simulation and live trading pause in
   the exact same regime.
 - **Account for fees and on-chain gas:** simulation deducts default venue fees
-  (override via `fees_bps`), but does **not** charge on-chain gas — account for
-  gas separately on on-chain venues.
+  (override via `fees_bps`), but does **not** charge on-chain gas by default. Set
+  [`gas`](reference/config-schema.md#gas) on KURU2 and Pendle, and account for it
+  separately on other on-chain venues.
 
 ## 1. Explore And Verify Data
 
