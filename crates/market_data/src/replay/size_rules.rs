@@ -139,23 +139,6 @@ pub fn recorded_pendle_lob_pt_decimals(
     market_data_root: &Path,
     instrument: &str,
 ) -> Result<Option<u8>> {
-    recorded_pendle_lob_decimals(market_data_root, instrument, "pt_decimals")
-}
-
-/// `precision_decimal` from a recorded `PENDLELOB` market, found like
-/// [`recorded_pendle_lob_pt_decimals`].
-pub fn recorded_pendle_lob_precision_decimal(
-    market_data_root: &Path,
-    instrument: &str,
-) -> Result<Option<u8>> {
-    recorded_pendle_lob_decimals(market_data_root, instrument, "precision_decimal")
-}
-
-fn recorded_pendle_lob_decimals(
-    market_data_root: &Path,
-    instrument: &str,
-    field: &str,
-) -> Result<Option<u8>> {
     let root = market_data_root.join("pendlelob/events");
     let Some((dir, found)) = recorded_market::<Value, Value>(&root, instrument)? else {
         return Ok(None);
@@ -164,14 +147,57 @@ fn recorded_pendle_lob_decimals(
         RecordedMarket::Definition(definition) => definition,
         RecordedMarket::Legacy(legacy) => &legacy.market,
     };
+    u8_field(market, "pt_decimals")
+        .with_context(|| format!("{instrument}'s market in pendlelob/events/{dir}"))
+}
+
+/// `precision_decimal` of the `PENDLELOB` segments that replay over
+/// `[start, end)`, or `None` when none says. Unlike `pt_decimals`, it is a
+/// setting of the recorder, so it can change from one segment to the next. A
+/// simulation uses one value, so a window that holds two is an error.
+pub fn recorded_pendle_lob_precision_decimal(
+    market_data_root: &Path,
+    instrument: &str,
+    start: u64,
+    end: u64,
+) -> Result<Option<u8>> {
+    use super::recorded_markets::{MARKET_DEFINITION_KEY, market_dir_name};
+    let root = market_data_root.join("pendlelob/events");
+    let Some(dir) = market_dir_name(&root, instrument)? else {
+        return Ok(None);
+    };
+    let mut selected = None;
+    for path in overlapping_segments(&root.join(dir), start, end)? {
+        let Some(raw) = crate::avro_decode::read_header_metadata(&path, MARKET_DEFINITION_KEY)?
+        else {
+            continue;
+        };
+        let definition: Value = serde_json::from_slice(&raw)
+            .with_context(|| format!("invalid market_definition in {}", path.display()))?;
+        let Some(precision) = u8_field(&definition, "precision_decimal")
+            .with_context(|| format!("{instrument}'s market in {}", path.display()))?
+        else {
+            continue;
+        };
+        anyhow::ensure!(
+            selected.is_none_or(|prior| prior == precision),
+            "{instrument} changed precision_decimal during replay at {}; replay each part alone",
+            path.display()
+        );
+        selected = Some(precision);
+    }
+    Ok(selected)
+}
+
+fn u8_field(market: &Value, field: &str) -> Result<Option<u8>> {
     let Some(value) = market.get(field) else {
         return Ok(None);
     };
-    let decimals = value
+    value
         .as_u64()
         .and_then(|d| u8::try_from(d).ok())
-        .with_context(|| format!("{instrument}'s {field} in pendlelob/events/{dir} is not a u8"))?;
-    Ok(Some(decimals))
+        .map(Some)
+        .with_context(|| format!("{field} is not a u8"))
 }
 
 /// The tick sizes recorded over a replay window.
@@ -1750,14 +1776,19 @@ mod tests {
             recorded_pendle_lob_pt_decimals(&root, inst_18).unwrap(),
             Some(18)
         );
-        assert_eq!(
-            recorded_pendle_lob_precision_decimal(&root, inst_6).unwrap(),
-            Some(2)
+
+        // The recorder restarts at a finer precision, in the same directory.
+        write_segment(
+            &root.join("pendlelob/events/1_0x111111_pt/1970/01/01/100_200.avro"),
+            &json!({"instrument": inst_6, "pt_decimals": 6, "precision_decimal": 3}),
         );
-        assert_eq!(
-            recorded_pendle_lob_precision_decimal(&root, inst_18).unwrap(),
-            None
-        );
+        let precision =
+            |inst, start, end| recorded_pendle_lob_precision_decimal(&root, inst, start, end);
+        assert_eq!(precision(inst_6, 10, 90).unwrap(), Some(2));
+        assert_eq!(precision(inst_6, 110, 190).unwrap(), Some(3));
+        let error = precision(inst_6, 10, 190).unwrap_err().to_string();
+        assert!(error.contains("changed precision_decimal"), "{error}");
+        assert_eq!(precision(inst_18, 10, 90).unwrap(), None);
         assert_eq!(
             recorded_pendle_lob_pt_decimals(&root, "PENDLELOB.1.PT_MISSING_28JAN2027_333333")
                 .unwrap(),

@@ -493,7 +493,7 @@ to the shared level-image queue engine:
   over its step, and does not go to the front.
 - **Images older than a trade:** Pendle can send a level again up to 21 s after
   the block of the trade that took it. For 30 s after that block, the simulator
-  keeps the traded quantity off a level until an image shows the drop. A maker
+  keeps the traded quantity off a level until an image shows the drop. Each trade has its own 30 s. A maker
   who adds the same quantity in that time is counted late.
 - **Place at one rate:** Pendle's contract fills whatever orders the taker
   passes, and Pendle publishes no rule for how its API picks between makers at

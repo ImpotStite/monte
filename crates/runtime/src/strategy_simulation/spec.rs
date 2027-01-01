@@ -257,6 +257,8 @@ impl SimulationSpec {
                 if let Some(precision_decimal) = recorded_pendle_lob_precision_decimal(
                     &spec.market_data_root,
                     instrument.as_str(),
+                    spec.start_ns,
+                    spec.end_ns,
                 )? {
                     spec.pendle_lob_precision_decimals
                         .insert(instrument.clone(), precision_decimal);

@@ -7619,34 +7619,36 @@ fn pendle_lob_a_rounded_print_fills_the_best_level_first() {
     }
 }
 
+/// What an IOC of 5,000 `PT` takes at `at`, down to 7.2% or up to 6.9%.
+fn pendle_sweep(sim: &mut OrderBookExchangeSimulator, clock: u64, at: u64, side: Side) -> f64 {
+    let price = 1.0 - pendle_yt_price(if side == Side::Buy { 0.069 } else { 0.072 }, clock);
+    sim.submit(SubmitOrderRequest {
+        timestamp: at * SEC,
+        internal_order_id: InternalOrderId::from(format!("ioc-{at}").as_str()),
+        actor_id: ActorId::from("Aggressor:a"),
+        instrument: sim.instrument().clone(),
+        side,
+        order_type: OrderType::Ioc,
+        time_in_force: TimeInForce::Ioc,
+        price,
+        quantity: 5_000.0,
+        post_only: false,
+        reference_price: None,
+    })
+    .unwrap();
+    sim.advance_to(at * SEC);
+    let filled = |event: &OrderEvent| match event {
+        OrderEvent::Filled { quantity, .. } => Some(*quantity),
+        _ => None,
+    };
+    sim.poll_order_events().iter().filter_map(filled).sum()
+}
+
 /// Pendle can send a level again, up to 21 s after the block of a trade that
 /// took it. An IOC then filled quantity that was already gone.
 #[test]
 fn pendle_lob_an_image_older_than_a_trade_does_not_restore_its_level() {
     let clock = PENDLE_EXPIRY - 20 * 86_400;
-    let ioc = |sim: &mut OrderBookExchangeSimulator, at: u64, side: Side| -> f64 {
-        let price = 1.0 - pendle_yt_price(if side == Side::Buy { 0.069 } else { 0.072 }, clock);
-        sim.submit(SubmitOrderRequest {
-            timestamp: at * SEC,
-            internal_order_id: InternalOrderId::from(format!("ioc-{at}").as_str()),
-            actor_id: ActorId::from("Aggressor:a"),
-            instrument: sim.instrument().clone(),
-            side,
-            order_type: OrderType::Ioc,
-            time_in_force: TimeInForce::Ioc,
-            price,
-            quantity: 5_000.0,
-            post_only: false,
-            reference_price: None,
-        })
-        .unwrap();
-        sim.advance_to(at * SEC);
-        let filled = |event: &OrderEvent| match event {
-            OrderEvent::Filled { quantity, .. } => Some(*quantity),
-            _ => None,
-        };
-        sim.poll_order_events().iter().filter_map(filled).sum()
-    };
     for (side, far) in [(Side::Buy, 8.0), (Side::Sell, 6.0)] {
         let taker = opposite_side(side);
         // What later images show of the 1,000, when, and what is really left.
@@ -7680,11 +7682,55 @@ fn pendle_lob_an_image_older_than_a_trade_does_not_restore_its_level() {
                 image(&mut sim, arrived + later, quantity);
             }
             let at = arrived + images.last().unwrap().0 + 1;
-            let filled = ioc(&mut sim, at, taker);
+            let filled = pendle_sweep(&mut sim, clock, at, taker);
             assert!((filled - left).abs() < 1e-6, "{side:?} {images:?} {filled}");
             // Sending the level again does not restore what we took either.
             image(&mut sim, at + 1, images.last().unwrap().1);
-            assert_eq!(ioc(&mut sim, at + 2, taker), 0.0, "{side:?} {images:?}");
+            assert_eq!(
+                pendle_sweep(&mut sim, clock, at + 2, taker),
+                0.0,
+                "{side:?} {images:?}"
+            );
+        }
+    }
+}
+
+/// A later trade must not keep an earlier one off the level for longer, and an
+/// image can show the first trade without the second.
+#[test]
+fn pendle_lob_each_trade_waits_for_its_own_image() {
+    let clock = PENDLE_EXPIRY - 20 * 86_400;
+    for (side, far) in [(Side::Buy, 8.0), (Side::Sell, 6.0)] {
+        let taker = opposite_side(side);
+        // Trades of 600 at 0 s and 1 at 25 s. When an image comes, what it
+        // shows of the 1,000, and what is left.
+        for (at, shown, left) in [
+            (28, 1_000.0, 399.0),
+            (35, 1_000.0, 999.0),
+            (28, 400.0, 399.0),
+            (28, 399.0, 399.0),
+            (60, 1_000.0, 1_000.0),
+        ] {
+            let mut sim = pendle_pt_simulator();
+            let image = |sim: &mut _, at, quantity| {
+                let levels = [(7.1, clock, quantity), (far, clock, 7_000.0)];
+                pendle_pt_image(sim, at, side, &levels);
+            };
+            image(&mut sim, clock + 3, 1_000.0);
+            let start = clock + 10;
+            for (block, quantity) in [(start, 600.0), (start + 25, 1.0)] {
+                let print = 1.0 - pendle_yt_price(0.071, block);
+                pendle_print(&mut sim, (block, block + 1), taker, print, quantity);
+                if block == start {
+                    image(&mut sim, start + 5, 1_000.0);
+                }
+            }
+            image(&mut sim, start + at, shown);
+            let filled = pendle_sweep(&mut sim, clock, start + at + 1, taker);
+            assert!(
+                (filled - left).abs() < 1e-6,
+                "{side:?} {at} {shown} {filled}"
+            );
         }
     }
 }

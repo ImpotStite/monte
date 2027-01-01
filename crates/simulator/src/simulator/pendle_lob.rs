@@ -354,7 +354,7 @@ impl PendleLobModel {
 }
 
 /// One exact-price depth slice inside an APY bucket.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct RealPriceSlice {
     previous_price: Option<f64>,
     /// The price this bucket's level had in the last image, where the two do
@@ -367,10 +367,9 @@ struct RealPriceSlice {
     slack: Timestamp,
     quantity: f64,
     aggressed: f64,
-    /// What trades took from `quantity` that no image has shown yet.
-    traded: f64,
-    /// Block time of the last of those trades.
-    traded_at: Timestamp,
+    /// Trades that took from `quantity` and that no image has shown yet: their
+    /// block time and what they took, oldest first.
+    trades: Vec<(Timestamp, f64)>,
 }
 
 /// An on-chain print matched to the resting price it filled.
@@ -482,14 +481,19 @@ impl RealPriceSlice {
         self.previous_price = Some(old.price);
         self.aggressed = old.aggressed.min(self.quantity);
         // Pendle can send a level again before it shows a trade. A drop shows
-        // it, even a smaller one: other makers joined.
-        let dropped = self.quantity + QTY_EPSILON < old.quantity;
-        self.traded = if dropped {
-            0.0
-        } else {
-            old.traded.min(self.quantity)
-        };
-        self.traded_at = old.traded_at;
+        // the oldest trades, even if it is smaller: other makers joined.
+        let mut dropped = old.quantity - self.quantity;
+        self.trades = old.trades.clone();
+        self.trades.retain(|&(_, quantity)| {
+            let shown = dropped > QTY_EPSILON;
+            dropped -= quantity;
+            !shown
+        });
+    }
+
+    /// What trades took that no image has shown yet.
+    fn traded(&self) -> f64 {
+        self.trades.iter().map(|(_, quantity)| quantity).sum()
     }
 }
 
@@ -666,7 +670,7 @@ impl PendleLobState {
                 bucket.slices.iter().map(move |slice| {
                     (
                         (key.side() == Side::Sell, slice.price.to_bits()),
-                        (*key, *slice),
+                        (*key, slice.clone()),
                     )
                 })
             })
@@ -724,7 +728,7 @@ impl PendleLobState {
                 let mut unmatched: Vec<_> = previous
                     .values()
                     .filter(|(old_key, _)| *old_key == key)
-                    .map(|(_, old)| *old)
+                    .map(|(_, old)| old.clone())
                     .collect();
                 if key.side() == Side::Buy {
                     unmatched.reverse();
@@ -777,30 +781,34 @@ impl PendleLobState {
         }
     }
 
-    /// Remember the block time of a print for the levels it can have taken. A
-    /// print can arrive long after the images that show it.
-    pub(super) fn note_print(&mut self, side: Side, print: PendlePrint) {
-        for (key, bucket) in &mut self.buckets {
-            if key.side() == side && limit_price_crosses_resting(side, key.price(), print.key) {
-                for slice in &mut bucket.slices {
-                    slice.traded_at = slice.traded_at.max(print.timestamp);
+    /// Remember what a print of block time `block` took from each level of the
+    /// last image, best price first. A print can arrive long after the images
+    /// that show it, so its block time tells how long to remember it.
+    pub(super) fn note_trade(&mut self, book: &LevelBook, block: Timestamp) {
+        for (&key, bucket) in &mut self.buckets {
+            let visible = book.visible_quantity(key).unwrap_or_default();
+            let known: f64 = bucket.slices.iter().map(RealPriceSlice::traded).sum();
+            let mut taken = bucket.total_quantity - visible - known;
+            for slice in &mut bucket.slices {
+                if taken <= QTY_EPSILON {
+                    break;
+                }
+                let quantity = taken.min(slice.quantity - slice.traded());
+                if quantity > 0.0 {
+                    slice.trades.push((block, quantity));
+                    slice.trades.sort_by_key(|&(at, _)| at);
+                    taken -= quantity;
                 }
             }
         }
     }
 
-    /// Remember what trades took from each level of the last image, best price
-    /// first, until an image received at `now` can no longer be older than them.
-    pub(super) fn note_trades(&mut self, book: &LevelBook, now: Timestamp) {
-        for (&key, bucket) in &mut self.buckets {
-            let visible = book.visible_quantity(key).unwrap_or_default();
-            let mut left = (bucket.total_quantity - visible).max(0.0);
-            for slice in &mut bucket.slices {
-                let traded = slice.quantity.min(left);
-                left -= traded;
-                let shown = now.saturating_sub(slice.traded_at) > BOOK_LAG_NS;
-                slice.traded = if shown { 0.0 } else { traded };
-            }
+    /// Forget the trades that an image received at `now` must show.
+    pub(super) fn forget_shown_trades(&mut self, now: Timestamp) {
+        for slice in self.buckets.values_mut().flat_map(|b| &mut b.slices) {
+            slice
+                .trades
+                .retain(|&(at, _)| now.saturating_sub(at) <= BOOK_LAG_NS);
         }
     }
 
@@ -808,8 +816,9 @@ impl PendleLobState {
     /// block time and what they took.
     pub(super) fn unshown_trades(&self) -> impl Iterator<Item = (LevelKey, Timestamp, f64)> {
         self.buckets.iter().filter_map(|(&key, bucket)| {
-            let traded: f64 = bucket.slices.iter().map(|s| s.traded).sum();
-            let at = bucket.slices.iter().map(|s| s.traded_at).max()?;
+            let traded: f64 = bucket.slices.iter().map(RealPriceSlice::traded).sum();
+            let trades = bucket.slices.iter().flat_map(|s| &s.trades);
+            let at = trades.map(|&(at, _)| at).max()?;
             (traded > QTY_EPSILON).then_some((key, at, traded))
         })
     }
@@ -1248,15 +1257,14 @@ fn map_side(
                 slack,
                 quantity: 0.0,
                 aggressed: 0.0,
-                traded: 0.0,
-                traded_at: 0,
+                trades: Vec::new(),
             })
             .quantity += qty;
     }
 
     let mut out = Vec::with_capacity(by_key.len());
     for (key, price_map) in &by_key {
-        let mut slices: Vec<RealPriceSlice> = price_map.values().copied().collect();
+        let mut slices: Vec<RealPriceSlice> = price_map.values().cloned().collect();
         for slice in &mut slices {
             if let Some((_, old)) = previous.remove(&(side == Side::Sell, slice.price.to_bits())) {
                 slice.carry_from(&old);

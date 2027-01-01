@@ -1177,7 +1177,6 @@ impl OrderBookExchangeSimulator {
             ) else {
                 return;
             };
-            self.pendle_lob.note_print(resting_side, print);
             self.fill_level_trade(
                 update.timestamp,
                 resting_side,
@@ -1186,6 +1185,8 @@ impl OrderBookExchangeSimulator {
                 batch,
                 Some(print),
             );
+            self.pendle_lob
+                .note_trade(&self.level_book, print.timestamp);
             return;
         }
         if matches!(self.queue_model, QueueModel::Levels(_)) {
