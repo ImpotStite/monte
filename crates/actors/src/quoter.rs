@@ -492,18 +492,11 @@ impl Quoter {
         fair_value: f64,
         (cancel_outward_edge_bps, cancel_inward_edge_bps): (f64, f64),
     ) -> bool {
-        let (widest, tightest) = match side {
-            Side::Buy => (
-                // The slack can exceed the price in the last minutes before maturity.
-                (order.price - order.price_slack).max(f64::MIN_POSITIVE),
-                order.price + order.price_slack,
-            ),
-            Side::Sell => (
-                order.price + order.price_slack,
-                order.price - order.price_slack,
-            ),
+        let tightest = match side {
+            Side::Buy => order.price + order.price_slack,
+            Side::Sell => order.price - order.price_slack,
         };
-        edge_bps(side, widest, fair_value) < cancel_outward_edge_bps
+        lacks_edge(side, order, fair_value, cancel_outward_edge_bps)
             || (edge_bps(side, tightest, fair_value) > cancel_inward_edge_bps
                 && improves_quote(side, order.price, desired_price)
                 && (order.price_slack == 0.0 || !self.at_price(ctx, order, desired_price)))
@@ -511,11 +504,19 @@ impl Quoter {
 
     /// Whether `order` already rests at `price`, a multiple of the price grid.
     /// An order whose price moves with time leaves the grid, so there this
-    /// allows one step on top of the slack: a new order would rest no closer.
+    /// allows the slack, plus one step if the order has more edge than `price`:
+    /// a new order would rest no closer. One with less edge gets no extra step,
+    /// which could hide that it has too little.
     fn at_price(&self, ctx: &ActorContext, order: &RestingOrder, price: f64) -> bool {
-        same_grid_value(order.price, price)
-            || (order.price_slack > 0.0
-                && (order.price - price).abs() <= order.price_slack + self.price_grid(ctx))
+        if same_grid_value(order.price, price) {
+            return true;
+        }
+        let step = if improves_quote(order.side, order.price, price) {
+            self.price_grid(ctx)
+        } else {
+            0.0
+        };
+        order.price_slack > 0.0 && (order.price - price).abs() <= order.price_slack + step
     }
 
     fn same_quote(
@@ -770,6 +771,17 @@ fn cancelable_resting_status(status: ActorOrderStatus, can_cancel_pending_submit
         | ActorOrderStatus::Rejected
         | ActorOrderStatus::Expired => false,
     }
+}
+
+/// Whether `order` has less than `min_edge_bps`, even with its `price_slack` in
+/// its favor.
+fn lacks_edge(side: Side, order: &RestingOrder, fair_value: f64, min_edge_bps: f64) -> bool {
+    let widest = match side {
+        // The slack can exceed the price in the last minutes before maturity.
+        Side::Buy => (order.price - order.price_slack).max(f64::MIN_POSITIVE),
+        Side::Sell => order.price + order.price_slack,
+    };
+    edge_bps(side, widest, fair_value) < min_edge_bps
 }
 
 fn improves_quote(side: Side, resting_price: f64, desired_price: f64) -> bool {

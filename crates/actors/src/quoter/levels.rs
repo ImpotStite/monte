@@ -18,7 +18,7 @@
 
 use monte_core::Side;
 
-use super::{QuoterPriceChangeMode, active_replacement_status, same_grid_value};
+use super::{QuoterPriceChangeMode, active_replacement_status, lacks_edge, same_grid_value};
 use crate::helpers::{grid_index_to_price, order_quantity, snap_to_grid_index};
 use crate::{
     Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, OrderIntent,
@@ -47,7 +47,13 @@ impl Quoter {
             .collect();
 
         // Each level keeps at most one live order at its price and no larger
-        // than its quantity. Every other live order is stale.
+        // than its quantity. Every other live order is stale, and so is one
+        // whose price moved with time until it lacks edge, even near a level.
+        let fair_value = ctx.side_fair_value_number(side);
+        let drifted_out = |order: &RestingOrder| {
+            order.price_slack > 0.0
+                && fair_value.is_some_and(|fair| lacks_edge(side, order, fair, band.0))
+        };
         let mut kept = vec![false; live.len()];
         let mut missing = Vec::new();
         for (level_index, level) in levels.iter().enumerate() {
@@ -58,6 +64,7 @@ impl Quoter {
                     !kept[*index]
                         && on_level(order, level.price, spacing)
                         && order.remaining_quantity <= level.quantity + 1e-9
+                        && !drifted_out(order)
                 })
                 .min_by(|(_, a), (_, b)| {
                     let off = |order: &RestingOrder| (order.price - level.price).abs();
@@ -81,7 +88,11 @@ impl Quoter {
                 price: grid_index_to_price((level.price / spacing).round(), spacing),
                 ..level
             })
-            .filter(|level| self.can_rest_at(level.price))
+            // Rounding can take a level below the venue's minimum value.
+            .filter(|level| {
+                self.can_rest_at(level.price)
+                    && ctx.order_rules.meets_minimum(level.quantity, level.price)
+            })
             .collect();
         let stale = live
             .iter()
