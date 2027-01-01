@@ -26,7 +26,7 @@ fn floor_units(amount: f64, units_per_token: f64) -> f64 {
 
 /// The price at which `quantity` settles in whole token units, or `None` when
 /// the contract would reject the fill (base quantity or settled quote below
-/// one token unit, or settled quote reaching `quantity`).
+/// one token unit).
 ///
 /// The contract rounds down what the maker gets: the proceeds of a maker who
 /// sells, the tokens of one who buys, who so pays up to a unit more for them.
@@ -42,9 +42,9 @@ fn whole_unit_price(maker: Side, price: f64, quantity: f64, units_per_token: f64
             (units - slack(units)).ceil() / units_per_token
         }
     };
-    // The contract refuses a fill worth less than a unit (or settling at or
-    // above 1.0 accountingAsset per token).
-    (settled > 0.0 && settled < quantity).then_some(settled / quantity)
+    // The contract refuses only a fill that moves zero units. Rounding can make
+    // a small PT purchase settle at exactly 1.0, which it accepts.
+    (settled > 0.0 && settled <= quantity).then_some(settled / quantity)
 }
 
 /// `fee` in whole token units.
@@ -271,10 +271,17 @@ mod tests {
             whole_unit_price(Side::Buy, 0.03, 1e-7, UNITS_PER_TOKEN),
             None
         );
-        // One unit of PT on maker buy would settle at 1e-6 / 1e-6 = 1.0 (invalid).
-        assert_eq!(
-            whole_unit_price(Side::Buy, 0.97, 1e-6, UNITS_PER_TOKEN),
-            None
-        );
+    }
+
+    /// `calcSyForPt` gives a PT bid `floor(makeSy * r)` and requires only that
+    /// it is above zero: 5,000 units at 0.9999 buy exactly 5,000.
+    #[test]
+    fn a_small_pt_purchase_can_settle_at_par() {
+        for (price, quantity) in [(0.9999, 0.005), (0.97, 1e-6)] {
+            assert_eq!(
+                whole_unit_price(Side::Buy, price, quantity, UNITS_PER_TOKEN),
+                Some(1.0)
+            );
+        }
     }
 }
