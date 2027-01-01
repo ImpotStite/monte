@@ -14,6 +14,7 @@ use super::source::LogSource;
 use super::window_writer::{ClosedWindowFile, WindowWriter, write_window};
 use super::{
     BlockRef, HeldMarkets, MarketKey, OnchainVenue, RECEIVED_TIMESTAMP_FIELD, Seed, SeedBlock,
+    SeedTarget,
 };
 use crate::evm_rpc::{RpcLog, parse_hex_u64};
 use crate::replay::recorded_markets::MARKET_DEFINITION_KEY;
@@ -144,9 +145,10 @@ impl<V: OnchainVenue> Engine<V> {
         }
         let before = source.block(start - 1).await?;
         let target = match settings.follow {
-            // Live recording resumes as late as the archive allows.
-            true => None,
-            false => Some(&before),
+            // Live recording resumes as late as the archive allows, or starts
+            // at `start` (seeding as of `before`) when nothing is archived yet.
+            true => SeedTarget::ResumeOr(&before),
+            false => SeedTarget::At(&before),
         };
         let recovered = venue.seed(settings.root, target).await?;
         let exchange = venue.exchange();

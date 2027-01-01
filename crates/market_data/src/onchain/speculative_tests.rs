@@ -1,6 +1,6 @@
 use super::*;
 use crate::onchain::engine::EngineSettings;
-use crate::onchain::{BlockOutput, DatasetSpec, Datasets, Seed};
+use crate::onchain::{BlockOutput, DatasetSpec, Datasets, Seed, SeedTarget};
 use apache_avro::{Codec, Schema, types::Value as AvroValue};
 use monte_core::Side;
 use monte_feed::TradeUpdate;
@@ -128,7 +128,7 @@ impl OnchainVenue for Venue {
     fn empty_state(&self) -> Self::State {
         BTreeMap::new()
     }
-    async fn seed(&self, _: &Path, _: Option<&BlockRef>) -> Result<Option<Seed<Self::State>>> {
+    async fn seed(&self, _: &Path, _: SeedTarget<'_>) -> Result<Option<Seed<Self::State>>> {
         Ok(None)
     }
     fn apply_block(

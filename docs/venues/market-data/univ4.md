@@ -159,7 +159,7 @@ in profit and loss (PnL) and avoid subtracting them twice.
 ### Seeding
 
 - **Storage seed via `extsload`:** seeding reads the PoolManager's storage through `extsload` — the pool's `Slot0` (`sqrtPriceX96`, Uniswap's Q64.96 fixed-point representation of `sqrt(currency1 / currency0)`, plus current tick and fees), active liquidity, every word of its tick bitmap, and the net liquidity of every marked tick (a few calls per pool).
-- **Where it seeds:** for a bounded backfill, at the block before `START_BLOCK`. On a live resume, each pool at the block of its own newest archived snapshot. With nothing archived, at the finalized head.
+- **Where it seeds:** for a bounded backfill, at the block before `START_BLOCK`. On a live resume, each pool at the block of its own newest archived snapshot. With nothing archived, at the block before `START_BLOCK`, or at the block before the finalized head when `START_BLOCK` is unset. If the block before `START_BLOCK` is not finalized yet, at the finalized head. Every configured pool must already exist and be initialized at the seed block, or the recorder refuses to start. An old `START_BLOCK` needs an RPC that serves state that far back.
 - **Replay:** seeds from the latest snapshot at or before the requested start, then applies events after that snapshot's block. A pool replayed with no snapshot before its events is refused rather than drawn from nothing.
 
 ### Verification against the chain

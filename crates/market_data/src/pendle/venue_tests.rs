@@ -22,7 +22,7 @@ use crate::onchain::files::{WindowFile, publish as publish_window};
 use crate::onchain::resolve::ResolveAt;
 use crate::onchain::source::RpcLogSource;
 use crate::onchain::test_chain::{FakeChain, address as hex_addr, string as hex_str, words};
-use crate::onchain::{BlockRef, HeldMarkets, OnchainVenue};
+use crate::onchain::{BlockRef, HeldMarkets, OnchainVenue, SeedTarget};
 use crate::replay::continuation::ReplayContinuation;
 use apache_avro::Codec;
 use monte_core::InstrumentId;
@@ -1131,7 +1131,7 @@ async fn seed_and_verify_keep_router_specific_fees() {
         timestamp_ns: BLOCK_TS_S as i64 * 1_000_000_000,
     };
     let mut state = venue
-        .seed(Path::new("."), Some(&at))
+        .seed(Path::new("."), SeedTarget::At(&at))
         .await
         .unwrap()
         .unwrap()
@@ -1438,4 +1438,166 @@ async fn resolve_entries_accepts_multiple_official_factories_on_ethereum_and_enf
         format!("{err:#}").contains("not an allowed factory"),
         "{err:#}"
     );
+}
+
+#[tokio::test]
+async fn pendle_follow_on_empty_archive_honors_explicit_start_block() {
+    let pt = sample_definition(PendleTokenKind::Pt);
+    let initial = sample_state();
+    // Blocks 100..=230, one block per second; finalized head is 230, well ahead
+    // of the explicit START_BLOCK (105).
+    let mut chain = FakeChain::new(100, BLOCK_TS_S, 230);
+    populate_fake_chain(&mut chain, &initial);
+
+    let url = chain.serve();
+    let rpc = EvmRpcClient::new(url, None, 5).unwrap();
+
+    // Serve block headers from FakeChain and inject a PT swap at block 110
+    // (between explicit START_BLOCK 105 and finalized head 230).
+    struct SwapAt110(RpcLogSource);
+    impl crate::onchain::source::LogSource for SwapAt110 {
+        async fn logs(
+            &self,
+            _: &[serde_json::Value],
+            from: u64,
+            to: u64,
+        ) -> anyhow::Result<Vec<RpcLog>> {
+            if (from..=to).contains(&110) {
+                Ok(vec![
+                    RpcLog {
+                        block_number: format!("0x{:x}", 110),
+                        ..make_log(
+                            MARKET,
+                            vec![market_update_implied_rate_topic().to_owned()],
+                            hex_words(&[uint_word(47_950_000_000_000_000)]),
+                            0,
+                            0,
+                        )
+                    },
+                    RpcLog {
+                        block_number: format!("0x{:x}", 110),
+                        ..make_log(
+                            MARKET,
+                            vec![
+                                market_swap_topic().to_owned(),
+                                ROUTER_TOPIC.to_owned(),
+                                ROUTER_TOPIC.to_owned(),
+                            ],
+                            hex_words(&[
+                                int_word(25_000_000_000_000_000_000_000),
+                                int_word(-19_680_000_000_000_000_000_000),
+                                uint_word(4_000_000_000_000_000_000),
+                                uint_word(3_200_000_000_000_000_000),
+                            ]),
+                            0,
+                            1,
+                        )
+                    },
+                ])
+            } else {
+                Ok(Vec::new())
+            }
+        }
+        async fn block(&self, number: u64) -> anyhow::Result<BlockRef> {
+            self.0.block(number).await
+        }
+    }
+    let source = SwapAt110(RpcLogSource::new(rpc.clone()));
+
+    let tmp = TempDir::new("pendle_follow_start_block");
+    let settings = EngineSettings {
+        root: tmp.path(),
+        segment_ns: 60 * 1_000_000_000,
+        snapshot_ns: 60 * 1_000_000_000,
+        batch: 100,
+        codec: Codec::Null,
+        spool: None,
+        follow: true,
+        write_in_background: false,
+    };
+
+    struct NoLive;
+    impl crate::onchain::live::LiveSink for NoLive {
+        fn publish(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &crate::onchain::MarketKey,
+            _: i64,
+            _: i64,
+            _: Vec<MarketDataUpdate>,
+        ) {
+        }
+    }
+
+    let make_venue = || {
+        PendleVenue::new(
+            MONAD_CHAIN_ID,
+            vec![PendleMarket::from_definition(&pt).unwrap()],
+            vec![serde_json::to_string(&pt).unwrap()],
+            rpc.clone(),
+            true,
+        )
+    };
+
+    // Fresh follow run on an empty archive with explicit START_BLOCK=105 must
+    // seed at 104 and begin recording at 105 rather than skipping to finalized+1 (231).
+    let mut engine = Engine::open(make_venue(), &source, &settings, 105)
+        .await
+        .unwrap();
+    assert_eq!(engine.next_block(), 105);
+
+    // Record across two window boundaries (block 160 closes window 0, block 220
+    // closes window 1 which holds the snapshot taken at block 159).
+    let mut sink = NoLive;
+    engine
+        .record_to(&source, &settings, &mut sink, 225)
+        .await
+        .unwrap();
+
+    let market = PendleMarket::from_definition(&pt).unwrap();
+    let inc_root = incremental_root(tmp.path(), &market);
+    let inc_files =
+        crate::avro_files::discover_avro_files_at_or_before(&inc_root, i64::MAX).unwrap();
+    assert_eq!(inc_files.len(), 2, "expected two published windows");
+    let mut swap_blocks = Vec::new();
+    for path in &inc_files {
+        let reader = apache_avro::Reader::new(std::fs::File::open(path).unwrap()).unwrap();
+        for row in reader {
+            let stored: StoredEvent = apache_avro::from_value(&row.unwrap()).unwrap();
+            let (ev, _) = from_stored_event(&stored).unwrap();
+            if matches!(ev, PendleEvent::Swap { .. }) {
+                swap_blocks.push(stored.block_number);
+            }
+        }
+    }
+    assert_eq!(
+        swap_blocks,
+        vec![110],
+        "swap between explicit START_BLOCK and finalized head must be recorded"
+    );
+
+    // Positive control: once the archive has a published snapshot, reopening in
+    // follow mode with an earlier START_BLOCK resumes from the archive frontier
+    // instead of rewinding to START_BLOCK.
+    let resumed = Engine::open(make_venue(), &source, &settings, 105)
+        .await
+        .unwrap();
+    assert_eq!(
+        resumed.next_block(),
+        160,
+        "non-empty archive must resume from archived snapshot block + 1"
+    );
+
+    // START_BLOCK ahead of the finalized head: the block before it could still
+    // be reorganized away, so seed at the finalized head and replay from there.
+    let ahead = TempDir::new("pendle_follow_start_block_ahead");
+    let settings = EngineSettings {
+        root: ahead.path(),
+        ..settings
+    };
+    let engine = Engine::open(make_venue(), &source, &settings, 240)
+        .await
+        .unwrap();
+    assert_eq!(engine.next_block(), 231);
 }

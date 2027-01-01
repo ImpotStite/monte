@@ -18,7 +18,7 @@ use crate::onchain::resolve::ResolveAt;
 use crate::onchain::source::{STATE_LAG_DELAYS, retry_state_lag};
 use crate::onchain::{
     BlockOutput, BlockRef, DatasetSpec, Datasets, HeldMarkets, MarketKey, OnchainVenue, Seed,
-    SeedBlock, VerifyOutcome, block_is_recent_for_verify,
+    SeedBlock, SeedTarget, VerifyOutcome, block_is_recent_for_verify,
 };
 use anyhow::{Context, Result};
 use apache_avro::Schema;
@@ -449,19 +449,23 @@ impl<P: ClmmProtocol> OnchainVenue for PoolVenue<P> {
     /// backfill reads every pool at the block before its start. Resuming live
     /// recording reads each pool at its own newest archived snapshot block,
     /// and a pool with nothing archived at the oldest of them. With nothing
-    /// archived at all, recording starts at the finalized head.
-    async fn seed(&self, root: &Path, at: Option<&BlockRef>) -> Result<Option<Seed<PoolStates>>> {
-        let mut frontiers = match at {
-            Some(at) => vec![Some(at.number); self.pools.len()],
-            None => self.archived_frontiers(root)?,
+    /// archived at all, live recording seeds at the block before its configured
+    /// start (`START_BLOCK - 1`, or `finalized - 1` when `START_BLOCK` is unset),
+    /// or at the finalized head if that is earlier.
+    async fn seed(&self, root: &Path, target: SeedTarget<'_>) -> Result<Option<Seed<PoolStates>>> {
+        let mut frontiers = match target {
+            SeedTarget::At(at) => vec![Some(at.number); self.pools.len()],
+            SeedTarget::ResumeOr(_) => self.archived_frontiers(root)?,
         };
-        if frontiers.iter().all(Option::is_none) {
-            let (head, _) = self.rpc.finalized_head().await?;
+        if !frontiers.is_empty() && frontiers.iter().all(Option::is_none) {
+            let number = target.finalized_block_number(&self.rpc).await?;
             eprintln!(
-                "{}: nothing archived; starting from the pools at finalized block {head}",
-                P::VENUE
+                "{}: nothing archived; seeding pools at block {} to start from {}",
+                P::VENUE,
+                number,
+                number + 1
             );
-            frontiers = vec![Some(head); self.pools.len()];
+            frontiers = vec![Some(number); self.pools.len()];
         }
         let oldest = frontiers.iter().flatten().min().copied();
         let Some(oldest) = oldest else {

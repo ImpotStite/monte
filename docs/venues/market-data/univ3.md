@@ -72,7 +72,7 @@ Three pool events change the book:
 - Seeding reads the pool's full storage state via batched `eth_getStorageAt` (`slot0`, `liquidity`, the pool's tick bitmap — about 116 words for a 60-spacing pool — and every initialized tick):
   - Bounded backfill: at the block before `START_BLOCK`.
   - Live resume: at each pool's newest archived snapshot block.
-  - Fresh live start (nothing archived): at the finalized head.
+  - Fresh live start (nothing archived): at the block before `START_BLOCK`, or at the block before the finalized head when `START_BLOCK` is unset. If the block before `START_BLOCK` is not finalized yet, at the finalized head. Every configured pool must already exist and be initialized at the seed block, or the recorder refuses to start. An old `START_BLOCK` needs an RPC that serves state that far back.
 
 ### Verification against the chain
 

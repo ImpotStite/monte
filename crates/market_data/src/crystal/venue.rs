@@ -21,7 +21,7 @@ use crate::evm_rpc::{EvmRpcClient, RpcLog, parse_hex_u64};
 use crate::onchain::source::{STATE_LAG_DELAYS, retry_state_lag};
 use crate::onchain::{
     BlockOutput, BlockRef, DatasetSpec, Datasets, HeldMarkets, MarketKey, OnchainVenue, Seed,
-    SeedBlock, block_is_recent_for_verify,
+    SeedBlock, SeedTarget, block_is_recent_for_verify,
 };
 use anyhow::{Context, Result};
 use apache_avro::types::Value as AvroValue;
@@ -220,10 +220,14 @@ impl OnchainVenue for CrystalVenue {
     /// its own newest archived snapshot block (see
     /// [`Self::archived_frontiers`]), and a market with nothing archived at
     /// the oldest of them, where recording resumes.
-    async fn seed(&self, root: &Path, at: Option<&BlockRef>) -> Result<Option<Seed<CrystalState>>> {
-        let frontiers = match at {
-            Some(at) => vec![Some((at.number, at.hash.clone())); self.markets.len()],
-            None => self.archived_frontiers(root)?,
+    async fn seed(
+        &self,
+        root: &Path,
+        target: SeedTarget<'_>,
+    ) -> Result<Option<Seed<CrystalState>>> {
+        let frontiers = match target {
+            SeedTarget::At(at) => vec![Some((at.number, at.hash.clone())); self.markets.len()],
+            SeedTarget::ResumeOr(_) => self.archived_frontiers(root)?,
         };
         let Some((oldest, oldest_hash)) =
             frontiers.iter().flatten().min_by_key(|(n, _)| *n).cloned()

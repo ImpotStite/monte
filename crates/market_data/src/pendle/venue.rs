@@ -18,7 +18,7 @@ use crate::evm_rpc::{EvmRpcClient, RpcLog};
 use crate::onchain::source::{STATE_LAG_DELAYS, retry_state_lag};
 use crate::onchain::{
     BlockOutput, BlockRef, DatasetSpec, Datasets, HeldMarkets, MarketKey, OnchainVenue, Seed,
-    SeedBlock, VerifyOutcome, block_is_recent_for_verify,
+    SeedBlock, SeedTarget, VerifyOutcome, block_is_recent_for_verify,
 };
 use anyhow::{Context, Result};
 use apache_avro::types::Value as AvroValue;
@@ -346,27 +346,36 @@ impl OnchainVenue for PendleVenue {
         PendleStates::from_books(books, vec![false; self.pools.len()])
     }
 
-    async fn seed(&self, root: &Path, at: Option<&BlockRef>) -> Result<Option<Seed<PendleStates>>> {
-        let mut frontiers = match at {
-            Some(at) => vec![Some(at.number); self.pools.len()],
-            None => self.archived_frontiers(root)?,
+    async fn seed(
+        &self,
+        root: &Path,
+        target: SeedTarget<'_>,
+    ) -> Result<Option<Seed<PendleStates>>> {
+        // Deduplicate both block timestamps and pool state reads across paired PT/YT instruments.
+        let mut block_ts_cache: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut frontiers = match target {
+            SeedTarget::At(at) => {
+                block_ts_cache.insert(at.number, u64::try_from(at.timestamp_ns)?);
+                vec![Some(at.number); self.pools.len()]
+            }
+            SeedTarget::ResumeOr(_) => self.archived_frontiers(root)?,
         };
-        if frontiers.iter().all(Option::is_none) {
-            let (head, _) = self.rpc.finalized_head().await?;
+        if !frontiers.is_empty() && frontiers.iter().all(Option::is_none) {
+            let fallback = target.block();
+            let number = target.finalized_block_number(&self.rpc).await?;
             eprintln!(
-                "{VENUE}: nothing archived; starting from the pools at finalized block {head}"
+                "{VENUE}: nothing archived; seeding pools at block {} to start from {}",
+                number,
+                number + 1
             );
-            frontiers = vec![Some(head); self.pools.len()];
+            if number == fallback.number {
+                block_ts_cache.insert(number, u64::try_from(fallback.timestamp_ns)?);
+            }
+            frontiers = vec![Some(number); self.pools.len()];
         }
         let Some(oldest) = frontiers.iter().flatten().min().copied() else {
             return Ok(None);
         };
-
-        // Deduplicate both block timestamps and pool state reads across paired PT/YT instruments.
-        let mut block_ts_cache: BTreeMap<u64, u64> = BTreeMap::new();
-        if let Some(at) = at {
-            block_ts_cache.insert(at.number, u64::try_from(at.timestamp_ns)?);
-        }
         let mut pool_state_cache: BTreeMap<_, PendlePoolState> = BTreeMap::new();
 
         let mut books = Vec::with_capacity(self.pools.len());
