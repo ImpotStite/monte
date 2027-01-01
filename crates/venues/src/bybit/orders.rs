@@ -117,7 +117,8 @@ pub(crate) struct BybitOrders {
     initial_position: f64,
     /// Cumulative signed position delta from fills we have applied:
     /// - linear: `+qty` on Buy, `-qty` on Sell
-    /// - spot: `+(qty - base_fee)` on Buy, `-qty` on Sell (when Buy fee is in base coin)
+    /// - spot: `+(qty - base_fee)` on Buy, `-(qty + base_fee)` on Sell (`base_fee`
+    ///   is the fee charged in base coin, negative for a rebate)
     pub(super) position_delta: f64,
     /// Funding settled and not yet reported to the strategy.
     pub(super) funding: Vec<FundingPayment>,

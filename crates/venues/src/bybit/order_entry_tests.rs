@@ -1026,6 +1026,80 @@ fn spot_buy_base_fee_and_reconnect_recovery_reconciles_balance() {
 }
 
 #[test]
+fn spot_sell_rebate_in_base_coin_reconciles_after_reconnect() {
+    let server = FakeBybitServer::start(FakeBybitState::spot());
+    let (mut venue, _) = spawn_live_venue_with(server.config(), fast_limits()).unwrap();
+    venue
+        .submit(submit_req(
+            "BYBIT.BTCUSDT",
+            "s1",
+            Side::Sell,
+            80_000.0,
+            0.01,
+            TimeInForce::Gtc,
+            true,
+        ))
+        .unwrap();
+    assert!(matches!(
+        wait_events(&mut venue, 1).as_slice(),
+        [OrderEvent::Accepted { .. }]
+    ));
+
+    let (link_id, at_startup) = {
+        let mut state = server.state.lock().unwrap();
+        let link_id = state.live_orders.drain().next().unwrap().0;
+        state.spot_base_balance = "0.9900001".to_owned();
+        (link_id, state.balance_calls)
+    };
+    server.push_private(json!({
+        "topic": "execution.spot",
+        "data": [{
+            "category": "spot",
+            "symbol": "BTCUSDT",
+            "execId": "spot-exec-1",
+            "orderId": "oid-1001",
+            "orderLinkId": link_id,
+            "side": "Sell",
+            "execPrice": "80000.0",
+            "execQty": "0.01",
+            "execFee": "-0.0000001",
+            "feeRate": "-0.00001",
+            "feeCurrency": "BTC",
+            "isMaker": true,
+            "execType": "Trade",
+            "execTime": "1795000000300"
+        }]
+    }));
+    assert!(matches!(
+        wait_events(&mut venue, 1).as_slice(),
+        [OrderEvent::Filled { fee_quote, .. }] if (*fee_quote + 0.008).abs() < 1e-9
+    ));
+
+    server.push_trade(json!({ "retCode": 10019, "retMsg": "ws trade restarting" }));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.state.lock().unwrap().balance_calls == at_startup && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let resumed = (0..).take_while(|_| Instant::now() < deadline).any(|n| {
+        venue.check_health().expect("recovery should succeed");
+        let _ = venue.submit(submit_req(
+            "BYBIT.BTCUSDT",
+            &format!("after-{n}"),
+            Side::Sell,
+            80_000.0,
+            0.01,
+            TimeInForce::Gtc,
+            true,
+        ));
+        matches!(
+            wait_events(&mut venue, 1).as_slice(),
+            [OrderEvent::Accepted { .. }]
+        )
+    });
+    assert!(resumed, "recovery should succeed");
+}
+
+#[test]
 fn reconnect_recovery_accepts_a_large_spot_balance() {
     let mut state = FakeBybitState::spot();
     state.spot_base_balance = "100000000".to_owned();

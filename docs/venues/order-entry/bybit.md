@@ -66,7 +66,7 @@ Simulation reads the same limits (`recorded_size_rules`).
 - **Fills:** from private `execution.<category>`, and also `/v5/execution/list` on recovery. A fill seen in both counts once, matched by `execId`. `isMaker: true` means our order was resting (`Passive`); `false` means it took liquidity (`Aggressive`).
 - **Fees:**
   - **Linear:** `execFee` is in the settlement/quote currency (negative for maker rebates, which are paid to us) and is recorded as is (`fee_quote`).
-  - **Spot:** buy fees are charged in the base currency and sell fees in the quote currency. A fee in base is converted at the fill price (`fee_quote = execFee * execPrice`). Recovery allows for the base it took when it checks the balance.
+  - **Spot:** buy fees are charged in the base currency and sell fees in the quote currency. A maker rebate is paid the other way round: in quote on a buy, in base on a sell. A fee in base is converted at the fill price (`fee_quote = execFee * execPrice`). Recovery allows for the base it took when it checks the balance.
 - **Funding (linear):** perpetual traders regularly pay each other funding, which keeps the price near spot. Bybit reports each payment as an `execType: Funding` execution (`execFee`, positive when we pay). Monte logs it and counts it in the strategy's PnL. A payment made while disconnected is read from `/v5/execution/list` on recovery.
 - **Fees cannot be configured.** `maker_fee_bps` and `taker_fee_bps` are refused, because Bybit reports the real ones (`fills_report_fees: true`).
 

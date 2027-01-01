@@ -207,7 +207,7 @@ impl BybitOrders {
             Some(_) => return Err(ExecutionError::new("invalid Bybit execution side")),
         };
 
-        let (fee_quote, base_fee_deducted) =
+        let (fee_quote, base_fee) =
             self.compute_fee_quote(side, price, quantity, raw_fee, fee_currency, fee_rate);
 
         let stamp = Stamp::from_ms(parse_u64_field(&item["execTime"]), now);
@@ -232,8 +232,8 @@ impl BybitOrders {
         )?;
         self.record_exec_id(exec_id);
         match side {
-            Side::Buy => self.position_delta += quantity - base_fee_deducted,
-            Side::Sell => self.position_delta -= quantity,
+            Side::Buy => self.position_delta += quantity - base_fee,
+            Side::Sell => self.position_delta -= quantity + base_fee,
         }
         self.after_update(&internal_order_id);
         Ok(())
@@ -270,10 +270,9 @@ impl BybitOrders {
         match self.units.category {
             Category::Linear => (raw_fee, 0.0),
             Category::Spot => match fee_currency {
+                // Buy fees, and the rebate of a maker Sell, change the base balance.
                 Some(coin) if coin.eq_ignore_ascii_case(&self.units.base) => {
-                    // Spot Buy fees are typically deducted from the received base coin.
-                    let base_deducted = if side == Side::Buy { raw_fee } else { 0.0 };
-                    (raw_fee * price, base_deducted)
+                    (raw_fee * price, raw_fee)
                 }
                 Some(coin) if coin.eq_ignore_ascii_case(&self.units.quote) => (raw_fee, 0.0),
                 None => {
