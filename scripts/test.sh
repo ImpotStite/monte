@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the full local test suite matching CI:
-#   1. Rust workspace tests (nextest if installed, else cargo test) + doctests
+#   1. Formatting check, then Rust workspace tests (nextest if installed, else cargo test) + doctests
 #   2. Profiling feature compilation check
 #   3. Deterministic live-bot simulation_test scenarios + fixed seed sweep
 #   4. Pre-build Rust binaries once and run Python tests without target/ lock contention
@@ -17,6 +17,9 @@ fi
 
 # Make room for the build; a failure here must not stop the tests.
 python3 scripts/prune_target.py --if-below 25 || true
+
+echo "==> Rust formatting"
+cargo fmt --all -- --check
 
 echo "==> Rust workspace tests"
 if command -v cargo-nextest >/dev/null 2>&1; then
