@@ -6,8 +6,10 @@
 #   scripts/test_python.sh --build-only                       # only build the binaries
 #
 # Without the prebuilt paths, tests call `cargo` hundreds of times, and each call
-# costs about 0.2s even when nothing needs compiling. This always runs the build
-# first, so the tests never use a stale binary.
+# costs about 0.2s even when nothing needs compiling. A test that builds one
+# package alone also recompiles the crates it shares with the workspace build, and
+# blocks every other test that needs Cargo. This always runs the build first, so
+# the tests never use a stale binary.
 #
 # Tests run on every core if pytest and pytest-xdist are installed, and one at a
 # time with unittest otherwise. Set PYTHON to choose the interpreter.
@@ -57,7 +59,10 @@ cargo build --workspace --locked \
     --bin strategy_simulation \
     --bin tardis_prefetch \
     --bin candle_replay \
-    --bin recorder
+    --bin recorder \
+    --bin monte_signal_runner \
+    --bin market_data_quality \
+    --bin funding_sync
 
 if [[ "${1:-}" == "--build-only" ]]; then
     exit 0
@@ -71,6 +76,7 @@ export MONTE_STRATEGY_SIMULATION_BINARY="$TARGET_DIR/debug/strategy_simulation"
 export MONTE_TARDIS_PREFETCH_BINARY="$TARGET_DIR/debug/tardis_prefetch"
 export MONTE_CANDLE_REPLAY_BINARY="$TARGET_DIR/debug/candle_replay"
 export MONTE_RECORDER_BINARY="$TARGET_DIR/debug/recorder"
+export MONTE_SIGNAL_RUNNER_BINARY="$TARGET_DIR/debug/monte_signal_runner"
 
 echo "==> Python tests"
 if has_xdist "$PYTHON"; then

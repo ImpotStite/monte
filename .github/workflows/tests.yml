@@ -136,7 +136,9 @@ jobs:
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-        run: cargo nextest run --workspace --locked
+        # The slowest tests wait on timers and local sockets, so run more of them
+        # at once than the runner has cores.
+        run: cargo nextest run --workspace --locked -j 16
       # Run with --workspace via nextest so Cargo reuses the workspace-unified
       # test build from the step above instead of recompiling monte-venues,
       # monte-market-data, and monte-runtime under a different feature set.

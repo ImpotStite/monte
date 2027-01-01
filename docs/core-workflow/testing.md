@@ -66,7 +66,7 @@ scripts/test_python.sh
   `scripts/test_python.sh tests/test_strategy_simulation.py`.
 - CI (`.github/workflows/tests.yml`) runs both suites on every PR and on
   pushes to `main`, as parallel jobs: Rust with
-  `cargo nextest run --workspace --locked`, Python on 3.12 with
+  `cargo nextest run --workspace --locked -j 16`, Python on 3.12 with
   `scripts/test_python.sh`.
   It downloads no data: every input is checked in.
 - Rust tests that call live venue APIs or a chain are `#[ignore]`d. Run one
