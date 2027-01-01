@@ -57,6 +57,32 @@ class RepoInvariantsTests(unittest.TestCase):
             self.assertTrue(any("Midpoint" in e for e in errors))
             self.assertTrue(any("exclude_own_orders=True" in e for e in errors))
 
+    def test_catches_binaries_that_do_not_set_up_logging(self) -> None:
+        init = "fn main() {\n    monte_core::logging::init();\n}\n"
+        sources = {
+            "src/main.rs": init,
+            "src/bin/venue.rs": init.replace("init()", "init_for_venue(venue)"),
+            "src/bin/wrapper.rs": "fn main() {\n    demo::run_cli(args)\n}\n",
+            "src/bin/disabled.rs": "fn main() {\n    // demo::run_cli(args)\n}\n",
+            "src/bin/silent.rs": "fn main() {\n    // monte_core::logging::init();\n}\n",
+            "src/bin/nested/main.rs": "fn main() {}\n",
+            "src/lib.rs": "pub fn run_cli() {}\n",
+        }
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, text in sources.items():
+                path = root / "crates/demo" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            errors = inv.check_binaries_init_logging(root)
+        self.assertEqual(
+            [error.split(":")[0] for error in errors],
+            [
+                f"crates/demo/src/{name}"
+                for name in ("bin/disabled.rs", "bin/nested/main.rs", "bin/silent.rs", "lib.rs")
+            ],
+        )
+
     def _recorder_table_errors(self, *rows: str) -> list[str]:
         """Errors for a table of `rows` when the code has two live recorders."""
         with TemporaryDirectory() as tmp:

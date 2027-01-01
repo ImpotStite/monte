@@ -63,6 +63,7 @@ type Hash32 = [u8; 32];
 /// `monte_venues::kuru::definition`, and every segment carries its
 /// definition.
 pub async fn run_from_env() -> Result<()> {
+    monte_core::logging::warn_if_discarded();
     dotenv().ok();
 
     let config = Config::from_env()?;

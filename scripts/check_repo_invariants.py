@@ -14,6 +14,9 @@ enforced programmatically in CI instead of relying on memory or prompts:
   5. The recorder table in `docs/operations/recorder-setup/README.md` lists
      every recorder in `NATIVE_ID_RECORDERS`
      (`src/monte/deployment/recorded_instruments.py`) with its required fields.
+  6. Every Rust binary sets up logging with `monte_core::logging::init`, itself
+     or through the library `run_cli` it calls. Without that, `tracing` lines
+     are silently dropped.
 """
 from __future__ import annotations
 
@@ -37,6 +40,10 @@ RETIRED_RECORDERS = {"kuru_recorder"}
 SECRET_FIELD_RE = re.compile(
     r"\b(?:pub\s+)?(?:\([^)]*\)\s+)?(private_key|api_secret|secret_key|signing_key|passphrase)\s*:"
 )
+
+LOGGING_INIT_RE = re.compile(r"^\s*monte_core::logging::init(?:_for_venue)?\(", re.MULTILINE)
+# A call to a library's `run_cli`, not one in a `//` comment.
+RUN_CLI_RE = re.compile(r"^(?:(?!//).)*::run_cli\(", re.MULTILINE)
 
 
 def check_market_data_config_dir(repo: Path) -> list[str]:
@@ -250,6 +257,30 @@ def check_recorder_table(repo: Path) -> list[str]:
     return errors
 
 
+def rust_binaries(repo: Path) -> list[Path]:
+    patterns = ("src/main.rs", "src/bin/*.rs", "src/bin/*/main.rs")
+    return sorted(p for pattern in patterns for p in repo.glob(f"crates/*/{pattern}"))
+
+
+def check_binaries_init_logging(repo: Path) -> list[str]:
+    binaries = rust_binaries(repo)
+    errors = [] if binaries else ["found no Rust binaries under crates/"]
+    for path in binaries:
+        text = path.read_text(encoding="utf-8")
+        if not LOGGING_INIT_RE.search(text) and not RUN_CLI_RE.search(text):
+            errors.append(
+                f"{path.relative_to(repo)}: call `monte_core::logging::init()` first in `main`, "
+                "or its `tracing` lines are dropped"
+            )
+    for path in sorted(repo.glob("crates/*/src/**/*.rs")):
+        text = path.read_text(encoding="utf-8")
+        if "pub fn run_cli(" in text and not LOGGING_INIT_RE.search(text):
+            errors.append(
+                f"{path.relative_to(repo)}: `run_cli` must call `monte_core::logging::init()`"
+            )
+    return errors
+
+
 def run_all(repo: Path = REPO) -> list[str]:
     errors: list[str] = []
     errors.extend(check_market_data_config_dir(repo))
@@ -257,6 +288,7 @@ def run_all(repo: Path = REPO) -> list[str]:
     errors.extend(check_debug_secret_structs(repo))
     errors.extend(check_markout_microprice(repo))
     errors.extend(check_recorder_table(repo))
+    errors.extend(check_binaries_init_logging(repo))
     return errors
 
 

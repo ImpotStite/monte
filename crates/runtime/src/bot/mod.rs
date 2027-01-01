@@ -122,6 +122,7 @@ fn shutdown_requested() -> bool {
 /// `registry.validation_registry()`, so any custom signal types registered on
 /// `registry` are accepted alongside the built-in signals.
 pub fn run_cli(args: impl IntoIterator<Item = String>, registry: &SignalRegistry) -> ExitCode {
+    monte_core::logging::init();
     print_cli_result(run_with_registry(args, registry, None))
 }
 
@@ -132,6 +133,7 @@ pub fn run_cli_with_extension(
     registry: &SignalRegistry,
     extension: ExtensionBuildInfo<'_>,
 ) -> ExitCode {
+    monte_core::logging::init();
     print_cli_result(run_with_registry(args, registry, Some(extension)))
 }
 

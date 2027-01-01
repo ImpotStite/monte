@@ -37,6 +37,7 @@ ryu.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tikv-jemallocator.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true

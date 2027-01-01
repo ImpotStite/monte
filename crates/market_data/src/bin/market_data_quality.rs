@@ -65,6 +65,7 @@ impl Run {
 }
 
 fn main() -> Result<()> {
+    monte_core::logging::init();
     let q: Request = serde_json::from_reader(std::io::stdin())?;
     // Only a completed scanner can report a replay failure. Process
     // failures (including panics and signals) must abort staging.

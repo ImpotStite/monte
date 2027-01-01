@@ -89,6 +89,7 @@ fn parse_snapshot_schema() -> Result<&'static AvroSchema> {
 }
 
 pub async fn run_from_env() -> Result<()> {
+    monte_core::logging::warn_if_discarded();
     dotenv().ok();
 
     let config = Config::from_env()?;

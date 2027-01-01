@@ -17,6 +17,7 @@ use state::SharedState;
 use std::{env, thread};
 
 fn main() -> Result<()> {
+    monte_core::logging::init();
     let config = ViewerConfig::from_env_and_args(env::args().skip(1))?;
     if config.show_help {
         println!("{}", usage());

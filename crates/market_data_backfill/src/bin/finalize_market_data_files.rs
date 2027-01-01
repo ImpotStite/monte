@@ -13,6 +13,7 @@ use std::{
 };
 
 fn main() -> Result<()> {
+    monte_core::logging::init();
     dotenv().ok();
     let args = Args::parse(env::args().skip(1))?;
     if args.apply && matches!(args.mode, Mode::StopFromLastRecord) {

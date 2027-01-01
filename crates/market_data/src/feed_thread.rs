@@ -71,6 +71,7 @@ pub fn run<F>(recorder: F) -> Result<()>
 where
     F: Future<Output = Result<()>>,
 {
+    monte_core::logging::warn_if_discarded();
     let settings = FeedThreadSettings::from_env()?;
     if let Some(cpu) = settings.pin_cpu {
         pin_feed_thread(cpu).with_context(|| format!("{PIN_CPU_ENV}={cpu}"))?;

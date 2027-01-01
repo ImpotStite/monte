@@ -17,6 +17,7 @@ const RPC_TIMEOUT_SECS: u64 = 30;
 /// RPC must serve state at past blocks: pools are seeded and checked by
 /// reading their state at a block.
 pub(crate) async fn run_pools<P: ClmmProtocol>() -> Result<()> {
+    monte_core::logging::warn_if_discarded();
     dotenvy::dotenv().ok();
     let entries = load_recorded::<P::Entry>()?;
     let chain_id = listed_chain(

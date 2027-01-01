@@ -16,6 +16,7 @@ const RPC_TIMEOUT_SECS: u64 = 30;
 /// Recording Crystal through the shared on-chain engine: a bounded backfill with
 /// `END_BLOCK`, or finalized-block follow mode with `FOLLOW=true`.
 pub async fn run_from_env() -> Result<()> {
+    monte_core::logging::warn_if_discarded();
     dotenvy::dotenv().ok();
     let rpc = EvmRpcClient::new(
         env::var("CRYSTAL_RPC_HTTP_URL")

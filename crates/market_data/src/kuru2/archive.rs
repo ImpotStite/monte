@@ -106,6 +106,7 @@ async fn chain_id(rpc: &EvmRpcClient) -> Result<u64> {
 /// per-order book to read, so its first run must start at or before the
 /// markets' deployment (`START_BLOCK`), where an empty book is the truth.
 pub async fn run_from_env() -> Result<()> {
+    monte_core::logging::warn_if_discarded();
     dotenvy::dotenv().ok();
     let rpc = EvmRpcClient::new(
         env::var("KURU2_RPC_HTTP_URL")

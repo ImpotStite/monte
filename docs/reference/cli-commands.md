@@ -48,6 +48,7 @@ These variables change how the commands below behave. Most local work needs only
 | `MONTE_SIGNAL_MODULES` | `monte.signals.serde` | Comma-separated Python modules to import, so that your own Signal classes can be loaded from JSON. |
 | `MARKET_DATA_ROOT` | replay, signal sampling, viewer, stats | Directory holding recorded market data. |
 | `SIGNAL_SAMPLING_ROOT` | `SignalSamplingSpec(name=...)` | Where named sampling runs are written when `output_path` is left out. |
+| `MONTE_LOG_FORMAT` | every Rust binary | `json` writes log lines on stderr as JSON instead of text. Most lines are still text either way; see [Log Format](../operations/recorder-setup/README.md#log-format). |
 | `MONTE_PROFILE=1` | profiling builds | Prints where time was spent. The binary must be built with the `profiling` feature. |
 | `MONTE_CONTROL_REPO` | deployment helpers, research scripts | Your clone of the control repo, the private repo with each server's configs; see [Control Hosts](../operations/host-roles.md#control-hosts). |
 | `MONTE_RESEARCH_TARGET_HOST_CONFIG`, `MONTE_RESEARCH_SERVICES_CONFIG` | research scripts and examples | Which host to run research jobs on: its host config and services config, as paths in the control repo; see [Host Roles](../operations/host-roles.md#on-a-research-host-from-a-control-host). |

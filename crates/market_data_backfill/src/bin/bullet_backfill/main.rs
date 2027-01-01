@@ -96,6 +96,7 @@ fn default_cache_dir(market_data_root: &Path) -> PathBuf {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    monte_core::logging::init();
     dotenvy::dotenv().ok();
 
     let instruments_path = env_non_empty("MARKET_DATA_RECORDED_INSTRUMENTS")

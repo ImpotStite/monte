@@ -32,6 +32,7 @@ Related docs:
 - [Direct Socket](#direct-socket)
   - [Direct Ring Size](#direct-ring-size)
   - [Direct Waker](#direct-waker)
+- [Log Format](#log-format)
 - [Supervision Checklist](#supervision-checklist)
 - [Replay Readiness](#replay-readiness)
 
@@ -61,6 +62,7 @@ Related docs:
 | `RUN_SECONDS` | No | *(forever)* | Bounds a smoke test; omit for persistent recording. |
 | `INITIAL_LOOKBACK_SECONDS` | No | `5` | Initial lookback window on startup where supported. |
 | `MARKET_DATA_CONFIG_REFRESH_SECONDS` | No | `60` | Poll interval for hot-reloading `MARKET_DATA_RECORDED_INSTRUMENTS` (`0` disables). |
+| `MONTE_LOG_FORMAT` | No | `text` | `json` writes log lines as JSON, for log search and alerts. See [Log Format](#log-format). |
 | `WS_RECONNECT_LIMIT` | No | `10` | Reconnects in a row, none to a healthy connection, before a recorder that [reconnects in process](#reconnects) exits (`0` exits on the first lost connection). |
 
 ### Config refresh
@@ -423,6 +425,42 @@ Give it an [isolated core](../host-tuning.md#cpu-isolation) at the top level of
 - **By hand:** run `direct_waker` with `MARKET_DATA_DIRECT_WAKER` set to a socket
   path, and set the same variable on each recorder. `DIRECT_WAKER_CPU` picks its
   core.
+
+## Log Format
+
+Recorders log to stderr as plain text: a message, sometimes followed by fields
+such as `symbol="BTC-USDT"`. To search logs or alert on them by field,
+set `MONTE_LOG_FORMAT=json` in the recorder's environment. A line logged through
+[`tracing`](https://docs.rs/tracing), Rust's structured logging library, then
+becomes one JSON object:
+
+```json
+{"level":"INFO","message":"recorder okx git_commit=0123456789ab exe=/opt/monte/recorder","target":"recorder","timestamp":"2027-01-01T00:00:00.000000Z","venue":"okx"}
+```
+
+- **Every JSON line** has `timestamp`, `level` and `target`, the code module that
+  logged it, and nearly all have `message`. A recorder's lines also have `venue`,
+  the name it was started with. Some lines add fields of their own.
+- **Most lines are still plain text**, even with `json`. So far only the startup
+  line, the error a recorder exits with, and warnings from some libraries it uses
+  go through `tracing`; the rest are being moved over. Until then, a log reader
+  must accept both.
+- **Set it in the process environment.** A value in a `.env` file is read too
+  late to apply. An unknown value logs a warning and uses `text`.
+
+Every other Monte binary reads the same setting.
+
+If you run a recorder from your own Rust program, call
+`monte_core::logging::init_for_venue("okx")` first, or install your own `tracing`
+subscriber, the part that receives log lines. With neither, lines logged through
+`tracing` are lost, and the recorder warns about that on stderr as it starts:
+
+```rust
+fn main() -> anyhow::Result<()> {
+    monte_core::logging::init_for_venue("okx");
+    monte_market_data::feed_thread::run(monte_market_data::okx::run_from_env())
+}
+```
 
 ## Supervision Checklist
 

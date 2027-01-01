@@ -14,6 +14,7 @@ use replay::FeedReplay;
 use std::env;
 
 fn main() -> Result<()> {
+    monte_core::logging::init();
     dotenvy::dotenv().ok();
     let args = Args::parse(env::args().skip(1))?;
     FeedReplay::new(args)?.run()

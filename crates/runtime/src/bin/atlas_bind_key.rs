@@ -39,6 +39,7 @@ const USAGE: &str = "usage: atlas_bind_key typed-data|envelope --owner ADDRESS -
 const MAX_EXPIRY_S: u64 = 14 * 24 * 60 * 60;
 
 fn main() -> ExitCode {
+    monte_core::logging::init();
     match run(env::args().skip(1).collect()) {
         Ok(output) => {
             println!("{output}");

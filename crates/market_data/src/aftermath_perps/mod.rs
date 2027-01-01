@@ -47,6 +47,7 @@ pub const DATA_DIR_NAME: &str = "afperps";
 /// executed-finality streaming API (`AftermathExecutedFeed`); defaults to
 /// finalized Sui gRPC v2 checkpoints (`SUI_FEED_MODE=finalized`).
 pub async fn run_from_env() -> Result<()> {
+    monte_core::logging::warn_if_discarded();
     dotenv().ok();
 
     let run_config = RunConfig::from_env()?;

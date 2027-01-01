@@ -6,6 +6,7 @@
 use anyhow::{Result, bail};
 use monte_market_data as md;
 use std::future::Future;
+use std::process::ExitCode;
 
 /// Defines `VENUES` and `record` from one list of venues.
 macro_rules! venues {
@@ -88,21 +89,30 @@ fn usage() -> String {
     format!("usage: recorder <venue>\nvenues: {}", VENUES.join(" "))
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [venue] = args.as_slice() else {
         bail!("{}", usage());
     };
     if matches!(venue.as_str(), "--help" | "-h") {
         println!("{}", usage());
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
-    eprintln!(
+    monte_core::logging::init_for_venue(venue);
+    tracing::info!(
         "{}",
         monte_core::build_info::startup_line(
             &format!("recorder {venue}"),
             env!("MONTE_GIT_COMMIT")
         )
     );
-    record(venue)
+    Ok(match record(venue) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            // What returning it would print, but as a log line, so that a JSON
+            // log shows why the recorder stopped.
+            tracing::error!("Error: {error:?}");
+            ExitCode::FAILURE
+        }
+    })
 }

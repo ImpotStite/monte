@@ -36,6 +36,7 @@ const RESULT_COLUMNS: &str =
 
 /// Run candle replay with the same registry for validation and evaluation.
 pub fn run_cli(args: impl IntoIterator<Item = OsString>, registry: &SignalRegistry) -> Result<()> {
+    monte_core::logging::init();
     let mut args = args.into_iter();
     let path = args.next().context("expected a candle file")?;
     if let Some(extra) = args.next() {

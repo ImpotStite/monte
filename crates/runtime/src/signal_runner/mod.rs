@@ -70,6 +70,7 @@ fn shutdown_requested() -> bool {
 /// custom signal types registered on `registry` are accepted alongside the
 /// built-in signals.
 pub fn run_cli(args: impl IntoIterator<Item = String>, registry: &SignalRegistry) -> ExitCode {
+    monte_core::logging::init();
     print_cli_result(run_with_registry(args, registry, None))
 }
 
@@ -80,6 +81,7 @@ pub fn run_cli_with_extension(
     registry: &SignalRegistry,
     extension: ExtensionBuildInfo<'_>,
 ) -> ExitCode {
+    monte_core::logging::init();
     print_cli_result(run_with_registry(args, registry, Some(extension)))
 }
 
@@ -229,7 +231,7 @@ fn run_live(
     install_shutdown_signal_handlers();
     let startup_line =
         startup_line_with_extension("monte_signal_runner", env!("MONTE_GIT_COMMIT"), extension);
-    eprintln!("{startup_line}");
+    tracing::info!("{startup_line}");
     eprintln!(
         "signal runner group={} outputs={} connecting to {} subscribed to {}",
         config.group,

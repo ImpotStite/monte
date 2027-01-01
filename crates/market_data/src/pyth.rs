@@ -180,6 +180,7 @@ pub(crate) fn refuse_to_mix_archives(
 }
 
 pub async fn run_from_env() -> Result<()> {
+    monte_core::logging::warn_if_discarded();
     dotenv().ok();
     let config = Config::from_env().await?;
     crate::archive_lock::claim(&config.data_dir)?;

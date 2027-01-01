@@ -53,10 +53,11 @@ fn run_cli_inner(
     registry: &SignalRegistry,
     extension: Option<ExtensionBuildInfo<'_>>,
 ) -> Result<()> {
+    monte_core::logging::init();
     dotenvy::dotenv().ok();
 
     let args = Args::parse(args.into_iter())?;
-    eprintln!(
+    tracing::info!(
         "{}",
         startup_line_with_extension("signal_sampling", env!("MONTE_GIT_COMMIT"), extension)
     );

@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+monte-core.workspace = true
 monte-market-data.workspace = true
 monte-venues.workspace = true
 anyhow.workspace = true
@@ -22,7 +23,6 @@ sha2.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [dev-dependencies]
-monte-core.workspace = true
 monte-feed.workspace = true
 
 [lints]

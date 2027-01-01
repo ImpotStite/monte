@@ -111,6 +111,7 @@ async fn fetch_aster_exchange_info() -> Result<Vec<u8>> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    monte_core::logging::init();
     dotenvy::dotenv().ok();
     require_segment_spool()?;
 

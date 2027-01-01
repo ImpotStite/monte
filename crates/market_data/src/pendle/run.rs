@@ -215,6 +215,7 @@ pub(crate) async fn resolve_entries(
 
 /// Record the Pendle AMM markets listed in `MARKET_DATA_RECORDED_INSTRUMENTS`.
 pub(crate) async fn run_from_env() -> Result<()> {
+    monte_core::logging::warn_if_discarded();
     dotenvy::dotenv().ok();
     let entries = load_recorded::<RecordedMarket>()?;
     let chain_id = listed_chain(

@@ -22,6 +22,7 @@ const OWNER_ADDRESS: &str = "KURU2_OWNER_ADDRESS";
 const USAGE: &str = "usage: kuru2_onboard --secrets-env PATH [--submit --expiry-days DAYS]";
 
 fn main() -> ExitCode {
+    monte_core::logging::init();
     match run(env::args().skip(1).collect()) {
         Ok(message) => {
             println!("{message}");

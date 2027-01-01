@@ -14,6 +14,7 @@ struct Request {
 }
 
 fn main() -> Result<()> {
+    monte_core::logging::init();
     let request: Request = serde_json::from_reader(std::io::stdin().lock())?;
     let coverage = tardis_prefetch_coverage(
         &request.root,
