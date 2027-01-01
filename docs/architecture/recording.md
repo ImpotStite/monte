@@ -222,8 +222,8 @@ depends on whether the connections feed the same book.
 Track each connection independently. Traffic on a healthy socket must never
 mask a stalled one. Extended reads three streams per market, and runs a separate
 reconnect loop for each market in one process, so losing a stream interrupts only
-that market. PENDLELOB still manages multiple sockets in one process that exits
-when any of them fails, which interrupts all of its markets.
+that market. PENDLELOB also opens one socket per market in one process, and
+replaces only the one it loses.
 
 ## The Live Stream
 

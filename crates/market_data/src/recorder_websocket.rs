@@ -464,11 +464,11 @@ impl Handled {
 /// opened: nothing else counts (pings, acknowledgements, the close that loses it).
 pub(crate) struct ConnectionHealth {
     opened: Instant,
-    healthy: bool,
+    pub(crate) healthy: bool,
 }
 
 impl ConnectionHealth {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             opened: Instant::now(),
             healthy: false,
@@ -497,13 +497,13 @@ impl ConnectionHealth {
 }
 
 /// How many reconnects in a row a recorder has made, and may make.
-struct Reconnects {
-    limit: u32,
+pub(crate) struct Reconnects {
+    pub(crate) limit: u32,
     in_a_row: u32,
 }
 
 impl Reconnects {
-    fn from_env() -> anyhow::Result<Self> {
+    pub(crate) fn from_env() -> anyhow::Result<Self> {
         use anyhow::Context;
         let limit = match std::env::var(RECONNECT_LIMIT_ENV) {
             Ok(value) => value
@@ -519,12 +519,24 @@ impl Reconnects {
     /// The wait before reconnecting after `error` ended a connection (or a
     /// reconnect), `healthy` or not, or the error to stop with.
     fn next_delay(&mut self, error: anyhow::Error, healthy: bool) -> anyhow::Result<Duration> {
+        self.next_delay_while(error, healthy, false)
+    }
+
+    /// [`Self::next_delay`], going past the limit while `others_record`: a
+    /// recorder of independent connections gives up on one only once stopping
+    /// costs nothing else.
+    pub(crate) fn next_delay_while(
+        &mut self,
+        error: anyhow::Error,
+        healthy: bool,
+        others_record: bool,
+    ) -> anyhow::Result<Duration> {
         self.in_a_row = if healthy { 0 } else { self.in_a_row };
         let limit = self.limit;
         if !is_lost(&error) || limit == 0 {
             return Err(error);
         }
-        if self.in_a_row >= limit {
+        if self.in_a_row >= limit && !others_record {
             return Err(error.context(format!("gave up after {limit} reconnects in a row")));
         }
         let step = (self.in_a_row as usize).min(RECONNECT_DELAYS_MS.len() - 1);
@@ -533,7 +545,7 @@ impl Reconnects {
         if error.chain().any(|cause| cause.is::<RateLimited>()) {
             delay = delay.max(RATE_LIMIT_DELAY);
         }
-        self.in_a_row += 1;
+        self.in_a_row = self.in_a_row.saturating_add(1);
         let in_a_row = self.in_a_row;
         eprintln!("{error:#}; reconnecting in {delay:?} ({in_a_row}/{limit})");
         Ok(delay)

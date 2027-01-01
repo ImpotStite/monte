@@ -4,11 +4,12 @@
 //! the payload, so the recorder opens one dedicated Socket.IO connection per
 //! unique `(chain_id, market_address, precision_decimal)` room (shared by
 //! paired `PT` and `YT` instruments). Every connection is polled in one event
-//! loop via [`AnyConnection`]; as soon as any connection closes, errors, or
-//! stalls past its silence deadline, the recorder exits with an error so the
-//! service manager restarts it and the gap shows in the segment filenames.
+//! loop via [`AnyConnection`]. One that closes, errors, or stalls past its
+//! silence deadline is replaced alone: no other room shares its book.
 
-use crate::recorder_websocket::{ReceiveClock, RecorderWebSocket, connect_websocket};
+use crate::recorder_websocket::{
+    ConnectionHealth, ConnectionLost, ReceiveClock, RecorderWebSocket, connect_websocket,
+};
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, Stream};
 use monte_venues::pendle_lob::VENUE;
@@ -56,6 +57,8 @@ pub(super) enum HandshakeState {
 
 /// One dedicated Socket.IO connection subscribed to one Pendle market room.
 pub(super) struct MarketConnection {
+    /// Its index in `App::rooms`.
+    pub(super) room_idx: usize,
     pub(super) label: String,
     pub(super) room: String,
     pub(super) targets: Vec<usize>,
@@ -67,6 +70,9 @@ pub(super) struct MarketConnection {
     /// `PENDLE_LOB_SILENCE_SECONDS`, the cap on the read deadline.
     pub(super) max_silence: Duration,
     pub(super) silence_limit: Duration,
+    pub(super) health: ConnectionHealth,
+    /// It has delivered a book.
+    pub(super) has_book: bool,
 }
 
 impl MarketConnection {
@@ -86,6 +92,7 @@ impl MarketConnection {
 /// Open one Engine.IO v4 WebSocket connection for `room`.
 pub(super) async fn connect(
     ws_url: &str,
+    room_idx: usize,
     label: String,
     room: String,
     targets: Vec<usize>,
@@ -99,10 +106,11 @@ pub(super) async fn connect(
         .insert("Origin", HeaderValue::from_static(PENDLE_ORIGIN));
     let (ws, clock) = tokio::time::timeout(HANDSHAKE_TIMEOUT, connect_websocket(request))
         .await
-        .with_context(|| format!("{VENUE} ({label}) websocket connection timed out"))?
+        .map_err(|_| ConnectionLost(format!("{VENUE} ({label}) websocket connection timed out")))?
         .with_context(|| format!("failed to connect {VENUE} websocket {ws_url} ({label})"))?;
     let now = Instant::now();
     Ok(MarketConnection {
+        room_idx,
         label,
         room,
         targets,
@@ -113,6 +121,8 @@ pub(super) async fn connect(
         last_inbound: now,
         max_silence,
         silence_limit: max_silence,
+        health: ConnectionHealth::new(),
+        has_book: false,
     })
 }
 

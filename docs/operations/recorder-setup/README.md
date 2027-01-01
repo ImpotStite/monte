@@ -111,6 +111,8 @@ reset, or silent past the recorder's limit) in process:
   only if, 30 s after opening, the full book still carried market data and the
   other two still received something, if only a ping: a quiet market can go that
   long without a trade. If any one market gives up, the recorder exits.
+  PENDLELOB reads each market over one connection and replaces it alone too, but
+  gives up on a market only when no other market has a book.
 
 ### Compression level
 

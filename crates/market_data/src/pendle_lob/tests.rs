@@ -4,7 +4,7 @@ use crate::pendle::run::RecordedKind;
 use crate::recorder_common::now_timestamp_ns;
 use crate::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
 use crate::test_env::{
-    capturing_nats, run_until_done, segment_definition, segment_files, serve_json,
+    capturing_nats, reconnect_books, run_until_done, segment_definition, segment_files, serve_json,
     with_recorder_env,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -585,6 +585,157 @@ fn a_stalled_upgrade_does_not_block_another_subscription() {
                 .expect("first room must finish subscribing");
         },
     );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Session {
+    /// A book every 200 ms.
+    Steady,
+    /// One book, then a close.
+    Closes,
+    /// One book, then only heartbeats.
+    Stalls,
+    /// A close before any book.
+    Empty,
+}
+
+/// Serves each market's sessions in turn, the last one repeating.
+async fn serve_sessions(markets: Vec<(&'static str, Vec<Session>)>) -> String {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let markets: HashMap<String, (Vec<Session>, AtomicUsize)> = markets
+        .into_iter()
+        .map(|(market, plan)| (socket_room(143, market, 3), (plan, AtomicUsize::new(0))))
+        .collect();
+    let markets = Arc::new(markets);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let markets = Arc::clone(&markets);
+            tokio::spawn(async move {
+                let (mut socket, room) = accept_room(stream).await;
+                let (plan, next) = &markets[&room];
+                let session = plan[next.fetch_add(1, Ordering::SeqCst).min(plan.len() - 1)];
+                let book = || {
+                    let frame = susde_frame("995000000000000000000", "1988000000000000000000");
+                    Message::Text(frame.into())
+                };
+                if !matches!(session, Session::Empty) {
+                    let _ = socket.send(book()).await;
+                }
+                if matches!(session, Session::Closes | Session::Empty) {
+                    let _ = socket.send(Message::Close(None)).await;
+                    return;
+                }
+                loop {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    let frame = match session {
+                        Session::Steady => book(),
+                        _ => Message::Text("2".into()),
+                    };
+                    if socket.send(frame).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    url
+}
+
+/// Record `markets` for three seconds under `WS_RECONNECT_LIMIT=2`, and return
+/// how the run ended and each market's archived books.
+fn record_sessions(
+    name: &str,
+    markets: Vec<(&'static str, Vec<Session>)>,
+) -> (anyhow::Result<()>, Vec<Vec<String>>) {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let rest = runtime.block_on(serve_json(|target, _| {
+        if target.ends_with(USDAT_MARKET) {
+            (200, usdat_api_json())
+        } else {
+            (200, susde_api_json())
+        }
+    }));
+    let entries: Vec<_> = markets
+        .iter()
+        .map(|(market, _)| json!({"chain_id": 143, "market_address": market, "kind": "pt"}))
+        .collect();
+    let names: Vec<_> = markets.iter().map(|(market, _)| *market).collect();
+    let ws = runtime.block_on(serve_sessions(markets));
+    let mut outcome = None;
+    with_recorder_env(
+        name,
+        &entries,
+        &[
+            ("PENDLE_LOB_REST_URL", Some(&rest)),
+            ("PENDLE_LOB_WS_URL", Some(&ws)),
+            ("PENDLE_LOB_ENABLE_FILLS", Some("false")),
+            ("PENDLE_LOB_SILENCE_SECONDS", Some("1")),
+            ("WS_RECONNECT_LIMIT", Some("2")),
+            ("RUN_SECONDS", Some("3")),
+        ],
+        |root| {
+            let result = run_until_done(&runtime, run_from_env);
+            let events = root.join("market_data/pendlelob/events");
+            let books = names.iter().map(|market| {
+                let dir = events.join(format!("143_{market}_pt"));
+                if segment_files(&dir).is_empty() {
+                    Vec::new()
+                } else {
+                    reconnect_books(&dir)
+                }
+            });
+            outcome = Some((result, books.collect()));
+        },
+    );
+    outcome.unwrap()
+}
+
+/// Only the lost market's book is emptied, and its next connection seeds it.
+#[test]
+fn a_lost_connection_is_replaced_without_touching_other_markets() {
+    use Session::*;
+    for lost in [Closes, Stalls] {
+        let (result, books) = record_sessions(
+            "pendle_lob_lost",
+            vec![
+                (SUSDE_MARKET, vec![Steady]),
+                (USDAT_MARKET, vec![lost, Steady]),
+            ],
+        );
+        result.unwrap_or_else(|error| panic!("{lost:?}: {error:#}"));
+        assert!(books[0].len() > 8, "{lost:?}: {books:?}");
+        assert!(!books[0].contains(&"Snapshot []".to_owned()), "{books:?}");
+        assert_ne!(books[1][0], "Snapshot []");
+        assert_eq!(books[1][1], "Snapshot []", "{lost:?}: {books:?}");
+        assert!(books[1].len() > 4, "{lost:?}: {books:?}");
+        assert!(!books[1][2..].contains(&"Snapshot []".to_owned()));
+    }
+}
+
+/// A market that never recovers is retried past the limit while another one
+/// records. Once none does, the recorder gives up.
+#[test]
+fn a_dead_market_stops_the_recorder_only_when_no_other_records() {
+    use Session::*;
+    let (result, books) = record_sessions(
+        "pendle_lob_dead",
+        vec![
+            (SUSDE_MARKET, vec![Steady]),
+            (USDAT_MARKET, vec![Closes, Empty]),
+        ],
+    );
+    result.unwrap();
+    assert!(books[0].len() > 8, "{books:?}");
+    // One marker for the loss, none for the attempts that never had a book.
+    assert_eq!(books[1].len(), 2, "{books:?}");
+
+    let (result, books) =
+        record_sessions("pendle_lob_last", vec![(USDAT_MARKET, vec![Closes, Empty])]);
+    let error = result.unwrap_err();
+    assert!(error.to_string().contains("gave up after 2"), "{error:#}");
+    assert_eq!(books[0].len(), 2, "{books:?}");
 }
 
 /// Pendle sends no book after maturity. One quiet matured market must not stop
