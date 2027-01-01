@@ -44,7 +44,10 @@ fn whole_unit_price(maker: Side, price: f64, quantity: f64, units_per_token: f64
     };
     // The contract refuses only a fill that moves zero units. Rounding can make
     // a small PT purchase settle at exactly 1.0, which it accepts.
-    (settled > 0.0 && settled <= quantity).then_some(settled / quantity)
+    // `quantity` can be float noise below a whole number of units.
+    let units = quantity * units_per_token;
+    (settled > 0.0 && settled * units_per_token <= units + slack(units))
+        .then_some((settled / quantity).min(1.0))
 }
 
 /// `fee` in whole token units.

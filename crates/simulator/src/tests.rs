@@ -6772,6 +6772,58 @@ fn pendle_lob_rejects_subunit_six_decimal_fills_on_pt_and_yt() {
     assert_eq!(filled_18, 1e-7);
 }
 
+/// `0.015 - 0.01` is just under 0.005 in `f64`. The remainder must still sell
+/// its 5,000 units to the second bid, which rounding makes it do at par.
+#[test]
+fn pendle_lob_fills_a_remainder_with_float_noise_at_par() {
+    let inst = "PENDLELOB.143.PT_USDAT_14JAN2027_88C5D8";
+    let t = 1_799_800_000_000_000_000;
+    let config = OrderBookExchangeSimulatorConfig::new(0, 0).with_pendle_lob_pt_decimals(6);
+    let mut sim = OrderBookExchangeSimulator::new(inst, config);
+    sim.on_book_snapshot(&BookSnapshot {
+        instrument: InstrumentId::from(inst),
+        timestamp: t,
+        bids: vec![
+            monte_core::BookLevel::new(0.99992, 0.01).into(),
+            monte_core::BookLevel::new(0.9999, 0.005).into(),
+        ],
+        asks: vec![monte_core::BookLevel::new(0.99995, 100.0).into()],
+        curves: None,
+    });
+    sim.submit(SubmitOrderRequest {
+        timestamp: t,
+        internal_order_id: InternalOrderId::from("sell"),
+        actor_id: ActorId::from("Aggressor:a"),
+        instrument: InstrumentId::from(inst),
+        side: Side::Sell,
+        order_type: OrderType::Ioc,
+        time_in_force: TimeInForce::Ioc,
+        price: 0.9999,
+        quantity: 0.015,
+        post_only: false,
+        reference_price: None,
+    })
+    .unwrap();
+    sim.advance_to(t);
+    let events = sim.poll_order_events();
+    let fills: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            OrderEvent::Filled {
+                price, quantity, ..
+            } => Some((*price, *quantity)),
+            _ => None,
+        })
+        .collect();
+    let [(_, first), (price, second)] = fills[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(first, 0.01);
+    assert!(second < 0.005, "the remainder must carry float noise");
+    assert!((first + second - 0.015).abs() < 1e-12);
+    assert_eq!(price, 1.0);
+}
+
 #[test]
 fn pendle_lob_uses_configured_pt_decimals_over_displayed_quantities() {
     let t = 1_798_128_840_000_000_000;
