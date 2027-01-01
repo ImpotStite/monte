@@ -55,6 +55,7 @@ reports:
 | -20001 | Too many requests | `RateLimited` |
 | -10006, -10007, -10008, -10009, -20015, -11018, -11030, -11031, -11049, -11195, 227 | Nothing was submitted | `NotSent` |
 | 32, 33, 34, 38, 45, 46, 47, 49, 50, -32602, -10013, -10015, -10022 | Malformed or impossible order; -10022 is a closed market | `InvalidOrder` |
+| -10023 | The market is taking only post-only orders for now | `PostOnlyMode` |
 | Any other code ATLAS documents as a refusal, including margin and nonce refusals | Refused | `VenueError` |
 
 Any other code leaves the outcome unknown, so it starts

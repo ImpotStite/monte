@@ -183,15 +183,15 @@ fn known_refusal(code: i64) -> bool {
         code,
         // Refused: fix and re-sign with the same nonce.
         -32602 | -20009 | -10003 | 1 | 18 | 24 | 28 | 30 | 32 | 33 | 34 | 38 | 40 | 42 | 43
-            | 44 | 45 | 46 | 47 | 49 | 50 | 55 | 59 | 60 | 61 | 62 | 176 | 203 | 218 | 219
-            | 246 | 288 | 318 | 326 | 328 | 329
+            | 44 | 45 | 46 | 47 | 49 | 50 | 53 | 54 | 55 | 59 | 60 | 61 | 62 | 69 | 176 | 203
+            | 218 | 219 | 246 | 288 | 318 | 326 | 328 | 329
             // Nonce: malformed, stale, too old, too far ahead, not next.
             | 20 | 21 | 22 | 23 | 290
             // Not submitted: retry after a wait.
             | -10006 | -10007 | -10008 | -10009 | -20001 | -20015 | 65 | -11018 | -11030
             | -11031 | -11049 | -11195 | 227
-            // Market closed.
-            | -10022
+            // Market closed, or taking only post-only orders.
+            | -10022 | -10023
             // Gateway: unsupported, disabled, duplicate id, handshake.
             | -10013 | -10015 | -10017 | -10018 | -10019
     )
@@ -206,6 +206,7 @@ pub(crate) fn reject_reason(code: i64, message: &str) -> RejectReason {
         40 | 55 | 176 => RejectReason::InvalidPrice(text),
         42 | 43 => RejectReason::InvalidSize(text),
         59 => RejectReason::PostOnlyWouldCross(text),
+        -10023 => RejectReason::PostOnlyMode(text),
         65 => RejectReason::NoFreeSlot(text),
         -20001 => RejectReason::RateLimited(text),
         // Refused before it reached the book, nothing applied: wait.
