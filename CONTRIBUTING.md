@@ -61,6 +61,8 @@ scripts/test_rust.sh
 scripts/test_python.sh
 ```
 
+The Rust script is much faster with [cargo-nextest](https://nexte.st), which CI also uses. Install it once with `cargo install cargo-nextest --locked`.
+
 Why both? The Python signal sampling and strategy simulation tests compile and run the Rust `recorder` and `signal_sampling` binaries, so a Rust-only change can break Python fixture tests.
 
 - Keep `MONTE_CARGO_PROFILE` unset (`dev`) when running tests so overflow checks and `debug_assert!`s stay active.

@@ -73,9 +73,10 @@
 
 - Before opening a PR, run the full Rust and Python suites sequentially (never
   in parallel), whatever the change touches:
-  `scripts/test_rust.sh` first, then `scripts/test_python.sh`. The first is
-  `cargo test --workspace` with more threads for the `monte-venues` tests, which
-  mostly wait. The second builds the Rust binaries the tests use once, then
+  `scripts/test_rust.sh` first, then `scripts/test_python.sh`. The first runs
+  16 or more tests at once if `cargo-nextest` is installed, since the slowest
+  mostly wait; otherwise it uses `cargo test`, which is slower, and prints how to
+  install it. The second builds the Rust binaries the tests use once, then
   runs the tests on every core if `pytest-xdist` is installed; otherwise it
   prints how to install it. Pass test files to run only those.
   The Python signal replay tests build and run the recorder and

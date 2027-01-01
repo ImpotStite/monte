@@ -22,12 +22,7 @@ echo "==> Rust formatting"
 cargo fmt --all -- --check
 
 echo "==> Rust workspace tests"
-if command -v cargo-nextest >/dev/null 2>&1; then
-    cargo nextest run --workspace --locked
-    cargo test --workspace --doc --locked
-else
-    scripts/test_rust.sh --workspace
-fi
+scripts/test_rust.sh
 
 echo "==> Rust clippy"
 cargo clippy --workspace --all-targets --locked -- -D warnings

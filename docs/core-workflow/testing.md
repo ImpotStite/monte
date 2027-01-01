@@ -42,9 +42,10 @@ scripts/test_rust.sh
 scripts/test_python.sh
 ```
 
-- `scripts/test_rust.sh` is `cargo test --workspace`, except that it runs 32 of
-  the `monte-venues` tests at once instead of one per core. Those tests mostly
-  wait on timers and local sockets. It takes `cargo test` arguments, so
+- `scripts/test_rust.sh` runs every Rust test, 16 at once or one per core if
+  that is more, since the slowest mostly wait on timers and local sockets. This
+  needs `cargo-nextest`: `cargo install cargo-nextest --locked`. Without it, the
+  script uses `cargo test`, which is slower. It takes `cargo test` arguments, so
   `scripts/test_rust.sh -p monte-venues --lib` runs one crate.
 - The Python suite needs Python 3.10 or newer; use `python3.12` where
   `python3` is older. A few tests also need numpy and pandas, and fail without
