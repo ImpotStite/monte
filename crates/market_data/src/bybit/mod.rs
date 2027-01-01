@@ -10,8 +10,8 @@ mod config;
 mod merged_book;
 mod sbe;
 
-use crate::background_avro_writer::BackgroundAvroWriter;
-use crate::config_refresh::{recv_refresh, spawn_config_watcher};
+use crate::background_avro_writer::{BackgroundAvroWriter, WriterQueue};
+use crate::config_refresh::{ConfigRefresh, recv_refresh, spawn_config_watcher};
 use crate::level_events::{
     ArchivedTradeSide, Level, LevelPayload, TradeExtra, levels_from_string_pairs,
 };
@@ -21,13 +21,14 @@ use crate::live_publish::{
 use crate::recorded_instruments::RECORDED_INSTRUMENTS_ENV;
 use crate::recorder_output;
 use crate::recorder_common::{
-    IMAGE_TICK, ShutdownSignal, WsStr, json_scalar_to_string, next_image_ns, normalize_symbol,
+    IMAGE_TICK, WsStr, json_scalar_to_string, next_image_ns, normalize_symbol,
     now_timestamp_ns, optional_bool_value, optional_long_value, optional_string_value,
     optional_value, parse_decimal_f64, periodic_images_enabled, raw_bool, raw_field, raw_str,
     timestamp_ms_to_ns,
 };
 use crate::recorder_websocket::{
-    ReadyFrames, ReceiveClock, RecorderWebSocket, connect_websocket, skip_interval,
+    ConnectionHealth, Handled, ReadyFrames, ReceiveClock, RecorderWebSocket, Session, bail_lost,
+    connect_websocket, record_connections, skip_interval,
 };
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
 use anyhow::{Context, Result, bail};
@@ -51,8 +52,8 @@ const MAX_SUBSCRIBE_ARGS_PER_REQUEST: usize = 10;
 /// Maximum consecutive fast-lane reads before giving the deep lane a turn
 /// when both sockets are continuously ready.
 const MAX_FAST_STREAK: u8 = 4;
-/// Exit if no WebSocket frame arrives within 3x the 20 s ping cadence so the
-/// supervisor restarts a half-open connection.
+/// Lose the connection if no WebSocket frame arrives within 3x the 20 s ping
+/// cadence: it is silently half-open.
 const SILENCE_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +83,13 @@ struct WsConn {
     receive_clock: ReceiveClock,
     last_message: Instant,
     lane: WsLane,
+    /// It still carried a book or trades `HEALTHY_AFTER` after it opened.
+    healthy: bool,
 }
+
+/// The fast socket and, if any channel needs it, the deep one. They feed one
+/// merged book, so losing either loses both.
+type Lanes = (WsConn, Option<WsConn>);
 
 pub async fn run_from_env() -> Result<()> {
     dotenv().ok();
@@ -218,11 +225,20 @@ impl CategoryApp {
             receive_clock,
             last_message: Instant::now(),
             lane,
+            healthy: false,
         })
     }
 
     async fn run_loop(&mut self) -> Result<()> {
-        let mut shutdown = ShutdownSignal::new()?;
+        // Editing the recorded instruments file adds its new markets.
+        let refresh = spawn_config_watcher(&[RECORDED_INSTRUMENTS_ENV], Config::from_env)?;
+        let steps = (Self::connect, Self::record, Self::forget_books);
+        record_connections(self.run_seconds, self, refresh, steps).await
+    }
+
+    /// Connect every lane, and subscribe every market recorded, hot-added
+    /// ones included.
+    async fn connect(&mut self) -> Result<Lanes> {
         let fast_lane = WsLane::Fast(self.fast_protocol());
         let mut fast_args = Vec::new();
         for market in self.markets.values() {
@@ -251,13 +267,19 @@ impl CategoryApp {
             conn.last_message = connected_at;
         }
 
-        let stop_at = self.run_seconds.map(|duration| Instant::now() + duration);
+        Ok((fast_conn, deep_conn))
+    }
+
+    /// Record from the lanes until either is lost or the recorder stops.
+    async fn record(
+        &mut self,
+        (mut fast_conn, mut deep_conn): Lanes,
+        config_refresh: &mut ConfigRefresh<Config>,
+        (shutdown, stop_at, health): Session<'_>,
+    ) -> Result<()> {
         let mut heartbeat = skip_interval(Duration::from_secs(20));
         let mut rotate_tick = skip_interval(Duration::from_secs(1));
         let mut image_tick = skip_interval(IMAGE_TICK);
-        // Editing the recorded instruments file adds its new markets.
-        let mut config_refresh =
-            spawn_config_watcher(&[RECORDED_INSTRUMENTS_ENV], Config::from_env)?;
         let mut fast_streak: u8 = 0;
         loop {
             tokio::select! {
@@ -286,7 +308,7 @@ impl CategoryApp {
                 _ = image_tick.tick(), if periodic_images_enabled() => {
                     self.write_due_images(now_timestamp_ns()?)?;
                 }
-                refresh = recv_refresh(&mut config_refresh) => {
+                refresh = recv_refresh(config_refresh) => {
                     if let Some(new_config) = refresh {
                         self.refresh_config(
                             &mut fast_conn.ws,
@@ -295,7 +317,7 @@ impl CategoryApp {
                         )
                         .await?;
                     } else {
-                        config_refresh = None;
+                        *config_refresh = None;
                     }
                 }
                 (is_fast, message) = next_socket_frame(
@@ -309,11 +331,14 @@ impl CategoryApp {
                         } else {
                             0
                         };
-                        self.drain_socket(&mut fast_conn, message).await?;
+                        let deep_healthy = deep_conn.as_ref().is_none_or(|conn| conn.healthy);
+                        self.drain_socket(&mut fast_conn, message, health, deep_healthy)
+                            .await?;
                     } else {
                         fast_streak = 0;
                         let conn = deep_conn.as_mut().expect("deep connection active");
-                        self.drain_socket(conn, message).await?;
+                        self.drain_socket(conn, message, health, fast_conn.healthy)
+                            .await?;
                     }
                 }
             }
@@ -329,19 +354,55 @@ impl CategoryApp {
         Ok(())
     }
 
+    /// Forget the books both lanes built: an empty `Snapshot`, published at
+    /// once, for each market that had one, until new connections seed it.
+    fn forget_books(&mut self) -> Result<Vec<WriterQueue>> {
+        self.fast_resubscribe.clear();
+        self.deep_resubscribe.clear();
+        let now_ns = now_timestamp_ns()?.max(self.last_received_ns);
+        self.last_received_ns = now_ns;
+        for market in self.markets.values_mut() {
+            market.next_image_ns = None;
+            market.last_book_received_ns = None;
+            let MergedUpdate::Snapshot { bids, asks } = market.book.invalidate_all() else {
+                continue;
+            };
+            market.append_event(BybitEvent {
+                timestamp_ns: now_ns,
+                received_timestamp_ns: now_ns,
+                category: self.category,
+                symbol: market.config.symbol.clone(),
+                source_sequence: None,
+                update_id: None,
+                book_depth: None,
+                payload: BybitPayload::Snapshot { bids, asks },
+            })?;
+        }
+        self.flush_live()?;
+        Ok(self
+            .markets
+            .values()
+            .map(|market| market.writer.rotation_queue())
+            .collect())
+    }
+
     /// Take every frame ready on `conn` before publishing, so the frames of
-    /// one socket read go out as one envelope per market.
+    /// one socket read go out as one envelope per market. The lanes are
+    /// healthy only once each is: one that keeps dying must not reconnect
+    /// forever behind a busy one.
     async fn drain_socket(
         &mut self,
         conn: &mut WsConn,
         first_message: Option<Result<Message, WsError>>,
+        health: &mut ConnectionHealth,
+        other_healthy: bool,
     ) -> Result<()> {
         let mut ready = ReadyFrames::new();
         let mut frame = (first_message, conn.receive_clock.last_read_ns());
         loop {
             let (message, raw_received_ns) = frame;
             let Some(message) = message else {
-                bail!(
+                bail_lost!(
                     "Bybit websocket closed for {} ({})",
                     self.category.as_str(),
                     conn.lane.label()
@@ -350,7 +411,7 @@ impl CategoryApp {
             let received_timestamp_ns = raw_received_ns.max(self.last_received_ns);
             self.last_received_ns = received_timestamp_ns;
             conn.last_message = Instant::now();
-            match message.with_context(|| {
+            let handled = match message.with_context(|| {
                 format!(
                     "Bybit {} websocket error ({})",
                     self.category.as_str(),
@@ -360,7 +421,7 @@ impl CategoryApp {
                 Message::Text(text) => self.handle_text(&text, conn.lane, received_timestamp_ns)?,
                 Message::Binary(bytes) => match conn.lane {
                     WsLane::Fast(FastProtocol::Sbe) => {
-                        self.handle_sbe(&bytes, received_timestamp_ns)?;
+                        self.handle_sbe(&bytes, received_timestamp_ns)?
                     }
                     WsLane::Fast(FastProtocol::Json) | WsLane::Deep => {
                         let text = std::str::from_utf8(&bytes).with_context(|| {
@@ -370,7 +431,7 @@ impl CategoryApp {
                                 conn.lane.label()
                             )
                         })?;
-                        self.handle_text(text, conn.lane, received_timestamp_ns)?;
+                        self.handle_text(text, conn.lane, received_timestamp_ns)?
                     }
                 },
                 Message::Ping(payload) => {
@@ -384,14 +445,16 @@ impl CategoryApp {
                                 conn.lane.label()
                             )
                         })?;
+                    Handled::Control
                 }
-                Message::Close(frame) => bail!(
+                Message::Close(frame) => bail_lost!(
                     "Bybit {} websocket closed by the venue ({}): {frame:?}",
                     self.category.as_str(),
                     conn.lane.label()
                 ),
-                Message::Pong(_) | Message::Frame(_) => {}
-            }
+                Message::Pong(_) | Message::Frame(_) => Handled::Control,
+            };
+            health.note_lane(handled, &mut conn.healthy, other_healthy);
             let Some(next) = ready.next(&mut conn.ws, &conn.receive_clock) else {
                 break;
             };
@@ -415,7 +478,7 @@ impl CategoryApp {
 
     fn check_silence(&self, conn: &WsConn) -> Result<()> {
         if conn.last_message.elapsed() > SILENCE_LIMIT {
-            bail!(
+            bail_lost!(
                 "Bybit {} websocket silent for {:?} ({})",
                 self.category.as_str(),
                 conn.last_message.elapsed(),
@@ -452,10 +515,13 @@ impl CategoryApp {
             })
             .cloned()
             .collect::<Vec<_>>();
+        // Added first, so a reconnect subscribes them even if this fails to.
+        for market in &new_markets {
+            self.add_market(&new_config, market.clone())?;
+        }
         for market in new_markets {
             self.subscribe_market(fast_ws, deep_ws.as_deref_mut(), &market)
                 .await?;
-            self.add_market(&new_config, market.clone())?;
             eprintln!(
                 "hot-added Bybit {} market {}",
                 self.category.as_str(),
@@ -641,7 +707,12 @@ impl CategoryApp {
 
     /// Route on a few fields read without building the message, then
     /// decode the message straight from its text.
-    fn handle_text(&mut self, text: &str, lane: WsLane, received_timestamp_ns: i64) -> Result<()> {
+    fn handle_text(
+        &mut self,
+        text: &str,
+        lane: WsLane,
+        received_timestamp_ns: i64,
+    ) -> Result<Handled> {
         // Fast path: Bybit data frames lead with `{"topic":"orderbook.` or
         // `{"topic":"publicTrade.`. Going straight to the typed decoder avoids
         // scanning the entire JSON payload twice.
@@ -659,21 +730,21 @@ impl CategoryApp {
             bail!("Bybit websocket command failed: {text}");
         }
         if route.op.is_some() {
-            return Ok(());
+            return Ok(Handled::Control);
         }
         let Some(topic) = route.topic.and_then(raw_str) else {
-            return Ok(());
+            return Ok(Handled::Control);
         };
         if topic.starts_with("orderbook.") {
             self.handle_orderbook_json(text, lane, received_timestamp_ns)
         } else if topic.starts_with("publicTrade.") {
             self.handle_trades_json(text, received_timestamp_ns)
         } else {
-            Ok(())
+            Ok(Handled::Control)
         }
     }
 
-    fn handle_sbe(&mut self, bytes: &[u8], received_timestamp_ns: i64) -> Result<()> {
+    fn handle_sbe(&mut self, bytes: &[u8], received_timestamp_ns: i64) -> Result<Handled> {
         match sbe::decode_market_message(bytes)? {
             SbeMessage::Orderbook(ob) => {
                 let symbol = normalize_symbol(&ob.symbol);
@@ -690,12 +761,14 @@ impl CategoryApp {
                     topic,
                     WsLane::Fast(FastProtocol::Sbe),
                     received_timestamp_ns,
-                )
+                )?;
+                Ok(Handled::MarketData)
             }
             SbeMessage::Trades(batch) => {
+                let handled = Handled::batch_of(&batch.trades);
                 let symbol = normalize_symbol(&batch.symbol);
                 let Some(market) = self.markets.get_mut(&symbol) else {
-                    return Ok(());
+                    return Ok(Handled::Control);
                 };
                 for trade in batch.trades {
                     if trade.timestamp_ns < self.min_event_timestamp_ns {
@@ -718,7 +791,7 @@ impl CategoryApp {
                         },
                     })?;
                 }
-                Ok(())
+                Ok(handled)
             }
         }
     }
@@ -728,12 +801,12 @@ impl CategoryApp {
         text: &str,
         lane: WsLane,
         received_timestamp_ns: i64,
-    ) -> Result<()> {
+    ) -> Result<Handled> {
         let message: WsOrderbookMessage =
             serde_json::from_str(text).context("failed to decode Bybit orderbook message")?;
         let symbol = normalize_symbol(&message.data.symbol);
         if !self.markets.contains_key(&symbol) {
-            return Ok(());
+            return Ok(Handled::Control);
         }
         let timestamp_ns = timestamp_ms_to_ns(VENUE, message.cts.unwrap_or(message.ts))?;
         let depth = topic_depth(&message.topic)?;
@@ -758,7 +831,8 @@ impl CategoryApp {
             message.topic,
             lane,
             received_timestamp_ns,
-        )
+        )?;
+        Ok(Handled::MarketData)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -848,9 +922,10 @@ impl CategoryApp {
         })
     }
 
-    fn handle_trades_json(&mut self, text: &str, received_timestamp_ns: i64) -> Result<()> {
+    fn handle_trades_json(&mut self, text: &str, received_timestamp_ns: i64) -> Result<Handled> {
         let message: WsTradeMessage =
             serde_json::from_str(text).context("failed to decode Bybit trade message")?;
+        let handled = Handled::batch_of(&message.data);
         for trade in message.data {
             let symbol = normalize_symbol(&trade.symbol);
             let Some(market) = self.markets.get_mut(&symbol) else {
@@ -881,7 +956,7 @@ impl CategoryApp {
                 },
             })?;
         }
-        Ok(())
+        Ok(handled)
     }
 }
 

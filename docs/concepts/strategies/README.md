@@ -112,9 +112,11 @@ base inventory.
 - **Funding** (`FundingQuote`) is funding settled on perpetual positions, in
   quote: received adds, paid subtracts. It is kept apart from fill cash flow
   (`StrategyState::apply_funding`). [Strategy simulation](../../operations/data-backfill/README.md#perpetual-funding)
-  can replay settlements with `include_funding=True`. Live, only
-  [Bybit](../../venues/order-entry/bybit.md#fills-and-fees) reports funding to
-  the strategy so far.
+  can replay settlements with `include_funding=True`. Live,
+  [Arcus](../../venues/order-entry/arcus.md#fills-and-fees),
+  [Bybit](../../venues/order-entry/bybit.md#fills-and-fees) and
+  [Hyperliquid](../../venues/order-entry/hyperliquid.md#fills-and-fees) report
+  funding to the strategy.
 - **Yield** (`YieldQuote`) is interest settled on Pendle Yield Tokens, in quote.
   Only strategy simulation counts it, with
   [`include_yield=True`](../../venues/market-data/pendle.md#yield-and-maturity).

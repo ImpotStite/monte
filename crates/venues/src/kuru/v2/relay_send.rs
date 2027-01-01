@@ -75,6 +75,10 @@ pub(crate) struct Kuru2Relay {
     /// superseded by a resend; each must be checked on chain after its
     /// deadline so a duplicate execution is fatal.
     superseded: Vec<IntentHeader>,
+    /// When the last [`Self::submit`] first had a signed intent to send. A
+    /// resend keeps it, so waiting to retry counts as sending. `None` if it
+    /// signed nothing.
+    send_start_ts: Option<Timestamp>,
 }
 
 impl Kuru2Relay {
@@ -141,6 +145,7 @@ impl Kuru2Relay {
             rpc: JsonRpc::new(tx_client.rpc.url(), Some(LOST_INTENT_READ_TIMEOUT))?,
             signed: None,
             superseded: Vec::new(),
+            send_start_ts: None,
         })
     }
 
@@ -208,6 +213,7 @@ impl Kuru2Relay {
     ) -> Result<Submitted, RelayError> {
         self.signed = None;
         self.superseded.clear();
+        self.send_start_ts = None;
         let mut renewed = false;
         let mut retries = 0;
         let started = now_ms() / 1000;
@@ -227,6 +233,7 @@ impl Kuru2Relay {
             }
             let payload = intent.signed_payload(self.client.signer(), self.chain_id, &header)?;
             self.signed = Some(header);
+            self.send_start_ts.get_or_insert_with(now_timestamp_ns);
             match self
                 .client
                 .submit_with_fees(intent.relay_method(), &payload, fees)
@@ -276,6 +283,12 @@ impl Kuru2Relay {
                 }
             }
         }
+    }
+
+    /// When the last [`Self::submit`]'s last attempt was written to Relay's
+    /// socket. `None` if it signed nothing, or that attempt was not written.
+    fn send_done_ts(&self) -> Option<Timestamp> {
+        self.send_start_ts.and(self.client.written_ts())
     }
 
     fn keep_session(&mut self) {
@@ -752,13 +765,13 @@ fn run_worker(
                 continue;
             }
         };
+        let worker_receive_ts = now_timestamp_ns();
         let Some((intent, client_order_id)) = &request.kuru2_intent else {
             let _ = fatal_tx.send(KuruClientError::new(
                 "KURU2 Relay sender got a call it cannot sign as an intent",
             ));
             continue;
         };
-        let send_start_ts = now_timestamp_ns();
         let result = relay.submit_with_fees(intent, *client_order_id, request.relay_fees);
         let sent_intent = relay.sent_intent();
         for superseded in relay.take_superseded_intents() {
@@ -775,8 +788,9 @@ fn run_worker(
             }
         }
         let action_timing = ActionLifecycleTimestamps {
-            send_start_ts: Some(send_start_ts),
-            send_done_ts: Some(now_timestamp_ns()),
+            worker_receive_ts: relay.send_start_ts.map(|_| worker_receive_ts),
+            send_start_ts: relay.send_start_ts,
+            send_done_ts: relay.send_done_ts(),
             ..ActionLifecycleTimestamps::default()
         };
         let internal_order_id = &request.request.internal_order_id;
@@ -988,6 +1002,7 @@ impl Kuru2Relay {
             rpc,
             signed: None,
             superseded: Vec::new(),
+            send_start_ts: None,
         }
     }
 }
@@ -1098,6 +1113,12 @@ mod tests {
         let superseded = relay.take_superseded_intents();
         assert_eq!(superseded.len(), 1);
         assert_eq!(superseded[0].header.nonce, nonce(first));
+        // Nonces are the milliseconds each was signed at: the send started
+        // with the first, not the resend.
+        let started_ms = relay.send_start_ts.unwrap() / 1_000_000;
+        assert!(started_ms >= nonce(first) && started_ms < nonce(second));
+        // It ended with the resend's write.
+        assert!(relay.send_done_ts().unwrap() / 1_000_000 >= nonce(second));
     }
 
     #[test]
@@ -1143,6 +1164,8 @@ mod tests {
         // Nothing was written to the socket on an upgrade 401, so no superseded
         // header needs chain verification.
         assert!(relay.take_superseded_intents().is_empty());
+        assert!(relay.send_start_ts.is_some());
+        assert_eq!(relay.send_done_ts(), None);
         assert_eq!(server.join().unwrap().len(), 6);
     }
 
@@ -1207,6 +1230,19 @@ mod tests {
         assert_eq!(superseded.len(), MAX_RETRIES);
         assert!(superseded.iter().all(|prior| prior.header.nonce < last));
         assert_eq!(server.join().unwrap().len(), 2 + MAX_RETRIES + 1);
+    }
+
+    #[test]
+    fn a_call_that_signs_nothing_has_no_send_start() {
+        let gate = SigningGate::default();
+        let mut relay = Kuru2Relay::for_test_key(UNBOUND_URL.into(), 1, 3, 0, true);
+        relay.use_gate(gate.clone());
+        relay.send_start_ts = Some(1); // Left by an earlier call.
+        gate.close();
+        let error = relay.submit(&intent(), [0xab; 32]).unwrap_err();
+        assert!(error.is_signing_closed());
+        assert!(relay.send_start_ts.is_none());
+        assert_eq!(relay.send_done_ts(), None);
     }
 
     #[test]

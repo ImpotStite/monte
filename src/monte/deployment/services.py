@@ -33,11 +33,13 @@ from .cpu_weights import (
     cpu_weight_line,
     write_cpu_weight_dropins,
 )
-from . import cpu_isolation, segment_compaction
+from . import cpu_isolation, direct_socket, direct_waker, segment_compaction
 from .cpu_isolation import CpuIsolation
+from .direct_waker import DirectWaker
 from .segment_compaction import SegmentCompaction
 from .spool_ingest import generate_spool_ingest
 from monte._config import optional_str as _optional_str
+from monte._recorder import RECORDER_SOURCE, recorder_command, recorder_names
 from monte.deployment import control_repo
 from monte.market_data import colo as colo_layout
 from monte.market_data.colo import (
@@ -74,6 +76,12 @@ class RecorderService:
     instruments: tuple[Any, ...] = ()
     # The isolated core its feed thread busy polls on: see `cpu_isolation`.
     busy_poll_cpu: int | None = None
+    # Serves strategies on this host through shared memory: see `direct_socket`.
+    direct_socket: bool = False
+    # MiB of memory for each subject it serves there; None for its default.
+    direct_ring_mib: int | None = None
+    # The same for single instruments, by instrument ID.
+    direct_ring_mib_overrides: dict[str, int] | None = None
 
     @property
     def unit_name(self) -> str:
@@ -139,6 +147,7 @@ class DeploymentConfig:
     viewer_service: ViewerService = ViewerService()
     segment_compaction: SegmentCompaction = SegmentCompaction()
     cpu_isolation: CpuIsolation = CpuIsolation()
+    direct_waker: DirectWaker = DirectWaker()
 
     @property
     def market_data_root(self) -> str:
@@ -215,6 +224,7 @@ class DeploymentConfig:
             market_stats_job=market_stats_job_from_dict(data.get("market_stats_job")),
             segment_compaction=SegmentCompaction.from_dict(data.get("segment_compaction")),
             cpu_isolation=CpuIsolation.from_dict(data.get("cpu_isolation")),
+            direct_waker=DirectWaker.from_dict(data.get("direct_waker")),
             viewer_service=_viewer_service_from_dict(data.get("viewer_service")),
         )
 
@@ -279,6 +289,7 @@ def generate_deployment(config: DeploymentConfig, output_dir: str | Path) -> lis
     written.extend(write_cpu_weight_dropins(systemd_dir))
     written.extend(cpu_isolation.write_dropins(config, systemd_dir))
     written.extend(segment_compaction.write_compactor_unit(config, systemd_dir))
+    written.extend(direct_waker.write_waker_unit(config, systemd_dir))
 
     if config.viewer_service.enabled:
         viewer_path = systemd_dir / config.viewer_service.unit_name
@@ -333,6 +344,8 @@ def validate_deployment(
     errors.extend(market_stats_job_errors(config))
     errors.extend(segment_compaction.errors(config))
     errors.extend(cpu_isolation.errors(config))
+    errors.extend(direct_socket.errors(config))
+    errors.extend(direct_waker.errors(config))
 
     if config.viewer_service.enabled:
         viewer = config.viewer_service
@@ -352,6 +365,11 @@ def validate_deployment(
         if viewer.book_depth is not None and viewer.book_depth <= 0:
             errors.append("viewer_service.book_depth must be positive")
 
+    try:
+        runnable = recorder_names(repo_root)
+    except OSError as exc:
+        errors.append(f"cannot read the recorder list; is repo_root a full checkout? {exc}")
+        runnable = None
     seen_units: set[str] = set()
     single_writers: dict[str, str] = {}
     seen_categories: dict[tuple[str, str], str] = {}
@@ -380,6 +398,7 @@ def validate_deployment(
             "arcus_recorder": "ARCUS",
             "aster_recorder": "ASTER",
             "bullet_recorder": "BULLET",
+            "bulk_recorder": "BULK",
             "gum_recorder": "GUM",
             "pendle_lob_recorder": "PENDLELOB",
             "kraken_futures_recorder": "KRAKEN",
@@ -410,19 +429,8 @@ def validate_deployment(
                 )
             )
 
-        bin_paths = [
-            repo_root
-            / "crates"
-            / crate
-            / "src"
-            / "bin"
-            / f"{service.binary}.rs"
-            for crate in ("market_data_recorder", "market_data_backfill")
-        ]
-        if not any(path.exists() for path in bin_paths):
-            errors.append(
-                f"missing Rust writer binary source for {service.binary}: {bin_paths[0]}"
-            )
+        if runnable is not None and service.binary not in runnable:
+            errors.append(f"{service.name}: {service.binary} is not a recorder in {RECORDER_SOURCE}")
 
     return errors
 
@@ -470,9 +478,11 @@ def recorder_unit(config: DeploymentConfig, service: RecorderService) -> str:
     for key, value in sorted((service.extra_env or {}).items()):
         lines.append(f"Environment={key}={value}")
     lines.extend(cpu_isolation.recorder_lines(config, service))
+    lines.extend(direct_socket.recorder_lines(service))
+    lines.extend(direct_waker.recorder_lines(config, service))
     lines.extend(
         [
-            f"ExecStart={config.repo_path}/target/release/{service.binary}",
+            f"ExecStart={config.repo_path}/target/release/{' '.join(recorder_command(service.binary))}",
             "Restart=always",
             f"RestartSec={restart_seconds}",
             "KillSignal=SIGINT",
@@ -936,6 +946,11 @@ def _recorder_service_from_dict(data: JsonObject) -> RecorderService:
         extra_env={str(key): str(value) for key, value in (extra_env or {}).items()},
         instruments=parse_instruments(name, binary, data.get("instruments")),
         busy_poll_cpu=cpu_isolation.parse_busy_poll_cpu(name, data.get("busy_poll_cpu")),
+        direct_socket=direct_socket.parse(name, data.get("direct_socket")),
+        direct_ring_mib=direct_socket.parse_ring_mib(name, data.get("direct_ring_mib")),
+        direct_ring_mib_overrides=direct_socket.parse_ring_mib_overrides(
+            name, data.get("direct_ring_mib_overrides")
+        ),
     )
 
 

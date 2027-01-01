@@ -11,8 +11,8 @@
 - **The daily manifest export covers yesterday in UTC;** a repaired older date
   needs an explicit export.
 - **Every row names its colo.** Each colo records its own copy of a market,
-  so upload, manifest export, upload waits, and the Data Dashboard read one
-  colo's rows at a time and never mix two copies.
+  so upload, manifest export, and upload waits read one colo's rows at a time.
+  The Data Dashboard can show several colos but never merges their copies.
 - **A replaced segment file is uploaded again.** When ingestion sees new
   contents for an indexed file, its row goes back to the upload queue. Files
   replaced before this was automatic need a
@@ -81,7 +81,8 @@ every market it records, kept in its own trees:
 - Hourly market stats read `market_stats_job.colo`, by default the host's
   colo; a job that replays local files can read only the host's own. The
   stats table has no colo column, so only one colo's job loads it.
-- The Data Dashboard shows the colo the page's `?colo=` names, else
+- The Data Dashboard's instrument pages show each colo separately. Its
+  Availability page shows the colo the page's `?colo=` names, else
   `DATA_DASHBOARD_COLO`, else `fal`.
 - The archive from before colos (`market-data/v1/` at the bucket root) was
   moved into `fal`.

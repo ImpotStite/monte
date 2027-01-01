@@ -1,0 +1,361 @@
+/*
+ * Design tokens, in three layers:
+ *   1. Primitives: raw palette and scales. Never used by components directly.
+ *   2. Semantic: what a value means (surface, text, positive, bid...). Themes
+ *      redefine only this layer.
+ *   3. Component: declared at the top of each component's CSS, built from
+ *      semantic tokens, so a component can be restyled in one place.
+ */
+
+:root {
+  /* ---- 1. Primitives ---- */
+  --gray-0: oklch(1 0 0);
+  --gray-50: oklch(0.975 0 0);
+  --gray-100: oklch(0.945 0 0);
+  --gray-150: oklch(0.915 0 0);
+  --gray-200: oklch(0.87 0 0);
+  --gray-300: oklch(0.76 0 0);
+  --gray-400: oklch(0.64 0 0);
+  --gray-500: oklch(0.53 0 0);
+  --gray-600: oklch(0.42 0 0);
+  --gray-700: oklch(0.31 0 0);
+  --gray-750: oklch(0.27 0 0);
+  --gray-800: oklch(0.235 0 0);
+  --gray-850: oklch(0.205 0 0);
+  --gray-900: oklch(0.175 0 0);
+  --gray-950: oklch(0.145 0 0);
+
+  /* The monte brand colour (#a4affd, 400) and its ramp, same hue in OKLCH. */
+  --brand-200: #d4dbff;
+  --brand-300: #bbc6ff;
+  --brand-400: #a4affd;
+  --brand-500: #838df3;
+  --brand-600: #5f65d5;
+  --brand-700: #4648ae;
+  --brand-800: #30327a;
+  --lavender-300: #cbc8ff;
+  --lavender-400: #b2aeff;
+  --lavender-500: #9893ff;
+  --lavender-600: #7a74f0;
+  --orange-400: #ffa86b;
+  --orange-500: #ff8f4a;
+  --orange-600: #e0712c;
+  --blue-400: #79aaff;
+  --blue-500: #5a92f5;
+  --blue-600: #3b74d8;
+  --green-400: #5fd69b;
+  --green-500: #36bf7c;
+  --green-600: #1f9a5f;
+  --red-400: #ff7a7a;
+  --red-500: #f25555;
+  --red-600: #cf3838;
+  --amber-400: #f7c35f;
+  --amber-500: #eaa93a;
+  --amber-600: #c2841b;
+  --teal-400: #5fd3d0;
+  --pink-400: #f58fc9;
+
+  --space-0: 0;
+  --space-0-5: 2px;
+  --space-1: 4px;
+  --space-1-5: 6px;
+  --space-2: 8px;
+  --space-2-5: 10px;
+  --space-3: 12px;
+  /* The leading inset of list rows and navigation links. */
+  --space-3-5: 14px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* Bars, ticks and chips inside a chart or a meter. */
+  --radius-2xs: 3px;
+  --radius-xs: 8px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 26px;
+  --radius-pill: 999px;
+
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Roboto Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  /* Small labels: section names, table and ladder headers, counts. */
+  --font-label: var(--font-sans);
+
+  /* Reading sizes sit a pixel apart and tell nothing by size alone: weight and
+     ink do that. Then a real step to figures, and another to the one that leads. */
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-base: 14px;
+  --text-lg: 15px;
+  /* Figures that lead a card. */
+  --text-stat-sm: 22px;
+  --text-stat: 28px;
+  --text-hero: 40px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+  --text-3xl: 32px;
+
+  /* Regular is the voice; medium names a thing or marks what is active; semibold titles. */
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  --leading-tight: 1.2;
+  --leading-normal: 1.45;
+  --tracking-caps: 0;
+  /* Tighter as text grows. */
+  --tracking-text: -0.006em;
+  --tracking-figure: -0.018em;
+  --tracking-hero: -0.028em;
+
+  /*
+   * Motion. Fast and restrained: a strong ease-out for nearly everything,
+   * no springs or bounce. Keyboard changes are instant; every animation has
+   * a reduced-motion path. Exit is faster than entry.
+   */
+  --duration-fast: 120ms;
+  /* The give of a press, and its release. */
+  --duration-press: 160ms;
+  --duration-base: 180ms;
+  --duration-move: 250ms;
+  --duration-slow: 300ms;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-press: cubic-bezier(0.19, 1, 0.22, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --press-scale: 0.97;
+
+  /* Icons: four sizes. */
+  --icon-xs: 12px;
+  --icon-sm: 14px;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+
+  /* Focus: one ring everywhere; inset where an outset ring would be clipped. */
+  --focus-ring: 2px solid var(--color-focus);
+  --focus-offset: 2px;
+  --focus-offset-inset: -2px;
+
+  /* One dimming for anything that cannot be used right now. */
+  --opacity-disabled: 0.45;
+
+  --z-sticky: 10;
+  --z-popover: 40;
+  --z-modal: 60;
+  --z-toast: 80;
+  /* Above everything, toasts and dialogs included: it labels what is under the pointer. */
+  --z-tooltip: 1000;
+
+  /* Layout */
+  --topbar-height: 68px;
+  --desktop-titlebar-height: 46px;
+  --frame-inset: var(--space-2);
+  --page-gutter: var(--space-8);
+  /* Tables: one height for headers and one for rows, two lines of text included. */
+  --table-head: 40px;
+  --table-row: 52px;
+  --table-row-dense: 40px;
+
+  --control-height-sm: 30px;
+  --control-height-md: 36px;
+  --control-height-lg: 44px;
+}
+
+/* ---- 2. Semantic, dark (default) ---- */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --color-bg: #000;
+  /* Everything sits on one black ground; surfaces lift off it by lightness, not by borders. */
+  --color-chrome: #000;
+  --color-sidebar: #000;
+  --color-surface: oklch(0.178 0.004 280);
+  --color-surface-raised: oklch(0.225 0.005 280);
+  --color-surface-sunken: oklch(0.142 0.004 280);
+  --color-surface-hover: rgba(255, 255, 255, 0.05);
+  --color-surface-active: rgba(255, 255, 255, 0.09);
+  --color-overlay: rgba(0, 0, 0, 0.7);
+  --color-border: rgba(255, 255, 255, 0.08);
+  --color-border-strong: rgba(255, 255, 255, 0.15);
+  --color-divider: rgba(255, 255, 255, 0.055);
+  /* The edge of a surface on the black ground: just enough to finish it. */
+  --color-edge: rgba(255, 255, 255, 0.045);
+
+  /* Ink a breath cooler than grey, in three steps far enough apart to rank by. */
+  --color-text: oklch(0.955 0.003 280);
+  /* Subtle is used for the smallest labels (12px), so it still clears 4.5:1 on every surface;
+     muted stays a clear step above it. */
+  --color-text-muted: oklch(0.71 0.008 280);
+  --color-text-subtle: oklch(0.615 0.009 280);
+  --color-text-inverse: var(--gray-950);
+
+  /* The brand colour leads: active states, focus, the primary action, links. */
+  --color-accent: var(--brand-400);
+  --color-accent-strong: var(--brand-300);
+  --color-accent-soft: rgba(164, 175, 253, 0.14);
+  --color-accent-2: var(--orange-500);
+  --color-focus: var(--brand-400);
+
+  /* Dark text on the brand colour: 9.2:1. */
+  /* The main action is a white pill: the brightest thing on a black screen. */
+  --color-primary-bg: var(--gray-0);
+  --color-primary-text: #000;
+  --color-primary-hover: var(--gray-150);
+
+  /* Gains and losses: saturated enough to be colours, not tints. */
+  --color-pos: oklch(0.77 0.155 157);
+  --color-neg: oklch(0.7 0.165 20);
+  --color-critical: var(--red-500);
+  /* Behind white text (danger button, badge, hold fill): 5.2:1, where red-500 is 3.4. */
+  --color-critical-fill: #c93434;
+  --color-critical-fill-hover: #b02a2a;
+  --color-on-critical: #fff;
+  --color-critical-soft: rgba(242, 85, 85, 0.13);
+  --color-warning: var(--amber-400);
+  --color-warning-soft: rgba(247, 195, 95, 0.12);
+  --color-ok: oklch(0.77 0.155 157);
+  --color-ok-soft: oklch(0.77 0.155 157 / 0.12);
+  --color-info-soft: rgba(164, 175, 253, 0.12);
+
+  --color-bid: var(--blue-400);
+  --color-bid-soft: rgba(121, 170, 255, 0.13);
+  --color-ask: var(--orange-400);
+  --color-ask-soft: rgba(255, 168, 107, 0.13);
+
+  --chart-1: var(--brand-400);
+  --chart-2: var(--orange-500);
+  --chart-3: var(--teal-400);
+  --chart-4: var(--blue-400);
+  --chart-5: var(--pink-400);
+  --chart-6: var(--amber-400);
+  /* Cases compared side by side: four hues that stay apart for every kind of
+     colour blindness (OKLab ΔE ≥ 8 between any two), so not chart 1–4, whose
+     brand and blue sit too close. */
+  --compare-1: var(--brand-400);
+  --compare-2: var(--orange-500);
+  --compare-3: var(--teal-400);
+  --compare-4: var(--amber-400);
+  --chart-grid: rgba(255, 255, 255, 0.05);
+  /* Axis labels are text: they take the subtle text colour, which clears 4.5:1. */
+  --chart-axis: var(--color-text-subtle);
+  /* A value tag on the axis: the series' own colour behind the surface's. */
+  --chart-tag-shade: 0%;
+  --chart-tag-text: var(--color-surface);
+  --chart-neutral: var(--gray-400);
+  /* Markout horizons: one hue, ordinal; the longest horizon reads strongest. */
+  --horizon-1: #444993;
+  --horizon-2: #5a60bb;
+  --horizon-3: #717adf;
+  --horizon-4: #8d97f7;
+  --horizon-5: #adb8fe;
+  --horizon-6: #d0d8ff;
+
+  --shadow-popover: 0 16px 48px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --shadow-modal: 0 32px 96px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+/* ---- 2. Semantic, light ---- */
+[data-theme="light"] {
+  color-scheme: light;
+  --color-bg: var(--gray-0);
+  --color-chrome: var(--gray-0);
+  --color-sidebar: var(--gray-0);
+  /* Grey surfaces on a white ground: they read as surfaces without borders. */
+  --color-surface: oklch(0.965 0 0);
+  --color-surface-raised: oklch(0.935 0 0);
+  --color-surface-sunken: oklch(0.975 0 0);
+  --color-surface-hover: rgba(0, 0, 0, 0.035);
+  --color-surface-active: rgba(0, 0, 0, 0.065);
+  --color-overlay: rgba(20, 20, 20, 0.35);
+  --color-border: rgba(0, 0, 0, 0.08);
+  --color-border-strong: rgba(0, 0, 0, 0.15);
+  --color-divider: rgba(0, 0, 0, 0.06);
+  --color-edge: transparent;
+  --shadow-card: none;
+
+  --color-text: var(--gray-900);
+  --color-text-muted: var(--gray-600);
+  --color-text-subtle: oklch(0.50 0 0);
+  --color-text-inverse: var(--gray-0);
+
+  /* On light surfaces the brand hue goes a step darker to stay legible:
+     600 clears 4.5:1 on white, as text and behind white text. */
+  --color-accent: var(--brand-600);
+  --color-accent-strong: var(--brand-700);
+  --color-accent-soft: rgba(95, 101, 213, 0.1);
+  --color-accent-2: var(--orange-600);
+  --color-focus: var(--brand-600);
+
+  --color-primary-bg: #000;
+  --color-primary-text: var(--gray-0);
+  --color-primary-hover: var(--gray-800);
+
+  /* Status colours are also text: these clear 4.5:1 on every light surface,
+     a selected row and their own soft tint included. */
+  --color-pos: #0f7343;
+  --color-neg: #b92a2a;
+  --color-critical: #b92a2a;
+  --color-critical-fill: var(--red-600);
+  --color-critical-fill-hover: #a51f1f;
+  --color-on-critical: #fff;
+  --color-critical-soft: rgba(207, 56, 56, 0.1);
+  --color-warning: #85590c;
+  --color-warning-soft: rgba(194, 132, 27, 0.12);
+  --color-ok: #0f7343;
+  --color-ok-soft: rgba(31, 154, 95, 0.1);
+  --color-info-soft: rgba(95, 101, 213, 0.1);
+
+  /* A clear blue and a clear red-orange of equal weight (both 6:1 on
+     white), so ask tints read as orange rather than brown. */
+  --color-bid: #1d57d8;
+  --color-bid-soft: rgba(37, 99, 235, 0.09);
+  --color-ask: #b83b0a;
+  --color-ask-soft: rgba(194, 65, 12, 0.09);
+
+  --chart-1: var(--brand-600);
+  --chart-2: var(--orange-600);
+  --chart-3: #1f9e9b;
+  --chart-4: var(--blue-600);
+  --chart-5: #c4458d;
+  --chart-6: var(--amber-600);
+  /* The fourth is darker than amber 600, which an orange eye cannot tell
+     from orange 600; it is also drawn dashed. */
+  --compare-1: var(--brand-600);
+  --compare-2: var(--orange-600);
+  --compare-3: #1f9e9b;
+  --compare-4: #8a6d00;
+  --chart-grid: rgba(0, 0, 0, 0.05);
+  --chart-axis: var(--color-text-subtle);
+  /* Light series colours (teal, amber) do not hold white text: the tag's
+     fill goes a quarter darker, so every one clears 4.5:1 behind white. */
+  --chart-tag-shade: 25%;
+  --chart-tag-text: var(--gray-0);
+  /* A reference line (the mid price): visible at 3:1, quieter than text. */
+  --chart-neutral: var(--gray-400);
+  --horizon-1: #afb9f8;
+  --horizon-2: #8b95ee;
+  --horizon-3: #6e76e1;
+  --horizon-4: #5558c8;
+  --horizon-5: #4244a3;
+  --horizon-6: #30327a;
+
+  --shadow-popover: 0 12px 40px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.06);
+  --shadow-modal: 0 24px 80px rgba(0, 0, 0, 0.2), 0 0 0 1px rgba(0, 0, 0, 0.06);
+}
+
+/* ---- 3. Density ----
+   Compact (Settings › Appearance) fits more on a screen: shorter table rows
+   and book levels, tighter cards and page gutters. Type sizes stay. */
+[data-density="compact"] {
+  --table-head: 36px;
+  --table-row: 44px;
+  --table-row-dense: 34px;
+  --page-gutter: var(--space-5);
+}
+[data-density="compact"] .ds-card { --card-pad: var(--space-4); }
+[data-density="compact"] .ds-card--flush { --card-pad: 0; }
+[data-density="compact"] .ladder { --ladder-row: 20px; }

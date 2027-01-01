@@ -5,6 +5,24 @@
       "aggr_volume": 150553.61,
       "ending_mark_price": 0.0082245,
       "ending_position": -19999.989999999998,
+      "fills_by_category": {
+        "aggressive_gtc": {
+          "num_fills": 0,
+          "volume": 0.0
+        },
+        "aggressive_ioc": {
+          "num_fills": 76,
+          "volume": 150553.61
+        },
+        "passive_canceling": {
+          "num_fills": 0,
+          "volume": 0.0
+        },
+        "passive_not_canceling": {
+          "num_fills": 0,
+          "volume": 0.0
+        }
+      },
       "max_position": 8000.01,
       "min_position": -19999.989999999998,
       "num_cancel_attempts": 0,

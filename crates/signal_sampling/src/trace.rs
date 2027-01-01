@@ -634,6 +634,7 @@ fn trace_source_exchange(exchange: &SourceExchange) -> String {
     match exchange {
         SourceExchange::AftermathPerps => "AFPERPS".to_owned(),
         SourceExchange::Aster => "ASTER".to_owned(),
+        SourceExchange::Bulk => "BULK".to_owned(),
         SourceExchange::Atlas => "ATLAS".to_owned(),
         SourceExchange::Based => "BASED".to_owned(),
         SourceExchange::Binance => "BINANCE".to_owned(),

@@ -170,7 +170,9 @@ Two Binance recorders publishing 200-trade bursts simultaneously through
 
 ### Measuring on a host
 
-- **Strategy view:** check `delivery_*` on the strategy status line.
+- **Strategy view:** check `delivery_*` on the strategy status line. Feeds
+  [read straight from a recorder](live-strategies.md#reading-a-recorder-directly)
+  skip NATS and show as `direct_delivery_*`.
 - **External capture:** subscribe on a raw socket, timestamp each read, and
   parse envelopes offline (`read_ts - published_ts_ns`).
 - **Server baseline:** publish/subscribe timestamped messages in two separate

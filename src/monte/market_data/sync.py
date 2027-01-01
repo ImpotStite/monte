@@ -1059,6 +1059,13 @@ def main(argv: list[str] | None = None) -> int:
                     store=store,
                     partition=args.partition,
                 )
+                if plan.needs_remote_manifest:
+                    print(
+                        "fetch-partition: missing manifest after download from "
+                        f"{plan.actions[0].remote_path}",
+                        file=sys.stderr,
+                    )
+                    return 1
             execute_fetch_plan(plan, rclone_bin=args.rclone_bin)
             completed += len(plan.actions)
             print(json.dumps({"completed_actions": completed}, indent=2))

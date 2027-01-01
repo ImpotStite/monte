@@ -101,12 +101,20 @@ impl HelloTradeOrders {
 
     /// A signed `cancelAll` for this instrument.
     pub(crate) fn cancel_all(&mut self, now: Timestamp) -> Result<String, String> {
+        let nonce = self.nonces.next(now / 1_000_000);
+        self.cancel_all_with_nonce(nonce, now)
+    }
+
+    pub(super) fn cancel_all_with_nonce(
+        &self,
+        nonce: u64,
+        now: Timestamp,
+    ) -> Result<String, String> {
         use std::fmt::Write as _;
 
-        let signature = self.signer.simple(
-            self.nonces.next(now / 1_000_000),
-            now / 1_000_000_000 + SIMPLE_DEADLINE_SECS,
-        )?;
+        let signature = self
+            .signer
+            .simple(nonce, now / 1_000_000_000 + SIMPLE_DEADLINE_SECS)?;
         let mut out = String::with_capacity(512);
         let _ = write!(
             out,

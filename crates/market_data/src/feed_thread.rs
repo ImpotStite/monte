@@ -122,7 +122,7 @@ pub(crate) fn leave_feed_cpu() {
 }
 
 #[cfg(target_os = "linux")]
-fn pin_feed_thread(cpu: usize) -> Result<()> {
+pub(crate) fn pin_feed_thread(cpu: usize) -> Result<()> {
     if cpu >= libc::CPU_SETSIZE as usize {
         bail!("cpu {cpu} is out of range");
     }
@@ -159,7 +159,7 @@ fn pin_feed_thread(cpu: usize) -> Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn pin_feed_thread(_cpu: usize) -> Result<()> {
+pub(crate) fn pin_feed_thread(_cpu: usize) -> Result<()> {
     bail!("CPU pinning is only supported on Linux")
 }
 

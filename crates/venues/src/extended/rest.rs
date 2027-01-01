@@ -1,10 +1,12 @@
 //! Extended REST client, API envelopes, and blocking balance fetchers.
 
+use super::budget::RequestBudget;
 use super::orders::{WsOrder, WsTrade, map_rest_error};
 use monte_execution::RejectReason;
 use super::signing::{MAINNET_DOMAIN, StarknetDomain, TESTNET_DOMAIN};
 use super::{DEFAULT_REST_URL, DEFAULT_WS_URL, MarketInfo, MarketsResponse, TESTNET_REST_URL, TESTNET_WS_URL, USER_AGENT};
 use crate::wallet_balances::WalletBalance;
+use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -45,10 +47,15 @@ pub(super) struct RestClient {
     http: reqwest::Client,
     base_url: String,
     api_key: String,
+    pub(super) budget: RequestBudget,
 }
 
 impl RestClient {
-    pub(super) fn new(base_url: &str, api_key: &str) -> Result<Self, String> {
+    pub(super) fn new(
+        base_url: &str,
+        api_key: &str,
+        budget: RequestBudget,
+    ) -> Result<Self, String> {
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .timeout(HTTP_TIMEOUT)
@@ -58,7 +65,16 @@ impl RestClient {
             http,
             base_url: base_url.trim_end_matches('/').to_owned(),
             api_key: api_key.to_owned(),
+            budget,
         })
+    }
+
+    /// Start a request, counting it against the rate limit.
+    fn request(&self, method: Method, url: &str) -> reqwest::RequestBuilder {
+        self.budget.record();
+        self.http
+            .request(method, url)
+            .header("X-Api-Key", &self.api_key)
     }
 
     fn url(&self, path: &str) -> String {
@@ -68,9 +84,7 @@ impl RestClient {
     pub(super) async fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, String> {
         let url = self.url(path);
         let resp = self
-            .http
-            .get(&url)
-            .header("X-Api-Key", &self.api_key)
+            .request(Method::GET, &url)
             .send()
             .await
             .map_err(|err| format!("GET {url}: {err}"))?;
@@ -85,47 +99,30 @@ impl RestClient {
         serde_json::from_str(&body).map_err(|err| format!("parse {url}: {err} (body: {body})"))
     }
 
-    pub(super) async fn post_raw(&self, path: &str, body: &Value) -> Result<(u16, String), String> {
+    /// Counted when called, not when first polled, so requests started
+    /// together all count against the limit. The future owns what it needs.
+    pub(super) fn post_raw(
+        &self,
+        path: &str,
+        body: &Value,
+    ) -> impl Future<Output = Result<(u16, String), String>> + Send + use<> {
         let url = self.url(path);
-        let resp = self
-            .http
-            .post(&url)
-            .header("X-Api-Key", &self.api_key)
-            .json(body)
-            .send()
-            .await
-            .map_err(|err| format!("POST {url}: {err}"))?;
-        let status = resp.status().as_u16();
-        let text = resp
-            .text()
-            .await
-            .map_err(|err| format!("read {url}: {err}"))?;
-        Ok((status, text))
+        send_raw(self.request(Method::POST, &url).json(body), format!("POST {url}"))
     }
 
-    pub(super) async fn delete_raw(&self, path: &str) -> Result<(u16, String), String> {
+    /// Counted when called, like [`Self::post_raw`].
+    pub(super) fn delete_raw(
+        &self,
+        path: &str,
+    ) -> impl Future<Output = Result<(u16, String), String>> + Send + use<> {
         let url = self.url(path);
-        let resp = self
-            .http
-            .delete(&url)
-            .header("X-Api-Key", &self.api_key)
-            .send()
-            .await
-            .map_err(|err| format!("DELETE {url}: {err}"))?;
-        let status = resp.status().as_u16();
-        let text = resp
-            .text()
-            .await
-            .map_err(|err| format!("read {url}: {err}"))?;
-        Ok((status, text))
+        send_raw(self.request(Method::DELETE, &url), format!("DELETE {url}"))
     }
 
     pub(super) async fn patch_json(&self, path: &str, body: &Value) -> Result<(), String> {
         let url = self.url(path);
         let resp = self
-            .http
-            .patch(&url)
-            .header("X-Api-Key", &self.api_key)
+            .request(Method::PATCH, &url)
             .json(body)
             .send()
             .await
@@ -236,9 +233,7 @@ impl RestClient {
             "/api/v1/user/deadmanswitch?countdownTime={countdown_secs}"
         ));
         let resp = self
-            .http
-            .post(&url)
-            .header("X-Api-Key", &self.api_key)
+            .request(Method::POST, &url)
             .send()
             .await
             .map_err(|err| format!("POST {url}: {err}"))?;
@@ -249,6 +244,19 @@ impl RestClient {
         }
         Ok(())
     }
+}
+
+async fn send_raw(
+    request: reqwest::RequestBuilder,
+    what: String,
+) -> Result<(u16, String), String> {
+    let resp = request.send().await.map_err(|err| format!("{what}: {err}"))?;
+    let status = resp.status().as_u16();
+    let text = resp
+        .text()
+        .await
+        .map_err(|err| format!("read {what}: {err}"))?;
+    Ok((status, text))
 }
 
 fn none<T>() -> Option<T> {

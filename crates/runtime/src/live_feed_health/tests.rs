@@ -1200,7 +1200,14 @@ fn aster_keeps_unchanged_depth_when_the_midpoint_moves() {
 
 #[test]
 fn recorder_image_silence_deadline_uses_depth_time_on_join_and_gap_recovery() {
-    for symbol in ["ARCUS.BTCUSDGP", "ASTER.BTCUSDTP", "BULLET.BTCUSDCP", "KALSHI.TEST", "KALSHI.PERP.XRPUSDP"] {
+    for symbol in [
+        "ARCUS.BTCUSDGP",
+        "ASTER.BTCUSDTP",
+        "BULK.BTCUSDCP",
+        "BULLET.BTCUSDCP",
+        "KALSHI.TEST",
+        "KALSHI.PERP.XRPUSDP",
+    ] {
         let id = InstrumentId::from(symbol);
         for (trade_first, recovering) in [(false, false), (true, false), (true, true)] {
             let mut md = MarketDataEngine::from_signal_configs(
@@ -1240,7 +1247,10 @@ fn recorder_image_silence_deadline_uses_depth_time_on_join_and_gap_recovery() {
             // The image has only one second of freshness left on arrival.
             let depth = 31 * SECOND;
             // These recorders publish their images as plain book snapshots.
-            let image = if symbol.starts_with("BULLET") || symbol.starts_with("ARCUS") {
+            let image = if ["ARCUS.", "BULK.", "BULLET."]
+                .iter()
+                .any(|venue| symbol.starts_with(venue))
+            {
                 snapshot_packet(symbol, depth, 0.50, 0.60)
             } else {
                 recorder_snapshot_packet(symbol, depth, 0.50, 0.60)

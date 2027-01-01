@@ -1,6 +1,9 @@
 # Kraken Futures
 
-The worker sends orders for a single linear USD perpetual through Kraken’s [Unified WebSocket](https://docs.kraken.com/exchange/api-reference/unified-websocket).
+Live trading on Kraken Futures, Kraken's derivatives market. Each worker trades a single
+linear perpetual, priced and settled in USD. Orders go over Kraken’s [Unified
+WebSocket](https://docs.kraken.com/exchange/api-reference/unified-websocket). Fills and
+position updates come back on two of its private channels, `executions` and `positions`.
 
 ## At a Glance
 
@@ -13,38 +16,64 @@ The worker sends orders for a single linear USD perpetual through Kraken’s [Un
 | Market data | [Kraken Futures](../market-data/kraken-futures.md) |
 
 ::: warning Watch out
-Use a dedicated account and a Kraken API key with WebSocket access and trading permissions. Legacy Derivatives API keys cannot obtain Unified tokens. Read-only authentication and account subscriptions have been verified. Live order placement and cancellation remain unverified.
+- **Live order placement and cancellation remain unverified.** Only read-only authentication and account subscriptions have been verified.
+- **A lost connection stops the strategy.** The worker reconnects only to cancel orders. It does not resume trading, so someone must restart it.
+- **Use a dedicated account.**
+- **Create a Kraken API key with WebSocket access and trading permissions.** Legacy Derivatives API keys cannot obtain the tokens that the Unified WebSocket needs.
 :::
+
+New to these terms? [Reading a venue page](README.md#reading-a-venue-page) · Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.md) · Comparison: [Order Entry](README.md#comparison).
 
 ## Orders
 
-[Add order](https://docs.kraken.com/exchange/api-reference/unified-ws/add_order) carries a UUIDv4 client ID. [Cancel order](https://docs.kraken.com/exchange/api-reference/unified-ws/cancel_order) uses that ID even before acknowledgment. The worker checks price ticks, quantity precision, minimum size and the [20 million USD order limit](https://support.kraken.com/articles/4844359082772-linear-multi-collateral-derivatives-contract-specifications) before sending. Native edits are disabled.
-
-If an early cancel misses its placement, the worker retries once upon the first evidence of acceptance, including a partial fill with a live remainder. A rejected session stops trading and starts cleanup with a fresh token. The worker never resends a placement.
+- **Client order IDs:** each [new order](https://docs.kraken.com/exchange/api-reference/unified-ws/add_order) carries an ID we choose (a UUIDv4). A [cancel](https://docs.kraken.com/exchange/api-reference/unified-ws/cancel_order) uses that ID, even before acknowledgment.
+- **Local checks:** before sending, the worker checks price ticks, quantity precision, minimum size and the [20 million USD order limit](https://support.kraken.com/articles/4844359082772-linear-multi-collateral-derivatives-contract-specifications).
+- **Modify:** native edits are disabled.
+- **In-flight limit:** up to 64 requests may await replies at once. Every placement and cancellation reply has a ten-second timeout.
+- **A cancel that arrives before its order** is sent again once, at the first evidence that Kraken accepted the order. A partial fill that leaves some of the order resting counts as evidence.
+- **A rejected session** (Kraken refuses our token) stops trading and starts cleanup with a fresh token.
+- **The worker never resends a placement.**
 
 ## Fills and Fees
 
-[Executions](https://docs.kraken.com/exchange/api-reference/unified-ws/executions) report signed USD fees, execution IDs and maker or taker liquidity. A final trade ends the order. A [Maker Protection](https://docs.kraken.com/exchange/guides/futures/maker-protection) hold advisory leaves the placement pending until the actual outcome arrives. The simulator uses the [base tier](https://support.kraken.com/articles/360048917612-fee-schedule) of 2 bps maker and 5 bps taker.
-
-A fill without a client ID can match only a placement already sent when the fill arrived. The worker retains observation times and applies fills in order when it learns the venue order ID. If no candidate remains, it stops trading. Every placement and cancellation reply has a ten-second timeout.
-
-If Kraken omits the fee, the worker estimates it at that same base tier and logs the execution ID. The estimate may differ from the account’s actual tier. An explicit zero fee or rebate is preserved. If a later execution in a message is invalid, the worker delivers earlier valid fills before stopping.
+- **Fills:** [executions](https://docs.kraken.com/exchange/api-reference/unified-ws/executions) report signed USD fees, execution IDs and whether we were maker or taker. A final trade ends the order.
+- **Maker Protection:** on some markets Kraken briefly holds an order that would trade immediately, giving resting orders time to move ([Maker Protection](https://docs.kraken.com/exchange/guides/futures/maker-protection)). Its notice of the hold does not settle the order, which stays pending until the actual outcome arrives.
+- **Fees in simulation:** the simulator uses the [base tier](https://support.kraken.com/articles/360048917612-fee-schedule) of 2 bps maker and 5 bps taker.
+- **A fill without a fee:** if Kraken omits the fee, the worker estimates it at that same base tier and logs the execution ID. The estimate may differ from the account’s actual tier. An explicit zero fee or rebate is preserved.
+- **A fill without a client ID** can match only a placement already sent when the fill arrived. The worker keeps the time it saw each fill, and applies them in order when it learns the venue order ID. If no candidate remains, it stops trading.
+- **An invalid execution** later in a message does not lose the valid fills before it. The worker delivers those before stopping.
 
 ## Position and Margin
 
-The starting position comes from the [positions snapshot](https://docs.kraken.com/exchange/api-reference/unified-ws/positions). Wallet telemetry also reads USD collateral value from the multi-collateral margin feed. When Kraken omits collateral or reports `margin_unavailable`, telemetry omits the collateral row and still reports the position. A spot balance target is invalid.
-
-The worker compares running fill totals with reported positions in integer lots. Either stream can arrive first. A matching total confirms earlier changes, even if newer fills are still awaiting position updates. The oldest unexplained change has a three-second deadline that also runs while the stream is quiet.
+- **Starting position:** from the [positions snapshot](https://docs.kraken.com/exchange/api-reference/unified-ws/positions). A spot balance target (`target_base_quantity`) is invalid.
+- **Wallet telemetry** also reads the USD value of the account's collateral from the multi-collateral margin feed. When Kraken omits collateral or reports `margin_unavailable`, telemetry omits the collateral row and still reports the position.
+- **Position check:** the worker compares running fill totals with reported positions, in whole lots. Either stream can arrive first. A matching total confirms earlier changes, even if newer fills are still awaiting position updates.
+- **Deadline:** the oldest unexplained change has three seconds to be explained, even if no messages arrive in that time. After that, the strategy stops.
 
 ## Startup and Shutdown
 
-Startup locks the API key and the Futures account before it checks or cancels orders. It resolves the product and checks the instrument and tick. It cancels resting orders on the configured product and verifies a fresh snapshot. Orders on another product block startup. Shutdown stops Actor decisions and accounts for delivered fills. When orders remain or the worker has failed, it cancels outstanding orders and checks a fresh authenticated connection for remaining orders. The worker rejects unsent placements locally and continues reading executions while canceling on a healthy connection. A fresh empty order snapshot confirms that nothing remains open. If the worker cannot determine which orders filled, shutdown reports incomplete accounting. Reconcile positions and fills before restarting.
+Startup:
+
+1. Locks the API key and the Futures account, before it checks or cancels orders.
+2. Resolves the product and checks the instrument and tick.
+3. Refuses to start if an order rests on another product.
+4. Cancels resting orders on the configured product and verifies a fresh snapshot.
+
+Shutdown:
+
+1. Stops Actor decisions and accounts for delivered fills.
+2. Rejects unsent placements locally.
+3. If orders remain or the worker has failed:
+   - cancels outstanding orders, and on a healthy connection keeps reading executions meanwhile;
+   - checks a fresh authenticated connection for remaining orders. A fresh empty order snapshot confirms that nothing remains open.
+
+If the worker cannot determine which orders filled, shutdown reports incomplete accounting. Reconcile positions and fills before restarting.
 
 ## Simulation
 
-Historical Simulation reads the tick, size limits and Maker Protection window from the segments in the replay interval. Split a run at any change in market definition.
+Historical Simulation reads the tick, size limits and Maker Protection window from the segments (recorded data files) in the replay interval. Split a run at any change in market definition.
 
-Live Simulation runs without exchange API access. In each Kraken Futures entry in the `simulators` array of `--sim-config`, supply the product's current `tick_size` and `maker_protection_millis` under `kraken_futures`. Use zero for an unprotected market. For example, a market with a 0.1 tick and a 20 ms hold uses the following entry when the config supplies default latencies.
+Live Simulation runs without exchange API access, so give it these values yourself. In each Kraken Futures entry in the `simulators` array of `--sim-config`, supply the product's current `tick_size` and `maker_protection_millis` under `kraken_futures`. Use zero for an unprotected market. For example, a market with a 0.1 tick and a 20 ms hold uses the following entry when the config supplies default latencies.
 
 ```json
 {
@@ -64,13 +93,31 @@ Live Simulation runs without exchange API access. In each Kraken Futures entry i
 | Ambiguous placement or cancellation reply | Stop and keep unresolved placements eligible for cleanup |
 | Lost connection, stalled write, silence or execution sequence gap | Stop, reconnect for cleanup and require restart |
 
-The worker allows up to two seconds for an outgoing order batch, ping or pong. A write timeout starts disconnect cleanup. If the connection drops while a placement is awaiting acknowledgment, the worker attempts to cancel it by client ID on a fresh connection. It checks for late orders over the default five-second [order deadline](https://docs.kraken.com/exchange/api-reference/unified-ws/add_order) and requires a fresh empty product snapshot after that window. Cleanup allows up to 500 ms for the old socket and retries failed connections and cancels within a total 15-second budget. Startup waits for one correlated reply per ID before sending the next batch of up to 50. During cleanup the worker sends cancels for visible orders and pending client IDs before waiting for replies, so a missing reply cannot block another group. A fresh snapshot confirms the result.
+The worker allows up to two seconds for an outgoing order batch, ping or pong. A write timeout starts disconnect cleanup.
 
-If cleanup cannot be confirmed, check the account directly before restarting. The worker does not resume trading across a gap.
+### Cleanup after a failure
+
+Cleanup has 15 seconds in total, including retries of failed connections and cancels:
+
+1. Allows up to 500 ms for the old socket.
+2. Opens a fresh connection. Sends cancels for visible orders and for placements still awaiting acknowledgment (by client ID), all before waiting for replies. A missing reply therefore cannot block another group.
+3. If a placement was awaiting acknowledgment when the connection dropped, checks for late orders over the default five-second [order deadline](https://docs.kraken.com/exchange/api-reference/unified-ws/add_order).
+4. Confirms the result with a fresh empty product snapshot, taken after that window.
+
+Startup cancels differently: it waits for one matching reply per ID before sending the next batch of up to 50.
+
+**If cleanup cannot be confirmed, check the account directly before restarting.** The worker does not resume trading across a gap.
 
 ## Timestamps
 
-The worker records socket write start and completion, answer observation and Kraken’s `time_in` on replies or `timestamp` on executions. Fills received before the acknowledgment retain their original observation time.
+What each column holds on this venue. [Latency Timestamps](../../core-workflow/post-trade-analysis.md#latency-timestamps) explains the
+columns themselves.
+
+| Field | Source |
+| --- | --- |
+| `send_start_ts` / `send_done_ts` | Just before and just after writing the `add_order` or `cancel_order` message to the WebSocket |
+| `answer_observed_ts` | When the worker had the answer. A fill received before its order's acknowledgment keeps its own time |
+| `venue_ts` | A reply's `time_in` or an execution's `timestamp` |
 
 ## Configuration
 

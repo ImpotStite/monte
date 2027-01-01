@@ -383,6 +383,11 @@ enum LevelTradeFieldOp {
     Buyer,
     Seller,
     BatchTradeId(NullableKind),
+    Maker,
+    Taker,
+    MakerFee,
+    TakerFee,
+    ReasonCode,
     BatchStart,
     TradeType(NullableKind),
     TakerOrderId(NullableKind),
@@ -579,6 +584,11 @@ impl LevelArchivePlan {
                 let mut trade_id = None;
                 let mut buyer = None;
                 let mut seller = None;
+                let mut maker = None;
+                let mut taker = None;
+                let mut maker_fee = None;
+                let mut taker_fee = None;
+                let mut reason_code = None;
                 let mut trade_id_core_seq = None;
                 let mut batch_start = false;
                 let mut trade_type = None;
@@ -614,6 +624,11 @@ impl LevelArchivePlan {
                         }
                         LevelTradeFieldOp::Buyer => buyer = Some(read_str(input)?.into()),
                         LevelTradeFieldOp::Seller => seller = Some(read_str(input)?.into()),
+                        LevelTradeFieldOp::Maker => maker = Some(read_str(input)?.into()),
+                        LevelTradeFieldOp::Taker => taker = Some(read_str(input)?.into()),
+                        LevelTradeFieldOp::MakerFee => maker_fee = Some(read_double(input)?),
+                        LevelTradeFieldOp::TakerFee => taker_fee = Some(read_double(input)?),
+                        LevelTradeFieldOp::ReasonCode => reason_code = Some(read_long(input)?),
                         LevelTradeFieldOp::TradeType(kind) => {
                             trade_type = read_nullable(*kind, input, |i| {
                                 Ok(ArchivedTradeType::from_str_inline(read_str(i)?))
@@ -669,6 +684,11 @@ impl LevelArchivePlan {
                     trade_id_core_seq,
                     buyer,
                     seller,
+                    maker,
+                    taker,
+                    maker_fee,
+                    taker_fee,
+                    reason_code,
                     batch_start,
                     trade_type,
                     taker_order_id,
@@ -699,6 +719,9 @@ fn compile_level_trade_fields(plan: &[Node], node: usize) -> Option<Vec<LevelTra
     // Only Gum needs the full transaction string. Other level archives
     // continue parsing ATLAS sequence IDs in place without allocating.
     let gum = ["buyer", "seller"].iter().all(|key| {
+        fields.iter().any(|(name, node)| name == *key && matches!(plan[*node], Node::String))
+    });
+    let bulk = ["maker", "taker"].iter().all(|key| {
         fields.iter().any(|(name, node)| name == *key && matches!(plan[*node], Node::String))
     });
     let mut ops = Vec::with_capacity(fields.len());
@@ -734,6 +757,17 @@ fn compile_level_trade_fields(plan: &[Node], node: usize) -> Option<Vec<LevelTra
                 ops.push(LevelTradeFieldOp::BatchTradeId(compile_nullable(
                     plan, *field_node, |n| matches!(n, Node::String),
                 )?))
+            }
+            "maker" if bulk => ops.push(LevelTradeFieldOp::Maker),
+            "taker" if bulk => ops.push(LevelTradeFieldOp::Taker),
+            "makerFee" if bulk && matches!(plan[*field_node], Node::Double) => {
+                ops.push(LevelTradeFieldOp::MakerFee)
+            }
+            "takerFee" if bulk && matches!(plan[*field_node], Node::Double) => {
+                ops.push(LevelTradeFieldOp::TakerFee)
+            }
+            "reasonCode" if bulk && is_int_or_long(&plan[*field_node]) => {
+                ops.push(LevelTradeFieldOp::ReasonCode)
             }
             "tradeId" => ops.push(LevelTradeFieldOp::TradeId(compile_nullable(
                 plan,

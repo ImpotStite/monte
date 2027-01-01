@@ -3,7 +3,7 @@
 use std::{
     fmt::{Display, Write as FmtWrite},
     fs::{self, File, OpenOptions},
-    io::{self, BufWriter, Write},
+    io::{self, BufRead, BufReader, BufWriter, Write},
     path::Path,
 };
 
@@ -30,12 +30,22 @@ pub struct CsvFile<W> {
 
 impl CsvFile<BufWriter<File>> {
     pub fn create(path: &Path, header: &[&str]) -> io::Result<Self> {
+        Self::create_with_capacity(path, header, CSV_BUFFER_CAPACITY)
+    }
+
+    /// [`Self::create`] with a buffer of `capacity` bytes, for a caller that
+    /// keeps many files open.
+    pub(crate) fn create_with_capacity(
+        path: &Path,
+        header: &[&str],
+        capacity: usize,
+    ) -> io::Result<Self> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent)?;
         }
-        let mut file = BufWriter::with_capacity(CSV_BUFFER_CAPACITY, File::create(path)?);
+        let mut file = BufWriter::with_capacity(capacity, File::create(path)?);
         write_csv_line(&mut file, header.iter().copied())?;
         Ok(Self {
             file,
@@ -50,6 +60,9 @@ impl CsvFile<BufWriter<File>> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => true,
             Err(error) => return Err(error),
         };
+        if !file_is_empty {
+            check_header(path, header)?;
+        }
         let mut file = open_append_file(path)?;
         if file_is_empty {
             write_csv_line(&mut file, header.iter().copied())?;
@@ -215,6 +228,25 @@ pub(crate) fn open_append_file(path: &Path) -> io::Result<BufWriter<File>> {
     }
     let file = OpenOptions::new().create(true).append(true).open(path)?;
     Ok(BufWriter::with_capacity(CSV_BUFFER_CAPACITY, file))
+}
+
+/// Refuses a file another build started with different columns: rows added to
+/// it would not line up with its header.
+fn check_header(path: &Path, header: &[&str]) -> io::Result<()> {
+    let mut found = String::new();
+    BufReader::new(File::open(path)?).read_line(&mut found)?;
+    let mut expected = Vec::new();
+    write_csv_line(&mut expected, header.iter().copied())?;
+    if found.as_bytes() == expected {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "{} has different columns from the ones this build writes; move it aside to start a new file",
+            path.display()
+        ),
+    ))
 }
 
 fn write_csv_line(
@@ -416,5 +448,25 @@ mod tests {
     fn field_bool_matches_display() {
         assert_eq!(single_field(|row| row.field_bool(true)), "true");
         assert_eq!(single_field(|row| row.field_bool(false)), "false");
+    }
+
+    #[test]
+    fn append_refuses_a_file_with_other_columns() {
+        let path = std::env::temp_dir().join(format!("monte-append-{}.csv", std::process::id()));
+        CsvFile::create(&path, &["a", "b"]).unwrap().flush().unwrap();
+
+        let mut same = CsvFile::append(&path, &["a", "b"]).unwrap();
+        same.write_row(|row| {
+            row.field_u64(1)?;
+            row.field_u64(2)
+        })
+        .unwrap();
+        same.flush().unwrap();
+        let error = CsvFile::append(&path, &["a", "b", "c"]).err().unwrap();
+
+        let contents = fs::read_to_string(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(contents, "a,b\n1,2\n");
     }
 }

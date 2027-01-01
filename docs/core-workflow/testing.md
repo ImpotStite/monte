@@ -38,19 +38,36 @@ Writing a signal sampling test:
 Run both before opening a PR, whatever the change touches:
 
 ```bash
-cargo test --workspace
-PYTHONPATH=src python3 -m unittest discover -s tests
+scripts/test_rust.sh
+scripts/test_python.sh
 ```
 
+- `scripts/test_rust.sh` is `cargo test --workspace`, except that it runs 32 of
+  the `monte-venues` tests at once instead of one per core. Those tests mostly
+  wait on timers and local sockets. It takes `cargo test` arguments, so
+  `scripts/test_rust.sh -p monte-venues --lib` runs one crate.
 - The Python suite needs Python 3.10 or newer; use `python3.12` where
-  `python3` is older. It needs only the standard library; with pandas
-  installed, one DataFrame test also runs.
-- Python signal sampling and simulation tests run `cargo build` and the Rust
-  binaries themselves, so a Rust-only change can break them.
+  `python3` is older. A few tests also need numpy and pandas, and fail without
+  them.
+- Python signal sampling and simulation tests run the Rust binaries, so a
+  Rust-only change can break them. `scripts/test_python.sh` builds those
+  binaries once, then runs the tests. Running `unittest` directly also works,
+  but takes about twice as long: each test then calls `cargo` itself.
+- To install numpy and pandas, along with the `pytest` and `pytest-xdist`
+  packages that run tests on every core, use
+  `python3 -m venv .venv && .venv/bin/python -m pip install -r requirements-ci.txt`.
+  The script finds `.venv` itself. Without `pytest-xdist` it runs one test at a
+  time.
+- To set up a new cloud sandbox, have your agent harness run
+  `scripts/setup-sandbox.sh`. It installs the compilers, Rust, Python 3.12, and
+  `.venv`. It supports Amazon Linux 2023 only; on other systems, install these
+  yourself.
+- To run only some tests, pass their files:
+  `scripts/test_python.sh tests/test_strategy_simulation.py`.
 - CI (`.github/workflows/tests.yml`) runs both suites on every PR and on
   pushes to `main`, as parallel jobs: Rust with
   `cargo nextest run --workspace --locked`, Python on 3.12 with
-  `pytest -n auto`.
+  `scripts/test_python.sh`.
   It downloads no data: every input is checked in.
 - Rust tests that call live venue APIs or a chain are `#[ignore]`d. Run one
   with `cargo test -p <crate> -- --ignored <test path>`.
@@ -59,12 +76,13 @@ Narrower runs while iterating:
 
 | What you changed | Fast command |
 | --- | --- |
+| Venue order entry (`crates/venues`) | `scripts/test_rust.sh -p monte-venues --lib` |
 | Rust Signal or crate logic | `cargo test -p monte-signals` (or `-p <crate>`) |
 | Signal or venue parser behavior | `PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_*signal_sampling*.py'` |
 | Actor, Strategy, or Simulator logic | `PYTHONPATH=src python3 -m unittest tests.test_strategy_simulation` |
 | Live bot fault handling, startup, or shutdown | Run a focused [deterministic simulation test](../architecture/deterministic-simulation-testing.md#test-a-change-locally) for the affected path. |
 | Docs only (`*.md`) | `python3 scripts/docs/check_links.py` and `npm --prefix apps/docs run build` |
-| **Before opening any code PR** | `cargo test --workspace` **and** `PYTHONPATH=src python3 -m unittest discover -s tests` |
+| **Before opening any code PR** | `cargo test --workspace` **and** `scripts/test_python.sh` |
 
 More single-test commands are in
 [CLI Commands](../reference/cli-commands.md#fixture-checks).
@@ -84,10 +102,11 @@ Test data from venues whose data may not be redistributed is synthetic. The
 Binance, Bybit, OKX, Coinbase, Kraken, Hyperliquid, and Lighter segments
 and the Kraken messages come from
 `tests/fixtures/synthetic_market_data/`, the Databento segments from
-`tests/fixtures/market_data/db/generate_synthetic.py`, the Upbit segment
-from `tests/fixtures/market_data/upbit/generate_synthetic.py`, the Bullet
-segments from `tests/fixtures/market_data/bullet/generate_synthetic.py`, and
-the CryptoHFTData Parquet inputs from the in-test synthetic generator in
+`tests/fixtures/market_data/db/generate_synthetic.py`, the BULK segments
+from `tests/fixtures/market_data/bulk/generate_synthetic.py`, the Bullet
+segments from `tests/fixtures/market_data/bullet/generate_synthetic.py`, the
+Upbit segment from `tests/fixtures/market_data/upbit/generate_synthetic.py`,
+and the CryptoHFTData Parquet inputs from the in-test synthetic generator in
 `crates/market_data_backfill/src/bin/cryptohftdata_backfill/tests.rs`. A new recording
 from one of these venues goes through the generator (see its docstring);
 never check in the recording itself.

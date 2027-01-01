@@ -106,6 +106,10 @@ flowchart LR
   `MARKET_DATA_NATS_BACKLOG_BYTES`; an envelope that would overflow it, or
   that comes while NATS is disconnected, is dropped. A slow or unavailable
   NATS server can lose the live copy; recording continues.
+- A recorder can also serve its envelopes to processes on the same host
+  through shared memory, without NATS in between. A strategy chooses this per
+  feed. See
+  [Reading a Recorder Directly](../operations/live-strategies.md#reading-a-recorder-directly).
 - Recorders can queue Avro appends on background threads before publication,
   so a successful live publish does not confirm a durable disk write.
   Rotation and clean shutdown wait for pending archive work.

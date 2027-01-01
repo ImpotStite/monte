@@ -1,0 +1,80 @@
+/* Small status vocabulary: dots, tags, pills, badges. */
+.ds-dot {
+  --dot-color: var(--color-text-subtle);
+  --dot-size: 8px;
+  display: inline-block;
+  flex: none;
+  width: var(--dot-size);
+  height: var(--dot-size);
+  border-radius: 50%;
+  background: var(--dot-color);
+}
+.ds-dot--ok { --dot-color: var(--color-ok); }
+.ds-dot--warning { --dot-color: var(--color-warning); }
+.ds-dot--critical { --dot-color: var(--color-critical); box-shadow: 0 0 0 3px var(--color-critical-soft); }
+.ds-dot--accent { --dot-color: var(--color-accent); }
+.ds-dot--pulse { animation: ds-pulse 1.6s ease-in-out infinite; }
+@keyframes ds-pulse { 50% { opacity: 0.35; } }
+
+.ds-tag {
+  --tag-bg: var(--color-surface-active);
+  --tag-fg: var(--color-text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: 22px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-xs);
+  background: var(--tag-bg);
+  color: var(--tag-fg);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+.ds-tag--accent { --tag-bg: var(--color-accent-soft); --tag-fg: var(--color-accent-strong); }
+.ds-tag--ok { --tag-bg: var(--color-ok-soft); --tag-fg: var(--color-ok); }
+.ds-tag--warning { --tag-bg: var(--color-warning-soft); --tag-fg: var(--color-warning); }
+.ds-tag--critical { --tag-bg: var(--color-critical-soft); --tag-fg: var(--color-critical); }
+.ds-tag--bid { --tag-bg: var(--color-bid-soft); --tag-fg: var(--color-bid); }
+.ds-tag--ask { --tag-bg: var(--color-ask-soft); --tag-fg: var(--color-ask); }
+.ds-tag--outline { --tag-bg: transparent; box-shadow: inset 0 0 0 1px var(--color-border-strong); }
+.ds-tag--caps { letter-spacing: var(--tracking-caps); font-size: var(--text-xs); }
+.ds-tag__dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--color-text-subtle); }
+.ds-tag__dot--bid { background: var(--color-bid); }
+.ds-tag__dot--ask { background: var(--color-ask); }
+.ds-tag__dot--accent { background: var(--color-accent); }
+
+.ds-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--color-critical-fill);
+  color: var(--color-on-critical);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+.ds-badge--muted { background: var(--color-surface-active); color: var(--color-text-muted); }
+.ds-badge--warning { background: var(--color-warning); color: var(--gray-950); }
+
+.ds-kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: var(--radius-xs);
+  background: var(--color-surface-active);
+  color: var(--color-text-muted);
+  font: var(--weight-medium) var(--text-xs) / 1 var(--font-sans);
+}
+
+/* A shortcut: caps side by side, and "then" between the steps of a sequence. */
+.ds-keycombo { display: inline-flex; align-items: center; gap: var(--space-1-5); white-space: nowrap; }
+.ds-keycombo__step { display: inline-flex; align-items: center; gap: 3px; }
+.ds-keycombo__then { color: var(--color-text-subtle); font-size: var(--text-xs); }
+/* Touch screens have no keyboard to speak of: shortcut hints would only be noise. */
+@media (pointer: coarse) { .ds-keycombo { display: none; } }

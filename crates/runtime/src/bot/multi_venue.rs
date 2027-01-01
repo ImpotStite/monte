@@ -26,11 +26,41 @@ pub(super) enum LiveVenueSlot {
     #[cfg(test)]
     Test {
         label: &'static str,
-        venue: Box<dyn ExecutionVenue>,
+        venue: Box<dyn TestVenue>,
     },
 }
 
+/// What a test's venue may do beyond [`ExecutionVenue`], as KURU2 does.
+#[cfg(test)]
+pub(super) trait TestVenue: ExecutionVenue {
+    fn begin_shutdown(&mut self) {}
+
+    fn rejected_fill(&self) -> Option<&ExecutionError> {
+        None
+    }
+}
+
 impl LiveVenueSlot {
+    fn begin_shutdown(&mut self) {
+        match self {
+            Self::Kuru2(venue) => venue.begin_shutdown(),
+            Self::Worker(_) => {}
+            #[cfg(test)]
+            Self::Test { venue, .. } => venue.begin_shutdown(),
+        }
+    }
+
+    /// A fill the venue refused to count; see
+    /// `KuruLiveSafetyVenue::rejected_fill`.
+    fn rejected_fill(&self) -> Option<&ExecutionError> {
+        match self {
+            Self::Kuru2(venue) => venue.rejected_fill(),
+            Self::Worker(_) => None,
+            #[cfg(test)]
+            Self::Test { venue, .. } => venue.rejected_fill(),
+        }
+    }
+
     fn label(&self) -> String {
         match self {
             Self::Kuru2(_) => "kuru".to_owned(),
@@ -178,10 +208,8 @@ impl MultiLiveVenue {
     /// drained on their own, so one venue's dead worker does not leave the
     /// other's orders resting. One venue alone fails the shutdown as before.
     pub(super) fn begin_shutdown(&mut self) {
-        for venue in &mut self.venues {
-            if let LiveVenueSlot::Kuru2(kuru) = &mut venue.slot {
-                kuru.stop_reconciler();
-            }
+        for slot in self.venues_mut() {
+            slot.begin_shutdown();
         }
         self.shutting_down = self.venues.len() > 1;
         if !self.shutting_down {
@@ -554,8 +582,16 @@ impl LiveVenue for MultiLiveVenue {
     }
 
     fn shutdown_summary(&self) -> Option<String> {
-        let failed = self.failed_venues();
-        (!failed.is_empty()).then(|| format!("failed_venues=[{}]", failed.join(",")))
+        let rejected: Vec<String> = (self.venues.iter())
+            .filter_map(|venue| Some((venue, venue.slot.rejected_fill()?)))
+            .map(|(venue, error)| format!("{}({error})", venue.slot.label()))
+            .collect();
+        let undone = [("failed_venues", self.failed_venues()), ("rejected_fills", rejected)]
+            .into_iter()
+            .filter(|(_, venues)| !venues.is_empty())
+            .map(|(name, venues)| format!("{name}=[{}]", venues.join(",")))
+            .collect::<Vec<_>>();
+        (!undone.is_empty()).then(|| undone.join(" "))
     }
 
     /// Every venue's sweep, even after one fails.

@@ -8,22 +8,27 @@
 //! 3. Cancels any resting orders on our market via [`cancel_resting_at_startup`]
 //!    and refuses to start if an order rests in another market.
 //! 4. Reads the starting position from `GET /api/v1/position` and seeds
-//!    pre-existing trade IDs from `GET /api/v1/order/trades`.
+//!    pre-existing trades from `GET /api/v1/order/trades`.
 //! 5. Opens the private WebSocket (`wss://.../ws`), sends
 //!    `{"type": "auth", "token": "<jwt>"}`, and waits for `authenticated`.
 //!
 //! Main loop:
 //! - Handles `WorkerCommand`s (`Submit`, `Cancel`, `Replace` -> rejected as
-//!   unsupported, `CancelAll` -> per-order cancels).
-//! - Times every request with `WorkerOutput::time` (`send_start_ts` /
-//!   `send_done_ts` around HTTP sends, default timing for locally refused or
+//!   unsupported, `CancelAll` -> per-order cancels). Requests go out
+//!   concurrently, so replies and private updates can arrive in any order.
+//! - Times every request with `WorkerOutput::time` (`send_start_ts` just
+//!   before each HTTP send; `send_done_ts` stays empty, since the client
+//!   returns only with the reply; default timing for locally refused or
 //!   dropped commands) and tracks all queued requests via `UntimedRequests`.
 //! - Receives real-time `v1_orders/<user_id>` and `v1_positions/<user_id>`
 //!   frames on the private WebSocket, syncing exact fill IDs and fees from
-//!   `GET /api/v1/order/trades` on fill notifications.
+//!   `GET /api/v1/order/trades` on fill notifications, without holding up
+//!   requests. A trade REST does not list yet is read again briefly.
 //! - Recovers a lost or silent connection (or expired JWT) by re-logging in,
 //!   reconnecting the private WebSocket, and reconciling open orders, fills,
 //!   and position via `RecoveryManager`.
+//! - Waits for requests in flight before recovering or stopping, so none can
+//!   take effect unseen.
 //! - Cancels every open order on shutdown or on a fatal error.
 
 use super::MarketDefinition;
@@ -31,7 +36,8 @@ use super::orders::recovery::Recovery;
 use crate::recovery::{Reply, Step};
 use crate::live_session::{Interrupt, reject_command_during_recovery};
 use super::orders::{TravixOrders, WsOrderUpdate, WsPositionUpdate};
-use super::rest::{AuthSession, RestClient, net_position_for_pair};
+use super::requests::{DEFAULT_MAX_IN_FLIGHT, TradeReads, WriteDone, WriteKind, Writes};
+use super::rest::{AuthSession, RestClient, UserTradeRecord, net_position_for_pair};
 use super::signing::TravixSigner;
 use super::units::MarketUnits;
 use crate::live_session::{
@@ -50,6 +56,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
+use tokio::task::JoinError;
 use tokio::time::Instant;
 
 const VENUE: &str = "Travix";
@@ -75,6 +82,8 @@ pub struct TravixLiveConfig {
     pub leverage: Option<u32>,
     /// `1` = isolated, `2` = cross (defaults to `2`).
     pub margin_type: Option<u8>,
+    /// The most submits, and separately cancels, in flight (defaults to `16`).
+    pub max_requests_in_flight: Option<usize>,
 }
 
 /// Check the account, cancel resting orders, open the private WebSocket
@@ -124,6 +133,9 @@ fn validate_config(config: &TravixLiveConfig) -> Result<MarketUnits, String> {
                 "Travix leverage {lev} exceeds market max_leverage {max_lev}"
             ));
         }
+    }
+    if config.max_requests_in_flight == Some(0) {
+        return Err("Travix max_requests_in_flight must be > 0".to_string());
     }
     if let Some(mt) = config.margin_type
         && mt != 1
@@ -230,11 +242,11 @@ fn start(
         &config.definition.venue_symbol,
         100,
     ))?;
-    let preexisting_ids: Vec<String> = preexisting_trades
-        .into_iter()
-        .map(|t| t.trade_id_str())
-        .filter(|id| !id.is_empty())
-        .collect();
+    // A trade we cannot identify now would look like a new fill later.
+    let preexisting_trades = preexisting_trades
+        .iter()
+        .map(|trade| trade.dedupe_key())
+        .collect::<Result<Vec<_>, _>>()?;
 
     let socket = runtime.block_on(open_authenticated_socket(&config.websocket_url, &auth.token))?;
 
@@ -254,7 +266,7 @@ fn start(
         margin_type,
         session_tag,
         starting_position,
-        preexisting_ids,
+        preexisting_trades,
     );
 
     Ok(Session {
@@ -268,6 +280,8 @@ fn start(
         output,
         limits,
         untimed: UntimedRequests::default(),
+        writes: Writes::new(config.max_requests_in_flight.unwrap_or(DEFAULT_MAX_IN_FLIGHT)),
+        trades: TradeReads::default(),
     })
 }
 
@@ -296,6 +310,26 @@ async fn open_authenticated_socket(ws_url: &str, token: &str) -> Result<Socket, 
     Ok(socket)
 }
 
+/// Send a cancel for each order, several at a time. Returns those refused
+/// because the login expired.
+async fn cancel_each(
+    rest: &RestClient,
+    token: &str,
+    ids: Vec<String>,
+    pair_id: i64,
+    max_in_flight: usize,
+) -> Vec<String> {
+    futures_util::stream::iter(ids)
+        .map(|id| async move {
+            let result = rest.cancel_order(token, &id, pair_id).await;
+            result.is_err_and(|err| err.contains("401")).then_some(id)
+        })
+        .buffer_unordered(max_in_flight)
+        .filter_map(std::future::ready)
+        .collect()
+        .await
+}
+
 struct Session {
     websocket_url: String,
     signer: TravixSigner,
@@ -307,55 +341,45 @@ struct Session {
     output: WorkerOutput,
     limits: RecoveryLimits,
     untimed: UntimedRequests,
+    writes: Writes,
+    trades: TradeReads,
 }
 
 impl Session {
     async fn run(mut self) {
         loop {
-            let end = self.run_connected().await;
-            match end {
-                SessionEnd::Shutdown => {
-                    self.cancel_all_best_effort().await;
-                    self.drain_untimed_with_default();
-                    return;
-                }
-                SessionEnd::Fatal { error, .. } => {
-                    self.cancel_all_best_effort().await;
-                    self.drain_untimed_with_default();
-                    self.output.stop(error);
-                    crate::live_session::drain_commands_after_fatal(
-                        &mut self.commands,
-                        &self.output,
-                    )
-                    .await;
-                    return;
-                }
-                SessionEnd::Disconnected(reason) => {
-                    eprintln!("Travix order entry disconnected ({reason}); recovering");
-                    match Box::pin(self.recover()).await {
+            let mut end = self.run_connected().await;
+            if let SessionEnd::Disconnected(reason) = end {
+                eprintln!("Travix order entry disconnected ({reason}); recovering");
+                end = match self.finish_writes().await {
+                    Ok(true) => match Box::pin(self.recover()).await {
                         Ok(Some(socket)) => {
                             self.socket = Some(socket);
+                            continue;
                         }
-                        Ok(None) => {
-                            // Channel closed (graceful shutdown) during recovery.
-                            self.cancel_all_best_effort().await;
-                            self.drain_untimed_with_default();
-                            return;
-                        }
-                        Err(error) => {
-                            self.cancel_all_best_effort().await;
-                            self.drain_untimed_with_default();
-                            self.output.stop(error);
-                            crate::live_session::drain_commands_after_fatal(
-                                &mut self.commands,
-                                &self.output,
-                            )
-                            .await;
-                            return;
-                        }
-                    }
-                }
+                        // Channel closed (graceful shutdown) during recovery.
+                        Ok(None) => SessionEnd::Shutdown,
+                        Err(error) => fatal(error),
+                    },
+                    Ok(false) => SessionEnd::Shutdown,
+                    Err(error) => fatal(error),
+                };
             }
+            if !self.writes.all_answered() {
+                // Cancel what we know of now, since an answer can take as long
+                // as the HTTP timeout. A submit in flight may still rest after
+                // this sweep, so sweep again once all are answered.
+                self.cancel_all_best_effort().await;
+                let _ = self.finish_writes().await;
+            }
+            self.cancel_all_best_effort().await;
+            self.drain_untimed_with_default();
+            if let SessionEnd::Fatal { error, .. } = end {
+                self.output.stop(error);
+                crate::live_session::drain_commands_after_fatal(&mut self.commands, &self.output)
+                    .await;
+            }
+            return;
         }
     }
 
@@ -365,196 +389,181 @@ impl Session {
         let mut last_inbound = Instant::now();
 
         loop {
+            self.send_queued();
+            self.trades
+                .start(&self.rest, &self.auth.token, self.orders.venue_symbol());
+            let retry_at = self.trades.retry_at();
             let Some(socket) = self.socket.as_mut() else {
                 return disconnected("socket closed".to_string());
             };
-            tokio::select! {
-                cmd = self.commands.recv() => {
-                    let Some(cmd) = cmd else {
-                        return SessionEnd::Shutdown;
-                    };
-                    if let Some(end) = self.handle_command(cmd).await {
-                        return end;
-                    }
-                }
-                _ = heartbeat.tick() => {
-                    if last_inbound.elapsed() > SILENCE_LIMIT {
-                        return disconnected(format!("WS silent for {}s", SILENCE_LIMIT.as_secs()));
-                    }
-                    if let Err(err) = send_json(socket, &json!({ "type": "ping" })).await {
-                        return disconnected(format!("ping failed: {err}"));
-                    }
-                }
+            let end = tokio::select! {
+                biased;
                 frame = socket.next() => {
                     last_inbound = Instant::now();
                     match read_frame(socket, frame, VENUE).await {
-                        Ok(Some(text)) => {
-                            if let Some(end) = self.handle_ws_text(&text).await {
-                                return end;
-                            }
-                        }
-                        Ok(None) => continue,
-                        Err(reason) => return disconnected(reason),
+                        Ok(Some(text)) => self.handle_ws_text(&text),
+                        Ok(None) => None,
+                        Err(reason) => Some(disconnected(reason)),
                     }
                 }
+                Some(done) = self.writes.next() => self.handle_write(done),
+                Some(page) = self.trades.next() => self.handle_trades(page),
+                cmd = self.commands.recv() => match cmd {
+                    Some(cmd) => {
+                        self.queue_command(cmd);
+                        None
+                    }
+                    None => Some(SessionEnd::Shutdown),
+                },
+                () = tokio::time::sleep_until(retry_at.unwrap_or_else(Instant::now)),
+                    if retry_at.is_some() =>
+                {
+                    self.trades.request();
+                    None
+                }
+                _ = heartbeat.tick() => {
+                    if last_inbound.elapsed() > SILENCE_LIMIT {
+                        Some(disconnected(format!("WS silent for {}s", SILENCE_LIMIT.as_secs())))
+                    } else {
+                        let ping = send_json(socket, &json!({ "type": "ping" })).await;
+                        ping.err().map(|err| disconnected(format!("ping failed: {err}")))
+                    }
+                }
+            };
+            if let Some(end) = end {
+                return end;
             }
         }
     }
 
-    async fn handle_command(&mut self, cmd: WorkerCommand) -> Option<SessionEnd> {
+    fn queue_command(&mut self, cmd: WorkerCommand) {
         self.untimed.take(&cmd);
         match cmd {
-            WorkerCommand::Submit(req) => {
-                let body = match self.orders.prepare_submit(&req) {
-                    Ok(body) => body,
-                    Err(reason) => {
-                        self.untimed.not_sent(&self.output, &req.internal_order_id);
-                        self.output.emit(
-                            crate::worker::VenueEvent::local(monte_execution::OrderEvent::Rejected {
-                                timestamp: now_timestamp_ns(),
-                                internal_order_id: req.internal_order_id,
-                                reason,
-                                transaction_hash: None,
-                            }),
-                        );
-                        return None;
-                    }
-                };
-                let send_start_ts = now_timestamp_ns();
-                let resp = self.rest.place_order(&self.auth.token, &body).await;
-                let send_done_ts = now_timestamp_ns();
-                self.untimed.sent(
-                    &self.output,
-                    [&req.internal_order_id],
-                    send_start_ts,
-                    resp.is_ok().then_some(send_done_ts),
-                );
-                match resp {
-                    Ok(Ok(ack)) => {
-                        let events = match self.orders.on_submit_ack(
-                            &req.internal_order_id,
-                            &ack,
-                            send_done_ts,
-                        ) {
-                            Ok(events) => events,
-                            Err(error) => return Some(fatal(error)),
-                        };
-                        for ev in events {
-                            self.output.emit(ev);
-                        }
-                    }
-                    Ok(Err(reason)) => {
-                        let reconnect = matches!(reason, RejectReason::Reconnecting(_));
-                        let events = self.orders.on_submit_reject(
-                            &req.internal_order_id,
-                            reason,
-                            send_done_ts,
-                        );
-                        for ev in events {
-                            self.output.emit(ev);
-                        }
-                        if reconnect {
-                            return Some(disconnected("Travix submit authentication refused".to_owned()));
-                        }
-                    }
-                    Err(err) => {
-                        // The submit may have reached the venue.
-                        return Some(disconnected(err));
-                    }
-                }
-            }
-            WorkerCommand::Cancel(req) => {
-                if let Err(err) = self.send_cancel(req).await {
-                    return Some(disconnected(err));
+            WorkerCommand::Submit(req) => self.writes.queue_submit(req),
+            WorkerCommand::Cancel(req) => self.writes.queue_cancel(req),
+            WorkerCommand::CancelAll(requests) => {
+                for req in requests {
+                    self.writes.queue_cancel(req);
                 }
             }
             WorkerCommand::Replace(req) => {
                 self.untimed.not_sent(&self.output, &req.submit.internal_order_id);
-                let events = WorkerCommand::Replace(req).rejected(
+                self.output.emit_all(WorkerCommand::Replace(req).rejected(
                     now_timestamp_ns(),
                     RejectReason::InvalidOrder(
                         "Travix adapter does not support native modify".to_string(),
                     ),
-                );
-                for ev in events {
-                    self.output.emit(ev);
+                ));
+            }
+        }
+    }
+
+    /// Send queued requests up to the limits, cancels first.
+    fn send_queued(&mut self) {
+        while let Some(req) = self.writes.next_cancel() {
+            match self.orders.prepare_cancel(&req) {
+                Ok((venue_id, pair_id)) => self.writes.send_cancel(
+                    self.rest.clone(),
+                    self.auth.token.clone(),
+                    req.internal_order_id,
+                    venue_id,
+                    pair_id,
+                ),
+                Err(reason) => self.refuse(WorkerCommand::Cancel(req), reason),
+            }
+        }
+        while let Some(req) = self.writes.next_submit() {
+            match self.orders.prepare_submit(&req) {
+                Ok(body) => self.writes.send_submit(
+                    self.rest.clone(),
+                    self.auth.token.clone(),
+                    req.internal_order_id,
+                    body,
+                ),
+                Err(reason) => self.refuse(WorkerCommand::Submit(req), reason),
+            }
+        }
+    }
+
+    /// Answer a queued request that will not be sent.
+    fn refuse(&mut self, command: WorkerCommand, reason: RejectReason) {
+        for id in command.internal_order_ids() {
+            self.untimed.not_sent(&self.output, id);
+        }
+        self.output
+            .emit_all(command.rejected(now_timestamp_ns(), reason));
+    }
+
+    fn handle_write(&mut self, done: Result<WriteDone, JoinError>) -> Option<SessionEnd> {
+        let done = match done {
+            Ok(done) => done,
+            Err(error) => {
+                return Some(fatal(ExecutionError::new(format!("Travix request failed: {error}"))));
+            }
+        };
+        let WriteDone { kind, id, send_start_ts, reply_ts, result } = done;
+        self.untimed.sent(
+            &self.output,
+            [&id],
+            send_start_ts,
+            None,
+        );
+        match (kind, result) {
+            (WriteKind::Submit, Ok(Ok(ack))) => {
+                match self.orders.on_submit_ack(&id, &ack, reply_ts) {
+                    Ok(events) => self.output.emit_all(events),
+                    Err(error) => return Some(fatal(error)),
                 }
             }
-            WorkerCommand::CancelAll(requests) => {
-                // Already taken all IDs in `self.untimed.take(&cmd)` above;
-                // process each cancel without double-taking.
-                let mut iter = requests.into_iter();
-                while let Some(req) = iter.next() {
-                    if let Err(err) = self.send_cancel(req).await {
-                        let now = now_timestamp_ns();
-                        for remaining in iter {
-                            self.untimed
-                                .not_sent(&self.output, &remaining.internal_order_id);
-                            self.output.emit(crate::worker::VenueEvent::local(
-                                monte_execution::OrderEvent::CancelRejected {
-                                    timestamp: now,
-                                    internal_order_id: remaining.internal_order_id,
-                                    reason: RejectReason::NotSent(
-                                        "Travix disconnected during cancel-all".to_string(),
-                                    ),
-                                    transaction_hash: None,
-                                },
-                            ));
-                        }
-                        self.drain_untimed_with_default();
-                        return Some(disconnected(err));
-                    }
+            (WriteKind::Submit, Ok(Err(reason))) => {
+                let reconnect = matches!(reason, RejectReason::Reconnecting(_));
+                match self.orders.on_submit_reject(&id, reason, reply_ts) {
+                    Ok(events) => self.output.emit_all(events),
+                    Err(conflict) => return Some(disconnected(conflict)),
+                }
+                if reconnect {
+                    return Some(disconnected("Travix submit authentication refused".to_owned()));
                 }
             }
+            // CancelAccepted is emitted when WS v1_orders confirms CANCELED
+            // or when history confirms the final quantity during recovery.
+            (WriteKind::Cancel, Ok(Ok(_ack))) => {}
+            (WriteKind::Cancel, Ok(Err(reason))) => {
+                self.output
+                    .emit_all(self.orders.on_cancel_reject(&id, reason, reply_ts));
+            }
+            // The request may have reached the venue.
+            (_, Err(err)) => return Some(disconnected(err)),
         }
         None
     }
 
-    async fn send_cancel(&mut self, req: monte_execution::CancelOrderRequest) -> Result<(), String> {
-        let (venue_id, pair_id) = match self.orders.prepare_cancel(&req) {
-            Ok(pair) => pair,
-            Err(reason) => {
-                self.untimed.not_sent(&self.output, &req.internal_order_id);
-                self.output.emit(crate::worker::VenueEvent::local(
-                    monte_execution::OrderEvent::CancelRejected {
-                        timestamp: now_timestamp_ns(),
-                        internal_order_id: req.internal_order_id,
-                        reason,
-                        transaction_hash: None,
-                    },
-                ));
-                return Ok(());
-            }
-        };
-        let send_start_ts = now_timestamp_ns();
-        let resp = self
-            .rest
-            .cancel_order(&self.auth.token, &venue_id, pair_id)
-            .await;
-        let send_done_ts = now_timestamp_ns();
-        self.untimed.sent(
-            &self.output,
-            [&req.internal_order_id],
-            send_start_ts,
-            resp.is_ok().then_some(send_done_ts),
-        );
-        match resp {
-            Ok(Ok(_ack)) => {
-                // CancelAccepted is emitted when WS v1_orders confirms CANCELED
-                // or when history confirms the final quantity during recovery.
-                Ok(())
-            }
-            Ok(Err(reason)) => {
-                let events =
-                    self.orders
-                        .on_cancel_reject(&req.internal_order_id, reason, send_done_ts);
-                for ev in events {
-                    self.output.emit(ev);
-                }
-                Ok(())
-            }
-            Err(err) => Err(err),
+    /// Refuse requests not yet sent, then wait for the answer to each one that
+    /// was. Without this, a request could take effect after recovery or the
+    /// final sweep had read the account. Returns `false` if the strategy has
+    /// dropped the venue.
+    async fn finish_writes(&mut self) -> Result<bool, ExecutionError> {
+        for command in self.writes.take_queued() {
+            let reason = RejectReason::Reconnecting(format!("{VENUE} is recovering its connection"));
+            self.refuse(command, reason);
         }
+        let mut open = true;
+        let mut failed = None;
+        while !self.writes.all_answered() {
+            tokio::select! {
+                biased;
+                Some(done) = self.writes.next() => {
+                    if let Some(SessionEnd::Fatal { error, .. }) = self.handle_write(done) {
+                        failed.get_or_insert(error);
+                    }
+                }
+                command = self.commands.recv(), if open => match command {
+                    Some(command) => reject_command_during_recovery(command, &self.output, VENUE),
+                    None => open = false,
+                },
+            }
+        }
+        failed.map_or(Ok(open), Err)
     }
 
     fn account_update(&self, text: &str) -> Result<Option<WsOrderUpdate>, Interrupt> {
@@ -577,6 +586,13 @@ impl Session {
             return serde_json::from_value(contents.clone()).map(Some)
                 .map_err(|_| Interrupt::Lost("malformed Travix order update".into()));
         }
+        // A reversed fill would leave our position wrong. Its format is
+        // unknown, so stop instead of guessing.
+        if channel.starts_with("v1_trade_reverted") {
+            return Err(Interrupt::Failed(ExecutionError::new(
+                "Travix reversed a trade, which the adapter cannot account for",
+            )));
+        }
         if channel.starts_with("v1_positions/") {
             let mut contents_obj = contents.clone();
             if let (Some(obj), Some(ws_ev)) = (
@@ -595,7 +611,7 @@ impl Session {
         Ok(None)
     }
 
-    async fn handle_ws_text(&mut self, text: &str) -> Option<SessionEnd> {
+    fn handle_ws_text(&mut self, text: &str) -> Option<SessionEnd> {
         let update = match self.account_update(text) {
             Ok(Some(order)) => order,
             Ok(None) => return None,
@@ -612,35 +628,33 @@ impl Session {
             return Some(disconnected("Travix cancellation missing final size".into()));
         }
         if result.needs_trade_sync {
-            if let Some(end) = self.sync_trades().await {
-                return Some(end);
-            }
-            if self.orders.has_missing_fills() {
-                return Some(disconnected("Travix trades behind reported fills".to_owned()));
-            }
+            self.trades.request();
         }
         None
     }
 
-    async fn sync_trades(&mut self) -> Option<SessionEnd> {
-        let trades = match self
-            .rest
-            .recent_trades(&self.auth.token, self.orders.venue_symbol(), 100)
-            .await
-        {
-            Ok(trades) => trades,
-            Err(err) => return Some(disconnected(format!("trade sync failed: {err}"))),
-        };
-        let now = now_timestamp_ns();
-        match self.orders.apply_trades(&trades, now) {
-            Ok(events) => {
-                for ev in events {
-                    self.output.emit(ev);
-                }
-                None
+    fn handle_trades(
+        &mut self,
+        page: Result<Result<Vec<UserTradeRecord>, String>, JoinError>,
+    ) -> Option<SessionEnd> {
+        let trades = match page {
+            Ok(Ok(trades)) => trades,
+            Ok(Err(err)) => return Some(disconnected(format!("trade sync failed: {err}"))),
+            Err(error) => {
+                return Some(fatal(ExecutionError::new(format!("Travix trade read failed: {error}"))));
             }
-            Err(error) => Some(fatal(error)),
+        };
+        let mut events = Vec::new();
+        let result = self
+            .orders
+            .apply_trades(&trades, now_timestamp_ns(), &mut events);
+        self.output.emit_all(events);
+        if let Err(error) = result {
+            return Some(fatal(error));
         }
+        let (missing, held) = (self.orders.has_missing_fills(), self.orders.holds_trades());
+        (!self.trades.settle(missing, held))
+            .then(|| disconnected("Travix trades behind reported fills".to_owned()))
     }
 
     async fn reconnect(&mut self, deadline: Instant) -> Result<Option<Socket>, ExecutionError> {
@@ -666,6 +680,8 @@ impl Session {
     }
 
     async fn recover(&mut self) -> Result<Option<Socket>, ExecutionError> {
+        self.trades = TradeReads::default();
+        self.orders.forget_unowned_trades();
         // A failed HTTP request may leave private updates queued on the old socket.
         let mut updates = Vec::new();
         if let Some(mut old) = self.socket.take() {
@@ -814,19 +830,19 @@ impl Session {
 
     async fn cancel_all_best_effort(&mut self) {
         let pair_id = self.orders.pair_id();
+        let limit = self.writes.max_in_flight();
         let mut token = self.auth.token.clone();
         let mut seen = std::collections::HashSet::new();
 
         // First cancel all locally tracked venue order IDs.
-        for (_internal_id, venue_id) in self.orders.active_venue_order_ids() {
-            seen.insert(venue_id.clone());
-            if let Err(err) = self.rest.cancel_order(&token, &venue_id, pair_id).await
-                && err.contains("401")
-                && let Ok(fresh) = self.rest.login(&self.signer).await
-            {
-                token = fresh.token;
-                let _ = self.rest.cancel_order(&token, &venue_id, pair_id).await;
-            }
+        let ids: Vec<_> = self.orders.active_venue_order_ids().into_iter().map(|(_, id)| id).collect();
+        seen.extend(ids.iter().cloned());
+        let refused = cancel_each(&self.rest, &token, ids, pair_id, limit).await;
+        if !refused.is_empty()
+            && let Ok(fresh) = self.rest.login(&self.signer).await
+        {
+            token = fresh.token;
+            cancel_each(&self.rest, &token, refused, pair_id, limit).await;
         }
 
         // Then sweep GET /api/v1/order for this market to catch any order whose
@@ -848,12 +864,9 @@ impl Session {
             },
         };
         if let Ok(orders) = open {
-            for order in orders {
-                let vid = order.order_id_str();
-                if !vid.is_empty() && seen.insert(vid.clone()) {
-                    let _ = self.rest.cancel_order(&token, &vid, pair_id).await;
-                }
-            }
+            let found = orders.iter().map(|order| order.order_id_str());
+            let ids = found.filter(|id| !id.is_empty() && seen.insert(id.clone())).collect();
+            cancel_each(&self.rest, &token, ids, pair_id, limit).await;
         }
     }
 

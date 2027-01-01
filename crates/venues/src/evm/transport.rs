@@ -14,6 +14,7 @@ use super::nonce::{NonceSequence, is_nonce_error, next_nonce_none_pending};
 pub(crate) use super::rpc::JsonRpc;
 use super::signer::{Eip1559Transaction, EvmLocalSigner};
 use super::sync_send::{MAX_SEND_DURATION, SendOutcome, SignedTransaction, SyncSender};
+use crate::worker::now_timestamp_ns;
 use monte_core::{ActionLifecycleTimestamps, Timestamp};
 use monte_execution::ExecutionError;
 use serde::Deserialize;
@@ -87,9 +88,15 @@ pub trait ChainTransport {
     fn fault(&self) -> Option<ExecutionError> {
         None
     }
-    /// When each send's call started and returned, by transaction hash, since
+    /// When each send's call started, by transaction hash, since
     /// the last call.
     fn send_timings(&mut self) -> Vec<(String, ActionLifecycleTimestamps)> {
+        Vec::new()
+    }
+    /// When the receipt of each of our own transactions arrived, by
+    /// transaction hash, for those polling has returned since the last call.
+    /// Polling returns one later, once it has read the transaction's block.
+    fn take_answer_times(&mut self) -> Vec<(String, Timestamp)> {
         Vec::new()
     }
     /// Call `waker` whenever a send returns, so the owner polls for its
@@ -179,6 +186,8 @@ struct Pending {
     max_priority_fee_per_gas: u128,
     gas_limit: u64,
     state: SendState,
+    /// When we got the receipt in `state`.
+    answered: Option<Timestamp>,
 }
 
 enum SendState {
@@ -231,6 +240,7 @@ pub struct RpcTransport {
     /// Charged for each of this account's transactions as polling returns it.
     gas_spent: GasSpent,
     timings: Vec<(String, ActionLifecycleTimestamps)>,
+    answer_times: Vec<(String, Timestamp)>,
     /// The last poll left blocks it could have loaded for the next one.
     behind: bool,
     /// The last poll returned early while waiting for an off-thread read.
@@ -336,6 +346,7 @@ impl RpcTransport {
             pending: HashMap::new(),
             gas_spent: GasSpent::default(),
             timings: Vec::new(),
+            answer_times: Vec::new(),
             behind: false,
             waiting: false,
             fault: None,
@@ -480,12 +491,13 @@ impl RpcTransport {
                 continue;
             };
             match outcome {
-                SendOutcome::Receipt(receipt) if is_full_receipt(&receipt) => {
-                    pending.state = SendState::Executed(receipt)
+                SendOutcome::Receipt(receipt, answered) if is_full_receipt(&receipt) => {
+                    pending.state = SendState::Executed(receipt);
+                    pending.answered = Some(answered);
                 }
                 // Polling places a receipt in its block by hash and index;
                 // without them, ask for the full receipt.
-                SendOutcome::Receipt(_) | SendOutcome::Unconfirmed => {
+                SendOutcome::Receipt(..) | SendOutcome::Unconfirmed => {
                     pending.state = SendState::Unconfirmed
                 }
                 SendOutcome::Refused(refusal) => {
@@ -534,6 +546,7 @@ impl RpcTransport {
                 && let Some(pending) = self.pending.get_mut(&hash)
             {
                 pending.state = SendState::Executed(receipt);
+                pending.answered = Some(now_timestamp_ns());
             }
         }
         let mut by_block: HashMap<u64, Vec<Value>> = HashMap::new();
@@ -822,9 +835,12 @@ impl RpcTransport {
                 && let Some(Pending {
                     gas_limit,
                     state: SendState::Executed(receipt),
+                    answered,
                     ..
                 }) = self.pending.remove(key)
             {
+                self.answer_times
+                    .extend(answered.map(|answered| (key.clone(), answered)));
                 self.gas_spent.charge_for_chain(
                     self.chain_id,
                     gas_limit,
@@ -926,6 +942,7 @@ impl ChainTransport for RpcTransport {
                 max_priority_fee_per_gas,
                 gas_limit,
                 state: SendState::InFlight,
+                answered: None,
             },
         );
         Ok(hash)
@@ -959,6 +976,10 @@ impl ChainTransport for RpcTransport {
         // A refusal recorded here surfaces through `fault`.
         let _ = self.collect_sent();
         std::mem::take(&mut self.timings)
+    }
+
+    fn take_answer_times(&mut self) -> Vec<(String, Timestamp)> {
+        std::mem::take(&mut self.answer_times)
     }
 
     fn on_send_done(&mut self, waker: SendWaker) {

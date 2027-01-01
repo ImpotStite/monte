@@ -44,11 +44,13 @@ impl AccountUpdate {
         Ok(update)
     }
 
-    pub(super) fn apply(
+    /// Apply the order reports, and return the trades for the caller to apply
+    /// next: one can arrive before we know which order it belongs to.
+    pub(super) fn apply_orders(
         self,
         tracker: &mut OrderTracker,
         output: &WorkerOutput,
-    ) -> Result<(), ExecutionError> {
+    ) -> Result<Vec<WsTrade>, ExecutionError> {
         let now = now_timestamp_ns();
         for order in self.orders.iter().flatten() {
             let events = tracker.on_order_update(order, now)?;
@@ -56,13 +58,7 @@ impl AccountUpdate {
                 output.emit_all(events);
             }
         }
-        for trade in self.trades.iter().flatten() {
-            let events = tracker.on_trade_update(trade, now)?;
-            if !events.is_empty() {
-                output.emit_all(events);
-            }
-        }
-        Ok(())
+        Ok(self.trades.unwrap_or_default())
     }
 }
 

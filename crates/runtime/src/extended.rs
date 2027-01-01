@@ -76,6 +76,7 @@ pub fn build_extended_live_venue(
         stark_private_key,
         tick_size,
         leverage: venue.leverage,
+        max_requests_per_minute: venue.max_requests_per_minute,
     })
     .map_err(|err| venue_error(err.to_string()))?;
 

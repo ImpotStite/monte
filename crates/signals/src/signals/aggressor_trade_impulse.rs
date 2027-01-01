@@ -386,6 +386,11 @@ fn extract_aggressor_trade(event: &MarketDataUpdate) -> Option<(u64, TradeUpdate
                     };
                     fnv1a_key(7, trade.side, u.trade_id.as_bytes(), taker.as_bytes())
                 }
+                PublicTradeUpdate::Bulk(u) => {
+                    // Group fills from the same taker and millisecond; BULK
+                    // omits trade IDs on the public stream.
+                    fnv1a_key(8, trade.side, &fallback_ts.to_le_bytes(), u.taker.as_bytes())
+                }
                 PublicTradeUpdate::Lighter(u) => {
                     let taker_order_id = match trade.side {
                         Side::Buy => u.bid_order_id,

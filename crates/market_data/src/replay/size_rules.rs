@@ -132,6 +132,33 @@ pub fn recorded_kraken_futures_definition(
     Ok(selected)
 }
 
+/// `pt_decimals` from a recorded `PENDLELOB` market's `market_definition`
+/// segment header (or legacy sidecar), or `None` when no `PENDLELOB` archive
+/// or `pt_decimals` field is present.
+pub fn recorded_pendle_lob_pt_decimals(
+    market_data_root: &Path,
+    instrument: &str,
+) -> Result<Option<u8>> {
+    let root = market_data_root.join("pendlelob/events");
+    let Some((dir, found)) = recorded_market::<Value, Value>(&root, instrument)? else {
+        return Ok(None);
+    };
+    let market = match &found {
+        RecordedMarket::Definition(definition) => definition,
+        RecordedMarket::Legacy(legacy) => &legacy.market,
+    };
+    let Some(value) = market.get("pt_decimals") else {
+        return Ok(None);
+    };
+    let decimals = value
+        .as_u64()
+        .and_then(|d| u8::try_from(d).ok())
+        .with_context(|| {
+            format!("{instrument}'s pt_decimals in pendlelob/events/{dir} is not a u8")
+        })?;
+    Ok(Some(decimals))
+}
+
 /// The tick sizes recorded over a replay window.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RecordedTicks {
@@ -218,6 +245,54 @@ pub(super) fn recorded_tick_sizes(
         }
     }
     Ok(ticks)
+}
+
+/// What sets the fees of a Hyperliquid builder dex's perp.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RecordedBuilderFees {
+    pub deployer_fee_scale: f64,
+    pub growth_mode: bool,
+}
+
+/// What `instrument`'s recording says sets its fees over `[start, end)`.
+/// `None` if a segment does not say, as older ones don't, or if it changed.
+pub(super) fn recorded_hyperliquid_builder_fees(
+    market_data_root: &Path,
+    instrument: &str,
+    start: u64,
+    end: u64,
+) -> Result<Option<RecordedBuilderFees>> {
+    use super::recorded_markets::{MARKET_DEFINITION_KEY, market_dir_name};
+    let root = market_data_root.join("hyperliquid/events");
+    let Some(dir) = market_dir_name(&root, instrument)? else {
+        return Ok(None);
+    };
+    let mut recorded = None;
+    for path in overlapping_segments(&root.join(dir), start, end)? {
+        let Some(raw) = crate::avro_decode::read_header_metadata(&path, MARKET_DEFINITION_KEY)?
+        else {
+            return Ok(None);
+        };
+        let definition: Value = serde_json::from_slice(&raw)
+            .with_context(|| format!("invalid market_definition in {}", path.display()))?;
+        let (Some(growth_mode), Some(scale)) = (
+            definition["growth_mode"].as_bool(),
+            definition["deployer_fee_scale"].as_str(),
+        ) else {
+            return Ok(None);
+        };
+        let fees = RecordedBuilderFees {
+            deployer_fee_scale: scale.parse().with_context(|| {
+                format!("invalid deployer_fee_scale {scale:?} in {}", path.display())
+            })?,
+            growth_mode,
+        };
+        if recorded.is_some_and(|recorded| recorded != fees) {
+            return Ok(None);
+        }
+        recorded = Some(fees);
+    }
+    Ok(recorded)
 }
 
 fn overlapping_segments(
@@ -413,6 +488,7 @@ fn recorded(market_data_root: &Path, instrument: &str) -> Result<Option<Recorded
         "BYBIT" if monte_core::is_perp_symbol(symbol) => ("bybit/linear/events", bybit_rules),
         "BYBIT" => ("bybit/spot/events", bybit_rules),
         "COINBASE" => ("coinbase/events", coinbase_rules),
+        "BULK" => ("bulk/perp/events", quantity_step_rules),
         "ONDO" => ("ondo/perp/events", quantity_step_rules),
         "BULLET" => ("bullet/perp/events", quantity_step_rules),
         "GUM" => ("gum/perp/events", quantity_step_rules),
@@ -1615,6 +1691,37 @@ mod tests {
             &json!({"instrument": "BYBIT.BTCUSDTP", "tick_size": "-1"}),
         );
         assert_eq!(ticks(&reader, 110, 290), (vec![], false));
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recorded_pendle_lob_pt_decimals_reads_market_definition_header() {
+        let root = scratch("recorded_pendle_lob_pt_decimals");
+        let inst_6 = "PENDLELOB.1.PT_USD3_28JAN2027_111111";
+        let inst_18 = "PENDLELOB.1.PT_STRCX_28JAN2027_222222";
+        write_segment(
+            &root.join("pendlelob/events/1_0x111111_pt/1970/01/01/1_100.avro"),
+            &json!({"instrument": inst_6, "pt_decimals": 6}),
+        );
+        write_segment(
+            &root.join("pendlelob/events/1_0x222222_pt/1970/01/01/1_100.avro"),
+            &json!({"instrument": inst_18, "pt_decimals": 18}),
+        );
+
+        assert_eq!(
+            recorded_pendle_lob_pt_decimals(&root, inst_6).unwrap(),
+            Some(6)
+        );
+        assert_eq!(
+            recorded_pendle_lob_pt_decimals(&root, inst_18).unwrap(),
+            Some(18)
+        );
+        assert_eq!(
+            recorded_pendle_lob_pt_decimals(&root, "PENDLELOB.1.PT_MISSING_28JAN2027_333333")
+                .unwrap(),
+            None
+        );
 
         fs::remove_dir_all(root).unwrap();
     }

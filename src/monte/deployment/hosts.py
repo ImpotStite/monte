@@ -575,7 +575,9 @@ def _bootstrap_command(
     )
     commands = [
         f"{become}apt-get update",
-        f"{env_become}DEBIAN_FRONTEND=noninteractive apt-get install -y {package_list}",
+        # Install only what is missing. Upgrading nats-server restarts it, which
+        # shuts down every live strategy, and a routine deploy also runs this.
+        f"{env_become}DEBIAN_FRONTEND=noninteractive apt-get install -y --no-upgrade {package_list}",
         f"{become}groupadd --system {shlex.quote(services_config.group)} 2>/dev/null || true",
         (
             f"id -u {shlex.quote(services_config.user)} >/dev/null 2>&1 || "

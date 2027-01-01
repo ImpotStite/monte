@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <style>
+    /* Match the introduction during a document reload, before the theme CSS arrives. */
+    html { background: var(--color-bg, #000); }
+    html[data-theme="light"] { background: var(--color-bg, #fff); }
+  </style>
+  <title>monte</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <script>
+    try {
+      const prefs = JSON.parse((localStorage.getItem("monte.prefs.v2") ?? localStorage.getItem("whiterose.prefs.v2")) || "{}");
+      // Match loadPrefs before the first paint. Only an explicit System choice follows the OS.
+      const mode = prefs.themeMode ?? prefs.theme;
+      if (mode === "light" || (mode === "system" && matchMedia("(prefers-color-scheme: light)").matches)) {
+        document.documentElement.dataset.theme = "light";
+        document.querySelector('meta[name="color-scheme"]').content = "light";
+      }
+    } catch (_) { /* storage unavailable */ }
+  </script>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>

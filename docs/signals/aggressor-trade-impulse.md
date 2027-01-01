@@ -49,6 +49,9 @@ that do not, it falls back to grouping consecutive prints that share
 `(venue_timestamp_ns, side)`:
 
 - **Coinbase**: `(taker_order_id, side)` (fallback: `(venue_timestamp_ns, side)`)
+- **BULK**: `(venue_timestamp_ns, taker, side)` (BULK's public trade stream omits
+  trade IDs; grouping by taker account and millisecond keeps fills from
+  different takers in the same millisecond separate)
 - **Gum** groups consecutive fills by transaction signature, aggressor account
   (buyer for a buy, seller for a sell) and side. Several transactions can
   share the same whole-second chain timestamp.

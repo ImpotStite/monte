@@ -1,28 +1,114 @@
 # Data Dashboard
 
-Vercel app for segment availability (from the segment index) and hourly
-market stats. The availability page is served from `/` and `/coverage`;
-the hourly stats page is served from `/stats`.
+Vercel app that shows what market data has been recorded, from the segment
+index, and hourly market stats.
 
-Both dashboard APIs always use Postgres/Neon through one required variable:
-`DATABASE_URL`. Availability reads `market_data_segments`; Stats
-reads `hourly_market_stats`. There is no object-storage or alternate-URL fallback.
+| Page | Shows |
+| --- | --- |
+| `/` | Every instrument ever recorded, and whether it has data from the last 24 hours |
+| `/instrument?id=KURU1.MONUSDC` | One instrument's whole history: days, streams, and gaps |
+| `/coverage` | Availability of many instruments over chosen dates |
+| `/stats` | Hourly market stats |
+
+All dashboard APIs use Postgres/Neon (version 14 or newer) through one required
+variable: `DATABASE_URL`. Instruments and Availability read
+`market_data_segments`; Stats reads `hourly_market_stats`. There is no object-storage or alternate-URL fallback.
 The connection URL stays on the server and is never sent to the browser.
 
-The Availability page shows one recording location (colo) at a time. Use
-the **Colo** selector to switch locations while keeping the date range and
-market filters. It lists all locations in the segment index, including those
-without data for the selected dates. A link such as `/?colo=tok` overrides
-the deployment default. Both valid links and the default work even when
-the list is unavailable or a new location has yet to appear in it.
+## Instruments
 
-Both pages have a light/dark toggle (the moon in the top right). The choice
-is saved in the browser's `localStorage` and shared by both pages.
+The table at `/` has one row per instrument, across all recording locations
+(colos). **Last 24h** describes the colo with the most data:
+
+- **Yes**: it has data from the last 24 hours, and at least 95% of them.
+  The newest segments reach the index 15 to 30 minutes late, so an unbroken
+  recording shows about 98%.
+- **Partial**: it has some data, but less than 95%.
+- **No**: it has none. This is normal for a market that was closed, such as
+  equities on a weekend, or one that is no longer recorded.
+
+The exchange, asset, and 24-hour status menus each accept several values, and
+their counts reflect the other filters. Filters and sorting are kept in the URL.
+
+The table works from the keyboard: Ctrl-K or ⌘K selects the search box, the up
+and down arrows choose a row, and Enter opens it. Press Escape on the
+instrument page to return to the list.
+
+With several colos, each also gets a column. Here and on the instrument page,
+colos are in alphabetical order, except that one without data from the last week
+counts as stopped and goes at the end. Only the book and trade streams
+count: a market whose `snapshot` stream still records while its book does not
+shows **No**. The instrument page lists every stream except `funding`.
+
+Instruments and Availability leave out `funding` streams, and any colo that has
+nothing else. Funding history is collected separately, as one file per day, so
+it says nothing about whether a market is being recorded.
+
+On the instrument page, today ends at the newest indexed data unless that is over
+an hour old, so the indexing delay does not look like missing data. Just after
+00:00 UTC, the new day is therefore not shown yet.
+
+The instrument page also lists **times with no recorded file**. A recorder
+writes one file per 15-minute window, and none for a window in which nothing
+arrived. The list therefore separates **whole windows**, which can be a quiet or
+closed market, from a recorder that **stopped or started mid-window**. It cannot
+show a feed that dropped out and returned within one window.
+
+`/api/instruments` finds each stream's newest segment by seeking through the
+segment index, so its time grows with the number of instruments, not with the
+length of the history. The percentages must read a day of segments, so the page
+loads them separately (`/api/instruments?coverage=1`) and shows the table first;
+until they arrive, a partial instrument shows **Yes**.
+`/api/instruments?id=…` returns one instrument's history. Responses are cached
+as [below](#availability-request-cache), except that `refresh=1` has no effect.
+
+## Availability
+
+The dashboard tabs are **Instruments** and **Stats**. Open `/coverage`
+directly to see Availability for one recording location (colo) at a time. Use
+the **Colo** selector to switch locations while keeping the date range and
+market filters. It lists all locations with a stream other than `funding`, including those
+without data for the selected dates. A link such as `/coverage?colo=tok` overrides
+the deployment default. Both valid links and the default work even when
+the list is unavailable or a new location has yet to appear in it. Links from
+when this page was at `/` redirect to it.
+
+All pages have a light/dark toggle (the moon in the top right). The choice
+is saved in the browser's `localStorage` and shared by all pages.
 
 The hourly stats table is keyed by `(instrument, date, hour)` and includes trade
 counts, base/notional volume, aggressor-side buy/sell notional,
 `avg_bbo_spread_bps`, fixed-notional depth-spread bps, start/min/max trade
 price, and packet/update counts.
+
+## Find overlapping recording windows
+
+Give the agent the instrument IDs, required streams, colo, UTC date range,
+and minimum duration. For example, ask for the longest continuous window
+of at least 30 minutes with `events` for both `OKX.BTCUSDT` and
+`COINBASE.BTCUSD` in `tok` during the first hour of December 29, 2026 UTC.
+
+1. Check `/api/coverage?colos=1` for recording locations. Request full
+   coverage for one colo at a time. Repeat `exchange` for each venue.
+   Omit `summary=1` to get the periods for each stream.
+
+   ```sh
+   curl -fsS 'http://127.0.0.1:8789/api/coverage?colo=tok&exchange=OKX&exchange=COINBASE&start=2026-12-29T00:00:00Z&end=2026-12-29T01:00:00Z'
+   ```
+
+2. In `exchanges[].instruments[]`, match each `id` and required
+   `streams[].name`. Read that stream's `periods`. A missing required
+   stream means there is no shared window in that interval. Instrument
+   totals combine streams and can hide gaps.
+3. Intersect the sorted periods across all required streams. Take the
+   latest `start_ns` and earliest `end_ns`. Keep the interval if the start
+   precedes the end. Advance the stream that ends first and repeat.
+4. If a request exceeds the [API limits](#api-limits), split the UTC range
+   and retry. Join adjacent results before applying the minimum duration.
+   Report the longest qualifying windows in UTC with the colo and any gaps.
+
+The index shows recorded intervals. Check the replay for feed validity
+within each candidate window.
 
 ## Vercel
 
@@ -78,7 +164,7 @@ with 300 seconds of stale-while-revalidate. Refresh sends `refresh=1` and return
 
 ## API limits
 
-Both APIs are public. Each serves at most 92 days per request (the page's
+The APIs are public. Availability and hourly stats serve at most 92 days per request (the page's
 date grid shows 60); beyond that it returns 400 with `Select at most 92
 days.`, and both pages keep a picked range within it.
 
@@ -129,8 +215,9 @@ values for an hour. Missing prices leave gaps in the line.
 The hourly table defaults to 100 rows per page. Use Rows per page and the
 Previous/Next buttons to navigate. Charts and summary totals always use the full
 selected date range. Loading a range or changing page size returns to page one.
-The update time is shown beside the filters, and the instrument selector is
-sized to the longest available instrument name with extra space.
+Press Ctrl-K or ⌘K to focus the Stats search bar. Type parts of the
+instrument ID in any order. Use the arrow keys and Enter to select a match,
+or click it. Escape removes focus and keeps the current instrument.
 
 Use the download icon beside the pagination controls to export all hourly rows
 in the selected range as CSV, including the instrument and unformatted numeric

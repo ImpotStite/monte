@@ -187,6 +187,8 @@ impl QueueModel {
             // 100 ms conflated @depth100 update), and 0 ms minimizes mismatches.
             // See level-venue-measurements.md.
             SourceExchange::Bullet => levels(false, 0),
+            // BULK is market data only: its ~25 ms taker delay and rebates are not modelled.
+            SourceExchange::Bulk => None,
             // Gum's image leads the print it shows by a few milliseconds. The
             // lead needs a longer recording before a queue model relies on it.
             SourceExchange::Gum => None,
@@ -537,12 +539,23 @@ impl LevelQueuePosition {
     }
 }
 
+/// Whether one side of a book was ever lost, as when the recorder's connection
+/// drops, and when the recorder received what seeded it again.
+#[derive(Clone, Copy, Debug, Default)]
+enum Reseed {
+    #[default]
+    NeverLost,
+    Lost,
+    ReceivedAt(Timestamp),
+}
+
 /// The venue's levels as its book messages showed them, what trades took
 /// from them since, and what our own aggressive orders took.
 #[derive(Clone, Debug)]
 pub(super) struct LevelBook {
     /// After a gap, one side can recover from deltas before the other.
     awaiting_seed: [bool; 2],
+    reseeds: [Reseed; 2],
     feed: LevelFeed,
     quantities: Arc<BTreeMap<LevelKey, f64>>,
     /// On a venue that sends images, each side's deepest price in the last
@@ -579,6 +592,7 @@ impl LevelBook {
             feed,
             // Kalshi deltas cannot establish depth at untouched prices.
             awaiting_seed: [feed.is_kalshi; 2],
+            reseeds: Default::default(),
             quantities: Arc::default(),
             deepest_bid: None,
             deepest_ask: None,
@@ -625,6 +639,7 @@ impl LevelBook {
         self.deepest_bid = source.deepest_bid;
         self.deepest_ask = source.deepest_ask;
         self.awaiting_seed = source.awaiting_seed;
+        self.reseeds = source.reseeds;
         // These feeds have no case-specific reduction cutoffs. Only
         // simulated consumption depends on which orders this case sent.
         self.traded.clone_from(&source.traded);
@@ -665,6 +680,24 @@ impl LevelBook {
     pub(super) fn invalidate(&mut self) {
         *self = Self::new(self.feed);
         self.awaiting_seed = [true; 2];
+        self.reseeds = [Reseed::Lost; 2];
+    }
+
+    /// Note when the recorder received the update just applied, in case it
+    /// seeded a side that was lost.
+    pub(super) fn note_reseed(&mut self, received: Timestamp) {
+        for (reseed, awaiting) in self.reseeds.iter_mut().zip(self.awaiting_seed) {
+            if matches!(reseed, Reseed::Lost) && !awaiting {
+                *reseed = Reseed::ReceivedAt(received);
+            }
+        }
+    }
+
+    /// Whether a trade against `side` happened at the venue before that side
+    /// was last seeded after a loss. The new book already shows what it took.
+    pub(super) fn predates_reseed(&self, side: Side, venue_time: Timestamp) -> bool {
+        matches!(self.reseeds[side_rank(side) as usize],
+            Reseed::ReceivedAt(at) if venue_time < at)
     }
 
     pub(super) fn awaiting_seed(&self, side: Side) -> bool {

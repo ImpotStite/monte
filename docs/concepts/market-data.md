@@ -206,7 +206,7 @@ need every order:
 | [Arcus](../venues/market-data/arcus.md), [Bullet](../venues/market-data/bullet.md), [Databento](../venues/market-data/databento.md), [Gum](../venues/market-data/gum.md), [HelloTrade](../venues/market-data/hellotrade.md), [Hyperliquid](../venues/market-data/hyperliquid.md), [Pyth Pro](../venues/market-data/pyth.md), [QFEX](../venues/market-data/qfex.md), [Upbit](../venues/market-data/upbit.md) | The feed carries 100 levels a side or fewer |
 | [Kalshi](../venues/market-data/kalshi.md), [PENDLE](../venues/market-data/pendle.md), [Pendle LOB](../venues/market-data/pendle-lob.md), [Polymarket](../venues/market-data/polymarket.md) | Many of their markets are priced between 0 and 1. Near 0, 2% is so small a range that it would remove most of the book |
 | [Phoenix](../venues/market-data/phoenix.md) | The venue already leaves out levels far from the market |
-| [Aster](../venues/market-data/aster.md) | A trimmed level could come back into range without an update to restore it |
+| [Aster](../venues/market-data/aster.md), [BULK](../venues/market-data/bulk.md) | A trimmed level could come back into range without an update to restore it |
 
 Every other venue's book is trimmed, including pools drawn as levels (UNIV3,
 UNIV4 and SLIPSTREAM). `SourceExchange::caps_book_depth` holds the setting.
@@ -302,7 +302,7 @@ It is off elsewhere for one of these reasons:
 
 - **The book often shows the trade first,** as on Binance. Applying the trade
   would remove the same liquidity twice.
-- **It made the book worse when tested,** as on Aster and Phoenix, or the timing
+- **It made the book worse when tested,** as on Aster, BULK and Phoenix, or the timing
   is mixed or not measured yet.
 - **Not switched on yet.** Coinbase trades have usually come first since the
   recorder moved to a faster trade channel, and tests favored applying them. See

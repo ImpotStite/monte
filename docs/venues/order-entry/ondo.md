@@ -1,62 +1,92 @@
 # Ondo Perps Order Entry
 
-Live limit orders for Ondo USD perpetuals over signed REST, with private WebSocket updates for orders, fills and liquidation.
+Live limit orders on Ondo Perps, an exchange that matches orders off-chain, in USD
+perpetuals. Orders go as signed REST requests. Order updates, fills and liquidations
+come back on a private WebSocket.
 
 | | |
 | --- | --- |
 | **Products & IDs** | USD perpetuals (`BTC-USD.P` → `ONDO.BTCUSDP`) |
-| **Transport** | REST requests and private WebSocket reports on the `ondo-oe` worker |
-| **Auth & gas** | API key and HMAC-SHA256 secret. No gas. |
+| **Transport** | REST requests and a private WebSocket for updates, on the `ondo-oe` worker |
+| **Auth & gas** | API key and HMAC-SHA256 secret (`ONDO_API_KEY`, `ONDO_API_SECRET`). No gas |
 | **Order types** | Limit GTC, post-only GTC and IOC |
-| **Client order IDs** | The adapter cancels by venue `orderId` after acknowledgement. No pre-ack cancels. |
-| **Native modify** | Unsupported by the adapter. Cancel and submit to change a quote. |
-| **Fills** | `fillsPerps` supplies execution price, quantity and maker status |
+| **Client order IDs** | Not used. Cancels name the venue's `orderId`, so they must wait for the ack (no pre-ack cancels) |
+| **Native modify** | Unsupported by the adapter. Cancel and submit to change a quote |
+| **Fills** | `fillsPerps` on the private stream gives price, quantity and maker status |
 | **Fees** | Reported per fill, net of rebate (`fills_report_fees = true`) |
 | **Position & margin** | Signed base position, USD wallet balance and available margin |
-| **Startup** | Check market and account, cancel resting orders in the configured market and verify cleanup |
-| **Shutdown** | Individual cancels with 15 seconds of grace, followed by a market-wide sweep and reconciliation |
+| **Startup** | Checks market and account, cancels resting orders in the configured market and checks they are gone |
+| **Shutdown** | Individual cancels with 15 seconds of grace, then a market-wide sweep and a final check of fills and position |
 | **Dead-man switch** | None configured by the adapter |
-| **Reconnect & recovery** | A lost private stream stops trading and triggers a REST sweep. Verify the account before restarting. |
+| **Reconnect & recovery** | Does not reconnect. Losing the private stream stops trading and triggers a REST sweep. Verify the account before restarting |
 | **Market data** | [Ondo Perps Market Data](../market-data/ondo.md) |
 
 ::: warning Watch out
-- **Dedicated account.** Give each market a separate account and API key. An external amendment can change a resting order’s price or size without the worker detecting it.
-- **Disconnect risk.** Orders can remain live if REST is unavailable during the sweep.
-- **Verification scope.** Private order entry has only been tested against a fake venue.
+- **Give each market its own account and API key.** If something else changes a resting order's price or size, the worker does not notice.
+- **A lost connection can leave orders on the book.** The worker sweeps over REST, so if REST is also down, orders stay live.
+- **This has never run against Ondo's live private API.** Private order entry has only been tested against a fake venue.
+- **A slow request delays everything behind it, including cancels.** Only one order or cancel request is in flight at a time.
 :::
 
-See [Running Live Strategies](../../operations/live-strategies.md) for setup and the [order entry comparison](README.md#comparison) for other venues.
+New to these terms? [Reading a venue page](README.md#reading-a-venue-page) · Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.md) · Comparison: [Order Entry](README.md#comparison).
 
 ## Orders
 
-Startup verifies the tick against `quoteIncrement`. Size must be a whole positive multiple of `baseIncrement`. Submissions use `POST /v1/perps/orders` with a two-second matching deadline measured from the request timestamp. A GTC order can rest past that deadline. The worker serializes order requests and cancels by `orderId`. Private updates and heartbeat checks continue while HTTP requests are pending. Use cancel and submit for price changes.
+- **Submit:** `POST /v1/perps/orders`.
+- **Cancel:** by `orderId`. To change a price, cancel and submit a new order.
+- **Price and size:** startup checks the tick against `quoteIncrement`. Size must be a whole positive multiple of `baseIncrement`.
+- **Two-second deadline:** Ondo must start matching an order within two seconds of the strategy's request. An order still waiting in our queue by then is rejected without being sent. The deadline does not limit resting: a GTC order can stay on the book past it.
+- **In-flight limit:** one order request at a time. Private updates and heartbeat checks continue while a request is pending.
 
 ## Fills and Fees
 
-`fillsPerps` provides the maker flag, fill ID, price, size, fee and any rebate. The adapter subtracts the rebate from the fee. The default maker and taker rates are 2 and 5 bps.
+`fillsPerps` gives each fill's ID, price, size, fee, any rebate, and whether we were the
+maker. Monte records the fee minus the rebate. The default maker and taker rates are 2 and
+5 bps.
 
 ## Position and Margin
 
-The adapter reads signed base quantity from positions and reports wallet balance and available margin. It leaves leverage unchanged.
+The adapter reads the signed base quantity from the account's positions, and reports wallet
+balance and available margin. It leaves leverage unchanged.
 
 ## Startup and Shutdown
 
-Startup locks the API key fingerprint and account ID, checks the key's account, cancels open orders in the selected market and verifies the result. Startup checks every open-order page and refuses to trade with orders in another market, running TWAPs or position stops. The worker waits for all reported fills before acknowledging cancellation or expiry. An unsolicited removal expires the remaining quantity.
+Startup:
 
-When the runtime closes the command queue, the worker finishes the in-flight request and skips unsent requests, including individual cancels. It then sweeps the configured market and checks the final position against the starting position and observed fills.
+1. Locks the API key fingerprint and account ID, so that no other strategy on the host can use them.
+2. Checks that the key belongs to the configured account.
+3. Reads every page of open orders. Cancels those in the configured market and checks they are gone.
+4. Refuses to trade if the account has orders in another market, running TWAPs (large orders sent in slices over time), or position stops.
+
+While running, the worker reports a cancel or expiry only after all of the order's reported
+fills have arrived. If the venue removes an order we did not cancel, its remaining quantity
+is reported as expired.
+
+Shutdown, once the runtime closes the command queue:
+
+1. The worker finishes the request in flight and skips those not yet sent, including individual cancels.
+2. It sweeps the configured market.
+3. It checks that the final position equals the starting position plus the fills it saw.
 
 ## Failures and Recovery
 
-| Failure | Handling |
-| --- | --- |
-| Invalid tick, size or post-only IOC | Local rejection |
-| Explicit order refusal | Classified rejection |
-| Private sequence gap, lost session or ambiguous REST response | Stop and sweep |
-| Unknown fill, liquidation or persistent position discrepancy | Stop and sweep |
+| Condition | Severity | Behavior |
+| --- | --- | --- |
+| **Invalid tick, invalid size, or post-only IOC** | Reject | Refused before sending |
+| **Ondo refuses an order** | Reject | Reported by kind of refusal. Trading continues, except that a refusal because the account is in liquidation stops and sweeps |
+| **A gap in private message numbers, a lost session, or a REST reply that leaves the outcome unknown** | Fatal | Stops and sweeps |
+| **Unknown fill, liquidation, or a position that still does not match the fills when checked again** | Fatal | Stops and sweeps |
 
 ## Timestamps
 
-The worker records dispatch as `send_start_ts`. The HTTP client does not expose socket write completion, so `send_done_ts` stays unset. The worker records the response arrival and the venue's creation, cancellation or fill time when available.
+What each column holds on this venue. [Latency Timestamps](../../core-workflow/post-trade-analysis.md#latency-timestamps) explains the
+columns themselves.
+
+| Field | Source |
+| --- | --- |
+| `send_start_ts` / `send_done_ts` | `send_start_ts` when the REST request is dispatched. `send_done_ts` stays empty: the HTTP client does not report when the write finished |
+| `answer_observed_ts` | When the worker had the REST body or private frame |
+| `venue_ts` | The venue's creation, cancellation or fill time, when available |
 
 ## Configuration
 

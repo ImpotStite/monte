@@ -1,0 +1,6 @@
+.ds-scroll-area { --scroll-fade: 40px; overflow: hidden auto; overscroll-behavior: contain; }
+.ds-scroll-area[data-fade="end"] { mask-image: linear-gradient(to bottom, #000 calc(100% - var(--scroll-fade)), transparent); }
+.ds-scroll-area[data-fade="start"] { mask-image: linear-gradient(to top, #000 calc(100% - var(--scroll-fade)), transparent); }
+.ds-scroll-area[data-fade="both"] {
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--scroll-fade), #000 calc(100% - var(--scroll-fade)), transparent);
+}

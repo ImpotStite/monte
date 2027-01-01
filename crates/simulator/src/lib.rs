@@ -8,6 +8,7 @@
 
 pub mod candles;
 mod config;
+mod filled_orders;
 mod latency_trace;
 mod multi;
 mod orders;
@@ -32,6 +33,7 @@ pub use reject_reason::RejectReason;
 pub use simulator::level_queue_probe::LevelQueueEstimate;
 pub use simulator::{
     BookCrossFills, OrderBookExchangeSimulator, QualifyingOrders, RewardRanges, RewardSample,
+    VenueActivity, VenueActivityKind,
 };
 pub use venue_time::{VenueTimeClock, supports_venue_time, venue_time_packets};
 

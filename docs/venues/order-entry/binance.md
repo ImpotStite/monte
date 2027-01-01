@@ -1,6 +1,9 @@
 # Binance Order Entry
 
-Live trading on Binance Spot and USD-M perpetuals over Binance's WebSocket API and User Data Streams.
+Live trading on Binance, in two markets: Spot, and USD-M perpetuals (margined in USDT or
+USDC). Orders go over Binance's WebSocket API. Fills and order updates come back on a
+private stream that Binance calls the User Data Stream. Spot and USD-M are separate APIs
+and behave differently in places, so many tables here have a column for each.
 
 | | |
 | --- | --- |
@@ -9,25 +12,25 @@ Live trading on Binance Spot and USD-M perpetuals over Binance's WebSocket API a
 | **Auth & gas** | `BINANCE_API_KEY` + `BINANCE_API_SECRET` (HMAC-SHA256 or Ed25519 PEM) · no gas |
 | **Order types** | Limit `GTC`, post-only (`LIMIT_MAKER` spot / `GTX` USD-M), `IOC` (`post_only` not required) |
 | **Client order IDs** | Yes (`newClientOrderId`, pre-ack cancels supported) |
-| **Native modify** | Spot: `order.cancelReplace` (`STOP_ON_FAILURE`) · USD-M: in-place `order.modify` (same IDs) · crossing post-only cancels parent on both (`rejected_modify_keeps_parent: false`) |
+| **Native modify** | Spot: `order.cancelReplace` (`STOP_ON_FAILURE`) · USD-M: in-place `order.modify` (same IDs) · on both, a post-only modify that would cross leaves nothing resting |
 | **Fills** | Spot: `executionReport` · USD-M: `ORDER_TRADE_UPDATE` |
 | **Fees** | Reported per fill (`fills_report_fees: true`; fee config keys refused) |
 | **Position & margin** | Spot: base balance − `target_base_quantity` · USD-M: One-way mode (`positionSide=BOTH`), `leverage` required |
 | **Startup** | Cancels own symbol; resting orders in another symbol stop startup |
 | **Shutdown** | Cancel-all per symbol (`shutdown_grace_secs`: `10` s) |
 | **Dead-man switch** | None |
-| **Reconnect & recovery** | Planned rotation after 23 hours. On disconnect, RecoveryManager cancels orders on the symbol and checks fills, an empty book and the position or spot balance. Unresolved orders at the deadline stop the worker. |
+| **Reconnect & recovery** | Reconnects every 23 hours as planned. After a disconnect, cancels our orders on the symbol, then checks fills and position before trading again. If an order's outcome is still unknown at the deadline, the strategy stops |
 | **Market data** | [Binance Market Data](../market-data/binance.md) |
 
 ::: warning Watch out
-- **Crossing post-only modifies cancel the parent on both Spot and USD-M (`rejected_modify_keeps_parent: false`):** moving a resting post-only order to a crossing price does **not** leave the old quote on the book — Binance cancels the parent and rejects the child (`PostOnlyWouldCross`).
-- **Disable BNB fee discounts on strategy accounts:** fees must be denominated in base or quote. Any fill reporting commission in a third asset (such as `BNB`) logs a warning and falls back to the default fee schedule rather than booking zero.
-- **Spot buy commissions reduce actual base balance:** Binance deducts Spot buy fees from the received base asset rather than quote currency (e.g. buying 1 BTC nets slightly less than 1 BTC), while `monte` converts that fee to quote at the fill price so tracked inventory drifts slightly above venue balance over long sessions (recovery accounts for base commissions; restarting re-seeds from actual balance).
-- **USD-M must be in One-way mode:** One-way holds a single net signed position per symbol, whereas Hedge mode holds separate simultaneous long and short legs; Hedge mode aborts startup.
-- **Futures-only API keys cannot lock the account UID:** only Spot's `/api/v3/account` returns `uid`, so a futures-only key (such as a USD-M testnet key) claims only the API key lock and logs a warning.
+- **A refused modify can leave you with no quote.** If a post-only modify would cross, Binance cancels the old order and refuses the new one (`PostOnlyWouldCross`). Some other venues keep the old order.
+- **Turn off BNB fee discounts on strategy accounts.** Monte needs fees in the base or quote asset. If a fill's fee is in another asset, such as BNB, Monte logs a warning and records the default fee instead, so recorded fees no longer match what you paid.
+- **On Spot, the recorded position slowly drifts above the real balance.** Binance takes Spot buy fees out of the asset you bought: buy 1 BTC and you receive slightly less. Monte records the full 1 BTC and counts the fee in the quote currency. Restarting reads the real balance again.
+- **USD-M accounts must be in One-way mode,** where each symbol has a single position. Hedge mode, which holds a long and a short at once, stops startup.
+- **With a futures-only key, do not run two strategies on one account.** Monte normally locks the account so that a second strategy is refused. Only the Spot API reveals the account's ID (`uid`), so a key without Spot access locks only itself and logs a warning.
 :::
 
-Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.md) · Comparison: [Order Entry](README.md#comparison).
+New to these terms? [Reading a venue page](README.md#reading-a-venue-page) · Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.md) · Comparison: [Order Entry](README.md#comparison).
 
 ## Orders
 
@@ -47,17 +50,54 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 
 | Aspect | Behavior |
 | --- | --- |
-| **Client order IDs** | Run-scoped `newClientOrderId` (`monte_<run_hex>_<seq>`, ≤ 27 ASCII chars) assigned before send; cancels and modifies name it via `origClientOrderId` |
-| **Pre-ack cancels** | Supported. If an early cancel races ahead of placement (`-2011 Unknown order sent`), the adapter defers it and resends on placement ack |
-| **Spot modify** | `order.cancelReplace` (`STOP_ON_FAILURE`) cancels parent's `origClientOrderId` first and then places child under a new `newClientOrderId`. Because the cancel runs first, a crossing `LIMIT_MAKER` child (`-2010`) leaves the **parent cancelled** and rejects the child with `PostOnlyWouldCross` |
-| **USD-M modify** | In-place `order.modify` transfers `orderId` and `clientOrderId` to child. Because Binance expects the order's *total* original size (not just the open remainder), the adapter sends `quantity = cumulative_fills + requested_remaining` — i.e. what has already filled plus what you still want resting. A crossing `GTX` modify returns `status: CANCELED` (**parent cancelled**, child `PostOnlyWouldCross`). Total quantity ≤ already filled cancels the order (`InvalidSize`). No-op returns `-5027` (child takes over). `x: AMENDMENT` on User Data Stream (or a fill proving the new total) hands over early if it beats the reply. In recovery, an order query showing a new limit price or total also hands over. If the modify lowered a buy or raised a sell, missed fills up to the last one worse than the new limit stay with the parent |
-| **Local filter checks** | Prices, quantities, and quote notionals checked against `PRICE_FILTER`, `LOT_SIZE`, and `NOTIONAL` / `MIN_NOTIONAL` from `exchangeInfo` before signing (`InvalidPrice`, `InvalidSize`, `BelowMinimumValue`) |
+| **Client order IDs** | Chosen before sending, and different on every run (`newClientOrderId`, `monte_<run_hex>_<seq>`, at most 27 ASCII characters). Cancels and modifies name it (`origClientOrderId`) |
+| **Pre-ack cancels** | Supported. A cancel that reaches Binance before its order is refused (`-2011 Unknown order sent`). Monte then sends it again once the order is acknowledged |
+| **Spot modify** | Cancels the old order, then places the new one under a new ID (`order.cancelReplace`, `STOP_ON_FAILURE`). See [below](#modifies) |
+| **USD-M modify** | Changes the order in place, keeping both its IDs (`order.modify`). See [below](#modifies) |
+| **Local checks** | Price, size and value are checked against Binance's limits before signing. See [below](#local-checks) |
+
+#### Modifies
+
+On **Spot**, the cancel runs first. If the new order is post-only and would cross,
+Binance refuses it (`-2010`), but the old order is already gone.
+
+On **USD-M**:
+
+- **Quantity:** Binance expects the order's *total* size, including what has already
+  filled. To leave 3 resting on an order that has filled 2, Monte sends 5. If the
+  total is no more than what has already filled, the order is canceled
+  (`InvalidSize`).
+- **A post-only modify that would cross** comes back as `status: CANCELED`. The old
+  order is gone and the new one is rejected.
+- **A modify that changes nothing** returns `-5027`, and counts as accepted.
+- **When the new order takes over:** usually on Binance's reply. The private stream
+  can be faster: an amendment (`x: AMENDMENT`), or a fill showing the new total,
+  also counts. During recovery, so does an order query showing the new price or
+  total.
+- **Fills missed while disconnected** can belong to the old order or the new one. If
+  the modify lowered a buy or raised a sell, a fill at a price worse than the new
+  limit must be the old order's. Missed fills up to the last such one are recorded
+  on the old order.
+
+#### Local checks
+
+Binance publishes each symbol's limits in `exchangeInfo`. An order that breaks one
+is refused before it is sent:
+
+| Limit | Binance filter | Reject |
+| --- | --- | --- |
+| Price step and range | `PRICE_FILTER` | `InvalidPrice` |
+| Quantity step and range | `LOT_SIZE` | `InvalidSize` |
+| Minimum value (price × quantity) | `NOTIONAL` / `MIN_NOTIONAL` | `BelowMinimumValue` |
 
 ## Fills and Fees
 
-- **Fills:** delivered with exact commission (`n`) and commission asset (`N`) on the User Data Stream (`executionReport` on Spot, `ORDER_TRADE_UPDATE` on USD-M) and REST trade history during recovery (`/api/v3/myTrades` / `/fapi/v1/userTrades`), deduplicated by trade ID (`t` / `id`).
-- **Commission conversion:** quote-denominated commissions are recorded directly; base-denominated commissions (standard on Spot buys, where the fee is withheld from the purchased base asset) are converted to quote at the fill price. Third-asset commissions (e.g. `BNB`) log a warning and fall back to the default fee schedule.
-- **No fee overrides:** because `fills_report_fees: true`, `maker_fee_bps` and `taker_fee_bps` are refused in `runtime.json`.
+- **Where fills come from:** the User Data Stream (`executionReport` on Spot, `ORDER_TRADE_UPDATE` on USD-M). During recovery, Monte also reads trade history over REST (`/api/v3/myTrades` or `/fapi/v1/userTrades`). A fill seen in both counts once, matched by trade ID (`t` / `id`).
+- **Fees:** each fill gives its exact fee (`n`) and the asset it was paid in (`N`):
+  - in the quote asset: recorded as is;
+  - in the base asset, as on most Spot buys: converted to quote at the fill price;
+  - in any other asset, such as BNB: Monte logs a warning and uses the default fee schedule.
+- **Fees cannot be configured.** Because Binance reports them (`fills_report_fees: true`), `runtime.json` refuses `maker_fee_bps` and `taker_fee_bps`.
 
 ## Position and Margin
 
@@ -73,8 +113,8 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 
 Startup, before any order:
 
-1. Claims an exclusive lock on the API key's SHA-256 fingerprint and on the account's numeric `uid` (read from Spot's `/api/v3/account`; Spot and USD-M have separate account locks).
-2. Fetches `exchangeInfo`, checks `status == "TRADING"`, confirms `instrument` matches Binance's naming rule, and confirms `tick_size` is a whole multiple of `PRICE_FILTER.tickSize`.
+1. Locks the API key (by its SHA-256 fingerprint) and the account (by its `uid`, read from Spot's `/api/v3/account`), so that no other strategy can use them. Spot and USD-M have separate account locks.
+2. Reads the symbol's rules (`exchangeInfo`). Checks that it is open for trading (`status == "TRADING"`), confirms `instrument` matches Binance's naming rule, and confirms `tick_size` is a whole multiple of `PRICE_FILTER.tickSize`.
 3. On USD-M, verifies One-way position mode and sets `leverage`.
 4. Reads all open orders across the account (`GET /api/v3/openOrders` or `GET /fapi/v1/openOrders`). Refuses to start if any order rests in another symbol; cancels resting orders on the configured symbol and confirms none remain (`resting_at_startup`).
 5. Reads starting position / base balance and opens the WebSocket session(s).
@@ -92,14 +132,38 @@ Shutdown:
 
 | Condition | Severity | Behavior |
 | --- | --- | --- |
-| **Rate limits** (`-1003`, `-1015`, HTTP `429` / `418`) | Backoff | Mapped to `RejectReason::RateLimited`; triggers strategy rate-limit backoff |
-| **Clock drift** | Prevented | Synced against `/api/v3/time` or `/fapi/v1/time` at startup, recovery, and rotation; signed REST calls send `recvWindow=5000` to avoid `-1021` |
-| **Planned 24 h rotation** | Seamless | At 23 h (once no WS API requests are in flight), opens fresh socket(s) before closing old ones so resting orders stay live; drains old socket(s) up to 5 s with deduplication |
-| **Disconnect or silence** (20 s pings; 60 s silence; keepalive failure; `listenKeyExpired`; `eventStreamTerminated`; `serverShutdown`) | Recoverable | Reconnects WS API + User Data Stream, cancels all open orders on the symbol over REST, rejects a modify whose order already filled, queries tracked orders (`/api/v3/order` or `/fapi/v1/order`) and pages trades via `fromId` (`limit=1000`), and verifies position/balance |
-| **Unknown order or fill** (or foreign-symbol fill) | Fatal | Final REST cancel-all sweep for the symbol and stop |
-| **USD-M liquidation or ADL** (Auto-Deleveraging, forced position reduction when a liquidated counterparty leaves a deficit; `x=CALCULATED`, `autoclose-*`, `adl_autoclose`) | Fatal | Final REST cancel-all sweep for the symbol and stop |
-| **Balance or position mismatch** | Fatal | Final REST cancel-all sweep for the symbol and stop |
-| **Failed recovery** | Fatal | Final REST cancel-all sweep for the symbol and stop |
+| **Rate limits** (`-1003`, `-1015`, HTTP `429` / `418`) | Backoff | Reported as `RateLimited`, so the strategy [waits before sending more](../../architecture/prod-strategy-architecture.md#rate-limits) |
+| **Clock drift** | Prevented | Binance refuses requests whose timestamp is too far off (`-1021`). Monte reads its clock (`/api/v3/time` or `/fapi/v1/time`) at startup, recovery and rotation, and allows 5 s (`recvWindow=5000`) on signed REST calls |
+| **Planned 24 h rotation** | Seamless | Binance closes connections after 24 h. At 23 h, once no request is waiting for a reply, Monte opens new ones before closing the old, so orders stay on the book. It reads the old ones for up to 5 s more, counting each event once |
+| **Disconnect or silence** | Recoverable | Reconnects, cancels our orders on the symbol, and checks orders, fills and position. See [below](#recovering-from-a-disconnect) |
+| **Unknown order or fill** (or foreign-symbol fill) | Fatal | Cancels everything on the symbol over REST, then stops |
+| **USD-M liquidation or ADL** (`x=CALCULATED`, `autoclose-*`, `adl_autoclose`). Binance closed some of our position itself: we ran out of margin, or in auto-deleveraging (ADL) another trader did and Binance used our position to cover it | Fatal | Cancels everything on the symbol over REST, then stops |
+| **Balance or position mismatch** | Fatal | Cancels everything on the symbol over REST, then stops |
+| **Failed recovery** | Fatal | Cancels everything on the symbol over REST, then stops |
+
+### Recovering from a disconnect
+
+The worker pings every 20 s. It treats the connection as lost after 60 s of silence,
+a failed keepalive, or a notice from Binance that the stream is ending
+(`listenKeyExpired`, `eventStreamTerminated`, `serverShutdown`). It then:
+
+1. Reconnects the WebSocket API and the User Data Stream.
+2. Cancels all our open orders on the symbol over REST.
+3. Asks Binance what happened to each order it was tracking (`/api/v3/order` or
+   `/fapi/v1/order`). A modify whose order had already filled is rejected.
+4. Reads the trades it missed, a page at a time (`fromId`, `limit=1000`).
+5. Checks that the position or balance matches those fills.
+
+## Timestamps
+
+What each column holds on this venue. [Latency Timestamps](../../core-workflow/post-trade-analysis.md#latency-timestamps) explains the
+columns themselves.
+
+| Field | Source |
+| --- | --- |
+| `send_start_ts` / `send_done_ts` | Just before and just after writing the signed request to the WebSocket API. The USD-M cancel-all is a REST call, so its `send_done_ts` stays empty: the HTTP client returns only with the response |
+| `answer_observed_ts` | When the worker had the WebSocket API reply, Spot `executionReport`, or USD-M `ORDER_TRADE_UPDATE` |
+| `venue_ts` | `transactTime`, `updateTime`, or `T` / `E`. A rejection reported on the User Data Stream carries its time too. None for a local refusal or an error reply |
 
 ## Configuration
 

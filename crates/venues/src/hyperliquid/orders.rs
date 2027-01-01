@@ -298,6 +298,10 @@ impl HyperliquidOrders {
         &self.units
     }
 
+    pub(crate) fn subscribes_to_funding(&self) -> bool {
+        self.units.kind() == super::MarketKind::Perp
+    }
+
     pub(super) fn exposure(&self) -> Result<crate::recovery::Exposure, ExecutionError> {
         let mut exposure = crate::recovery::Exposure::default();
         for order in self.orders.values() {

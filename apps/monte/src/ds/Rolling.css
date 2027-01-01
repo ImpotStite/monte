@@ -1,0 +1,23 @@
+/*
+ * While a value rolls, each character is drawn on its own, so it cannot be
+ * kerned against its neighbours or take the contextual form it has between
+ * digits (a raised + or −, a tucked comma). At rest the real text is shown:
+ * with kerning and contextual forms on, those characters would hop into
+ * place as the roll ends. Off here, both look the same and nothing moves.
+ */
+.rolling {
+  font-kerning: none;
+  font-feature-settings: "kern" 0, "calt" 0;
+  font-variant-ligatures: none;
+}
+
+/*
+ * Each character rolls through a window one line tall: with a tight line
+ * height a comma's tail or a sign is cut while it moves and appears when it
+ * stops. Room to roll in, without changing the layout: the extra line
+ * height is taken back by negative margins.
+ */
+.rolling.rolling {
+  line-height: 1.35;
+  margin-block: calc((1em * var(--rolling-lh, 1.2) - 1lh) / 2);
+}

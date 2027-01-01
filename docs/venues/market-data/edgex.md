@@ -51,7 +51,7 @@ The recorder groups events from one socket read into a packet. Each trade retain
 
 - **Seeding.** The Feed waits for a snapshot before using incremental changes. See [Feed Validity](../../architecture/feed-validity.md).
 - **Sequence gap.** The recorder clears the book with an empty snapshot, resubscribes to depth and discards changes until a fresh snapshot arrives. Three consecutive gaps on a market stop the recorder.
-- **Connection loss.** The recorder sends a ping every 10 s and answers venue pings. A close frame, socket error or 60 s of silence ends the run. The service must restart and subscribe again.
+- **Connection loss.** The recorder sends a ping every 10 s and answers venue pings. On a close frame, socket error or 60 s of silence, it empties every book and [reconnects in process](../../operations/recorder-setup/README.md#reconnects), and new subscribe snapshots seed the books again. Trades during the gap are lost, since the initial trade snapshot is skipped.
 
 ## Simulation
 

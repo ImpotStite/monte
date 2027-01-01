@@ -29,6 +29,24 @@ fn requires_book_by_default() -> bool {
     true
 }
 
+/// A `mode_change` entry of the strategy log: the modes as the status message
+/// names them, and why as a stable code.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StrategyModeChange {
+    pub from: String,
+    pub to: String,
+    pub reason: String,
+}
+
+/// A `feed_status` entry of the strategy log: whether the feed can be priced
+/// against from here on, and if not every reason why: `stale`, `gapped`,
+/// `crossed` or `unseeded`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedStatusChange {
+    pub valid: bool,
+    pub problems: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StrategyPositionSnapshot {
     pub instrument: String,

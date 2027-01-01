@@ -20,9 +20,10 @@
 
 ## Writing Documentation
 
-- Write all documentation for a software engineer who is new to quant
-  trading. Assume familiarity with software engineering. Explain the trading
-  concepts and Monte terminology needed to follow the page.
+- Write all documentation for a software engineer who knows crypto but is new
+  to high-frequency and quant trading. Do not explain crypto basics, such as
+  perpetuals, stablecoins, gas, nonces, or transaction receipts. Do explain the
+  trading concepts and Monte terminology needed to follow the page.
 - Start with what the reader is trying to do or understand and why it
   matters. Use a small, concrete example when it makes the behavior clearer.
 - Define trading terms and expand unfamiliar acronyms on first use. Link to
@@ -51,19 +52,25 @@
 
 - Before a `cargo` build or test, run
   `python3 scripts/prune_target.py --if-below 25`. When less than 25 GB is
-  free, it deletes superseded builds, which Cargo never does itself. Claude
-  Code does this through a hook, so skip it there.
+  free, it deletes builds of older Monte versions, extra copies of current ones,
+  and old test files in the temp directory. Claude Code does this through a
+  hook, and `scripts/test_rust.sh` and `scripts/test_python.sh` do it
+  themselves, so skip it there.
 - Do not delete `target/debug/incremental` or set `CARGO_INCREMENTAL=0`
   locally: rebuilding the tests after an edit then takes about 4x as long.
-- If space is still short, delete `target/release` before `target/debug`, unless
-  services run from this checkout: they use the binaries in `target/release`.
+- If space is still short, delete `target/perf`, then `target/release`, before
+  `target/debug`. Keep `target/release` if services run from this checkout: they
+  use its binaries.
 
 ## Running Tests
 
 - Before opening a PR, run the full Rust and Python suites sequentially (never
   in parallel), whatever the change touches:
-  `cargo test --workspace` first, then
-  `PYTHONPATH=src python3 -m unittest discover -s tests`.
+  `scripts/test_rust.sh` first, then `scripts/test_python.sh`. The first is
+  `cargo test --workspace` with more threads for the `monte-venues` tests, which
+  mostly wait. The second builds the Rust binaries the tests use once, then
+  runs the tests on every core if `pytest-xdist` is installed; otherwise it
+  prints how to install it. Pass test files to run only those.
   The Python signal replay tests build and run the recorder and
   `signal_sampling` binaries, so a Rust-only change can break them, and
   running both suites concurrently contends on Cargo's `target/` lock (and on
@@ -79,6 +86,8 @@
 - The Python suite needs Python 3.10 or newer. Where `python3` is older, use a
   newer interpreter such as `python3.12`.
 - CI runs both suites on every PR (`.github/workflows/tests.yml`).
+- While iterating, run only the affected crate's tests, such as
+  `scripts/test_rust.sh -p monte-venues --lib`.
 
 ## Python And Rust Module Size
 
@@ -160,9 +169,25 @@
 
 ## Research Runs
 
+- When the operator wants to review an offline simulation in monte before
+  running it, use `SimulationResearch(...).prepare_plan(simulation)` with a
+  fresh subdirectory of `MONTE_SIMULATION_PLANS` outside the repository.
+  State the actual recording window, assumptions and limitations. Leave
+  findings out and let the operator start the run from Simulations.
+  See [Prepare a recorded replay](apps/monte/README.md#prepare-a-recorded-replay).
+- For strategy simulation results intended for review in monte, pass
+  `research=SimulationResearch(...)` to the Python runner as shown in
+  [Export a research review](apps/monte/README.md#export-a-research-review).
+  Use a fresh local directory per run and the same hypothesis across trials.
+  Record the actual phase, cutoff and baseline when known. Leave unknowns
+  unspecified and keep sensitive information out of names and notes.
 - Run signal sampling and strategy simulations over real market data with
   `MONTE_CARGO_PROFILE=release`, so the Python wrappers build and run
   release binaries: identical output, 5-7x faster.
+- While optimizing, build only the binary you are measuring. The `perf` profile
+  (`cargo build --profile perf -p monte-signal-sampling --bin signal_sampling`)
+  rebuilds faster than `release` after an edit; confirm the result with
+  `release`. A change to timeouts or event order needs only `dev` tests.
 - Leave it unset (`dev`) for tests, locally and in CI: `dev` compiles faster
   and keeps overflow checks and `debug_assert!`s.
 - Follow `docs/core-workflow/signal-research-best-practices.md` when

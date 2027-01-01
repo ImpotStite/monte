@@ -1,0 +1,260 @@
+/* One surface for the question, the conversation and the final review. */
+.ds-scrim:has(> .sim-agent) {
+  align-items: center;
+  padding: var(--space-4);
+  backdrop-filter: blur(10px);
+}
+.ds-modal.sim-agent {
+  --agent-gutter: clamp(var(--space-4), 5vw, var(--space-12));
+  width: min(800px, 100%);
+  height: min(620px, 86dvh);
+  max-height: calc(100dvh - var(--space-8));
+  box-shadow: var(--shadow-modal), inset 0 0 0 1px var(--color-border);
+  overflow-wrap: anywhere;
+}
+.sim-agent h3 {
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -.035em;
+  line-height: var(--leading-tight);
+}
+.agent-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5) var(--space-3) var(--space-6);
+  flex: none;
+}
+.agent-header h2 { font-size: var(--text-base); font-weight: var(--weight-semibold); }
+/* Native dragging checks the exact target. Leave both buttons interactive. */
+.agent-header[data-tauri-drag-region] { user-select: none; }
+.agent-header[data-tauri-drag-region] > :is(.agent-mark, h2, .agent-header__scope) { pointer-events: none; }
+.agent-mark { flex: none; color: var(--color-accent); }
+.ds-button.agent-trigger {
+  --button-bg: color-mix(in srgb, var(--color-accent-soft) 45%, transparent);
+  --button-hover: var(--color-accent-soft);
+  --button-fg: var(--color-text);
+}
+.agent-mark__light { display: none; }
+.agent-header__scope {
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--color-border-strong);
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+.agent-header > :last-child { margin-left: auto; }
+.agent-workspace, .agent-welcome {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  gap: var(--space-5);
+  padding-bottom: var(--space-6);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+.agent-welcome {
+  align-items: center;
+  justify-content: safe center;
+  gap: var(--space-6);
+  padding-bottom: var(--space-12);
+  text-align: center;
+}
+/* The landscape and transcript span the panel. Only inset the content
+   that needs a gutter, so neither surface extends past the scrollport. */
+.agent-welcome > :not(.agent-landscape), .agent-composer {
+  width: calc(100% - 2 * var(--agent-gutter));
+  margin-inline: auto;
+}
+.agent-welcome h3 { font-size: clamp(var(--text-xl), 4vw, var(--text-stat)); text-wrap: balance; }
+.agent-landscape {
+  width: 100%;
+  overflow: clip;
+  flex: none;
+  height: clamp(88px, 18vh, 156px);
+  margin-bottom: calc(-1 * var(--space-3));
+  pointer-events: none;
+  color: var(--color-accent);
+  background: radial-gradient(ellipse 42% 65% at 50% 52%, var(--color-accent-soft), transparent);
+  mask-image: linear-gradient(transparent, black 16%, black 57%, transparent);
+  animation: agent-arrive var(--duration-slow) var(--ease-out) both;
+}
+.agent-landscape svg { width: 100%; height: 100%; }
+.agent-setup p { color: var(--color-text-muted); max-width: 46ch; }
+.agent-setup code {
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-surface-sunken);
+  border-radius: var(--radius-md);
+  font: var(--text-md) var(--font-mono);
+  user-select: all;
+}
+.agent-composer { flex: none; }
+.agent-welcome .agent-composer { max-width: 624px; }
+.agent-composer__box {
+  padding: var(--space-4) var(--space-3) var(--space-3) var(--space-5);
+  background: var(--color-surface-raised);
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--color-border-strong);
+  transition: border-color var(--duration-base), box-shadow var(--duration-base);
+}
+.agent-composer__box:has(textarea:focus) {
+  border-color: color-mix(in srgb, var(--color-accent) 60%, var(--color-border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent-soft) 60%, transparent);
+}
+.agent-composer textarea {
+  display: block;
+  width: 100%;
+  min-height: 1.5em;
+  max-height: min(7.5em, 20vh);
+  resize: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  padding: 0 var(--space-2) 0 0;
+  margin: 0;
+  line-height: 1.5;
+  caret-color: var(--color-accent-strong);
+}
+.agent-welcome textarea { min-height: 3em; font-size: var(--text-lg); }
+.agent-composer textarea::placeholder { color: var(--color-text-muted); opacity: 1; }
+.agent-composer__tools, .agent-composer__privacy, .agent-composer__examples {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.agent-composer__tools { margin-top: var(--space-3); font-size: var(--text-sm); flex-wrap: wrap; }
+.agent-composer__privacy {
+  margin-right: auto;
+  min-height: var(--control-height-sm);
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--color-text-muted);
+  border-radius: var(--radius-xs);
+  gap: var(--space-1-5);
+}
+.agent-composer__details {
+  margin-top: var(--space-2);
+  padding-right: var(--space-3);
+  text-align: left;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+.agent-composer__examples {
+  justify-content: center;
+  flex-wrap: wrap;
+  margin-top: var(--space-5);
+  min-height: var(--control-height-sm);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+.agent-composer__examples .ds-button {
+  --button-bg: var(--color-surface-hover);
+  --button-hover: var(--color-surface-active);
+  --button-fg: var(--color-text-muted);
+  --button-border: var(--color-border);
+  font-weight: var(--weight-medium);
+}
+.agent-composer__examples svg { color: var(--color-accent); }
+.agent-composer__examples [aria-pressed="true"] {
+  --button-bg: var(--color-accent-soft);
+  --button-fg: var(--color-accent-strong);
+}
+@media (hover: hover) and (pointer: fine) {
+  .agent-composer__examples .ds-button:hover, .agent-composer__privacy:hover { color: var(--color-text); }
+}
+
+/* Only the transcript scrolls. Leave the input and stop action in reach. */
+.agent-thread, .agent-review {
+  overflow: auto;
+  overscroll-behavior: contain;
+  flex: 1 0 100px;
+  min-height: 0;
+  padding: var(--space-4) var(--agent-gutter);
+  outline-offset: var(--focus-offset-inset);
+}
+.agent-thread {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+.agent-turn, .agent-run { flex: none; display: grid; gap: var(--space-5); }
+.agent-turn p { white-space: pre-wrap; line-height: 1.55; }
+.agent-thread__question {
+  justify-self: end;
+  max-width: 84%;
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-surface-raised);
+  border-radius: var(--radius-lg) var(--radius-lg) var(--radius-xs) var(--radius-lg);
+}
+.agent-turn__reply { display: flex; align-items: flex-start; gap: var(--space-4); }
+.agent-turn__reply p, .agent-proposal { animation: agent-arrive var(--duration-move) var(--ease-out) both; }
+.agent-thinking { color: var(--color-text-muted); }
+@media (prefers-reduced-motion: no-preference) {
+  .agent-landscape svg { animation: agent-drift 16s ease-in-out infinite; }
+  .agent-mark__light { display: block; animation: agent-shimmer 5s ease-in-out infinite; }
+  @supports (background-clip: text) or (-webkit-background-clip: text) {
+    .agent-thinking span {
+      background: linear-gradient(105deg, var(--color-text-muted) 34%, var(--color-accent) 44%,
+        var(--color-text) 50%, var(--color-accent-strong) 56%, var(--color-text-muted) 66%) 100% 50% / 300% 100% no-repeat;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      animation: agent-thinking 2.4s linear infinite;
+    }
+  }
+}
+@media (forced-colors: active) {
+  .agent-thinking span { animation: none; background: none; color: CanvasText; }
+  .agent-mark__light { display: none; }
+}
+@keyframes agent-drift {
+  0%, 100% { transform: scale(1.035, 1); }
+  33% { transform: translate(1.3%, -2%) scale(1.045, 1.06); }
+  67% { transform: translate(-1.3%, 1%) scale(1.05, .97); }
+}
+@keyframes agent-shimmer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+@keyframes agent-thinking { to { background-position: 0% 50%; } }
+@keyframes agent-arrive { from { opacity: 0; transform: translateY(6px); } }
+.agent-proposal, .agent-run {
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+  background: var(--color-surface-sunken);
+  border: 1px solid var(--color-border);
+}
+.agent-proposal, .agent-review__footer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.agent-proposal { margin-left: calc(22px + var(--space-4)); }
+.agent-proposal strong, .agent-run strong { font-weight: var(--weight-semibold); }
+.agent-proposal p, .agent-run ol, .agent-review__footer span { font-size: var(--text-md); color: var(--color-text-muted); }
+.agent-run { gap: var(--space-2); }
+.agent-run ol { margin: 0; padding: 0; list-style-position: inside; }
+.agent-review { display: grid; gap: var(--space-4); align-content: start; }
+.agent-review__footer { padding: var(--space-4) var(--agent-gutter) var(--space-6); }
+.agent-review__footer span { flex: 1 1 16rem; }
+@media (max-width: 540px) {
+  .agent-header { padding-inline: var(--space-4); gap: var(--space-2); }
+  .agent-header__scope { font-size: var(--text-xs); }
+  .agent-composer__tools .ds-keycombo { display: none; }
+  .agent-composer__box { padding-left: var(--space-3); }
+  .agent-composer__examples { margin-top: var(--space-3); }
+  .agent-welcome { padding-bottom: var(--space-5); }
+  .agent-proposal { margin-left: 0; }
+}
+@media (max-height: 640px) {
+  .agent-landscape { height: 64px; }
+  .agent-welcome { gap: var(--space-4); padding-bottom: var(--space-4); }
+  .ds-modal.sim-agent { height: calc(100dvh - var(--space-8)); }
+}
+@media (max-height: 475px) {
+  .agent-landscape { display: none; }
+  .agent-header { padding-block: var(--space-1); }
+}

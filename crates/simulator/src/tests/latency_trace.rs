@@ -178,3 +178,37 @@ fn a_trace_needs_venue_time_and_a_configured_instrument() {
     );
     assert!(venue().with_latency_trace(&"BYBIT.BTCUSDTP".into(), recorded).is_ok());
 }
+
+/// Activity is on the venue's clock: a request when it arrives, and a fill when
+/// it happens, though the strategy hears of it 5 ms later.
+#[test]
+fn activity_has_when_requests_and_fills_reach_the_venue() {
+    use crate::VenueActivityKind::{Cancel, Fill, Order};
+    const BYBIT: &str = "BYBIT.BTCUSDTP";
+    let mut simulator = simulator(BYBIT, None);
+    simulator.log_activity(Arc::default());
+    simulator.submit(request(BYBIT, "quote", 0, true)).unwrap();
+    simulator.advance_to(100 * MS);
+    simulator.on_trade_update(
+        &BYBIT.into(),
+        &TradeUpdate::new(100 * MS, Side::Sell, 99.5, 1.0),
+    );
+    // Sent after the fill, before its response arrives at 105 ms.
+    simulator.submit(request(BYBIT, "next", 102, true)).unwrap();
+    simulator.poll_events_until(110 * MS);
+    simulator
+        .cancel_generic(120 * MS, GenericCancel::new("next", None))
+        .unwrap();
+    let activity: Vec<_> = (simulator.activity().iter())
+        .map(|activity| (activity.at / MS, activity.kind))
+        .collect();
+    assert_eq!(
+        activity,
+        [
+            (20, Order),
+            (122, Order),
+            (100, Fill { quote: 99.5 }),
+            (140, Cancel)
+        ]
+    );
+}

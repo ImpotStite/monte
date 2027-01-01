@@ -3405,6 +3405,172 @@ fn split_keys_drop_before_reply_invalidates_only_the_originating_key() {
     assert!(events(&mut o, tx_outcome(&batch.txs[0].hash, 0, "")).is_empty());
 }
 
+/// A transaction accepted but not yet executed may still use its nonce or be
+/// dropped, so an early read waits for it. A queued order does not wait.
+#[test]
+fn an_early_nonce_read_waits_for_transactions_still_executing() {
+    let mut o = split_orders();
+    let mut batches = Vec::new();
+    for id in ["first", "second"] {
+        o.submit(&ioc(id, Side::Buy, 0.0102, 2500.), NOW).unwrap();
+        batches.push(o.take_for(1, NOW).unwrap().unwrap());
+    }
+    events(&mut o, tx_outcome(&batches[0].txs[0].hash, 0, ""));
+    assert!(o.nonce_unknown(1));
+    assert!(!o.early_refresh_needed(1), "both sends await a reply");
+    for batch in &batches {
+        o.on_send_reply_for(&batch.id, accepted(batch), NOW).unwrap();
+    }
+    assert!(!o.early_refresh_needed(1), "the second is still executing");
+    o.submit(&ioc("third", Side::Buy, 0.0102, 2500.), NOW)
+        .unwrap();
+    assert!(o.refresh_needed(1));
+    events(&mut o, tx_outcome(&batches[1].txs[0].hash, 0, ""));
+    assert!(o.early_refresh_needed(1));
+    assert!(!o.early_refresh_needed(0), "the maker key's nonce is known");
+}
+
+/// A recovery cancel can still execute after trading resumes, so an early
+/// read waits for it even once another cancel on the key was dropped.
+#[test]
+fn an_early_nonce_read_waits_for_recovery_cancels_still_pending() {
+    let mut o = split_orders();
+    o.lose_connection(NOW);
+    let mut r = Recovery::start(&mut o, RecoveryLimits::default()).unwrap();
+    r.episode.reply(Reply::Connected).unwrap();
+    o.reset_nonce(0, 40);
+    o.reset_nonce(1, 80);
+    let first = o.cancel_indexes(1, &[index(1)], NOW).unwrap();
+    let second = o.cancel_indexes(1, &[index(2)], NOW).unwrap();
+    r.reconcile(&mut o, Some(vec![]), Some(vec![]), Some(vec![]), NOW)
+        .unwrap();
+    r.episode.reply(Reply::Position(0)).unwrap();
+    r.episode.reply(Reply::Drained).unwrap();
+    r.finish(&mut o);
+    events(&mut o, tx_outcome(&second.txs[0].hash, 0, ""));
+    assert!(o.nonce_unknown(1));
+    assert!(!o.early_refresh_needed(1), "the first cancel may still execute");
+    assert!(!o.early_refresh_needed(0), "the maker key's nonce is known");
+    events(&mut o, tx_outcome(&first.txs[0].hash, 2, ""));
+    assert!(o.early_refresh_needed(1));
+}
+
+/// Start with two keys, reconnect, and return once both keys' nonces have
+/// been asked for, with no order sent.
+fn reconnect_idle_split_keys(
+    socket: &MockSocket,
+    api: &MockApi,
+    nonce: Value,
+) -> crate::worker::WorkerVenue {
+    let venue = spawn(split_live_config(socket, api), Duration::from_secs(3)).unwrap();
+    socket.expect_subscription("account_tx");
+    for _ in 0..2 {
+        api.expect("nextNonce");
+    }
+    api.reply("nextNonce", nonce);
+    socket.close();
+    for _ in 0..2 {
+        api.expect("nextNonce");
+    }
+    venue
+}
+
+#[test]
+fn a_reconnect_rereads_nonces_before_an_order_needs_them() {
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    let mut venue = reconnect_idle_split_keys(&socket, &api, json!({"nonce":90}));
+    socket.wait_for_live_heartbeat();
+    venue.submit(ioc("take", Side::Buy, 0.0102, 2500.)).unwrap();
+    assert_eq!(socket.expect_send().txs()[0].1["Nonce"], 90);
+    assert!(
+        api.try_expect("nextNonce", Duration::from_millis(100))
+            .is_none(),
+        "the order caused another read"
+    );
+}
+
+#[test]
+fn a_failed_early_nonce_read_waits_for_an_order_and_keeps_the_session() {
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    let mut venue = reconnect_idle_split_keys(&socket, &api, json!("throttle"));
+    socket.wait_for_live_heartbeat();
+    assert!(
+        api.try_expect("nextNonce", Duration::from_millis(100))
+            .is_none(),
+        "retried without an order"
+    );
+    api.reply("nextNonce", json!({"nonce":90}));
+    venue.submit(ioc("take", Side::Buy, 0.0102, 2500.)).unwrap();
+    assert_eq!(socket.expect_send().txs()[0].1["Nonce"], 90);
+    assert!(venue.check_health().is_ok());
+    assert_eq!(socket.connection_count(), 4, "reconnected only once");
+}
+
+/// An early read that fails or stalls does not cost the order queued
+/// meanwhile a reconnect: the order starts its own read.
+#[test]
+fn an_early_nonce_read_failing_with_an_order_waiting_is_read_again() {
+    for stalls in [false, true] {
+        let socket = MockSocket::start();
+        let api = MockApi::start();
+        let mut venue = spawn(split_live_config(&socket, &api), Duration::from_secs(3)).unwrap();
+        socket.expect_subscription("account_tx");
+        for _ in 0..2 {
+            api.expect("nextNonce");
+        }
+        // One key's early read fails at once; the other's is held.
+        api.reply("nextNonce", json!("throttle"));
+        let held = api.hold_next("nextNonce");
+        socket.close();
+        for _ in 0..2 {
+            api.expect("nextNonce");
+        }
+        socket.wait_for_live_heartbeat();
+        api.reply("nextNonce", json!({"nonce":90}));
+        venue
+            .submit(submit("make", Side::Buy, 0.0098, 2500.))
+            .unwrap();
+        venue.submit(ioc("take", Side::Buy, 0.0102, 2500.)).unwrap();
+        assert_eq!(socket.expect_send().txs()[0].1["Nonce"], 90);
+        // Let the other order queue behind the held read.
+        thread::sleep(Duration::from_millis(50));
+        let _held = stalls.then_some(held);
+        assert_eq!(socket.expect_send().txs()[0].1["Nonce"], 90);
+        assert!(venue.check_health().is_ok());
+        assert_eq!(socket.connection_count(), 4, "reconnected only once");
+    }
+}
+
+#[test]
+fn a_nonce_read_an_order_needs_still_reconnects_when_it_fails() {
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    let mut venue = reconnect_idle_split_keys(&socket, &api, json!("throttle"));
+    socket.expect_subscription("account_tx");
+    socket.wait_for_live_heartbeat();
+    venue.submit(ioc("take", Side::Buy, 0.0102, 2500.)).unwrap();
+    socket.expect_subscription("account_tx");
+}
+
+/// Startup cancels may never report an outcome. They must not hold back
+/// early reads all session, but a late drop still invalidates the nonce.
+#[test]
+fn startup_cancels_do_not_block_early_nonce_reads() {
+    let mut o = split_orders();
+    o.reset_nonce(0, 40);
+    let startup = o.startup_cancel_batch(&[7, 8], NOW).unwrap();
+    events(&mut o, tx_outcome(&startup.txs[0].hash, 0, ""));
+    assert!(o.nonce_unknown(0));
+    assert!(!o.early_refresh_needed(0), "the second may still execute");
+    o.presume_sweeps_resolved();
+    assert!(o.early_refresh_needed(0));
+    o.reset_nonce(0, 41);
+    events(&mut o, tx_outcome(&startup.txs[1].hash, 0, ""));
+    assert!(o.early_refresh_needed(0), "the late drop was ignored");
+}
+
 #[test]
 fn split_keys_cancel_all_cannot_overtake_a_taker_gtc() {
     let mut o = split_orders();
@@ -3485,6 +3651,94 @@ fn recover_split_maker(refuse: bool) {
     ));
     assert!(venue.check_health().is_ok());
     assert_eq!(socket.connection_count(), 4);
+}
+
+/// An IOC lost with the connection leaves its nonce unused. Only a cancel on
+/// the taker key can use that nonce and prove the IOC never executed.
+#[test]
+fn lost_split_key_ioc_is_resolved_by_a_cancel_on_the_taker_key() {
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    let mut venue = spawn(split_live_config(&socket, &api), Duration::from_secs(3)).unwrap();
+    socket.expect_subscription("account_tx");
+    venue.submit(ioc("take", Side::Buy, 0.0102, 2500.)).unwrap();
+    let place = socket.expect_send().txs();
+    assert_eq!(place[0].1["ApiKeyIndex"], 5);
+    api.hold_sends();
+    socket.close();
+    let sweep = api
+        .try_expect("sendTx", Duration::from_secs(1))
+        .expect("no cancel for the lost IOC")
+        .txs();
+    assert_eq!(sweep[0].0, super::tx::TX_TYPE_CANCEL_ORDER);
+    assert_eq!(sweep[0].1["Index"], place[0].1["ClientOrderIndex"]);
+    assert_eq!(sweep[0].1["ApiKeyIndex"], 5);
+    assert_eq!(sweep[0].1["Nonce"], place[0].1["Nonce"]);
+    let cancel = super::tx::Tx::CancelOrder {
+        market_index: MARKET,
+        index: sweep[0].1["Index"].as_i64().unwrap(),
+    };
+    let context = super::tx::TxContext { api_key_index: 5, ..CONTEXT };
+    let hash = hex::encode(cancel.message_hash(
+        &context,
+        sweep[0].1["Nonce"].as_i64().unwrap(),
+        sweep[0].1["ExpiredAt"].as_i64().unwrap(),
+    ));
+    api.reply("tx", json!({"code":200, "hash":hash, "status":2, "event_info":"{}"}));
+    api.release_sends();
+    let events = wait_for_events(&mut venue, |events| !events.is_empty());
+    assert!(
+        matches!(
+            events.as_slice(),
+            [OrderEvent::Rejected {
+                reason: RejectReason::Reconnecting(_),
+                ..
+            }]
+        ),
+        "{events:?}"
+    );
+    socket.wait_for_live_heartbeat();
+    assert!(venue.check_health().is_ok());
+}
+
+/// A filled IOC needs no cancel, so refused cancels must not keep recovery
+/// from reading the history that settles it.
+#[test]
+fn filled_split_key_ioc_is_settled_from_history_while_sends_fail() {
+    for failure in ["throttle", "gateway_timeout"] {
+        let socket = MockSocket::start();
+        let api = MockApi::start();
+        let mut venue = spawn(split_live_config(&socket, &api), Duration::from_secs(3)).unwrap();
+        socket.expect_subscription("account_tx");
+        venue.submit(ioc("take", Side::Buy, 0.0102, 2500.)).unwrap();
+        let place = socket.expect_send().txs();
+        let index = place[0].1["ClientOrderIndex"].as_i64().unwrap();
+        let now_ms = now_timestamp_ns() / 1_000_000;
+        api.reply(
+            "accountInactiveOrders",
+            json!({"code":200, "orders":[order_json(index, 700, "filled", "2500.0", "2500.0")]}),
+        );
+        api.reply(
+            "trades",
+            json!({"code":200, "trades":[
+                trade_json_at(1, index, 700, Side::Buy, "2500.0", false, now_ms)
+            ]}),
+        );
+        api.reply("account", account_reply("2500.0"));
+        api.reply("sendTx", json!(failure));
+        socket.close();
+        let events = wait_for_events(&mut venue, |events| events.len() >= 2);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [OrderEvent::Accepted { .. }, OrderEvent::Filled { quantity, .. }]
+                    if *quantity == 2500.0
+            ),
+            "{failure}: {events:?}"
+        );
+        socket.wait_for_live_heartbeat();
+        assert!(venue.check_health().is_ok(), "{failure}");
+    }
 }
 
 #[test]
@@ -3611,16 +3865,26 @@ fn split_keys_recovery_targets_only_old_orders_on_each_key() {
     let [Action::CancelByKey(targets)] = actions.as_slice() else {
         panic!("{actions:?}")
     };
-    for (key, expected) in [(0, index(2)), (1, index(1))] {
+    assert_eq!(recovery.targets(&targets[&0]), [index(2)]);
+    assert_eq!(recovery.targets(&targets[&1]), [index(1)]);
+    // The first read does not settle the IOC, so the next sweep includes it.
+    let (_, actions) = recovery
+        .reconcile(&mut o, Some(vec![]), Some(vec![]), Some(vec![]), NOW)
+        .unwrap();
+    let [Action::CancelByKey(targets)] = actions.as_slice() else {
+        panic!("{actions:?}")
+    };
+    for (key, expected) in [(0, vec![index(2)]), (1, vec![index(1), index(3)])] {
         o.reset_nonce(key, 91);
         let indexes = recovery.targets(&targets[&key]);
-        assert_eq!(indexes, [expected]);
+        assert_eq!(indexes, expected);
         let batch = o.cancel_indexes(key, &indexes, NOW).unwrap();
-        let tx = &txs(&batch)[0];
-        assert_eq!(tx.0, super::tx::TX_TYPE_CANCEL_ORDER);
-        assert_eq!(tx.1["Index"], expected);
-        assert_eq!(tx.1["Nonce"], 91);
-        assert_eq!(tx.1["ApiKeyIndex"], if key == 0 { API_KEY } else { 5 });
+        for (offset, (tx, expected)) in txs(&batch).iter().zip(expected).enumerate() {
+            assert_eq!(tx.0, super::tx::TX_TYPE_CANCEL_ORDER);
+            assert_eq!(tx.1["Index"], expected);
+            assert_eq!(tx.1["Nonce"], 91 + offset);
+            assert_eq!(tx.1["ApiKeyIndex"], if key == 0 { API_KEY } else { 5 });
+        }
     }
 }
 #[test]

@@ -9,8 +9,9 @@ use std::collections::BTreeMap;
 
 use super::feed_silence::SilentFeedStats;
 use super::gas::InstrumentGas;
+use super::order_quota::OrderQuotaSummary;
 use super::records::SimulationResponseRecord;
-use crate::markouts::MarkoutHorizonSummary;
+use crate::markouts::{FillCategory, MarkoutHorizonSummary};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -28,6 +29,10 @@ pub(crate) struct SimulationSummary {
     pub(crate) pnl: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) max_drawdown: Option<f64>,
+    /// How `pnl` changed in each period of the run, with the spec's
+    /// `pnl_period_s`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pnl_periods: Option<super::pnl_periods::PnlPeriodsSummary>,
     /// Whether the run turned drawdown limits off. Written only when true.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) ignore_drawdown_limits: bool,
@@ -48,6 +53,12 @@ pub(crate) struct SimulationSummary {
     pub(crate) gas_quote: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) pnl_after_gas: Option<f64>,
+    /// What the orders cost beyond the quota trading earned, over the venues
+    /// the spec's `order_quota` lists. Not part of `pnl`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) order_quota_quote: Option<f64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) order_quota: BTreeMap<String, OrderQuotaSummary>,
     /// The strategy's feeds that went silent long enough to hold it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) silent_feeds: BTreeMap<InstrumentId, SilentFeedStats>,
@@ -85,6 +96,9 @@ pub(crate) struct InstrumentStats {
     pub(crate) volume: f64,
     pub(crate) pass_volume: f64,
     pub(crate) aggr_volume: f64,
+    /// `num_fills` and `volume` split by category: every category, except
+    /// `Unknown` when it has no fills.
+    pub(crate) fills_by_category: BTreeMap<FillCategory, CategoryFills>,
     pub(crate) num_submit_attempts: usize,
     pub(crate) num_submit_rejects: usize,
     pub(crate) num_submit_successes: usize,
@@ -104,12 +118,19 @@ pub(crate) struct InstrumentStats {
     pub(crate) markouts: Option<Vec<MarkoutHorizonSummary>>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub(crate) struct CategoryFills {
+    pub(crate) num_fills: usize,
+    pub(crate) volume: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InstrumentStatsBuilder {
     num_fills: usize,
     volume: f64,
     pass_volume: f64,
     aggr_volume: f64,
+    fills_by_category: BTreeMap<FillCategory, CategoryFills>,
     num_submit_attempts: usize,
     num_submit_rejects: usize,
     num_submit_successes: usize,
@@ -127,6 +148,11 @@ impl InstrumentStatsBuilder {
             volume: 0.0,
             pass_volume: 0.0,
             aggr_volume: 0.0,
+            fills_by_category: FillCategory::ALL
+                .into_iter()
+                .filter(|category| category.always_listed())
+                .map(|category| (category, CategoryFills::default()))
+                .collect(),
             num_submit_attempts: 0,
             num_submit_rejects: 0,
             num_submit_successes: 0,
@@ -187,6 +213,16 @@ impl SimulationSummaryBuilder {
             .or_insert_with(|| InstrumentStatsBuilder::new(0.0));
         builder.observe_fill(&record.actor_type, record.liquidity, record.quantity);
         builder.observe_position(record.position_instr_after_fill);
+    }
+
+    pub(crate) fn record_fill_category(&mut self, record: &FillRecord, category: FillCategory) {
+        let builder = self
+            .stats
+            .entry(record.instrument.clone())
+            .or_insert_with(|| InstrumentStatsBuilder::new(0.0));
+        let fills = builder.fills_by_category.entry(category).or_default();
+        fills.num_fills += 1;
+        fills.volume += record.quantity;
     }
 
     pub(crate) fn record_response(
@@ -253,6 +289,7 @@ fn finish_summary(
                 volume: builder.volume,
                 pass_volume: builder.pass_volume,
                 aggr_volume: builder.aggr_volume,
+                fills_by_category: builder.fills_by_category,
                 num_submit_attempts: builder.num_submit_attempts,
                 num_submit_rejects: builder.num_submit_rejects,
                 num_submit_successes: builder.num_submit_successes,
@@ -273,6 +310,7 @@ fn finish_summary(
         num_actions,
         pnl,
         max_drawdown: None,
+        pnl_periods: None,
         ignore_drawdown_limits: false,
         closed_usd: pnl - ending_mark_value,
         funding_quote: None,
@@ -281,6 +319,8 @@ fn finish_summary(
         holder_rewards_quote: None,
         gas_quote: None,
         pnl_after_gas: None,
+        order_quota_quote: None,
+        order_quota: BTreeMap::new(),
         silent_feeds: BTreeMap::new(),
         missing_books: BTreeMap::new(),
         instr_stats,
@@ -359,6 +399,23 @@ fn or_last_marks(
         .ok_or_else(|| anyhow!("strategy produced no valid PnL mark during simulation"))?;
     marks.extend(engine.redemption_prices.clone());
     Ok(marks)
+}
+
+/// What the summary would report at the latest valid marks. `None` before
+/// the first marks.
+pub(super) fn pnl_at_last_marks(
+    engine: &StrategyEngine,
+    last_pnl_marks: Option<&BTreeMap<InstrumentId, f64>>,
+    last_metrics: Option<StrategyMetrics>,
+) -> Option<f64> {
+    // Borrow the marks on each cycle unless a redemption needs to override them.
+    if engine.redemption_prices.is_empty()
+        && let Some(marks) = last_pnl_marks
+    {
+        return pnl_from_valuations(&engine.strategy, marks).ok();
+    }
+    let marks = or_last_marks(None, engine, last_pnl_marks, last_metrics).ok()?;
+    pnl_from_valuations(&engine.strategy, &marks).ok()
 }
 
 pub(crate) fn ending_positions(engine: &StrategyEngine) -> BTreeMap<InstrumentId, f64> {

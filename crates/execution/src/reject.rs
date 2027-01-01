@@ -27,6 +27,9 @@ pub enum RejectReason {
     // What a market that moved does to an order: routine for a market maker.
     /// A post-only order that would have crossed the book.
     PostOnlyWouldCross(String),
+    /// The venue is taking only post-only orders for now, as around a restart
+    /// of its matching engine, so it refused one that could trade at once.
+    PostOnlyMode(String),
     /// A cancel of an order that had already filled; its fill is on the
     /// way. The order waits for it in `OrderStatus::PendingFill`.
     OrderAlreadyFilled,
@@ -93,6 +96,7 @@ impl RejectReason {
             | Self::BelowMinimumValue(_)
             | Self::InvalidOrder(_) => RejectKind::LocalCheck,
             Self::PostOnlyWouldCross(_)
+            | Self::PostOnlyMode(_)
             | Self::OrderAlreadyFilled
             | Self::OrderNotLive(_)
             | Self::ReplacedOrderGone
@@ -116,6 +120,7 @@ impl RejectReason {
             Self::BelowMinimumValue(_) => "below_minimum_value",
             Self::InvalidOrder(_) => "invalid_order",
             Self::PostOnlyWouldCross(_) => "post_only_would_cross",
+            Self::PostOnlyMode(_) => "post_only_mode",
             Self::OrderAlreadyFilled => "order_already_filled",
             Self::OrderNotLive(_) => "order_not_live",
             Self::ReplacedOrderGone => "replaced_order_gone",
@@ -144,6 +149,7 @@ impl RejectReason {
             | Self::BelowMinimumValue(message)
             | Self::InvalidOrder(message)
             | Self::PostOnlyWouldCross(message)
+            | Self::PostOnlyMode(message)
             | Self::OrderNotLive(message)
             | Self::NoFreeSlot(message)
             | Self::RateLimited(message)
@@ -225,6 +231,7 @@ mod tests {
                 RejectReason::PostOnlyWouldCross(text()),
                 RejectKind::Expected,
             ),
+            (RejectReason::PostOnlyMode(text()), RejectKind::Expected),
             (RejectReason::OrderAlreadyFilled, RejectKind::Expected),
             (RejectReason::OrderNotLive(text()), RejectKind::Expected),
             (RejectReason::ReplacedOrderGone, RejectKind::Expected),
@@ -253,6 +260,7 @@ mod tests {
             RejectReason::BelowMinimumValue(text()),
             RejectReason::InvalidOrder(text()),
             RejectReason::PostOnlyWouldCross(text()),
+            RejectReason::PostOnlyMode(text()),
             RejectReason::OrderAlreadyFilled,
             RejectReason::OrderNotLive(text()),
             RejectReason::ReplacedOrderGone,
@@ -275,6 +283,7 @@ mod tests {
                 "below_minimum_value",
                 "invalid_order",
                 "post_only_would_cross",
+                "post_only_mode",
                 "order_already_filled",
                 "order_not_live",
                 "replaced_order_gone",

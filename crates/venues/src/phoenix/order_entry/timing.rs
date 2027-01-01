@@ -11,6 +11,8 @@ pub(super) struct ActionTimings(Vec<Request>);
 
 struct Request {
     id: InternalOrderId,
+    /// When the worker took it from the strategy.
+    received: Timestamp,
     state: State,
 }
 
@@ -21,32 +23,36 @@ enum State {
 }
 
 impl ActionTimings {
-    pub(super) fn take(&mut self, command: &WorkerCommand) {
+    /// Account for `command`'s requests, taken from the strategy at `received`.
+    pub(super) fn take(&mut self, command: &WorkerCommand, received: Timestamp) {
         self.0
             .extend(command.internal_order_ids().into_iter().map(|id| Request {
                 id: id.clone(),
+                received,
                 state: State::Queued,
             }));
     }
 
+    /// The requests a transaction carried went out at `started`; `signature`
+    /// is set if a node may have it. `sendTransaction` returns only with the
+    /// node's reply, so nothing measures `send_done_ts`.
     pub(super) fn sent(
         &mut self,
         ids: &[InternalOrderId],
         started: Timestamp,
-        done: Option<Timestamp>,
         signature: Option<&str>,
     ) {
-        let timing = ActionLifecycleTimestamps {
-            send_start_ts: Some(started),
-            send_done_ts: done,
-            ..Default::default()
-        };
         for id in ids {
             if let Some(request) = self
                 .0
                 .iter_mut()
                 .find(|r| r.id == *id && matches!(r.state, State::Queued))
             {
+                let timing = ActionLifecycleTimestamps {
+                    worker_receive_ts: Some(request.received),
+                    send_start_ts: Some(started),
+                    ..Default::default()
+                };
                 request.state = match signature {
                     Some(signature) => State::Poll(signature.to_owned(), timing),
                     None => State::Ready(timing),

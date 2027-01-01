@@ -54,10 +54,10 @@ Running a strategy (onboarding, config, env vars):
   the same socket. The venue logs each one but `CONFIRMED` (`REVERTED`,
   `REPLACED`, `UNKNOWN`) and acts on none of them: the receipt poller
   answers every call, as for a direct send.
-- The socket is opened at startup, so a refusal stops the start. While a
-  key is idle, every 5 s it renews a token that is due, opens a new socket
-  on the new token, and pings a socket quiet for 15 s, replacing one that
-  does not answer within 10 s. Relay does not document heartbeats, or what
+- The socket is opened at startup, so a refusal stops the start. Every
+  5 s, while a key is idle or between two calls, it renews a token within
+  2 min of expiring, opens a new socket on the new token, and pings a socket
+  quiet for 15 s, replacing one that does not answer within 10 s. Relay does not document heartbeats, or what
   an open socket does once its token expires, hence both. A socket Relay
   closed between intents is replaced before the next one is sent.
 - Relay answers `BROADCAST` with a transaction hash. That only means the

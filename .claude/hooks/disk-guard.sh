@@ -31,8 +31,8 @@ free_gb() {
 avail_gb="$(free_gb)"
 [ -n "$avail_gb" ] || exit 0
 
-# Delete all but the $1 newest copies of each workspace build. It does nothing
-# while another cargo command runs.
+# Delete workspace builds of older versions, and all but the $1 newest copies of
+# the rest, in every profile. It does nothing while another cargo command runs.
 prune() {
   python3 "$root/scripts/prune_target.py" --keep "$1" >/dev/null 2>&1 || true
   avail_gb="$(free_gb)"
@@ -42,7 +42,7 @@ prune() {
 # rebuild, to say what freeing space would buy.
 reclaimable() {
   local out="" path size
-  for path in target/release target/debug; do
+  for path in target/release target/perf target/debug; do
     if [ -d "$root/$path" ]; then
       size="$(du -sh "$root/$path" 2>/dev/null | cut -f1)"
       out="$out $path=$size"
@@ -69,7 +69,7 @@ case "$mode" in
     # of the workspace, but not of its dependencies.
     [ "$avail_gb" -lt "$block_gb" ] && prune 1
     [ "$avail_gb" -lt "$block_gb" ] || exit 0
-    reason="Disk guard: only ${avail_gb} GB free on the repo's disk (threshold ${block_gb} GB). A Rust build can add several GB at once and fill it. Superseded builds were already deleted, unless another cargo command is running; if one is, wait for it and retry. Otherwise free space first: $(reclaimable). Prefer deleting target/release if it is not needed. Deleting target/debug forces a full rebuild. If space cannot be freed and the build must run anyway, prefix the command with DISK_GUARD_OK=1."
+    reason="Disk guard: only ${avail_gb} GB free on the repo's disk (threshold ${block_gb} GB). A Rust build can add several GB at once and fill it. Superseded builds were already deleted, unless another cargo command is running; if one is, wait for it and retry. Otherwise free space first: $(reclaimable). Prefer deleting target/release or target/perf if not needed. Deleting target/debug forces a full rebuild. If space cannot be freed and the build must run anyway, prefix the command with DISK_GUARD_OK=1."
     printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$(json_string "$reason")"
     ;;
   warn)

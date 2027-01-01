@@ -5,11 +5,19 @@
 //! `X-Api-Key` + SNIP-12 Stark signatures. Real-time order confirmations,
 //! fills, fees, and cancellations arrive over Extended's private WebSocket
 //! (`GET /stream.extended.exchange/v1/account`).
+//!
+//! Requests go out concurrently, in the order `requests` allows, while the
+//! session keeps reading account events. An event can therefore arrive before
+//! the reply to the request that caused it.
 
 use super::account::{AccountUpdate, RecoveryUpdates, Snapshot};
+use super::budget::{DEFAULT_REQUESTS_PER_MINUTE, RequestBudget};
+use super::orders::WsTrade;
 use super::orders::{OrderTracker, recovery::Recovery};
 use crate::recovery::{Reply, Step};
+use super::requests::{Queued, next_ready, places_order};
 use super::signing::{OrderSettlementInput, StarkSigner, parse_felt_hex, sign_order};
+use super::switch::{Switch, SwitchTimings};
 use super::units::MarketUnits;
 use super::{MarketKind, USER_AGENT, instrument_id_for_market};
 use crate::live_session::{
@@ -22,13 +30,15 @@ use crate::worker::{
     now_timestamp_ns,
 };
 use futures_util::{SinkExt, StreamExt};
-use monte_core::{InstrumentId, Side, TimeInForce};
+use monte_core::{InstrumentId, InternalOrderId, Side, TimeInForce, Timestamp};
 use monte_execution::{
     ExecutionError, OrderEvent, RejectReason, ReplaceOrderRequest, SubmitOrderRequest,
 };
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tokio::time::{Instant, interval, timeout};
 use tokio_tungstenite::tungstenite::{
     Message,
@@ -39,8 +49,14 @@ use tokio_tungstenite::tungstenite::{
 const STARTUP_LIMIT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const RECONNECT_LIMIT: Duration = Duration::from_secs(60);
-const DMS_COUNTDOWN_SECS: u64 = 30;
+pub(super) const DMS_COUNTDOWN_SECS: u64 = 30;
+/// During recovery. While trading, `Switch` paces the refreshes.
 const DMS_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
+/// Extended holds an order without post-only for about 100 ms after answering
+/// it, so a mass cancel sent sooner can miss it.
+const ORDER_HOLD: Duration = Duration::from_millis(250);
+/// How long a fatal error's cancel may take before the error is reported.
+const FATAL_CANCEL_WAIT: Duration = Duration::from_secs(1);
 const DEFAULT_ORDER_TTL_MS: u64 = 60 * 60 * 1_000; // 1 hour (mainnet max 90d, testnet 28d)
 
 pub use super::rest::ExtendedNetwork;
@@ -56,6 +72,8 @@ pub struct ExtendedLiveConfig {
     pub stark_private_key: String,
     pub tick_size: f64,
     pub leverage: Option<u32>,
+    /// Extended's request limit for this process; `None` for the default.
+    pub max_requests_per_minute: Option<u32>,
 }
 
 impl ExtendedLiveConfig {
@@ -162,12 +180,13 @@ async fn connect_account_ws(
 pub fn connect_extended_live_venue(
     config: ExtendedLiveConfig,
 ) -> Result<(WorkerVenue, ExtendedStartupInfo), ExecutionError> {
-    connect_with_reconnect_limit(config, RECONNECT_LIMIT)
+    connect_with_limits(config, RECONNECT_LIMIT, SwitchTimings::default())
 }
 
-pub(super) fn connect_with_reconnect_limit(
+pub(super) fn connect_with_limits(
     config: ExtendedLiveConfig,
     reconnect_limit: Duration,
+    switch_timings: SwitchTimings,
 ) -> Result<(WorkerVenue, ExtendedStartupInfo), ExecutionError> {
     let (tx, rx) = mpsc::channel::<WorkerCommand>(COMMAND_CAPACITY);
     spawn_session_with(
@@ -177,7 +196,15 @@ pub(super) fn connect_with_reconnect_limit(
         STARTUP_LIMIT,
         move |rt, output| {
             let signer = StarkSigner::from_hex(&config.stark_private_key)?;
-            let rest = RestClient::new(config.rest_url(), &config.api_key)?;
+            let rest = RestClient::new(
+                config.rest_url(),
+                &config.api_key,
+                RequestBudget::new(
+                    config
+                        .max_requests_per_minute
+                        .unwrap_or(DEFAULT_REQUESTS_PER_MINUTE),
+                ),
+            )?;
 
             // 1. Verify market exists, is non-RFQ, ACTIVE, and matches configured tick & instrument.
             let market_info = rt.block_on(rest.fetch_market(&config.market_name))?;
@@ -270,6 +297,7 @@ pub(super) fn connect_with_reconnect_limit(
             let ws = rt.block_on(connect_account_ws(config.ws_url(), &config.api_key))?;
 
             // 9. Require a working dead-man switch before accepting orders.
+            let armed_at = Instant::now();
             rt.block_on(rest.set_deadmanswitch(DMS_COUNTDOWN_SECS))?;
 
             let info = ExtendedStartupInfo {
@@ -295,7 +323,14 @@ pub(super) fn connect_with_reconnect_limit(
                 max_fee_rate,
                 starting_position,
                 tracker,
-                pending_submit: None,
+                switch: Switch::new(switch_timings, armed_at),
+                queue: VecDeque::new(),
+                in_flight: Vec::new(),
+                replies: JoinSet::new(),
+                next_request: 0,
+                last_order_at: None,
+                outcome_unknown: false,
+                held_trades: Vec::new(),
                 next_nonce: initial_nonce(),
                 untimed: UntimedRequests::default(),
             };
@@ -313,6 +348,28 @@ fn initial_nonce() -> u64 {
     ((ms % 1_000_000_000) + 1).min((1u64 << 31) - 1)
 }
 
+/// A request sent but not answered.
+struct InFlight {
+    request: u64,
+    command: WorkerCommand,
+    /// Of the orders it cancels, those that were active when it went out.
+    cancelling: Vec<InternalOrderId>,
+}
+
+/// A fill whose order is unknown.
+struct HeldTrade {
+    trade: WsTrade,
+    /// Only a request numbered below this went out before the fill arrived,
+    /// so only such a request can own it.
+    sent_before: u64,
+}
+
+struct RestReply {
+    request: u64,
+    started: Timestamp,
+    result: Result<(u16, String), String>,
+}
+
 struct SessionState {
     config: ExtendedLiveConfig,
     rest: RestClient,
@@ -327,8 +384,22 @@ struct SessionState {
     max_fee_rate: String,
     starting_position: f64,
     tracker: OrderTracker,
-    pending_submit: Option<String>,
+    switch: Switch,
+    /// Taken from the strategy but not sent.
+    queue: VecDeque<Queued>,
+    in_flight: Vec<InFlight>,
+    replies: JoinSet<RestReply>,
+    next_request: u64,
+    /// When an order or modify last went out or was answered.
+    last_order_at: Option<Instant>,
+    /// Whether any submit ended without saying if it placed its order. The
+    /// tracker knows which orders are unsettled.
+    outcome_unknown: bool,
+    /// Kept while a submit that could own them is unanswered.
+    held_trades: Vec<HeldTrade>,
     next_nonce: u64,
+    /// Covers `in_flight` only: a queued request keeps its own receive time,
+    /// so one order never has two entries.
     untimed: UntimedRequests,
 }
 
@@ -339,151 +410,220 @@ impl SessionState {
         n
     }
 
-    /// Returns `Some(SessionEnd)` if an ambiguous transport error requires reconnect reconciliation.
-    async fn handle_command(
-        &mut self,
-        cmd: WorkerCommand,
-        output: &WorkerOutput,
-    ) -> Option<SessionEnd> {
-        self.untimed.take(&cmd);
-        match cmd {
-            WorkerCommand::Submit(req) => self.handle_submit(req, None, output).await,
-            WorkerCommand::Replace(req) => self.handle_replace(req, output).await,
+    /// Send `queued`, or refuse it locally.
+    fn start(&mut self, queued: Queued, output: &WorkerOutput) -> Result<(), SessionEnd> {
+        let Queued { command, received } = queued;
+        for id in command.internal_order_ids() {
+            self.untimed.take_id(id.clone(), received);
+        }
+        match &command {
+            WorkerCommand::Submit(req) => {
+                let Some(payload) = self.prepare_submit(req, None, output)? else {
+                    return Ok(());
+                };
+                let reply = self.rest.post_raw("/api/v1/user/order", &payload);
+                self.send(command, reply);
+            }
+            WorkerCommand::Replace(req) => {
+                let Some(payload) = self.prepare_replace(req, output)? else {
+                    return Ok(());
+                };
+                let reply = self.rest.post_raw("/api/v1/user/order", &payload);
+                self.send(command, reply);
+            }
             WorkerCommand::Cancel(req) => {
-                let id = req.internal_order_id.clone();
-                let Some(ext_id) = self.tracker.external_id_for(&id).map(str::to_owned) else {
-                    self.untimed.not_sent(output, &id);
+                let id = &req.internal_order_id;
+                let Some(ext_id) = self.tracker.external_id_for(id) else {
+                    self.untimed.not_sent(output, id);
                     output.emit(OrderEvent::CancelRejected {
                         timestamp: now_timestamp_ns(),
-                        internal_order_id: id,
+                        internal_order_id: id.clone(),
                         reason: RejectReason::OrderNotLive("unknown Extended order".to_owned()),
                         transaction_hash: None,
                     });
-                    return None;
+                    return Ok(());
                 };
-                self.tracker.mark_cancel_requested(&id);
                 let path = format!("/api/v1/user/order?externalId={ext_id}");
-                let send_start = now_timestamp_ns();
-                let res = self.rest.delete_raw(&path).await;
-                let send_done = res.is_ok().then(now_timestamp_ns);
-                self.untimed.sent(output, [&id], send_start, send_done);
-                match res {
-                    Ok((status, text)) => {
-                        if let Some(reason) = parse_rest_reject(status, &text, false, true) {
-                            self.tracker.revert_cancel_requested(&id);
-                            output.emit(OrderEvent::CancelRejected {
-                                timestamp: now_timestamp_ns(),
-                                internal_order_id: id,
-                                reason,
-                                transaction_hash: None,
-                            });
-                        }
-                    }
-                    Err(err) => {
-                        return Some(disconnected(format!(
-                            "ambiguous Extended cancel transport error for {}: {err}",
-                            id.as_str()
-                        )));
-                    }
-                }
-                None
+                let reply = self.rest.delete_raw(&path);
+                self.send(command, reply);
             }
-            WorkerCommand::CancelAll(reqs) => {
-                let ids: Vec<_> = reqs.iter().map(|r| r.internal_order_id.clone()).collect();
-                // A mass cancel can also close a parent whose replace just
-                // failed. Only the requested orders expect CancelAccepted.
-                for id in &ids {
-                    self.tracker.mark_cancel_requested(id);
-                }
-                let send_start = now_timestamp_ns();
-                let res = self
-                    .rest
-                    .post_raw(
-                        "/api/v1/user/order/massCancel",
-                        &json!({ "markets": [&self.config.market_name] }),
-                    )
-                    .await;
-                let send_done = res.is_ok().then(now_timestamp_ns);
-                self.untimed.sent(output, &ids, send_start, send_done);
-                match res {
-                    Ok((status, text)) => {
-                        if let Some(reason) = parse_rest_reject(status, &text, false, true) {
-                            for id in &ids {
-                                self.tracker.revert_cancel_requested(id);
-                            }
-                            let ts = now_timestamp_ns();
-                            output.emit_all(ids.into_iter().map(|id| OrderEvent::CancelRejected {
-                                timestamp: ts,
-                                internal_order_id: id,
-                                reason: reason.clone(),
-                                transaction_hash: None,
-                            }));
-                        }
-                    }
-                    Err(err) => {
-                        return Some(disconnected(format!(
-                            "ambiguous Extended massCancel transport error: {err}"
-                        )));
-                    }
-                }
-                None
+            // A mass cancel can also close a parent whose replace just
+            // failed. Only the requested orders expect CancelAccepted.
+            WorkerCommand::CancelAll(_) => {
+                let reply = self.rest.post_raw(
+                    "/api/v1/user/order/massCancel",
+                    &json!({ "markets": [&self.config.market_name] }),
+                );
+                self.send(command, reply);
             }
         }
+        Ok(())
     }
 
-    async fn handle_replace(
+    /// Run `reply` beside the session, which takes its result from `replies`.
+    fn send(
         &mut self,
-        req: ReplaceOrderRequest,
+        command: WorkerCommand,
+        reply: impl Future<Output = Result<(u16, String), String>> + Send + 'static,
+    ) {
+        let targets = match &command {
+            WorkerCommand::Submit(_) => vec![],
+            WorkerCommand::Replace(req) => vec![&req.cancel.internal_order_id],
+            WorkerCommand::Cancel(_) | WorkerCommand::CancelAll(_) => command.internal_order_ids(),
+        };
+        let mut cancelling = Vec::new();
+        for id in targets {
+            if self.tracker.is_active(id) {
+                cancelling.push(id.clone());
+            }
+            self.tracker.mark_cancel_requested(id);
+        }
+        if places_order(&command) {
+            self.last_order_at = Some(Instant::now());
+        }
+        let request = self.next_request;
+        self.next_request += 1;
+        self.in_flight.push(InFlight {
+            request,
+            command,
+            cancelling,
+        });
+        self.replies.spawn(async move {
+            let started = now_timestamp_ns();
+            let result = reply.await;
+            RestReply {
+                request,
+                started,
+                result,
+            }
+        });
+    }
+
+    /// Settle an answered request. An account event may have settled it
+    /// already, in which case the reply adds nothing.
+    fn finish(&mut self, reply: RestReply, output: &WorkerOutput) -> Result<(), SessionEnd> {
+        let at = self
+            .in_flight
+            .iter()
+            .position(|sent| sent.request == reply.request)
+            .expect("a reply to a request in flight");
+        let sent = self.in_flight.remove(at);
+        if places_order(&sent.command) {
+            self.last_order_at = Some(Instant::now());
+        }
+        self.untimed.sent(
+            output,
+            sent.command.internal_order_ids(),
+            reply.started,
+            // The HTTP client returns only with the response, so nothing
+            // measures when the request was written.
+            None,
+        );
+        match &sent.command {
+            WorkerCommand::Submit(req) => {
+                self.finish_order(&req.internal_order_id, None, &sent, reply.result, output)?;
+            }
+            WorkerCommand::Replace(req) => self.finish_order(
+                &req.submit.internal_order_id,
+                Some(&req.cancel.internal_order_id),
+                &sent,
+                reply.result,
+                output,
+            )?,
+            WorkerCommand::Cancel(_) | WorkerCommand::CancelAll(_) => {
+                self.finish_cancel(&sent, reply.result, output)?;
+            }
+        }
+        // The reply may have named the order of a held fill, or been the last
+        // that could.
+        self.apply_held_trades(output).map_err(fatal)
+    }
+
+    fn finish_cancel(
+        &mut self,
+        sent: &InFlight,
+        result: Result<(u16, String), String>,
         output: &WorkerOutput,
-    ) -> Option<SessionEnd> {
-        let parent_id = req.cancel.internal_order_id.clone();
-        let (child_ext, parent_ext) = match self.tracker.register_replace(&req) {
-            Ok(ids) => ids,
-            Err(reason) => {
-                self.untimed.not_sent(output, &req.submit.internal_order_id);
-                return self.emit_submit_reject(
-                    req.submit.internal_order_id,
-                    reason,
-                    Some(&parent_id),
-                    output,
-                );
+    ) -> Result<(), SessionEnd> {
+        let ids = sent.command.internal_order_ids();
+        let (status, text) = match result {
+            Ok(reply) => reply,
+            Err(_)
+                if !sent.cancelling.is_empty()
+                    && !sent.cancelling.iter().any(|id| self.tracker.is_active(id)) =>
+            {
+                return Ok(());
+            }
+            Err(err) => {
+                return Err(disconnected(format!(
+                    "ambiguous Extended cancel transport error: {err}"
+                )));
             }
         };
-        let Some(parent_ext) = parent_ext else {
-            let child_id = req.submit.internal_order_id.clone();
-            if let Err(err) = self.tracker.mark_rejected(&child_id) {
-                return Some(fatal(err));
+        let Some(reason) = parse_rest_reject(status, &text, false, true) else {
+            return Ok(());
+        };
+        let timestamp = now_timestamp_ns();
+        let mut events = Vec::new();
+        for id in ids {
+            if self.ended_in_flight(sent, id) {
+                continue;
             }
-            self.untimed.not_sent(output, &child_id);
-            let ts = now_timestamp_ns();
-            output.emit(OrderEvent::Rejected {
-                timestamp: ts,
-                internal_order_id: child_id,
-                reason: RejectReason::ReplacedOrderGone,
+            self.tracker.revert_cancel_requested(id);
+            events.push(OrderEvent::CancelRejected {
+                timestamp,
+                internal_order_id: id.clone(),
+                reason: reason.clone(),
                 transaction_hash: None,
             });
-            return None;
-        };
-        self.handle_submit(
-            req.submit,
-            Some((parent_id, parent_ext, child_ext)),
-            output,
-        )
-        .await
+        }
+        output.emit_all(events);
+        Ok(())
     }
 
+    /// Whether `id` ended while `sent`, which cancels it, was in flight. The
+    /// event that ended it already answered the cancel.
+    fn ended_in_flight(&self, sent: &InFlight, id: &InternalOrderId) -> bool {
+        sent.cancelling.contains(id) && !self.tracker.is_active(id)
+    }
+
+    /// The body of a modify, or `None` if it was refused locally.
+    fn prepare_replace(
+        &mut self,
+        req: &ReplaceOrderRequest,
+        output: &WorkerOutput,
+    ) -> Result<Option<Value>, SessionEnd> {
+        let child = &req.submit.internal_order_id;
+        let parent = &req.cancel.internal_order_id;
+        match self.tracker.register_replace(req) {
+            Ok((child_ext, Some(parent_ext))) => {
+                self.prepare_submit(&req.submit, Some((parent, parent_ext, child_ext)), output)
+            }
+            Ok((_, None)) => {
+                self.untimed.not_sent(output, child);
+                self.emit_submit_reject(child, RejectReason::ReplacedOrderGone, None, output)?;
+                Ok(None)
+            }
+            Err(reason) => {
+                self.untimed.not_sent(output, child);
+                self.emit_submit_reject(child, reason, Some(parent), output)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Reject the order `id`. `parent` is the order it was to replace, if
+    /// that needs to hear that it still rests.
     fn emit_submit_reject(
         &mut self,
-        id: monte_core::InternalOrderId,
+        id: &InternalOrderId,
         reason: RejectReason,
-        replace_parent: Option<&monte_core::InternalOrderId>,
+        parent: Option<&InternalOrderId>,
         output: &WorkerOutput,
-    ) -> Option<SessionEnd> {
+    ) -> Result<(), SessionEnd> {
         let ts = now_timestamp_ns();
-        if let Err(err) = self.tracker.mark_rejected(&id) {
-            return Some(fatal(err));
-        }
-        if let Some(parent_id) = replace_parent
+        self.tracker.mark_rejected(id).map_err(fatal)?;
+        if let Some(parent_id) = parent
             && !matches!(reason, RejectReason::ReplacedOrderGone)
         {
             self.tracker.revert_cancel_requested(parent_id);
@@ -496,46 +636,48 @@ impl SessionState {
         }
         output.emit(OrderEvent::Rejected {
             timestamp: ts,
-            internal_order_id: id,
+            internal_order_id: id.clone(),
             reason,
             transaction_hash: None,
         });
-        None
+        Ok(())
     }
 
-    async fn handle_submit(
+    /// The signed body of a new order, or `None` if it was refused locally.
+    /// `replace` is the parent, its external ID, and the new order's.
+    fn prepare_submit(
         &mut self,
-        req: SubmitOrderRequest,
-        replace_info: Option<(monte_core::InternalOrderId, String, String)>,
+        req: &SubmitOrderRequest,
+        replace: Option<(&InternalOrderId, String, String)>,
         output: &WorkerOutput,
-    ) -> Option<SessionEnd> {
-        let is_replace = replace_info.is_some();
-        let (parent_id, cancel_ext_id, ext_id) = match replace_info {
-            Some((pid, pext, cext)) => (Some(pid), Some(pext), cext),
-            None => match self.tracker.register_submit(&req) {
-                Ok(id) => (None, None, id),
-                Err(reason) => {
-                    self.untimed.not_sent(output, &req.internal_order_id);
-                    return self.emit_submit_reject(req.internal_order_id, reason, None, output);
-                }
-            },
-        };
-        let id = req.internal_order_id.clone();
+    ) -> Result<Option<Value>, SessionEnd> {
+        let parent = replace.as_ref().map(|(parent, ..)| *parent);
+        match self.submit_body(req, replace) {
+            Ok(body) => Ok(Some(body)),
+            Err(reason) => {
+                self.untimed.not_sent(output, &req.internal_order_id);
+                self.emit_submit_reject(&req.internal_order_id, reason, parent, output)?;
+                Ok(None)
+            }
+        }
+    }
 
-        let price_str = match self.units.format_price(req.price) {
-            Ok(p) => p,
-            Err(reason) => {
-                self.untimed.not_sent(output, &id);
-                return self.emit_submit_reject(id, reason, parent_id.as_ref(), output);
-            }
+    fn submit_body(
+        &mut self,
+        req: &SubmitOrderRequest,
+        replace: Option<(&InternalOrderId, String, String)>,
+    ) -> Result<Value, RejectReason> {
+        let (cancel_ext_id, ext_id) = match replace {
+            Some((_, parent_ext, child_ext)) => (Some(parent_ext), child_ext),
+            None => (None, self.tracker.register_submit(req)?),
         };
-        let qty_str = match self.units.format_qty(req.quantity, req.price) {
-            Ok(q) => q,
-            Err(reason) => {
-                self.untimed.not_sent(output, &id);
-                return self.emit_submit_reject(id, reason, parent_id.as_ref(), output);
-            }
-        };
+        let price_str = self.units.format_price(req.price)?;
+        let qty_str = self.units.format_qty(req.quantity, req.price)?;
+        if !self.rest.budget.allows_order() {
+            return Err(RejectReason::RateLimited(
+                "Extended request budget for orders used up".to_owned(),
+            ));
+        }
 
         let (tif_str, post_only) = match req.time_in_force {
             TimeInForce::Gtc => ("GTT", req.post_only),
@@ -548,7 +690,7 @@ impl SessionState {
         let expiry_ms = now_ms.saturating_add(DEFAULT_ORDER_TTL_MS);
         let nonce = self.take_nonce();
 
-        let signed = match sign_order(
+        let signed = sign_order(
             &self.signer,
             &OrderSettlementInput {
                 side: req.side,
@@ -564,18 +706,8 @@ impl SessionState {
                 expiry_epoch_millis: expiry_ms,
                 domain: self.config.network.starknet_domain(),
             },
-        ) {
-            Ok(s) => s,
-            Err(err) => {
-                self.untimed.not_sent(output, &id);
-                return self.emit_submit_reject(
-                    id,
-                    RejectReason::InvalidOrder(format!("Extended signing failed: {err}")),
-                    parent_id.as_ref(),
-                    output,
-                );
-            }
-        };
+        )
+        .map_err(|err| RejectReason::InvalidOrder(format!("Extended signing failed: {err}")))?;
 
         let mut payload = json!({
             "id": ext_id,
@@ -603,13 +735,18 @@ impl SessionState {
         if let Some(cid) = cancel_ext_id {
             payload["cancelId"] = Value::String(cid);
         }
+        Ok(payload)
+    }
 
-        let send_start = now_timestamp_ns();
-        let res = self.rest.post_raw("/api/v1/user/order", &payload).await;
-        let send_done = res.is_ok().then(now_timestamp_ns);
-        self.untimed.sent(output, [&id], send_start, send_done);
-
-        let reason = match res {
+    fn finish_order(
+        &mut self,
+        id: &InternalOrderId,
+        parent: Option<&InternalOrderId>,
+        sent: &InFlight,
+        result: Result<(u16, String), String>,
+        output: &WorkerOutput,
+    ) -> Result<(), SessionEnd> {
+        let unknown = match result {
             Ok((status, text))
                 if status >= 500
                     || (status != 429 && serde_json::from_str::<ApiEnvelope<Value>>(&text).is_err()) =>
@@ -617,25 +754,88 @@ impl SessionState {
                 format!("Extended submit HTTP {status}: outcome unknown")
             }
             Ok((status, text)) => {
-                if let Some(reason) = parse_rest_reject(status, &text, is_replace, false) {
-                    return self.emit_submit_reject(id, reason, parent_id.as_ref(), output);
+                if let Some(reason) = parse_rest_reject(status, &text, parent.is_some(), false) {
+                    if !self.tracker.is_unanswered(id) {
+                        eprintln!("Extended refused {id}, already reported by the account stream: {reason:?}");
+                        return Ok(());
+                    }
+                    let parent = parent.filter(|parent| !self.ended_in_flight(sent, parent));
+                    return self.emit_submit_reject(id, reason, parent, output);
                 }
                 if let Ok(env) = serde_json::from_str::<ApiEnvelope<PlaceOrderData>>(&text)
                     && let Some(data) = env.data
                 {
-                    self.tracker.record_venue_id(&id, data.id);
-                    return None;
+                    return self.tracker.record_venue_id(id, data.id).map_err(fatal);
                 }
                 "Extended submit missing order ID".to_owned()
             }
             Err(err) => format!("Extended order submit transport error (outcome unknown): {err}"),
         };
-        self.pending_submit = Some(ext_id);
-        Some(disconnected(reason))
+        // An account event may already have settled what the reply does not.
+        if !self.tracker.is_unanswered(id) {
+            return Ok(());
+        }
+        self.outcome_unknown = true;
+        Err(disconnected(unknown))
     }
 
     fn handle_ws_text(&mut self, text: &str, output: &WorkerOutput) -> Result<(), ExecutionError> {
-        AccountUpdate::parse(text)?.apply(&mut self.tracker, output)
+        let trades = AccountUpdate::parse(text)?.apply_orders(&mut self.tracker, output)?;
+        let sent_before = self.next_request;
+        self.held_trades
+            .extend(trades.into_iter().map(|trade| HeldTrade { trade, sent_before }));
+        self.apply_held_trades(output)
+    }
+
+    /// Apply the trades received, except a fill that may belong to a submit
+    /// still unanswered. Any other fill of an unknown order is fatal.
+    fn apply_held_trades(&mut self, output: &WorkerOutput) -> Result<(), ExecutionError> {
+        let mut trades = std::mem::take(&mut self.held_trades);
+        // A fill that names its order also identifies any that do not.
+        trades.sort_by_key(|held| self.tracker.cannot_place(&held.trade));
+        for HeldTrade { trade, sent_before } in trades {
+            let may_be_ours = self.outcome_unknown
+                || self
+                    .in_flight
+                    .iter()
+                    .any(|sent| sent.request < sent_before && places_order(&sent.command));
+            if may_be_ours && self.tracker.cannot_place(&trade) {
+                self.held_trades.push(HeldTrade { trade, sent_before });
+                continue;
+            }
+            let events = self.tracker.on_trade_update(&trade, now_timestamp_ns())?;
+            if !events.is_empty() {
+                output.emit_all(events);
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuse every unsent request now, but time it only when `untimed` is
+    /// drained: timings are matched to an order's requests oldest first, and
+    /// an earlier request for the same order may still be in flight.
+    fn refuse_queue(&mut self, reason: &RejectReason, output: &WorkerOutput) {
+        for Queued { command, received } in std::mem::take(&mut self.queue) {
+            for id in command.internal_order_ids() {
+                self.untimed.take_id(id.clone(), received);
+            }
+            output.emit_all(command.rejected(now_timestamp_ns(), reason.clone()));
+        }
+    }
+
+    fn orders_in_flight(&self) -> bool {
+        self.in_flight.iter().any(|sent| places_order(&sent.command))
+    }
+
+    async fn mass_cancel(&self) -> Result<(), String> {
+        self.rest.mass_cancel_market(&self.config.market_name).await
+    }
+
+    /// Wait until Extended has booked every order it has answered.
+    async fn wait_out_order_hold(&self) {
+        if let Some(sent_at) = self.last_order_at {
+            tokio::time::sleep_until(sent_at + ORDER_HOLD).await;
+        }
     }
 
     async fn recover(
@@ -646,16 +846,21 @@ impl SessionState {
         reason: &str,
         deadline: Instant,
     ) -> Result<crate::live_session::Socket, Interrupt> {
-        let mut updates = RecoveryUpdates::default();
+        let mut updates = RecoveryUpdates {
+            trades: std::mem::take(&mut self.held_trades)
+                .into_iter()
+                .map(|held| held.trade)
+                .collect(),
+            ..Default::default()
+        };
         updates
             .drain_original(original)
             .map_err(Interrupt::Failed)?;
         let rest = self.rest.clone();
         // An uncertain placement can land after the original countdown.
         let mut refresh = self
-            .pending_submit
-            .as_ref()
-            .map(|_| interval(DMS_REFRESH_INTERVAL));
+            .outcome_unknown
+            .then(|| interval(DMS_REFRESH_INTERVAL));
         if let Some(timer) = &mut refresh {
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         }
@@ -718,6 +923,7 @@ impl SessionState {
                     recovery.position(position, &mut self.tracker, output).map_err(Interrupt::Failed)?;
                 }
                 Step::Arm => {
+                    let armed_at = Instant::now();
                     let arm = async {
                         rest.set_deadmanswitch(DMS_COUNTDOWN_SECS).await
                             .map_err(|err| Interrupt::Lost(format!("Extended re-arm failed: {err}")))
@@ -730,6 +936,7 @@ impl SessionState {
                         recovery.episode.invalidate().map_err(Interrupt::Failed)?;
                         continue;
                     }
+                    self.switch.armed(armed_at);
                     recovery.reply(Reply::Armed, &mut self.tracker, output).map_err(Interrupt::Failed)?;
                 }
                 Step::Drain => {
@@ -746,7 +953,7 @@ impl SessionState {
                 }
             }
         }
-        self.pending_submit = None;
+        self.outcome_unknown = false;
         socket.ok_or_else(|| Interrupt::Lost("missing recovery socket".into()))
     }
 
@@ -876,20 +1083,18 @@ async fn run_worker(
     mut state: SessionState,
     mut ws: crate::live_session::Socket,
     mut rx: mpsc::Receiver<WorkerCommand>,
-    mut output: WorkerOutput,
+    output: WorkerOutput,
     reconnect_limit: Duration,
 ) {
     loop {
         let end = run_session(&mut state, &mut ws, &mut rx, &output).await;
         match end {
             SessionEnd::Shutdown => {
-                shutdown_cleanup(&state).await;
+                shutdown_cleanup(&mut state).await;
                 return;
             }
             SessionEnd::Fatal { error, .. } => {
-                let _ = state.rest.mass_cancel_market(&state.config.market_name).await;
-                output.stop(error);
-                drain_after_fatal(&mut rx, &output).await;
+                stop_after_fatal(state, rx, output, error).await;
                 return;
             }
             SessionEnd::Disconnected(reason) => {
@@ -906,13 +1111,11 @@ async fn run_worker(
                             Interrupt::Lost(err) => ExecutionError::new(err),
                             Interrupt::Failed(err) => err,
                             Interrupt::Shutdown => {
-                                shutdown_cleanup(&state).await;
+                                shutdown_cleanup(&mut state).await;
                                 return;
                             }
                         };
-                        let _ = state.rest.mass_cancel_market(&state.config.market_name).await;
-                        output.stop(error);
-                        drain_after_fatal(&mut rx, &output).await;
+                        stop_after_fatal(state, rx, output, error).await;
                         return;
                     }
                 };
@@ -921,16 +1124,57 @@ async fn run_worker(
     }
 }
 
-async fn shutdown_cleanup(state: &SessionState) {
+/// Cancel at once, then again if an order could have landed after the first
+/// cancel. A first cancel that hangs delays neither `error` nor the second by
+/// more than `FATAL_CANCEL_WAIT`. The switch stays armed as a backstop.
+async fn stop_after_fatal(
+    mut state: SessionState,
+    mut rx: mpsc::Receiver<WorkerCommand>,
+    mut output: WorkerOutput,
+    error: ExecutionError,
+) {
+    let may_land = state.orders_in_flight()
+        || state.last_order_at.is_some_and(|at| at.elapsed() < ORDER_HOLD);
+    let (rest, market) = (state.rest.clone(), state.config.market_name.clone());
+    let mut first_cancel = tokio::spawn(async move {
+        if let Err(err) = rest.mass_cancel_market(&market).await {
+            eprintln!("Extended cancel after a fatal error failed: {err}");
+        }
+    });
+    let finished = timeout(FATAL_CANCEL_WAIT, &mut first_cancel).await.is_ok();
+    output.stop(error);
+    state.refuse_queue(&not_sent_after_fatal(), &output);
+    while let Some(reply) = state.replies.join_next().await {
+        if let Ok(reply) = reply {
+            // The session has ended, whatever the reply says.
+            let _ = state.finish(reply, &output);
+        }
+    }
+    state.untimed.drain(&output);
+    if may_land {
+        state.wait_out_order_hold().await;
+        if let Err(err) = state.mass_cancel().await {
+            eprintln!("Extended second cancel after a fatal error failed: {err}");
+        }
+    }
+    if !finished {
+        let _ = first_cancel.await;
+    }
+    drain_after_fatal(&mut rx, &output).await;
+}
+
+async fn shutdown_cleanup(state: &mut SessionState) {
+    state.wait_out_order_hold().await;
     if state.tracker.has_live_orders()
-        && let Err(err) = state.rest.mass_cancel_market(&state.config.market_name).await
+        && let Err(err) = state.mass_cancel().await
     {
         eprintln!("Extended shutdown cancel failed, leaving switch armed: {err}");
         return;
     }
-    if state.pending_submit.is_some() {
+    if state.outcome_unknown {
         return;
     }
+    state.switch.finish_attempt().await;
     // The switch covers the account. Only disarm on a confirmed empty account.
     match state.rest.fetch_open_orders(None).await {
         Ok(open) if open.is_empty() => {
@@ -942,16 +1186,15 @@ async fn shutdown_cleanup(state: &SessionState) {
     }
 }
 
+/// Trade until something ends the session. Then send nothing more, but stay
+/// until every request in flight is answered, so recovery and shutdown start
+/// from known outcomes. A fatal error returns at once.
 async fn run_session(
     state: &mut SessionState,
     ws: &mut crate::live_session::Socket,
     rx: &mut mpsc::Receiver<WorkerCommand>,
     output: &WorkerOutput,
 ) -> SessionEnd {
-    let mut dms_tick = interval(DMS_REFRESH_INTERVAL);
-    dms_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    dms_tick.tick().await; // skip immediate tick 0
-
     let mut ping_tick = interval(Duration::from_secs(15));
     ping_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ping_tick.tick().await;
@@ -959,74 +1202,128 @@ async fn run_session(
     let mut last_rx = Instant::now();
     const WS_SILENCE_LIMIT: Duration = Duration::from_secs(30);
 
+    // Why the connection must be recovered, once it must.
+    let mut lost: Option<String> = None;
+    let mut ws_open = true;
+    // False once the strategy has dropped the venue.
+    let mut commands_open = true;
+
     loop {
-        tokio::select! {
-            biased;
-            // Refresh before draining more commands so a busy queue cannot
-            // let the venue-side countdown expire.
-            _ = dms_tick.tick() => {
-                if let Err(err) = state.rest.set_deadmanswitch(DMS_COUNTDOWN_SECS).await {
-                    return fatal(ExecutionError::new(format!("Extended switch refresh failed: {err}")));
-                }
+        let mut result = Ok(());
+        let mut started = false;
+        if let Some(reason) = &lost {
+            let refusal =
+                RejectReason::Reconnecting("Extended is recovering its connection".to_owned());
+            state.refuse_queue(&refusal, output);
+            if state.in_flight.is_empty() {
+                state.untimed.drain(output);
+                return if commands_open {
+                    disconnected(reason.clone())
+                } else {
+                    SessionEnd::Shutdown
+                };
             }
-            cmd = rx.recv() => {
-                match cmd {
-                    Some(cmd) => {
-                        if let Some(end) = state.handle_command(cmd, output).await {
-                            return end;
-                        }
-                    }
-                    None => return SessionEnd::Shutdown,
-                }
+        } else {
+            let in_flight = state.in_flight.iter().map(|sent| &sent.command);
+            if let Some(next) = next_ready(&mut state.queue, in_flight, |id| state.tracker.price(id)) {
+                started = true;
+                result = state.start(next, output);
+            } else if !commands_open && state.queue.is_empty() && state.in_flight.is_empty() {
+                return SessionEnd::Shutdown;
             }
-            frame = ws.next() => {
-                last_rx = Instant::now();
-                match frame {
-                    None => return disconnected("Extended account WS stream ended".to_owned()),
-                    Some(Err(err)) => return disconnected(format!("Extended account WS error: {err}")),
-                    Some(Ok(Message::Close(f))) => return disconnected(format!("Extended account WS closed: {f:?}")),
-                    Some(Ok(Message::Ping(p))) => {
-                        if let Err(err) = ws.send(Message::Pong(p)).await {
-                            return disconnected(format!("Extended account WS pong failed: {err}"));
-                        }
-                    }
-                    Some(Ok(Message::Text(text))) => {
-                        if let Err(err) = state.handle_ws_text(text.as_str(), output) {
-                            return fatal(err);
-                        }
-                    }
-                    Some(Ok(Message::Binary(bytes))) => {
-                        if let Ok(text) = std::str::from_utf8(&bytes)
-                            && let Err(err) = state.handle_ws_text(text, output)
-                        {
-                            return fatal(err);
-                        }
-                    }
-                    Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => {}
+        }
+
+        if result.is_ok() {
+            tokio::select! {
+                biased;
+                err = state.switch.keep_armed(&state.rest) => return fatal(err),
+                Some(reply) = state.replies.join_next() => {
+                    result = match reply {
+                        Ok(reply) => state.finish(reply, output),
+                        Err(err) => Err(fatal(ExecutionError::new(format!(
+                            "Extended request task failed: {err}"
+                        )))),
+                    };
                 }
+                // Before commands, so a busy strategy cannot delay fills.
+                frame = ws.next(), if ws_open => {
+                    last_rx = Instant::now();
+                    result = handle_frame(state, ws, frame, output).await;
+                    ws_open = !matches!(result, Err(SessionEnd::Disconnected(_)));
+                }
+                cmd = rx.recv(), if commands_open && state.queue.len() < COMMAND_CAPACITY => {
+                    match cmd {
+                        Some(command) => {
+                            let received = now_timestamp_ns();
+                            state.queue.push_back(Queued { command, received });
+                            // Take the rest too, so a cancel behind them can overtake.
+                            while state.queue.len() < COMMAND_CAPACITY
+                                && let Ok(command) = rx.try_recv()
+                            {
+                                state.queue.push_back(Queued { command, received });
+                            }
+                        }
+                        None => commands_open = false,
+                    }
+                }
+                _ = ping_tick.tick(), if ws_open => {
+                    if last_rx.elapsed() > WS_SILENCE_LIMIT {
+                        result = Err(disconnected(format!(
+                            "Extended account WS silent for {:?}",
+                            last_rx.elapsed()
+                        )));
+                    } else if let Err(err) = ws.send(Message::Ping(Vec::new().into())).await {
+                        result = Err(disconnected(format!("Extended account WS ping failed: {err}")));
+                    }
+                    ws_open = result.is_ok();
+                }
+                // Put the request just started on the wire, and look for
+                // events and cancels, before signing the next.
+                () = tokio::task::yield_now(), if started => {}
             }
-            _ = ping_tick.tick() => {
-                if last_rx.elapsed() > WS_SILENCE_LIMIT {
-                    return disconnected(format!(
-                        "Extended account WS silent for {:?}",
-                        last_rx.elapsed()
-                    ));
-                }
-                if let Err(err) = ws.send(Message::Ping(Vec::new().into())).await {
-                    return disconnected(format!("Extended account WS ping failed: {err}"));
-                }
+        }
+        match result {
+            Ok(()) => {}
+            Err(SessionEnd::Disconnected(reason)) => {
+                lost.get_or_insert(reason);
             }
+            Err(end) => return end,
         }
     }
 }
 
-async fn drain_after_fatal(rx: &mut mpsc::Receiver<WorkerCommand>, output: &WorkerOutput) {
-    while let Some(cmd) = rx.recv().await {
-        let ts = now_timestamp_ns();
-        output.answered_locally(&cmd);
-        output.emit_all(
-            cmd.rejected(ts, RejectReason::NotSent("Extended venue fatal".to_owned())),
-        );
+async fn handle_frame(
+    state: &mut SessionState,
+    ws: &mut crate::live_session::Socket,
+    frame: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>,
+    output: &WorkerOutput,
+) -> Result<(), SessionEnd> {
+    match frame {
+        None => Err(disconnected("Extended account WS stream ended".to_owned())),
+        Some(Err(err)) => Err(disconnected(format!("Extended account WS error: {err}"))),
+        Some(Ok(Message::Close(f))) => {
+            Err(disconnected(format!("Extended account WS closed: {f:?}")))
+        }
+        Some(Ok(Message::Ping(p))) => ws
+            .send(Message::Pong(p))
+            .await
+            .map_err(|err| disconnected(format!("Extended account WS pong failed: {err}"))),
+        Some(Ok(Message::Text(text))) => state.handle_ws_text(text.as_str(), output).map_err(fatal),
+        Some(Ok(Message::Binary(bytes))) => match std::str::from_utf8(&bytes) {
+            Ok(text) => state.handle_ws_text(text, output).map_err(fatal),
+            Err(_) => Ok(()),
+        },
+        Some(Ok(Message::Pong(_) | Message::Frame(_))) => Ok(()),
     }
 }
 
+fn not_sent_after_fatal() -> RejectReason {
+    RejectReason::NotSent("Extended venue fatal".to_owned())
+}
+
+async fn drain_after_fatal(rx: &mut mpsc::Receiver<WorkerCommand>, output: &WorkerOutput) {
+    while let Some(cmd) = rx.recv().await {
+        output.answered_locally(&cmd);
+        output.emit_all(cmd.rejected(now_timestamp_ns(), not_sent_after_fatal()));
+    }
+}

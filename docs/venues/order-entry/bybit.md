@@ -1,6 +1,9 @@
 # Bybit Order Entry
 
-Live trading on Bybit Spot (`category: "spot"`) and linear perpetuals (`category: "linear"`) over Bybit V5 Trade and Private WebSockets with REST lifecycle operations.
+Live trading on Bybit, in two markets: Spot (`category: "spot"`) and linear perpetuals
+(`category: "linear"`), settled in the quote currency. Orders go over one websocket (the
+V5 Trade WS). Order updates and fills come back on another (the Private WS). REST
+handles startup, shutdown and recovery.
 
 | | |
 | --- | --- |
@@ -16,58 +19,72 @@ Live trading on Bybit Spot (`category: "spot"`) and linear perpetuals (`category
 | **Startup** | Cancels own symbol; resting orders in another category/symbol stop startup |
 | **Shutdown** | REST `cancel-all` per `(category, symbol)` (`shutdown_grace_secs`: `10` s) |
 | **Dead-man switch** | None |
-| **Reconnect & recovery** | Reconnects both sockets, REST `cancel-all`, settles from execution/order history, verifies balance/position |
+| **Reconnect & recovery** | Reconnects both sockets, cancels our orders on the symbol, then checks orders, fills and position or balance before trading again. See [below](#recovering-from-a-disconnect) |
 | **Market data** | [Bybit Market Data](../market-data/bybit.md) |
 
 ::: warning Watch out
-- **No native modify:** `price_change_mode: modify` is refused at startup; use `cancel_and_submit`, `cancel_then_submit`, or `submit_then_cancel` (see [Price change modes](../../concepts/actors/quoter.md#price-change-modes)).
-- **Asynchronous acceptance:** Trade WS `order.create` `retCode: 0` only confirms gateway receipt—a crossing `PostOnly` order still returns `retCode: 0` there before rejecting on the private `order` stream with `EC_PostOnlyWillTakeLiquidity`. The adapter waits for the private stream to emit `Accepted`.
-- **One subaccount and API key per strategy:** startup locks both the API key and Bybit UID (`userID`), and refuses to start if any order rests on another category or symbol.
-- **Linear requires one-way mode:** One-way holds a single net signed position per symbol, whereas hedge mode (`positionIdx != 0`) holds separate simultaneous long and short legs; hedge mode aborts startup.
+- **Give each strategy its own subaccount and API key.** Startup locks both the API key and the account (Bybit UID, `userID`), and refuses to start if any order rests on another category or symbol.
+- **Linear accounts must be in one-way mode,** where each symbol has a single position. Hedge mode (`positionIdx != 0`), which holds a long and a short at once, stops startup.
+- **Quoters cannot modify orders in place.** `price_change_mode: modify` is refused at startup. Use `cancel_and_submit`, `cancel_then_submit`, or `submit_then_cancel` (see [Price change modes](../../concepts/actors/quoter.md#price-change-modes)).
+- **A success reply does not mean the order is on the book.** The Trade WS reply (`order.create`, `retCode: 0`) only says that Bybit received it. A `PostOnly` order that would cross gets the same reply, then a rejection on the private `order` stream (`EC_PostOnlyWillTakeLiquidity`). Monte waits for the private stream before reporting `Accepted`.
 :::
 
-Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.md) · Comparison: [Order Entry](README.md#comparison).
+New to these terms? [Reading a venue page](README.md#reading-a-venue-page) · Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.md) · Comparison: [Order Entry](README.md#comparison).
 
 ## Orders
 
 | Aspect | Behavior |
 | --- | --- |
 | **Endpoints** | Trade WS `wss://stream.bybit.com/v5/trade` · Private WS `wss://stream.bybit.com/v5/private` · REST `https://api.bybit.com` |
-| **Client order IDs** | `orderLinkId` (`b<run_hex>-<seq>`, ≤ 24 chars) assigned before send; cancels name `orderLinkId` (or `orderId` once known) |
-| **Pre-ack cancels** | Cancel before send removes locally (`CancelAccepted`, nothing sent); cancel refused as unknown (`110001` / `170213`) before ack retries once on ack |
+| **Client order IDs** | Chosen before sending (`orderLinkId`, `b<run_hex>-<seq>`, ≤ 24 chars). Cancels name it, or Bybit's own `orderId` once known |
+| **Pre-ack cancels** | A cancel made before the order is sent drops it locally (`CancelAccepted`, nothing sent). One that reaches Bybit before its order is refused (`110001` / `170213`), and is sent again once when the order is acknowledged |
 | **Batching** | `order.create-batch` and `order.cancel-batch` (up to **10** orders/batch on spot, **20** on linear) |
+| **In-flight limit** | Up to **64** requests await replies at once; a batch counts as one |
 | **GTC** | `Limit` with `GTC` (market orders refused locally) |
-| **Post-only** | `Limit` with `PostOnly`; crossing rejects asynchronously on the private `order` stream (`EC_PostOnlyWillTakeLiquidity`) |
-| **IOC** | `Limit` with `IOC`; unmatched IOC (`EC_NoImmediateQtyToFill` / `EC_NoEnoughQtyToFill` or unrequested `Cancelled`) maps to `Expired`, not `Rejected` |
+| **Post-only** | `Limit` with `PostOnly`. One that would cross is rejected later, on the private `order` stream (`EC_PostOnlyWillTakeLiquidity`) |
+| **IOC** | `Limit` with `IOC`. One that finds nothing to trade with is `Expired`, not `Rejected` (`EC_NoImmediateQtyToFill` / `EC_NoEnoughQtyToFill`, or a `Cancelled` we did not ask for) |
 | **Modify** | Refused at startup (`price_change_mode: modify`) |
-| **Price grid** | Positive multiples of `priceFilter.tickSize` (off-tick fails fast as local check) |
-| **Size & notional limits** | Positive multiples of `qty_step` (`basePrecision` spot / `qtyStep` linear), ≥ `minOrderQty`, and notional ≥ `minOrderAmt` (spot) / `minNotionalValue` (linear). Three consecutive local failures stop strategy; simulation reads the same limits via `recorded_size_rules` |
-| **Rate limits** | No local pacing; `10006`, `10018`, `10403`, `10429` map to `RejectReason::RateLimited` (triggers strategy backoff) |
+| **Price grid** | Positive multiples of `priceFilter.tickSize`. Any other price is refused before sending |
+| **Size & notional limits** | Checked before sending. See [below](#size-and-notional-limits) |
+| **Rate limits** | Monte does not pace requests itself. When Bybit refuses one (`10006`, `10018`, `10403`, `10429`), it is reported as `RateLimited` and the strategy [waits before sending more](../../architecture/prod-strategy-architecture.md#rate-limits) |
+
+### Size and notional limits
+
+An order that breaks one of these is refused before it is sent:
+
+| Limit | Spot | Linear |
+| --- | --- | --- |
+| Size is a positive multiple of `qty_step` | `basePrecision` | `qtyStep` |
+| Minimum size | `minOrderQty` | `minOrderQty` |
+| Minimum notional (price × size) | `minOrderAmt` | `minNotionalValue` |
+
+Three local refusals in a row [stop the strategy](../../architecture/prod-strategy-architecture.md#submit-rejects).
+Simulation reads the same limits (`recorded_size_rules`).
 
 ## Fills and Fees
 
-- **Fills:** from private `execution.<category>` (and `/v5/execution/list` on recovery), deduplicated by `execId`. `isMaker: true` maps to `Passive`, `false` to `Aggressive`.
+- **Fills:** from private `execution.<category>`, and also `/v5/execution/list` on recovery. A fill seen in both counts once, matched by `execId`. `isMaker: true` means our order was resting (`Passive`); `false` means it took liquidity (`Aggressive`).
 - **Fees:**
-  - **Linear:** `execFee` in settlement/quote currency (negative for maker rebates), recorded directly as `fee_quote`.
-  - **Spot:** Buy fees are charged in base currency, Sell fees in quote. Base-coin fees convert via `fee_quote = execFee * execPrice` and are accounted for in recovery balance reconciliation.
-- **Funding (linear):** an `execType: Funding` execution counts in the strategy's PnL (`execFee`, positive when we pay) and is logged. One that settles while disconnected is read from `/v5/execution/list` on recovery.
-- **No fee overrides:** `maker_fee_bps` and `taker_fee_bps` are refused (`fills_report_fees: true`).
+  - **Linear:** `execFee` is in the settlement/quote currency (negative for maker rebates, which are paid to us) and is recorded as is (`fee_quote`).
+  - **Spot:** buy fees are charged in the base currency and sell fees in the quote currency. A fee in base is converted at the fill price (`fee_quote = execFee * execPrice`). Recovery allows for the base it took when it checks the balance.
+- **Funding (linear):** perpetual traders regularly pay each other funding, which keeps the price near spot. Bybit reports each payment as an `execType: Funding` execution (`execFee`, positive when we pay). Monte logs it and counts it in the strategy's PnL. A payment made while disconnected is read from `/v5/execution/list` on recovery.
+- **Fees cannot be configured.** `maker_fee_bps` and `taker_fee_bps` are refused, because Bybit reports the real ones (`fills_report_fees: true`).
 
 ## Position and Margin
 
 | | Spot (`category: "spot"`) | Linear perpetual (`category: "linear"`) |
 | --- | --- | --- |
-| **Margin mode** | Cash without borrowing (`isLeverage = 0`) | UTA (Unified Trading Account) cross margin, one-way mode (`positionIdx = 0`; hedge aborts startup) |
-| **Leverage** | Refused in config | Required in config; validated against `leverageFilter`, set via `POST /v5/position/set-leverage` (tolerating `110043`) |
+| **Margin mode** | Cash without borrowing (`isLeverage = 0`) | UTA (Unified Trading Account) cross margin: positions share the account's balance. One-way mode (`positionIdx = 0`; hedge aborts startup) |
+| **Leverage** | Refused in config | Required in config; checked against `leverageFilter`, then set via `POST /v5/position/set-leverage` (`110043`, already set, is fine) |
 | **Starting position** | Base `walletBalance` − `target_base_quantity` (`target_base_quantity` required live; see [Position At Startup](../../operations/live-strategies.md#position-at-startup)) | Read from `GET /v5/position/list` ([Position At Startup](../../operations/live-strategies.md#position-at-startup)) |
 
 ## Startup and Shutdown
 
 Startup, before any order:
 
-1. Validates credentials and reads account UID via `GET /v5/user/query-api`, claiming exclusive host locks on both API key and UID.
-2. Fetches `/v5/market/instruments-info` for `(category, symbol)`, checks `status == "Trading"`, confirms resolved instrument matches `venue.instrument`, and verifies `tick_size` is a multiple of `priceFilter.tickSize`.
-3. Lists regular open orders across spot and linear (USDT/USDC) via `/v5/order/realtime`; any order on another category or symbol aborts startup. Cancels resting orders on our symbol via `POST /v5/order/cancel-all` and confirms empty (`resting_at_startup`).
+1. Checks the credentials and reads the account's UID (`GET /v5/user/query-api`). Locks both the API key and the UID on this host, so that no other strategy can use them.
+2. Reads the symbol's rules (`/v5/market/instruments-info`). Checks that it is open for trading (`status == "Trading"`), that it matches `venue.instrument`, and that `tick_size` is a multiple of `priceFilter.tickSize`.
+3. Lists regular open orders across spot and linear (USDT/USDC) via `/v5/order/realtime`. Any order on another category or symbol aborts startup. Cancels resting orders on our symbol via `POST /v5/order/cancel-all` and confirms none remain (`resting_at_startup`).
 4. Linear: sets leverage and reads starting position. Spot: reads starting base `walletBalance`.
 5. Opens and authenticates Private WS (`order.<category>`, `execution.<category>`) and Trade WS.
 
@@ -75,7 +92,7 @@ Shutdown:
 
 | Event | Behavior |
 | --- | --- |
-| **Graceful shutdown** | `POST /v5/order/cancel-all` scoped to `(category, symbol)` (clears even untracked orders; private `order` stream reports each as `CancelAccepted`) |
+| **Graceful shutdown** | Cancels everything on `(category, symbol)` with `POST /v5/order/cancel-all`, including orders Monte lost track of. The private `order` stream reports each as `CancelAccepted` |
 | **Shutdown grace** | `shutdown_grace_secs` (default `10` s) |
 | **Dead-man switch** | None |
 | **Fatal / drop sweep** | Final REST `cancel-all` sweep for `(category, symbol)` |
@@ -84,20 +101,41 @@ Shutdown:
 
 | Condition | Severity | Behavior |
 | --- | --- | --- |
-| **Rate limits** (`10006`, `10018`, `10403`, `10429`) | Backoff | `RejectReason::RateLimited` → strategy rate-limit backoff |
-| **Lost/silent WS or Trade WS `10019` restart** | Recoverable | Rejects unsent queued requests as `NotSent`, reconnects Private WS and Trade WS with backoff, sends REST `POST /v5/order/cancel-all`, settles open orders from `/v5/execution/list` + `/v5/order/realtime` + `/v5/order/history` (asked a second time for `Cancelled`, `Rejected` and `Deactivated`, which Bybit [leaves out by default](https://bybit-exchange.github.io/docs/v5/order/order-list) since 2026-12-03), and confirms linear position or spot base balance matches `initial + fills` |
-| **Unknown order or fill** | Fatal | REST `cancel-all` sweep and stop |
-| **Liquidation, ADL, or delivery** (Auto-Deleveraging forced unwind or contract expiry settlement: `BustTrade`, `AdlTrade`, `Delivery`, `CancelAllBeforeLiq`, `CancelAllBeforeAdl`) | Fatal | REST `cancel-all` sweep and stop |
-| **Unsettled acknowledged order** | Fatal | REST `cancel-all` sweep and stop |
-| **Balance or position mismatch** | Fatal | REST `cancel-all` sweep and stop |
+| **Rate limits** (`10006`, `10018`, `10403`, `10429`) | Backoff | Reported as `RateLimited`, so the strategy [waits before sending more](../../architecture/prod-strategy-architecture.md#rate-limits) |
+| **Lost or silent WS** | Recoverable | Reconnects, cancels our orders on the symbol, and checks orders, fills and position. See [below](#recovering-from-a-disconnect) |
+| **Unclear Trade WS reply** (`10019`, service restarting; also `10000`, `10016`, or no code) | Recoverable | The order may or may not have been placed, so Monte recovers as if the connection was lost |
+| **Unknown order or fill** | Fatal | Cancels everything on the symbol over REST (`cancel-all`), then stops |
+| **Forced close or delivery.** See [below](#forced-closes) | Fatal | Cancels everything on the symbol over REST (`cancel-all`), then stops |
+| **Acknowledged order that recovery cannot settle** | Fatal | Cancels everything on the symbol over REST (`cancel-all`), then stops |
+| **Balance or position mismatch** | Fatal | Cancels everything on the symbol over REST (`cancel-all`), then stops |
+
+### Recovering from a disconnect
+
+1. Rejects requests that were never sent (`NotSent`).
+2. Reconnects the Private WS and Trade WS, waiting longer between tries.
+3. Cancels everything on the symbol (REST `POST /v5/order/cancel-all`).
+4. Settles open orders from `/v5/execution/list`, `/v5/order/realtime` and `/v5/order/history`. It asks for the history a second time for `Cancelled`, `Rejected` and `Deactivated` orders, which Bybit [leaves out by default](https://bybit-exchange.github.io/docs/v5/order/order-list) since 2026-12-03.
+5. Confirms that the linear position or spot base balance matches the starting one plus fills (`initial + fills`).
+
+### Forced closes
+
+Bybit can close a position, or cancel orders, without us asking. Any of these stops the
+strategy:
+
+- **Liquidation:** we ran out of margin (`BustTrade`, `CancelAllBeforeLiq`, `CancelByPrepareLiq`).
+- **Auto-deleveraging (ADL):** another trader ran out of margin, and Bybit used our position to cover it (`AdlTrade`, `CancelAllBeforeAdl`, `CancelByPrepareAdl`).
+- **Delivery:** a contract expired and was settled (`Delivery`, `Settle`).
 
 ## Timestamps
 
+What each column holds on this venue. [Latency Timestamps](../../core-workflow/post-trade-analysis.md#latency-timestamps) explains the
+columns themselves.
+
 | Field | Source |
 | --- | --- |
-| `send_start_ts` / `send_done_ts` | Around Trade WS frame write (or REST `cancel-all` on graceful shutdown) |
-| `answer_observed_ts` | When `bybit-oe` received the Trade WS reply or Private WS message |
-| `venue_ts` | `updatedTime` (or `createdTime`) on `order` updates and `execTime` on `execution` messages (ms); Trade WS error replies carry no `venue_ts` |
+| `send_start_ts` / `send_done_ts` | Just before and just after writing the message to the Trade WS. The REST `cancel-all` call on graceful shutdown has only `send_start_ts`: the HTTP client returns only with the response |
+| `answer_observed_ts` | When the worker had the Trade WS reply or Private WS message |
+| `venue_ts` | `updatedTime` (or `createdTime`) on an `order` update, `execTime` on an `execution`, and `header.Timenow` on a Trade WS error reply |
 
 ## Configuration
 

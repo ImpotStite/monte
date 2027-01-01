@@ -86,6 +86,7 @@ pub fn build_travix_live_venue(
         private_key_hex,
         leverage: venue.leverage,
         margin_type: venue.margin_type,
+        max_requests_in_flight: venue.max_requests_in_flight,
     })
     .map_err(|error| venue_error(error.to_string()))?;
     Ok((

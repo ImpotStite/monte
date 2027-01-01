@@ -447,6 +447,7 @@ const config = withMermaid({
               { text: "Binance", link: "/venues/market-data/binance" },
               { text: "Bitget", link: "/venues/market-data/bitget" },
               { text: "Bullet", link: "/venues/market-data/bullet" },
+              { text: "BULK", link: "/venues/market-data/bulk" },
               { text: "Bybit", link: "/venues/market-data/bybit" },
               { text: "Coinbase", link: "/venues/market-data/coinbase" },
               { text: "Crypto.com (CDC)", link: "/venues/market-data/cdc" },

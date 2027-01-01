@@ -365,12 +365,14 @@ async fn serve_socket(scripted: usize, reads: usize, messages: Vec<JsonValue>) -
 
 /// How a [`reconnecting_socket`] connection ends: a Close frame `Away` (as
 /// Binance, Bitget and Gate send), or `Normal` "Expired" (as Hyperliquid's),
-/// or a drop with no closing handshake, as a reset is.
+/// or a drop with no closing handshake, as a reset is, or `Silence`: it stays
+/// open and sends nothing until the recorder gives it up.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Hangup {
     Away,
     Expired,
     Drop,
+    Silence,
 }
 
 /// When a [`reconnecting_socket`] connection sends and hangs up: at once,
@@ -432,7 +434,7 @@ pub(crate) async fn reconnecting_socket(
                 let close = match hangup {
                     Hangup::Away => Some((CloseCode::Away, "".into())),
                     Hangup::Expired => Some((CloseCode::Normal, "Expired".into())),
-                    Hangup::Drop => None,
+                    Hangup::Drop | Hangup::Silence => None,
                 };
                 if let Some((code, reason)) = close {
                     let frame = CloseFrame { code, reason };
@@ -440,11 +442,119 @@ pub(crate) async fn reconnecting_socket(
                 }
                 // Let the recorder read all of it before a drop ends the stream.
                 let drain = async { while socket.next().await.is_some() {} };
-                let _ = tokio::time::timeout(Duration::from_millis(100), drain).await;
+                let wait = match hangup {
+                    Hangup::Silence => Duration::from_secs(10),
+                    _ => Duration::from_millis(100),
+                };
+                let _ = tokio::time::timeout(wait, drain).await;
             });
         }
     });
     VenueSocket { url, connections }
+}
+
+/// One session of a [`reconnecting_lanes`] venue: what each lane sends, and
+/// which one hangs up, and how.
+#[derive(Clone)]
+pub(crate) struct LaneSession {
+    pub deep: Vec<Message>,
+    pub fast: Vec<Message>,
+    pub lose_deep: bool,
+    pub hangup: Hangup,
+}
+
+/// A venue read over two sockets, a deep one (its first subscribe contains
+/// `deep_topic`) and a fast one. Each session takes both, sends the deep
+/// lane's frames and then the fast lane's, and hangs up one. If `early` is
+/// set, it first sends those deep and fast frames and outlasts [`IDLE`]. The
+/// other lane stays open until the recorder drops it, which it must before the
+/// next session starts. After the last session every connection is refused.
+pub(crate) async fn reconnecting_lanes(
+    deep_topic: &'static str,
+    early: Option<(Vec<Message>, Vec<Message>)>,
+    sessions: Vec<LaneSession>,
+) -> VenueSocket {
+    use std::time::Duration;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let connections = Arc::new(AtomicUsize::new(0));
+    let accepted = connections.clone();
+    tokio::spawn(async move {
+        for session in sessions {
+            let (mut deep, mut fast) = (None, None);
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().await.unwrap();
+                accepted.fetch_add(1, Ordering::SeqCst);
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let subscribe = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                let lane = if subscribe.contains(deep_topic) { &mut deep } else { &mut fast };
+                assert!(lane.replace(socket).is_none(), "one socket per lane");
+            }
+            let (mut deep, mut fast) = (deep.unwrap(), fast.unwrap());
+            if let Some((early_deep, early_fast)) = early.clone() {
+                for message in early_deep {
+                    deep.send(message).await.unwrap();
+                }
+                for message in early_fast {
+                    fast.send(message).await.unwrap();
+                }
+                tokio::time::sleep(IDLE).await;
+            }
+            for message in session.deep {
+                deep.send(message).await.unwrap();
+            }
+            // Let the recorder read the deep lane's before the fast lane's.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            for message in session.fast {
+                fast.send(message).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let (mut lost, mut kept) = if session.lose_deep { (deep, fast) } else { (fast, deep) };
+            let close = match session.hangup {
+                Hangup::Away => Some((CloseCode::Away, "".into())),
+                Hangup::Expired => Some((CloseCode::Normal, "Expired".into())),
+                Hangup::Drop | Hangup::Silence => None,
+            };
+            if let Some((code, reason)) = close {
+                let _ = lost.send(Message::Close(Some(CloseFrame { code, reason }))).await;
+            }
+            if !matches!(session.hangup, Hangup::Silence) {
+                drop(lost);
+            }
+            let dropped = async { while let Some(Ok(_)) = kept.next().await {} };
+            tokio::time::timeout(Duration::from_secs(5), dropped)
+                .await
+                .expect("losing one lane must drop the other");
+        }
+    });
+    VenueSocket { url, connections }
+}
+
+/// Run `record` under `WS_RECONNECT_LIMIT=1` against two-lane venues whose
+/// sessions outlast the healthy threshold. If both lanes carry data past it,
+/// every loss starts the count over, so all three sessions are used; if one
+/// never does, or only before it, the recorder gives up on losing the second.
+pub(crate) fn assert_both_lanes_make_health(
+    runtime: &tokio::runtime::Runtime,
+    deep_topic: &'static str,
+    (deep, fast): (Vec<Message>, Vec<Message>),
+    mut record: impl FnMut(&str) -> anyhow::Result<()>,
+) {
+    let none = Vec::new;
+    for (case, early, deep, fast, connections) in [
+        ("both late", (none(), none()), deep.clone(), fast.clone(), 6),
+        ("no fast", (none(), none()), deep.clone(), none(), 4),
+        ("no deep", (none(), none()), none(), fast.clone(), 4),
+        ("fast only early", (none(), fast.clone()), deep.clone(), none(), 4),
+        ("deep only early", (deep, none()), none(), fast, 4),
+    ] {
+        let session = LaneSession { deep, fast, lose_deep: true, hangup: Hangup::Away };
+        let sessions = vec![session; 3];
+        let socket = runtime.block_on(reconnecting_lanes(deep_topic, Some(early), sessions));
+        let error = record(&socket.url).expect_err("gave up");
+        assert_eq!(error.to_string(), "gave up after 1 reconnects in a row", "{case}: {error:#}");
+        assert_eq!(socket.connections.load(Ordering::SeqCst), connections, "{case}: {error:#}");
+    }
 }
 
 /// Assert that a recorder gave up after `limit` reconnects in a row, as

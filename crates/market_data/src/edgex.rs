@@ -121,7 +121,6 @@ impl TradeExtra for Extra {
     }
 }
 impl SequencedObuVenue for EdgeX {
-    const RECONNECT: bool = false;
     const LABEL: &'static str = "EdgeX";
     const VENUE_ID: &'static str = edgex::VENUE;
     const EXCHANGE_KEY: &'static str = "edgex";
@@ -308,7 +307,6 @@ mod tests {
                 ("EDGEX_REST_URL", Some(&rest)),
                 ("EDGEX_WS_URL", Some(&socket)),
                 ("MARKET_DATA_NATS_URL", Some(&nats)),
-                ("WS_RECONNECT_LIMIT", None),
             ],
             |root| {
                 let err = run_until_done(&rt, run_from_env).expect_err("closed");
@@ -333,6 +331,64 @@ mod tests {
                 let replay = reader
                     .load_packets(&instrument, first - 60_000_000_000, first + 60_000_000_000)
                     .unwrap();
+                assert_live_replay_equivalence(instrument, live, replay, &parity_signals(name));
+            },
+        );
+    }
+    #[test]
+    fn a_reconnect_clears_the_book_and_seeds_from_the_new_connection_only() {
+        use crate::test_env::{
+            Hangup, Pace, assert_gave_up, assert_live_replay_equivalence, captured_envelopes,
+            capturing_nats, frames, parity_signals, reconnect_books, reconnecting_socket,
+            run_until_done, serve_json, with_recorder_env,
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let rest = rt.block_on(serve_json(|_, _| {
+            (
+                200,
+                serde_json::from_str(include_str!("../../venues/src/edgex/metadata.json")).unwrap(),
+            )
+        }));
+        let (nats, payloads) = capturing_nats();
+        let depth = |kind: &str, start: i32, bid: &str| json!({"type":"quote-event","channel":"depth.30000001.200","content":{"data":[{"contractId":"30000001","depthType":kind,"level":200,"startVersion":start.to_string(),"endVersion":(start+1).to_string(),"bids":[{"price":bid,"size":"1"}],"asks":[{"price":"50","size":"1"}]}]}});
+        let socket = rt.block_on(reconnecting_socket(
+            2,
+            Pace::Now,
+            vec![
+                (frames([depth("SNAPSHOT", 0, "44")]), Hangup::Away),
+                // The first follows on from the lost book, so only clearing it
+                // keeps the change out.
+                (
+                    frames([depth("CHANGED", 1, "45"), depth("SNAPSHOT", 7, "46")]),
+                    Hangup::Drop,
+                ),
+            ],
+        ));
+        with_recorder_env(
+            "edgex_reconnect",
+            &[json!({"contract_id":"30000001"})],
+            &[
+                ("EDGEX_REST_URL", Some(&rest)),
+                ("EDGEX_WS_URL", Some(&socket.url)),
+                ("MARKET_DATA_NATS_URL", Some(&nats)),
+                ("WS_RECONNECT_LIMIT", Some("1")),
+            ],
+            |root| {
+                let before = crate::recorder_common::now_timestamp_ns().unwrap() as u64;
+                assert_gave_up(run_until_done(&rt, run_from_env), &socket, 1, "EdgeX");
+                let rows = reconnect_books(&root.join("market_data/edgex/perp/events/30000001"));
+                assert_eq!(
+                    rows,
+                    ["Snapshot [44.0]", "Snapshot []", "Snapshot [46.0]", "Snapshot []"]
+                );
+                let name = "EDGEX.BTCUSDCP";
+                let instrument = monte_core::InstrumentId::from(name);
+                let live = captured_envelopes(&payloads, name, rows.len());
+                let replay =
+                    crate::replay::HistoricalMarketDataReader::new(Some(root.join("market_data")))
+                        .unwrap()
+                        .load_packets(&instrument, before, before + 60_000_000_000)
+                        .unwrap();
                 assert_live_replay_equivalence(instrument, live, replay, &parity_signals(name));
             },
         );

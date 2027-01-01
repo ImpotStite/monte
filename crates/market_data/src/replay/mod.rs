@@ -68,9 +68,9 @@ pub(crate) use kraken::load_test_packets as load_kraken_test_packets;
 pub use tardis_prefetch::tardis_prefetch_coverage;
 pub use generic::{HistoricalArchiveSource, HistoricalFeedSource};
 pub use size_rules::{
-    RecordedSizeRules, RecordedTicks, recorded_base_asset, recorded_kraken_futures_definition,
-    recorded_phoenix_size_rules, recorded_size_rules, size_units_for_step,
-    units_per_step,
+    RecordedBuilderFees, RecordedSizeRules, RecordedTicks, recorded_base_asset,
+    recorded_kraken_futures_definition, recorded_pendle_lob_pt_decimals,
+    recorded_phoenix_size_rules, recorded_size_rules, size_units_for_step, units_per_step,
 };
 
 use crate::aftermath_perps::replay::AftermathPerpsHistoricalSource;
@@ -602,6 +602,25 @@ impl HistoricalMarketDataReader {
         matches!(self.feed_sources.get(instrument), Some(HistoricalFeedSource { source: HistoricalArchiveSource::External, .. }))
     }
 
+    /// Fail if replay gives `instrument` receive times other than those of our
+    /// own recorder, so that they cannot show how late messages reached it.
+    pub fn check_own_receive_times(&self, instrument: &InstrumentId) -> Result<()> {
+        if self.is_external(instrument) {
+            return Ok(());
+        }
+        if let Some(dir) = tardis::find_tardis_market_dir(&self.market_data_root, instrument)? {
+            bail!(
+                "{instrument} replays from Tardis's recording in {}, not your own",
+                dir.display()
+            );
+        }
+        let venue = instrument.as_str().split_once('.').map_or("", |(venue, _)| venue);
+        if venue == monte_venues::pyth::VENUE || monte_venues::databento::is_venue(venue) {
+            bail!("{instrument} replays on its data provider's clock, not your recorder's");
+        }
+        Ok(())
+    }
+
     /// The tick sizes recorded in the archives this reader replays
     /// `instrument` from over `[start_ns, end_ns)`. External and Tardis
     /// archives record none.
@@ -631,6 +650,28 @@ impl HistoricalMarketDataReader {
             )?;
         }
         Ok(ticks)
+    }
+
+    /// What sets the fees of a Hyperliquid builder dex's perp over
+    /// `[start_ns, end_ns)`, from the archive this reader replays it from.
+    /// External and Tardis archives don't record it.
+    pub fn recorded_hyperliquid_builder_fees(
+        &self,
+        instrument: &InstrumentId,
+        start_ns: Timestamp,
+        end_ns: Timestamp,
+    ) -> Result<Option<RecordedBuilderFees>> {
+        if self.is_external(instrument)
+            || tardis::find_tardis_market_dir(&self.market_data_root, instrument)?.is_some()
+        {
+            return Ok(None);
+        }
+        size_rules::recorded_hyperliquid_builder_fees(
+            &self.market_data_root,
+            instrument.as_str(),
+            start_ns,
+            end_ns,
+        )
     }
 
     fn fallback_shift_ns(&self, instrument: &InstrumentId) -> Option<i64> {
@@ -876,6 +917,7 @@ impl HistoricalMarketDataReader {
                 "ASTER" => load!(SequencedSource::single("aster", exchange)),
                 "ARCUS" => load!(SequencedSource::perps("arcus", exchange)),
                 "BULLET" => load!(SequencedSource::perps("bullet", exchange)),
+                "BULK" => load!(SequencedSource::perps("bulk", exchange)),
                 "EDGEX" => load!(SequencedSource::perps("edgex", exchange)),
                 "ONDO" => load!(SequencedSource::perps("ondo", exchange)),
                 "GUM" => load!(SequencedSource::perps("gum", exchange)),

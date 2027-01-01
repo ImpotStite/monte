@@ -101,7 +101,7 @@ position in each snapshot.
 | Binance | Live | `SweepSymbol` | Cancel orders on the symbol, reconcile cumulative fills and verify an empty book and the account within one settlement deadline. |
 | Based | Live | `SweepSymbol` | Same checks as Binance. Re-arm the dead-man switch for perpetuals before resuming. |
 | Lighter, one key | Live | `SweepSingleKey` | Sweep the market and verify the position within the original settlement budget. |
-| Lighter, split keys | Live | `SweepByKey` | Cancel only pre-disconnect orders eligible to rest, using the originating key. Still settle IOC fills. |
+| Lighter, split keys | Live | `SweepByKey` | Cancel only pre-disconnect orders, using the originating key. If the first history read leaves the outcome of an IOC unknown, cancel it too, so the cancel can use its nonce. Still settle IOC fills. |
 | QFEX | Live | `Keep` | Restore the configured cancel-on-disconnect setting and resolve pending modifies before resuming. |
 | Phoenix | Live | Native | Verify surviving order sequences and quantities against REST and compare the position with published fills. Stop on ambiguous attribution. |
 | Atlas | Live | Native | Replay account reports and resolve unanswered writes within the nonce window. Wait for trades reported by placement replies even if the remainder rests. |
@@ -109,7 +109,7 @@ position in each snapshot.
 | Bitget | Live | Streaming ledger | Verify the contract is clear, compare the position and refresh protection when enabled. |
 | Bybit | Live | Streaming ledger | Check execution history, order status and the listing for the symbol before confirming the account. |
 | Coinbase | Live | Streaming ledger | Cancel orders on the product, settle from history and verify a fresh listing and base balance. |
-| HelloTrade | Live | Streaming ledger | Resolve sent orders from terminal history and price any missed quantity from cumulative notional. |
+| HelloTrade | Live | Streaming ledger | Resolve sent orders from terminal history and price any missed quantity from cumulative notional. Reject an unacknowledged placement missing from history once a cancel-all has used its nonce. |
 | Kraken spot | Live | Streaming ledger | Reconcile executions and order totals, then verify the pair is clear and the base balance matches. |
 | OKX | Live | Streaming ledger | Resolve amendments before fills, verify the instrument is clear and re-arm automatic cancellation. |
 | Polymarket | Live | Native | Wait for failed trades to settle individually, verify the token book and balance, then restore the user socket and heartbeat. |
@@ -435,6 +435,9 @@ checks position only after the ledger accounts for the orders. Travix skips the
 re-arm step because the venue has no dead-man switch.
 
 An open order, a private update or a trade can bind a client ID to its venue ID.
+Live trades carry no client ID, so in practice they wait for one of the others.
+The worker passes the ledger order ID and trade ID together as the trade ID,
+since two of our own orders that match each other could share a `match_id`.
 If an order disappears, `GET /api/v1/order/history` can supply a terminal
 status and cumulative size. The worker submits attributable trades and
 private reports to the ledger before waiting for history. A complete fill
@@ -711,7 +714,7 @@ The ledger learns every binding in a batch before applying trades. A bare
 binding establishes neither acceptance nor current exposure. When an adapter
 supplies `Snapshot.trade_order`, the ledger retains each key until publication
 and merges newly attributable trades with the current page in venue order.
-Travix uses creation time in milliseconds with trade ID as a tie breaker.
+Travix uses creation time in milliseconds, then order ID and trade ID.
 A previously published execution is never reordered.
 
 Unresolved executions and private reports block resumption. History can

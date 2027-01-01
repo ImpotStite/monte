@@ -1,7 +1,7 @@
 use smallvec::SmallVec;
 
-/// The fills an order has had, sorted. Filled orders are kept for the whole
-/// run and most have a single fill, which is held inline: a `BTreeSet` would
+/// The fills an order has had, sorted. Live, filled orders are kept for the
+/// whole run, and most have a single fill, which is held inline: a `BTreeSet` would
 /// allocate a node with room for eleven.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FillIds(SmallVec<[Box<str>; 1]>);

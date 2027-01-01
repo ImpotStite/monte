@@ -15,6 +15,7 @@ simulation, deployment, and live trading.
 | Symptom / Error | Likely Cause | Fix |
 | --- | --- | --- |
 | `SignalSampling.run` or `StrategySimulation` is very slow on real data | Running with default Cargo `dev` profile (debug build). | Prefix commands with `MONTE_CARGO_PROFILE=release` (5–7× faster, identical output). Leave unset for unit tests. |
+| An example script fails after `Using monte v... release binaries` | The checkout is newer than the release it downloaded, so the two disagree. | Re-run with `--build` to compile the checkout ([Quickstart](quickstart.md#release-binaries-or-your-own-build)). |
 | `ModuleNotFoundError: No module named 'monte'` | `PYTHONPATH` is not pointing at `src`. | Prefix Python commands with `PYTHONPATH=src` (e.g. `PYTHONPATH=src python3 ...`). |
 | Signal values are blank in `samples.csv` or Actor places no orders | A Signal's `is_valid` is `false` (book not yet seeded, spread wider than filter, or insufficient depth). | Add warmup (`init_ts` before `start_ts`), check spread/depth limits (`max_depth_bps`), and inspect invalid rates before fitting ([Signals](concepts/signals.md#validity)). |
 | Simulation PnL ignores on-chain gas | Simulator charges default venue trading fees (`fees_bps`), not EVM gas. | Account for gas separately on on-chain venues (KURU2, Crystal); see [Build A Strategy](core-workflow/build-a-strategy.md). |

@@ -193,7 +193,10 @@ pub(super) struct KuruLiveSafetyVenue<C> {
     slot_confirmer: Option<Kuru2SlotConfirmer>,
     /// Periodic in-run reconciliation against an independent second RPC.
     reconciler: Option<reconcile::Kuru2Reconciler>,
-    fatal_error: Option<ExecutionError>,
+    /// The first held fill that did not fit its order; see
+    /// `begin_shutdown`.
+    rejected_fill: Option<ExecutionError>,
+    shutting_down: bool,
 }
 
 impl<C> KuruLiveSafetyVenue<C> {
@@ -221,7 +224,8 @@ impl<C> KuruLiveSafetyVenue<C> {
             held_fills: Vec::new(),
             slot_confirmer,
             reconciler: None,
-            fatal_error: None,
+            rejected_fill: None,
+            shutting_down: false,
         }
     }
 
@@ -229,13 +233,21 @@ impl<C> KuruLiveSafetyVenue<C> {
         self.reconciler = Some(reconciler);
     }
 
-    /// Stop and detach the reconciler when graceful shutdown begins so its
-    /// latched fatal error does not prevent healthy order-entry cancels from
-    /// going out during shutdown.
-    pub(super) fn stop_reconciler(&mut self) {
+    /// When graceful shutdown begins, stop and detach the reconciler, and no
+    /// longer fail the health check for a rejected held fill. Both stop
+    /// trading, but neither says that order entry is down, so neither may keep
+    /// the shutdown cancels from going out.
+    pub(super) fn begin_shutdown(&mut self) {
+        self.shutting_down = true;
         if let Some(reconciler) = self.reconciler.take() {
             reconciler.stop();
         }
+    }
+
+    /// The held fill that was rejected, for the shutdown summary: the strategy
+    /// did not count it, so its position may be wrong.
+    pub(super) fn rejected_fill(&self) -> Option<&ExecutionError> {
+        self.rejected_fill.as_ref()
     }
 
     pub(super) fn sync_tracked_state(
@@ -350,7 +362,7 @@ impl<C> KuruLiveSafetyVenue<C> {
                     fill.fill_id, fill.price, fill.fee_quote
                 );
                 eprintln!("{message}");
-                self.fatal_error
+                self.rejected_fill
                     .get_or_insert_with(|| ExecutionError::new(message));
                 continue;
             }
@@ -606,7 +618,9 @@ impl<C: KuruExecutionClient> ExecutionVenue for KuruLiveSafetyVenue<C> {
     }
 
     fn check_health(&mut self) -> Result<(), ExecutionError> {
-        if let Some(error) = &self.fatal_error {
+        if let Some(error) = &self.rejected_fill
+            && !self.shutting_down
+        {
             return Err(error.clone());
         }
         if let Some(reconciler) = self.reconciler.as_mut() {
@@ -732,9 +746,9 @@ mod tests {
         let err = venue.check_health().unwrap_err();
         assert!(err.message().contains("balance drifted"), "{}", err.message());
 
-        // Once shutdown begins, stop_reconciler detaches the reconciler so
-        // healthy order-entry cancels are not aborted.
-        venue.stop_reconciler();
+        // Once shutdown begins, the reconciler is detached so healthy
+        // order-entry cancels are not aborted.
+        venue.begin_shutdown();
         assert!(venue.check_health().is_ok());
     }
 

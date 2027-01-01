@@ -296,6 +296,7 @@ pub(crate) fn apply_fill(
     order.filled_quantity += quantity;
     order.remaining_quantity = (order.remaining_quantity - quantity).max(0.0);
     order.fee_quote += fee_quote;
+    order.filled_while_canceling = is_canceling(order.status);
     order.status = if order.remaining_quantity <= fill_slack(order.quantity) {
         order.remaining_quantity = 0.0;
         OrderStatus::Filled
@@ -366,6 +367,10 @@ fn apply_fill_after_cancel(
     order.fill_ids.insert(fill_id);
     order.filled_quantity += quantity;
     order.fee_quote += fee_quote;
+    // Once expired, it depends on what the order was before. The record of an
+    // ambiguous fill is created canceled, so it keeps what its candidates were.
+    order.filled_while_canceling |=
+        order.status == OrderStatus::Canceled && order.group_members.is_none();
     order.updated_timestamp = timestamp;
     Ok(true)
 }
@@ -424,6 +429,7 @@ pub(crate) fn apply_expired(
         | OrderStatus::PendingCancel
         | OrderStatus::PendingSubmitAndCancel
         | OrderStatus::PendingFill => {
+            order.filled_while_canceling = is_canceling(order.status);
             order.status = OrderStatus::Expired;
             order.remaining_quantity = 0.0;
             order.updated_timestamp = timestamp;
@@ -432,6 +438,15 @@ pub(crate) fn apply_expired(
         OrderStatus::Expired => Ok(false),
         _ => Err(invalid_transition(order, "expired")),
     }
+}
+
+/// Whether we have sent a cancel that the venue has not refused, or refused
+/// only because the order had already filled (`PendingFill`).
+fn is_canceling(status: OrderStatus) -> bool {
+    matches!(
+        status,
+        OrderStatus::PendingCancel | OrderStatus::PendingSubmitAndCancel | OrderStatus::PendingFill
+    )
 }
 
 fn invalid_transition(order: &LiveOrder, event: &'static str) -> OrderManagerError {

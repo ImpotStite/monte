@@ -1,6 +1,8 @@
 use super::StrategyTelemetryHandle;
 use monte_core::Timestamp;
+use monte_core::strategy_telemetry::{FeedStatusChange, StrategyModeChange};
 use monte_execution::{OrderEvent, OrderManager};
+use monte_strategy::ModeChange;
 use serde::Serialize;
 use std::time::Duration;
 
@@ -27,6 +29,12 @@ pub(crate) enum StrategyLogKind {
     Reject,
     CancelReject,
     ModifyReject,
+    /// The order left the book unfilled or part filled without a cancel, such
+    /// as an IOC order's remainder.
+    Expired,
+    ModeChange,
+    /// A feed became valid or invalid, or is invalid for other reasons.
+    FeedStatus,
     Error,
     /// The runtime repaired something that should not have happened, such as
     /// a feed removing stale orders a trade crossed, and carried on.
@@ -52,6 +60,19 @@ pub(crate) struct StrategyLogEntry {
     /// filled out of its error count. Absent from every other entry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reject_reason: Option<&'static str>,
+    /// On a modify's ack or reject, the order it replaces or tried to, so a
+    /// reader can follow an order through its modifies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) replaces_order_id: Option<String>,
+    /// On a fill, and on the warning that the venue cancelled that fill.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) fill_id: Option<String>,
+    /// On a `mode_change`, whose `message` says more about the reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mode_change: Option<StrategyModeChange>,
+    /// On a `feed_status`, about the feed of `instrument`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) feed_status: Option<FeedStatusChange>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -117,6 +138,10 @@ impl StrategyLog {
         self.message(timestamp_ns, StrategyLogKind::Info, message);
     }
 
+    pub(crate) fn mode_change(&mut self, timestamp_ns: Timestamp, change: &ModeChange) {
+        self.publish(vec![mode_change_entry(timestamp_ns, change)]);
+    }
+
     fn message(
         &mut self,
         timestamp_ns: Timestamp,
@@ -124,6 +149,16 @@ impl StrategyLog {
         message: impl Into<String>,
     ) {
         self.publish(vec![StrategyLogEntry {
+            message: Some(message.into()),
+            ..StrategyLogEntry::new(timestamp_ns, kind)
+        }]);
+    }
+}
+
+impl StrategyLogEntry {
+    /// An entry with only its time and kind.
+    pub(crate) fn new(timestamp_ns: Timestamp, kind: StrategyLogKind) -> Self {
+        Self {
             timestamp_ns,
             kind,
             internal_order_id: None,
@@ -131,10 +166,26 @@ impl StrategyLog {
             side: None,
             price: None,
             quantity: None,
-            message: Some(message.into()),
+            message: None,
             transaction_hash: None,
             reject_reason: None,
-        }]);
+            replaces_order_id: None,
+            fill_id: None,
+            mode_change: None,
+            feed_status: None,
+        }
+    }
+}
+
+fn mode_change_entry(timestamp_ns: Timestamp, change: &ModeChange) -> StrategyLogEntry {
+    StrategyLogEntry {
+        message: Some(change.reason.clone()),
+        mode_change: Some(StrategyModeChange {
+            from: format!("{:?}", change.from),
+            to: format!("{:?}", change.to),
+            reason: change.cause.code().to_owned(),
+        }),
+        ..StrategyLogEntry::new(timestamp_ns, StrategyLogKind::ModeChange)
     }
 }
 
@@ -154,12 +205,7 @@ pub(crate) fn order_event_entry(
         OrderEvent::Accepted {
             transaction_hash, ..
         } => match parent {
-            Some(parent) => (
-                StrategyLogKind::ModifyAck,
-                Some(format!("replaces {parent}")),
-                transaction_hash,
-                None,
-            ),
+            Some(_) => (StrategyLogKind::ModifyAck, None, transaction_hash, None),
             None => (StrategyLogKind::Ack, None, transaction_hash, None),
         },
         OrderEvent::CancelAccepted {
@@ -197,9 +243,13 @@ pub(crate) fn order_event_entry(
             transaction_hash,
             Some(reason.code()),
         ),
+        OrderEvent::Expired {
+            transaction_hash, ..
+        } => (StrategyLogKind::Expired, None, transaction_hash, None),
         OrderEvent::Filled {
             timestamp,
             internal_order_id,
+            fill_id,
             side,
             price,
             quantity,
@@ -217,6 +267,10 @@ pub(crate) fn order_event_entry(
                 message: None,
                 transaction_hash: transaction_hash.clone(),
                 reject_reason: None,
+                replaces_order_id: None,
+                fill_id: Some(fill_id.clone()),
+                mode_change: None,
+                feed_status: None,
             });
         }
         OrderEvent::FillReversed {
@@ -239,18 +293,30 @@ pub(crate) fn order_event_entry(
                 message: Some(format!("the venue cancelled fill {fill_id}")),
                 transaction_hash: None,
                 reject_reason: None,
+                replaces_order_id: None,
+                fill_id: Some(fill_id.clone()),
+                mode_change: None,
+                feed_status: None,
             });
         }
-        OrderEvent::GroupFill { .. } | OrderEvent::Expired { .. } => return None,
+        OrderEvent::GroupFill { .. } => return None,
     };
-    // A rejected cancel leaves what was still resting. An accepted cancel has
-    // already zeroed that, so it took off whatever had not filled. Anything
-    // else is the order as submitted.
+    // A rejected cancel leaves what was still resting. An accepted cancel or an
+    // expiry has already zeroed that, so it took off whatever had not filled.
+    // Anything else is the order as submitted.
     let quantity = order.map(|order| match kind {
         StrategyLogKind::CancelReject => order.remaining_quantity,
-        StrategyLogKind::CancelAck => order.quantity - order.filled_quantity,
+        StrategyLogKind::CancelAck | StrategyLogKind::Expired => {
+            order.quantity - order.filled_quantity
+        }
         _ => order.quantity,
     });
+    let replaces_order_id = match kind {
+        StrategyLogKind::ModifyAck | StrategyLogKind::ModifyReject => {
+            parent.map(ToString::to_string)
+        }
+        _ => None,
+    };
     Some(StrategyLogEntry {
         timestamp_ns: event.timestamp(),
         kind,
@@ -262,6 +328,10 @@ pub(crate) fn order_event_entry(
         message,
         transaction_hash: transaction_hash.clone(),
         reject_reason,
+        replaces_order_id,
+        fill_id: None,
+        mode_change: None,
+        feed_status: None,
     })
 }
 
@@ -285,6 +355,9 @@ mod tests {
             (StrategyLogKind::Reject, "reject"),
             (StrategyLogKind::CancelReject, "cancel_reject"),
             (StrategyLogKind::ModifyReject, "modify_reject"),
+            (StrategyLogKind::Expired, "expired"),
+            (StrategyLogKind::ModeChange, "mode_change"),
+            (StrategyLogKind::FeedStatus, "feed_status"),
             (StrategyLogKind::Error, "error"),
             (StrategyLogKind::Warn, "warn"),
             (StrategyLogKind::Info, "info"),
@@ -337,6 +410,10 @@ mod tests {
                 message: Some("transaction reverted: PostOnlyError()".to_owned()),
                 transaction_hash: Some("0xabc".to_owned()),
                 reject_reason: Some("reverted"),
+                replaces_order_id: None,
+                fill_id: None,
+                mode_change: None,
+                feed_status: None,
             })
         );
     }
@@ -361,6 +438,10 @@ mod tests {
                 message: Some("order already filled".to_owned()),
                 transaction_hash: None,
                 reject_reason: Some("order_already_filled"),
+                replaces_order_id: None,
+                fill_id: None,
+                mode_change: None,
+                feed_status: None,
             }],
         };
         assert_eq!(
@@ -384,6 +465,29 @@ mod tests {
                     "reject_reason": "order_already_filled"
                 }]
             })
+        );
+    }
+
+    #[test]
+    fn mode_change_wire_format() {
+        let entry = mode_change_entry(
+            200,
+            &ModeChange {
+                from: monte_actors::StrategyMode::Normal,
+                to: monte_actors::StrategyMode::Stopped,
+                cause: monte_strategy::ModeChangeCause::DrawdownShutdown,
+                reason: "drawdown 12.0000 reached drawdown_shutdown 10".to_owned(),
+            },
+        );
+        let json = serde_json::to_value(&entry).unwrap();
+        assert_eq!(json["kind"], "mode_change");
+        assert_eq!(
+            json["mode_change"],
+            serde_json::json!({"from": "Normal", "to": "Stopped", "reason": "drawdown_shutdown"})
+        );
+        assert_eq!(
+            json["message"],
+            "drawdown 12.0000 reached drawdown_shutdown 10"
         );
     }
 
@@ -479,14 +583,16 @@ mod tests {
                 message: None,
                 transaction_hash: Some("0xsubmit".to_owned()),
                 reject_reason: None,
+                replaces_order_id: None,
+                fill_id: None,
+                mode_change: None,
+                feed_status: None,
             })
         );
     }
 
-    #[test]
-    fn fill_and_cancel_ack_carry_their_transactions() {
-        let mut manager = manager_with_resting_bid();
-        let fill = OrderEvent::Filled {
+    fn filled_20() -> OrderEvent {
+        OrderEvent::Filled {
             timestamp: 250,
             internal_order_id: InternalOrderId::from(BID),
             fill_id: "kuru2:8".to_owned(),
@@ -497,11 +603,18 @@ mod tests {
             fee_quote: 0.0,
             transaction_hash: Some("0xtrade".to_owned()),
             left_book: false,
-        };
+        }
+    }
+
+    #[test]
+    fn fill_and_cancel_ack_carry_their_transactions() {
+        let mut manager = manager_with_resting_bid();
+        let fill = filled_20();
         let entry = apply(&mut manager, fill).unwrap();
         assert_eq!(entry.kind, StrategyLogKind::Fill);
         assert_eq!(entry.quantity, Some(20.0));
         assert_eq!(entry.transaction_hash.as_deref(), Some("0xtrade"));
+        assert_eq!(entry.fill_id.as_deref(), Some("kuru2:8"));
 
         // What left the book is what had not filled.
         cancel_bid(&mut manager);
@@ -548,9 +661,13 @@ mod tests {
                 side: Some("buy"),
                 price: Some(0.0342),
                 quantity: Some(100.0),
-                message: Some(format!("replaces {BID}")),
+                message: None,
                 transaction_hash: Some("0xmodify".to_owned()),
                 reject_reason: None,
+                replaces_order_id: Some(BID.to_owned()),
+                fill_id: None,
+                mode_change: None,
+                feed_status: None,
             }]
         );
     }
@@ -573,6 +690,7 @@ mod tests {
         assert_eq!(kinds(&entries), [StrategyLogKind::ModifyReject]);
         assert_eq!(entries[0].price, Some(0.0342));
         assert_eq!(entries[0].reject_reason, Some("reverted"));
+        assert_eq!(entries[0].replaces_order_id.as_deref(), Some(BID));
     }
 
     /// A rolled-back modify leaves the parent resting, so a later plain cancel
@@ -599,6 +717,8 @@ mod tests {
         );
         assert_eq!(entries[0].reject_reason, Some("batch_rolled_back"));
         assert_eq!(entries[1].price, Some(0.0342));
+        assert_eq!(entries[0].replaces_order_id, None);
+        assert_eq!(entries[1].replaces_order_id.as_deref(), Some(BID));
 
         cancel_bid(&mut manager);
         assert_eq!(
@@ -609,5 +729,51 @@ mod tests {
 
     fn kinds(entries: &[StrategyLogEntry]) -> Vec<StrategyLogKind> {
         entries.iter().map(|entry| entry.kind).collect()
+    }
+
+    /// An expiry ends an order like a cancel does, so the log says so, with
+    /// what had not filled.
+    #[test]
+    fn expiry_is_logged_with_what_had_not_filled() {
+        let mut manager = manager_with_resting_bid();
+        apply(&mut manager, filled_20());
+
+        let entry = apply(
+            &mut manager,
+            OrderEvent::Expired {
+                timestamp: 400,
+                internal_order_id: InternalOrderId::from(BID),
+                transaction_hash: Some("0xexpire".to_owned()),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(entry.kind, StrategyLogKind::Expired);
+        assert_eq!(entry.internal_order_id.as_deref(), Some(BID));
+        assert_eq!(entry.quantity, Some(100.0));
+        assert_eq!(entry.transaction_hash.as_deref(), Some("0xexpire"));
+    }
+
+    #[test]
+    fn reversed_fill_names_the_fill_it_takes_back() {
+        let mut manager = manager_with_resting_bid();
+        apply(&mut manager, filled_20());
+
+        let entry = apply(
+            &mut manager,
+            OrderEvent::FillReversed {
+                timestamp: 400,
+                internal_order_id: InternalOrderId::from(BID),
+                fill_id: "kuru2:8".to_owned(),
+                side: Side::Buy,
+                price: 0.0341,
+                quantity: 20.0,
+                fee_quote: 0.0,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(entry.kind, StrategyLogKind::Warn);
+        assert_eq!(entry.fill_id.as_deref(), Some("kuru2:8"));
     }
 }

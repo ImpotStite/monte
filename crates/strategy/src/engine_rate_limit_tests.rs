@@ -290,7 +290,11 @@ fn a_strategy_set_back_to_normal_stops_again() {
         engine
             .strategy
             .state
-            .set_mode(StrategyMode::Normal, "set by control command");
+            .set_mode(
+                StrategyMode::Normal,
+                ModeChangeCause::ControlCommand,
+                "set by control command",
+            );
         // Quiet for twice the last mute, so the venue's backoff starts over.
         now += 2 * 16 * SECOND;
     }

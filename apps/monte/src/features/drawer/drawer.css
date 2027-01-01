@@ -1,0 +1,418 @@
+/* The drawer: a tab on a screen edge, or a panel opened out of it. */
+
+/* The window is transparent: the page draws the drawer's shape. */
+html:has(.drawer),
+html:has(.drawer) body { overflow: hidden; background: transparent; }
+
+.drawer {
+  /* How far into the notch's island the tab is (0 a tab, 1 the island), set from the window's width. */
+  --n: var(--island-n, 0);
+  /* The island stands in from the window's sides by its fillets. */
+  --inset: calc(var(--n) * 8px);
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  color: var(--color-text);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/*
+ * The shape: a pill on an edge; in the notch an island, square where it
+ * meets the top of the screen and round below; open, a rounded panel. It
+ * clips what is in it, so the corners hold while the window grows.
+ */
+.drawer__shape {
+  position: absolute;
+  inset: 0 var(--inset);
+  overflow: hidden;
+  /*
+   * Every corner follows the window: a pill's 15px folded, 22px open; in the
+   * notch square on top, 12px below folded and 26px open. --grow (0 folded,
+   * 1 open) comes from the window's size, so the corners round out with it.
+   */
+  --top-r: calc((1 - var(--n)) * (15px + var(--grow, 0) * 7px));
+  --bottom-r: calc(15px - var(--n) * 3px + var(--grow, 0) * (7px + var(--n) * 7px));
+  border-radius: var(--top-r) var(--top-r) var(--bottom-r) var(--bottom-r);
+  background: color-mix(in oklab, var(--color-chrome), #000 calc(var(--n) * 100%));
+}
+.drawer__shape::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-border), transparent calc(var(--n) * 100%));
+  pointer-events: none;
+}
+.drawer--open .drawer__shape { background: var(--color-bg); }
+.drawer--open.drawer--notch .drawer__shape { background: #000; }
+.drawer--open.drawer--notch .drawer__shape::after { box-shadow: none; }
+
+/* The concave corners where the island meets the top of the screen, as the notch's own do. */
+.drawer::before,
+.drawer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  z-index: 3;
+  width: var(--inset);
+  height: var(--inset);
+  pointer-events: none;
+}
+.drawer::before { left: 0; background: radial-gradient(circle at 0 100%, transparent calc(var(--inset) - 0.5px), #000 var(--inset)); }
+.drawer::after { right: 0; background: radial-gradient(circle at 100% 100%, transparent calc(var(--inset) - 0.5px), #000 var(--inset)); }
+/* Measured and placed before it is shown: nothing to see until then. */
+.drawer--waiting { visibility: hidden; }
+
+/* ---------- the folded tab ---------- */
+
+/*
+ * One layout for every edge. --tab-t is the tab's shape (0 standing, 1
+ * lying), set from the window's size each frame; each item sits at its slot
+ * --i along a line that turns with it. Nothing switches from column to row:
+ * moving to another edge is the same layout, continuously.
+ */
+.drawer-tab {
+  --t: var(--tab-t, 0);
+  --step: 17px;
+  position: absolute;
+  inset: 0;
+  cursor: grab;
+  touch-action: none;
+  outline: none;
+  transition: background-color var(--duration-press) var(--ease-out);
+}
+@media (hover: hover) { .drawer-tab:hover { background: color-mix(in oklab, transparent, var(--color-text) calc((1 - var(--n)) * 5%)); } }
+.drawer-tab:focus-visible { box-shadow: inset 0 0 0 2px var(--color-focus); border-radius: inherit; }
+.drawer-tab.is-dragging { cursor: grabbing; background: color-mix(in oklab, transparent, var(--color-text) calc((1 - var(--n)) * 8%)); }
+
+.drawer-tab__item {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  /* Gone by the time it is half way into the island; the ears take over. */
+  opacity: calc(1 - var(--n) * 2);
+  translate:
+    calc(-50% + var(--i) * var(--step) * var(--t))
+    calc(-50% + var(--i) * var(--step) * (1 - var(--t)));
+}
+
+/* At rest a plain dot; only a critical one breathes, a ring going out from it. */
+.drawer-tab__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-ok);
+  transition: background-color var(--duration-base) var(--ease-out);
+}
+.drawer-tab--warning .drawer-tab__dot { background: var(--color-warning); }
+.drawer-tab--critical .drawer-tab__dot { background: var(--color-critical); animation: drawer-beat 2.4s ease-out infinite; }
+.drawer-tab--frozen .drawer-tab__dot { background: var(--color-text-subtle); }
+/* Greyed by a lost link, a critical alert is still open: a ring says so without claiming the colour is live. */
+.drawer-tab--held-critical .drawer-tab__dot { box-shadow: 0 0 0 2px var(--color-critical); }
+@keyframes drawer-beat {
+  0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--color-critical), transparent 45%); }
+  60%, 100% { box-shadow: 0 0 0 7px transparent; }
+}
+
+@keyframes drawer-count-pop { 40% { scale: 1.3; } }
+.drawer-tab__count {
+  animation: drawer-count-pop 360ms var(--ease-out);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  --rolling-lh: 1;
+  color: var(--color-text);
+}
+
+/*
+ * Two short lines across the tab; they turn a quarter as the tab does. On
+ * hover they fold into an arrow pointing into the screen, the way the drawer
+ * opens. Each line keeps its centre on the grip's axis, so the arrow is
+ * centred where the lines were and nothing beside it moves.
+ */
+.drawer-tab__grip {
+  width: 12px;
+  height: 12px;
+  rotate: calc(var(--t) * 90deg);
+}
+.drawer-tab__bar {
+  --y: 2.25px;
+  --turn: 0deg;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 12px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: color-mix(in oklab, var(--color-text-subtle), transparent 25%);
+  transform: translate(-50%, -50%) translateY(var(--y)) rotate(var(--turn));
+  transition:
+    transform 280ms var(--ease-out),
+    width 280ms var(--ease-out),
+    background-color var(--duration-press) var(--ease-out);
+}
+.drawer-tab__bar--a { --y: -2.25px; }
+.drawer-tab__bar--b { --y: 2.25px; }
+
+@media (hover: hover) and (pointer: fine) {
+  /* Arms of 8px at 42deg: each centred 2.68px off the axis, meeting at the tip. */
+  .drawer-tab:not(.is-dragging):hover .drawer-tab__bar { width: 8px; background: var(--color-text-muted); }
+  .drawer-tab:not(.is-dragging):hover .drawer-tab__bar--a { --y: -2.68px; }
+  .drawer-tab:not(.is-dragging):hover .drawer-tab__bar--b { --y: 2.68px; }
+  .drawer-tab--in-fwd:not(.is-dragging):hover .drawer-tab__bar--a { --turn: 42deg; }
+  .drawer-tab--in-fwd:not(.is-dragging):hover .drawer-tab__bar--b { --turn: -42deg; }
+  .drawer-tab--in-back:not(.is-dragging):hover .drawer-tab__bar--a { --turn: -42deg; }
+  .drawer-tab--in-back:not(.is-dragging):hover .drawer-tab__bar--b { --turn: 42deg; }
+}
+.drawer-tab:focus-visible .drawer-tab__bar { background: var(--color-text-muted); }
+
+/* ---------- the open panel ---------- */
+
+/*
+ * Laid out at its final size and pinned to the screen edge, so while the
+ * window grows out of the tab the panel is uncovered, not squeezed.
+ */
+.drawer-panel {
+  position: absolute;
+  width: var(--panel-w);
+  max-height: var(--panel-h);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-bg);
+  font-size: var(--text-sm);
+  user-select: text;
+  -webkit-user-select: text;
+}
+/* Against the screen edge, centred along it: the window grows out of the tab around its middle. */
+.drawer--left .drawer-panel { left: 0; top: 50%; translate: 0 -50%; --in-x: -16px; --in-y: 0px; }
+.drawer--right .drawer-panel { right: 0; top: 50%; translate: 0 -50%; --in-x: 16px; --in-y: 0px; }
+.drawer--top .drawer-panel { top: 0; left: 50%; translate: -50% 0; --in-x: 0px; --in-y: -16px; }
+.drawer--bottom .drawer-panel { bottom: 0; left: 50%; translate: -50% 0; --in-x: 0px; --in-y: 16px; }
+/* Once open, it hangs from the window's top: the window grows downward to fit it, and nothing being read moves. */
+.drawer--anchored.drawer--left .drawer-panel, .drawer--anchored.drawer--right .drawer-panel { top: 0; translate: none; }
+
+/*
+ * Opening: the header, then each row, come in from the screen edge one after
+ * another while the window grows. Folding: the panel fades as the window
+ * closes over it, and the tab fades in once it is a tab again.
+ */
+@keyframes drawer-in { from { opacity: 0; transform: translate(var(--in-x), var(--in-y)); } }
+.drawer-panel > .drawer__head { flex: none; padding: var(--space-3-5) var(--space-3) var(--space-3-5) var(--space-5); }
+.drawer__head-row { display: flex; align-items: center; gap: var(--space-2-5); min-height: 30px; }
+.drawer__dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--color-ok);
+  box-shadow: 0 0 0 3px var(--color-ok-soft);
+}
+.drawer__head--warning .drawer__dot { background: var(--color-warning); box-shadow: 0 0 0 3px var(--color-warning-soft); }
+.drawer__head--critical .drawer__dot { background: var(--color-critical); box-shadow: 0 0 0 3px var(--color-critical-soft); }
+.drawer__head--frozen .drawer__dot { background: var(--color-text-subtle); box-shadow: none; }
+.drawer__headline { font-size: var(--text-sm); color: var(--color-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drawer__actions { margin-left: auto; display: flex; gap: 0; color: var(--color-text-subtle); }
+.drawer__actions .ds-button { color: inherit; }
+@media (hover: hover) { .drawer__actions .ds-button:hover { color: var(--color-text); } }
+.drawer__actions .is-on { color: var(--color-text); background: var(--color-surface); }
+
+.drawer__totals { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin-top: var(--space-3-5); padding-right: var(--space-2); }
+.drawer__total { display: inline-flex; align-items: baseline; gap: var(--space-1-5); }
+.drawer__total-value {
+  font-size: var(--text-3xl);
+  line-height: 1;
+  --rolling-lh: 1;
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+}
+.drawer__total-unit { font-size: var(--text-sm); color: var(--color-text-subtle); }
+.drawer__excluded { font-size: var(--text-sm); color: var(--color-text-subtle); }
+.drawer__excluded::before { content: "·"; margin-right: var(--space-1-5); }
+.drawer__count { margin-left: auto; font-size: var(--text-sm); color: var(--color-text-subtle); }
+
+.drawer__list {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  list-style: none;
+  margin: 0;
+  padding: var(--space-1) var(--space-2) var(--space-2-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  border-top: 1px solid var(--color-divider);
+  padding-top: var(--space-2);
+}
+
+.drawer-row { border-radius: var(--radius-lg); transition: background-color 140ms var(--ease-out); }
+.drawer-row.is-open { background: var(--color-surface); }
+
+.drawer-row__main {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 64px 96px;
+  align-items: center;
+  column-gap: var(--space-3);
+  width: 100%;
+  min-height: 60px;
+  padding: var(--space-2-5) var(--space-3);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+@media (hover: hover) { .drawer-row__main:hover { background: var(--color-surface-hover); } }
+@media (hover: hover) { .drawer-row.is-open > .drawer-row__main:hover { background: var(--color-surface); } }
+.drawer-row__main:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset-inset); }
+
+.drawer-row__name { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
+.drawer-row__title { font-size: var(--text-md); font-weight: var(--weight-medium); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drawer-row__sub { display: flex; align-items: baseline; gap: var(--space-1-5); min-width: 0; font-size: var(--text-xs); color: var(--color-text-subtle); }
+.drawer-row__mode { flex: none; font-weight: var(--weight-medium); color: var(--color-text-muted); }
+.drawer-row__mode.is-stopped { color: var(--color-text); }
+.drawer-row__mode + .drawer-row__alert::before,
+.drawer-row__quiet + .drawer-row__mode::before,
+.drawer-row__quiet + .drawer-row__alert::before { content: "·"; margin-right: var(--space-1-5); color: var(--color-text-subtle); }
+/* How long the strategy has been quiet: it reads first, ahead of mode and alert. */
+.drawer-row__quiet { flex: none; font-weight: var(--weight-medium); color: var(--color-warning); }
+.drawer-row__alert { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drawer-row__spark { display: flex; justify-content: center; opacity: 0.85; }
+.drawer-row__figures { display: flex; flex-direction: column; align-items: stretch; gap: 7px; }
+.drawer-row__pnl { align-self: flex-end; text-align: right; font-size: var(--text-md); font-weight: var(--weight-medium); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; white-space: nowrap; }
+
+/* Drawdown against shutdown: the colour warms towards each limit. */
+.drawer-gauge { position: relative; display: block; width: 100%; height: 3px; border-radius: var(--radius-pill); background: var(--color-surface-raised); }
+.drawer-gauge__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(var(--gauge-share) * 100%);
+  min-width: 3px;
+  border-radius: inherit;
+  background: var(--gauge-ink);
+}
+.drawer-gauge__tick { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--color-text-subtle); box-shadow: 0 0 0 1.5px var(--color-bg); }
+.drawer-row.is-open .drawer-gauge__tick { box-shadow: 0 0 0 1.5px var(--color-surface); }
+
+/* A strategy's details grow to their height and back, so the rows below slide. */
+.drawer-row__more { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 360ms var(--ease-drawer); }
+.drawer-row__more[data-open="true"] { grid-template-rows: 1fr; }
+.drawer-row__more-inner { min-height: 0; overflow: hidden; }
+.drawer-row__more-inner > .drawer-detail { transition: opacity 240ms var(--ease-out); }
+.drawer-row__more[data-open="false"] .drawer-detail { opacity: 0; }
+
+/* The open strategy's own row stays at the top while its details scroll under it. */
+.drawer-row.is-open > .drawer-row__main { position: sticky; top: 0; z-index: 1; background: var(--color-surface); border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+
+/* ---------- a strategy, opened ---------- */
+
+.drawer-detail { padding: var(--space-1) var(--space-3-5) var(--space-3) var(--space-10); display: flex; flex-direction: column; gap: var(--space-4); }
+
+/* Alerts: a quiet card each, marked by the same icon as the rows; acknowledged ones step back. */
+.drawer-detail__alerts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1-5); }
+.drawer-alert {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--space-2-5);
+  padding: var(--space-2) var(--space-1-5) var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+.drawer-alert__icon { align-self: start; margin-top: var(--space-0-5); color: var(--color-warning); }
+.drawer-alert--critical .drawer-alert__icon { color: var(--color-critical); }
+.drawer-alert__text { display: flex; flex-direction: column; gap: 1px; min-width: 0; font-size: var(--text-sm); }
+.drawer-alert__text strong { font-weight: var(--weight-medium); }
+.drawer-alert__text span { font-size: var(--text-xs); color: var(--color-text-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-alert.is-acked { background: transparent; box-shadow: inset 0 0 0 1px var(--color-border); }
+.drawer-alert.is-acked .drawer-alert__icon { color: var(--color-text-subtle); }
+.drawer-alert.is-acked .drawer-alert__text strong { color: var(--color-text-muted); }
+
+/* Figures: three a row, label above, in the interface's own tabular figures. */
+.drawer-detail__stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3) var(--space-4); margin: 0; }
+.drawer-detail__stats div { min-width: 0; }
+.drawer-detail__stats dt { font-size: var(--text-xs); color: var(--color-text-subtle); margin-bottom: var(--space-0-5); }
+.drawer-detail__stats dd { margin: 0; font-size: var(--text-md); font-weight: var(--weight-medium); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.drawer-detail__positions { list-style: none; margin: 0; padding: var(--space-3) 0 0; border-top: 1px solid var(--color-divider); display: flex; flex-direction: column; gap: var(--space-2); }
+.drawer-detail__positions li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); font-size: var(--text-sm); }
+.drawer-detail__position { font-variant-numeric: tabular-nums; font-weight: var(--weight-medium); }
+
+.drawer-detail__foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin: -4px -8px 0 0; font-size: var(--text-xs); color: var(--color-text-subtle); }
+
+@media (prefers-reduced-motion: reduce) {
+  .drawer-panel > *, .drawer-panel .drawer-row, .drawer-tab, .drawer-tab__count { animation: none; }
+  .drawer-row__more, .drawer-row__more-inner > .drawer-detail, .drawer--folding .drawer-panel { transition: none; }
+  .drawer-tab--critical .drawer-tab__dot { animation: none; }
+}
+
+/* Colour is kept for what needs a look: a healthy row's mark recedes to grey. */
+.drawer-row .severity-mark--ok { color: var(--color-text-subtle); opacity: 1; }
+
+/* ---------- in the notch ---------- */
+
+/* The island's ears: the state on the notch's left, the PnL on its right, centred in the menu bar's height. */
+.drawer-tab__ear {
+  position: absolute;
+  top: 50%;
+  translate: 0 -50%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  opacity: calc(var(--n) * 2 - 1);
+  pointer-events: none;
+}
+.drawer-tab__ear--left { left: 16px; }
+.drawer-tab__ear--right { right: 16px; gap: var(--space-3); }
+.drawer-tab__logo { height: 13px; width: auto; aspect-ratio: 276 / 257; color: var(--color-text); }
+.drawer-tab__state { display: inline-flex; align-items: center; gap: var(--space-1-5); }
+.drawer-tab__ear .drawer-tab__dot { width: 7px; height: 7px; }
+.drawer-tab__pnl { font-size: var(--text-sm); font-weight: var(--weight-medium); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; color: var(--color-text); }
+
+/* Open from the notch: hanging from the top of the screen, its content below the notch. */
+.drawer--notch .drawer-panel { width: calc(var(--panel-w) - 16px); background: #000; }
+
+/*
+ * The strip beside the notch, as tall as it: the mark exactly where it sat
+ * on the island (the panel is wider, so it is moved in by the difference),
+ * the actions mirrored on the right.
+ */
+.drawer__notchbar {
+  --ear-pad: calc((var(--panel-w) - var(--island-w)) / 2 + 16px);
+  flex: none;
+  height: var(--notch-h);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 calc(var(--ear-pad) - var(--space-2)) 0 var(--ear-pad);
+}
+.drawer-panel > .drawer__notchbar { animation: none; }
+.drawer__notchbar .drawer__actions { margin-left: 0; }
+.drawer__notchbar .ds-button { height: 28px; width: 28px; }
+.drawer__logo {
+  display: inline-flex;
+  align-items: center;
+  margin: 0 -6px;
+  padding: var(--space-1-5);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+}
+.drawer__logo svg { height: 13px; width: auto; aspect-ratio: 276 / 257; display: block; }
+@media (hover: hover) { .drawer__logo:hover { background: var(--color-surface-hover); } }
+.drawer__logo:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
+/* Below the strip, the header needs less room above it. */
+.drawer--notch .drawer__head { padding-top: var(--space-1-5); }
+
+/* The window is transparent and its shadow follows what is drawn: a tooltip's own shadow would show as a stray outline. */
+html:has(.drawer) .ds-tooltip { box-shadow: none; }

@@ -69,9 +69,19 @@ valuation = baseline + delta_signal
 - **`clock=None`** (default): optional clock Signal forwarded to `TreeEnsemble`.
 - **`output_margin=False`** (default): when `True`, emits raw margin before the
   objective's link function (matching `booster.predict(..., output_margin=True)`).
-- **`iteration_range=None`** (default): when `None` and the model was fit with
-  early stopping (`learner.attributes.best_iteration`), automatically slices to
-  `(0, best_iteration + 1)` to match `model.predict()`.
+- **`iteration_range=None`** (default): if the model stopped early (training
+  ended because validation error stopped improving), keeps only the trees up to
+  its `best_iteration`. This matches `predict()` on a scikit-learn estimator
+  such as `XGBRegressor`. `Booster.predict()` uses every tree instead; to match
+  it, pass `iteration_range=(0, booster.num_boosted_rounds())`. Do this too if
+  you continued training after early stopping, or the new trees may be dropped.
+- **XGBoost versions:** the model must be exported by XGBoost 1.6 or newer.
+  Older exports are rejected because they leave out details needed to reproduce
+  their predictions. For releases newer than the latest one Monte is
+  tested with, conversion works but warns you: compare the Signal with the
+  model's own predictions before using it.
+- **File format:** use JSON, as in `booster.save_model("model.json")`. XGBoost's
+  binary `.ubj` files are not supported.
 - **Supported objectives:** `reg:squarederror`, `reg:absoluteerror`,
   `reg:pseudohubererror`, `reg:quantileerror`, `reg:linear`, `binary:logistic`,
   `reg:logistic`, `binary:logitraw`, `reg:gamma`, `reg:tweedie`,

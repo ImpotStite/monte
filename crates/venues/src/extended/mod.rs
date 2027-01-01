@@ -19,12 +19,15 @@
 //!   `EXTENDED.BTCUSDC`.
 
 mod account;
+mod budget;
 mod live;
 #[cfg(test)]
 mod order_entry_tests;
 mod orders;
+mod requests;
 mod rest;
 pub mod signing;
+mod switch;
 pub mod units;
 
 pub use live::{

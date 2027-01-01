@@ -4,7 +4,7 @@ use crate::{
     PostTradeSink,
 };
 use monte_core::{OrderType, ResponseLifecycleTimestamps, Side, TimeInForce, Timestamp};
-use monte_execution::OrderEvent;
+use monte_execution::{FillLiquidity, OrderEvent};
 use std::{
     collections::{BTreeMap, VecDeque},
     fs::File,
@@ -19,7 +19,7 @@ pub(crate) const ACTIONS_CSV_HEADER: &[&str] = &[
     "packet_publish_ts",
     "packet_receive_ts",
     "decision_ts",
-    "action_enqueue_ts",
+    "worker_receive_ts",
     "send_start_ts",
     "send_done_ts",
     "receipt_poll_start_ts",
@@ -86,6 +86,10 @@ pub(crate) const RESPONSES_CSV_HEADER: &[&str] = &[
     "best_bid_quantity",
     "best_ask_price",
     "best_ask_quantity",
+    "liquidity",
+    "while_canceling",
+    "time_in_force",
+    "post_only",
 ];
 
 #[derive(Clone, Debug)]
@@ -695,10 +699,7 @@ pub(crate) fn write_action_csv_row(
     row.field_option_f64(record.bbo.best_bid_quantity)?;
     row.field_option_f64(record.bbo.best_ask_price)?;
     row.field_option_f64(record.bbo.best_ask_quantity)?;
-    match record.post_only {
-        Some(value) => row.field_bool(value),
-        None => row.empty_field(),
-    }?;
+    write_option_bool(row, record.post_only)?;
     let trigger = record.market_data_trigger.as_deref();
     row.field_option_str(trigger.map(|t| t.exchange.as_str()))?;
     row.field_option_str(trigger.map(|t| t.instrument.as_str()))?;
@@ -718,7 +719,7 @@ fn write_action_lifecycle_timestamps(
     row.field_option_u64(timestamps.packet_publish_ts)?;
     row.field_option_u64(timestamps.packet_receive_ts)?;
     row.field_option_u64(timestamps.decision_ts)?;
-    row.field_option_u64(timestamps.action_enqueue_ts)?;
+    row.field_option_u64(timestamps.worker_receive_ts)?;
     row.field_option_u64(timestamps.send_start_ts)?;
     row.field_option_u64(timestamps.send_done_ts)?;
     row.field_option_u64(timestamps.receipt_poll_start_ts)
@@ -893,7 +894,8 @@ pub(crate) fn write_response_csv_row(
             row.field_option_f64(bbo.as_ref().and_then(|bbo| bbo.best_bid_price))?;
             row.field_option_f64(bbo.as_ref().and_then(|bbo| bbo.best_bid_quantity))?;
             row.field_option_f64(bbo.as_ref().and_then(|bbo| bbo.best_ask_price))?;
-            row.field_option_f64(bbo.as_ref().and_then(|bbo| bbo.best_ask_quantity))
+            row.field_option_f64(bbo.as_ref().and_then(|bbo| bbo.best_ask_quantity))?;
+            write_order_terms(row, action)
         }
         PostTradeResponseRecord::Fill(record) => {
             row.field_u64(record.timestamp)?;
@@ -905,7 +907,10 @@ pub(crate) fn write_response_csv_row(
             row.field_display_escaped(&record.actor_id)?;
             row.field_str(&record.actor_type)?;
             context.write_internal_order_id(row, record.internal_order_id.as_str())?;
-            row.field_option_str(record.group_venue_order_id.as_ref().map(|oid| oid.as_str()))?;
+            // A log from an older build has only the group's.
+            let venue_order_id = record.venue_order_id.as_ref();
+            let venue_order_id = venue_order_id.or(record.group_venue_order_id.as_ref());
+            row.field_option_str(venue_order_id.map(|oid| oid.as_str()))?;
             row.field_str(&record.fill_id)?;
             row.field_option_str(record.transaction_hash.as_deref())?;
             row.field_display_escaped(&record.instrument)?;
@@ -922,7 +927,15 @@ pub(crate) fn write_response_csv_row(
             row.field_option_f64(record.bbo.best_bid_price)?;
             row.field_option_f64(record.bbo.best_bid_quantity)?;
             row.field_option_f64(record.bbo.best_ask_price)?;
-            row.field_option_f64(record.bbo.best_ask_quantity)
+            row.field_option_f64(record.bbo.best_ask_quantity)?;
+            row.field_str(match record.liquidity {
+                FillLiquidity::Passive => "passive",
+                FillLiquidity::Aggressive => "aggressive",
+                FillLiquidity::Unknown => "unknown",
+            })?;
+            write_option_bool(row, record.while_canceling)?;
+            row.field_option_str(record.time_in_force.map(TimeInForce::as_str))?;
+            write_option_bool(row, record.post_only)
         }
     }
 }
@@ -968,7 +981,8 @@ fn write_response_event_csv_row(
         row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_bid_price))?;
         row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_bid_quantity))?;
         row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_ask_price))?;
-        return row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_ask_quantity));
+        row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_ask_quantity))?;
+        return write_order_terms(row, Some(action));
     }
 
     row.field_u64(timestamp)?;
@@ -990,7 +1004,28 @@ fn write_response_event_csv_row(
     row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_bid_price))?;
     row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_bid_quantity))?;
     row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_ask_price))?;
-    row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_ask_quantity))
+    row.field_option_f64(response_bbo.and_then(|bbo| bbo.best_ask_quantity))?;
+    write_order_terms(row, None)
+}
+
+/// The columns from `liquidity` on, for a row that is not a fill: the first
+/// two describe only fills.
+fn write_order_terms(
+    row: &mut CsvRow<'_, impl Write>,
+    action: Option<&ActionRecord>,
+) -> io::Result<()> {
+    row.empty_field()?;
+    row.empty_field()?;
+    let time_in_force = action.and_then(|action| action.time_in_force);
+    row.field_option_str(time_in_force.map(TimeInForce::as_str))?;
+    write_option_bool(row, action.and_then(|action| action.post_only))
+}
+
+fn write_option_bool(row: &mut CsvRow<'_, impl Write>, value: Option<bool>) -> io::Result<()> {
+    match value {
+        Some(value) => row.field_bool(value),
+        None => row.empty_field(),
+    }
 }
 
 fn write_response_event_remaining_quantity(
@@ -1091,6 +1126,10 @@ mod tests {
             ("price", "99.5"),
             ("quantity", "2"),
             ("fee_quote", "0.25"),
+            ("liquidity", ""),
+            ("while_canceling", ""),
+            ("time_in_force", "gtc"),
+            ("post_only", "false"),
         ] {
             let index = RESPONSES_CSV_HEADER.iter().position(|name| *name == column);
             assert_eq!(last[index.unwrap()], value, "{column}");
@@ -1384,7 +1423,7 @@ mod tests {
                 packet_publish_ts: Some(3),
                 packet_receive_ts: Some(4),
                 decision_ts: Some(5),
-                action_enqueue_ts: Some(6),
+                worker_receive_ts: Some(6),
                 send_start_ts: Some(7),
                 send_done_ts: Some(8),
                 receipt_poll_start_ts: Some(9),
@@ -1443,6 +1482,38 @@ mod tests {
                 .ends_with(r#",BINANCE,BINANCE.BTCUSDTP,bbo,"session,one",0,18446744073709551615"#)
         );
         assert!(responses.contains("101,10,11,12,13,14,accepted"));
+    }
+
+    /// A REST or RPC send has a start but no measured end. The empty column
+    /// and JSON null read back as they were written, and the start is kept.
+    #[test]
+    fn a_send_without_a_done_time_round_trips() {
+        let action = ActionRecord {
+            lifecycle_timestamps: ActionLifecycleTimestamps {
+                send_start_ts: Some(7),
+                send_done_ts: None,
+                ..ActionLifecycleTimestamps::default()
+            },
+            ..submit_action()
+        };
+        let line = serde_json::to_string(&PostTradeRecord::Action(action.clone())).unwrap();
+        assert_eq!(
+            serde_json::from_str::<PostTradeRecord>(&line).unwrap(),
+            PostTradeRecord::Action(action.clone())
+        );
+
+        let mut writer = CsvPostTradeWriter::create_in_memory().unwrap();
+        writer
+            .write_record(PostTradeRecord::Action(action))
+            .unwrap();
+        let [actions, ..] = writer.into_strings();
+        let mut lines = actions.lines();
+        let header: Vec<_> = lines.next().unwrap().split(',').collect();
+        let row: Vec<_> = lines.next().unwrap().split(',').collect();
+        assert_eq!(header.len(), row.len());
+        let column = |name| row[header.iter().position(|column| *column == name).unwrap()];
+        assert_eq!(column("send_start_ts"), "7");
+        assert_eq!(column("send_done_ts"), "");
     }
 
     impl CsvPostTradeWriter<Vec<u8>, Vec<u8>> {

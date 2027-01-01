@@ -416,6 +416,7 @@ fn response_cycle(event: OrderEvent) -> StrategyEngineOrderEventCycle {
         order_requests: Default::default(),
         action_records: Vec::new(),
         fill_record: None,
+        filled_while_canceling: false,
     }
 }
 
@@ -1226,7 +1227,8 @@ fn captured_actions_match_eager_engine_and_keep_decision_values() {
         assert_eq!(record.fair_value, 100.0);
         assert_eq!(record.bbo.best_bid_price, Some(99.0));
         assert!(record.lifecycle_timestamps.decision_ts.is_some());
-        assert!(record.lifecycle_timestamps.action_enqueue_ts.is_some());
+        // Only the venue's worker can say when it took the request.
+        assert!(record.lifecycle_timestamps.worker_receive_ts.is_none());
     }
 }
 

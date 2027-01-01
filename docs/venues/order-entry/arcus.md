@@ -1,6 +1,9 @@
 # Arcus Order Entry
 
-Live trading of Arcus perpetual futures over one signed WebSocket, with REST for reading the account and for safety controls.
+Live trading on Arcus, an exchange that matches orders off chain. Monte trades its
+perpetuals on crypto, equities, commodities and indices. Signed orders go out over one
+WebSocket, and order updates and fills come back on it. REST is used to read the account
+and for safety controls. Collateral is USDG.
 
 | | |
 | --- | --- |
@@ -14,7 +17,7 @@ Live trading of Arcus perpetual futures over one signed WebSocket, with REST for
 | **Fees** | Reported per fill (`fills_report_fees: true`; fee config keys refused) |
 | **Position & margin** | Account position in the market. Leverage stays as set on Arcus |
 | **Startup** | Cancels resting orders in its own market. Orders in another market stop startup |
-| **Shutdown** | Cancels each order over REST until all are acknowledged and none is listed (up to 10 s), then reports how each ended, including last-moment fills (up to 5 s) |
+| **Shutdown** | Cancels each order over REST until none is left (up to 10 s). Then reports how each ended, including last-moment fills (up to 5 s) |
 | **Dead-man switch** | Always on: cancels the market's orders after 60 s, postponed every 20 s |
 | **Reconnect & recovery** | Resting orders stay. Order history, fills and the position must agree before trading resumes, within 60 s |
 | **Market data** | [Arcus Market Data](../market-data/arcus.md#simulation) |
@@ -29,7 +32,7 @@ Live trading of Arcus perpetual futures over one signed WebSocket, with REST for
 - **Fills haven't been tested on Arcus itself yet.** See [what was checked live](#implementation-notes).
 :::
 
-Going live: [Running Live Strategies](../../operations/live-strategies.md) · Comparison: [Order Entry](README.md#comparison).
+New to these terms? [Reading a venue page](README.md#reading-a-venue-page) · Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.md) · Comparison: [Order Entry](README.md#comparison).
 
 ## Orders
 
@@ -48,13 +51,13 @@ Going live: [Running Live Strategies](../../operations/live-strategies.md) · Co
 
 | Aspect | Behavior |
 | --- | --- |
-| **Acknowledgement** | Arcus's reply (202) only says the order was passed on. The worker reports `Accepted` when the matching engine's own report arrives |
+| **Acknowledgement** | Arcus's reply (202) only says the order was passed on. The worker reports `Accepted` when the matching engine, which pairs buyers with sellers, sends its own report |
 | **Pre-ack cancels** | Not supported. The strategy holds a cancel until its order is accepted |
 | **Post-only that would cross** | `Rejected` with `PostOnlyWouldCross`, counted by the [submit-reject policy](../../architecture/prod-strategy-architecture.md#submit-rejects) |
 | **IOC** | `Accepted`, then any fills, then `Expired` for the rest |
 | **Order ended by Arcus** | `Expired`, for example when margin runs short or the switch fires |
-| **Cancel-all** | The worker cancels orders one by one. Arcus's docs disagree on the cost of its cancel-all: the rate limit page counts it as 1,000 cancels, the endpoint's page as one |
-| **Price grid** | `tick_size` must be a whole multiple of the market's `tickSize`. Higher prices need coarser steps. A price off its step is refused before sending (`InvalidPrice`) |
+| **Cancel-all** | Not used: the worker cancels orders one by one. Arcus's docs disagree on what its cancel-all costs against the rate limit: 1,000 cancels on the rate limit page, one on the endpoint's page |
+| **Price grid** | `tick_size` must be a whole multiple of the market's `tickSize`, and higher prices need coarser steps. A price off its step is refused before sending (`InvalidPrice`) |
 | **Size limits** | Whole steps of `stepSize`, from `minOrderSize` to `maxOrderSize`, and worth at least `minOrderNotional` ($5). Checked before sending |
 
 **Live and simulated behavior differ** on price steps at high prices and on the v1.23.0 cancel rule. See [Simulation](../market-data/arcus.md#simulation).
@@ -114,9 +117,9 @@ A lost connection can leave three questions open: whether an order arrived, whet
 | --- | --- | --- |
 | **Refused before sending** (price, size, minimum value) | Reject | `InvalidPrice`, `InvalidSize` or `BelowMinimumValue` |
 | **Refused by Arcus** | Reject | `Rejected` or `CancelRejected` with Arcus's reason |
-| **Rate limit** (429) | Reject and back off | Orders and cancels have separate allowances, so running out of one doesn't block the other. An IP limit blocks both, and REST calls. Blocked requests are rejected with `RateLimited` until Arcus's wait is over (at most 60 s at a time), not queued. The wait survives a reconnect. Shutdown cancels go over REST |
+| **Rate limit** (429) | Reject and back off | Requests are rejected with `RateLimited`, not queued, until Arcus's wait is over. See [below](#rate-limits) |
 | **No report on an order or cancel for 5 s** | Recoverable | Reconnects and recovers |
-| **Disconnect, 3 s of silence, or a 5xx reply** | Recoverable | Recovers. A `Transmission` error (502) is a plain reject, since Arcus says it never reached the engine |
+| **Disconnect, 3 s of silence, or a 5xx reply** | Recoverable | Reconnects and recovers. A `Transmission` error (502) is a plain reject, since Arcus says the request never reached the matching engine |
 | **Cancel after Arcus reported the order filled** | Reject | `OrderAlreadyFilled`. The strategy waits for the fill, which can arrive after the report |
 | **Cancel lost with the connection** | Recoverable | `CancelAccepted` if the order is gone, otherwise `CancelRejected` so the strategy can cancel again |
 | **Connection age** | Recoverable | Arcus closes connections after 24 h. The worker reconnects after 12 h once nothing is pending, or after 23 h regardless |
@@ -125,9 +128,24 @@ A lost connection can leave three questions open: whether an order arrived, whet
 | **Fill or order the worker didn't send** | Fatal | Same |
 | **Liquidation, auto-deleveraging or an unknown order status** | Fatal | Same |
 
+### Rate limits
+
+- **Orders and cancels have separate allowances,** so running out of one doesn't block
+  the other.
+- **An IP limit blocks both,** and REST calls.
+- **The wait** is at most 60 s at a time, and survives a reconnect.
+- **Shutdown cancels** go over REST.
+
 ## Timestamps
 
-`send_start_ts` and `send_done_ts` surround the WebSocket write, after signing. `answer_observed_ts` is when the worker received the report, and `venue_ts` is the matching engine's time in microseconds. Refusals that never reached the engine have no `venue_ts`.
+What each column holds on this venue. [Latency Timestamps](../../core-workflow/post-trade-analysis.md#latency-timestamps) explains the
+columns themselves.
+
+| Field | Source |
+| --- | --- |
+| `send_start_ts` / `send_done_ts` | Just before and just after writing the signed message to the WebSocket |
+| `answer_observed_ts` | When the worker had the answer: a refusal, an `orders` or `userFills` report, or a REST read in recovery |
+| `venue_ts` | The matching engine's time in microseconds: a report's `updatedAt` or a fill's `createdAt`. None for a refusal before the matching engine, or a cancel rejected in recovery |
 
 ## Configuration
 
@@ -199,7 +217,7 @@ Most of the first two is the Ed25519 signature. On testnet, 150 post-only orders
 
 | Hop | Order p50 / p99 | Cancel p50 / p99 |
 | --- | --- | --- |
-| `action_enqueue_ts` to `send_start_ts` | 0.13 / 0.17 ms | 0.12 / 0.17 ms |
+| `decision_ts` to `send_start_ts` | 0.13 / 0.17 ms | 0.12 / 0.17 ms |
 | `send_start_ts` to `send_done_ts` | 0.05 / 0.09 ms | 0.05 / 0.08 ms |
 | `send_done_ts` to `answer_observed_ts` | 167 / 170 ms | 168 / 172 ms |
 

@@ -18,7 +18,7 @@ Live-only incremental whole-book level and trade feed for Coinbase spot products
 | **Tardis support** | [Yes](tardis.md) |
 
 ::: warning Watch out
-- **No periodic book images:** Coinbase sends a single full-book snapshot on subscribe and no later images. Consumers joining between recorder restarts build the book from level updates alone (`LEVEL_UPDATES_TO_SEED`), so quiet markets take longer to seed and start with shallower depth.
+- **No periodic book images:** Coinbase sends a single full-book snapshot on subscribe and no later images. Consumers joining after that build the book from level updates alone (`LEVEL_UPDATES_TO_SEED`), so quiet markets take longer to seed and start with shallower depth.
 - **Trades sit on the book until `level2` catches up:** Exchange `matches` trades usually arrive 50–75 ms before `level2` shows them, but `SourceExchange::trades_lead_the_book` is off, so the Engine's best bid or ask can be out of date in between. Older recordings hold Advanced Trade `market_trades`, which mostly arrive after the book. Simulation uses a 100 ms book lead for both.
 - **Maker side on the wire:** Coinbase stamps each trade's `side` as the maker side; the archive keeps it verbatim and replay/live convert it to aggressor side (`coinbase::TRADE_SIDE`).
 - **Live-only:** a stopped recorder leaves a permanent gap that only an independent recording can fill.
@@ -37,7 +37,7 @@ Live-only incremental whole-book level and trade feed for Coinbase spot products
 ### Book
 
 - **Venue channels:** `level2` and `heartbeats` on the Advanced Trade Market Data endpoint (`wss://advanced-trade-ws.coinbase.com`), plus `matches` and `heartbeat` on the Coinbase Exchange WebSocket (`wss://ws-feed.exchange.coinbase.com`).
-- **Subscribe snapshot & incremental updates:** `snapshot` rows replace the full aggregate L2 book; one arrives on subscribe and only then (a recorder restart resubscribes, which brings a new one). The venue guarantees delivery of book updates, and `l2update` rows apply `side`/`price_level`/`new_quantity` updates where `new_quantity` is the new aggregate quantity at that price (`0` removes the level).
+- **Subscribe snapshot & incremental updates:** `snapshot` rows replace the full aggregate L2 book; one arrives on subscribe and only then (a reconnect or recorder restart resubscribes, which brings a new one). The venue guarantees delivery of book updates, and `l2update` rows apply `side`/`price_level`/`new_quantity` updates where `new_quantity` is the new aggregate quantity at that price (`0` removes the level).
 - **One unnamed order per level:** `level2` has no order IDs or per-order quantities, so replay gives each price level one aggregate order, as the live stream does.
 - **Rate:** ~15 book messages/s on ETH and 4 on MON (2026-10-24). Over the 45 minutes the simulation fixtures cover, `COINBASE.MONUSD` had 5,676 book updates and no snapshot.
 - **Engine depth cap:** replay and live strategies retain only levels within `max_book_depth_bps` of the midpoint (200 bps default), so MON books are much shallower than Coinbase sends; see [How Much Book The Engine Keeps](../../concepts/market-data.md#how-much-book-the-engine-keeps).
@@ -64,7 +64,7 @@ Live-only incremental whole-book level and trade feed for Coinbase spot products
 ## Gaps and Validity
 
 - **Seeding:** with no image after the subscribe snapshot, replay and live both build the book from level updates and mark the feed valid after `LEVEL_UPDATES_TO_SEED` updates. On the fixture feeds that takes under a second; a quiet market takes longer and arrives with less depth. See [How each venue seeds](../../architecture/market-data-feeds.md#how-each-venue-seeds).
-- **Disconnects & backfill:** Coinbase is live-only with no backfill (see [Data Backfill](../../operations/data-backfill/README.md)). The recorder exits when the Advanced Trade `level2` connection ends, systemd restarts it, and the restart resubscribes for a new venue snapshot. The Exchange `matches` connection reconnects in place with exponential backoff so a trade-stream drop does not disturb the L2 book.
+- **Disconnects & backfill:** Coinbase is live-only with no backfill (see [Data Backfill](../../operations/data-backfill/README.md)). The two connections recover separately. When the Advanced Trade `level2` connection closes, fails, or is silent for 60 s, the recorder [reconnects in process](../../operations/recorder-setup/README.md#reconnects): it unseeds every book with an empty `Snapshot` and resubscribes for new venue snapshots. The Exchange `matches` connection keeps recording and publishing trades meanwhile. Those trades do not make the feed valid: it stays unseeded, and strategies that require its book hold, until the new book arrives. When the `matches` connection drops, it reconnects with its own exponential backoff and no retry limit, whether or not the book is connected. Trades during that gap are lost.
 - **Feed validity** (unseeded, stale, crossed, gapped) follows the shared rules in [Feed Validity](../../architecture/feed-validity.md).
 
 ## Simulation

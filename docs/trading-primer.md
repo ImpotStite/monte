@@ -178,6 +178,7 @@ Venue feeds  -->  MarketDataEngine  -->  SignalGraph (DAG)  -->  StrategyEngine
 | **Fill** | An executed trade on one of your orders (partial or full). |
 | **Flat / Long / Short** | Zero (`0`), positive (`> 0`), or negative (`< 0`) base position. |
 | **GTC** | Good-Til-Canceled limit order: rests on the book until filled or explicitly canceled. |
+| **Hedge** | A trade that offsets the risk of a position you already hold, such as selling on one venue what you just bought on another. Until it fills, you lose money if the price moves against you. |
 | **IOC** | Immediate-or-Cancel order: executes immediately against resting orders on the book; any unfilled part is canceled. |
 | **Ladder** | A vertical price-level view of an order book (in UIs like LiveViewer), or a multi-level stack of resting orders placed by a Quoter. |
 | **Lookahead** | Future price change (e.g. 2 seconds ahead) recorded during offline sampling as the ML training target. Never available live. |

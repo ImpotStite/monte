@@ -868,9 +868,6 @@ where
         if timed {
             timing.decision_ts = Some(wall_timestamp_ns());
         }
-        if timed && self.wall_clock_lifecycle_timestamps {
-            timing.action_enqueue_ts = Some(wall_timestamp_ns());
-        }
         let sent = match send {
             Send::Batch => self.venue.send_batch(requests),
             Send::Shutdown => self.venue.send_shutdown_cancels(requests),
@@ -1089,8 +1086,8 @@ fn merge_action_lifecycle_timestamps(
     if source.decision_ts.is_some() {
         target.decision_ts = source.decision_ts;
     }
-    if source.action_enqueue_ts.is_some() {
-        target.action_enqueue_ts = source.action_enqueue_ts;
+    if source.worker_receive_ts.is_some() {
+        target.worker_receive_ts = source.worker_receive_ts;
     }
     if source.send_start_ts.is_some() {
         target.send_start_ts = source.send_start_ts;

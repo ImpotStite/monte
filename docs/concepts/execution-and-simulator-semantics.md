@@ -282,7 +282,9 @@ SimulatorConfig(
 )
 ```
 
-The CSV has one row per sample, with times and latencies in nanoseconds:
+The CSV has one row per sample, with times and latencies in nanoseconds. Without
+your own order timestamps, [`feed_replay --latency-csv`](../core-workflow/feed-replay.md#measure-feed-delay)
+estimates one from a recording:
 
 ```text
 leg,departure_ns,latency_ns

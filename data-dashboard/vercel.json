@@ -6,10 +6,6 @@
   "cleanUrls": true,
   "rewrites": [
     {
-      "source": "/coverage",
-      "destination": "/index.html"
-    },
-    {
       "source": "/stats",
       "destination": "/stats.html"
     }

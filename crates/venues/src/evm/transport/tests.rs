@@ -93,6 +93,7 @@ fn pending(after_block: u64, state: SendState) -> Pending {
         max_priority_fee_per_gas: 1,
         gas_limit: 300_000,
         state,
+        answered: None,
     }
 }
 
@@ -126,7 +127,13 @@ fn a_sync_receipt_is_returned_once_polling_reaches_its_block() {
         ("eth_getLogs", json!({"result":[]})),
     ]);
     client.rpc = JsonRpc::new(url, None).unwrap();
+    let polled_from = now_timestamp_ns();
     let receipts = client.poll().unwrap();
+    let answered = client.take_answer_times();
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0].0, hash);
+    // When polling found the receipt.
+    assert!((polled_from..=now_timestamp_ns()).contains(&answered[0].1));
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0].transaction_hash, hash);
     assert!(receipts[0].success);
@@ -138,6 +145,7 @@ fn a_sync_receipt_is_returned_once_polling_reaches_its_block() {
     assert_eq!(timings.len(), 1);
     assert_eq!(timings[0].0, hash);
     assert!(timings[0].1.send_start_ts.is_some());
+    assert_eq!(timings[0].1.send_done_ts, None);
     server.join().unwrap();
 }
 
@@ -159,7 +167,7 @@ fn a_receipt_from_the_send_needs_no_receipt_call() {
         .sent_tx
         .send(Sent {
             hash: hash.clone(),
-            outcome: SendOutcome::Receipt(executed(&hash, 10, "0x0")),
+            outcome: SendOutcome::Receipt(executed(&hash, 10, "0x0"), 1),
             timing: ActionLifecycleTimestamps::default(),
         })
         .unwrap();
@@ -167,6 +175,9 @@ fn a_receipt_from_the_send_needs_no_receipt_call() {
     assert_eq!(receipts.len(), 1);
     assert!(!receipts[0].success);
     assert!(client.pending.is_empty());
+    // Answered when the send returned, not when polling read the block.
+    assert_eq!(client.take_answer_times(), [(hash, 1)]);
+    assert!(client.take_answer_times().is_empty());
     // A reverted transaction still pays for its gas.
     assert_eq!(client.gas_spent().wei(), 300_000 * 100);
     server.join().unwrap();
@@ -199,6 +210,7 @@ fn a_partial_sync_receipt_is_fetched_in_full() {
             hash: hash.clone(),
             outcome: SendOutcome::Receipt(
                 json!({"transactionHash": hash, "blockNumber": "0xa", "blockHash": block_hash(10)}),
+                1,
             ),
             timing: ActionLifecycleTimestamps::default(),
         })
@@ -780,6 +792,7 @@ fn sweep_sends_bypass_latched_fault_and_reseed_nonce() {
             max_priority_fee_per_gas: 1,
             gas_limit: 250_000,
             state: SendState::Unconfirmed,
+            answered: None,
         },
     );
 
@@ -1409,6 +1422,7 @@ fn overlapping_sends_while_head_advances_do_not_starve_polling() {
             max_priority_fee_per_gas: 1,
             gas_limit: 200_000,
             state: SendState::Executed(tx1_receipt),
+            answered: None,
         },
     );
 
@@ -1516,6 +1530,7 @@ fn stale_forked_executed_receipt_at_another_height_is_demoted_and_refetched() {
             max_priority_fee_per_gas: 1,
             gas_limit: 300_000,
             state: SendState::Executed(stale_receipt),
+            answered: None,
         },
     );
     assert!(client.poll().unwrap().is_empty());

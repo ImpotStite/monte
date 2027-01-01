@@ -1,0 +1,27 @@
+.ds-card {
+  --card-bg: var(--color-surface);
+  --card-radius: var(--radius-lg);
+  --card-pad: var(--space-6);
+  background: var(--card-bg);
+  border: 1px solid var(--card-border, var(--color-edge));
+  border-radius: var(--card-radius);
+  box-shadow: var(--shadow-card, none);
+  min-width: 0;
+}
+.ds-card--flush { --card-pad: 0; }
+.ds-card--sunken { --card-bg: var(--color-surface-sunken); }
+
+.ds-card__header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  padding: var(--space-5) var(--space-6);
+  min-height: 68px;
+}
+.ds-card__titles { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; flex-wrap: wrap; }
+.ds-card__title { font-size: var(--text-lg); font-weight: var(--weight-semibold); letter-spacing: -0.01em; }
+.ds-card__subtitle { color: var(--color-text-muted); font-size: var(--text-md); }
+.ds-card__actions { margin-left: auto; display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.ds-card__body { padding: 0 var(--card-pad) var(--card-pad); }
+.ds-card--flush .ds-card__body { padding: 0; }

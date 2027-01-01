@@ -13,8 +13,8 @@
 //!   modifies natively via `POST .../orders/{order_id}/amend`.
 //! - **Timestamps:** times every request via `UntimedRequests` +
 //!   `WorkerOutput::time` (`send_start_ts` immediately before HTTP dispatch,
-//!   after signing; `send_done_ts` on HTTP reply; default timing on local
-//!   refusals or drops).
+//!   after signing; `send_done_ts` stays empty, since the HTTP client returns
+//!   only with the reply; default timing on local refusals or drops).
 //! - **Recovery:** on User WS disconnect or 45 s silence, rejects submits
 //!   while reconnecting, reconnects with backoff, reconciles missed fills and
 //!   open orders via REST, verifies the position matches
@@ -526,9 +526,9 @@ async fn handle_command(
                 .create_order_timed(state.config.category, &params, now_timestamp_ns)
                 .await;
             let event_ts = match timing {
-                Some((send_start_ts, send_done_ts)) => {
-                    untimed.sent(output, [&internal_id], send_start_ts, send_done_ts);
-                    send_done_ts.unwrap_or_else(now_timestamp_ns)
+                Some((send_start_ts, reply_ts)) => {
+                    untimed.sent(output, [&internal_id], send_start_ts, None);
+                    reply_ts.unwrap_or_else(now_timestamp_ns)
                 }
                 None => {
                     untimed.not_sent(output, &internal_id);
@@ -601,9 +601,9 @@ async fn handle_command(
                 .amend_order_timed(state.config.category, &params, now_timestamp_ns)
                 .await;
             let event_ts = match timing {
-                Some((send_start_ts, send_done_ts)) => {
-                    untimed.sent(output, [&child_id], send_start_ts, send_done_ts);
-                    send_done_ts.unwrap_or_else(now_timestamp_ns)
+                Some((send_start_ts, reply_ts)) => {
+                    untimed.sent(output, [&child_id], send_start_ts, None);
+                    reply_ts.unwrap_or_else(now_timestamp_ns)
                 }
                 None => {
                     untimed.not_sent(output, &child_id);
@@ -698,9 +698,9 @@ async fn handle_single_cancel(
         )
         .await;
     let event_ts = match timing {
-        Some((send_start_ts, send_done_ts)) => {
-            untimed.sent(output, [&internal_id], send_start_ts, send_done_ts);
-            send_done_ts.unwrap_or_else(now_timestamp_ns)
+        Some((send_start_ts, reply_ts)) => {
+            untimed.sent(output, [&internal_id], send_start_ts, None);
+            reply_ts.unwrap_or_else(now_timestamp_ns)
         }
         None => {
             untimed.not_sent(output, &internal_id);

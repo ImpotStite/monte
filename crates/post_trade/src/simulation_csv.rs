@@ -13,6 +13,10 @@ use std::{
     path::Path,
 };
 
+/// A batch keeps up to three files open per case, so 1 MiB each, as live
+/// trading uses, would hold hundreds of megabytes.
+const BUFFER_CAPACITY: usize = 64 * 1024;
+
 /// Writes a simulation's actions, responses, and fills to whichever of the
 /// three files it was given.
 ///
@@ -38,7 +42,8 @@ impl SimulationCsvWriter<BufWriter<File>> {
         fills_path: Option<&Path>,
     ) -> io::Result<Self> {
         let create = |path: Option<&Path>, header| {
-            path.map(|path| CsvFile::create(path, header)).transpose()
+            path.map(|path| CsvFile::create_with_capacity(path, header, BUFFER_CAPACITY))
+                .transpose()
         };
         Ok(Self {
             actions_csv: create(actions_path, ACTIONS_CSV_HEADER)?,
@@ -178,10 +183,14 @@ mod tests {
             actor_type: "Quoter".to_owned(),
             internal_order_id: InternalOrderId::from(ORDER_ID),
             group_members: None,
+            venue_order_id: Some("venue-7".into()),
             group_venue_order_id: None,
             fill_id: "fill-1".to_owned(),
             transaction_hash: None,
             liquidity: FillLiquidity::Passive,
+            while_canceling: Some(false),
+            time_in_force: Some(TimeInForce::Gtc),
+            post_only: Some(true),
             instrument: InstrumentId::from("KURU1.MONUSDC"),
             side: Side::Buy,
             price: 99.98,
@@ -211,6 +220,8 @@ mod tests {
         );
         record.internal_order_id = format!("{ORDER_ID}|group-88").into();
         record.group_members = Some(vec![ORDER_ID.into(), "other".into()].into_boxed_slice());
+        // As in a log from before every fill had its order's venue ID.
+        record.venue_order_id = None;
         record.group_venue_order_id = Some("88".into());
         let json = serde_json::to_value(&record).unwrap();
         assert_eq!(json["group_members"][0], ORDER_ID);
@@ -328,7 +339,7 @@ mod tests {
             internal_order_id: Some(id(nonce).into()),
             ..action()
         };
-        let filled = |fill_id: &str, quantity, remaining_quantity| {
+        let filled = |fill_id: &str, quantity, remaining_quantity, liquidity, canceling| {
             let PostTradeResponseRecord::Fill(record) = fill() else {
                 unreachable!()
             };
@@ -337,15 +348,17 @@ mod tests {
                 fill_id: fill_id.to_owned(),
                 quantity,
                 remaining_quantity,
+                liquidity,
+                while_canceling: Some(canceling),
                 ..record
             })
         };
         let timing = ResponseLifecycleTimestamps::default();
 
         write_action(&act(7, ActionType::Submit));
-        write_response(&filled("partial", 400.0, 600.0));
+        write_response(&filled("partial", 400.0, 600.0, FillLiquidity::Passive, false));
         write_action(&act(7, ActionType::Cancel));
-        write_response(&filled("last", 600.0, 0.0));
+        write_response(&filled("last", 600.0, 0.0, FillLiquidity::Aggressive, true));
         write_response(&PostTradeResponseRecord::CancelRejected {
             timestamp: 104,
             prod_strategy_id: 42,
@@ -473,6 +486,14 @@ mod tests {
         assert_eq!(
             columns(&fills, ["fill_id", "remaining_quantity"]),
             pairs(&[("partial", "600"), ("last", "0")])
+        );
+        assert_eq!(
+            columns(&fills, ["venue_order_id", "liquidity"]),
+            pairs(&[("venue-7", "passive"), ("venue-7", "aggressive")])
+        );
+        assert_eq!(
+            columns(&fills, ["while_canceling", "post_only"]),
+            pairs(&[("false", "true"), ("true", "true")])
         );
     }
 }

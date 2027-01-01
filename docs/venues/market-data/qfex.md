@@ -71,7 +71,7 @@ Shared recorder runtime settings, supervision, and spool rules: [Live Recording 
 
 ### Configuration
 
-- **Binary & code:** `qfex_recorder` (`crates/market_data_recorder/src/bin/qfex_recorder.rs`), recorder in `crates/market_data/src/qfex.rs`, market definitions in `crates/venues/src/qfex.rs`, replay in `crates/market_data/src/replay/qfex.rs`.
+- **Binary & code:** `qfex_recorder` (`crates/market_data_recorder/src/bin/recorder.rs`), recorder in `crates/market_data/src/qfex.rs`, market definitions in `crates/venues/src/qfex.rs`, replay in `crates/market_data/src/replay/qfex.rs`.
 - **`production-services.json` recorder entry:**
 
   ```json
@@ -101,7 +101,7 @@ MARKET_DATA_ROOT=/tmp/qfex-md \
 MARKET_DATA_SEGMENT_SPOOL=none \
 MARKET_DATA_RECORDED_INSTRUMENTS=/tmp/qfex-recorded.json \
 RUN_SECONDS=15 \
-cargo run -p monte-market-data-recorder --bin qfex_recorder
+cargo run -p monte-market-data-recorder --bin recorder -- qfex
 ```
 :::
 

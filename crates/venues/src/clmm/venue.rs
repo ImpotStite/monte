@@ -24,7 +24,7 @@ use crate::evm::gas_spent::GasSpent;
 use crate::evm::live::PolledVenue;
 use crate::evm::transport::{ChainTransport, SendWaker};
 use crate::worker::VenueEvent;
-use monte_core::{InstrumentId, InternalOrderId, OrderType, Side, TimeInForce};
+use monte_core::{InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, Timestamp};
 use monte_execution::{
     BatchSendError, CancelOrderRequest, ExecutionError, ExecutionVenue, OrderEvent, RejectReason,
     ReplaceOrderRequest, SubmitOrderRequest, TimedActionLifecycle,
@@ -721,6 +721,10 @@ impl<T: ChainTransport> PolledVenue for ClmmExecutionVenue<T> {
 
     fn take_action_timings(&mut self) -> Vec<TimedActionLifecycle> {
         ClmmExecutionVenue::take_action_timings(self)
+    }
+
+    fn take_answer_times(&mut self) -> Vec<(String, Timestamp)> {
+        self.transport_mut().take_answer_times()
     }
 
     fn has_left_book(&self, id: &InternalOrderId) -> bool {

@@ -13,8 +13,8 @@ use crate::worker::{VenueEvent, wait_for_events};
 use monte_core::{ActorId, InstrumentId, OrderType, Side, TimeInForce, Timestamp};
 use monte_execution::VenueTime;
 use monte_execution::{
-    CancelOrderRequest, ExecutionVenue, FillLiquidity, OrderEvent, RejectKind, RejectReason,
-    ReplaceOrderRequest, SubmitOrderRequest,
+    CancelOrderRequest, ExecutionVenue, FillLiquidity, FundingPayment, OrderEvent, RejectKind,
+    RejectReason, ReplaceOrderRequest, SubmitOrderRequest,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -2822,6 +2822,7 @@ struct MockSocket {
     /// How many cancels to come it refuses, as the exchange refuses an action.
     refused_cancels: Arc<AtomicUsize>,
     hold_replies: tokio::sync::watch::Sender<Hold>,
+    before_subscribe_reply: Arc<Mutex<HashMap<String, Value>>>,
 }
 
 impl MockSocket {
@@ -2843,6 +2844,8 @@ impl MockSocket {
         let refused_cancels = Arc::new(AtomicUsize::new(0));
         let refusals = refused_cancels.clone();
         let (hold_replies, held) = tokio::sync::watch::channel(Hold::None);
+        let before_subscribe_reply = Arc::new(Mutex::new(HashMap::new()));
+        let early = before_subscribe_reply.clone();
         thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -2860,6 +2863,7 @@ impl MockSocket {
                         refusals.clone(),
                         held.clone(),
                         cancel_error,
+                        early.clone(),
                     ));
                 }
             });
@@ -2870,7 +2874,15 @@ impl MockSocket {
             connections,
             refused_cancels,
             hold_replies,
+            before_subscribe_reply,
         }
+    }
+
+    fn send_before_subscription_reply(&self, kind: &str, message: Value) {
+        self.before_subscribe_reply
+            .lock()
+            .unwrap()
+            .insert(kind.to_owned(), message);
     }
 
     /// Hold automatic replies after recording each request, until [`Self::release_replies`].
@@ -2932,6 +2944,7 @@ async fn serve(
     refused_cancels: Arc<AtomicUsize>,
     mut held: tokio::sync::watch::Receiver<Hold>,
     cancel_error: Option<&'static str>,
+    before_subscribe_reply: Arc<Mutex<HashMap<String, Value>>>,
 ) {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
@@ -2973,6 +2986,15 @@ async fn serve(
                     }
                     _ => None,
                 };
+                let early = if request["method"] == "subscribe" {
+                    let kind = request["subscription"]["type"].as_str().unwrap_or_default();
+                    before_subscribe_reply.lock().unwrap().remove(kind)
+                } else {
+                    None
+                };
+                if let Some(early) = early {
+                    socket.send(Message::Text(early.to_string().into())).await.unwrap();
+                }
                 let hold = held.borrow().clone();
                 if let Hold::CancelAfterUpdate(update) = &hold
                     && request["subscription"]["type"] == "userFills"
@@ -7290,4 +7312,259 @@ fn repeated_terminal_reports_cannot_lower_the_execution_total() {
             .is_err()
     );
     assert!(orders.has_open_orders());
+}
+
+// --- Live funding ---
+
+fn funding_row(time: u64, coin: &str, usdc: &str) -> Value {
+    json!({"time": time, "coin": coin, "usdc": usdc, "szi": "1", "fundingRate": "0"})
+}
+
+fn user_fundings(is_snapshot: bool, rows: Vec<Value>) -> Value {
+    let mut message = json!({"channel": "userFundings",
+        "data": {"user": ACCOUNT, "fundings": rows}});
+    // The venue leaves it out of hourly payments.
+    if is_snapshot {
+        message["data"]["isSnapshot"] = json!(true);
+    }
+    message
+}
+
+fn funding_payment(quote: f64, time_ms: u64) -> FundingPayment {
+    FundingPayment {
+        instrument: instrument(),
+        quote,
+        timestamp: time_ms * 1_000_000,
+    }
+}
+
+fn wait_for_funding(venue: &mut impl ExecutionVenue, count: usize) -> Vec<FundingPayment> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut payments = Vec::new();
+    while payments.len() < count && Instant::now() < deadline {
+        payments.extend(venue.poll_funding());
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(payments.len(), count, "got {payments:?}");
+    payments
+}
+
+fn assert_no_funding(venue: &mut impl ExecutionVenue) {
+    thread::sleep(Duration::from_millis(50));
+    assert!(venue.poll_funding().is_empty());
+}
+
+fn expect_subscriptions(socket: &MockSocket, funding: bool) {
+    let mut kinds = vec!["orderUpdates", "userFills"];
+    if funding {
+        kinds.push("userFundings");
+    }
+    for kind in kinds {
+        assert_eq!(socket.expect(kind)["subscription"]["user"], ACCOUNT);
+    }
+}
+
+fn live_funding() -> (MockSocket, MockApi, crate::worker::WorkerVenue) {
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    let venue = spawn(live_config(&socket, &api), Duration::from_secs(2)).unwrap();
+    expect_subscriptions(&socket, true);
+    // API must stay alive while the venue runs.
+    (socket, api, venue)
+}
+
+#[test]
+fn new_funding_payments_are_reported_once_with_their_sign() {
+    let (socket, _api, mut venue) = live_funding();
+    socket.send(user_fundings(true, vec![]));
+    socket.send(user_fundings(
+        false,
+        vec![
+            funding_row(1_000, "BTC", "-0.25"),
+            funding_row(2_000, "BTC", "0.5"),
+            funding_row(2_000, "BTC", "0.5"),
+        ],
+    ));
+    assert_eq!(
+        wait_for_funding(&mut venue, 2),
+        vec![funding_payment(-0.25, 1_000), funding_payment(0.5, 2_000)]
+    );
+    assert_no_funding(&mut venue);
+}
+
+fn check_first_funding_snapshot_is_history(before_reply: bool) {
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    if before_reply {
+        socket.send_before_subscription_reply(
+            "userFundings",
+            user_fundings(true, vec![funding_row(1_000, "BTC", "9")]),
+        );
+    }
+    let mut venue = spawn(live_config(&socket, &api), Duration::from_secs(2)).unwrap();
+    expect_subscriptions(&socket, true);
+    if before_reply {
+        assert_no_funding(&mut venue);
+        socket.close();
+        assert_eq!(
+            socket.expect("userFundings")["subscription"]["user"],
+            ACCOUNT
+        );
+        socket.send(user_fundings(
+            true,
+            vec![
+                funding_row(1_000, "BTC", "9"),
+                funding_row(2_000, "BTC", "0.5"),
+            ],
+        ));
+    } else {
+        socket.send(user_fundings(true, vec![funding_row(1_000, "BTC", "9")]));
+        assert_no_funding(&mut venue);
+        socket.send(user_fundings(false, vec![funding_row(2_000, "BTC", "0.5")]));
+    }
+    assert_eq!(
+        wait_for_funding(&mut venue, 1),
+        vec![funding_payment(0.5, 2_000)]
+    );
+    assert_no_funding(&mut venue);
+}
+
+#[test]
+fn first_funding_snapshot_is_history_before_and_after_subscription_reply() {
+    check_first_funding_snapshot_is_history(true);
+    check_first_funding_snapshot_is_history(false);
+}
+
+#[test]
+fn other_coins_are_not_reported_as_funding() {
+    let (socket, _api, mut venue) = live_funding();
+    socket.send(user_fundings(
+        true,
+        vec![
+            funding_row(1_000, "BTC", "9"),
+            funding_row(1_500, "ETH", "8"),
+        ],
+    ));
+    assert_no_funding(&mut venue);
+    socket.send(user_fundings(
+        false,
+        vec![
+            funding_row(2_000, "ETH", "-1"),
+            funding_row(3_000, "BTC", "0.5"),
+        ],
+    ));
+    assert_eq!(
+        wait_for_funding(&mut venue, 1),
+        vec![funding_payment(0.5, 3_000)]
+    );
+    assert_no_funding(&mut venue);
+}
+
+#[test]
+fn malformed_funding_is_skipped_without_stopping_the_session() {
+    let (socket, _api, mut venue) = live_funding();
+    socket.send(user_fundings(true, vec![]));
+    socket.send(user_fundings(
+        false,
+        vec![
+            funding_row(1_000, "BTC", "not-a-number"),
+            json!({"time": "bad", "coin": "BTC", "usdc": "1"}),
+            json!({"coin": "BTC", "usdc": "1"}),
+            json!({"time": 1_500, "usdc": "1"}),
+        ],
+    ));
+    assert_no_funding(&mut venue);
+    venue.check_health().unwrap();
+    partially_fill_order(&mut venue, &socket);
+    socket.send(user_fundings(
+        false,
+        vec![funding_row(2_000, "BTC", "-0.25")],
+    ));
+    assert_eq!(
+        wait_for_funding(&mut venue, 1),
+        vec![funding_payment(-0.25, 2_000)]
+    );
+    assert_no_funding(&mut venue);
+}
+
+#[test]
+fn a_funding_payment_missed_while_disconnected_is_counted_once_after_reconnect() {
+    let (socket, _api, mut venue) = live_funding();
+    socket.send(user_fundings(true, vec![funding_row(1_000, "BTC", "9")]));
+    socket.send(user_fundings(false, vec![funding_row(2_000, "BTC", "0.5")]));
+    assert_eq!(
+        wait_for_funding(&mut venue, 1),
+        vec![funding_payment(0.5, 2_000)]
+    );
+    assert_no_funding(&mut venue);
+
+    socket.close();
+    assert_eq!(
+        socket.expect("userFundings")["subscription"]["user"],
+        ACCOUNT
+    );
+    socket.send(user_fundings(
+        true,
+        vec![
+            funding_row(1_000, "BTC", "9"),
+            funding_row(2_000, "BTC", "0.5"),
+            funding_row(3_000, "BTC", "-0.25"),
+        ],
+    ));
+    assert_eq!(
+        wait_for_funding(&mut venue, 1),
+        vec![funding_payment(-0.25, 3_000)]
+    );
+    assert_no_funding(&mut venue);
+}
+
+#[test]
+fn a_payment_missed_before_the_first_funding_snapshot_is_counted() {
+    let (socket, _api, mut venue) = live_funding();
+    // The connection drops before the first snapshot arrives.
+    socket.close();
+    assert_eq!(
+        socket.expect("userFundings")["subscription"]["user"],
+        ACCOUNT
+    );
+    let missed = crate::worker::now_timestamp_ns() / 1_000_000;
+    let snapshot = user_fundings(
+        true,
+        vec![
+            funding_row(1_000, "BTC", "9"),
+            funding_row(missed, "BTC", "0.5"),
+        ],
+    );
+    socket.send(snapshot.clone());
+    socket.send(snapshot);
+    assert_eq!(
+        wait_for_funding(&mut venue, 1),
+        vec![funding_payment(0.5, missed)]
+    );
+    assert_no_funding(&mut venue);
+}
+
+#[test]
+fn hip4_outcome_does_not_subscribe_to_funding() {
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    api.reply("outcomeMeta", hip4_outcome_meta());
+    api.reply("allMids", json!({"BTC": "60000.0"}));
+    api.reply("openOrders", json!([]));
+    api.reply(
+        "spotClearinghouseState",
+        json!({"balances": [
+            {"coin": "USDC", "total": "1000"},
+            {"coin": "+713380", "total": "10"}
+        ]}),
+    );
+    let _venue = spawn(hip4_live_config(&socket, &api), Duration::from_secs(1)).unwrap();
+    for kind in ["orderUpdates", "userFills"] {
+        assert_eq!(socket.expect(kind)["subscription"]["user"], ACCOUNT);
+    }
+    assert!(
+        socket
+            .try_expect("userFundings", Duration::from_millis(100))
+            .is_none()
+    );
 }

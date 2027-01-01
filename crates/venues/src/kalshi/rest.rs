@@ -392,7 +392,8 @@ impl KalshiRestClient {
     }
 
     /// Submit a new order (`POST /portfolio/events/orders` or `POST /margin/orders`),
-    /// returning send timestamps captured strictly after signing.
+    /// returning when the send started, strictly after signing, and when the
+    /// reply came (`None` on a transport error).
     pub async fn create_order_timed(
         &self,
         category: KalshiCategory,
@@ -449,12 +450,12 @@ impl KalshiRestClient {
             Ok(r) => r,
             Err(e) => return (Some((start_ts, None)), Err(transport_err(e))),
         };
-        let done_ts = now_ns();
-        (Some((start_ts, Some(done_ts))), parse_json_response(resp).await)
+        let reply_ts = now_ns();
+        (Some((start_ts, Some(reply_ts))), parse_json_response(resp).await)
     }
 
-    /// Cancel an existing order by `order_id`, returning send timestamps
-    /// captured strictly after signing.
+    /// Cancel an existing order by `order_id`, returning its times as
+    /// [`Self::create_order_timed`] does.
     pub async fn cancel_order_timed(
         &self,
         category: KalshiCategory,
@@ -486,8 +487,8 @@ impl KalshiRestClient {
             Ok(r) => r,
             Err(e) => return (Some((start_ts, None)), Err(transport_err(e))),
         };
-        let done_ts = now_ns();
-        (Some((start_ts, Some(done_ts))), parse_json_response(resp).await)
+        let reply_ts = now_ns();
+        (Some((start_ts, Some(reply_ts))), parse_json_response(resp).await)
     }
 
     /// Cancel an existing order by `order_id` (used for startup/shutdown sweeps).
@@ -506,7 +507,7 @@ impl KalshiRestClient {
     }
 
     /// Amend an existing order in place (`POST .../orders/{order_id}/amend`),
-    /// returning send timestamps captured strictly after signing.
+    /// returning its times as [`Self::create_order_timed`] does.
     pub async fn amend_order_timed(
         &self,
         category: KalshiCategory,
@@ -548,8 +549,8 @@ impl KalshiRestClient {
             Ok(r) => r,
             Err(e) => return (Some((start_ts, None)), Err(transport_err(e))),
         };
-        let done_ts = now_ns();
-        (Some((start_ts, Some(done_ts))), parse_json_response(resp).await)
+        let reply_ts = now_ns();
+        (Some((start_ts, Some(reply_ts))), parse_json_response(resp).await)
     }
 
     /// List all resting orders (paginated). When `ticker` is `None`, returns

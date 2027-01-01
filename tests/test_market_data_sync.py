@@ -1154,6 +1154,38 @@ class MarketDataSyncTests(unittest.TestCase):
                 "hetzner:team-bucket/fal/catalog/v1/KURU/MONUSDC/default/2026-06-20/manifest.json",
             )
 
+    def test_fetch_partition_cli_fails_when_copy_writes_no_manifest(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            partition = "COINBASE/MONUSD/default/2026-06-20"
+            remote = "offline:bucket"
+            remote_manifest = ObjectStore.for_colo(remote, "fal").catalog_path(partition)
+            catalog = root / "catalog"
+            output = io.StringIO()
+            errors = io.StringIO()
+
+            with (
+                patch(
+                    "monte.market_data.sync._run_checked",
+                    return_value=subprocess.CompletedProcess([], 0),
+                ) as copy,
+                contextlib.redirect_stdout(output),
+                contextlib.redirect_stderr(errors),
+            ):
+                rc = main([
+                    "fetch-partition", "--remote", remote, "--colo", "fal",
+                    "--market-data-root", str(root / "market_data"), "--catalog-root", str(catalog),
+                    "--partition", partition, "--execute",
+                ])
+
+            self.assertNotEqual(rc, 0, output.getvalue())
+            self.assertEqual(output.getvalue(), "")
+            self.assertIn("missing manifest", errors.getvalue())
+            self.assertIn(remote_manifest, errors.getvalue())
+            copy.assert_called_once_with([
+                "rclone", "copyto", remote_manifest, str(catalog / partition / "manifest.json"),
+            ])
+
     def test_fetch_partition_cli_fetches_the_segments_of_the_manifest_it_downloads(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

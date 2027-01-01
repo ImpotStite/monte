@@ -36,6 +36,7 @@ INSTRUMENT_KEYED_FIELDS = frozenset(
         "min_order_notionals",
         "fees_bps",
         "gas",
+        "earned_per_quote_by_instrument",
         "holder_rewards",
         "starting_positions",
         "feed_settings",

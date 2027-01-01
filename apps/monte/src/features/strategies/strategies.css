@@ -1,0 +1,33 @@
+.telemetry { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-md); }
+.telemetry--online { color: var(--color-text); }
+.telemetry--stale { color: var(--color-warning); }
+.telemetry--offline { color: var(--color-critical); }
+.telemetry--unknown { color: var(--color-text-muted); }
+
+.strategy-title { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.strategy-title__text { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
+/* A name is one word: it is cut with an ellipsis, never broken onto a second line. */
+.strategy-title__name, .strategy-title__markets { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.strategy-title__name { font-weight: var(--weight-medium); font-size: var(--text-md); color: var(--color-text); }
+.strategy-title__markets { color: var(--color-text-muted); font-size: var(--text-sm); }
+.strategy-title__note--critical { color: var(--color-critical); }
+.strategy-title__note--warning { color: var(--color-warning); }
+
+/* Its own block, so the line sits on the cell's right edge like the figures. */
+.trend-cell { display: inline-flex; vertical-align: middle; }
+.meter-cell { display: inline-flex; align-items: center; gap: var(--space-3); min-width: 140px; width: 100%; }
+.meter-cell .ds-meter { flex: 1; }
+.meter-cell__text { min-width: 6ch; text-align: right; font-variant-numeric: tabular-nums; }
+
+.pnl-cell { font-weight: var(--weight-medium); }
+.mode-state { display: inline-flex; align-items: center; gap: var(--space-2); }
+a.strategy-title__name { color: inherit; text-decoration: none; }
+@media (hover: hover) { a.strategy-title__name:hover { text-decoration: underline; text-underline-offset: 2px; } }
+a.strategy-title__name:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); border-radius: var(--radius-2xs); }
+.position-list { display: inline-flex; flex-direction: column; align-items: flex-end; white-space: nowrap; font-variant-numeric: tabular-nums; line-height: 1.3; }
+
+.severity-mark { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; }
+.severity-mark--critical { color: var(--color-critical); }
+.severity-mark--warning { color: var(--color-warning); }
+/* Healthy is the expected state: it is marked, in grey, so colour is left for what needs a look. */
+.severity-mark--ok { color: var(--color-text-subtle); }

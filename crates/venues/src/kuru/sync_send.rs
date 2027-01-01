@@ -38,6 +38,7 @@ pub(super) fn spawn(
         .spawn(move || {
             // Ends on Shutdown or when the client is dropped.
             while let Ok(KuruAsyncSendCommand::Send(request)) = command_rx.recv() {
+                let received = now_timestamp_ns();
                 let nonce = match sender.next_nonce(|| client.fetch_pending_nonce()) {
                     Ok(nonce) => nonce,
                     Err(error) => {
@@ -64,6 +65,10 @@ pub(super) fn spawn(
                 // Failing to start a send must not kill the signer: it would take
                 // graceful-shutdown cancels down with every later send.
                 if let Err(error) = sender.send(signed, label, move |outcome, timing| {
+                    let timing = ActionLifecycleTimestamps {
+                        worker_receive_ts: Some(received),
+                        ..timing
+                    };
                     handler.finish(hash, gas_limit, sent_nonce, *request, outcome, timing)
                 }) {
                     let _ = outcomes.fatal_tx.send(error.into());
@@ -97,7 +102,7 @@ impl KuruSendOutcomes {
         action_timing: ActionLifecycleTimestamps,
     ) {
         match outcome {
-            SendOutcome::Receipt(receipt) => {
+            SendOutcome::Receipt(receipt, answered) => {
                 self.gas_spent
                     .charge(gas_limit, receipt.effective_gas_price.as_deref());
                 for internal_order_id in request.pending.internal_order_ids() {
@@ -105,10 +110,7 @@ impl KuruSendOutcomes {
                         .action_timing_tx
                         .send(TimedActionLifecycle::new(internal_order_id, action_timing));
                 }
-                let (submit_start, submit_done) = (
-                    action_timing.send_start_ts.unwrap_or_default(),
-                    action_timing.send_done_ts.unwrap_or_default(),
-                );
+                let submit_start = action_timing.send_start_ts.unwrap_or_default();
                 // The node puts the block's time on each log; a receipt
                 // without logs, or a node that leaves it out, has none.
                 let block_number = receipt
@@ -117,9 +119,9 @@ impl KuruSendOutcomes {
                     .and_then(|hex| parse_hex_u64(hex).ok());
                 let block_ts = receipt.log_block_timestamp_ns().ok().flatten();
                 let receipt =
-                    receipt.into_kuru_receipt(submit_start, submit_done, block_number, block_ts);
+                    receipt.into_kuru_receipt(submit_start, answered, block_number, block_ts);
                 let timing = ResponseLifecycleTimestamps {
-                    answer_observed_ts: Some(submit_done),
+                    answer_observed_ts: Some(answered),
                     venue_ts: block_ts,
                     ..ResponseLifecycleTimestamps::default()
                 };
@@ -313,9 +315,19 @@ mod tests {
         // The receipt has no book log, so the order was already gone; how
         // receipts map to events is `v2`'s, tested there.
         assert!(matches!(event.event, KuruOrderEvent::CancelRejected { .. }));
-        assert!(event.timing.answer_observed_ts.is_some());
         assert_eq!(event.timing.venue_ts, None);
-        assert_eq!(client.poll_action_lifecycle_timestamps().len(), 1);
+        let actions = client.poll_action_lifecycle_timestamps();
+        assert_eq!(actions.len(), 1);
+        // The call returns only with the receipt, which times the answer and
+        // its event but not the end of the write.
+        let sent = actions[0].timing;
+        assert_eq!(sent.send_done_ts, None);
+        let answered = event.timing.answer_observed_ts.unwrap();
+        assert!(sent.send_start_ts.unwrap() <= answered && answered <= now_timestamp_ns());
+        assert!(matches!(
+            event.event,
+            KuruOrderEvent::CancelRejected { timestamp, .. } if timestamp == answered
+        ));
         assert_eq!(client.gas_spent().wei(), u128::from(cancel_gas()) * 100);
         server.join().unwrap();
     }

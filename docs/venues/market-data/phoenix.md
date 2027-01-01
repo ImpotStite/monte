@@ -127,7 +127,7 @@ MARKET_DATA_ROOT=/data/market_data/fal \
 MARKET_DATA_SEGMENT_SPOOL=none \
 MARKET_DATA_RECORDED_INSTRUMENTS=/path/to/phoenix_instruments.json \
 RUN_SECONDS=60 \
-cargo run -p monte-market-data-recorder --bin phoenix_recorder
+cargo run -p monte-market-data-recorder --bin recorder -- phoenix
 ```
 
 ## Recording and Development

@@ -339,6 +339,19 @@ impl fmt::Display for ConnectionLost {
 
 impl std::error::Error for ConnectionLost {}
 
+/// A connection given up because the venue's message rate limit is used up, or
+/// would be by connecting. A new one waits [`RATE_LIMIT_DELAY`] first.
+#[derive(Debug)]
+pub(crate) struct RateLimited(pub(crate) String);
+
+impl fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RateLimited {}
+
 /// [`anyhow::bail!`] with a [`ConnectionLost`].
 macro_rules! bail_lost {
     ($($message:tt)*) => {
@@ -401,14 +414,16 @@ const DEFAULT_RECONNECT_LIMIT: u32 = 10;
 /// The wait before each reconnect in a row, the last repeating (a 25th of it
 /// in tests).
 const RECONNECT_DELAYS_MS: [u64; 6] = [250, 500, 1_000, 2_000, 5_000, 10_000];
+/// The least wait after [`RateLimited`]: limits count messages by the minute.
+const RATE_LIMIT_DELAY: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 60_000 });
 /// A connection that still carried market data this long after it opened was
 /// healthy: losing it starts the delays over.
 pub(crate) const HEALTHY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 /// Longest a reconnect may take to connect and subscribe.
-const RECONNECT_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
+pub(crate) const RECONNECT_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
 
-/// Whether a new connection may recover from `error`: a [`ConnectionLost`],
-/// or a websocket error unless the request is at fault (a bad URL, or a
+/// Whether a new connection may recover from `error`: a [`ConnectionLost`], a
+/// [`RateLimited`], or a websocket error unless the request is at fault (a bad URL, or a
 /// handshake refused with a 4xx status other than 408 or 429).
 fn is_lost(error: &anyhow::Error) -> bool {
     error
@@ -420,7 +435,7 @@ fn is_lost(error: &anyhow::Error) -> bool {
                 !status.is_client_error() || matches!(status.as_u16(), 408 | 429)
             }
             Some(_) => true,
-            None => cause.is::<ConnectionLost>(),
+            None => cause.is::<ConnectionLost>() || cause.is::<RateLimited>(),
         })
 }
 
@@ -462,7 +477,22 @@ impl ConnectionHealth {
 
     /// Note a frame the recorder just handled.
     pub(crate) fn note(&mut self, handled: Handled) {
-        self.healthy |= handled == Handled::MarketData && self.opened.elapsed() >= HEALTHY_AFTER;
+        self.note_lane(handled, &mut true, true);
+    }
+
+    /// Note a frame the recorder just handled on one of two connections it
+    /// loses together, which are healthy only once each is: `lane_healthy` is
+    /// this one's own health, `other_healthy` the other's (`true` if none).
+    pub(crate) fn note_lane(
+        &mut self,
+        handled: Handled,
+        lane_healthy: &mut bool,
+        other_healthy: bool,
+    ) {
+        if handled == Handled::MarketData && self.opened.elapsed() >= HEALTHY_AFTER {
+            *lane_healthy = true;
+            self.healthy |= other_healthy;
+        }
     }
 }
 
@@ -499,7 +529,10 @@ impl Reconnects {
         }
         let step = (self.in_a_row as usize).min(RECONNECT_DELAYS_MS.len() - 1);
         let delay_ms = RECONNECT_DELAYS_MS[step];
-        let delay = Duration::from_millis(if cfg!(test) { delay_ms / 25 } else { delay_ms });
+        let mut delay = Duration::from_millis(if cfg!(test) { delay_ms / 25 } else { delay_ms });
+        if error.chain().any(|cause| cause.is::<RateLimited>()) {
+            delay = delay.max(RATE_LIMIT_DELAY);
+        }
         self.in_a_row += 1;
         let in_a_row = self.in_a_row;
         eprintln!("{error:#}; reconnecting in {delay:?} ({in_a_row}/{limit})");
@@ -526,25 +559,44 @@ pub(crate) async fn record_connections<A, S, C, Connect, Record, Forget>(
     run_seconds: Option<Duration>,
     app: &mut A,
     state: S,
-    steps: (Connect, Record, Forget),
+    (mut connect, record, forget_books): (Connect, Record, Forget),
 ) -> anyhow::Result<()>
 where
     Connect: AsyncFnMut(&mut A) -> anyhow::Result<C>,
     Record: AsyncFnMut(&mut A, C, &mut S, Session<'_>) -> anyhow::Result<()>,
     Forget: FnMut(&mut A) -> anyhow::Result<Vec<WriterQueue>>,
 {
-    record_connections_with_policy(run_seconds, app, state, steps, true).await
+    let connect = async |app: &mut A, _: &mut S, delay: Option<Duration>| match delay {
+        None => connect(app).await,
+        Some(delay) => reconnect_after(delay, connect(app)).await,
+    };
+    record_connections_with(run_seconds, app, state, (connect, record, forget_books)).await
 }
 
-pub(crate) async fn record_connections_with_policy<A, S, C, Connect, Record, Forget>(
+/// Wait `delay`, then `connect`, which is lost if it takes [`RECONNECT_TIMEOUT`].
+pub(crate) async fn reconnect_after<C>(
+    delay: Duration,
+    connect: impl Future<Output = anyhow::Result<C>>,
+) -> anyhow::Result<C> {
+    tokio::time::sleep(delay).await;
+    match tokio::time::timeout(RECONNECT_TIMEOUT, connect).await {
+        Ok(connected) => connected,
+        Err(_) => bail_lost!("no connection in {RECONNECT_TIMEOUT:?}"),
+    }
+}
+
+/// [`record_connections`] for a recorder with other work to do while its
+/// connection is replaced. `connect` also gets the state, and the wait before a
+/// reconnect (`None` for the first connect), which it must pass to
+/// [`reconnect_after`]. A stop drops it at any await.
+pub(crate) async fn record_connections_with<A, S, C, Connect, Record, Forget>(
     run_seconds: Option<Duration>,
     app: &mut A,
     mut state: S,
     (mut connect, mut record, mut forget_books): (Connect, Record, Forget),
-    reconnect: bool,
 ) -> anyhow::Result<()>
 where
-    Connect: AsyncFnMut(&mut A) -> anyhow::Result<C>,
+    Connect: AsyncFnMut(&mut A, &mut S, Option<Duration>) -> anyhow::Result<C>,
     Record: AsyncFnMut(&mut A, C, &mut S, Session<'_>) -> anyhow::Result<()>,
     Forget: FnMut(&mut A) -> anyhow::Result<Vec<WriterQueue>>,
 {
@@ -556,7 +608,7 @@ where
         biased;
         () = shutdown.recv() => return Ok(()),
         () = tokio::time::sleep_until(stop_at.unwrap_or_else(Instant::now)), if stop_at.is_some() => return Ok(()),
-        connection = connect(app) => connection?,
+        connection = connect(app, &mut state, None) => connection?,
     };
     loop {
         let mut health = ConnectionHealth::new();
@@ -566,7 +618,7 @@ where
         };
         // Even the last allowed connection may have seeded fresh books.
         // A zero limit preserves the legacy exit without a marker.
-        if !reconnect || reconnects.limit == 0 || !is_lost(&error) {
+        if reconnects.limit == 0 || !is_lost(&error) {
             return Err(error);
         }
         let writers = forget_books(app)?;
@@ -585,20 +637,15 @@ where
         };
         tokio::pin!(rotation);
         connection = loop {
-            let attempt = async {
-                tokio::time::sleep(delay).await;
-                tokio::time::timeout(RECONNECT_TIMEOUT, connect(app)).await
-            };
             // A stop ends the wait, or the attempt, at once.
             let error = tokio::select! {
                 biased;
                 () = shutdown.recv() => return Ok(()),
                 () = tokio::time::sleep_until(stop_at.unwrap_or_else(Instant::now)), if stop_at.is_some() => return Ok(()),
                 result = &mut rotation => return result,
-                attempt = attempt => match attempt {
-                    Ok(Ok(connection)) => break connection,
-                    Ok(Err(error)) => error,
-                    Err(_) => ConnectionLost(format!("no connection in {RECONNECT_TIMEOUT:?}")).into(),
+                attempt = connect(app, &mut state, Some(delay)) => match attempt {
+                    Ok(connection) => break connection,
+                    Err(error) => error,
                 },
             };
             delay = reconnects.next_delay(error, false)?;
@@ -897,6 +944,18 @@ mod tests {
             let (result, counts) = drive(Some(Duration::from_millis(200)), connects).await;
             assert!(result.is_ok() && counts == counted, "{result:?} {counts:?}");
         }
+    }
+
+    /// A rate limit frees up by the minute, so quick retries would only use it up.
+    #[test]
+    fn a_rate_limited_reconnect_waits_longer() {
+        let mut reconnects = Reconnects { limit: 2, in_a_row: 0 };
+        let limited = || anyhow::Error::new(RateLimited("too many messages".into()));
+        assert_eq!(reconnects.next_delay(limited(), false).unwrap(), RATE_LIMIT_DELAY);
+        let lost = ConnectionLost("closed".into()).into();
+        assert!(reconnects.next_delay(lost, false).unwrap() < RATE_LIMIT_DELAY);
+        let error = reconnects.next_delay(limited(), false).unwrap_err();
+        assert_eq!(error.to_string(), "gave up after 2 reconnects in a row");
     }
 
     #[tokio::test]

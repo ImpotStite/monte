@@ -605,7 +605,7 @@ Finally, pin the behavior with unit tests and a real-data sampling fixture:
 3. **Run both full suites before opening a PR:**
    ```sh
    cargo test --workspace
-   PYTHONPATH=src python3 -m unittest discover -s tests
+   scripts/test_python.sh
    ```
 
 ---

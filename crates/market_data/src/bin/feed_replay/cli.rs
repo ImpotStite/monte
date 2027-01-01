@@ -17,6 +17,10 @@ pub(crate) struct Args {
     pub(crate) market_data_root: PathBuf,
     pub(crate) archive_source: Option<HistoricalArchiveSource>,
     pub(crate) archive_channel: Option<String>,
+    /// Print how late messages arrived instead of the updates.
+    pub(crate) delays: bool,
+    /// Where to also write them as `RecordedVenue` samples.
+    pub(crate) latency_csv: Option<PathBuf>,
 }
 
 impl Args {
@@ -33,6 +37,8 @@ impl Args {
         let mut market_data_root = None;
         let mut archive_source = None;
         let mut archive_channel = None;
+        let mut delays = false;
+        let mut latency_csv = None;
 
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -87,6 +93,10 @@ impl Args {
                     }
                     archive_channel = Some(value);
                 }
+                "--delays" => delays = true,
+                "--latency-csv" => {
+                    latency_csv = Some(PathBuf::from(required_arg(&mut args, "--latency-csv")?));
+                }
                 "--help" | "-h" => {
                     print_usage();
                     std::process::exit(0);
@@ -99,6 +109,13 @@ impl Args {
             && archive_channel.is_some()
         {
             bail!("--archive-channel cannot be used with --archive-source native");
+        }
+
+        if latency_csv.is_some() && !delays {
+            bail!("--latency-csv needs --delays");
+        }
+        if delays && saw_event_type {
+            bail!("--delays covers every message, so it cannot be used with --type");
         }
 
         let market_data_root = market_data_root
@@ -118,6 +135,8 @@ impl Args {
             market_data_root,
             archive_source,
             archive_channel,
+            delays,
+            latency_csv,
         })
     }
 
@@ -147,7 +166,7 @@ impl Args {
 
 fn print_usage() {
     eprintln!(
-        "usage: feed_replay --instrument EXCHANGE.SYMBOL --date YYYY-MM-DD --start-time HH:MM[:SS[.frac]] --stop-time HH:MM[:SS[.frac]] [--type trade|trades|bbo|bbo_quantity|bbo_price|all]... [--market-data-root PATH] [--archive-source native|external] [--archive-channel CHANNEL]"
+        "usage: feed_replay --instrument EXCHANGE.SYMBOL --date YYYY-MM-DD --start-time HH:MM[:SS[.frac]] --stop-time HH:MM[:SS[.frac]] [--type trade|trades|bbo|bbo_quantity|bbo_price|all]... [--market-data-root PATH] [--archive-source native|external] [--archive-channel CHANNEL] [--delays [--latency-csv PATH]]"
     );
     eprintln!();
     eprintln!("book output:");
@@ -163,6 +182,10 @@ fn print_usage() {
     );
     eprintln!("  bbo_price         print updates where best bid/ask price changes.");
     eprintln!("  all               print every update in the requested time range.");
+    eprintln!();
+    eprintln!("delays:");
+    eprintln!("  --delays prints, per hour, how long messages took to reach the recorder.");
+    eprintln!("  --latency-csv PATH also writes them as samples for RecordedVenue.");
 }
 
 fn required_arg<I>(args: &mut I, flag: &str) -> Result<String>
@@ -218,6 +241,23 @@ mod tests {
                 bbo_price: true,
             }
         );
+    }
+
+    #[test]
+    fn a_latency_csv_needs_delays_and_delays_take_no_type() {
+        let args = parse_args(&["--delays", "--latency-csv", "latency.csv"]);
+        assert!(args.delays);
+        assert_eq!(args.latency_csv, Some(PathBuf::from("latency.csv")));
+        for (extra, message) in [
+            (
+                ["--latency-csv", "latency.csv"].as_slice(),
+                "needs --delays",
+            ),
+            (["--delays", "--type", "trade"].as_slice(), "--type"),
+        ] {
+            let args = extra.iter().map(|&arg| arg.to_owned());
+            assert!(Args::parse(args).unwrap_err().to_string().contains(message));
+        }
     }
 
     #[test]

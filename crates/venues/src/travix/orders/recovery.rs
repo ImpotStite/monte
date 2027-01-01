@@ -259,7 +259,8 @@ impl Recovery {
         // uncertain submission. Resolve those IDs before interpreting status.
         let trades = orders.sorted_trades(trades);
         for trade in &trades {
-            if !orders.seen_trade_ids.contains(&trade.trade_id_str())
+            let key = trade.dedupe_key().map_err(ExecutionError::new)?;
+            if !orders.seen_trades.contains(&key)
                 && trade.client_order_id.is_some()
             {
                 orders.bind(&trade.order_id_str(), trade.client_order_id.as_deref())?;
@@ -289,14 +290,14 @@ impl Recovery {
         snapshot.orders.append(&mut self.reports);
         let mut wire = HashMap::new();
         for trade in trades {
-            let key = trade.trade_id_str();
-            let seen = orders.seen_trade_ids.contains(&key);
+            let key = trade.dedupe_key().map_err(ExecutionError::new)?;
+            let seen = orders.seen_trades.contains(&key);
             if seen && !self.episode.manager.tracks_trade(&key) {
                 continue;
             }
             let venue = trade.order_id_str();
             let qty = size(parse_quantity(&trade.quantity)?, self.step)?;
-            if key.is_empty() || venue.is_empty() || qty == 0 {
+            if venue.is_empty() || qty == 0 {
                 return Err(ExecutionError::new("invalid Travix trade identity or size"));
             }
             snapshot
@@ -318,7 +319,8 @@ impl Recovery {
                     continue;
                 }
                 return Err(ExecutionError::new(format!(
-                    "Travix fill {key} belongs to unknown order {venue}"
+                    "Travix fill {} belongs to unknown order {venue}",
+                    trade.trade_id_str()
                 )));
             };
             let id = order.core.id.clone();
@@ -339,7 +341,7 @@ impl Recovery {
         }
         let events = self.publish(orders, actions, wire, now)?;
         self.pending_trades
-            .retain(|key, _| !orders.seen_trade_ids.contains(key));
+            .retain(|key, _| !orders.seen_trades.contains(key));
         Ok(events)
     }
 

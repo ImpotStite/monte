@@ -1,0 +1,18 @@
+/* The health panel: the last hour as strips, then every connection as a list. */
+.health { display: flex; flex-direction: column; gap: var(--space-5); width: min(520px, calc(100vw - 48px)); padding: var(--space-2); }
+.health__heading { margin-bottom: var(--space-3); }
+.health__strips { display: flex; flex-direction: column; }
+
+.health-item__mono { font-family: var(--font-mono); font-size: 0.92em; }
+.health-item__problem { color: var(--color-critical); }
+.health-item__users { overflow: hidden; text-overflow: ellipsis; color: var(--color-text-subtle); }
+.health__none { padding-inline: var(--space-4); }
+
+/* Reserve space when the feed count replaces the connection label. */
+.health-button { cursor: pointer; font: inherit; min-width: 10em; justify-content: center; }
+.health-button__state { display: inline-flex; align-items: center; gap: inherit; }
+.health-button--quiet { background: transparent; color: var(--color-text-muted); }
+@media (hover: hover) {
+  .health-button:hover { background: var(--color-surface-hover, color-mix(in srgb, var(--color-text) 8%, transparent)); color: var(--color-text); }
+}
+.health-button[aria-expanded="true"] { background: color-mix(in srgb, var(--color-text) 10%, transparent); color: var(--color-text); }

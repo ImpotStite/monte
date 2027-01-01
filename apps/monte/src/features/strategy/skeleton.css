@@ -1,0 +1,11 @@
+/* What the strategy's skeleton adds to the page's own layout: the room its live lists take. */
+.stream-bones { margin: 0 var(--space-5) var(--space-4); }
+.cockpit-chart-bone { flex: 1 1 0; min-height: 200px; margin: 0 var(--space-5) var(--space-4); }
+.problem-bones { min-height: 200px; padding: 0 var(--space-5) var(--space-2); }
+.problem-bones__row { display: grid; grid-template-columns: 32px minmax(0, 1fr); align-items: center; min-height: 44px; font-size: var(--text-sm); line-height: 1.4; }
+.section-bones { display: flex; flex-direction: column; gap: var(--space-5); min-height: 240px; padding: var(--space-2) var(--space-6) var(--space-6); }
+.log-bone { width: 100%; border-radius: 2px; }
+/* A log being read is not a list to scroll. */
+.log--waiting { overflow: hidden; }
+.log__line > .ds-bone { flex: none; }
+.ds-card.cockpit__book { border-width: 0; }

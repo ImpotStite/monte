@@ -1,0 +1,103 @@
+/* A few cards share the width between them (at least two columns' worth,
+   so one card never spans a wide window); many wrap at their minimum width. */
+.markets {
+  --markets-min: 320px;
+  --markets-share: calc((100% - (var(--markets-cols) - 1) * var(--space-4)) / var(--markets-cols));
+  grid-template-columns: repeat(auto-fill, minmax(max(min(100%, var(--markets-min)), var(--markets-share)), 1fr));
+}
+.markets { align-items: stretch; }
+.markets__slot {
+  position: relative;
+  min-width: 0;
+  border-radius: var(--radius-md);
+  /* Cards making room slide; the one being dragged follows the pointer exactly. */
+  transition: transform var(--duration-move) var(--ease-out);
+}
+.markets__slot .ladder-card { background: var(--color-surface); transition: box-shadow var(--duration-base) var(--ease-out), scale var(--duration-base) var(--ease-out); }
+.markets__slot[data-lifted] { transition: none; }
+.markets__slot[data-lifted] .ladder-card { scale: 1.015; box-shadow: var(--shadow-popover); border-color: var(--color-border-strong); }
+.markets__slot[data-dropping] { transition: transform var(--duration-move) var(--ease-out); }
+@media (prefers-reduced-motion: reduce) {
+  .markets__slot, .markets__slot[data-dropping], .markets__slot .ladder-card { transition: none; }
+}
+.markets-empty { border: 1px dashed var(--color-border-strong); border-radius: var(--radius-lg); padding: var(--space-12) 0; }
+
+.catalog { width: min(340px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: var(--space-2); }
+.catalog__preset {
+  display: flex; flex-direction: column; gap: var(--space-0-5); align-items: flex-start;
+  padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-sm);
+  background: var(--color-accent-soft); text-align: left; font-size: var(--text-md);
+}
+@media (hover: hover) { .catalog__preset:hover { border-color: var(--color-accent); } }
+.catalog__list { max-height: 360px; overflow: auto; }
+.catalog__venue { display: flex; align-items: center; gap: var(--space-2); }
+
+.markets-toolbar {
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+.markets-toolbar__group { display: inline-flex; gap: var(--space-0-5); }
+/* A hairline between groups, so the row reads as separate controls, not one run of words. */
+.markets-toolbar__sep { flex: none; align-self: center; width: 1px; height: 16px; background: var(--color-divider); }
+.markets--price { --markets-min: 360px; }
+.price-tile {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+  border: 1px solid var(--color-border);
+  overflow: hidden;
+}
+.price-tile__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+.price-tile__head .market-name { min-width: 0; }
+.price-tile__facts { flex: 1; gap: var(--space-2); color: var(--color-text-muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* A card reached with the arrow keys: the ring sits just outside it. */
+.markets__slot:focus { outline: none; }
+.markets__slot:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
+
+.instrument-views { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-4); }
+.instrument-views .ds-tabs { flex: 1; min-width: 0; }
+.instrument-views .ds-tab { flex: none; }
+.instrument-views__name { max-width: min(24ch, 30vw); overflow: hidden; text-overflow: ellipsis; }
+.instrument-views__form { display: flex; flex-direction: column; min-height: 0; }
+
+/* Keep the first-visit tip and its action together as the tabs wrap. */
+.instrument-views:has(.view-tip) { container-type: inline-size; flex-wrap: wrap; }
+.view-tip {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1-5) var(--space-1-5) var(--space-1-5) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+.view-tip p {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-inline-end: var(--space-3);
+  color: var(--color-text-muted);
+  font-size: var(--text-md);
+}
+.view-tip .ds-icon, .view-tip .ds-button { flex: none; }
+@container (max-width: 39rem) {
+  .instrument-views:has(.view-tip) .ds-tabs { flex-basis: 100%; }
+  .view-tip, .view-tip p { flex: 1; }
+}
+@container (max-width: 29rem) {
+  .view-tip { display: grid; grid-template-columns: minmax(0, 1fr) auto; justify-items: start; }
+  .view-tip p { margin-inline-end: 0; }
+  .view-tip .ds-button--icon { grid-area: 1 / 2; }
+}
+
+/* ---- Its skeleton: the grid of books.css, which comes with the books ---- */
+.markets--bones { display: grid; gap: var(--space-4); }
+.markets__slot--wide-bones { grid-column: 1 / -1; order: -1; }
+.markets-empty--bones { min-height: 260px; }

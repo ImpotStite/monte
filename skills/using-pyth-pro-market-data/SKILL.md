@@ -85,7 +85,7 @@ export DATA=~/monte-data
 echo '{"instruments": [{"pyth_lazer_id": 346}, {"pyth_lazer_id": 1}]}' > $DATA/pyth-instruments.json
 MARKET_DATA_ROOT=$DATA MARKET_DATA_RECORDED_INSTRUMENTS=$DATA/pyth-instruments.json \
 MARKET_DATA_SEGMENT_SPOOL=none RUN_SECONDS=120 \
-  cargo run -q -p monte-market-data-recorder --bin pyth_recorder
+  cargo run -q -p monte-market-data-recorder --bin recorder -- pyth
 ```
 
 - It subscribes on all three Pyth endpoints (three connections),

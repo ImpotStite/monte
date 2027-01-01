@@ -1,6 +1,8 @@
 use super::gas::{Gas, GasSpec, resolve_gas};
 use super::holder_rewards::HolderRewardSpecs;
+use super::order_quota::{OrderQuotaSpecs, check_order_quota};
 use super::maker_rewards::{MakerRewards, MakerRewardsSpec};
+use super::pnl_periods::PnlPeriods;
 use super::settlement::{DEFAULT_YIELD_FEE_RATE, Schedule, add_funding, add_yield};
 use monte_config::{StrategyConfig, ValidationRegistry};
 use monte_core::fees::{MAX_FEE_BPS, valid_fee_bps};
@@ -9,7 +11,8 @@ use monte_engine::SourceExchange;
 use monte_execution::FeeBps;
 use monte_market_data::replay::{
     HistoricalMarketDataReader, RecordedTicks, recorded_base_asset,
-    recorded_kraken_futures_definition, recorded_size_rules, size_units_for_step,
+    recorded_kraken_futures_definition, recorded_pendle_lob_pt_decimals, recorded_size_rules,
+    size_units_for_step,
 };
 use monte_simulator::{
     DEFAULT_CANCEL_AHEAD_EXPONENT, KrakenFuturesRules, LatencyLeg, LatencyModel, LatencySample,
@@ -20,6 +23,7 @@ use monte_simulator::{
 use monte_strategy::OrderSizeRules;
 use monte_venues::fees::{
     LIGHTER_PLUS_FEE_BPS, LIGHTER_PREMIUM_FEE_BPS, LIGHTER_STANDARD_FEE_BPS, default_fee_bps,
+    hyperliquid_builder_fees,
 };
 use monte_venues::{aftermath_perps, hellotrade, hyperliquid};
 use anyhow::{Context, Result, anyhow, bail};
@@ -53,6 +57,9 @@ struct RawSimulationSpec {
     holder_rewards: HolderRewardSpecs,
     #[serde(default)]
     include_markouts: bool,
+    /// Report how PnL changed in each period of this many seconds.
+    #[serde(default)]
+    pnl_period_s: Option<u64>,
     /// Replay every case with its drawdown limits off.
     #[serde(default)]
     ignore_drawdown_limits: bool,
@@ -83,6 +90,9 @@ struct RawSimulationSpec {
     /// entry; an instrument not listed pays none (`crate::gas`).
     #[serde(default)]
     gas: BTreeMap<InstrumentId, GasSpec>,
+    /// What each listed venue charges for orders beyond the quota trading earns.
+    #[serde(default)]
+    order_quota: OrderQuotaSpecs,
     #[serde(default)]
     simulator: Option<SimulatorSpec>,
     #[serde(default)]
@@ -124,6 +134,8 @@ pub(crate) struct SimulationSpec {
     /// `None` unless the spec lists `maker_rewards`.
     pub(crate) maker_rewards: Option<MakerRewards>,
     pub(crate) include_markouts: bool,
+    /// What each case starts from, if the spec sets `pnl_period_s`.
+    pub(crate) pnl_periods: Option<PnlPeriods>,
     pub(crate) ignore_drawdown_limits: bool,
     pub(crate) strategy_cases: Vec<SimulationStrategyCaseSpec>,
     pub(crate) market_data_root: PathBuf,
@@ -133,6 +145,7 @@ pub(crate) struct SimulationSpec {
     pub(crate) init_ns: Option<Timestamp>,
     pub(crate) default_tick_size: f64,
     pub(crate) kraken_futures: BTreeMap<InstrumentId, KrakenFuturesRules>,
+    pub(crate) pendle_lob_pt_decimals: BTreeMap<InstrumentId, u8>,
     pub(crate) tick_sizes: BTreeMap<InstrumentId, f64>,
     pub(crate) size_steps: BTreeMap<InstrumentId, f64>,
     pub(crate) min_order_notionals: BTreeMap<InstrumentId, f64>,
@@ -147,6 +160,7 @@ pub(crate) struct SimulationSpec {
     pub(crate) fees: BTreeMap<InstrumentId, SimulatedFees>,
     /// The gas each listed instrument's sends pay.
     pub(crate) gas: BTreeMap<InstrumentId, Gas>,
+    pub(crate) order_quota: OrderQuotaSpecs,
 }
 
 /// A spec's fee override for one instrument. A side it leaves out keeps the
@@ -201,12 +215,17 @@ impl SimulationSpec {
             include_funding: raw.include_funding,
             include_yield: raw.include_yield,
             holder_rewards: raw.holder_rewards,
+            order_quota: raw.order_quota,
             settlements: Schedule::new(),
             maker_rewards: None,
             include_markouts: raw.include_markouts,
+            pnl_periods: (raw.pnl_period_s)
+                .map(|period_s| PnlPeriods::new(period_s, raw.start_ns, raw.end_ns))
+                .transpose()?,
             ignore_drawdown_limits: raw.ignore_drawdown_limits,
             strategy_cases,
             kraken_futures: BTreeMap::new(),
+            pendle_lob_pt_decimals: BTreeMap::new(),
             market_data_root: raw.market_data_root,
             // Two names for one market (`KURU1.MONUSDC`, `KURU1.MONUSDC`) read
             // as one instrument; replay it once.
@@ -226,6 +245,15 @@ impl SimulationSpec {
         let mut futures_sizes = BTreeMap::new();
         for simulator in &spec.simulators {
             let instrument = &simulator.instrument;
+            if SourceExchange::from_instrument(instrument) == SourceExchange::PendleLob {
+                if let Some(pt_decimals) =
+                    recorded_pendle_lob_pt_decimals(&spec.market_data_root, instrument.as_str())?
+                {
+                    spec.pendle_lob_pt_decimals
+                        .insert(instrument.clone(), pt_decimals);
+                }
+                continue;
+            }
             if SourceExchange::from_instrument(instrument) != SourceExchange::KrakenFutures {
                 continue;
             }
@@ -266,12 +294,13 @@ impl SimulationSpec {
                 limits.drawdown_shutdown = None;
             }
         }
-        spec.fees = resolve_fees(&spec.simulators, &raw.fees_bps)?;
+        let fees_bps = spec.with_recorded_builder_fees(raw.fees_bps)?;
+        spec.fees = resolve_fees(&spec.simulators, &fees_bps)?;
         for case in &mut spec.strategy_cases {
             if case.simulators.is_empty() {
                 case.simulators = spec.simulators.clone();
             }
-            case.fees = resolve_fees(&case.simulators, &raw.fees_bps)?;
+            case.fees = resolve_fees(&case.simulators, &fees_bps)?;
         }
         let order_rules = spec.resolve_order_rules(&futures_sizes)?;
         let simulated: BTreeSet<&InstrumentId> = spec
@@ -292,6 +321,7 @@ impl SimulationSpec {
         if let Some(id) = (spec.holder_rewards.keys()).find(|id| !exposed.contains(id)) {
             bail!("holder_rewards.{id} is neither simulated nor held at the start");
         }
+        check_order_quota(&spec.order_quota, &simulated)?;
         let mut settlements = Schedule::new();
         if raw.include_funding {
             let root = raw
@@ -340,14 +370,68 @@ impl SimulationSpec {
         })
     }
 
+    /// Reads what the archives the run replays recorded about their markets.
+    fn recording_reader(&self) -> Result<HistoricalMarketDataReader> {
+        let feed_sources =
+            super::run::combined_feed_sources(&self.strategy_cases, &self.instruments)?;
+        Ok(
+            HistoricalMarketDataReader::new(Some(self.market_data_root.clone()))?
+                .with_feed_sources(feed_sources),
+        )
+    }
+
+    /// `fees_bps` with the sides it leaves out for a Hyperliquid builder dex's
+    /// perp, which charges what its deployer set, taken from the recording.
+    fn with_recorded_builder_fees(
+        &self,
+        mut fees_bps: BTreeMap<InstrumentId, FeeBpsSpec>,
+    ) -> Result<BTreeMap<InstrumentId, FeeBpsSpec>> {
+        let reader = self.recording_reader()?;
+        for simulator in &self.simulators {
+            let instrument = &simulator.instrument;
+            let given = fees_bps.get(instrument).copied().unwrap_or_default();
+            let builder_dex_perp = (instrument.as_str())
+                .strip_prefix("HYPERLIQUID.")
+                .is_some_and(|symbol| symbol.contains('.') && monte_core::is_perp_symbol(symbol));
+            if !builder_dex_perp || (given.maker.is_some() && given.taker.is_some()) {
+                continue;
+            }
+            let recorded = reader
+                .recorded_hyperliquid_builder_fees(instrument, self.start_ns, self.end_ns)
+                .with_context(|| format!("failed to read {instrument}'s recorded fees"))?;
+            let Some(recorded) = recorded else {
+                eprintln!(
+                    "MONTE_SIM_WARNING: {instrument}'s recording does not give one fee for the \
+                     whole run, so it pays the standard builder-dex fee; in growth mode it \
+                     would pay a tenth (set fees_bps.{instrument} to fix)"
+                );
+                continue;
+            };
+            let recorded =
+                hyperliquid_builder_fees(recorded.deployer_fee_scale, recorded.growth_mode)
+                    .with_context(|| {
+                        format!(
+                            "{instrument} recorded a deployer_fee_scale of {}, not from 0 to 10",
+                            recorded.deployer_fee_scale
+                        )
+                    })?;
+            fees_bps.insert(
+                instrument.clone(),
+                FeeBpsSpec {
+                    maker: given.maker.or(Some(recorded.maker_bps())),
+                    taker: given.taker.or(Some(recorded.taker_bps())),
+                    ..given
+                },
+            );
+        }
+        Ok(fees_bps)
+    }
+
     /// Resolve each simulated instrument's tick size from the segments
     /// overlapping `[start_ns, end_ns]`, extending the Kraken Futures rule to
     /// every other venue with a single fixed recorded tick.
     fn resolve_recorded_ticks(&mut self) -> Result<()> {
-        let feed_sources =
-            super::run::combined_feed_sources(&self.strategy_cases, &self.instruments)?;
-        let reader = HistoricalMarketDataReader::new(Some(self.market_data_root.clone()))?
-            .with_feed_sources(feed_sources);
+        let reader = self.recording_reader()?;
         let simulated: Vec<InstrumentId> = self
             .simulators
             .iter()
@@ -2825,6 +2909,98 @@ mod tests {
         path
     }
 
+    /// A builder dex's perp pays what its recording says over the whole run:
+    /// a tenth in growth mode. Otherwise, and for a side the spec gives, the
+    /// spec or the default holds.
+    #[test]
+    fn a_builder_dex_perp_pays_its_recorded_fees() {
+        let dir = test_dir("recorded_builder_fees");
+        let md = dir.join("md");
+        let tsla = "HYPERLIQUID.XYZ.TSLAUSDCP";
+        for (window, growth_mode, scale) in [
+            ("1_100", Some(true), Some("1.0")),
+            ("100_200", Some(true), Some("1.0")),
+            ("200_300", Some(false), Some("1.0")),
+            ("300_400", Some(false), Some("0.5")),
+            ("400_500", None, None),
+        ] {
+            let mut definition = serde_json::json!({"instrument": tsla, "sz_decimals": 3});
+            if let Some(growth_mode) = growth_mode {
+                definition["growth_mode"] = growth_mode.into();
+            }
+            if let Some(scale) = scale {
+                definition["deployer_fee_scale"] = scale.into();
+            }
+            let segment = format!("hyperliquid/events/xyz_TSLA/1970/01/01/{window}.avro");
+            write_test_avro_with_def(&md.join(segment), &definition);
+        }
+        let fees = |start_ns, end_ns, fees_bps: serde_json::Value| {
+            let path = write_tick_spec(&dir, &md, tsla, &[], start_ns, end_ns, None);
+            let mut spec: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            spec["fees_bps"] = fees_bps;
+            fs::write(&path, spec.to_string()).unwrap();
+            let fees = SimulationSpec::from_path(&path).unwrap().fees[&tsla.into()].flat;
+            (fees.maker_bps(), fees.taker_bps())
+        };
+        let none = serde_json::json!({});
+        assert_eq!(fees(10, 190, none.clone()), (0.3, 0.9));
+        assert_eq!(fees(210, 290, none.clone()), (3.0, 9.0));
+        assert_eq!(fees(310, 390, none.clone()), (2.25, 6.75));
+        // Growth mode changed during the run, or part of it doesn't say.
+        assert_eq!(fees(110, 290, none.clone()), (3.0, 9.0));
+        assert_eq!(fees(410, 490, none), (3.0, 9.0));
+        let maker = serde_json::json!({tsla: {"maker": 0.1}});
+        assert_eq!(fees(10, 190, maker), (0.1, 0.9));
+    }
+
+    /// A native recording next to an external one says nothing about its fees,
+    /// even when it is broken.
+    #[test]
+    fn an_external_replay_ignores_native_builder_fees() {
+        let dir = test_dir("external_builder_fees");
+        let md = dir.join("md");
+        let tsla = "HYPERLIQUID.XYZ.TSLAUSDCP";
+        let path = write_tick_spec(&dir, &md, tsla, &[], 10, 190, None);
+        let strategy_path = dir.join("strategy.json");
+        let mut strategy: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&strategy_path).unwrap()).unwrap();
+        strategy["feed_settings"] = serde_json::json!({tsla: {"archive_source": "external"}});
+        fs::write(&strategy_path, strategy.to_string()).unwrap();
+        for scale in ["bad", "1.0"] {
+            write_test_avro_with_def(
+                &md.join("hyperliquid/events/xyz_TSLA/1970/01/01/1_200.avro"),
+                &serde_json::json!({"instrument": tsla, "sz_decimals": 3,
+                    "growth_mode": true, "deployer_fee_scale": scale}),
+            );
+            let fees = SimulationSpec::from_path(&path).unwrap().fees[&tsla.into()].flat;
+            assert_eq!((fees.maker_bps(), fees.taker_bps()), (3.0, 9.0), "{scale}");
+        }
+    }
+
+    /// Replay prefers a Tardis archive to a native recording beside it, so the
+    /// recording says nothing about the run's fees, even when it is broken.
+    #[test]
+    fn a_tardis_replay_ignores_native_builder_fees() {
+        let dir = test_dir("tardis_builder_fees");
+        let md = dir.join("md");
+        let tsla = "HYPERLIQUID.XYZ.TSLAUSDCP";
+        let path = write_tick_spec(&dir, &md, tsla, &[], 10, 190, None);
+        write_test_avro_with_def(
+            &md.join("tardis/hyperliquid/events/xyz:TSLA/1970/01/01/1_200.avro"),
+            &serde_json::json!({"instrument": tsla}),
+        );
+        for scale in ["bad", "1.0"] {
+            write_test_avro_with_def(
+                &md.join("hyperliquid/events/xyz_TSLA/1970/01/01/1_200.avro"),
+                &serde_json::json!({"instrument": tsla, "sz_decimals": 3,
+                    "growth_mode": true, "deployer_fee_scale": scale}),
+            );
+            let fees = SimulationSpec::from_path(&path).unwrap().fees[&tsla.into()].flat;
+            assert_eq!((fees.maker_bps(), fees.taker_bps()), (3.0, 9.0), "{scale}");
+        }
+    }
+
     #[test]
     fn recorded_tick_validates_multiples_across_definition_kinds_and_segment_changes() {
         let dir = test_dir("recorded_tick_validation");
@@ -3026,6 +3202,70 @@ mod tests {
                 .tick_sizes
                 .contains_key(&InstrumentId::from("BYBIT.BTCUSDTP"))
         );
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pendle_lob_spec_reads_pt_decimals_from_market_definition() {
+        let dir = test_dir("pendle_lob_pt_decimals");
+        let md = dir.join("md");
+        let inst_6 = "PENDLELOB.1.PT_USD3_28JAN2027_111111";
+        let inst_18 = "PENDLELOB.1.PT_STRCX_28JAN2027_222222";
+        write_test_avro_with_def(
+            &md.join("pendlelob/events/1_0x111111_pt/1970/01/01/1_100.avro"),
+            &serde_json::json!({"instrument": inst_6, "pt_decimals": 6}),
+        );
+        write_test_avro_with_def(
+            &md.join("pendlelob/events/1_0x222222_pt/1970/01/01/1_100.avro"),
+            &serde_json::json!({"instrument": inst_18, "pt_decimals": 18}),
+        );
+
+        for (inst, expected) in [(inst_6, 6u8), (inst_18, 18u8)] {
+            let case_dir = dir.join(format!("case_{expected}"));
+            fs::create_dir_all(&case_dir).unwrap();
+            fs::write(
+                case_dir.join("strategy.json"),
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "actors": [],
+                    "signals": [],
+                    "feeds": [{"instrument": inst}],
+                    "pnl_monitor_params": {"drawdown_reduce": 1, "drawdown_shutdown": 2}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let sim_path = case_dir.join("simulation.json");
+            fs::write(
+                &sim_path,
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "strategy_path": "strategy.json",
+                    "market_data_root": md,
+                    "instruments": [inst],
+                    "start_ns": 10,
+                    "end_ns": 90,
+                    "default_tick_size": 0.000001,
+                    "fees_bps": {inst: {"maker": 0.0, "taker": 5.0}},
+                    "simulator": {
+                        "instrument": inst,
+                        "latency_model": {
+                            "type": "constant_receive",
+                            "alo_submit_ms": 0,
+                            "non_alo_submit_ms": 0,
+                            "cancel_ms": 0
+                        }
+                    }
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let spec = SimulationSpec::from_path(&sim_path).unwrap();
+            assert_eq!(
+                spec.pendle_lob_pt_decimals.get(&InstrumentId::from(inst)),
+                Some(&expected),
+                "{inst}"
+            );
+        }
 
         fs::remove_dir_all(dir).unwrap();
     }

@@ -1,6 +1,8 @@
 //! Signing Lighter transactions with an API key: ECDSA over secp256k1, or
 //! Schnorr over the ECgFp5 curve, with Poseidon2 over the Goldilocks field,
-//! which Lighter deprecates on 15 January 2027. The rest is about Schnorr.
+//! which Lighter deprecates on 15 January 2027. Both sign from nonces
+//! prepared in idle time; `ecdsa.rs` covers ECDSA, and the rest is about
+//! Schnorr.
 //!
 //! Field, curve, and hash arithmetic come from `goldilocks-crypto` and
 //! `poseidon-hash`, pinned to exact versions. The signing equation and
@@ -35,10 +37,10 @@
 //! The official signer (`lighter-go`, through `poseidon_crypto`) draws `k`
 //! uniformly from Go's `crypto/rand`; the venue cannot tell the two apart.
 
+mod ecdsa;
 pub(super) mod refill;
 
-use crate::evm::eip712::personal_message_digest;
-use crate::evm::signer::EvmLocalSigner;
+use ecdsa::{EcdsaCommitment, EcdsaNonce, EcdsaSigner};
 use goldilocks_crypto::{AffinePoint, Fp5Element, Goldilocks, Point, ScalarField};
 use num_bigint::BigUint;
 use poseidon_hash::hash_to_quintic_extension;
@@ -55,7 +57,7 @@ const FINGERPRINT_DOMAIN: &[u8] = b"monte/lighter/nonce-fingerprint/v1";
 /// The ECgFp5 group order `n`, big-endian hex.
 const ORDER_HEX: &str =
     "7ffffffd800000077ffffff1000000167fffffe6cfb80639e8885c39d724a09ce80fd996948bffe1";
-/// How many nonces the repeat check remembers: a day of the busiest
+/// How many nonces a Schnorr key's repeat check remembers: a day of the busiest
 /// strategy, at a few megabytes.
 const NONCES_REMEMBERED: usize = 1_000_000;
 
@@ -318,31 +320,156 @@ fn scalar_bytes(value: &BigUint) -> [u8; ELEMENT_BYTES] {
     bytes
 }
 
-/// Number of `(k, encode(k·G))` Schnorr commitments kept ready for idle-time
-/// refill, matching `MAX_IN_FLIGHT_TXS`.
+/// How many signatures' nonce work each key keeps ready, refilled in idle
+/// time, matching `MAX_IN_FLIGHT_TXS`.
 pub(crate) const PRECOMPUTE_POOL_SIZE: usize = 16;
 
 /// Separates precomputed counter-hedged nonces from message-hedged nonces.
 const PRECOMPUTE_NONCE_DOMAIN: &[u8] = b"monte/lighter/precomputed-schnorr-nonce/v1";
 
-type Nonce = Box<zeroize::Zeroizing<[u8; ELEMENT_BYTES]>>;
+type SchnorrNonce = Box<zeroize::Zeroizing<[u8; ELEMENT_BYTES]>>;
 
-pub(super) struct PrecomputedCommitment {
-    nonce: Nonce,
-    r_encoded: Fp5Element,
+/// A single-use nonce whose curve arithmetic is still to do.
+pub(super) enum Nonce {
+    Ecdsa(EcdsaNonce),
+    Schnorr(SchnorrNonce),
+}
+
+/// The part of one signature that does not depend on its message.
+pub(super) enum PrecomputedCommitment {
+    Ecdsa(EcdsaCommitment),
+    Schnorr(SchnorrCommitment),
 }
 
 impl PrecomputedCommitment {
     fn compute(nonce: Nonce) -> Self {
+        match nonce {
+            Nonce::Ecdsa(nonce) => Self::Ecdsa(EcdsaCommitment::compute(nonce)),
+            Nonce::Schnorr(nonce) => Self::Schnorr(SchnorrCommitment::compute(nonce)),
+        }
+    }
+}
+
+pub(super) struct SchnorrCommitment {
+    nonce: SchnorrNonce,
+    r_encoded: Fp5Element,
+}
+
+impl SchnorrCommitment {
+    fn compute(nonce: SchnorrNonce) -> Self {
         let r_encoded = canonicalize_fp5(mul_generator(&nonce).encode());
         Self { nonce, r_encoded }
+    }
+}
+
+/// What makes each precomputed nonce distinct: a seed drawn at startup, a
+/// counter, and fresh bytes from the OS. The seed mixes OS randomness with the
+/// clock and PID, so even an OS repeating its bytes repeats no nonce.
+struct NonceSource {
+    seed: [u8; 32],
+    counter: u64,
+}
+
+impl Drop for NonceSource {
+    fn drop(&mut self) {
+        self.seed.zeroize();
+    }
+}
+
+impl NonceSource {
+    fn new() -> Result<Self, String> {
+        let mut raw_seed = [0u8; 32];
+        getrandom::fill(&mut raw_seed)
+            .map_err(|error| format!("no randomness from the OS to seed signer: {error}"))?;
+        let now_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let mut hasher = Sha3_256::new();
+        hasher.update(b"monte/lighter/precompute-seed/v1");
+        hasher.update(raw_seed);
+        hasher.update(now_ns.to_le_bytes());
+        hasher.update(std::process::id().to_le_bytes());
+        raw_seed.zeroize();
+        Ok(Self {
+            seed: hasher.finalize().into(),
+            counter: 0,
+        })
+    }
+
+    /// Hash the seed, the next counter, and fresh bytes into a nonce's digest.
+    fn add_to(&mut self, hasher: &mut impl Digest) -> Result<(), String> {
+        let mut fresh = [0u8; 32];
+        getrandom::fill(&mut fresh)
+            .map_err(|error| format!("no randomness from the OS to precompute with: {error}"))?;
+        hasher.update(self.seed);
+        hasher.update(self.counter.to_le_bytes());
+        hasher.update(fresh);
+        self.counter = self.counter.wrapping_add(1);
+        fresh.zeroize();
+        Ok(())
+    }
+}
+
+/// A fingerprint of every recent nonce `k`, to refuse a repeat: a hash, so
+/// the nonces themselves are not kept.
+struct SpentNonces {
+    seen: HashSet<[u8; 16]>,
+    order: VecDeque<[u8; 16]>,
+    /// How many nonces to remember.
+    limit: usize,
+}
+
+impl SpentNonces {
+    /// Remember `limit` nonces, allocating as they arrive.
+    fn growing(limit: usize) -> Self {
+        Self {
+            seen: HashSet::new(),
+            order: VecDeque::new(),
+            limit,
+        }
+    }
+
+    /// Remember `limit` nonces, allocating now. Each holds one entry over the
+    /// limit before it evicts. The set gets twice that, since with less room
+    /// it reallocates, rather than cleaning up in place, after many evictions.
+    fn preallocated(limit: usize) -> Self {
+        Self {
+            seen: HashSet::with_capacity(2 * (limit + 1)),
+            order: VecDeque::with_capacity(limit + 1),
+            limit,
+        }
+    }
+
+    /// Record nonce `k`, refusing one already used.
+    fn remember(&mut self, nonce: &[u8]) -> Result<(), String> {
+        let key = nonce_fingerprint(nonce);
+        if !self.seen.insert(key) {
+            return Err(
+                "a Lighter signature nonce repeated; refusing to sign, since two signatures \
+                 with one nonce reveal the API key"
+                    .to_owned(),
+            );
+        }
+        self.order.push_back(key);
+        if self.order.len() > self.limit
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.seen.remove(&oldest);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.seen.len()
     }
 }
 
 /// One API key, signing as the exchange verifies. As in Lighter's SDKs, the
 /// private key's length tells its kind: 32 bytes for ECDSA, 40 for Schnorr.
 pub(crate) enum LighterSigner {
-    Ecdsa(EvmLocalSigner),
+    Ecdsa(EcdsaSigner),
     Schnorr(SchnorrSigner),
 }
 
@@ -362,9 +489,7 @@ impl LighterSigner {
         if digits.len() != ECDSA_KEY_DIGITS {
             return SchnorrSigner::new(digits).map(Self::Schnorr);
         }
-        EvmLocalSigner::from_private_key_hex(digits)
-            .map(Self::Ecdsa)
-            .map_err(|_| "the Lighter API private key is not a valid secp256k1 key".to_owned())
+        EcdsaSigner::new(digits).map(Self::Ecdsa)
     }
 
     /// The key as the venue lists it (`apikeys`), lowercase hex without `0x`:
@@ -382,30 +507,48 @@ impl LighterSigner {
         }
     }
 
-    /// Whether a precomputed commitment would speed up a signature.
+    /// Whether the precomputed pool has room for another entry.
     pub(crate) fn needs_precompute(&self) -> bool {
-        matches!(self, Self::Schnorr(key) if key.needs_precompute())
+        match self {
+            Self::Ecdsa(key) => key.needs_precompute(),
+            Self::Schnorr(key) => key.needs_precompute(),
+        }
     }
 
+    /// Precompute one entry into the pool. Returns `Ok(false)` if it is
+    /// already full.
     pub(crate) fn precompute_one(&mut self) -> Result<bool, String> {
+        if !self.needs_precompute() {
+            return Ok(false);
+        }
+        let nonce = self.next_precompute_nonce()?;
+        self.install(PrecomputedCommitment::compute(nonce));
+        Ok(true)
+    }
+
+    fn next_precompute_nonce(&mut self) -> Result<Nonce, String> {
         match self {
-            Self::Ecdsa(_) => Ok(false),
-            Self::Schnorr(key) => key.precompute_one(),
+            Self::Ecdsa(key) => key.next_precompute_nonce().map(Nonce::Ecdsa),
+            Self::Schnorr(key) => key.next_precompute_nonce().map(Nonce::Schnorr),
+        }
+    }
+
+    /// Add an entry computed from this key's own nonce.
+    pub(super) fn install(&mut self, item: PrecomputedCommitment) {
+        match (self, item) {
+            (Self::Ecdsa(key), PrecomputedCommitment::Ecdsa(item)) => key.install(item),
+            (Self::Schnorr(key), PrecomputedCommitment::Schnorr(item)) => key.install(item),
+            _ => unreachable!("a precomputed signature for another kind of key"),
         }
     }
 
     /// Sign a transaction's 40-byte message hash. An error is fatal.
     pub(crate) fn sign(&mut self, message: &[u8; ELEMENT_BYTES]) -> Result<Vec<u8>, String> {
         match self {
-            Self::Ecdsa(key) => Ok(personal_sign(key, message)),
+            Self::Ecdsa(key) => Ok(key.sign(message).into()),
             Self::Schnorr(key) => key.sign(message).map(Vec::from),
         }
     }
-}
-
-/// `r ‖ s` of an EIP-191 signature. Its nonce follows RFC 6979.
-pub(super) fn personal_sign(key: &EvmLocalSigner, message: &[u8]) -> Vec<u8> {
-    key.sign(&personal_message_digest(message)).1.to_vec()
 }
 
 /// An ECgFp5 Schnorr key, which Lighter deprecates on 15 January 2027.
@@ -413,21 +556,16 @@ pub(crate) struct SchnorrSigner {
     /// The private key: a canonical, non-zero scalar, little-endian.
     secret: [u8; ELEMENT_BYTES],
     public: [u8; ELEMENT_BYTES],
-    /// A fingerprint of every recent nonce `k`, to refuse a repeat: a hash,
-    /// so the nonces themselves are not kept.
-    nonces: HashSet<[u8; 16]>,
-    nonce_order: VecDeque<[u8; 16]>,
+    spent: SpentNonces,
     /// Precomputed `(k, encode(k·G))` commitments refilled during idle time so
     /// hot-path signing skips `mul_generator`.
-    precomputed: VecDeque<PrecomputedCommitment>,
-    precompute_counter: u64,
-    precompute_seed: [u8; 32],
+    precomputed: VecDeque<SchnorrCommitment>,
+    source: NonceSource,
 }
 
 impl Drop for SchnorrSigner {
     fn drop(&mut self) {
         self.secret.zeroize();
-        self.precompute_seed.zeroize();
         self.precomputed.clear();
     }
 }
@@ -455,31 +593,15 @@ impl SchnorrSigner {
             secret.zeroize();
             return Err("the Lighter API private key is not a valid scalar".to_owned());
         }
-        let mut raw_seed = [0u8; 32];
-        getrandom::fill(&mut raw_seed)
-            .map_err(|error| format!("no randomness from the OS to seed signer: {error}"))?;
-        let now_ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let mut seed_hasher = Sha3_256::new();
-        seed_hasher.update(b"monte/lighter/precompute-seed/v1");
-        seed_hasher.update(raw_seed);
-        seed_hasher.update(now_ns.to_le_bytes());
-        seed_hasher.update(std::process::id().to_le_bytes());
-        raw_seed.zeroize();
-        let precompute_seed: [u8; 32] = seed_hasher.finalize().into();
         // Warms the fixed-base generator table at startup so the first live
         // order pays no table-build latency.
         let public = canonicalize_fp5(mul_generator(&secret).encode()).to_bytes_le();
         Ok(Self {
             secret,
             public,
-            nonces: HashSet::new(),
-            nonce_order: VecDeque::new(),
+            spent: SpentNonces::growing(NONCES_REMEMBERED),
             precomputed: VecDeque::with_capacity(PRECOMPUTE_POOL_SIZE),
-            precompute_counter: 0,
-            precompute_seed,
+            source: NonceSource::new()?,
         })
     }
 
@@ -494,32 +616,21 @@ impl SchnorrSigner {
         self.precomputed.len() < PRECOMPUTE_POOL_SIZE
     }
 
-    /// Precompute one `(k, encode(k·G))` commitment into the pool if it is not
-    /// full. Returns `Ok(true)` if an entry was added, `Ok(false)` if already
-    /// full.
-    pub(crate) fn precompute_one(&mut self) -> Result<bool, String> {
-        if self.precomputed.len() >= PRECOMPUTE_POOL_SIZE {
-            return Ok(false);
-        }
-        let nonce = self.next_precompute_nonce()?;
-        self.install(PrecomputedCommitment::compute(nonce));
-        Ok(true)
-    }
-
-    pub(super) fn install(&mut self, item: PrecomputedCommitment) {
+    pub(super) fn install(&mut self, item: SchnorrCommitment) {
         debug_assert!(self.needs_precompute());
         self.precomputed.push_back(item);
     }
 
-    fn next_precompute_nonce(&mut self) -> Result<Nonce, String> {
-        let mut fresh = [0u8; 32];
-        getrandom::fill(&mut fresh)
-            .map_err(|error| format!("no randomness from the OS to precompute with: {error}"))?;
-        let counter = self.precompute_counter;
-        self.precompute_counter = self.precompute_counter.wrapping_add(1);
-        let nonce = precomputed_nonce(&self.secret, &self.precompute_seed, counter, &fresh);
-        fresh.zeroize();
-        Ok(Box::new(zeroize::Zeroizing::new(nonce?)))
+    /// `SHA3-512(precompute_domain, key, seed, counter, fresh) mod n`:
+    /// canonical and non-zero, distinct across calls even if OS randomness
+    /// repeats.
+    fn next_precompute_nonce(&mut self) -> Result<SchnorrNonce, String> {
+        let mut hasher = Sha3_512::new();
+        hasher.update(PRECOMPUTE_NONCE_DOMAIN);
+        hasher.update(self.secret);
+        self.source.add_to(&mut hasher)?;
+        let nonce = reduce_nonce_digest(&mut hasher.finalize())?;
+        Ok(Box::new(zeroize::Zeroizing::new(nonce)))
     }
 
     /// Sign a transaction's 40-byte message hash. An error is fatal: the OS
@@ -529,7 +640,7 @@ impl SchnorrSigner {
         message: &[u8; ELEMENT_BYTES],
     ) -> Result<[u8; SIGNATURE_BYTES], String> {
         if let Some(commitment) = self.precomputed.pop_front() {
-            self.remember(&commitment.nonce)?;
+            self.spent.remember(commitment.nonce.as_slice())?;
             return sign_with_commitment(
                 &self.secret,
                 message,
@@ -553,7 +664,7 @@ impl SchnorrSigner {
         fresh: &[u8; 32],
     ) -> Result<[u8; SIGNATURE_BYTES], String> {
         let mut nonce = hedged_nonce(&self.secret, message, fresh)?;
-        if let Err(error) = self.remember(&nonce) {
+        if let Err(error) = self.spent.remember(&nonce) {
             nonce.zeroize();
             return Err(error);
         }
@@ -562,30 +673,11 @@ impl SchnorrSigner {
         nonce.zeroize();
         signed
     }
-
-    /// Record nonce `k`, refusing one already used.
-    fn remember(&mut self, nonce: &[u8; ELEMENT_BYTES]) -> Result<(), String> {
-        let key = nonce_fingerprint(nonce);
-        if !self.nonces.insert(key) {
-            return Err(
-                "a Lighter signature nonce repeated; refusing to sign, since two signatures \
-                 with one nonce reveal the API key"
-                    .to_owned(),
-            );
-        }
-        self.nonce_order.push_back(key);
-        if self.nonce_order.len() > NONCES_REMEMBERED
-            && let Some(oldest) = self.nonce_order.pop_front()
-        {
-            self.nonces.remove(&oldest);
-        }
-        Ok(())
-    }
 }
 
 /// The first 16 bytes of `SHA3-256(domain, k)`. Two different nonces share
 /// one with probability 2^-128, which would only refuse a signature.
-fn nonce_fingerprint(nonce: &[u8; ELEMENT_BYTES]) -> [u8; 16] {
+fn nonce_fingerprint(nonce: &[u8]) -> [u8; 16] {
     let mut hasher = Sha3_256::new();
     hasher.update(FINGERPRINT_DOMAIN);
     hasher.update(nonce);
@@ -607,23 +699,6 @@ fn hedged_nonce(
     hasher.update(NONCE_DOMAIN);
     hasher.update(secret);
     hasher.update(message);
-    hasher.update(fresh);
-    reduce_nonce_digest(&mut hasher.finalize())
-}
-
-/// `SHA3-512(precompute_domain, key, seed, counter, fresh) mod n`: canonical
-/// and non-zero, guaranteed distinct across calls even if OS randomness repeats.
-fn precomputed_nonce(
-    secret: &[u8; ELEMENT_BYTES],
-    seed: &[u8; 32],
-    counter: u64,
-    fresh: &[u8; 32],
-) -> Result<[u8; ELEMENT_BYTES], String> {
-    let mut hasher = Sha3_512::new();
-    hasher.update(PRECOMPUTE_NONCE_DOMAIN);
-    hasher.update(secret);
-    hasher.update(seed);
-    hasher.update(counter.to_le_bytes());
     hasher.update(fresh);
     reduce_nonce_digest(&mut hasher.finalize())
 }
@@ -747,7 +822,7 @@ pub(crate) mod tests {
                 .to_bytes_le();
             assert!(seen.insert(r), "commitment repeated at signature {index}");
         }
-        assert_eq!(signer.nonces.len(), 300);
+        assert_eq!(signer.spent.len(), 300);
     }
 
     /// Even if the OS returned the same bytes every time, two messages get two
@@ -817,7 +892,9 @@ pub(crate) mod tests {
         let mut signer = SchnorrSigner::new(TEST_KEY).unwrap();
         let public = signer.public;
         let mut filled = 0;
-        while signer.precompute_one().unwrap() {
+        while signer.needs_precompute() {
+            let nonce = signer.next_precompute_nonce().unwrap();
+            signer.install(SchnorrCommitment::compute(nonce));
             filled += 1;
         }
         assert_eq!(filled, PRECOMPUTE_POOL_SIZE);
@@ -832,7 +909,7 @@ pub(crate) mod tests {
             assert!(seen.insert(sig), "duplicate signature at {i}");
         }
         assert!(signer.needs_precompute());
-        assert_eq!(signer.nonces.len(), PRECOMPUTE_POOL_SIZE + 4);
+        assert_eq!(signer.spent.len(), PRECOMPUTE_POOL_SIZE + 4);
     }
 
     #[test]

@@ -33,6 +33,14 @@ class PruneTargetTests(unittest.TestCase):
         manifest.write_text(
             '[package]\nname = "monte-core"\n[[bin]]\nname = "serde"\n'
         )
+        # Keep the tests away from the real temp directory.
+        self.temp = self.root / "tmp"
+        self.temp.mkdir()
+        gettempdir = mock.patch.object(
+            prune_target.tempfile, "gettempdir", return_value=str(self.temp)
+        )
+        gettempdir.start()
+        self.addCleanup(gettempdir.stop)
         patcher = mock.patch.object(prune_target, "cargo_is_running", return_value=False)
         self.cargo_is_running = patcher.start()
         self.addCleanup(patcher.stop)
@@ -110,6 +118,62 @@ class PruneTargetTests(unittest.TestCase):
         self.assertEqual(self._exist(checked[:2]), {False})
         self.assertEqual(self._exist(checked[2:]), {True})
 
+    def _version_started(self, when: int) -> None:
+        patcher = mock.patch.object(prune_target, "version_start", return_value=when)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_prunes_older_versions_even_if_nothing_replaced_them(self) -> None:
+        old, new = self._unit(1), self._unit(3)
+        other_variant = self._unit(2, profile=2)
+        third_party = self._unit(4, package="serde")
+        os.utime(third_party[0] / "lib-monte_core.json", (1, 1))
+        incremental = []
+        for age in (1, 3):
+            path = self.debug / "incremental" / f"monte_core-{age}abc"
+            path.mkdir()
+            os.utime(path, (age, age))
+            incremental.append(path)
+        self._version_started(3)
+
+        prune_target.prune(self.root, keep=2)
+        self.assertEqual(self._exist([*old, *other_variant, incremental[0]]), {False})
+        self.assertEqual(self._exist([*new, *third_party, incremental[1]]), {True})
+
+    def test_prunes_every_profile_but_keeps_release_binaries(self) -> None:
+        for profile, kept in (("perf", False), ("release", True)):
+            with self.subTest(profile=profile):
+                old = self._unit(1)
+                self.debug.rename(self.debug.with_name(profile))
+                (self.debug / "deps").mkdir(parents=True)
+                (self.debug / ".fingerprint").mkdir()
+                directory = self.debug.with_name(profile)
+                artifact = directory / "deps" / old[2].name
+                binary = directory / "monte_core"
+                os.link(artifact, binary)
+                self._version_started(2)
+                prune_target.prune(self.root, keep=2)
+                self.assertFalse(artifact.exists())
+                self.assertEqual(binary.exists(), kept)
+
+    def test_deletes_only_old_test_leftovers(self) -> None:
+        names = {
+            "monte-run-output-1798574933616626083": True,
+            "avro_decode_empty_80938": True,
+            "monte-run-output-1798574933616626084": False,  # recent
+            "monte-akash-review3.A0aVVJ": False,
+            "monte-research-20261230": False,
+            "someone-elses-1798574933616626083": False,
+        }
+        for name in names:
+            (self.temp / name).mkdir()
+            if not name.endswith("084"):
+                os.utime(self.temp / name, (1, 1))
+        prune_target.prune(self.root, keep=2)
+        self.assertEqual(
+            {name: not (self.temp / name).exists() for name in names}, names
+        )
+
     def test_dry_run_deletes_nothing(self) -> None:
         paths = [*self._unit(1), *self._unit(2)]
         self.assertGreater(prune_target.prune(self.root, keep=1, dry_run=True), 0)
@@ -118,8 +182,8 @@ class PruneTargetTests(unittest.TestCase):
     def test_counts_hard_links_only_when_all_are_deleted(self) -> None:
         old = self._unit(1)
         self._unit(2)
-        # Like Cargo's copy of a binary directly under target/debug.
-        kept = self.debug / "monte_core"
+        # A link that pruning does not delete.
+        kept = self.root / "monte_core"
         os.link(old[2], kept)
         with_link = prune_target.prune(self.root, keep=1, dry_run=True)
         size = kept.stat().st_blocks * 512
@@ -160,6 +224,43 @@ class PruneTargetTests(unittest.TestCase):
     def test_without_a_build_directory(self) -> None:
         shutil.rmtree(self.root / "target")
         self.assertEqual(prune_target.prune(self.root, keep=1), 0)
+
+
+class VersionStartTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "repo"
+        self.root.mkdir()
+
+    def _git(self, *args: str, when: int = 1_700_000_000) -> None:
+        date = f"{when} +0000"
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(
+            ["git", "-C", str(self.root), *identity, "-c", "commit.gpgsign=false", *args],
+            check=True,
+            capture_output=True,
+            env={**os.environ, "GIT_COMMITTER_DATE": date, "GIT_AUTHOR_DATE": date},
+        )
+
+    def _commit(self, manifest: str, when: int) -> None:
+        (self.root / "Cargo.toml").write_text(manifest)
+        self._git("add", "Cargo.toml")
+        self._git("commit", "-m", "x", when=when)
+
+    def test_is_the_commit_that_set_the_version(self) -> None:
+        self._git("init")
+        self._commit('version = "1"\n', 1_700_000_000)
+        self._commit('version = "2"\n', 1_700_000_100)
+        self._commit('version = "2"\nedition = "2024"\n', 1_700_000_200)
+        self.assertEqual(prune_target.version_start(self.root), 1_700_000_100)
+
+        clone = self.root.with_name("shallow")
+        self._git("clone", "--depth=1", self.root.as_uri(), str(clone))
+        self.assertEqual(prune_target.version_start(clone), 0)
+
+    def test_is_unknown_outside_a_repository(self) -> None:
+        self.assertEqual(prune_target.version_start(self.root), 0)
 
 
 class CargoIsRunningTests(unittest.TestCase):
