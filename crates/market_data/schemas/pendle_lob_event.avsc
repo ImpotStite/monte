@@ -60,6 +60,12 @@
                       "type": ["null", "double"],
                       "default": null,
                       "doc": "Implied APY that Pendle labels the level with, as a fraction (0.05 is 5% a year) on the precisionDecimal grid. The same on PT and YT. Null if Pendle sent none, or if levels with different rates share this price. Absent from segments written before this field was added."
+                    },
+                    {
+                      "name": "incentiveQualifiedSize",
+                      "type": ["null", "double"],
+                      "default": null,
+                      "doc": "Part of size that qualifies for Pendle's limit order incentives (maker rewards), in the units of size. From incentiveQualifiedPySize. Null if Pendle did not send it. Absent from segments written before this field was added."
                     }
                   ]
                 }
@@ -80,6 +86,12 @@
                       "type": ["null", "double"],
                       "default": null,
                       "doc": "Implied APY that Pendle labels the level with, as a fraction (0.05 is 5% a year) on the precisionDecimal grid. The same on PT and YT. Null if Pendle sent none, or if levels with different rates share this price. Absent from segments written before this field was added."
+                    },
+                    {
+                      "name": "incentiveQualifiedSize",
+                      "type": ["null", "double"],
+                      "default": null,
+                      "doc": "Part of size that qualifies for Pendle's limit order incentives (maker rewards), in the units of size. From incentiveQualifiedPySize. Null if Pendle did not send it. Absent from segments written before this field was added."
                     }
                   ]
                 }

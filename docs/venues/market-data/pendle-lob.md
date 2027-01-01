@@ -71,7 +71,7 @@ Each `order-book` snapshot must include at least one of the following arrays. An
 - `shortYieldEntries`: makers offering to buy `PT` (equivalently sell `YT`).
 - `longYieldEntries`: makers offering to sell `PT` (equivalently buy `YT`).
 
-Each entry reports `pySize` (in `10^pt_decimals` `PT`/`YT` units), `notionalSize` (in `10^pt_decimals` `accountingAsset` units) and `impliedApy`, the annual rate Pendle groups the level by (see [Implied APY of each level](#implied-apy-of-each-level)). Normalization computes:
+Each entry reports `pySize` (in `10^pt_decimals` `PT`/`YT` units), `notionalSize` (in `10^pt_decimals` `accountingAsset` units), `impliedApy`, the annual rate Pendle groups the level by, and `incentiveQualifiedPySize`, the part of `pySize` that earns maker rewards (see [Archived rate and reward size](#archived-rate-and-reward-size)). Normalization computes:
 
 ```text
 pt_price = notionalSize / pySize      (strictly in (0, 1))
@@ -87,7 +87,7 @@ size     = pySize / 10^pt_decimals
 - **Rate:** about 0.2 snapshots/s per market, or one every 5 seconds.
 - **Live stream subjects:** publishes normalized envelopes on `md.pendlelob.<symbol>.default` (with `.` replaced by `_`, e.g. `md.pendlelob.143_pt_susde_28jan2027_9bf15c.default`).
 
-#### Implied APY of each level
+#### Archived rate and reward size
 
 Makers choose a rate, not a price, so the rate tells you which orders a level
 holds even as its price drifts toward maturity. The archive keeps the one Pendle
@@ -100,12 +100,21 @@ across the recordable precision-3 books of 60 markets, converting each price at
 its receive time gave Pendle's rate for only 473 of 980 levels, and missed by
 more than 0.001% for 108.
 
-- **Null** when Pendle sends no rate, or when entries with different rates
-  normalize to the same price. Neither occurred in 1,056 entries that day.
+The archive also keeps `incentiveQualifiedSize`, in the units of `size`: the part
+of the level that earns [maker rewards](#maker-rewards). Pendle's
+[API](https://api-v2.pendle.finance/bff/docs-json) describes it as the "PT/YT size
+that qualifies for LO incentive", where LO means limit order. Usually the whole
+level qualifies or none of it: of 1,056 entries, 542 did in full, 512 not at all
+and 2 in part.
+
+- **Null** when Pendle sends no rate or reward size, or, for the rate, when
+  entries with different rates normalize to the same price. Reward sizes at one
+  price add up. None of this occurred in the 1,056 entries.
 - **Absent from older archives.** Segments recorded before this field was added
-  still replay. Their rates are lost.
+  still replay. Their rates and reward sizes are lost.
 - **Archive only.** Live messages, the Feed, Signals and the simulator do not
-  carry it. The [simulator](#simulation) still works rates out from prices.
+  carry these fields. The simulator still works out [rates](#simulation) and
+  [qualifying orders](#how-pendle-splits-the-rewards) from prices.
 
 ### What the book does not show
 

@@ -11,7 +11,8 @@
 //! `pendlelob/events/<chain_id>_<market_address>_{pt,yt}/` as standard
 //! `LevelPayload::Snapshot` rows and published on NATS via `LiveBatcher` so
 //! live updates match `LevelArchive` replay byte for byte. The archive also
-//! keeps each level's `impliedApy`, which neither of them reads yet.
+//! keeps each level's `impliedApy` and `incentiveQualifiedSize`, which
+//! neither of them reads yet.
 
 pub(crate) mod config;
 pub(crate) mod fills;
@@ -36,7 +37,7 @@ use dotenvy::dotenv;
 use futures_util::{Stream, StreamExt, stream};
 use monte_venues::pendle_lob::VENUE;
 use parse::{
-    ApyLevel, NormalizedBook, WireFrame, namespace_connect_packet, normalize_book,
+    NormalizedBook, PendleLevel, WireFrame, namespace_connect_packet, normalize_book,
     parse_wire_frame, subscribe_packet,
 };
 use std::collections::BTreeMap;
@@ -470,14 +471,14 @@ fn record_snapshot(
     inst: &mut InstrumentRuntime,
     raw_received_ns: i64,
     min_received_ns: i64,
-    bids: Vec<ApyLevel>,
-    asks: Vec<ApyLevel>,
+    bids: Vec<PendleLevel>,
+    asks: Vec<PendleLevel>,
 ) {
     let received_ns = raw_received_ns
         .max(min_received_ns)
         .max(inst.receive_floor_ns);
     inst.receive_floor_ns = received_ns;
-    let levels = |side: &[ApyLevel]| {
+    let levels = |side: &[PendleLevel]| {
         side.iter()
             .map(|level| Level {
                 price: level.price,
@@ -574,20 +575,24 @@ fn encode_avro_event(
     )
 }
 
-/// The `SnapshotPayload` branch, with the rate of each level.
-fn snapshot_avro(bids: Vec<ApyLevel>, asks: Vec<ApyLevel>) -> Value {
-    let levels = |side: Vec<ApyLevel>| {
+/// The `SnapshotPayload` branch, with what Pendle says about each level.
+fn snapshot_avro(bids: Vec<PendleLevel>, asks: Vec<PendleLevel>) -> Value {
+    let nullable = |value: Option<f64>| match value {
+        Some(value) => Value::Union(1, Box::new(Value::Double(value))),
+        None => Value::Union(0, Box::new(Value::Null)),
+    };
+    let levels = |side: Vec<PendleLevel>| {
         Value::Array(
             side.into_iter()
                 .map(|level| {
-                    let implied_apy = match level.implied_apy {
-                        Some(apy) => Value::Union(1, Box::new(Value::Double(apy))),
-                        None => Value::Union(0, Box::new(Value::Null)),
-                    };
                     Value::Record(vec![
                         ("price".to_owned(), Value::Double(level.price)),
                         ("size".to_owned(), Value::Double(level.size)),
-                        ("impliedApy".to_owned(), implied_apy),
+                        ("impliedApy".to_owned(), nullable(level.implied_apy)),
+                        (
+                            "incentiveQualifiedSize".to_owned(),
+                            nullable(level.incentive_qualified_size),
+                        ),
                     ])
                 })
                 .collect(),

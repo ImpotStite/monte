@@ -1139,15 +1139,17 @@ fn recorder_with_flushed_snapshot() -> (std::path::PathBuf, super::App, i64, i64
         &mut app.instruments[0],
         snap_ts,
         app.last_rotation_ns,
-        vec![super::parse::ApyLevel {
+        vec![super::parse::PendleLevel {
             price: 0.99,
             size: 100.0,
             implied_apy: Some(0.0515),
+            incentive_qualified_size: Some(40.0),
         }],
-        vec![super::parse::ApyLevel {
+        vec![super::parse::PendleLevel {
             price: 0.995,
             size: 100.0,
             implied_apy: None,
+            incentive_qualified_size: None,
         }],
     );
     app.flush_all().unwrap();
@@ -1155,7 +1157,7 @@ fn recorder_with_flushed_snapshot() -> (std::path::PathBuf, super::App, i64, i64
 }
 
 #[test]
-fn archive_keeps_each_levels_implied_apy() {
+fn archive_keeps_what_pendle_says_about_each_level() {
     use apache_avro::{from_value, types::Value};
 
     #[derive(serde::Deserialize)]
@@ -1172,6 +1174,7 @@ fn archive_keeps_each_levels_implied_apy() {
     struct Level {
         price: f64,
         implied_apy: Option<f64>,
+        incentive_qualified_size: Option<f64>,
     }
 
     let (tmp, mut app, base_ns, _) = recorder_with_flushed_snapshot();
@@ -1187,7 +1190,10 @@ fn archive_keeps_each_levels_implied_apy() {
     assert_eq!((bids[0].price, bids[0].implied_apy), (0.99, Some(0.0515)));
     assert_eq!((asks[0].price, asks[0].implied_apy), (0.995, None));
 
-    // Replay skips the rate and still reads the book.
+    assert_eq!(bids[0].incentive_qualified_size, Some(40.0));
+    assert_eq!(asks[0].incentive_qualified_size, None);
+
+    // Replay skips both fields and still reads the book.
     let replayed = HistoricalMarketDataReader::new(Some(tmp.clone()))
         .unwrap()
         .load_packets(

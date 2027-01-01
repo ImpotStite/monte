@@ -105,25 +105,35 @@ pub(super) struct OrderBookEntry<'a> {
     pub(super) notional_size: WsStr<'a>,
     /// Only archived, so a level without it is still recorded.
     pub(super) implied_apy: Option<f64>,
+    /// In the units of `py_size`. Optional in Pendle's API, and only archived.
+    #[serde(default, borrow)]
+    pub(super) incentive_qualified_py_size: Option<WsStr<'a>>,
 }
 
-/// One normalized book level, with the rate Pendle labels it with.
+/// One normalized book level, with what Pendle says about its orders.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct ApyLevel {
+pub(super) struct PendleLevel {
     pub(super) price: f64,
     pub(super) size: f64,
     /// As a fraction (`0.05` is 5% a year). `None` if Pendle sent none, or if
     /// levels with different rates share this price.
     pub(super) implied_apy: Option<f64>,
+    /// The part of `size` that earns Pendle's maker rewards. `None` if Pendle
+    /// did not say for all of it.
+    pub(super) incentive_qualified_size: Option<f64>,
 }
 
-impl ApyLevel {
-    /// Add the quantity of another level at the same price.
-    fn merge(&mut self, size: f64, implied_apy: Option<f64>) {
-        self.size += size;
-        if self.implied_apy != implied_apy {
+impl PendleLevel {
+    /// Add another level at the same price.
+    fn merge(&mut self, other: &Self) {
+        self.size += other.size;
+        if self.implied_apy != other.implied_apy {
             self.implied_apy = None;
         }
+        self.incentive_qualified_size = self
+            .incentive_qualified_size
+            .zip(other.incentive_qualified_size)
+            .map(|(ours, theirs)| ours + theirs);
     }
 }
 
@@ -131,13 +141,13 @@ impl ApyLevel {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum NormalizedBook {
     Valid {
-        bids: Vec<ApyLevel>,
-        asks: Vec<ApyLevel>,
+        bids: Vec<PendleLevel>,
+        asks: Vec<PendleLevel>,
     },
     /// The best PT bid is above the best PT ask.
     Crossed {
-        bids: Vec<ApyLevel>,
-        asks: Vec<ApyLevel>,
+        bids: Vec<PendleLevel>,
+        asks: Vec<PendleLevel>,
     },
 }
 
@@ -266,7 +276,7 @@ pub(super) fn normalize_book(
                 if next.price != previous.price {
                     return false;
                 }
-                previous.merge(next.size, next.implied_apy);
+                previous.merge(next);
                 true
             });
         }
@@ -282,11 +292,11 @@ fn normalize_side(
     entries: &[Object<OrderBookEntry<'_>>],
     scale: f64,
     descending: bool,
-) -> Result<Vec<ApyLevel>> {
+) -> Result<Vec<PendleLevel>> {
     // Key by ordered f64 bit representation so identical prices aggregate
     // cleanly without duplicate levels. Every valid price is finite and in (0, 1),
     // so IEEE-754 u64 bit order equals numeric order.
-    let mut by_price: BTreeMap<u64, ApyLevel> = BTreeMap::new();
+    let mut by_price: BTreeMap<u64, PendleLevel> = BTreeMap::new();
     for Object(entry) in entries {
         let py_str = entry.py_size.0.as_ref().trim();
         let notional_str = entry.notional_size.0.as_ref().trim();
@@ -296,6 +306,15 @@ fn normalize_side(
         let notional_raw: u128 = notional_str
             .parse()
             .with_context(|| format!("invalid {VENUE} notionalSize {notional_str:?}"))?;
+        let qualified_raw = entry
+            .incentive_qualified_py_size
+            .as_ref()
+            .map(|raw| {
+                let raw = raw.trim();
+                raw.parse::<u128>()
+                    .with_context(|| format!("invalid {VENUE} incentiveQualifiedPySize {raw:?}"))
+            })
+            .transpose()?;
         if py_raw == 0 || notional_raw == 0 || notional_raw >= py_raw {
             continue;
         }
@@ -314,14 +333,16 @@ fn normalize_side(
         if 1.0 - price == 1.0 {
             continue;
         }
+        let level = PendleLevel {
+            price,
+            size,
+            implied_apy: entry.implied_apy,
+            incentive_qualified_size: qualified_raw.map(|raw| raw as f64 / scale),
+        };
         by_price
             .entry(price.to_bits())
-            .and_modify(|level| level.merge(size, entry.implied_apy))
-            .or_insert(ApyLevel {
-                price,
-                size,
-                implied_apy: entry.implied_apy,
-            });
+            .and_modify(|shown| shown.merge(&level))
+            .or_insert(level);
     }
 
     Ok(if descending {
@@ -584,6 +605,38 @@ mod tests {
             [vec![], expected.clone()]
         );
         assert_eq!(apys(shared, PendleTokenKind::Yt), [expected, vec![]]);
+    }
+
+    #[test]
+    fn keeps_the_size_that_earns_maker_rewards_on_both_books() {
+        // The first level is real: Monad USDat at precision 0, in part eligible.
+        let frame = concat!(
+            "42/pendle-v2,[\"order-book\",{\"longYieldEntries\":[",
+            "{\"impliedApy\":0.07,\"pySize\":\"402615847618\",\"notionalSize\":\"401699435268\",\"incentiveQualifiedPySize\":\"28172843340\"},",
+            "{\"pySize\":\"1000000\",\"notionalSize\":\"998000\",\"incentiveQualifiedPySize\":\"0\"},",
+            "{\"pySize\":\"1000000\",\"notionalSize\":\"999000\",\"incentiveQualifiedPySize\":\"1000000\"},",
+            "{\"pySize\":\"2000000\",\"notionalSize\":\"1998000\",\"incentiveQualifiedPySize\":\"500000\"},",
+            "{\"pySize\":\"1000000\",\"notionalSize\":\"999500\",\"incentiveQualifiedPySize\":\"1000000\"},",
+            "{\"pySize\":\"2000000\",\"notionalSize\":\"1999000\"}]}]"
+        );
+        let WireFrame::OrderBook(payload) = parse_wire_frame(frame).unwrap() else {
+            panic!("expected OrderBook");
+        };
+        // Entries sharing a price add up, unless Pendle left one out.
+        let expected = [Some(28_172.84334), Some(0.0), Some(1.5), None];
+        for kind in [PendleTokenKind::Pt, PendleTokenKind::Yt] {
+            let NormalizedBook::Valid { bids, asks } = normalize_book(&payload, 6, kind).unwrap()
+            else {
+                panic!("expected a valid book");
+            };
+            let side = if kind == PendleTokenKind::Pt {
+                asks
+            } else {
+                bids
+            };
+            let qualified: Vec<_> = side.iter().map(|l| l.incentive_qualified_size).collect();
+            assert_eq!(qualified, expected);
+        }
     }
 
     #[test]
