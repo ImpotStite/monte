@@ -358,7 +358,10 @@ pub(crate) fn resolve_trading_symbol(
 }
 
 /// Parse total (`free + locked`) balance for `asset` from a Spot `/api/v3/account` JSON response.
-pub(crate) fn parse_spot_asset_total(account: &serde_json::Value, asset: &str) -> Result<f64, String> {
+pub(crate) fn parse_spot_asset_total(
+    account: &serde_json::Value,
+    asset: &str,
+) -> Result<f64, String> {
     let balances = account["balances"]
         .as_array()
         .ok_or_else(|| "Binance spot balances missing".to_owned())?;

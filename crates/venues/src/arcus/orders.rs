@@ -77,7 +77,12 @@ fn number(what: &str, text: &str) -> Result<f64, ExecutionError> {
 }
 
 impl Orders {
-    pub(super) fn new(market_id: u32, rules: MarketRules, position: i128, seen: Vec<FillRow>) -> Self {
+    pub(super) fn new(
+        market_id: u32,
+        rules: MarketRules,
+        position: i128,
+        seen: Vec<FillRow>,
+    ) -> Self {
         let mut orders = Self {
             market_id,
             rules,
@@ -151,7 +156,9 @@ impl Orders {
             return Ok(false);
         };
         if order.seen_live || order.core.venue().is_some() {
-            return Err(ExecutionError::new("Arcus refused an order it had accepted"));
+            return Err(ExecutionError::new(
+                "Arcus refused an order it had accepted",
+            ));
         }
         order.core.fills.reject().map_err(ExecutionError::new)?;
         order.core.state = OrderState::Rejected;
@@ -187,7 +194,9 @@ impl Orders {
     }
 
     fn owner(&self, venue: &str, client: &str) -> Option<&InternalOrderId> {
-        self.by_client.get(client).or_else(|| self.by_venue.get(venue))
+        self.by_client
+            .get(client)
+            .or_else(|| self.by_venue.get(venue))
     }
 
     /// Take in a report: which of our orders it is about and what it says.
@@ -201,7 +210,9 @@ impl Orders {
             return Ok(None);
         };
         if row.order_id.is_empty() || row.market_id != self.market_id {
-            return Err(ExecutionError::new(format!("malformed Arcus report on order {id:?}")));
+            return Err(ExecutionError::new(format!(
+                "malformed Arcus report on order {id:?}"
+            )));
         }
         self.bind(&id, &row.order_id)?;
         let order = self.orders.get_mut(&id).expect("bound to a tracked order");
@@ -226,7 +237,10 @@ impl Orders {
     }
 
     /// Keep a report until recovery reconciles it.
-    pub(super) fn remember(&mut self, row: OrderRow) -> Result<Option<InternalOrderId>, ExecutionError> {
+    pub(super) fn remember(
+        &mut self,
+        row: OrderRow,
+    ) -> Result<Option<InternalOrderId>, ExecutionError> {
         if row.is_missed_cancel() {
             return Ok(None);
         }
@@ -360,12 +374,18 @@ impl Orders {
     ) -> Result<VenueEvent, ExecutionError> {
         let price = number("fill price", &row.price)?;
         if price <= 0.0 {
-            return Err(ExecutionError::new(format!("invalid Arcus fill price {price}")));
+            return Err(ExecutionError::new(format!(
+                "invalid Arcus fill price {price}"
+            )));
         }
         let liquidity = match row.role.as_str() {
             "MAKER" => FillLiquidity::Passive,
             "TAKER" => FillLiquidity::Aggressive,
-            other => return Err(ExecutionError::new(format!("unknown Arcus fill role {other}"))),
+            other => {
+                return Err(ExecutionError::new(format!(
+                    "unknown Arcus fill role {other}"
+                )));
+            }
         };
         let fee_quote = number("fill fee", &row.fee)?;
         let side = row.side()?;
@@ -388,7 +408,8 @@ impl Orders {
     }
 
     fn remember_trade(&mut self, trade: String) {
-        self.retired_trades.push_back((Instant::now(), trade.clone()));
+        self.retired_trades
+            .push_back((Instant::now(), trade.clone()));
         self.trades.insert(trade);
     }
 
@@ -412,7 +433,11 @@ impl Orders {
     pub(super) fn overdue(&self) -> Option<&InternalOrderId> {
         self.orders
             .iter()
-            .find(|(_, order)| order.waiting.is_some_and(|since| since.elapsed() > OUTCOME_LIMIT))
+            .find(|(_, order)| {
+                order
+                    .waiting
+                    .is_some_and(|since| since.elapsed() > OUTCOME_LIMIT)
+            })
             .map(|(id, _)| id)
     }
 
@@ -431,7 +456,10 @@ impl Orders {
 
     /// Forget finished orders and trades no report can concern any more.
     pub(super) fn forget_old(&mut self) {
-        while let Some((_, id)) = self.retired_orders.pop_front_if(|(at, _)| at.elapsed() > RETENTION) {
+        while let Some((_, id)) = self
+            .retired_orders
+            .pop_front_if(|(at, _)| at.elapsed() > RETENTION)
+        {
             if let Some(order) = self.orders.remove(&id) {
                 self.by_client.remove(&order.client);
                 if let Some(venue) = order.venue {
@@ -439,7 +467,10 @@ impl Orders {
                 }
             }
         }
-        while let Some((_, trade)) = self.retired_trades.pop_front_if(|(at, _)| at.elapsed() > RETENTION) {
+        while let Some((_, trade)) = self
+            .retired_trades
+            .pop_front_if(|(at, _)| at.elapsed() > RETENTION)
+        {
             self.trades.remove(&trade);
         }
     }

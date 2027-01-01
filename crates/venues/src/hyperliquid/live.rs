@@ -46,9 +46,9 @@ use crate::resting_at_startup::{RestingAtStartup, RestingOrders, cancel_resting_
 use crate::worker::{
     COMMAND_CAPACITY, UntimedRequests, WorkerCommand, WorkerOutput, WorkerVenue, now_timestamp_ns,
 };
+use futures_util::StreamExt;
 use monte_core::InstrumentId;
 use monte_execution::{ExecutionError, OrderEvent};
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -696,7 +696,8 @@ impl Session {
     /// without stalling the trading loop.
     fn start_dead_man_refresh(&mut self) -> Result<DeadManRefreshFuture, ExecutionError> {
         let now = now_timestamp_ns();
-        let trigger_ms = (now / 1_000_000).saturating_add(DEAD_MAN_SWITCH_TIMEOUT.as_millis() as u64);
+        let trigger_ms =
+            (now / 1_000_000).saturating_add(DEAD_MAN_SWITCH_TIMEOUT.as_millis() as u64);
         let body = self
             .orders
             .exchange_body(schedule_cancel_action(Some(trigger_ms)), now)
@@ -873,7 +874,9 @@ pub(crate) fn account_mode_message(reply: Result<Value, String>) -> Option<Strin
         Ok(other) => format!("unexpected reply {other}"),
         Err(error) => error,
     };
-    Some(format!("Hyperliquid: cannot read the account mode: {error}"))
+    Some(format!(
+        "Hyperliquid: cannot read the account mode: {error}"
+    ))
 }
 
 impl Rest {
@@ -1001,9 +1004,9 @@ impl Rest {
         }
         let units = match definition.kind {
             MarketKind::Perp if definition.dex.is_none() => {
-                let leverage = config.leverage.ok_or_else(|| {
-                    format!("Hyperliquid main-dex perp {coin} requires leverage")
-                })?;
+                let leverage = config
+                    .leverage
+                    .ok_or_else(|| format!("Hyperliquid main-dex perp {coin} requires leverage"))?;
                 // A main-dex perp's asset index is its place in the dex's universe.
                 let (asset, listing) = perps[""]
                     .universe
@@ -1021,8 +1024,8 @@ impl Rest {
                         "leverage {leverage}x is above Hyperliquid's {max}x maximum for {coin}"
                     ));
                 }
-                let asset = u32::try_from(asset)
-                    .map_err(|_| format!("{coin} asset index out of range"))?;
+                let asset =
+                    u32::try_from(asset).map_err(|_| format!("{coin} asset index out of range"))?;
                 OrderUnits::new(asset, coin, definition.sz_decimals)
             }
             MarketKind::Outcome => {
@@ -1110,7 +1113,10 @@ impl Rest {
     fn parse_position(orders: &HyperliquidOrders, state: &Value) -> Result<i128, String> {
         if orders.units().kind() == MarketKind::Outcome {
             let balance_coin = orders.units().balance_coin().ok_or_else(|| {
-                format!("Hyperliquid outcome {} has no balance token", orders.units().coin)
+                format!(
+                    "Hyperliquid outcome {} has no balance token",
+                    orders.units().coin
+                )
             })?;
             orders.spot_balance_position(state, &balance_coin)
         } else {
@@ -1179,9 +1185,13 @@ impl Rest {
                 ("type", Wire::str("cancel")),
                 ("cancels", Wire::Array(cancels)),
             ]);
-            if let Err(error) = within(per_chunk, "Hyperliquid cancel", self.exchange(orders, action))
-                .await
-                .and_then(|response| check_cancel_statuses(&response, chunk.len()))
+            if let Err(error) = within(
+                per_chunk,
+                "Hyperliquid cancel",
+                self.exchange(orders, action),
+            )
+            .await
+            .and_then(|response| check_cancel_statuses(&response, chunk.len()))
             {
                 first_error.get_or_insert(error);
             }
@@ -1209,7 +1219,9 @@ impl Rest {
                 Some(name) if name == coin => match order["oid"].as_u64() {
                     Some(oid) => {
                         // Keep evidence even if cancellation or another row fails.
-                        let time = order["timestamp"].as_u64().unwrap_or_else(|| now_timestamp_ns() / 1_000_000);
+                        let time = order["timestamp"]
+                            .as_u64()
+                            .unwrap_or_else(|| now_timestamp_ns() / 1_000_000);
                         orders.observe_resting(oid, time);
                         oids.push(oid);
                     }

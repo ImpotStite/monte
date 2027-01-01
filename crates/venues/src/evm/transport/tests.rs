@@ -880,10 +880,7 @@ fn bloom_for_log(address: &str, topics: &[&str]) -> String {
     let mut b = [0u8; 256];
     bloom::bloom_insert(&mut b, &parse_contract_address(address).unwrap());
     for topic in topics {
-        bloom::bloom_insert(
-            &mut b,
-            &crate::evm::hex::decode_hex_data(topic).unwrap(),
-        );
+        bloom::bloom_insert(&mut b, &crate::evm::hex::decode_hex_data(topic).unwrap());
     }
     format!("0x{}", hex::encode(b))
 }
@@ -1380,20 +1377,27 @@ fn unanchored_head_reorg_does_not_evict_in_flight_send_or_skip_gas() {
         ("eth_getTransactionReceipt", json!({"result": full_receipt})),
         ("eth_getBlockByNumber", reorged_header_11),
         ("eth_getLogs", json!({"result": [partial_log]})),
-        ("eth_getBlockByNumber", json!({"result":{
-            "hash": block_hash(12),
-            "parentHash": reorged_hash_11,
-            "timestamp": "0x66",
-            "transactions": [],
-            "logsBloom": empty_bloom_hex(),
-        }})),
+        (
+            "eth_getBlockByNumber",
+            json!({"result":{
+                "hash": block_hash(12),
+                "parentHash": reorged_hash_11,
+                "timestamp": "0x66",
+                "transactions": [],
+                "logsBloom": empty_bloom_hex(),
+            }}),
+        ),
         ("eth_getLogs", json!({"result": []})),
     ]);
     client.rpc = JsonRpc::new(url, None).unwrap();
     let receipts = client.poll().unwrap();
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0].transaction_hash, hash);
-    assert_eq!(receipts[0].logs.len(), 2, "must include unfiltered receipt logs");
+    assert_eq!(
+        receipts[0].logs.len(),
+        2,
+        "must include unfiltered receipt logs"
+    );
     assert!(client.pending.is_empty());
     assert_eq!(client.gas_spent().wei(), 300_000 * 100);
     assert_eq!(client.next_block, 12);
@@ -1535,7 +1539,10 @@ fn stale_forked_executed_receipt_at_another_height_is_demoted_and_refetched() {
     );
     assert!(client.poll().unwrap().is_empty());
     assert_eq!(client.next_block, 11);
-    assert!(matches!(client.pending[&tx_hash].state, SendState::Unconfirmed));
+    assert!(matches!(
+        client.pending[&tx_hash].state,
+        SendState::Unconfirmed
+    ));
     assert_eq!(client.gas_spent().wei(), 0);
     server_1.join().unwrap();
 
@@ -1546,7 +1553,10 @@ fn stale_forked_executed_receipt_at_another_height_is_demoted_and_refetched() {
     let (url, server_2) = mock_rpc(vec![
         ("eth_getBlockByNumber", header(10)),
         ("eth_blockNumber", json!({"result": "0xc"})),
-        ("eth_getTransactionReceipt", json!({"result": canonical_receipt})),
+        (
+            "eth_getTransactionReceipt",
+            json!({"result": canonical_receipt}),
+        ),
         ("eth_getBlockByNumber", header(11)),
         ("eth_getLogs", json!({"result": [canonical_log]})),
         ("eth_getBlockByNumber", header(12)),

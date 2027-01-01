@@ -238,7 +238,7 @@ impl BinanceOrders {
                                 || parent.live.reported() == parent.live.quantity()
                         }
                     })
-                    .then(|| (parent.live.id().clone(), child_id.clone()))
+                .then(|| (parent.live.id().clone(), child_id.clone()))
             })
             .collect();
         let mut events = Vec::new();
@@ -276,7 +276,8 @@ impl BinanceOrders {
                     .then_some(child_id)
             })
             .collect();
-        let mut open: Vec<_> = self.orders
+        let mut open: Vec<_> = self
+            .orders
             .values()
             .filter(|order| !order.live.complete() && !shadowed_children.contains(order.live.id()))
             .collect();
@@ -376,7 +377,10 @@ impl BinanceOrders {
         let price = request.price;
         let price_str = self.units.format_price(price).map_err(reject)?;
         let price_ticks = self.units.price_from_str(&price_str).ok();
-        let (qty_steps, qty_str) = self.units.format_quantity(request.quantity).map_err(reject)?;
+        let (qty_steps, qty_str) = self
+            .units
+            .format_quantity(request.quantity)
+            .map_err(reject)?;
         self.units
             .check_notional(price, request.quantity)
             .map_err(reject)?;
@@ -384,7 +388,10 @@ impl BinanceOrders {
         let cloid = self.next_cloid();
         let mut params = BTreeMap::new();
         params.insert("symbol".into(), Value::String(self.symbol.clone()));
-        params.insert("side".into(), Value::String(binance_side(request.side).into()));
+        params.insert(
+            "side".into(),
+            Value::String(binance_side(request.side).into()),
+        );
         params.insert("quantity".into(), Value::String(qty_str));
         params.insert("price".into(), Value::String(price_str));
         params.insert("newClientOrderId".into(), Value::String(cloid.clone()));
@@ -431,7 +438,8 @@ impl BinanceOrders {
             cancel_early: false,
             pending_replace: None,
         };
-        self.by_cloid.insert(cloid, request.internal_order_id.clone());
+        self.by_cloid
+            .insert(cloid, request.internal_order_id.clone());
         self.orders.insert(request.internal_order_id.clone(), order);
 
         Ok(self.build_ws_request(
@@ -567,8 +575,14 @@ impl BinanceOrders {
                     "cancelReplaceMode".into(),
                     Value::String("STOP_ON_FAILURE".into()),
                 );
-                params.insert("cancelOrigClientOrderId".into(), Value::String(parent_cloid));
-                params.insert("newClientOrderId".into(), Value::String(child_cloid.clone()));
+                params.insert(
+                    "cancelOrigClientOrderId".into(),
+                    Value::String(parent_cloid),
+                );
+                params.insert(
+                    "newClientOrderId".into(),
+                    Value::String(child_cloid.clone()),
+                );
                 params.insert("newOrderRespType".into(), Value::String("ACK".into()));
                 if request.submit.post_only {
                     params.insert("type".into(), Value::String("LIMIT_MAKER".into()));
@@ -856,7 +870,6 @@ impl BinanceOrders {
         self.inflight.clear();
         self.needs_recovery = None;
     }
-
 }
 
 pub(crate) fn binance_side(side: Side) -> &'static str {
@@ -879,9 +892,7 @@ pub(crate) fn classify_reject(code: i64, msg: &str, is_cancel: bool) -> RejectRe
     match code {
         -1003 | -1015 | 429 | 418 => RejectReason::RateLimited(detail),
         -5022 => RejectReason::PostOnlyWouldCross(detail),
-        -2010 if msg.contains("would immediately match and take")
-            || msg.contains("Post Only") =>
-        {
+        -2010 if msg.contains("would immediately match and take") || msg.contains("Post Only") => {
             RejectReason::PostOnlyWouldCross(detail)
         }
         -1013 => {

@@ -29,18 +29,15 @@ const ELEMENT_UPPER_BOUND: Felt =
     Felt::from_hex_unchecked("0x0800000000000000000000000000000000000000000000000000000000000000");
 
 /// SNIP-12 short-string felt for `"StarkNet Message"`.
-const MESSAGE_FELT: Felt =
-    Felt::from_hex_unchecked("0x537461726b4e6574204d657373616765");
+const MESSAGE_FELT: Felt = Felt::from_hex_unchecked("0x537461726b4e6574204d657373616765");
 
 /// SNIP-12 type selector for `StarknetDomain`.
-const STARKNET_DOMAIN_SELECTOR: Felt = Felt::from_hex_unchecked(
-    "0x1ff2f602e42168014d405a94f75e8a93d640751d71d16311266e140d8b0a210",
-);
+const STARKNET_DOMAIN_SELECTOR: Felt =
+    Felt::from_hex_unchecked("0x1ff2f602e42168014d405a94f75e8a93d640751d71d16311266e140d8b0a210");
 
 /// SNIP-12 type selector for `Order`.
-const ORDER_SELECTOR: Felt = Felt::from_hex_unchecked(
-    "0x36da8d51815527cabfaa9c982f564c80fa7429616739306036f1f9b608dd112",
-);
+const ORDER_SELECTOR: Felt =
+    Felt::from_hex_unchecked("0x36da8d51815527cabfaa9c982f564c80fa7429616739306036f1f9b608dd112");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StarknetDomain {
@@ -332,8 +329,7 @@ pub fn sign_order(
     let quote_abs = collateral_human.scale_to_u64(input.collateral_resolution, is_buy)?;
     let fee_amount = fee_human.scale_to_u64(input.collateral_resolution, true)?;
 
-    let base_i64 =
-        i64::try_from(base_abs).map_err(|_| "base_amount overflows i64".to_owned())?;
+    let base_i64 = i64::try_from(base_abs).map_err(|_| "base_amount overflows i64".to_owned())?;
     let quote_i64 =
         i64::try_from(quote_abs).map_err(|_| "quote_amount overflows i64".to_owned())?;
     let (base_amount, quote_amount) = if is_buy {
@@ -365,12 +361,8 @@ pub fn sign_order(
         Felt::from(input.nonce),
     ]);
 
-    let msg_hash = Poseidon::hash_array(&[
-        MESSAGE_FELT,
-        domain_hash,
-        signer.public_key(),
-        struct_hash,
-    ]);
+    let msg_hash =
+        Poseidon::hash_array(&[MESSAGE_FELT, domain_hash, signer.public_key(), struct_hash]);
 
     let (sig_r, sig_s) = signer.sign_hash(msg_hash)?;
     Ok(SignedSettlement {
@@ -395,10 +387,8 @@ pub fn felt_to_dec_string(felt: Felt) -> String {
 mod tests {
     use super::*;
 
-    const TEST_PRIV: &str =
-        "0x7a7ff6fd3cab02ccdcd4a572563f5976f8976899b03a39773795a3c486d4986";
-    const TEST_PUB: &str =
-        "0x61c5e7e8339b7d56f197f54ea91b776776690e3232313de0f2ecbd0ef76f466";
+    const TEST_PRIV: &str = "0x7a7ff6fd3cab02ccdcd4a572563f5976f8976899b03a39773795a3c486d4986";
+    const TEST_PUB: &str = "0x61c5e7e8339b7d56f197f54ea91b776776690e3232313de0f2ecbd0ef76f466";
     const TEST_SYNTHETIC_ID: &str = "0x4254432d3600000000000000000000";
     const TEST_COLLATERAL_ID: &str =
         "0x31857064564ed0ff978e687456963cba09c2c6985d8f9300a1de4962fafa054";
@@ -442,17 +432,13 @@ mod tests {
         );
         assert_eq!(
             parse_felt_hex(&signed.sig_r).unwrap(),
-            parse_felt_hex(
-                "0x5fce9121830ce5d52ebd67cbe3c26c887c90ea167847a13fcd9941131259632"
-            )
-            .unwrap()
+            parse_felt_hex("0x5fce9121830ce5d52ebd67cbe3c26c887c90ea167847a13fcd9941131259632")
+                .unwrap()
         );
         assert_eq!(
             parse_felt_hex(&signed.sig_s).unwrap(),
-            parse_felt_hex(
-                "0x2dce7889bf3180fe5b6a8000694d9caf4ad8700178bf95c386f23f4a94f15f7"
-            )
-            .unwrap()
+            parse_felt_hex("0x2dce7889bf3180fe5b6a8000694d9caf4ad8700178bf95c386f23f4a94f15f7")
+                .unwrap()
         );
     }
 
@@ -488,17 +474,13 @@ mod tests {
         );
         assert_eq!(
             parse_felt_hex(&signed.sig_r).unwrap(),
-            parse_felt_hex(
-                "0x491ff843ef9e616db627d20cc372a05bcfb7e5dfa85ce0691eab871bf4c783d"
-            )
-            .unwrap()
+            parse_felt_hex("0x491ff843ef9e616db627d20cc372a05bcfb7e5dfa85ce0691eab871bf4c783d")
+                .unwrap()
         );
         assert_eq!(
             parse_felt_hex(&signed.sig_s).unwrap(),
-            parse_felt_hex(
-                "0x204ca78c316b29e7d05070ce115fe281422f870409cba03b5163fba455a7c63"
-            )
-            .unwrap()
+            parse_felt_hex("0x204ca78c316b29e7d05070ce115fe281422f870409cba03b5163fba455a7c63")
+                .unwrap()
         );
     }
 }

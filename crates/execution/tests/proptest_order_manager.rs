@@ -12,16 +12,46 @@ use std::collections::BTreeSet;
 
 #[derive(Clone, Debug)]
 enum Step {
-    SubmitLimit { side: Side, price_ticks: u16, qty_tenths: u16 },
-    SubmitIoc { side: Side, price_ticks: u16, qty_tenths: u16 },
-    Modify { idx: usize, new_price_ticks: u16, new_qty_tenths: u16 },
-    Cancel { idx: usize },
-    Accept { idx: usize },
-    Reject { idx: usize },
-    CancelAccept { idx: usize },
-    CancelReject { idx: usize, already_filled: bool },
-    Fill { idx: usize, qty_tenths: u16, left_book: bool, dup_last_fill: bool },
-    Expire { idx: usize },
+    SubmitLimit {
+        side: Side,
+        price_ticks: u16,
+        qty_tenths: u16,
+    },
+    SubmitIoc {
+        side: Side,
+        price_ticks: u16,
+        qty_tenths: u16,
+    },
+    Modify {
+        idx: usize,
+        new_price_ticks: u16,
+        new_qty_tenths: u16,
+    },
+    Cancel {
+        idx: usize,
+    },
+    Accept {
+        idx: usize,
+    },
+    Reject {
+        idx: usize,
+    },
+    CancelAccept {
+        idx: usize,
+    },
+    CancelReject {
+        idx: usize,
+        already_filled: bool,
+    },
+    Fill {
+        idx: usize,
+        qty_tenths: u16,
+        left_book: bool,
+        dup_last_fill: bool,
+    },
+    Expire {
+        idx: usize,
+    },
 }
 
 fn side_strategy() -> impl Strategy<Value = Side> {
@@ -54,8 +84,14 @@ fn assert_manager_invariants(
 ) -> Result<(), TestCaseError> {
     let mut expected_resting = BTreeSet::new();
     for (id, order) in manager.orders() {
-        prop_assert!(order.filled_quantity >= 0.0, "negative filled_quantity on {id:?}");
-        prop_assert!(order.remaining_quantity >= 0.0, "negative remaining_quantity on {id:?}");
+        prop_assert!(
+            order.filled_quantity >= 0.0,
+            "negative filled_quantity on {id:?}"
+        );
+        prop_assert!(
+            order.remaining_quantity >= 0.0,
+            "negative remaining_quantity on {id:?}"
+        );
         prop_assert!(order.filled_quantity.is_finite() && order.remaining_quantity.is_finite());
         let slack = 1e-6_f64.max(order.quantity * 1e-6);
         prop_assert!(

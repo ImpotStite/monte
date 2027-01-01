@@ -331,7 +331,11 @@ impl OkxOrders {
             Ok(s) => s,
             Err(r) => return Err(reject(r)),
         };
-        let Some(cl_ord_id) = self.cl_ord_ids.get(&request.cancel.internal_order_id).cloned() else {
+        let Some(cl_ord_id) = self
+            .cl_ord_ids
+            .get(&request.cancel.internal_order_id)
+            .cloned()
+        else {
             return Err(reject(RejectReason::OrderNotLive(
                 "order not found for replace".to_owned(),
             )));

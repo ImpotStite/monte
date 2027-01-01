@@ -218,7 +218,9 @@ pub fn price_to_tick(
     let tick =
         price_to_tick_f64(human_price, token0_decimals, token1_decimals, inverted)?.floor() as i32;
     if !(MIN_TICK..=MAX_TICK).contains(&tick) {
-        return Err(format!("tick {tick} out of bounds [{MIN_TICK}, {MAX_TICK}]"));
+        return Err(format!(
+            "tick {tick} out of bounds [{MIN_TICK}, {MAX_TICK}]"
+        ));
     }
     Ok(tick)
 }
@@ -437,7 +439,10 @@ mod tests {
         let sqrt_u = sqrt_price(&sqrt_price_x96_at_tick(u));
         let recovered_raw0 = liq as f64 * (sqrt_u - sqrt_l) / (sqrt_l * sqrt_u);
         let recovered_human0 = recovered_raw0 / 1e18;
-        assert!((recovered_human0 - 100.0).abs() < 1e-6, "{recovered_human0}");
+        assert!(
+            (recovered_human0 - 100.0).abs() < 1e-6,
+            "{recovered_human0}"
+        );
     }
 
     #[test]
@@ -459,7 +464,10 @@ mod tests {
         let price = 100_000.0;
         let tick = price_to_tick(price, 6, 8, true).unwrap();
         // 1.0001^tick ~= 1e-3 -> tick ~= -69_081
-        assert!((-69_090..=-69_070).contains(&tick), "unexpected tick {tick}");
+        assert!(
+            (-69_090..=-69_070).contains(&tick),
+            "unexpected tick {tick}"
+        );
 
         // Inverted Buy rests ABOVE current tick (deposits currency0 = USDC):
         // lower snaps UP >= ceil(tick_f), so human price is <= target price.

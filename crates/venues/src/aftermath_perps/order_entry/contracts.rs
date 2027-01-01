@@ -106,11 +106,7 @@ impl Deployment {
 
     /// Override `call_package` and `package_version` when the venue upgrades
     /// its published package before a Monte release updates the default.
-    pub fn with_package_override(
-        mut self,
-        call_package: Address,
-        package_version: u64,
-    ) -> Self {
+    pub fn with_package_override(mut self, call_package: Address, package_version: u64) -> Self {
         self.call_package = call_package;
         self.package_version = package_version;
         self
@@ -205,7 +201,10 @@ pub enum ResolveError {
     /// The account's collateral is not the market's.
     Collateral { expected: String, found: String },
     /// The clearing house is frozen or paused on chain.
-    MarketUnavailable { market: Address, reason: &'static str },
+    MarketUnavailable {
+        market: Address,
+        reason: &'static str,
+    },
 }
 
 impl fmt::Display for ResolveError {
@@ -454,7 +453,8 @@ pub fn account_from(
         Deployment::struct_tag(deployment.type_package, "authority", "ACCOUNT", vec![]).into();
     let role = match tag.type_params() {
         [acct, role]
-            if *acct == account_authority && *role == deployment.role_type(CapabilityRole::Admin) =>
+            if *acct == account_authority
+                && *role == deployment.role_type(CapabilityRole::Admin) =>
         {
             CapabilityRole::Admin
         }
@@ -811,7 +811,10 @@ mod tests {
         assert_eq!(overridden.call_package, override_pkg);
         assert_eq!(overridden.package_version, 3);
         assert_eq!(overridden.type_package, base.type_package);
-        assert_eq!(overridden.event_type("PostedOrder"), base.event_type("PostedOrder"));
+        assert_eq!(
+            overridden.event_type("PostedOrder"),
+            base.event_type("PostedOrder")
+        );
     }
 
     #[test]

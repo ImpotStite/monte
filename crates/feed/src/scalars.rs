@@ -190,8 +190,7 @@ mod tests {
         let wire = serde_json::to_string(&absent).unwrap();
         assert!(!wire.contains("null"), "{wire}");
         assert_eq!(serde_json::from_str::<ScalarUpdate>(&wire).unwrap(), absent);
-        let explicit_null =
-            r#"{"timestamp":42,"instrument":"EXT.SIG","key":"alpha","value":null}"#;
+        let explicit_null = r#"{"timestamp":42,"instrument":"EXT.SIG","key":"alpha","value":null}"#;
         assert_eq!(
             serde_json::from_str::<ScalarUpdate>(explicit_null).unwrap(),
             absent

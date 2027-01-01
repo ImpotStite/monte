@@ -892,7 +892,10 @@ pub(crate) fn assert_sent_and_answered(
     );
     if answer.timing.venue_ts.is_none() {
         let stamped = answer.event.timestamp();
-        assert!(start <= stamped && stamped <= observed, "{sent:?} {answer:?}");
+        assert!(
+            start <= stamped && stamped <= observed,
+            "{sent:?} {answer:?}"
+        );
     }
 }
 

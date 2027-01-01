@@ -6,6 +6,7 @@ use crate::{
     sample_output::{ColumnSlot, OutputFormat, TypedCells},
     samplers::SamplerNode,
 };
+use anyhow::{Result, anyhow, bail};
 use monte_config::SignalSamplingConfig;
 use monte_core::{InstrumentId, SignalId, Timestamp};
 use monte_engine::{
@@ -14,7 +15,6 @@ use monte_engine::{
 };
 use monte_feed::Feed;
 use monte_signals::{SignalNotification, SignalSnapshot, ValueType};
-use anyhow::{Result, anyhow, bail};
 #[cfg(feature = "profiling")]
 use std::time::Instant;
 use std::{
@@ -454,14 +454,22 @@ impl VolumeLookaheadState {
         queue.push_back((target, instance));
     }
 
-    pub(crate) fn advance(&mut self, instrument: &InstrumentId, quantity: f64) -> Vec<LookaheadInstance> {
+    pub(crate) fn advance(
+        &mut self,
+        instrument: &InstrumentId,
+        quantity: f64,
+    ) -> Vec<LookaheadInstance> {
         let Some(queues) = self.instruments.get_mut(instrument) else {
             return Vec::new();
         };
         if !(quantity.is_finite() && quantity > 0.0) {
             return Vec::new();
         }
-        if queues.by_threshold.iter().all(|(_, queue)| queue.is_empty()) {
+        if queues
+            .by_threshold
+            .iter()
+            .all(|(_, queue)| queue.is_empty())
+        {
             queues.cumulative_volume = 0.0;
             return Vec::new();
         }
@@ -564,10 +572,7 @@ impl SignalLookaheadState {
             return Vec::new();
         };
         let mut fulfilled = Vec::new();
-        while heap
-            .peek()
-            .is_some_and(|entry| current >= entry.0.target)
-        {
+        while heap.peek().is_some_and(|entry| current >= entry.0.target) {
             fulfilled.push(heap.pop().expect("peeked entry exists").0.instance);
         }
         if heap.is_empty() {
@@ -695,8 +700,14 @@ impl SignalSamplingProcess {
     /// The signals whose notifications sampling reads. Every other signal's
     /// value is read from its snapshot when a row is written.
     pub(crate) fn notification_signals(&self) -> impl Iterator<Item = &SignalId> {
-        let clocks = self.lookaheads.iter().filter_map(LookaheadNode::clock_signal);
-        let impulses = self.samplers.iter().filter_map(SamplerNode::notification_signal);
+        let clocks = self
+            .lookaheads
+            .iter()
+            .filter_map(LookaheadNode::clock_signal);
+        let impulses = self
+            .samplers
+            .iter()
+            .filter_map(SamplerNode::notification_signal);
         clocks.chain(impulses)
     }
 

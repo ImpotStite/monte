@@ -115,7 +115,10 @@ pub(crate) fn validate_polymarket_venue(
     errors: &mut Vec<ValidationError>,
 ) {
     match venue.instrument.as_ref() {
-        None => errors.push(ValidationError::new("venue.instrument", "missing string field")),
+        None => errors.push(ValidationError::new(
+            "venue.instrument",
+            "missing string field",
+        )),
         Some(instrument) if !instrument.as_str().starts_with("POLYMARKET.") => {
             errors.push(ValidationError::new(
                 "venue.instrument",
@@ -138,7 +141,10 @@ pub(crate) fn validate_polymarket_venue(
         Some(_) => {}
     }
     match venue.tick_size {
-        None => errors.push(ValidationError::new("venue.tick_size", "missing numeric field")),
+        None => errors.push(ValidationError::new(
+            "venue.tick_size",
+            "missing numeric field",
+        )),
         Some(v) if !v.is_finite() || v <= 0.0 || v >= 1.0 => {
             errors.push(ValidationError::new(
                 "venue.tick_size",

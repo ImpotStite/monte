@@ -211,8 +211,9 @@ impl Config {
         symbols: impl IntoIterator<Item = &'a String>,
     ) -> Result<String> {
         let sbe = self.uses_sbe(category);
-        let fast_depth =
-            category == BinanceCategory::Usdm && self.usdm_fast_depth && self.depth_interval != "0ms";
+        let fast_depth = category == BinanceCategory::Usdm
+            && self.usdm_fast_depth
+            && self.depth_interval != "0ms";
         let streams = symbols
             .into_iter()
             .flat_map(|symbol| {

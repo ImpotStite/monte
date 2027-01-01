@@ -316,11 +316,17 @@ fn compile_snapshot_fields(plan: &[Node], node: usize) -> Option<Vec<SnapshotFie
         match name.as_str() {
             "bids" => {
                 has_bids = true;
-                ops.push(SnapshotFieldOp::Bids(LevelPlan::compile(plan, *field_node)?));
+                ops.push(SnapshotFieldOp::Bids(LevelPlan::compile(
+                    plan,
+                    *field_node,
+                )?));
             }
             "asks" => {
                 has_asks = true;
-                ops.push(SnapshotFieldOp::Asks(LevelPlan::compile(plan, *field_node)?));
+                ops.push(SnapshotFieldOp::Asks(LevelPlan::compile(
+                    plan,
+                    *field_node,
+                )?));
             }
             _ => ops.push(SnapshotFieldOp::Skip(compile_skip(plan, *field_node))),
         }
@@ -617,10 +623,13 @@ impl LevelArchivePlan {
                         LevelTradeFieldOp::TradeId(kind) => {
                             trade_id_core_seq = read_nullable(*kind, input, |i| {
                                 Ok(crate::atlas::parse_trade_core_seq(read_str(i)?))
-                            })?.flatten();
+                            })?
+                            .flatten();
                         }
                         LevelTradeFieldOp::GumTransaction => {
-                            trade_id = Some(crate::trade_order::TradeText::from_str_inline(read_str(input)?));
+                            trade_id = Some(crate::trade_order::TradeText::from_str_inline(
+                                read_str(input)?,
+                            ));
                         }
                         LevelTradeFieldOp::Buyer => buyer = Some(read_str(input)?.into()),
                         LevelTradeFieldOp::Seller => seller = Some(read_str(input)?.into()),
@@ -719,17 +728,24 @@ fn compile_level_trade_fields(plan: &[Node], node: usize) -> Option<Vec<LevelTra
     // Only Gum needs the full transaction string. Other level archives
     // continue parsing ATLAS sequence IDs in place without allocating.
     let gum = ["buyer", "seller"].iter().all(|key| {
-        fields.iter().any(|(name, node)| name == *key && matches!(plan[*node], Node::String))
+        fields
+            .iter()
+            .any(|(name, node)| name == *key && matches!(plan[*node], Node::String))
     });
     let bulk = ["maker", "taker"].iter().all(|key| {
-        fields.iter().any(|(name, node)| name == *key && matches!(plan[*node], Node::String))
+        fields
+            .iter()
+            .any(|(name, node)| name == *key && matches!(plan[*node], Node::String))
     });
     let mut ops = Vec::with_capacity(fields.len());
     for (name, field_node) in fields {
         match name.as_str() {
             "side" => {
                 has_side = true;
-                ops.push(LevelTradeFieldOp::Side(SideMap::compile(plan, *field_node)?));
+                ops.push(LevelTradeFieldOp::Side(SideMap::compile(
+                    plan,
+                    *field_node,
+                )?));
             }
             "price" => {
                 if !matches!(plan[*field_node], Node::Double) {
@@ -753,11 +769,11 @@ fn compile_level_trade_fields(plan: &[Node], node: usize) -> Option<Vec<LevelTra
             }
             "buyer" if gum => ops.push(LevelTradeFieldOp::Buyer),
             "seller" if gum => ops.push(LevelTradeFieldOp::Seller),
-            "tradeId" if fields.iter().any(|(name, _)| name == "batchStart") => {
-                ops.push(LevelTradeFieldOp::BatchTradeId(compile_nullable(
-                    plan, *field_node, |n| matches!(n, Node::String),
-                )?))
-            }
+            "tradeId" if fields.iter().any(|(name, _)| name == "batchStart") => ops.push(
+                LevelTradeFieldOp::BatchTradeId(compile_nullable(plan, *field_node, |n| {
+                    matches!(n, Node::String)
+                })?),
+            ),
             "maker" if bulk => ops.push(LevelTradeFieldOp::Maker),
             "taker" if bulk => ops.push(LevelTradeFieldOp::Taker),
             "makerFee" if bulk && matches!(plan[*field_node], Node::Double) => {

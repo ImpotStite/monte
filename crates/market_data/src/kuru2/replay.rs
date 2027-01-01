@@ -11,13 +11,11 @@ use crate::replay::continuation::ReplayContinuation;
 use crate::replay::onchain::{OnchainReplay, Seeded, load_packets};
 use crate::replay::recorded_markets::{RecordedMarket, recorded_market};
 use crate::replay::segments::Segments;
+use anyhow::{Context, Result, bail};
 use monte_core::{InstrumentId, Timestamp};
 use monte_engine::{MarketDataPacket, MarketDataUpdate};
 use monte_venues::kuru2::definition::MarketDefinition;
-use monte_venues::kuru2::packed::{
-    BookRecord, BookRecordKind, Outcome, PassiveBand, TradeRecord,
-};
-use anyhow::{Context, Result, bail};
+use monte_venues::kuru2::packed::{BookRecord, BookRecordKind, Outcome, PassiveBand, TradeRecord};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, Visitor};
 use std::fmt;
@@ -69,7 +67,10 @@ fn deserialize_opt_u64_from_str<'de, D: Deserializer<'de>>(
         fn visit_none<E: de::Error>(self) -> Result<Option<u64>, E> {
             Ok(None)
         }
-        fn visit_some<D2: Deserializer<'de>>(self, deserializer: D2) -> Result<Option<u64>, D2::Error> {
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Option<u64>, D2::Error> {
             deserialize_u64_from_str(deserializer).map(Some)
         }
     }

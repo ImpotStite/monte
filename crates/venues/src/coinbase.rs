@@ -14,12 +14,12 @@ mod orders;
 pub mod signing;
 pub mod units;
 
+pub use live::rest::{
+    fetch_brokerage_product_blocking, fetch_portfolio_id_blocking, fetch_spot_balances_blocking,
+};
 pub use live::{
     CoinbaseLiveConfig, DEFAULT_BROKERAGE_REST_URL, DEFAULT_USER_WS_URL,
     connect_coinbase_live_venue,
-};
-pub use live::rest::{
-    fetch_brokerage_product_blocking, fetch_portfolio_id_blocking, fetch_spot_balances_blocking,
 };
 pub use signing::CoinbaseSigner;
 pub use units::{BrokerageProduct, MarketUnits};

@@ -408,15 +408,17 @@ fn scheduled_clocks(config: &EventLoopClockConfig, start_ns: Timestamp) -> Vec<S
             interval_ns: *interval_ns,
             next_timestamp_ns: first_clock_tick_after(start_ns, *interval_ns),
         })
-        .chain(config.timer_clocks.iter().map(|clock| ScheduledClock {
-            kind: ScheduledClockKind::Timer(clock.token),
-            interval_ns: clock.interval_ns,
-            next_timestamp_ns: match clock.start_ns {
-                Some(clock_start_ns) => clock_start_ns
-                    .checked_next_multiple_of(clock.interval_ns)
-                    .unwrap_or(Timestamp::MAX),
-                None => first_clock_tick_after(start_ns, clock.interval_ns),
-            },
+        .chain(config.timer_clocks.iter().map(|clock| {
+            ScheduledClock {
+                kind: ScheduledClockKind::Timer(clock.token),
+                interval_ns: clock.interval_ns,
+                next_timestamp_ns: match clock.start_ns {
+                    Some(clock_start_ns) => clock_start_ns
+                        .checked_next_multiple_of(clock.interval_ns)
+                        .unwrap_or(Timestamp::MAX),
+                    None => first_clock_tick_after(start_ns, clock.interval_ns),
+                },
+            }
         }))
         .collect()
 }

@@ -1127,7 +1127,11 @@ mod tests {
         // Non-zero sorted: [10_000, 20_000, 30_000, 100_000], idx = 3*3/4 = 2 -> 30_000
         // 30_000 * 400_000 / 1_000_000 = 12_000 lamports.
         assert_eq!(
-            recommended_priority_fee_lamports(&[0, 100_000, 10_000, 30_000, 20_000], 400_000, 100_000),
+            recommended_priority_fee_lamports(
+                &[0, 100_000, 10_000, 30_000, 20_000],
+                400_000,
+                100_000
+            ),
             12_000
         );
         // Ceiling clamps spikes.

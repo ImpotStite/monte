@@ -133,16 +133,14 @@ impl RecoveryUpdates {
                         self.push(text).map_err(Interrupt::Failed)?;
                     }
                 }
-                other => {
-                    match read_frame(socket, other, "Extended").await {
-                        Ok(Some(text)) => self.push(&text).map_err(Interrupt::Failed)?,
-                        Ok(None) => {}
-                        Err(error) => {
-                            eprintln!("Extended lost recovery socket: {error}");
-                            return Ok(None);
-                        }
+                other => match read_frame(socket, other, "Extended").await {
+                    Ok(Some(text)) => self.push(&text).map_err(Interrupt::Failed)?,
+                    Ok(None) => {}
+                    Err(error) => {
+                        eprintln!("Extended lost recovery socket: {error}");
+                        return Ok(None);
                     }
-                }
+                },
             }
         }
     }

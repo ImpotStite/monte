@@ -3,11 +3,11 @@
 //! historical replay.
 
 use super::events::DatabentoTradeSideInferer;
+use apache_avro::types::Value;
+use databento::dbn::FlagSet;
 use monte_core::{InstrumentId, Side, Timestamp};
 use monte_engine::{BookSnapshot, MarketDataUpdate};
 use monte_feed::{BookOrder, BookUpdate, FeedBookLevel, OrderBookUpdate, TradeUpdate};
-use apache_avro::types::Value;
-use databento::dbn::FlagSet;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 
@@ -118,7 +118,10 @@ pub(crate) fn encode_snapshot_avro(
             Value::Long(snapshot_ts_ns),
         ),
         ("sequenceNumber".to_string(), Value::Long(sequence_number)),
-        ("rawSymbol".to_string(), Value::String(raw_symbol.to_owned())),
+        (
+            "rawSymbol".to_string(),
+            Value::String(raw_symbol.to_owned()),
+        ),
         (
             "nextQueueSequence".to_string(),
             Value::Long(next_insertion_seq as i64),
@@ -339,12 +342,9 @@ impl MboBookState {
                     && record.price > 0.0
                 {
                     if record.size <= 0.0 {
-                        if let Some(update) = self.cancel_order(
-                            timestamp,
-                            instrument,
-                            record.order_id,
-                            f64::INFINITY,
-                        ) {
+                        if let Some(update) =
+                            self.cancel_order(timestamp, instrument, record.order_id, f64::INFINITY)
+                        {
                             updates.push(update);
                         }
                     } else if let Some(prev) = self.orders.remove(record.order_id) {

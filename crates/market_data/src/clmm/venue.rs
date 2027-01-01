@@ -568,7 +568,8 @@ impl<P: ClmmProtocol> OnchainVenue for PoolVenue<P> {
     /// pool that is held or drifted fetches a full state to reconcile its
     /// book, keeping out-of-window liquidity ticks intact.
     async fn verify(&self, state: &mut PoolStates, at: &BlockRef) -> Result<VerifyOutcome> {
-        let timestamp_ns = u64::try_from(at.timestamp_ns).context("negative verify block timestamp")?;
+        let timestamp_ns =
+            u64::try_from(at.timestamp_ns).context("negative verify block timestamp")?;
         let mut outcome = VerifyOutcome::default();
         if !block_is_recent_for_verify(at) {
             if !P::HAS_DYNAMIC_FEES {

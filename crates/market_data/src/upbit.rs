@@ -6,21 +6,21 @@ use crate::live_publish::{
     live_updates_from_market_data_updates, new_publisher_session_id,
 };
 use crate::recorded_instruments::{RECORDED_INSTRUMENTS_ENV, load_recorded};
-use crate::recorder_output;
 use crate::recorder_common::{
     AvroCodecChoice, ShutdownSignal, env_var_any, initial_lookback_env, market_data_root_env,
     now_timestamp_ns, optional_long_value, parse_segment_duration_env, rest_client,
     run_seconds_env, timestamp_ms_to_ns,
 };
+use crate::recorder_output;
 use crate::recorder_websocket::{ReadyFrames, connect_websocket};
 use crate::replay::level_archive::{LevelEvent, LevelEventKind};
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
-use monte_core::{InstrumentId, Side};
-use monte_venues::upbit::{self, MarketDefinition};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use apache_avro::{Codec, Schema, types::Value};
 use dotenvy::dotenv;
 use futures_util::{Sink, SinkExt, StreamExt};
+use monte_core::{InstrumentId, Side};
+use monte_venues::upbit::{self, MarketDefinition};
 use serde::Deserialize;
 use serde_json::json;
 use std::{collections::HashMap, path::PathBuf};
@@ -246,9 +246,7 @@ impl App {
         S: Sink<Message, Error = WsError> + Unpin,
     {
         if new_config.ws_url != self.config.ws_url {
-            eprintln!(
-                "Upbit websocket URL changed; restart required to apply connection settings"
-            );
+            eprintln!("Upbit websocket URL changed; restart required to apply connection settings");
             return Ok(());
         }
 
@@ -548,8 +546,8 @@ impl Config {
         let market_codes = recorded_markets()?;
         let ws_url =
             env_var_any(&["UPBIT_WS_URL", "WS_URL"]).unwrap_or_else(|| DEFAULT_WS_URL.to_string());
-        let rest_url = env_var_any(&["UPBIT_REST_URL"])
-            .unwrap_or_else(|| upbit::DEFAULT_REST_URL.to_string());
+        let rest_url =
+            env_var_any(&["UPBIT_REST_URL"]).unwrap_or_else(|| upbit::DEFAULT_REST_URL.to_string());
         let market_data_root = market_data_root_env();
         let data_dir = market_data_root.join(UPBIT_DATA_DIR_NAME);
         let run_seconds = run_seconds_env()?;

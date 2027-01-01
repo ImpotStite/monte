@@ -2,14 +2,12 @@ use crate::apply::apply_envelope;
 use crate::config::ViewerConfig;
 use crate::state::{SharedState, ViewerStrategy};
 use crate::strategy_log::StrategyLogBatch;
+use anyhow::Result;
 use monte_core::InstrumentId;
 use monte_engine::MarketDataEngine;
 use monte_market_data::instrument_list::{instrument_list_subjects, instruments_in_list};
-use monte_market_data::live_consume::{
-    NatsClient, PermissionDenials, PermissionsViolation,
-};
+use monte_market_data::live_consume::{NatsClient, PermissionDenials, PermissionsViolation};
 use monte_signals::{SignalGraph, SignalRegistry};
-use anyhow::Result;
 use std::thread;
 use std::time::{Duration, Instant};
 

@@ -509,7 +509,9 @@ impl KrakenOrders {
                 // An unmatched IOC expires without a resting acknowledgment.
                 let mut events = vec![];
                 order.live.cancel_refused();
-                order.live.report(&cl_ord_id, 0, Some(stamp), None, &mut events)?;
+                order
+                    .live
+                    .report(&cl_ord_id, 0, Some(stamp), None, &mut events)?;
                 self.remove_order(&cl_ord_id);
                 events
             } else {
@@ -987,12 +989,9 @@ impl KrakenOrders {
         let Some(cl_ord_id) = self.by_order_id.get(&trade.order_id).cloned() else {
             return Ok(Vec::new());
         };
-        let fill_lots = self
-            .units
-            .quantity_to_lots(trade.qty)
-            .map_err(|reason| {
-                ExecutionError::new(format!("REST trade {}: {reason}", trade.exec_id))
-            })?;
+        let fill_lots = self.units.quantity_to_lots(trade.qty).map_err(|reason| {
+            ExecutionError::new(format!("REST trade {}: {reason}", trade.exec_id))
+        })?;
         let liquidity = if trade.maker {
             FillLiquidity::Passive
         } else {
@@ -1165,5 +1164,7 @@ fn is_post_only_error(text: &str) -> bool {
 
 fn is_unknown_order_error(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    lower.contains("unknown order") || lower.contains("not found") || lower.contains("invalid order")
+    lower.contains("unknown order")
+        || lower.contains("not found")
+        || lower.contains("invalid order")
 }

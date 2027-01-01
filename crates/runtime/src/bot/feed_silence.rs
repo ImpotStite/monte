@@ -6,13 +6,13 @@
 //! See `docs/architecture/feed-validity.md`.
 
 use super::*;
-use monte_engine::SourceExchange;
+use crate::live_feed_health::{
+    self, DEFAULT_FEED_GAP_HOLD_NS, DEFAULT_STALE_FEED_AGE_NS, FeedAgeChange, OutOfOrderDrop,
+    PreparePacketOutcome, SequenceEvent, UnexpectedSnapshotDrop, session_clause,
+};
 #[cfg(test)]
 use crate::live_feed_health::{FRESH_FEED_AGE_NS, FeedAgePolicy};
-use crate::live_feed_health::{
-    self, DEFAULT_FEED_GAP_HOLD_NS, DEFAULT_STALE_FEED_AGE_NS, FeedAgeChange,
-    OutOfOrderDrop, PreparePacketOutcome, SequenceEvent, UnexpectedSnapshotDrop, session_clause,
-};
+use monte_engine::SourceExchange;
 
 /// Data that arrives older than this marks its feed stale, and so invalid.
 pub(super) const STALE_FEED_AGE_NS: u64 = DEFAULT_STALE_FEED_AGE_NS;
@@ -109,12 +109,20 @@ impl FeedSilence {
         // The runtime config replaces the strategy's own limits.
         let mut limits =
             monte_config::max_feed_silence_from_settings(&config.strategy.feed_settings);
-        limits.extend(config.feed_overrides.iter().filter_map(|(instrument, settings)| {
-            Some((instrument.clone(), settings.max_feed_silence_seconds?))
-        }));
+        limits.extend(
+            config
+                .feed_overrides
+                .iter()
+                .filter_map(|(instrument, settings)| {
+                    Some((instrument.clone(), settings.max_feed_silence_seconds?))
+                }),
+        );
         limits.extend(config.max_feed_silence_seconds.clone());
         Self {
-            inner: live_feed_health::FeedSilence::from_seconds(feed_overrides::age_policy(config), &limits),
+            inner: live_feed_health::FeedSilence::from_seconds(
+                feed_overrides::age_policy(config),
+                &limits,
+            ),
         }
     }
 

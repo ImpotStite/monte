@@ -23,11 +23,11 @@ use crate::live_publish::{
 };
 use crate::local_book::LocalBook;
 use crate::recorded_instruments::RECORDED_INSTRUMENTS_ENV;
-use crate::recorder_output;
 use crate::recorder_common::{
     IMAGE_TICK, ShutdownSignal, next_image_ns, now_timestamp_ns, optional_string_value,
     periodic_images_enabled,
 };
+use crate::recorder_output;
 use crate::recorder_websocket::{connect_websocket, drain_ready_frames, skip_interval};
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
 use anyhow::{Context, Result, bail};
@@ -269,7 +269,12 @@ impl App {
         Ok(())
     }
 
-    async fn send_asset_op<S>(&self, ws: &mut S, token_ids: &[String], operation: &str) -> Result<()>
+    async fn send_asset_op<S>(
+        &self,
+        ws: &mut S,
+        token_ids: &[String],
+        operation: &str,
+    ) -> Result<()>
     where
         S: Sink<Message, Error = WsError> + Unpin,
     {

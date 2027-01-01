@@ -1152,12 +1152,8 @@ impl OrderManager {
             quantity,
             post_only: parent.post_only,
         };
-        let submit = self.insert_pending_submit(
-            draft,
-            Some(internal_order_id.clone()),
-            timestamp,
-            undo_log,
-        );
+        let submit =
+            self.insert_pending_submit(draft, Some(internal_order_id.clone()), timestamp, undo_log);
         self.orders.get_mut(internal_order_id).unwrap().replaced_by =
             Some(submit.internal_order_id.clone());
         Ok(OrderRequest::Replace(ReplaceOrderRequest {

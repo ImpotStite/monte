@@ -16,9 +16,9 @@ use crate::onchain::{
     BlockOutput, BlockRef, DatasetSpec, Datasets, HeldMarkets, MarketKey, OnchainVenue, Seed,
     SeedBlock, block_is_recent_for_verify,
 };
-use monte_engine::MarketDataUpdate;
 use anyhow::{Context, Result};
 use apache_avro::types::Value as AvroValue;
+use monte_engine::MarketDataUpdate;
 use serde_json::{Value as JsonValue, json};
 use std::path::Path;
 
@@ -279,7 +279,11 @@ impl OnchainVenue for Kuru2Venue {
     /// Compare the top of each book with `getL2Book`. The book cannot be
     /// repaired from an aggregate view, so a difference is reported, loudly,
     /// rather than fixed; a failed check never stops recording.
-    async fn verify(&self, state: &mut Kuru2State, at: &BlockRef) -> Result<super::super::onchain::VerifyOutcome> {
+    async fn verify(
+        &self,
+        state: &mut Kuru2State,
+        at: &BlockRef,
+    ) -> Result<super::super::onchain::VerifyOutcome> {
         if !block_is_recent_for_verify(at) {
             return Ok(Default::default());
         }

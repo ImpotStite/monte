@@ -175,12 +175,11 @@ impl TradeReads {
         self.wanted = false;
         self.retry_at = None;
         let (rest, token, pair) = (rest.clone(), token.to_owned(), pair.to_owned());
-        self.read
-            .spawn(async move {
-                tokio::time::timeout(TRADE_LAG_LIMIT, rest.recent_trades(&token, &pair, 100))
-                    .await
-                    .unwrap_or_else(|_| Err("Travix trade read timed out".to_owned()))
-            });
+        self.read.spawn(async move {
+            tokio::time::timeout(TRADE_LAG_LIMIT, rest.recent_trades(&token, &pair, 100))
+                .await
+                .unwrap_or_else(|_| Err("Travix trade read timed out".to_owned()))
+        });
     }
 
     /// The next page, or `None` when no read is running. Cancel-safe.

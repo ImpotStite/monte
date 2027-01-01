@@ -208,9 +208,7 @@ pub(crate) fn handle_http_client_with_bound_ip(
         None
     };
     match request.path.as_str() {
-        "/" | "/index.html"
-            if request.query.is_empty() && config.default_query.is_some() =>
-        {
+        "/" | "/index.html" if request.query.is_empty() && config.default_query.is_some() => {
             let query = config.default_query.as_deref().unwrap();
             let location = format!("Location: /?{query}\r\n");
             send_response_with_headers(
@@ -479,14 +477,12 @@ fn cors_headers_with_bound_ip(
             .any(|allowed| allowed == *parsed)
     });
     if explicitly_allowed
-        || host
-            .and_then(parse_host_header)
-            .is_some_and(|parsed_host| {
-                local_hosts(config, bound_ip).contains(&parsed_host.0)
-                    && parsed_origin
-                        .as_ref()
-                        .is_some_and(|parsed| origin_matches_host(parsed, &parsed_host))
-            })
+        || host.and_then(parse_host_header).is_some_and(|parsed_host| {
+            local_hosts(config, bound_ip).contains(&parsed_host.0)
+                && parsed_origin
+                    .as_ref()
+                    .is_some_and(|parsed| origin_matches_host(parsed, &parsed_host))
+        })
     {
         return Ok(format!(
             "Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true\r\nVary: Origin\r\n"

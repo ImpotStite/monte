@@ -119,7 +119,10 @@ mod tests {
         assert_eq!(parse_positive_decimal("-1"), None);
         assert_eq!(parse_positive_decimal("NaN"), None);
         assert_eq!(parse_positive_decimal("inf"), None);
-        assert_eq!(normalize_optional_positive(Some(" 0.5 ")).as_deref(), Some("0.5"));
+        assert_eq!(
+            normalize_optional_positive(Some(" 0.5 ")).as_deref(),
+            Some("0.5")
+        );
         assert_eq!(normalize_optional_positive(Some("0")), None);
         assert_eq!(normalize_optional_positive(None), None);
     }

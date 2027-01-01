@@ -115,7 +115,9 @@ impl RingSizes {
         let bytes = mib_to_bytes(mib)?;
         let subject = market_data_subject_for_instrument(&InstrumentId::from(instrument), "any");
         ensure!(
-            self.markets.insert(market(&subject).to_owned(), bytes).is_none(),
+            self.markets
+                .insert(market(&subject).to_owned(), bytes)
+                .is_none(),
             "that market is already listed"
         );
         Ok(())
@@ -128,7 +130,9 @@ impl RingSizes {
 
 /// A subject without its last token, the channel.
 fn market(subject: &str) -> &str {
-    subject.rsplit_once('.').map_or(subject, |(market, _)| market)
+    subject
+        .rsplit_once('.')
+        .map_or(subject, |(market, _)| market)
 }
 
 fn mib_to_bytes(mib: &str) -> Result<u64> {
@@ -801,8 +805,10 @@ impl Server {
         let Some(subject) = reader.pending.front().cloned() else {
             return;
         };
-        self.maker
-            .make(self.socket.ring_path(self.next_ring), self.sizes.bytes(&subject));
+        self.maker.make(
+            self.socket.ring_path(self.next_ring),
+            self.sizes.bytes(&subject),
+        );
         self.making = Some(subject);
         self.next_ring += 1;
     }

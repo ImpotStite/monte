@@ -1,9 +1,11 @@
 use super::*;
-use crate::onchain::{BlockOutput, DatasetSpec, Datasets, HeldMarkets, MarketKey, Seed, VerifyOutcome};
+use crate::onchain::{
+    BlockOutput, DatasetSpec, Datasets, HeldMarkets, MarketKey, Seed, VerifyOutcome,
+};
+use apache_avro::{Reader, Schema};
 use monte_core::Side;
 use monte_engine::MarketDataUpdate;
 use monte_feed::TradeUpdate;
-use apache_avro::{Reader, Schema};
 use serde_json::{Value as JsonValue, json};
 use std::{
     cell::{Cell, RefCell},
@@ -949,7 +951,10 @@ async fn live_blocks_archive_the_receive_time_they_are_published_with() {
     // A snapshot carries when its last block was received: not before any row
     // it holds, nor after any it does not.
     let mut live_snapshots = 0;
-    for snapshot in files(&root, "snapshot").into_iter().flat_map(|(_, rows)| rows) {
+    for snapshot in files(&root, "snapshot")
+        .into_iter()
+        .flat_map(|(_, rows)| rows)
+    {
         let AvroValue::Record(fields) = snapshot else {
             panic!("snapshots are records");
         };
@@ -963,7 +968,11 @@ async fn live_blocks_archive_the_receive_time_they_are_published_with() {
         };
         let through = field("block").unwrap();
         let received = field("receivedTimestampNs");
-        assert_eq!(received.is_some(), through > 1_500, "snapshot of block {through}");
+        assert_eq!(
+            received.is_some(),
+            through > 1_500,
+            "snapshot of block {through}"
+        );
         let Some(received) = received else {
             continue;
         };

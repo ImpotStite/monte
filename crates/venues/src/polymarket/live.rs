@@ -128,8 +128,11 @@ pub struct PolymarketBalanceParams {
 pub fn read_polymarket_wallet_balances(
     params: &PolymarketBalanceParams,
 ) -> Result<Vec<WalletBalance>, String> {
-    let client =
-        PolymarketRestClient::new(&params.rest_url, params.signer_address, params.credentials.clone())?;
+    let client = PolymarketRestClient::new(
+        &params.rest_url,
+        params.signer_address,
+        params.credentials.clone(),
+    )?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -233,7 +236,11 @@ pub(crate) fn connect_polymarket_live_venue_with_limits(
             // Read starting conditional share balance and seed existing trade IDs.
             let (starting_balance, existing_trades) = rt.block_on(async {
                 let bal = rest
-                    .get_balance("CONDITIONAL", Some(&config.token_id), signer.signature_type())
+                    .get_balance(
+                        "CONDITIONAL",
+                        Some(&config.token_id),
+                        signer.signature_type(),
+                    )
                     .await
                     .map_err(|e| format!("failed to read starting share balance: {e}"))?;
                 let trades = rest
@@ -471,7 +478,11 @@ impl PolymarketWorker {
                 match tokio::time::timeout_at(expires_at, self.refresh_heartbeat()).await {
                     Ok(Ok(())) if Instant::now() < expires_at => continue,
                     Ok(Err(err)) => return live_session::disconnected(err),
-                    _ => return live_session::disconnected("heartbeat renewal crossed expiry".to_owned()),
+                    _ => {
+                        return live_session::disconnected(
+                            "heartbeat renewal crossed expiry".to_owned(),
+                        );
+                    }
                 }
             }
             tokio::select! {
@@ -749,7 +760,12 @@ impl PolymarketWorker {
         let Some(venue_id) = self
             .tracker
             .mark_cancel_requested(&internal_id)
-            .or_else(|| request.venue_order_id.as_ref().map(|v| v.as_str().to_owned()))
+            .or_else(|| {
+                request
+                    .venue_order_id
+                    .as_ref()
+                    .map(|v| v.as_str().to_owned())
+            })
         else {
             output.emit(VenueEvent::local(OrderEvent::CancelRejected {
                 timestamp: now_timestamp_ns(),
@@ -1097,10 +1113,7 @@ impl PolymarketWorker {
     }
 
     async fn cancel_all_on_exit(&self, force: bool) {
-        if !force
-            && !self.tracker.has_open_orders()
-            && self.pending_ambiguous_submit.is_none()
-        {
+        if !force && !self.tracker.has_open_orders() && self.pending_ambiguous_submit.is_none() {
             return;
         }
         let _ = self

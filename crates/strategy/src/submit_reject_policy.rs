@@ -119,7 +119,10 @@ impl SubmitRejectPolicy {
 
     /// Active side blocks at `timestamp`, keyed by `(actor_id, instrument)` as
     /// `[buy_blocked, sell_blocked]`.
-    pub fn blocked_sides(&self, timestamp: Timestamp) -> BTreeMap<(ActorId, InstrumentId), [bool; 2]> {
+    pub fn blocked_sides(
+        &self,
+        timestamp: Timestamp,
+    ) -> BTreeMap<(ActorId, InstrumentId), [bool; 2]> {
         let mut blocked: BTreeMap<(ActorId, InstrumentId), [bool; 2]> = BTreeMap::new();
         for (key, until) in &self.side_blocked_until {
             if timestamp < *until
@@ -138,7 +141,8 @@ impl SubmitRejectPolicy {
     /// `true` if at least one side block was released.
     pub fn release_side_blocks(&mut self, timestamp: Timestamp) -> bool {
         let before = self.side_blocked_until.len();
-        self.side_blocked_until.retain(|_, until| timestamp < *until);
+        self.side_blocked_until
+            .retain(|_, until| timestamp < *until);
         self.side_blocked_until.len() < before
     }
 

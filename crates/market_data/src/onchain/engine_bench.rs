@@ -4,10 +4,10 @@
 //! or `engine_live_latency`.
 use super::*;
 use crate::onchain::{BlockOutput, DatasetSpec, Datasets, MarketKey, Seed};
+use apache_avro::Schema;
 use monte_core::Side;
 use monte_engine::MarketDataUpdate;
 use monte_feed::TradeUpdate;
-use apache_avro::Schema;
 use serde_json::{Value as JsonValue, json};
 use std::{
     cell::{Cell, RefCell},

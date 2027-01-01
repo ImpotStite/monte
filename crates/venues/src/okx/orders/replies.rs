@@ -64,8 +64,12 @@ impl OkxOrders {
         if let Some(op) = message["op"].as_str() {
             if matches!(
                 op,
-                "batch-orders" | "order" | "batch-cancel-orders" | "cancel-order"
-                    | "batch-amend-orders" | "amend-order"
+                "batch-orders"
+                    | "order"
+                    | "batch-cancel-orders"
+                    | "cancel-order"
+                    | "batch-amend-orders"
+                    | "amend-order"
             ) {
                 self.on_op_reply(message, now, &mut events)?;
                 return Ok(events);
@@ -378,7 +382,13 @@ impl OkxOrders {
             .is_some_and(|total| total <= order.live.executed())
         {
             let req_id = amend.req_id.clone();
-            self.reject_amend(cl_ord_id, &req_id, RejectReason::ReplacedOrderGone, at, events);
+            self.reject_amend(
+                cl_ord_id,
+                &req_id,
+                RejectReason::ReplacedOrderGone,
+                at,
+                events,
+            );
             return Ok(());
         }
         let parent_id = order.live.id().clone();
@@ -432,9 +442,7 @@ impl OkxOrders {
             category,
             "full_liquidation" | "partial_liquidation" | "adl" | "delivery"
         ) {
-            return Err(fatal(format!(
-                "OKX {category} event on account: {item}"
-            )));
+            return Err(fatal(format!("OKX {category} event on account: {item}")));
         }
 
         let inst_id = item["instId"].as_str().unwrap_or("");

@@ -252,7 +252,11 @@ mod tests {
         assert_eq!(signer.algorithm(), KalshiKeyAlgorithm::Ed25519);
 
         let h1 = signer
-            .sign_request("GET", "/trade-api/v2/portfolio/orders?limit=5", 1715793600123)
+            .sign_request(
+                "GET",
+                "/trade-api/v2/portfolio/orders?limit=5",
+                1715793600123,
+            )
             .unwrap();
         let h2 = signer
             .sign_request("GET", "/trade-api/v2/portfolio/orders", 1715793600123)
@@ -270,7 +274,10 @@ mod tests {
         };
         let pub_key = UnparsedPublicKey::new(&ED25519, kp.public_key().as_ref());
         pub_key
-            .verify(b"1715793600123GET/trade-api/v2/portfolio/orders", &sig_bytes)
+            .verify(
+                b"1715793600123GET/trade-api/v2/portfolio/orders",
+                &sig_bytes,
+            )
             .expect("Ed25519 signature must verify");
     }
 

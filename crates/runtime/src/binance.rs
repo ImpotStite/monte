@@ -10,9 +10,7 @@
 
 use crate::RuntimeBuildError;
 use crate::worker_venue::{WorkerLiveExecutionVenue, guard};
-use monte_config::{
-    BinanceCategoryConfig, BinanceNetworkConfig, BinanceVenueConfig, VenueConfig,
-};
+use monte_config::{BinanceCategoryConfig, BinanceNetworkConfig, BinanceVenueConfig, VenueConfig};
 use monte_strategy::OrderSizeRules;
 use monte_venues::binance::{
     BinanceLiveConfig, BinanceNetwork, Category, connect_binance_live_venue,
@@ -20,9 +18,7 @@ use monte_venues::binance::{
 use monte_venues::{signing::api_key_fingerprint, strategy_key};
 use std::time::Duration;
 
-pub fn binance_venue_config(
-    venue: &VenueConfig,
-) -> Result<&BinanceVenueConfig, RuntimeBuildError> {
+pub fn binance_venue_config(venue: &VenueConfig) -> Result<&BinanceVenueConfig, RuntimeBuildError> {
     match venue {
         VenueConfig::Binance(venue) => Ok(venue),
         other => Err(RuntimeBuildError::UnsupportedVenue(

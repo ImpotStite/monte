@@ -223,7 +223,10 @@ impl Delays {
         let mut seconds: BTreeMap<u64, Vec<(i64, Timestamp)>> = BTreeMap::new();
         for book in &self.books {
             let second = book.received_ns / NS_PER_SECOND;
-            seconds.entry(second).or_default().push((book.delay_ns(), book.received_ns));
+            seconds
+                .entry(second)
+                .or_default()
+                .push((book.delay_ns(), book.received_ns));
         }
         let mut out = String::from("leg,departure_ns,latency_ns\n");
         for messages in seconds.values_mut() {
@@ -438,7 +441,10 @@ mod tests {
             (Kind::Book, UPDATE, 2_900, 900),
         ]);
         let report = coarse.report().unwrap();
-        assert!(report.contains("book messages in whole seconds"), "{report}");
+        assert!(
+            report.contains("book messages in whole seconds"),
+            "{report}"
+        );
         let error = coarse.latency_csv().unwrap_err().to_string();
         assert!(error.contains("whole seconds"), "{error}");
     }

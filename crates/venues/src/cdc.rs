@@ -147,8 +147,10 @@ pub fn resolve_instruments(
     markets: &[MarketId],
     listed: &[InstrumentInfo],
 ) -> Result<Vec<MarketDefinition>, String> {
-    let by_name: BTreeMap<&str, &InstrumentInfo> =
-        listed.iter().map(|info| (info.symbol.as_str(), info)).collect();
+    let by_name: BTreeMap<&str, &InstrumentInfo> = listed
+        .iter()
+        .map(|info| (info.symbol.as_str(), info))
+        .collect();
     let mut names = DistinctNames::new("CDC");
     let mut definitions = Vec::with_capacity(markets.len());
     for market in markets {
@@ -210,9 +212,12 @@ pub fn resolve_instruments(
         let price_decimals = info
             .quote_decimals
             .ok_or_else(|| format!("CDC {} is missing quote_decimals", market.instrument_name))?;
-        let qty_decimals = info
-            .quantity_decimals
-            .ok_or_else(|| format!("CDC {} is missing quantity_decimals", market.instrument_name))?;
+        let qty_decimals = info.quantity_decimals.ok_or_else(|| {
+            format!(
+                "CDC {} is missing quantity_decimals",
+                market.instrument_name
+            )
+        })?;
         let raw_tick_size = info
             .price_tick_size
             .as_deref()
@@ -417,11 +422,51 @@ mod tests {
     fn pins_canonical_names_and_definitions() {
         let listed = sample_listed();
         let cases = [
-            ("BTC_USD", "CDC.BTCUSD", MarketKind::Spot, "0.01", "0.00001", 2, 5),
-            ("BTC_USDT", "CDC.BTCUSDT", MarketKind::Spot, "0.01", "0.00001", 2, 5),
-            ("BTCUSD-PERP", "CDC.BTCUSDP", MarketKind::Perp, "0.1", "0.0001", 1, 4),
-            ("MON_USD", "CDC.MONUSD", MarketKind::Spot, "0.000001", "10", 6, 0),
-            ("MONUSD-PERP", "CDC.MONUSDP", MarketKind::Perp, "0.000001", "100", 6, 0),
+            (
+                "BTC_USD",
+                "CDC.BTCUSD",
+                MarketKind::Spot,
+                "0.01",
+                "0.00001",
+                2,
+                5,
+            ),
+            (
+                "BTC_USDT",
+                "CDC.BTCUSDT",
+                MarketKind::Spot,
+                "0.01",
+                "0.00001",
+                2,
+                5,
+            ),
+            (
+                "BTCUSD-PERP",
+                "CDC.BTCUSDP",
+                MarketKind::Perp,
+                "0.1",
+                "0.0001",
+                1,
+                4,
+            ),
+            (
+                "MON_USD",
+                "CDC.MONUSD",
+                MarketKind::Spot,
+                "0.000001",
+                "10",
+                6,
+                0,
+            ),
+            (
+                "MONUSD-PERP",
+                "CDC.MONUSDP",
+                MarketKind::Perp,
+                "0.000001",
+                "100",
+                6,
+                0,
+            ),
         ];
         let ids: Vec<MarketId> = cases
             .iter()

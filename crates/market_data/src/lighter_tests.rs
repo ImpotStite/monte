@@ -1658,7 +1658,12 @@ fn a_lost_connection_reconnects_and_records_only_missed_trades() {
         (RECONNECT_LIMIT_ENV, Some("3")),
     ];
     with_recorder_env(&runtime, "lighter_reconnect", &[4510], &vars, |root| {
-        assert_gave_up(run_until_done(&runtime, run_from_env), &socket, 3, "failed to connect");
+        assert_gave_up(
+            run_until_done(&runtime, run_from_env),
+            &socket,
+            3,
+            "failed to connect",
+        );
         let dir = root.join("market_data/lighter/spot/events/WEETHUSDC");
         let books: Vec<String> = reconnect_books(&dir)
             .into_iter()
@@ -1666,7 +1671,12 @@ fn a_lost_connection_reconnects_and_records_only_missed_trades() {
             .collect();
         assert_eq!(
             books,
-            ["Snapshot [4010.0]", "Snapshot []", "Snapshot [4020.0]", "Snapshot []"]
+            [
+                "Snapshot [4010.0]",
+                "Snapshot []",
+                "Snapshot [4020.0]",
+                "Snapshot []"
+            ]
         );
         let ids: Vec<Value> = segment_files(&dir)
             .iter()
@@ -1679,7 +1689,10 @@ fn a_lost_connection_reconnects_and_records_only_missed_trades() {
             })
             .collect();
         let expected = ["2", "1", "4", "3", "6", "5", "7"].map(|id| Value::String(id.into()));
-        assert_eq!(ids, expected, "each trade once, the missed 5 and 6 included");
+        assert_eq!(
+            ids, expected,
+            "each trade once, the missed 5 and 6 included"
+        );
 
         let instrument = monte_core::InstrumentId::from("LIGHTER.WEETHUSDC");
         let replay = replay_recent(&root.join("market_data"), instrument.as_str()).unwrap();
@@ -1694,7 +1707,10 @@ fn a_lost_connection_reconnects_and_records_only_missed_trades() {
     let empty = frames([trades("update", &[], &[])]);
     let idle = (3, Hangup::Away, "closed by the venue");
     assert_idle_unhealthy(&runtime, idle, vec![control, empty], |url| {
-        let vars = [("LIGHTER_WS_URL", Some(url)), (RECONNECT_LIMIT_ENV, Some("1"))];
+        let vars = [
+            ("LIGHTER_WS_URL", Some(url)),
+            (RECONNECT_LIMIT_ENV, Some("1")),
+        ];
         let mut ended = None;
         with_recorder_env(&runtime, "lighter_idle", &[4510], &vars, |_| {
             ended = Some(run_until_done(&runtime, run_from_env));
@@ -1791,7 +1807,11 @@ fn books_and_trades_are_subscribed_before_tickers() {
     assert_eq!(
         channels,
         [
-            "order_book/91", "trade/91", "order_book/4510", "trade/4510", "ticker/91",
+            "order_book/91",
+            "trade/91",
+            "order_book/4510",
+            "trade/4510",
+            "ticker/91",
             "ticker/4510",
         ]
     );

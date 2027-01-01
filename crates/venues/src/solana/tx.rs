@@ -174,7 +174,8 @@ impl TransactionConfigV1 {
 
     fn validate(&self) -> Result<()> {
         if let Some(heap_size) = self.heap_size
-            && (heap_size % 1024 != 0 || !(V1_MIN_HEAP_SIZE..=V1_MAX_HEAP_SIZE).contains(&heap_size))
+            && (heap_size % 1024 != 0
+                || !(V1_MIN_HEAP_SIZE..=V1_MAX_HEAP_SIZE).contains(&heap_size))
         {
             return Err(SolanaError::Compile(format!(
                 "v1 heap_size {heap_size} must be a multiple of 1024 in \

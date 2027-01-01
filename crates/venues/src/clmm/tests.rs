@@ -388,14 +388,22 @@ fn ioc_swap_short_only_by_rounding_is_filled() {
     const ORDER: i128 = 100_000_000_000_000_000_000;
     // Exact, short by one raw unit, and short by exactly the tolerance.
     for short in [0, 1, ORDER / 1_000_000_000] {
-        let (events, order) =
-            settle_ioc(v4_params(), Side::Buy, 0.026, 100.0, [ORDER - short, -2_500_000]);
+        let (events, order) = settle_ioc(
+            v4_params(),
+            Side::Buy,
+            0.026,
+            100.0,
+            [ORDER - short, -2_500_000],
+        );
         assert!(
             matches!(
                 events.as_slice(),
                 [
                     OrderEvent::Accepted { .. },
-                    OrderEvent::Filled { left_book: true, .. },
+                    OrderEvent::Filled {
+                        left_book: true,
+                        ..
+                    },
                 ]
             ),
             "short by {short}: {events:?}"
@@ -404,7 +412,13 @@ fn ioc_swap_short_only_by_rounding_is_filled() {
     }
     // One raw unit past the tolerance is a partial fill.
     let short = ORDER / 1_000_000_000 + 1;
-    let (_, order) = settle_ioc(v4_params(), Side::Buy, 0.026, 100.0, [ORDER - short, -2_500_000]);
+    let (_, order) = settle_ioc(
+        v4_params(),
+        Side::Buy,
+        0.026,
+        100.0,
+        [ORDER - short, -2_500_000],
+    );
     assert_eq!(order.status, OrderStatus::Expired);
 }
 
@@ -814,7 +828,9 @@ fn limit_rejected_post_only_would_cross_maps_to_expected_reject() {
                 pool_hash_hex,
                 topic_u64(1),
             ],
-            data: words_hex(&[uint_word(u128::from(super::abi::REJECT_POST_ONLY_WOULD_CROSS))]),
+            data: words_hex(&[uint_word(u128::from(
+                super::abi::REJECT_POST_ONLY_WOULD_CROSS,
+            ))]),
             log_index: "0x0".to_owned(),
             removed: false,
         }],
@@ -862,7 +878,10 @@ fn burn_settlement_clamps_rounding_overfill_to_order_quantity() {
             left_book,
             ..
         } => {
-            assert!(*quantity <= 100.0, "quantity must not exceed order_qty: {quantity}");
+            assert!(
+                *quantity <= 100.0,
+                "quantity must not exceed order_qty: {quantity}"
+            );
             assert!(*left_book);
         }
         other => panic!("expected Filled, got {other:?}"),
@@ -1168,7 +1187,11 @@ fn inverted_v4_limit_orders_auto_burn_and_settle_in_named_base() {
     // Pool Swap at exp_buy_u - 1 does NOT cross inverted Buy; exp_buy_u (>= tick_upper) DOES.
     v4_swap(&mut venue, "0xother0", 2_500, exp_buy_u - 1);
     let _ = venue.poll();
-    assert_eq!(venue.transport().sent.len(), 1, "should not auto-burn before tick_upper");
+    assert_eq!(
+        venue.transport().sent.len(),
+        1,
+        "should not auto-burn before tick_upper"
+    );
 
     v4_swap(&mut venue, "0xother1", 3_000, exp_buy_u);
     let _ = venue.poll();
@@ -1224,8 +1247,14 @@ fn inverted_v4_limit_orders_auto_burn_and_settle_in_named_base() {
         .unwrap();
     let (sell_place_tx, sell_place_data, _) = venue.transport().sent[2].clone();
     let sell_place_args = &sell_place_data[4..];
-    assert_eq!(&sell_place_args[5 * 32..6 * 32], int_word(i128::from(exp_sell_l)));
-    assert_eq!(&sell_place_args[6 * 32..7 * 32], int_word(i128::from(exp_sell_u)));
+    assert_eq!(
+        &sell_place_args[5 * 32..6 * 32],
+        int_word(i128::from(exp_sell_l))
+    );
+    assert_eq!(
+        &sell_place_args[6 * 32..7 * 32],
+        int_word(i128::from(exp_sell_u))
+    );
     assert_eq!(&sell_place_args[7 * 32..8 * 32], uint_word(exp_sell_liq));
     assert_eq!(&sell_place_args[8 * 32..9 * 32], uint_word(1)); // rests below tick -> isBuy = true
 
@@ -1292,8 +1321,7 @@ fn inverted_v4_replace_and_sell_auto_burn_respect_boundaries() {
     // Place initial inverted Sell limit (0.5 cbBTC at 100,000).
     let (init_l, init_u) =
         super::math::snap_limit_range(Side::Sell, 100_000.0, 10, 1, 6, 8, true).unwrap();
-    let init_liq =
-        super::math::liquidity_for_base_quantity(0.5, init_l, init_u, 8, true).unwrap();
+    let init_liq = super::math::liquidity_for_base_quantity(0.5, init_l, init_u, 8, true).unwrap();
     venue
         .submit(submit_req(
             &instrument,
@@ -1320,8 +1348,7 @@ fn inverted_v4_replace_and_sell_auto_burn_respect_boundaries() {
     // Atomic replace to 0.4 cbBTC at 101,000 USDC/cbBTC.
     let (rep_l, rep_u) =
         super::math::snap_limit_range(Side::Sell, 101_000.0, 10, 1, 6, 8, true).unwrap();
-    let rep_liq =
-        super::math::liquidity_for_base_quantity(0.4, rep_l, rep_u, 8, true).unwrap();
+    let rep_liq = super::math::liquidity_for_base_quantity(0.4, rep_l, rep_u, 8, true).unwrap();
     venue
         .replace(ReplaceOrderRequest {
             cancel: CancelOrderRequest {
@@ -1406,11 +1433,19 @@ fn inverted_v4_replace_and_sell_auto_burn_respect_boundaries() {
     // tick == rep_l - 1 MUST trigger auto-burn.
     v4_swap(&mut venue, "0xswap-at-lower", 4_000, rep_l);
     let _ = venue.poll();
-    assert_eq!(venue.transport().sent.len(), 2, "must not auto-burn at tick == tick_lower");
+    assert_eq!(
+        venue.transport().sent.len(),
+        2,
+        "must not auto-burn at tick == tick_lower"
+    );
 
     v4_swap(&mut venue, "0xswap-below-lower", 5_000, rep_l - 1);
     let _ = venue.poll();
-    assert_eq!(venue.transport().sent.len(), 3, "expected inverted Sell auto-burn tx");
+    assert_eq!(
+        venue.transport().sent.len(),
+        3,
+        "expected inverted Sell auto-burn tx"
+    );
     let burn_tx = venue.transport().sent[2].0.clone();
 
     // Full fill on child: returns 40,400 USDC (40_400_000_000), 0 cbBTC, + 20 USDC fee0.
@@ -1642,7 +1677,11 @@ fn inverted_v3_ioc_swaps_and_limit_auto_burn_settle_in_named_base() {
         }],
     });
     let _ = venue.poll();
-    assert_eq!(venue.transport().sent.len(), 3, "should not auto-burn before tick_upper");
+    assert_eq!(
+        venue.transport().sent.len(),
+        3,
+        "should not auto-burn before tick_upper"
+    );
 
     venue.transport_mut().push_receipt(ChainReceipt {
         transaction_hash: "0xv3-at-upper".to_owned(),
@@ -2425,7 +2464,8 @@ fn reconcile_filters_by_cloid_guards_zero_base_swap_and_computes_straight_fee0_r
 }
 
 #[test]
-fn cancel_of_order_submitted_after_pending_cancel_all_is_allowed_while_earlier_orders_stay_blocked() {
+fn cancel_of_order_submitted_after_pending_cancel_all_is_allowed_while_earlier_orders_stay_blocked()
+{
     let params = v3_params();
     let instrument = params.instrument.clone();
     let mut venue = ClmmExecutionVenue::new(FakeTransport::default(), params).unwrap();
@@ -2454,7 +2494,10 @@ fn cancel_of_order_submitted_after_pending_cancel_all_is_allowed_while_earlier_o
 
     // Canceling o1 again while CancelAll is pending must still be rejected.
     let err_o1 = venue.cancel(cancel_o1).unwrap_err();
-    assert!(matches!(err_o1.reject_reason(), RejectReason::InvalidOrder(_)));
+    assert!(matches!(
+        err_o1.reject_reason(),
+        RejectReason::InvalidOrder(_)
+    ));
 
     // Order 2 submitted AFTER CancelAll has a higher nonce and cloid (>= before_cloid),
     // so CancelAll cannot burn it; canceling o2 once must succeed, and a second cancel must fail.

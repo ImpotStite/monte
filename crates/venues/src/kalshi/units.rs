@@ -58,7 +58,10 @@ impl KalshiMarketRules {
             .map_err(|e| format!("invalid tick_size {:?}: {e}", def.tick_size))?;
         let min_tick_ticks = min_step.unwrap_or(tick_from_field).min(tick_from_field);
         if min_tick_ticks <= 0 {
-            return Err(format!("Kalshi tick_size must be > 0, got {}", def.tick_size));
+            return Err(format!(
+                "Kalshi tick_size must be > 0, got {}",
+                def.tick_size
+            ));
         }
 
         let qty_step_lots = if def.fractional_trading_enabled {

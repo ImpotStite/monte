@@ -563,8 +563,14 @@ fn venue_error_frame_exits_the_recorder() {
 
 #[test]
 fn parse_message_handles_pong_control_frame() {
-    assert!(matches!(parse_message("pong").unwrap(), ParsedMessage::Control));
-    assert!(matches!(parse_message("ping").unwrap(), ParsedMessage::Control));
+    assert!(matches!(
+        parse_message("pong").unwrap(),
+        ParsedMessage::Control
+    ));
+    assert!(matches!(
+        parse_message("ping").unwrap(),
+        ParsedMessage::Control
+    ));
 }
 
 #[test]
@@ -722,9 +728,9 @@ fn arbitrates_books1_and_books5_over_books50() {
                 MarketDataUpdatePayload::Snapshot(SnapshotUpdate::BookSnapshot(_))
             ));
             match &updates[1].payload {
-                MarketDataUpdatePayload::Level(monte_engine::LevelUpdate::MultiLevelBookUpdate(
-                    batch,
-                )) => {
+                MarketDataUpdatePayload::Level(
+                    monte_engine::LevelUpdate::MultiLevelBookUpdate(batch),
+                ) => {
                     assert_eq!(batch.updates.len(), 3);
                     assert!(batch.updates.iter().any(|u| {
                         u.side == Side::Buy && u.price == 50000.0 && u.qty_after == 0.0
@@ -739,9 +745,9 @@ fn arbitrates_books1_and_books5_over_books50() {
                 other => panic!("expected books1 L2Update, got {other:?}"),
             }
             match &updates[2].payload {
-                MarketDataUpdatePayload::Level(monte_engine::LevelUpdate::MultiLevelBookUpdate(
-                    batch,
-                )) => {
+                MarketDataUpdatePayload::Level(
+                    monte_engine::LevelUpdate::MultiLevelBookUpdate(batch),
+                ) => {
                     assert_eq!(batch.updates.len(), 2);
                     assert!(batch.updates.iter().any(|u| {
                         u.side == Side::Buy && u.price == 49998.0 && u.qty_after == 4.5
@@ -784,7 +790,11 @@ fn a_trade_books1_already_showed_leaves_the_book_alone() {
         }],
         "ts": now_ms
     });
-    let frames = vec![book("books50", 100, "2.0"), book("books1", 102, "0.5"), trade];
+    let frames = vec![
+        book("books50", 100, "2.0"),
+        book("books1", 102, "0.5"),
+        trade,
+    ];
     let socket = runtime.block_on(scripted_socket(1, frames));
     with_bitget(
         &runtime,
@@ -917,9 +927,9 @@ fn records_sbe_books1_over_books50_and_public_trades() {
                 MarketDataUpdatePayload::Snapshot(SnapshotUpdate::BookSnapshot(_))
             ));
             match &updates[1].payload {
-                MarketDataUpdatePayload::Level(monte_engine::LevelUpdate::MultiLevelBookUpdate(
-                    batch,
-                )) => {
+                MarketDataUpdatePayload::Level(
+                    monte_engine::LevelUpdate::MultiLevelBookUpdate(batch),
+                ) => {
                     assert_eq!(batch.updates.len(), 3);
                     assert!(batch.updates.iter().any(|u| {
                         u.side == Side::Buy && u.price == 50000.0 && u.qty_after == 0.0

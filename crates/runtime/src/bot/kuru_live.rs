@@ -7,9 +7,7 @@ use crate::{Kuru2PassiveFill, build_kuru_execution_limits};
 use monte_strategy::OrderSizeRules;
 use monte_venues::evm::fees::FeeCaps;
 use monte_venues::kuru::KuruRpcTransactionClientConfig;
-use monte_venues::kuru::v2::{
-    Kuru2SlotConfirmer, Kuru2SlotConfirmerConfig, RpcKuru2SlotReader,
-};
+use monte_venues::kuru::v2::{Kuru2SlotConfirmer, Kuru2SlotConfirmerConfig, RpcKuru2SlotReader};
 
 #[path = "kuru_reconcile.rs"]
 pub(super) mod reconcile;
@@ -287,10 +285,11 @@ impl<C> KuruLiveSafetyVenue<C> {
     /// on local wall-clock time `wall_now_ns` and capping the held list.
     pub(super) fn hold_fills(&mut self, fills: Vec<Kuru2PassiveFill>, wall_now_ns: u64) {
         self.prune_expired_held_fills(wall_now_ns);
-        self.held_fills.extend(fills.into_iter().map(|fill| HeldKuru2Fill {
-            fill,
-            held_at_ns: wall_now_ns,
-        }));
+        self.held_fills
+            .extend(fills.into_iter().map(|fill| HeldKuru2Fill {
+                fill,
+                held_at_ns: wall_now_ns,
+            }));
         if self.held_fills.len() > KURU2_MAX_HELD_FILLS {
             let drop_count = self.held_fills.len() - KURU2_MAX_HELD_FILLS;
             eprintln!(
@@ -720,10 +719,7 @@ mod tests {
             ) -> Result<(), KuruClientError> {
                 Ok(())
             }
-            fn submit_ioc(
-                &mut self,
-                _request: KuruIocOrderRequest,
-            ) -> Result<(), KuruClientError> {
+            fn submit_ioc(&mut self, _request: KuruIocOrderRequest) -> Result<(), KuruClientError> {
                 Ok(())
             }
             fn cancel_order(
@@ -744,7 +740,11 @@ mod tests {
 
         // Fatal error from reconciler stops live trading.
         let err = venue.check_health().unwrap_err();
-        assert!(err.message().contains("balance drifted"), "{}", err.message());
+        assert!(
+            err.message().contains("balance drifted"),
+            "{}",
+            err.message()
+        );
 
         // Once shutdown begins, the reconciler is detached so healthy
         // order-entry cancels are not aborted.
@@ -857,12 +857,16 @@ mod tests {
             }],
             2,
         );
-        venue.inner.client_mut().events.push_back(KuruOrderEvent::Accepted {
-            timestamp: 3,
-            internal_order_id: "sell-1".into(),
-            venue_order_id: VenueOrderId::from("77"),
-            transaction_hash: None,
-        });
+        venue
+            .inner
+            .client_mut()
+            .events
+            .push_back(KuruOrderEvent::Accepted {
+                timestamp: 3,
+                internal_order_id: "sell-1".into(),
+                venue_order_id: VenueOrderId::from("77"),
+                transaction_hash: None,
+            });
 
         // Only Accepted is emitted; the forged held fill is dropped and check_health fails.
         let events = venue.poll();

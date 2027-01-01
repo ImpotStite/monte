@@ -50,10 +50,7 @@ pub(crate) enum MergeOutcome {
     /// No book update emitted (e.g. unseeded, stale `bbo-tbt`, or no-op delta).
     None,
     /// Full venue book snapshot from `books`.
-    Snapshot {
-        bids: Vec<Level>,
-        asks: Vec<Level>,
-    },
+    Snapshot { bids: Vec<Level>, asks: Vec<Level> },
     /// Incremental absolute level updates to the merged book.
     L2Update { changes: Vec<LevelChange> },
     /// `books` `prevSeqId` did not match the previous `books` `seqId`. The
@@ -655,7 +652,12 @@ mod tests {
     fn bbo_tbt_before_books_snapshot_is_ignored() {
         let mut m = OkxBookMerger::new();
         assert_eq!(
-            m.apply_bbo_tbt(Some(101), 1010, Some(lvl(100.0, 2.0)), Some(lvl(101.0, 3.0))),
+            m.apply_bbo_tbt(
+                Some(101),
+                1010,
+                Some(lvl(100.0, 2.0)),
+                Some(lvl(101.0, 3.0))
+            ),
             MergeOutcome::None
         );
     }
@@ -691,11 +693,21 @@ mod tests {
 
         // Stale bbo-tbt (seqId <= 105) is ignored.
         assert_eq!(
-            m.apply_bbo_tbt(Some(105), 1015, Some(lvl(100.0, 2.0)), Some(lvl(101.0, 3.0))),
+            m.apply_bbo_tbt(
+                Some(105),
+                1015,
+                Some(lvl(100.0, 2.0)),
+                Some(lvl(101.0, 3.0))
+            ),
             MergeOutcome::None
         );
         assert_eq!(
-            m.apply_bbo_tbt(Some(104), 1020, Some(lvl(100.0, 2.0)), Some(lvl(101.0, 3.0))),
+            m.apply_bbo_tbt(
+                Some(104),
+                1020,
+                Some(lvl(100.0, 2.0)),
+                Some(lvl(101.0, 3.0))
+            ),
             MergeOutcome::None
         );
 
@@ -737,7 +749,12 @@ mod tests {
         let mut m = seeded_merger();
 
         // bbo-tbt at seqId=115 updates bid 100.0 to 0.5 and ask 101.0 to 1.0.
-        let _ = m.apply_bbo_tbt(Some(115), 1050, Some(lvl(100.0, 0.5)), Some(lvl(101.0, 1.0)));
+        let _ = m.apply_bbo_tbt(
+            Some(115),
+            1050,
+            Some(lvl(100.0, 0.5)),
+            Some(lvl(101.0, 1.0)),
+        );
 
         // Delayed books update at seqId=110 (< 115) touches both top-of-book and deeper levels.
         let delayed = m.apply_books_update(
@@ -769,13 +786,7 @@ mod tests {
         assert_eq!(m.merged_asks[&PriceKey::from_f64(101.0).unwrap()], 1.0);
 
         // Next books update catches up (seqId=120 >= 115): full reconciliation!
-        let catchup = m.apply_books_update(
-            Some(120),
-            Some(110),
-            1140,
-            &[lvl(100.0, 2.5)],
-            &[],
-        );
+        let catchup = m.apply_books_update(Some(120), Some(110), 1140, &[lvl(100.0, 2.5)], &[]);
         assert_eq!(
             catchup,
             MergeOutcome::L2Update {
@@ -803,14 +814,24 @@ mod tests {
         let mut m = seeded_merger();
 
         // bbo-tbt #1 at seq=115 confirms bid 100.0 is still 2.0 (unchanged), ask moves to 101.0 @ 1.0.
-        let _ = m.apply_bbo_tbt(Some(115), 1050, Some(lvl(100.0, 2.0)), Some(lvl(101.0, 1.0)));
+        let _ = m.apply_bbo_tbt(
+            Some(115),
+            1050,
+            Some(lvl(100.0, 2.0)),
+            Some(lvl(101.0, 1.0)),
+        );
         // Delayed books #1 at seq=110 tries to set 100.0 -> 9.0 (skipped).
         assert_eq!(
             m.apply_books_update(Some(110), Some(100), 1040, &[lvl(100.0, 9.0)], &[]),
             MergeOutcome::None
         );
         // bbo-tbt #2 at seq=120 moves best bid up to 100.5 @ 1.0.
-        let _ = m.apply_bbo_tbt(Some(120), 1060, Some(lvl(100.5, 1.0)), Some(lvl(101.0, 1.0)));
+        let _ = m.apply_bbo_tbt(
+            Some(120),
+            1060,
+            Some(lvl(100.5, 1.0)),
+            Some(lvl(101.0, 1.0)),
+        );
         // Delayed books #2 at seq=112 (< 115) must NOT revert 100.0 to 9.0 because seq=115 confirmed 2.0.
         assert_eq!(
             m.apply_books_update(Some(112), Some(110), 1045, &[], &[]),
@@ -823,9 +844,19 @@ mod tests {
     fn intermediate_books_reconciles_older_bbo_dirty_level_behind_newer_touch() {
         let mut m = seeded_merger();
         // bbo-tbt #1 (seq=105) changes 100.0 -> 1.0.
-        let _ = m.apply_bbo_tbt(Some(105), 1010, Some(lvl(100.0, 1.0)), Some(lvl(101.0, 3.0)));
+        let _ = m.apply_bbo_tbt(
+            Some(105),
+            1010,
+            Some(lvl(100.0, 1.0)),
+            Some(lvl(101.0, 3.0)),
+        );
         // bbo-tbt #2 (seq=115) improves best bid to 100.5 -> 2.0.
-        let _ = m.apply_bbo_tbt(Some(115), 1050, Some(lvl(100.5, 2.0)), Some(lvl(101.0, 3.0)));
+        let _ = m.apply_bbo_tbt(
+            Some(115),
+            1050,
+            Some(lvl(100.5, 2.0)),
+            Some(lvl(101.0, 3.0)),
+        );
         // books (seq=110) is newer than bbo #1 (105) but older than bbo #2 (115):
         // 100.0 (< 100.5) should reconcile back to full_bids (2.0) while 100.5 stays at 2.0.
         let res = m.apply_books_update(Some(110), Some(100), 1030, &[], &[]);
@@ -845,12 +876,7 @@ mod tests {
     #[test]
     fn pre_reset_bbo_after_maintenance_seq_reset_cannot_wedge_merger() {
         let mut m = OkxBookMerger::new();
-        let _ = m.apply_books_snapshot(
-            Some(10_000),
-            1000,
-            &[lvl(100.0, 2.0)],
-            &[lvl(101.0, 3.0)],
-        );
+        let _ = m.apply_books_snapshot(Some(10_000), 1000, &[lvl(100.0, 2.0)], &[lvl(101.0, 3.0)]);
         let _ = m.apply_bbo_tbt(
             Some(10_005),
             1010,
@@ -892,12 +918,7 @@ mod tests {
         );
         // Post-reset bbo-tbt (seqId=6, ts=1110) works normally!
         assert_eq!(
-            m.apply_bbo_tbt(
-                Some(6),
-                1110,
-                Some(lvl(100.0, 5.5)),
-                Some(lvl(101.0, 3.0))
-            ),
+            m.apply_bbo_tbt(Some(6), 1110, Some(lvl(100.0, 5.5)), Some(lvl(101.0, 3.0))),
             MergeOutcome::L2Update {
                 changes: vec![LevelChange {
                     side: Side::Buy,
@@ -933,7 +954,12 @@ mod tests {
 
         // Invalid bbo (zero size) must be ignored without advancing last_bbo_seq.
         assert_eq!(
-            m.apply_bbo_tbt(Some(105), 1010, Some(lvl(100.0, 0.0)), Some(lvl(101.0, 3.0))),
+            m.apply_bbo_tbt(
+                Some(105),
+                1010,
+                Some(lvl(100.0, 0.0)),
+                Some(lvl(101.0, 3.0))
+            ),
             MergeOutcome::None
         );
         assert_eq!(m.last_bbo_seq, None);
@@ -1014,7 +1040,12 @@ mod tests {
     fn bbo_tbt_equal_or_older_than_books_seq_is_ignored() {
         let mut m = seeded_merger();
         assert_eq!(
-            m.apply_bbo_tbt(Some(100), 1000, Some(lvl(100.0, 9.0)), Some(lvl(101.0, 9.0))),
+            m.apply_bbo_tbt(
+                Some(100),
+                1000,
+                Some(lvl(100.0, 9.0)),
+                Some(lvl(101.0, 9.0))
+            ),
             MergeOutcome::None
         );
         assert_eq!(
@@ -1027,11 +1058,21 @@ mod tests {
     fn crossed_bbo_tbt_is_ignored() {
         let mut m = seeded_merger();
         assert_eq!(
-            m.apply_bbo_tbt(Some(105), 1010, Some(lvl(101.0, 1.0)), Some(lvl(101.0, 1.0))),
+            m.apply_bbo_tbt(
+                Some(105),
+                1010,
+                Some(lvl(101.0, 1.0)),
+                Some(lvl(101.0, 1.0))
+            ),
             MergeOutcome::None
         );
         assert_eq!(
-            m.apply_bbo_tbt(Some(106), 1020, Some(lvl(102.0, 1.0)), Some(lvl(101.0, 1.0))),
+            m.apply_bbo_tbt(
+                Some(106),
+                1020,
+                Some(lvl(102.0, 1.0)),
+                Some(lvl(101.0, 1.0))
+            ),
             MergeOutcome::None
         );
     }
@@ -1040,7 +1081,12 @@ mod tests {
     fn books_sequence_gap_resets_and_maintenance_reset_succeeds() {
         let mut m = seeded_merger();
         // Maintenance reset: prevSeqId == last_full_seq (100), seqId (5) < prevSeqId.
-        let _ = m.apply_bbo_tbt(Some(105), 1010, Some(lvl(100.0, 1.0)), Some(lvl(101.0, 3.0)));
+        let _ = m.apply_bbo_tbt(
+            Some(105),
+            1010,
+            Some(lvl(100.0, 1.0)),
+            Some(lvl(101.0, 3.0)),
+        );
         let reset = m.apply_books_update(Some(5), Some(100), 1100, &[lvl(100.0, 6.0)], &[]);
         assert_eq!(
             reset,

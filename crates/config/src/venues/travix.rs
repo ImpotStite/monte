@@ -57,10 +57,7 @@ pub enum TravixNetworkConfig {
     Staging,
 }
 
-pub(crate) fn validate_travix_venue(
-    venue: &TravixVenueConfig,
-    errors: &mut Vec<ValidationError>,
-) {
+pub(crate) fn validate_travix_venue(venue: &TravixVenueConfig, errors: &mut Vec<ValidationError>) {
     validate_venue_instrument(venue.instrument.as_ref(), "TRAVIX.", "Travix", errors);
     validate_positive_option(venue.tick_size, "venue.tick_size", errors);
     match venue.pair_name.as_deref().map(str::trim) {

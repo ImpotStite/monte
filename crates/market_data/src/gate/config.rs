@@ -94,9 +94,7 @@ pub(crate) fn check_contract_values(definitions: &[MarketDefinition]) -> Result<
         .iter()
         .filter(|def| def.category == Category::Perp)
         .map(|def| {
-            let multiplier = def
-                .quantity_multiplier()
-                .map_err(|err| anyhow!("{err}"))?;
+            let multiplier = def.quantity_multiplier().map_err(|err| anyhow!("{err}"))?;
             Ok((def.instrument.as_str(), multiplier))
         })
         .collect::<Result<_>>()?;

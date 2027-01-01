@@ -4,9 +4,7 @@
 //! `cargo test -p monte-market-data --release okx_recorder_latency -- --ignored --nocapture`.
 use super::recorder_tests::with_okx_vars;
 use super::*;
-use crate::latency_bench::{
-    STEPS, TrueBook, bench_vars, fake_nats, price, report, size,
-};
+use crate::latency_bench::{STEPS, TrueBook, bench_vars, fake_nats, price, report, size};
 use crate::test_env::run_until_done;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 

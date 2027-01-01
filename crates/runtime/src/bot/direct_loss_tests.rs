@@ -56,7 +56,9 @@ impl Bot {
                     .unwrap();
             }
             LiveRead::Direct(event) => {
-                self.runtime.on_direct_event(event, now_timestamp_ns()).unwrap();
+                self.runtime
+                    .on_direct_event(event, now_timestamp_ns())
+                    .unwrap();
             }
             read => panic!("{read:?}"),
         }
@@ -114,7 +116,10 @@ fn a_recorder_restart_cancels_then_waits_for_new_books() {
     assert_eq!(bot.venue.state().canceled.len(), quotes);
     assert!(!bot.feed_is_valid(BINANCE) && !bot.feed_is_valid(OKX));
     assert_eq!(bot.bid(BINANCE, 2400.0), 0.0, "the old book is gone");
-    assert!(bot.feed_is_valid(KURU2), "a feed read another way is untouched");
+    assert!(
+        bot.feed_is_valid(KURU2),
+        "a feed read another way is untouched"
+    );
 
     let recorder = Recorder::start(&path, "second");
     bot.step();
@@ -126,12 +131,19 @@ fn a_recorder_restart_cancels_then_waits_for_new_books() {
     recorder.publish_book(BINANCE, 2400.0, 2401.0);
     bot.step();
     assert!(bot.feed_is_valid(BINANCE));
-    assert_eq!(bot.venue.state().submitted.len(), quotes, "OKX has no book yet");
+    assert_eq!(
+        bot.venue.state().submitted.len(),
+        quotes,
+        "OKX has no book yet"
+    );
 
     recorder.publish_book(OKX, 2400.0, 2401.0);
     bot.step();
     assert!(bot.feed_is_valid(OKX));
-    assert!(bot.venue.state().submitted.len() > quotes, "it quotes again");
+    assert!(
+        bot.venue.state().submitted.len() > quotes,
+        "it quotes again"
+    );
 }
 
 /// A lost feed comes back without the 10 s hold a skipped sequence starts: the
@@ -200,12 +212,15 @@ fn an_immediately_seeded_feed_is_repaired_by_the_next_minute_image() {
 fn scalars_from_before_a_loss_are_forgotten() {
     let mut config: Value = serde_json::from_str(runtime_config_json()).unwrap();
     for key in ["fast", "slow"] {
-        config["strategy"]["signals"].as_array_mut().unwrap().push(serde_json::json!({
-            "id": format!("ExternalScalar:{key}"),
-            "type": "ExternalScalar",
-            "instrument": OKX,
-            "key": key,
-        }));
+        config["strategy"]["signals"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": format!("ExternalScalar:{key}"),
+                "type": "ExternalScalar",
+                "instrument": OKX,
+                "key": key,
+            }));
     }
     for scalar_only in [true, false] {
         let path = socket_path();
@@ -249,12 +264,23 @@ fn scalars_from_before_a_loss_are_forgotten() {
             }],
         );
         bot.step();
-        assert!(!bot.feed_is_valid(OKX), "no value yet: scalar_only={scalar_only}");
+        assert!(
+            !bot.feed_is_valid(OKX),
+            "no value yet: scalar_only={scalar_only}"
+        );
         publish("fast", 3.0);
         bot.step();
         assert_eq!(read(&bot, "fast"), (Some(3.0), true));
-        assert_eq!(read(&bot, "slow"), (None, false), "scalar_only={scalar_only}");
-        assert_eq!(bot.feed_is_valid(OKX), scalar_only, "a book feed needs its book");
+        assert_eq!(
+            read(&bot, "slow"),
+            (None, false),
+            "scalar_only={scalar_only}"
+        );
+        assert_eq!(
+            bot.feed_is_valid(OKX),
+            scalar_only,
+            "a book feed needs its book"
+        );
         publish("slow", 4.0);
         bot.step();
         assert_eq!(read(&bot, "slow"), (Some(4.0), true));
@@ -306,17 +332,29 @@ fn the_loop_treats_direct_and_nats_messages_alike() {
         }
         let settings = loop_settings();
         let summary = if direct {
-            live_loop(&mut bot.runtime, &mut bot.feed, &bot.comms, &mut bot.stats, &settings)
+            live_loop(
+                &mut bot.runtime,
+                &mut bot.feed,
+                &bot.comms,
+                &mut bot.stats,
+                &settings,
+            )
         } else {
             let mut feed = ViaNats(bot.feed);
-            live_loop(&mut bot.runtime, &mut feed, &bot.comms, &mut bot.stats, &settings)
+            live_loop(
+                &mut bot.runtime,
+                &mut feed,
+                &bot.comms,
+                &mut bot.stats,
+                &settings,
+            )
         }
         .unwrap();
         let books: Vec<_> = [OKX, BINANCE]
             .iter()
             .map(|instrument| {
-                let feed = &bot.runtime.runner.engine.market_data.feeds
-                    [&InstrumentId::from(*instrument)];
+                let feed =
+                    &bot.runtime.runner.engine.market_data.feeds[&InstrumentId::from(*instrument)];
                 format!("{:?} {:?}", feed.buy_book(), feed.sell_book())
             })
             .collect();
@@ -358,7 +396,12 @@ fn books_not_required() -> String {
 /// An image a recorder made of its own book.
 fn image(instrument: &str, bids: Vec<monte_feed::FeedBookLevel>) -> LiveMarketDataUpdate {
     LiveMarketDataUpdate::Update(Box::new(MarketDataUpdate::recorder_book_snapshot(
-        BookSnapshot::new(now_timestamp_ns(), instrument, bids, Vec::<monte_feed::FeedBookLevel>::new()),
+        BookSnapshot::new(
+            now_timestamp_ns(),
+            instrument,
+            bids,
+            Vec::<monte_feed::FeedBookLevel>::new(),
+        ),
     )))
 }
 
@@ -384,7 +427,9 @@ fn a_book_not_required_is_still_awaited_after_a_loss() {
         (
             "a venue's book",
             vec![LiveMarketDataUpdate::BookSnapshot {
-                bids: vec![monte_market_data::live_publish::LiveBookLevel::new(2400.0, 1.0)],
+                bids: vec![monte_market_data::live_publish::LiveBookLevel::new(
+                    2400.0, 1.0,
+                )],
                 asks: Vec::new(),
             }],
         ),
@@ -405,10 +450,18 @@ fn a_book_not_required_is_still_awaited_after_a_loss() {
         for update in [scalar, empty_marker(), level(0)] {
             recorder.publish(OKX, vec![update]);
             bot.step();
-            assert_eq!(bot.venue.state().submitted.len(), quotes, "{name}: too early");
+            assert_eq!(
+                bot.venue.state().submitted.len(),
+                quotes,
+                "{name}: too early"
+            );
         }
         for update in recovery {
-            assert_eq!(bot.venue.state().submitted.len(), quotes, "{name}: too early");
+            assert_eq!(
+                bot.venue.state().submitted.len(),
+                quotes,
+                "{name}: too early"
+            );
             recorder.publish(OKX, vec![update]);
             bot.step();
         }
@@ -416,7 +469,10 @@ fn a_book_not_required_is_still_awaited_after_a_loss() {
         let now = now_timestamp_ns();
         bot.runtime.on_timed_event(now).unwrap();
         between_messages(&mut bot.runtime, &bot.comms, &mut bot.stats).unwrap();
-        assert!(bot.venue.state().submitted.len() > quotes, "{name}: quotes again");
+        assert!(
+            bot.venue.state().submitted.len() > quotes,
+            "{name}: quotes again"
+        );
     }
 }
 
@@ -477,7 +533,10 @@ fn a_feed_without_a_book_waits_only_for_a_message() {
     between_messages(&mut bot.runtime, &bot.comms, &mut bot.stats).unwrap();
     assert!(bot.venue.state().submitted.len() > quotes);
     let feed = &bot.runtime.runner.engine.market_data.feeds[&bookless];
-    assert!(!feed.has_received_book_data(), "nor does it seem to have one");
+    assert!(
+        !feed.has_received_book_data(),
+        "nor does it seem to have one"
+    );
 }
 
 /// A sequence gap while a feed waits does not end the wait when its own hold
@@ -492,7 +551,12 @@ fn a_gap_does_not_end_the_wait_and_a_long_one_is_reported() {
     let gapped = |bot: &Bot| bot.runtime.runner.engine.market_data.feed_is_gapped(&okx);
     bot.lose(OKX);
     let now = now_timestamp_ns();
-    assert!(bot.runtime.feed_sequences.overdue_restarts(now + 200 * SECOND).is_empty());
+    assert!(
+        bot.runtime
+            .feed_sequences
+            .overdue_restarts(now + 200 * SECOND)
+            .is_empty()
+    );
 
     recorder.publish_level(OKX, 2390.0, 1.0);
     bot.step();
@@ -509,9 +573,7 @@ fn a_gap_does_not_end_the_wait_and_a_long_one_is_reported() {
     assert_eq!(bot.runtime.feed_sequences.next_hold_expiry_ns(), None);
     assert!(gapped(&bot));
 
-    let overdue = |bot: &mut Bot| {
-        (bot.runtime.feed_sequences).overdue_restarts(now + 121 * SECOND)
-    };
+    let overdue = |bot: &mut Bot| (bot.runtime.feed_sequences).overdue_restarts(now + 121 * SECOND);
     assert_eq!(overdue(&mut bot), [InstrumentId::from(OKX)]);
     assert!(overdue(&mut bot).is_empty(), "once");
 

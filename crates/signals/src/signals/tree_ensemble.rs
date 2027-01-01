@@ -241,7 +241,11 @@ fn parse_i64_array(
         });
     };
     let Some(items) = value.as_array() else {
-        return Err(invalid_field(config, &field, "expected an array of integers"));
+        return Err(invalid_field(
+            config,
+            &field,
+            "expected an array of integers",
+        ));
     };
     items
         .iter()
@@ -266,7 +270,11 @@ fn parse_f32_array(
         });
     };
     let Some(items) = value.as_array() else {
-        return Err(invalid_field(config, &field, "expected an array of numbers"));
+        return Err(invalid_field(
+            config,
+            &field,
+            "expected an array of numbers",
+        ));
     };
     items
         .iter()
@@ -301,7 +309,11 @@ fn parse_bool_array(
         });
     };
     let Some(items) = value.as_array() else {
-        return Err(invalid_field(config, &field, "expected an array of booleans"));
+        return Err(invalid_field(
+            config,
+            &field,
+            "expected an array of booleans",
+        ));
     };
     items
         .iter()
@@ -448,7 +460,10 @@ pub(crate) fn build_tree_ensemble_signal(
         }
 
         let root = nodes.len();
-        if root.checked_add(n_nodes).is_none_or(|end| end >= LEAF_CHILD as usize) {
+        if root
+            .checked_add(n_nodes)
+            .is_none_or(|end| end >= LEAF_CHILD as usize)
+        {
             return Err(invalid_field(
                 config,
                 "trees",

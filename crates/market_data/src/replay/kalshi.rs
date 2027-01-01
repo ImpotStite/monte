@@ -64,7 +64,12 @@ fn scale_segment_events(path: &Path, events: &mut [LevelEvent]) -> Result<()> {
 
 fn segment_contract_size(path: &Path) -> Result<f64> {
     let raw = crate::avro_decode::read_header_metadata(path, MARKET_DEFINITION_KEY)
-        .with_context(|| format!("failed to read Avro header metadata from {}", path.display()))?
+        .with_context(|| {
+            format!(
+                "failed to read Avro header metadata from {}",
+                path.display()
+            )
+        })?
         .ok_or_else(|| {
             anyhow!(
                 "Kalshi Avro segment {} is missing {MARKET_DEFINITION_KEY} header metadata",
@@ -143,13 +148,28 @@ mod tests {
             )
             .unwrap();
         let row = Value::Record(vec![
-            ("eventType".to_owned(), Value::Enum(1, "Snapshot".to_owned())),
+            (
+                "eventType".to_owned(),
+                Value::Enum(1, "Snapshot".to_owned()),
+            ),
             ("sequenceNumber".to_owned(), Value::Long(1)),
-            ("sourceSequence".to_owned(), Value::Union(0, Box::new(Value::Null))),
-            ("exchangeClock".to_owned(), Value::Union(0, Box::new(Value::Null))),
+            (
+                "sourceSequence".to_owned(),
+                Value::Union(0, Box::new(Value::Null)),
+            ),
+            (
+                "exchangeClock".to_owned(),
+                Value::Union(0, Box::new(Value::Null)),
+            ),
             ("timestampNs".to_owned(), Value::Long(start_ns)),
-            ("eventTimestampNs".to_owned(), Value::Union(0, Box::new(Value::Null))),
-            ("receivedTimestampNs".to_owned(), Value::Long(start_ns + 1_000)),
+            (
+                "eventTimestampNs".to_owned(),
+                Value::Union(0, Box::new(Value::Null)),
+            ),
+            (
+                "receivedTimestampNs".to_owned(),
+                Value::Long(start_ns + 1_000),
+            ),
             ("ticker".to_owned(), Value::String("KXBTCPERP".to_owned())),
             (
                 "symbol".to_owned(),
@@ -192,10 +212,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "kalshi-cs-test-{}-{nonce}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("kalshi-cs-test-{}-{nonce}", std::process::id()));
         let partition = root.join("kalshi/perp/events/BTCUSDP");
         let t0: i64 = 1_797_206_400_000_000_000;
         let t1: i64 = t0 + 10_000_000_000;

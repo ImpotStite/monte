@@ -137,7 +137,9 @@ impl QfexRestClient {
             .await
             .map_err(|err| format!("QFEX GET /user/positions body read failed: {err}"))?;
         if !status.is_success() {
-            return Err(format!("QFEX GET /user/positions returned {status}: {body}"));
+            return Err(format!(
+                "QFEX GET /user/positions returned {status}: {body}"
+            ));
         }
         serde_json::from_str(&body)
             .map_err(|err| format!("bad QFEX /user/positions JSON: {err}: {body}"))
@@ -232,4 +234,3 @@ pub fn fetch_definition_blocking(
         .map_err(|err| format!("tokio runtime error: {err}"))?;
     rt.block_on(crate::qfex::resolve_market(&http, rest_url, venue_symbol))
 }
-

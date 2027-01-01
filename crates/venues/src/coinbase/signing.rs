@@ -116,8 +116,7 @@ impl CoinbaseSigner {
             .map_err(|e| format!("system clock before Unix epoch: {e}"))?
             .as_secs();
         let mut nonce_bytes = [0u8; 16];
-        getrandom::fill(&mut nonce_bytes)
-            .map_err(|e| format!("cannot generate JWT nonce: {e}"))?;
+        getrandom::fill(&mut nonce_bytes).map_err(|e| format!("cannot generate JWT nonce: {e}"))?;
         let nonce = hex::encode(nonce_bytes);
         self.build_jwt_at(uri, now, &nonce)
     }
@@ -344,7 +343,9 @@ fn push_tlv(out: &mut Vec<u8>, tag: u8, value: &[u8]) {
 
 /// If `pkcs8` is an Ed25519 PKCS#8 `PrivateKeyInfo`, return its 32-byte seed;
 /// otherwise `Ok(None)` so the caller can try ECDSA P-256.
-fn try_extract_ed25519_seed_from_pkcs8(pkcs8: &[u8]) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
+fn try_extract_ed25519_seed_from_pkcs8(
+    pkcs8: &[u8],
+) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
     let (tag, seq, rest) = read_tlv(pkcs8)?;
     if tag != 0x30 || !rest.is_empty() {
         return Err("invalid PKCS#8 DER: expected top-level SEQUENCE".to_owned());
@@ -498,9 +499,8 @@ mod tests {
     fn es256_pkcs8_and_sec1_pem_produce_verifiable_jwts() {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-        let pair =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-                .unwrap();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
 
         // Test PKCS#8 PEM directly.
         let pkcs8_pem = format!(

@@ -54,7 +54,8 @@ pub fn resolve_numeric_account_id_blocking(
     graphql_url: &str,
     account_object_id: &str,
 ) -> Result<u64, EvmError> {
-    const QUERY: &str = "query($id: SuiAddress!) { object(address: $id) { asMoveObject { contents { json } } } }";
+    const QUERY: &str =
+        "query($id: SuiAddress!) { object(address: $id) { asMoveObject { contents { json } } } }";
     let body: Value = http_client()?
         .post(graphql_url)
         .json(&json!({ "query": QUERY, "variables": { "id": account_object_id } }))
@@ -120,9 +121,11 @@ fn json_amount(value: &Value, field: &str) -> Result<f64, EvmError> {
         Value::String(text) => text.trim().parse::<f64>().ok(),
         _ => None,
     };
-    parsed
-        .filter(|amount| amount.is_finite())
-        .ok_or_else(|| EvmError::new(format!("Aftermath {field} is missing or not a number: {value}")))
+    parsed.filter(|amount| amount.is_finite()).ok_or_else(|| {
+        EvmError::new(format!(
+            "Aftermath {field} is missing or not a number: {value}"
+        ))
+    })
 }
 
 /// Like [`json_amount`], but a field the API leaves out reads as 0.
@@ -276,15 +279,14 @@ mod tests {
                 7,
             )
         };
-        let snap = with(json!({ "marketId": market, "baseAssetAmount": "-0.25", "collateral": "3" }))
-            .unwrap();
+        let snap =
+            with(json!({ "marketId": market, "baseAssetAmount": "-0.25", "collateral": "3" }))
+                .unwrap();
         assert_eq!(snap.available_collateral, 12.5);
         assert_eq!(snap.positions[0].base_asset_amount, -0.25);
         assert_eq!(snap.positions[0].collateral, 3.0);
         // A raw bigint of unknown scale is not read as a decimal amount.
-        assert!(
-            with(json!({ "marketId": market, "baseAssetAmount": "250000000n" })).is_err()
-        );
+        assert!(with(json!({ "marketId": market, "baseAssetAmount": "250000000n" })).is_err());
         // A position whose size cannot be read is not reported flat.
         assert!(with(json!({ "marketId": market })).is_err());
         assert!(with(json!({ "marketId": market, "baseAssetAmount": "lots" })).is_err());

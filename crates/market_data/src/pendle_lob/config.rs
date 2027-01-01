@@ -241,9 +241,10 @@ pub(super) fn resolve_fill_chains(
     }
     let poll_interval = fills_poll_interval_env()?;
     let router_override = match env_var_any(&["PENDLE_LOB_LIMIT_ROUTER"]) {
-        Some(raw) => Some(address_hex(&parse_contract_address(&raw).map_err(
-            |err| anyhow!("PENDLE_LOB_LIMIT_ROUTER {raw:?}: {err}"),
-        )?)),
+        Some(raw) => Some(address_hex(
+            &parse_contract_address(&raw)
+                .map_err(|err| anyhow!("PENDLE_LOB_LIMIT_ROUTER {raw:?}: {err}"))?,
+        )),
         None => None,
     };
 

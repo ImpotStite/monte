@@ -240,11 +240,7 @@ mod tests {
         )
         .unwrap();
         let base58_path = dir.join("keypair.b58");
-        std::fs::write(
-            &base58_path,
-            format!("{}\n", Signature(keypair)),
-        )
-        .unwrap();
+        std::fs::write(&base58_path, format!("{}\n", Signature(keypair))).unwrap();
         let expected = SolanaSigner::from_seed(seed).pubkey();
         assert_eq!(
             SolanaSigner::from_file(&json_path).unwrap().pubkey(),
@@ -267,10 +263,7 @@ mod tests {
         let shown = err.to_string();
         assert!(!shown.contains(&secret[..20]), "{shown}");
         let debug = format!("{:?}", SolanaSigner::from_seed(seed));
-        assert!(
-            !debug.contains(&Pubkey(seed).to_string()),
-            "{debug}"
-        );
+        assert!(!debug.contains(&Pubkey(seed).to_string()), "{debug}");
         assert!(debug.contains(&SolanaSigner::from_seed(seed).pubkey().to_string()));
     }
 

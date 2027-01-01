@@ -701,7 +701,8 @@ fn wire_parsing_rejects_bad_schema_versions_timestamps_and_inconsistent_logs() {
                 "block_number": 101, "block_hash": canonical_hash(101),
                 "parent_hash": canonical_hash(100), "timestamp_ns": block_ts_ns(101),
                 "logs": [missing_address],
-            }).to_string(),
+            })
+            .to_string(),
             "log[0].address is required",
         ),
         ("".to_owned(), "empty"),
@@ -715,31 +716,45 @@ fn wire_parsing_rejects_bad_schema_versions_timestamps_and_inconsistent_logs() {
             "schema_version 99",
         ),
         (
-            format!(r#"{{"schema_version":1,"type":"FinalizedBlock","block_number":10,"block_hash":"{h1}","parent_hash":"{h0}","logs":[]}}"#),
+            format!(
+                r#"{{"schema_version":1,"type":"FinalizedBlock","block_number":10,"block_hash":"{h1}","parent_hash":"{h0}","logs":[]}}"#
+            ),
             "missing timestamp_ns",
         ),
         (
-            format!(r#"{{"schema_version":1,"type":"FinalizedBlock","block_number":10,"block_hash":"{h1}","parent_hash":"{h0}","timestamp_ns":0,"logs":[]}}"#),
+            format!(
+                r#"{{"schema_version":1,"type":"FinalizedBlock","block_number":10,"block_hash":"{h1}","parent_hash":"{h0}","timestamp_ns":0,"logs":[]}}"#
+            ),
             "must be positive",
         ),
         (
-            format!(r#"{{"schema_version":1,"type":"FinalizedBlock","block_number":10,"block_hash":"{h1}","parent_hash":"{h0}","timestamp_ns":1700000001000000000,"timestamp_sec":1700000000,"logs":[]}}"#),
+            format!(
+                r#"{{"schema_version":1,"type":"FinalizedBlock","block_number":10,"block_hash":"{h1}","parent_hash":"{h0}","timestamp_ns":1700000001000000000,"timestamp_sec":1700000000,"logs":[]}}"#
+            ),
             "disagrees with timestamp_sec",
         ),
         (
-            format!(r#"{{"schema_version":1,"type":"ProposedBlock","block_number":10,"block_hash":"","parent_hash":"{h0}","timestamp_ns":1,"logs":[]}}"#),
+            format!(
+                r#"{{"schema_version":1,"type":"ProposedBlock","block_number":10,"block_hash":"","parent_hash":"{h0}","timestamp_ns":1,"logs":[]}}"#
+            ),
             "block_hash must be 0x-prefixed hex",
         ),
         (
-            format!(r#"{{"schema_version":1,"type":"ProposedBlock","block_number":10,"block_hash":"{h1}","parent_hash":"","timestamp_ns":1,"logs":[]}}"#),
+            format!(
+                r#"{{"schema_version":1,"type":"ProposedBlock","block_number":10,"block_hash":"{h1}","parent_hash":"","timestamp_ns":1,"logs":[]}}"#
+            ),
             "parent_hash must be 0x-prefixed hex",
         ),
         (
-            format!(r#"{{"schema_version":1,"type":"ProposedBlock","block_number":10,"block_hash":"0x1234","parent_hash":"{h0}","timestamp_ns":1,"logs":[]}}"#),
+            format!(
+                r#"{{"schema_version":1,"type":"ProposedBlock","block_number":10,"block_hash":"0x1234","parent_hash":"{h0}","timestamp_ns":1,"logs":[]}}"#
+            ),
             "32-byte 0x-prefixed hex",
         ),
         (
-            format!(r#"{{"schema_version":1,"type":"FinalizedBlock","block_number":10,"block_hash":"{h1}","parent_hash":"{h0}","timestamp_ns":1}}"#),
+            format!(
+                r#"{{"schema_version":1,"type":"FinalizedBlock","block_number":10,"block_hash":"{h1}","parent_hash":"{h0}","timestamp_ns":1}}"#
+            ),
             "invalid chain event stream JSON",
         ),
         (
@@ -1682,17 +1697,11 @@ async fn finalized_gap_rejects_bad_parent_hash_before_recovering_missing_heights
     assert!(fallback.prefetch_calls.borrow().is_empty());
     assert_eq!(
         run.finalized.take(),
-        vec![
-            "snapshot MARKET_A count=0",
-            "snapshot MARKET_B count=0",
-        ]
+        vec!["snapshot MARKET_A count=0", "snapshot MARKET_B count=0",]
     );
     assert_eq!(
         run.proposed.take(),
-        vec![
-            "snapshot MARKET_A count=0",
-            "snapshot MARKET_B count=0",
-        ]
+        vec!["snapshot MARKET_A count=0", "snapshot MARKET_B count=0",]
     );
 }
 

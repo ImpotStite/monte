@@ -371,7 +371,9 @@ impl OrderBookExchangeSimulatorConfig {
     pub(crate) fn response_latency_ns(self) -> Timestamp {
         match self.latency_model {
             LatencyModel::ConstantReceive { .. } => 0,
-            LatencyModel::ConstantVenue { response_ms, .. } => response_ms.saturating_mul(NS_PER_MS),
+            LatencyModel::ConstantVenue { response_ms, .. } => {
+                response_ms.saturating_mul(NS_PER_MS)
+            }
         }
     }
 

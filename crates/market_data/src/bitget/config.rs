@@ -159,8 +159,8 @@ impl Config {
         }
         let has_spot = recorded.iter().any(|m| m.category == Category::Spot);
         let has_perp = recorded.iter().any(|m| m.category == Category::Perp);
-        let uses_sbe =
-            (has_spot && spot_ws_url.contains("/sbe")) || (has_perp && perp_ws_url.contains("/sbe"));
+        let uses_sbe = (has_spot && spot_ws_url.contains("/sbe"))
+            || (has_perp && perp_ws_url.contains("/sbe"));
         if uses_sbe
             && book_channels
                 .iter()
@@ -180,8 +180,8 @@ impl Config {
         let markets = definitions
             .into_iter()
             .map(|def| {
-                let definition_json = serde_json::to_string(&def)
-                    .context("failed to serialize Bitget definition")?;
+                let definition_json =
+                    serde_json::to_string(&def).context("failed to serialize Bitget definition")?;
                 let instrument_symbol = def.instrument_symbol().to_string();
                 Ok(MarketConfig {
                     category: def.category,

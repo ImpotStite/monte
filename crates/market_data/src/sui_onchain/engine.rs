@@ -447,12 +447,8 @@ impl<V: SuiVenue> Engine<V> {
                 .push_row(&self.venue.markets()[row.market], at.timestamp_ns, row.row);
         }
         for (market, dataset, row) in output.extra_rows {
-            self.windows.push_extra(
-                &self.venue.markets()[market],
-                dataset,
-                at.timestamp_ns,
-                row,
-            );
+            self.windows
+                .push_extra(&self.venue.markets()[market], dataset, at.timestamp_ns, row);
         }
         self.next_sequence = at.sequence + 1;
         self.last = at;

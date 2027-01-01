@@ -16,12 +16,12 @@ use serde::Deserialize;
 use serde::de::{IgnoredAny, Visitor};
 
 use crate::avro_decode::RawBytes;
+#[cfg(feature = "profiling")]
+use crate::replay::HistoricalReplayProfile;
 use crate::replay::continuation::ReplayContinuation;
 use crate::replay::onchain::{OnchainReplay, Seeded, load_packets as load_onchain_packets};
 use crate::replay::recorded_markets::{RecordedMarket, recorded_market};
 use crate::replay::segments::Segments;
-#[cfg(feature = "profiling")]
-use crate::replay::HistoricalReplayProfile;
 
 use super::DATA_DIR_NAME;
 use super::book::{EventContext, PerpsBook};
@@ -114,11 +114,8 @@ impl OnchainReplay for AftermathPerpsReplay {
             .with_context(|| format!("negative snapshot timestamp {}", snapshot.timestamp_ns))?;
         let checkpoint = i64::try_from(snapshot.checkpoint)
             .with_context(|| format!("snapshot checkpoint exceeds i64: {}", snapshot.checkpoint))?;
-        let update = normalize::order_book_snapshot(
-            &self.config.instrument,
-            snapshot_ts,
-            &snapshot.book,
-        );
+        let update =
+            normalize::order_book_snapshot(&self.config.instrument, snapshot_ts, &snapshot.book);
         Ok(Seeded {
             book: AftermathPerpsReplayBook {
                 book: snapshot.book,

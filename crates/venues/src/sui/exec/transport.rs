@@ -452,7 +452,9 @@ mod tests {
     #[test]
     fn the_node_receives_exactly_the_signed_bytes() {
         use crate::sui::exec::ptb::Ptb;
-        use crate::sui::exec::tx::{GasPaymentSource, GasSettings, ValidDuring, assemble, transaction_bytes};
+        use crate::sui::exec::tx::{
+            GasPaymentSource, GasSettings, ValidDuring, assemble, transaction_bytes,
+        };
         let mut ptb = Ptb::new();
         ptb.pure(&7u64).unwrap();
         let gas = GasSettings {

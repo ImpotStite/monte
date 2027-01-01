@@ -66,7 +66,10 @@ pub(super) struct Order {
 
 fn text(steps: i64) -> String {
     let sign = if steps < 0 { "-" } else { "" };
-    format!("{sign}{}", crate::units::decimal_text(steps.unsigned_abs().into(), 8))
+    format!(
+        "{sign}{}",
+        crate::units::decimal_text(steps.unsigned_abs().into(), 8)
+    )
 }
 
 impl Order {
@@ -80,7 +83,11 @@ impl Order {
             "sequenceNumber": 1,
         });
         if let Some(reason) = self.reason {
-            let field = if self.status == "REJECTED" { "rejectionReason" } else { "cancelReason" };
+            let field = if self.status == "REJECTED" {
+                "rejectionReason"
+            } else {
+                "cancelReason"
+            };
             row[field] = json!(reason);
         }
         row
@@ -208,7 +215,10 @@ impl Venue {
     }
 
     pub(super) fn report_fill(&self, index: usize) {
-        self.push("userFills", json!({"isSnapshot": false, "fills": [self.fills[index]]}));
+        self.push(
+            "userFills",
+            json!({"isSnapshot": false, "fills": [self.fills[index]]}),
+        );
     }
 
     pub(super) fn pay_funding(&mut self, payment: &str, time: u64) {
@@ -272,7 +282,10 @@ impl Venue {
     }
 
     pub(super) fn open(&self) -> Vec<&Order> {
-        self.orders.iter().filter(|order| order.status == "OPEN").collect()
+        self.orders
+            .iter()
+            .filter(|order| order.status == "OPEN")
+            .collect()
     }
 
     fn violation(&mut self, what: String) {
@@ -313,7 +326,12 @@ impl Venue {
             _ => return self.violation(format!("unexpected request {kind}")),
         };
         let key = request["apiKey"].as_str().unwrap();
-        self.check_signature(&message, key, timestamp, request["signature"].as_str().unwrap());
+        self.check_signature(
+            &message,
+            key,
+            timestamp,
+            request["signature"].as_str().unwrap(),
+        );
         if kind == "placeOrder" {
             self.place(id, &payload);
         } else {
@@ -322,7 +340,11 @@ impl Venue {
     }
 
     fn reply(&self, method: &str, id: u64, status: u16, field: &str, value: Value) {
-        let pool = if method == "placeOrder" { "order" } else { "cancel" };
+        let pool = if method == "placeOrder" {
+            "order"
+        } else {
+            "cancel"
+        };
         let mut reply = json!({
             "method": method, "id": id, "status": status,
             "rateLimit": {"pool": pool, "remaining": 19_970},
@@ -361,7 +383,11 @@ impl Venue {
             // Fill the previous order as this one arrives, both unreported.
             let previous = account.place(venue, client).map(|(id, _)| id.clone());
             if let Some(previous) = previous {
-                let index = self.orders.iter().position(|order| order.id == previous).unwrap();
+                let index = self
+                    .orders
+                    .iter()
+                    .position(|order| order.id == previous)
+                    .unwrap();
                 let left = self.orders[index].size - self.orders[index].filled;
                 self.fill(index, left as f64 / STEPS, "MAKER");
             }
@@ -393,7 +419,10 @@ impl Venue {
 
     /// Apply a cancel. Returns the order's index if one was open.
     fn take_off(&mut self, venue: &str) -> Option<usize> {
-        let index = self.orders.iter().position(|order| order.id == venue && order.status == "OPEN")?;
+        let index = self
+            .orders
+            .iter()
+            .position(|order| order.id == venue && order.status == "OPEN")?;
         self.end(index, "CANCELED", None);
         Some(index)
     }
@@ -425,7 +454,13 @@ impl Venue {
             }
             _ => {}
         }
-        self.reply("cancelOrder", id, 202, "result", json!({"status": "CANCEL_ACKNOWLEDGED"}));
+        self.reply(
+            "cancelOrder",
+            id,
+            202,
+            "result",
+            json!({"status": "CANCEL_ACKNOWLEDGED"}),
+        );
         match index {
             _ if matches!(fault, Some(Fault::Unreported)) => {}
             Some(index) => self.report(index),
@@ -446,7 +481,8 @@ impl Venue {
         let path = request.path.as_str();
         let query = |name: &str| request.query.get(name).map(String::as_str);
         let number = |name: &str| query(name).and_then(|text| text.parse::<u64>().ok());
-        self.reads.push((path.to_owned(), number("from").unwrap_or(0)));
+        self.reads
+            .push((path.to_owned(), number("from").unwrap_or(0)));
         if let Some((listing, wait)) = self.throttle_read
             && path.ends_with(listing)
         {
@@ -456,7 +492,10 @@ impl Venue {
             });
             return Some((429, error));
         }
-        if let Some((_, left)) = self.failing.iter_mut().find(|(name, _)| path.ends_with(**name))
+        if let Some((_, left)) = self
+            .failing
+            .iter_mut()
+            .find(|(name, _)| path.ends_with(**name))
             && *left > 0
         {
             *left -= 1;
@@ -491,7 +530,12 @@ impl Venue {
                     }
                     hidden = account.snapshot().is_none();
                 }
-                let open = self.open().iter().filter(|_| !hidden).map(|order| order.row()).collect();
+                let open = self
+                    .open()
+                    .iter()
+                    .filter(|_| !hidden)
+                    .map(|order| order.row())
+                    .collect();
                 json!({"orders": page(open, "createdAt")})
             }
             "/v1/orders" => {
@@ -508,15 +552,21 @@ impl Venue {
             }
             "/v1/fills" if self.endless_fills => {
                 let to = number("to").unwrap_or_else(now_us);
-                let row = |n| json!({
-                    "tradeId": format!("{to}-{n}"), "orderId": "1", "clientId": "", "marketId": 1,
-                    "side": "BUY", "size": "1", "price": "1", "fee": "0", "role": "MAKER",
-                    "createdAt": to - n,
-                });
+                let row = |n| {
+                    json!({
+                        "tradeId": format!("{to}-{n}"), "orderId": "1", "clientId": "", "marketId": 1,
+                        "side": "BUY", "size": "1", "price": "1", "fee": "0", "role": "MAKER",
+                        "createdAt": to - n,
+                    })
+                };
                 json!({"fills": (0..1_000).map(row).collect::<Vec<_>>()})
             }
             "/v1/fills" => {
-                let rows = if self.hide_fills { vec![] } else { self.fills.clone() };
+                let rows = if self.hide_fills {
+                    vec![]
+                } else {
+                    self.fills.clone()
+                };
                 json!({"fills": page(rows, "createdAt")})
             }
             "/v1/positions" => {
@@ -539,8 +589,10 @@ impl Venue {
                     account.cancel(&venue, false);
                 }
                 if let Some(size) = self.fill_before_rest_cancel
-                    && let Some(index) =
-                        self.orders.iter().position(|order| order.id == venue && order.status == "OPEN")
+                    && let Some(index) = self
+                        .orders
+                        .iter()
+                        .position(|order| order.id == venue && order.status == "OPEN")
                 {
                     self.fill(index, size, "MAKER");
                 }
@@ -556,7 +608,9 @@ impl Venue {
                     return Some((503, json!({"error": "try later"})));
                 }
                 let at = body["time"].as_u64();
-                if at.is_some_and(|at| !(5_000_000..=300_000_000).contains(&(at.saturating_sub(now_us())))) {
+                if at.is_some_and(|at| {
+                    !(5_000_000..=300_000_000).contains(&(at.saturating_sub(now_us())))
+                }) {
                     self.violation(format!("switch time {at:?} is out of range"));
                 }
                 self.switch = at;
@@ -573,7 +627,12 @@ impl Venue {
 
     fn check_headers(&mut self, message: &str, request: &Http) {
         let header = |name: &str| request.headers[name].as_str();
-        self.check_signature(message, header("x-api-key"), header("x-timestamp"), header("x-signature"));
+        self.check_signature(
+            message,
+            header("x-api-key"),
+            header("x-timestamp"),
+            header("x-signature"),
+        );
     }
 }
 
@@ -634,7 +693,9 @@ impl Server {
                 .unwrap();
             runtime.block_on(async move {
                 let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                bound.send(listener.local_addr().unwrap().to_string()).unwrap();
+                bound
+                    .send(listener.local_addr().unwrap().to_string())
+                    .unwrap();
                 tokio::spawn(async move {
                     while let Ok((stream, _)) = listener.accept().await {
                         tokio::spawn(serve(stream, Arc::clone(&state)));
@@ -644,7 +705,11 @@ impl Server {
             });
         });
         let address = address.recv().unwrap();
-        Self { address, venue, _stop: stop }
+        Self {
+            address,
+            venue,
+            _stop: stop,
+        }
     }
 
     pub(super) fn venue(&self) -> MutexGuard<'_, Venue> {
@@ -655,7 +720,10 @@ impl Server {
     pub(super) fn wait(&self, what: &str, done: impl Fn(&Venue) -> bool) {
         let deadline = std::time::Instant::now() + Duration::from_secs(8);
         while !done(&self.venue()) {
-            assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
             std::thread::sleep(Duration::from_millis(3));
         }
     }
@@ -673,8 +741,13 @@ impl Drop for Server {
 async fn serve(mut stream: TcpStream, venue: Arc<Mutex<Venue>>) {
     let mut head = vec![0; 16_384];
     let end = loop {
-        let Ok(read @ 1..) = stream.peek(&mut head).await else { return };
-        if let Some(end) = head[..read].windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+        let Ok(read @ 1..) = stream.peek(&mut head).await else {
+            return;
+        };
+        if let Some(end) = head[..read]
+            .windows(4)
+            .position(|bytes| bytes == b"\r\n\r\n")
+        {
             break end + 4;
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
@@ -691,7 +764,9 @@ async fn serve(mut stream: TcpStream, venue: Arc<Mutex<Venue>>) {
         return socket(stream, venue).await;
     }
     stream.read_exact(&mut head[..end]).await.unwrap();
-    let length = headers.get("content-length").map_or(0, |text| text.parse().unwrap());
+    let length = headers
+        .get("content-length")
+        .map_or(0, |text| text.parse().unwrap());
     let mut body = vec![0; length];
     stream.read_exact(&mut body).await.unwrap();
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
@@ -706,7 +781,9 @@ async fn serve(mut stream: TcpStream, venue: Arc<Mutex<Venue>>) {
         body: String::from_utf8(body).unwrap(),
     };
     // A failed read closes the connection without an answer.
-    let Some((status, body)) = venue.lock().unwrap().http(&request) else { return };
+    let Some((status, body)) = venue.lock().unwrap().http(&request) else {
+        return;
+    };
     let body = body.to_string();
     let reply = format!(
         "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -724,7 +801,9 @@ async fn socket(stream: TcpStream, venue: Arc<Mutex<Venue>>) {
             return;
         }
     }
-    let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else { return };
+    let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else {
+        return;
+    };
     let (tx, mut controls) = mpsc::unbounded_channel();
     let session = {
         let mut venue = venue.lock().unwrap();
@@ -734,7 +813,10 @@ async fn socket(stream: TcpStream, venue: Arc<Mutex<Venue>>) {
     let hello = json!({
         "type": "connected", "connection_id": "1", "session_id": session, "session_mode": true,
     });
-    socket.send(Message::Text(hello.to_string().into())).await.unwrap();
+    socket
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
     let mut last_id = 0;
     loop {
         let frame = tokio::select! {
@@ -767,7 +849,10 @@ async fn socket(stream: TcpStream, venue: Arc<Mutex<Venue>>) {
                 "funding" => json!({"isSnapshot": true, "fundingPayments": venue.funding}),
                 other => panic!("{other}"),
             };
-            assert_eq!((&frame["id"], &frame["accountIndex"]), (&json!(ADDRESS), &json!(0)));
+            assert_eq!(
+                (&frame["id"], &frame["accountIndex"]),
+                (&json!(ADDRESS), &json!(0))
+            );
             venue.raw(
                 json!({
                     "type": "subscribed", "channel": channel, "id": ADDRESS, "accountIndex": 0,

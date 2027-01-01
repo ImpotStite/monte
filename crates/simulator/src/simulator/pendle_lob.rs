@@ -305,12 +305,7 @@ impl PendleLobModel {
     ///
     /// Returns `price` verbatim when `from_ts == to_ts`, at/past maturity, or
     /// for out-of-range prices.
-    pub(super) fn implied_price_at(
-        self,
-        price: f64,
-        from_ts: Timestamp,
-        to_ts: Timestamp,
-    ) -> f64 {
+    pub(super) fn implied_price_at(self, price: f64, from_ts: Timestamp, to_ts: Timestamp) -> f64 {
         if from_ts == to_ts
             || from_ts >= self.expiry_ns
             || to_ts >= self.expiry_ns
@@ -1562,7 +1557,10 @@ mod tests {
             ask_t2.to_bits(),
             "same resting 4.770% APY PT ask must map to the exact same key after time decay"
         );
-        assert!(bid_t1 < ask_t1, "PT bid key must stay strictly below PT ask key");
+        assert!(
+            bid_t1 < ask_t1,
+            "PT bid key must stay strictly below PT ask key"
+        );
 
         let yt_bid_t1 = yt_model
             .apy_key(Side::Buy, 1.0 - 0.994_597_191_936_952, t1, 2e-9)
@@ -1574,7 +1572,10 @@ mod tests {
             .apy_key(Side::Sell, 1.0 - 0.994_179_737_792_323, t1, 2e-9)
             .unwrap();
         assert_eq!(yt_bid_t1.to_bits(), yt_bid_t2.to_bits());
-        assert!(yt_bid_t1 < yt_ask_t1, "YT bid key must stay strictly below YT ask key");
+        assert!(
+            yt_bid_t1 < yt_ask_t1,
+            "YT bid key must stay strictly below YT ask key"
+        );
 
         // At expiry, apy_key returns None.
         assert_eq!(

@@ -106,11 +106,10 @@ struct MarketConfig {
 impl Config {
     async fn from_env() -> Result<Self> {
         crate::avro_files::require_segment_spool()?;
-        let category_raw =
-            env_var_any(&["KALSHI_CATEGORY"]).unwrap_or_else(|| "event".to_owned());
+        let category_raw = env_var_any(&["KALSHI_CATEGORY"]).unwrap_or_else(|| "event".to_owned());
         let category = KalshiCategory::parse(&category_raw).map_err(|e| anyhow!(e))?;
-        let env_raw = env_var_any(&["KALSHI_ENV", "KALSHI_ENVIRONMENT"])
-            .unwrap_or_else(|| "prod".to_owned());
+        let env_raw =
+            env_var_any(&["KALSHI_ENV", "KALSHI_ENVIRONMENT"]).unwrap_or_else(|| "prod".to_owned());
         let environment = match env_raw.trim().to_ascii_lowercase().as_str() {
             "prod" | "production" | "mainnet" => KalshiEnvironment::Prod,
             "demo" | "sandbox" | "testnet" => KalshiEnvironment::Demo,
@@ -147,7 +146,10 @@ impl Config {
                 continue;
             }
             let valid = validate_ticker(&entry.ticker).map_err(|e| anyhow!(e))?;
-            if !tickers.iter().any(|t: &String| t.eq_ignore_ascii_case(valid)) {
+            if !tickers
+                .iter()
+                .any(|t: &String| t.eq_ignore_ascii_case(valid))
+            {
                 tickers.push(valid.to_owned());
             }
         }
@@ -208,7 +210,9 @@ impl Config {
 fn load_credentials_from_env() -> Result<KalshiCredentials> {
     let api_key_id = env_var_any(&["KALSHI_API_KEY_ID", "KALSHI_API_KEY"])
         .ok_or_else(|| anyhow!("KALSHI_API_KEY_ID is required for Kalshi WebSocket auth"))?;
-    let private_key_pem = if let Some(pem) = env_var_any(&["KALSHI_PRIVATE_KEY_PEM", "KALSHI_PRIVATE_KEY"]) {
+    let private_key_pem = if let Some(pem) =
+        env_var_any(&["KALSHI_PRIVATE_KEY_PEM", "KALSHI_PRIVATE_KEY"])
+    {
         pem
     } else if let Some(path) = env_var_any(&["KALSHI_PRIVATE_KEY_PATH"]) {
         std::fs::read_to_string(&path)
@@ -240,7 +244,12 @@ impl KalshiLocalBook {
         self.last_real_rx_ns = None;
     }
 
-    pub fn apply_snapshot_levels(&mut self, bids: Vec<(i64, i64)>, asks: Vec<(i64, i64)>, rx_ns: i64) {
+    pub fn apply_snapshot_levels(
+        &mut self,
+        bids: Vec<(i64, i64)>,
+        asks: Vec<(i64, i64)>,
+        rx_ns: i64,
+    ) {
         self.bids.clear();
         self.asks.clear();
         for (p, q) in bids {
@@ -734,8 +743,7 @@ struct App {
 
 impl App {
     fn from_config(config: Config, schema: &'static Schema) -> Result<Self> {
-        let signer =
-            KalshiSigner::from_credentials(&config.credentials).map_err(|e| anyhow!(e))?;
+        let signer = KalshiSigner::from_credentials(&config.credentials).map_err(|e| anyhow!(e))?;
         let recording_start_ns = now_timestamp_ns()?;
         let publisher = BestEffortNatsPublisher::from_env("kalshi-market-data-writer");
         let publisher_session_id = new_publisher_session_id("kalshi");
@@ -1048,7 +1056,8 @@ impl App {
                     self.retry_snapshots = true;
                     return Ok(());
                 }
-                let bids = parse_price_qty_pairs(m.yes_dollars_fp.as_deref().unwrap_or(&[]), false)?;
+                let bids =
+                    parse_price_qty_pairs(m.yes_dollars_fp.as_deref().unwrap_or(&[]), false)?;
                 let asks = parse_price_qty_pairs(m.no_dollars_fp.as_deref().unwrap_or(&[]), true)?;
                 rt.book.apply_snapshot_levels(bids, asks, rx_ns);
                 let (out_bids, out_asks) = rt.book.snapshot_levels();
@@ -1250,7 +1259,8 @@ impl App {
                 if !is_print(price, size) {
                     return Ok(());
                 }
-                let Some(side) = parse_event_trade_aggressor(m.taker_book_side, m.taker_side) else {
+                let Some(side) = parse_event_trade_aggressor(m.taker_book_side, m.taker_side)
+                else {
                     eprintln!(
                         "Kalshi event trade on {} has unknown/missing aggressor side (taker_book_side={:?}, taker_side={:?}); skipping",
                         rt.ticker, m.taker_book_side, m.taker_side
@@ -1277,8 +1287,8 @@ impl App {
                 });
             }
             (KalshiCategory::Perp, "trade") => {
-                let m: PerpTradeMsg<'_> = serde_json::from_str(raw.get())
-                    .context("failed to parse Kalshi perp trade")?;
+                let m: PerpTradeMsg<'_> =
+                    serde_json::from_str(raw.get()).context("failed to parse Kalshi perp trade")?;
                 let Some(rt) = self.markets.get_mut(m.market_ticker) else {
                     return Ok(());
                 };
@@ -1329,7 +1339,10 @@ impl App {
     }
 }
 
-fn parse_price_qty_pairs(pairs: &[[&str; 2]], invert_binary_price: bool) -> Result<Vec<(i64, i64)>> {
+fn parse_price_qty_pairs(
+    pairs: &[[&str; 2]],
+    invert_binary_price: bool,
+) -> Result<Vec<(i64, i64)>> {
     let mut out = Vec::with_capacity(pairs.len());
     for [p, q] in pairs {
         let raw_ticks = parse_price_ticks(p).map_err(|e| anyhow!(e))?;
@@ -1381,8 +1394,8 @@ async fn connect_authenticated_ws(
     ws_url: &str,
     signer: &KalshiSigner,
 ) -> Result<(RecorderWebSocket, ReceiveClock)> {
-    let parsed = reqwest::Url::parse(ws_url)
-        .with_context(|| format!("invalid Kalshi WS URL {ws_url:?}"))?;
+    let parsed =
+        reqwest::Url::parse(ws_url).with_context(|| format!("invalid Kalshi WS URL {ws_url:?}"))?;
     let auth = signer
         .sign_request("GET", parsed.path(), now_unix_ms())
         .map_err(|e| anyhow!(e))?;
@@ -1455,8 +1468,7 @@ mod tests {
 
     #[test]
     fn seq_repeats_gaps_and_restarts() {
-        let dir =
-            std::env::temp_dir().join(format!("kalshi-seq-{}", now_timestamp_ns().unwrap()));
+        let dir = std::env::temp_dir().join(format!("kalshi-seq-{}", now_timestamp_ns().unwrap()));
         let schema =
             Schema::parse_str(include_str!("../schemas/kalshi_market_event.avsc")).unwrap();
         let config = Config {
@@ -1468,7 +1480,8 @@ mod tests {
                 // An Ed25519 key whose seed is 32 bytes of 7.
                 private_key_pem: format!(
                     "-----BEGIN {0}-----\n{1}\n-----END {0}-----",
-                    "PRIVATE KEY", "MC4CAQAwBQYDK2VwBCIEIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+                    "PRIVATE KEY",
+                    "MC4CAQAwBQYDK2VwBCIEIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
                 ),
             },
             run_seconds: None,
@@ -1638,8 +1651,10 @@ mod tests {
     fn event_yes_no_inversion_and_signed_deltas_are_exact() {
         let mut book = KalshiLocalBook::default();
         // YES bids at 0.40 (100), 0.45 (50); NO bids at 0.52 (80) => YES ask 0.48, 0.50 (40) => YES ask 0.50
-        let bids = parse_price_qty_pairs(&[["0.4000", "100.00"], ["0.4500", "50.00"]], false).unwrap();
-        let asks = parse_price_qty_pairs(&[["0.5200", "80.00"], ["0.5000", "40.00"]], true).unwrap();
+        let bids =
+            parse_price_qty_pairs(&[["0.4000", "100.00"], ["0.4500", "50.00"]], false).unwrap();
+        let asks =
+            parse_price_qty_pairs(&[["0.5200", "80.00"], ["0.5000", "40.00"]], true).unwrap();
         book.apply_snapshot_levels(bids, asks, 1_000);
 
         let (snap_bids, snap_asks) = book.snapshot_levels();
@@ -1651,7 +1666,11 @@ mod tests {
         assert!((snap_asks[0].size - 80.0).abs() < 1e-12);
 
         // Zero-lot delta is a no-op.
-        assert!(book.apply_delta(Side::Sell, PRICE_SCALE - 5200, 0, 1_500).unwrap().is_none());
+        assert!(
+            book.apply_delta(Side::Sell, PRICE_SCALE - 5200, 0, 1_500)
+                .unwrap()
+                .is_none()
+        );
 
         // Signed delta: -30.00 on NO 0.52 (YES ask 0.48) => remaining 50.00
         let c1 = book
@@ -1663,7 +1682,10 @@ mod tests {
         assert!((c1.size - 50.0).abs() < 1e-12);
 
         // Overshoot delta signals drift.
-        assert!(book.apply_delta(Side::Sell, PRICE_SCALE - 5200, -6000, 2_500).is_err());
+        assert!(
+            book.apply_delta(Side::Sell, PRICE_SCALE - 5200, -6000, 2_500)
+                .is_err()
+        );
 
         // Signed delta: -50.00 removes the level cleanly
         let c2 = book
@@ -1751,7 +1773,11 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
             let path = dir.join(format!("{start_ns}_{end_ns}.avro"));
             let file = File::create(&path).unwrap();
-            let mut writer = Writer::with_codec(&schema, file, AvroCodecChoice::parse("zstandard").unwrap().codec());
+            let mut writer = Writer::with_codec(
+                &schema,
+                file,
+                AvroCodecChoice::parse("zstandard").unwrap().codec(),
+            );
             writer
                 .add_user_metadata("exchange".to_owned(), "KALSHI")
                 .unwrap();
@@ -1818,9 +1844,9 @@ mod tests {
 
             // Reconstructed signed deltas + trades across 30s
             let deltas: &[(i64, Side, i64, i64)] = &[
-                (2, Side::Buy, 5400, 3000),   // 0.54 bid -> 150
-                (4, Side::Sell, 5600, -4000), // 0.56 ask -> 100
-                (6, Side::Buy, 5500, 6000),   // new best bid 0.55 (60)
+                (2, Side::Buy, 5400, 3000),    // 0.54 bid -> 150
+                (4, Side::Sell, 5600, -4000),  // 0.56 ask -> 100
+                (6, Side::Buy, 5500, 6000),    // new best bid 0.55 (60)
                 (8, Side::Sell, 5600, -10000), // lift 0.56 ask -> 0 (removed)
                 (10, Side::Sell, 5600, 8500),  // replenish 0.56 ask -> 85
                 (12, Side::Buy, 5500, -2500),  // 0.55 bid -> 35
@@ -1841,8 +1867,17 @@ mod tests {
                 let ts = start_ns + sec * 1_000_000_000;
                 for &(s, side, price_ticks, delta_lots) in deltas {
                     if s == sec {
-                        let change = book.apply_delta(side, price_ticks, delta_lots, ts).unwrap().unwrap();
-                        push(ts, src_seq, KalshiPayload::L2Update { changes: vec![change] });
+                        let change = book
+                            .apply_delta(side, price_ticks, delta_lots, ts)
+                            .unwrap()
+                            .unwrap();
+                        push(
+                            ts,
+                            src_seq,
+                            KalshiPayload::L2Update {
+                                changes: vec![change],
+                            },
+                        );
                         src_seq += 1;
                     }
                 }
@@ -1899,7 +1934,11 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
             let path = dir.join(format!("{start_ns}_{end_ns}.avro"));
             let file = File::create(&path).unwrap();
-            let mut writer = Writer::with_codec(&schema, file, AvroCodecChoice::parse("zstandard").unwrap().codec());
+            let mut writer = Writer::with_codec(
+                &schema,
+                file,
+                AvroCodecChoice::parse("zstandard").unwrap().codec(),
+            );
             writer
                 .add_user_metadata("exchange".to_owned(), "KALSHI")
                 .unwrap();
@@ -1965,15 +2004,15 @@ mod tests {
             push(start_ns, 1, KalshiPayload::Snapshot { bids, asks });
 
             let deltas: &[(i64, Side, i64, i64)] = &[
-                (2, Side::Buy, 7900, 4975),     // 0.7900 bid -> 200.00
-                (4, Side::Sell, 7905, -5500),   // 0.7905 ask -> 125.00
-                (6, Side::Buy, 7902, 8550),     // new best bid 0.7902 -> 85.50
-                (9, Side::Sell, 7905, -12500),  // remove 0.7905 ask
-                (11, Side::Sell, 7906, 14025),  // new best ask 0.7906 -> 140.25
-                (14, Side::Buy, 7902, -3550),   // 0.7902 bid -> 50.00
-                (18, Side::Buy, 7903, 11000),   // new best bid 0.7903 -> 110.00
-                (22, Side::Sell, 7906, 6000),   // 0.7906 ask -> 200.25
-                (26, Side::Buy, 7903, -4000),   // 0.7903 bid -> 70.00
+                (2, Side::Buy, 7900, 4975),    // 0.7900 bid -> 200.00
+                (4, Side::Sell, 7905, -5500),  // 0.7905 ask -> 125.00
+                (6, Side::Buy, 7902, 8550),    // new best bid 0.7902 -> 85.50
+                (9, Side::Sell, 7905, -12500), // remove 0.7905 ask
+                (11, Side::Sell, 7906, 14025), // new best ask 0.7906 -> 140.25
+                (14, Side::Buy, 7902, -3550),  // 0.7902 bid -> 50.00
+                (18, Side::Buy, 7903, 11000),  // new best bid 0.7903 -> 110.00
+                (22, Side::Sell, 7906, 6000),  // 0.7906 ask -> 200.25
+                (26, Side::Buy, 7903, -4000),  // 0.7903 bid -> 70.00
             ];
             let trades: &[(i64, Side, f64, f64, &str)] = &[
                 (5, Side::Buy, 0.7905, 55.0, "perp-t-1"),
@@ -1986,8 +2025,17 @@ mod tests {
                 let ts = start_ns + sec * 1_000_000_000;
                 for &(s, side, price_ticks, delta_lots) in deltas {
                     if s == sec {
-                        let change = book.apply_delta(side, price_ticks, delta_lots, ts).unwrap().unwrap();
-                        push(ts, src_seq, KalshiPayload::L2Update { changes: vec![change] });
+                        let change = book
+                            .apply_delta(side, price_ticks, delta_lots, ts)
+                            .unwrap()
+                            .unwrap();
+                        push(
+                            ts,
+                            src_seq,
+                            KalshiPayload::L2Update {
+                                changes: vec![change],
+                            },
+                        );
                         src_seq += 1;
                     }
                 }

@@ -487,7 +487,11 @@ pub(crate) async fn reconnecting_lanes(
                 accepted.fetch_add(1, Ordering::SeqCst);
                 let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
                 let subscribe = socket.next().await.unwrap().unwrap().into_text().unwrap();
-                let lane = if subscribe.contains(deep_topic) { &mut deep } else { &mut fast };
+                let lane = if subscribe.contains(deep_topic) {
+                    &mut deep
+                } else {
+                    &mut fast
+                };
                 assert!(lane.replace(socket).is_none(), "one socket per lane");
             }
             let (mut deep, mut fast) = (deep.unwrap(), fast.unwrap());
@@ -509,14 +513,20 @@ pub(crate) async fn reconnecting_lanes(
                 fast.send(message).await.unwrap();
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
-            let (mut lost, mut kept) = if session.lose_deep { (deep, fast) } else { (fast, deep) };
+            let (mut lost, mut kept) = if session.lose_deep {
+                (deep, fast)
+            } else {
+                (fast, deep)
+            };
             let close = match session.hangup {
                 Hangup::Away => Some((CloseCode::Away, "".into())),
                 Hangup::Expired => Some((CloseCode::Normal, "Expired".into())),
                 Hangup::Drop | Hangup::Silence => None,
             };
             if let Some((code, reason)) = close {
-                let _ = lost.send(Message::Close(Some(CloseFrame { code, reason }))).await;
+                let _ = lost
+                    .send(Message::Close(Some(CloseFrame { code, reason })))
+                    .await;
             }
             if !matches!(session.hangup, Hangup::Silence) {
                 drop(lost);
@@ -545,15 +555,34 @@ pub(crate) fn assert_both_lanes_make_health(
         ("both late", (none(), none()), deep.clone(), fast.clone(), 6),
         ("no fast", (none(), none()), deep.clone(), none(), 4),
         ("no deep", (none(), none()), none(), fast.clone(), 4),
-        ("fast only early", (none(), fast.clone()), deep.clone(), none(), 4),
+        (
+            "fast only early",
+            (none(), fast.clone()),
+            deep.clone(),
+            none(),
+            4,
+        ),
         ("deep only early", (deep, none()), none(), fast, 4),
     ] {
-        let session = LaneSession { deep, fast, lose_deep: true, hangup: Hangup::Away };
+        let session = LaneSession {
+            deep,
+            fast,
+            lose_deep: true,
+            hangup: Hangup::Away,
+        };
         let sessions = vec![session; 3];
         let socket = runtime.block_on(reconnecting_lanes(deep_topic, Some(early), sessions));
         let error = record(&socket.url).expect_err("gave up");
-        assert_eq!(error.to_string(), "gave up after 1 reconnects in a row", "{case}: {error:#}");
-        assert_eq!(socket.connections.load(Ordering::SeqCst), connections, "{case}: {error:#}");
+        assert_eq!(
+            error.to_string(),
+            "gave up after 1 reconnects in a row",
+            "{case}: {error:#}"
+        );
+        assert_eq!(
+            socket.connections.load(Ordering::SeqCst),
+            connections,
+            "{case}: {error:#}"
+        );
     }
 }
 
@@ -604,7 +633,11 @@ pub(crate) fn reconnect_books(dir: &Path) -> Vec<String> {
             let number = row["sequenceNumber"].as_i64().unwrap();
             let received = row["receivedTimestampNs"].as_i64().unwrap();
             let end = crate::avro_files::live_segment_end_for(received, duration_ns);
-            assert_eq!(*file_end.get_or_insert(end), end, "multiple windows in {file:?}");
+            assert_eq!(
+                *file_end.get_or_insert(end),
+                end,
+                "multiple windows in {file:?}"
+            );
             assert!(number >= last.0 && received >= last.1, "{row}");
             last = (number, received);
             let levels = row["payload"]["bids"].as_array().cloned();
@@ -855,9 +888,7 @@ pub(crate) fn decoded_envelopes(
         .lock()
         .unwrap()
         .iter()
-        .filter_map(|raw| {
-            parser.parse(raw).expect("decode live envelope")
-        })
+        .filter_map(|raw| parser.parse(raw).expect("decode live envelope"))
         .collect()
 }
 

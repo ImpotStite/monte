@@ -19,11 +19,11 @@ use super::event_book::Rules;
 use super::event_seed;
 use crate::evm_abi::word_u128 as word;
 use crate::evm_rpc::EvmRpcClient;
+use anyhow::{Context, Result, ensure};
 use monte_core::Side;
 use monte_engine::BookSnapshot;
 use monte_feed::{BookOrder, FeedBookLevel};
 use monte_venues::evm::abi::function_selector_hex as selector;
-use anyhow::{Context, Result, ensure};
 use serde_json::json;
 
 /// Pointers at or above this value are cloid-encoded as `(cloid << 41) | userId`.

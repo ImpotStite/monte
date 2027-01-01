@@ -4,9 +4,7 @@ use super::store::{
     from_stored_event, read_incremental_file, read_snapshot_file, to_stored_event, write_test_file,
 };
 use super::*;
-use monte_venues::kuru2::packed::{
-    BookRecord, BookRecordKind, Outcome, PassiveBand, TradeRecord,
-};
+use monte_venues::kuru2::packed::{BookRecord, BookRecordKind, Outcome, PassiveBand, TradeRecord};
 
 /// Two real markets, as their definitions describe them.
 fn test_config() -> Kuru2Config {

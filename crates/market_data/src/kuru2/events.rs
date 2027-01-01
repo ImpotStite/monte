@@ -1,12 +1,12 @@
 //! One chain log as the records the book applies, in record order.
 use crate::evm_abi::parse_hex_bytes;
 use crate::evm_rpc::{RpcLog, hex_seconds_to_ns, parse_hex_u64};
+use anyhow::{Context, Result, anyhow};
 use monte_venues::evm::hex::hex_data;
 use monte_venues::kuru2::packed::{
     BOOK_UPDATES_PACKED_TOPIC0, BookRecord, PASSIVE_BAND_UPDATED_TOPIC0, PassiveBand,
     TRADES_PACKED_TOPIC0, TradeRecord, decode_book_updates, decode_passive_band, decode_trades,
 };
-use anyhow::{Context, Result, anyhow};
 
 /// Every topic0 a KURU2 market log is fetched for.
 pub(crate) const MARKET_TOPIC0S: [&str; 3] = [

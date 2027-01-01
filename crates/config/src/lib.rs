@@ -4,8 +4,8 @@ use serde::{Deserialize, Deserializer, de};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
-pub mod aftermath_perps;
 mod actor_config;
+pub mod aftermath_perps;
 mod atlas;
 mod based;
 mod component_config;
@@ -23,13 +23,13 @@ pub use phoenix::{
     DEFAULT_PHOENIX_COMPUTE_UNIT_LIMIT, PhoenixCommitmentConfig, PhoenixVenueConfig,
 };
 
-pub use aftermath_perps::{
-    AftermathBuilderCodeConfig, AftermathCapabilityRole, AftermathFeedMode, AftermathIocOrderType,
-    AftermathPerpsVenueConfig, DEFAULT_AFPERPS_MAX_GAS_BUDGET_MIST,
-};
 pub use actor_config::{
     ActorConfig, ActorFields, AggressorConfig, EdgeConfig, IterationConfig, PriceChangeMode,
     QuoterConfig,
+};
+pub use aftermath_perps::{
+    AftermathBuilderCodeConfig, AftermathCapabilityRole, AftermathFeedMode, AftermathIocOrderType,
+    AftermathPerpsVenueConfig, DEFAULT_AFPERPS_MAX_GAS_BUDGET_MIST,
 };
 pub use atlas::AtlasVenueConfig;
 pub use based::{
@@ -637,7 +637,11 @@ impl VenueConfig {
     }
 
     pub fn as_based(&self) -> Option<&BasedVenueConfig> {
-        if let Self::Based(config) = self { Some(config) } else { None }
+        if let Self::Based(config) = self {
+            Some(config)
+        } else {
+            None
+        }
     }
 
     pub fn as_binance(&self) -> Option<&BinanceVenueConfig> {
@@ -725,7 +729,10 @@ pub struct StrategyConfig {
     #[serde(default)]
     pub max_order_price_deviation_bps: BTreeMap<InstrumentId, f64>,
     /// A Signal for both order checks. Unspecified instruments use their book.
-    #[serde(default, deserialize_with = "price_collar::deserialize_order_reference_price")]
+    #[serde(
+        default,
+        deserialize_with = "price_collar::deserialize_order_reference_price"
+    )]
     pub order_reference_price: Option<PriceSignalConfig>,
     #[serde(default)]
     pub feed_settings: BTreeMap<InstrumentId, FeedSettings>,

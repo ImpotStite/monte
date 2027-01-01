@@ -50,9 +50,9 @@ use crate::resting_at_startup::{RestingAtStartup, RestingOrders, cancel_resting_
 use crate::worker::{
     COMMAND_CAPACITY, UntimedRequests, WorkerCommand, WorkerOutput, WorkerVenue, now_timestamp_ns,
 };
+use futures_util::{SinkExt, StreamExt};
 use monte_core::InstrumentId;
 use monte_execution::{ExecutionError, OrderEvent, RejectReason};
-use futures_util::{SinkExt, StreamExt};
 pub(crate) use rest::Rest;
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -808,13 +808,13 @@ impl Session {
             if transport.writes[key].is_some() {
                 continue;
             }
-            while let Some(batch) =
-                self.orders
-                    .take_for_flush(&mut self.refill, key, now_timestamp_ns())
-                    .map_err(|error| SessionEnd::Fatal {
-                        error: ExecutionError::new(error),
-                        connected: true,
-                    })?
+            while let Some(batch) = self
+                .orders
+                .take_for_flush(&mut self.refill, key, now_timestamp_ns())
+                .map_err(|error| SessionEnd::Fatal {
+                    error: ExecutionError::new(error),
+                    connected: true,
+                })?
             {
                 let text = batch.ws_message();
                 if self.taker.is_some() {
@@ -1044,10 +1044,7 @@ fn ws_send_reply_view<'a>(
         return SendReplyView::Refused { code, message };
     }
     if frame.code == Some(200) {
-        let hashes = frame
-            .tx_hash
-            .map(parse_raw_hashes)
-            .unwrap_or_default();
+        let hashes = frame.tx_hash.map(parse_raw_hashes).unwrap_or_default();
         SendReplyView::Accepted {
             hashes,
             raw: raw_text,

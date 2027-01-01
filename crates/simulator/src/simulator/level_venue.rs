@@ -258,8 +258,7 @@ impl OrderBookExchangeSimulator {
                         self.pendle_lob
                             .queue_depth(&self.level_book, model, order.side, rest)?;
                     if *position == LevelQueuePosition::OutOfView {
-                        *position =
-                            LevelQueuePosition::joining_pendle(Some(depth), queue_model);
+                        *position = LevelQueuePosition::joining_pendle(Some(depth), queue_model);
                     }
                     Some(depth)
                 })

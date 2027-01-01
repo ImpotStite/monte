@@ -1,13 +1,13 @@
 use super::live::{CoinbaseLiveConfig, RecoveryLimits, spawn_live_venue_with};
 use super::signing::CoinbaseSigner;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use futures_util::{SinkExt, StreamExt};
 use monte_core::{InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, VenueOrderId};
 use monte_execution::{
     CancelOrderRequest, ExecutionVenue, OrderEvent, RejectReason, ReplaceOrderRequest,
     SubmitOrderRequest,
 };
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
@@ -354,7 +354,9 @@ async fn handle_http(mut stream: tokio::net::TcpStream, state: Arc<Mutex<FakeSta
                     if let Some(o) = s.orders.get_mut(&id) {
                         if o.status == "OPEN" || o.status == "PENDING" {
                             o.status = "CANCELLED".to_owned();
-                            results.push(json!({"success": true, "failure_reason": "", "order_id": id}));
+                            results.push(
+                                json!({"success": true, "failure_reason": "", "order_id": id}),
+                            );
                         } else if o.status == "FILLED" {
                             results.push(json!({
                                 "success": false,
@@ -535,7 +537,10 @@ fn startup_cancels_resting_orders_and_refuses_other_products() {
         );
     }
     let venue = fake.connect().unwrap();
-    assert_eq!(fake.state.lock().unwrap().cancel_calls, vec![vec!["stale-1"]]);
+    assert_eq!(
+        fake.state.lock().unwrap().cancel_calls,
+        vec![vec!["stale-1"]]
+    );
     drop(venue);
 
     // An open order on another product must refuse startup.
@@ -621,7 +626,10 @@ fn submit_partial_and_full_fills_with_cumulative_fees_and_cancel() {
 
     // 3. Cancel remaining 60 MON.
     venue
-        .cancel(cancel_req("ord-1", Some(VenueOrderId::from(venue_id.as_str()))))
+        .cancel(cancel_req(
+            "ord-1",
+            Some(VenueOrderId::from(venue_id.as_str())),
+        ))
         .unwrap();
 
     // Wait for cancel HTTP call, then push WS CANCELLED update.
@@ -649,7 +657,10 @@ fn submit_partial_and_full_fills_with_cumulative_fees_and_cancel() {
         }]
     }));
     let events = wait_events(&mut venue, 1);
-    assert!(matches!(&events[0], OrderEvent::CancelAccepted { .. }), "{events:?}");
+    assert!(
+        matches!(&events[0], OrderEvent::CancelAccepted { .. }),
+        "{events:?}"
+    );
 }
 
 #[test]
@@ -751,7 +762,10 @@ fn an_ioc_refused_for_no_liquidity_expires() {
             } else {
                 matches!(
                     events.as_slice(),
-                    [OrderEvent::Rejected { reason: RejectReason::VenueError(_), .. }]
+                    [OrderEvent::Rejected {
+                        reason: RejectReason::VenueError(_),
+                        ..
+                    }]
                 )
             };
             assert!(expected, "{id}: {events:?}");
@@ -870,7 +884,11 @@ fn a_rest_send_leaves_send_done_ts_empty() {
     venue
         .submit(submit_req("timed", Side::Buy, 0.025, 100.0, true))
         .unwrap();
-    crate::worker::assert_sent_and_answered(&mut venue, "timed", crate::worker::WriteTime::Unmeasured);
+    crate::worker::assert_sent_and_answered(
+        &mut venue,
+        "timed",
+        crate::worker::WriteTime::Unmeasured,
+    );
 }
 
 #[test]

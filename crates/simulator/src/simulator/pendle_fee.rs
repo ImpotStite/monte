@@ -58,7 +58,10 @@ fn whole_unit_taker_fee(
 ) -> f64 {
     if kind == PendleLobKind::Yt && taker == Side::Buy {
         let ratio = price / (1.0 - price);
-        floor_units(floor_units(fee * ratio, units_per_token) / ratio, units_per_token)
+        floor_units(
+            floor_units(fee * ratio, units_per_token) / ratio,
+            units_per_token,
+        )
     } else {
         floor_units(fee, units_per_token)
     }
@@ -242,6 +245,9 @@ mod tests {
 
     #[test]
     fn a_fill_below_one_unit_keeps_its_price() {
-        assert_eq!(whole_unit_price(Side::Sell, 0.003, 1e-4, UNITS_PER_TOKEN), 0.003);
+        assert_eq!(
+            whole_unit_price(Side::Sell, 0.003, 1e-4, UNITS_PER_TOKEN),
+            0.003
+        );
     }
 }

@@ -354,7 +354,10 @@ fn expected_instrument_is_parsed_and_enforced() {
         Some("UNIV4.143.USDCCBBTC_500"),
     )
     .unwrap_err();
-    assert!(mismatch.to_string().contains("not expected_instrument"), "{mismatch}");
+    assert!(
+        mismatch.to_string().contains("not expected_instrument"),
+        "{mismatch}"
+    );
 
     assert!(check_expected_instrument("UNIV4", POOL, "UNIV4.143.MONUSDC_500", Some("")).is_err());
     assert!(
@@ -419,7 +422,10 @@ fn pool_manager_address_override_parses_rejects_null_and_groups_log_filters() {
     other.pool_manager = custom_manager.to_owned();
     let filters = Univ4::log_filters(&[other, mon_usdc()]);
     assert_eq!(filters.len(), 2);
-    assert_eq!(filters[0]["address"], monte_venues::univ4::MONAD_POOL_MANAGER);
+    assert_eq!(
+        filters[0]["address"],
+        monte_venues::univ4::MONAD_POOL_MANAGER
+    );
     assert_eq!(filters[0]["topics"][1], serde_json::json!([POOL]));
     assert_eq!(filters[1]["address"], custom_manager);
     assert_eq!(filters[1]["topics"][1], serde_json::json!([OTHER_POOL]));
@@ -492,5 +498,8 @@ fn pool_venue_scopes_archive_root_and_lock_by_chain() {
         monad.legacy_archive_root(std::path::Path::new("/data")),
         Some(std::path::PathBuf::from("/data/univ4"))
     );
-    assert_eq!(base.legacy_archive_root(std::path::Path::new("/data")), None);
+    assert_eq!(
+        base.legacy_archive_root(std::path::Path::new("/data")),
+        None
+    );
 }

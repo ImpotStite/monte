@@ -98,9 +98,9 @@ impl SignalRunner {
         };
 
         let mut market_data = MarketDataEngine::new(signal_graph, feed_instruments.clone());
-        market_data.set_feed_policy_overrides(
-            monte_engine::feed_policy_overrides_from_settings(&config.feed_settings),
-        );
+        market_data.set_feed_policy_overrides(monte_engine::feed_policy_overrides_from_settings(
+            &config.feed_settings,
+        ));
         market_data.set_max_book_depth_bps(resolve_book_depth_caps(
             &feed_instruments,
             config.max_book_depth_bps,
@@ -271,7 +271,10 @@ impl SignalRunner {
         // Fully encoded updates carry their own instrument. Do not let a
         // packet on one feed mutate a different feed or advance its health.
         if envelope.packet.as_ref().is_some_and(|packet| {
-            packet.updates().iter().any(|u| u.instrument() != &envelope.meta.instrument)
+            packet
+                .updates()
+                .iter()
+                .any(|u| u.instrument() != &envelope.meta.instrument)
         }) {
             return 0;
         }

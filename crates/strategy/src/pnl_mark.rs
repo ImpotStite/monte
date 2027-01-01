@@ -316,7 +316,9 @@ mod tests {
                   "instrument": "KURU2.XAUT0USDC", "exclude_own_orders": true}"#,
         );
         assert_eq!(
-            ids(&with_default_pnl_mark_signals(&as_the_mark, []).unwrap().signals),
+            ids(&with_default_pnl_mark_signals(&as_the_mark, [])
+                .unwrap()
+                .signals),
             ["Midpoint:fair", "Microprice:pnl_mark_KURU2_XAUT0USDC"]
         );
 
@@ -353,7 +355,8 @@ mod tests {
         );
         let held = InstrumentId::from("OKX.XAUUSDTP");
         let mut feed = strategy.feeds[0].clone();
-        feed.params.insert("instrument".to_owned(), Value::from(held.as_str()));
+        feed.params
+            .insert("instrument".to_owned(), Value::from(held.as_str()));
         strategy.feeds.push(feed);
         let with = with_default_pnl_mark_signals(&strategy, [&held]).unwrap();
         let kuru = SignalId::from("Microprice:pnl_mark_KURU2_XAUT0USDC");

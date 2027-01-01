@@ -422,12 +422,7 @@ fn claim_exclusive(name: &str, held: impl Fn(&str) -> String) -> Result<(), Runt
 }
 
 fn validate_lock_name(name: &str) -> Result<(), RuntimeBuildError> {
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains('/')
-        || name.contains('\0')
-    {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0') {
         return Err(RuntimeBuildError::Venue(format!(
             "wallet lock: invalid lock name {name:?}"
         )));
@@ -486,7 +481,8 @@ mod tests {
     fn refuses_world_writable_wallet_lock_dir() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!("monte-unsafe-lock-dir-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("monte-unsafe-lock-dir-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o1777)).unwrap();

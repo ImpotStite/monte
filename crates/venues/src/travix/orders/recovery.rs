@@ -29,9 +29,7 @@ fn report_quantity(
         .map_err(|_| "invalid Travix quantity")?
         .map(|qty| size(qty, step).map_err(|_| "off-grid Travix cumulative size"))
         .transpose()?;
-    if status == Some(OrderStatusCode::Partial)
-        && cumulative.is_none_or(|qty| qty == 0)
-    {
+    if status == Some(OrderStatusCode::Partial) && cumulative.is_none_or(|qty| qty == 0) {
         return Err("Travix partial report missing cumulative size");
     }
     Ok(cumulative)
@@ -260,9 +258,7 @@ impl Recovery {
         let trades = orders.sorted_trades(trades);
         for trade in &trades {
             let key = trade.dedupe_key().map_err(ExecutionError::new)?;
-            if !orders.seen_trades.contains(&key)
-                && trade.client_order_id.is_some()
-            {
+            if !orders.seen_trades.contains(&key) && trade.client_order_id.is_some() {
                 orders.bind(&trade.order_id_str(), trade.client_order_id.as_deref())?;
             }
         }

@@ -24,7 +24,9 @@ pub enum VenueActivityKind {
     Order,
     Cancel,
     /// A fill the strategy has received, worth `quote`.
-    Fill { quote: f64 },
+    Fill {
+        quote: f64,
+    },
 }
 
 #[derive(Clone, Debug)]

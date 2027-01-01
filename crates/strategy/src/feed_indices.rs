@@ -129,7 +129,10 @@ fn indices_in<'a>(
 impl FeedIndices {
     /// `own`'s feeds, each needing its book when `requires_book` says so of
     /// its instrument.
-    pub(crate) fn new(own: &MarketDataEngine, requires_book: impl Fn(&InstrumentId) -> bool) -> Self {
+    pub(crate) fn new(
+        own: &MarketDataEngine,
+        requires_book: impl Fn(&InstrumentId) -> bool,
+    ) -> Self {
         let needs: Box<[FeedNeeds]> = own
             .feeds
             .indices()
@@ -178,8 +181,7 @@ impl FeedIndices {
         (self.in_engine(market_data).iter())
             .zip(&self.needs)
             .map(|(index, needs)| {
-                needs.book
-                    && index.is_some_and(|index| market_data.feeds.at(index).is_crossed())
+                needs.book && index.is_some_and(|index| market_data.feeds.at(index).is_crossed())
             })
     }
 
@@ -273,7 +275,9 @@ impl FeedIndices {
         own: &MarketDataEngine,
     ) -> BTreeMap<InstrumentId, Timestamp> {
         (own.feeds.indices().zip(&self.missing_since))
-            .filter_map(|(index, since)| Some((own.feeds.at(index).instrument().clone(), (*since)?)))
+            .filter_map(|(index, since)| {
+                Some((own.feeds.at(index).instrument().clone(), (*since)?))
+            })
             .collect()
     }
 
@@ -349,7 +353,9 @@ impl FeedIndices {
 impl StrategyEngine {
     /// Whether an unseeded or crossed book holds this strategy.
     pub fn feed_requires_book(&self, instrument: &InstrumentId) -> bool {
-        self.feed_indices.needs_of(&self.market_data, instrument).book
+        self.feed_indices
+            .needs_of(&self.market_data, instrument)
+            .book
     }
 
     /// An empty book for each instrument an Actor quotes that has none in

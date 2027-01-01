@@ -253,8 +253,14 @@ fn fstat_fd(fd: libc::c_int) -> std::io::Result<libc::stat> {
 fn lstat_at(dir_fd: libc::c_int, name: &CString) -> std::io::Result<libc::stat> {
     let mut stat = MaybeUninit::<libc::stat>::uninit();
     // SAFETY: `name` is NUL-terminated and `stat` is valid for writes of `libc::stat`.
-    if unsafe { libc::fstatat(dir_fd, name.as_ptr(), stat.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) }
-        != 0
+    if unsafe {
+        libc::fstatat(
+            dir_fd,
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
     {
         return Err(std::io::Error::last_os_error());
     }
@@ -327,8 +333,8 @@ mod tests {
     use std::{
         fs::{self, DirBuilder, Permissions},
         os::unix::{
-            fs::{DirBuilderExt, PermissionsExt, symlink},
             ffi::OsStrExt,
+            fs::{DirBuilderExt, PermissionsExt, symlink},
         },
         path::PathBuf,
     };
@@ -506,7 +512,11 @@ mod tests {
             Ok(_) => panic!("expected lock to be held"),
             Err(LockError::Other(err)) => panic!("unexpected error: {err:#}"),
         };
-        assert!(holder.len() <= MAX_HOLDER_BYTES as usize, "len={}", holder.len());
+        assert!(
+            holder.len() <= MAX_HOLDER_BYTES as usize,
+            "len={}",
+            holder.len()
+        );
         assert!(!holder.chars().any(char::is_control), "{holder:?}");
         assert!(holder.starts_with("[31mpid 99"), "{holder:?}");
 
@@ -522,7 +532,11 @@ mod tests {
             Err(LockError::Held { holder }) => holder,
             other => panic!("expected Held, got {other:?}"),
         };
-        assert!(holder.len() <= MAX_HOLDER_BYTES as usize, "len={}", holder.len());
+        assert!(
+            holder.len() <= MAX_HOLDER_BYTES as usize,
+            "len={}",
+            holder.len()
+        );
 
         // Control-only content falls back to "another process".
         held.set_len(0).unwrap();

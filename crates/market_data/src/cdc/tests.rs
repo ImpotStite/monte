@@ -129,8 +129,20 @@ fn parses_book_snapshot_delta_trades_heartbeat_and_errors() {
             assert_eq!(s.update_id, 401942755191904);
             assert_eq!(s.timestamp_ns, 1_796_661_110_518_000_000);
             assert_eq!(s.event_timestamp_ns, Some(1_796_661_110_523_000_000));
-            assert_eq!(s.bids, vec![Level { price: 47555.3, size: 0.0001 }]);
-            assert_eq!(s.asks, vec![Level { price: 47562.9, size: 0.2727 }]);
+            assert_eq!(
+                s.bids,
+                vec![Level {
+                    price: 47555.3,
+                    size: 0.0001
+                }]
+            );
+            assert_eq!(
+                s.asks,
+                vec![Level {
+                    price: 47562.9,
+                    size: 0.2727
+                }]
+            );
         }
         other => panic!("expected BookSnapshots, got {other:?}"),
     }
@@ -146,11 +158,29 @@ fn parses_book_snapshot_delta_trades_heartbeat_and_errors() {
             assert_eq!(d.update_id, 401942755302592);
             assert_eq!(d.timestamp_ns, 1_796_661_110_527_000_000);
             assert_eq!(d.event_timestamp_ns, Some(1_796_661_110_533_000_000));
-            assert_eq!(d.bids, vec![Level { price: 47555.3, size: 0.5 }]);
-            assert_eq!(d.asks, vec![Level { price: 47562.9, size: 0.0 }]);
+            assert_eq!(
+                d.bids,
+                vec![Level {
+                    price: 47555.3,
+                    size: 0.5
+                }]
+            );
+            assert_eq!(
+                d.asks,
+                vec![Level {
+                    price: 47562.9,
+                    size: 0.0
+                }]
+            );
             assert_eq!(deltas[1].prev_update_id, 401942755302592);
             assert_eq!(deltas[1].update_id, 401942755302593);
-            assert_eq!(deltas[1].bids, vec![Level { price: 47555.4, size: 1.0 }]);
+            assert_eq!(
+                deltas[1].bids,
+                vec![Level {
+                    price: 47555.4,
+                    size: 1.0
+                }]
+            );
         }
         other => panic!("expected BookDeltas, got {other:?}"),
     }
@@ -527,7 +557,11 @@ fn write_due_images_stamps_live_envelope_with_last_book_receive_time_and_rotates
             }
 
             let envelopes = crate::test_env::decoded_envelopes(&payloads);
-            assert_eq!(envelopes.len(), 2, "expected initial snapshot + minute image");
+            assert_eq!(
+                envelopes.len(),
+                2,
+                "expected initial snapshot + minute image"
+            );
             assert_eq!(
                 envelopes[1].meta.received_ts_ns,
                 Some(recv_ns as u64),
@@ -551,7 +585,11 @@ fn write_due_images_stamps_live_envelope_with_last_book_receive_time_and_rotates
                     (due_ns + 1_000_000_000) as u64,
                 )
                 .expect("replay");
-            assert_eq!(packets.len(), 2, "expected initial snapshot + minute image in replay");
+            assert_eq!(
+                packets.len(),
+                2,
+                "expected initial snapshot + minute image in replay"
+            );
             assert_eq!(packets[0].timestamp(), recv_ns as u64);
             assert_eq!(packets[1].timestamp(), due_ns as u64);
         },
@@ -589,7 +627,11 @@ async fn refresh_config_hot_adds_new_market() {
         .await
         .expect("refresh");
     assert!(app.markets.contains_key("BTCUSD-PERP"));
-    assert_eq!(sent.len(), 2, "expected book + trade subscribe for hot-added market");
+    assert_eq!(
+        sent.len(),
+        2,
+        "expected book + trade subscribe for hot-added market"
+    );
     assert!(sent[0].to_text().unwrap().contains("book.BTCUSD-PERP.50"));
     assert!(sent[1].to_text().unwrap().contains("trade.BTCUSD-PERP"));
 

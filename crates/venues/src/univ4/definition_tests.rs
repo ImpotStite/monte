@@ -294,7 +294,9 @@ fn order_entry_resolves_inverted_and_straight_pools() {
     )
     .unwrap_err();
     assert!(
-        error.to_string().contains("resolves to UNIV4.143.WETHUSDC_500"),
+        error
+            .to_string()
+            .contains("resolves to UNIV4.143.WETHUSDC_500"),
         "{error}"
     );
     server.join().unwrap();
@@ -342,7 +344,10 @@ fn mon_is_secondary_quote_currency() {
     )
     .unwrap();
     assert_eq!(native_meme.instrument, "UNIV4.143.MEMEMON_3000");
-    assert_eq!((native_meme.base.as_str(), native_meme.quote.as_str()), ("MEME", "MON"));
+    assert_eq!(
+        (native_meme.base.as_str(), native_meme.quote.as_str()),
+        ("MEME", "MON")
+    );
     assert!(native_meme.inverted);
 
     // WMON / MEME: WMON displays as MON (tier 1) > MEME (tier 0) -> inverted MEMEMON.
@@ -381,7 +386,10 @@ fn mon_is_secondary_quote_currency() {
     )
     .unwrap();
     assert_eq!(ausd_wmon.instrument, "UNIV4.143.MONAUSD_500");
-    assert_eq!((ausd_wmon.base.as_str(), ausd_wmon.quote.as_str()), ("MON", "AUSD"));
+    assert_eq!(
+        (ausd_wmon.base.as_str(), ausd_wmon.quote.as_str()),
+        ("MON", "AUSD")
+    );
     assert!(ausd_wmon.inverted);
     assert_eq!((ausd_wmon.base_decimals, ausd_wmon.quote_decimals), (6, 18));
 }

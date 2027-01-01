@@ -63,7 +63,9 @@ pub(super) fn read_okx_balances(
                 .send()
                 .and_then(reqwest::blocking::Response::error_for_status)
                 .and_then(reqwest::blocking::Response::json)
-                .map_err(|e| EvmError::new(format!("OKX instrument lookup: {}", e.without_url())))?;
+                .map_err(|e| {
+                    EvmError::new(format!("OKX instrument lookup: {}", e.without_url()))
+                })?;
             let ct_val = inst_resp["data"]
                 .as_array()
                 .and_then(|arr| arr.first())

@@ -101,7 +101,10 @@ fn a_recording_carries_the_definition_it_looked_up_and_replays_by_it() {
         &["AAVE-USD"],
         &[
             ("COINBASE_WS_URL", Some(l2_socket.url.as_str())),
-            ("COINBASE_EXCHANGE_WS_URL", Some(exchange_socket.url.as_str())),
+            (
+                "COINBASE_EXCHANGE_WS_URL",
+                Some(exchange_socket.url.as_str()),
+            ),
         ],
         |root| {
             record_one_snapshot(&runtime, root);
@@ -388,7 +391,9 @@ fn book_messages_older_than_lookback_are_not_dropped() {
 /// `Pong` proves every preceding frame has been handled.
 async fn ping_barrier<S>(ws: &mut S)
 where
-    S: Sink<Message, Error = WsError> + futures_util::Stream<Item = std::result::Result<Message, WsError>> + Unpin,
+    S: Sink<Message, Error = WsError>
+        + futures_util::Stream<Item = std::result::Result<Message, WsError>>
+        + Unpin,
 {
     ws.send(Message::Ping(b"sync".to_vec().into()))
         .await
@@ -687,11 +692,7 @@ fn exchange_matches_record_order_ids_and_skip_last_match() {
             let replayed_trades: Vec<(Side, f64, f64)> = packets
                 .iter()
                 .flat_map(|packet| packet.updates())
-                .filter_map(|update| {
-                    update
-                        .as_trade_update()
-                        .map(|t| (t.side, t.price, t.size))
-                })
+                .filter_map(|update| update.as_trade_update().map(|t| (t.side, t.price, t.size)))
                 .collect();
             assert_eq!(
                 replayed_trades,
@@ -924,7 +925,11 @@ fn a_lost_book_connection_reconnects_in_process_and_keeps_the_trades() {
         |root| {
             let before = now_timestamp_ns().unwrap() as u64;
             let error = run_until_done(&runtime, run_from_env).expect_err("gave up");
-            assert_eq!(error.to_string(), "gave up after 2 reconnects in a row", "{error:#}");
+            assert_eq!(
+                error.to_string(),
+                "gave up after 2 reconnects in a row",
+                "{error:#}"
+            );
             let events = root.join("market_data/coinbase/events/AAVE-USD");
             let rows = reconnect_books(&events);
             assert_eq!(
@@ -1004,8 +1009,15 @@ fn only_book_messages_make_the_book_connection_healthy() {
     let scripts = vec![(frames([snapshot("AAVE-USD")]), Hangup::Away); 3];
     let socket = runtime.block_on(reconnecting_socket(2, Pace::Idle, scripts));
     let error = record(&socket.url).expect_err("gave up");
-    assert_eq!(error.to_string(), "gave up after 1 reconnects in a row", "{error:#}");
-    assert_eq!(socket.connections.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(
+        error.to_string(),
+        "gave up after 1 reconnects in a row",
+        "{error:#}"
+    );
+    assert_eq!(
+        socket.connections.load(std::sync::atomic::Ordering::SeqCst),
+        3
+    );
 }
 
 /// Hot-adding a market subscribes to `level2` on Advanced Trade and `matches` +
@@ -1173,7 +1185,11 @@ fn old_segments_without_order_ids_decode_backwards_compatibly() {
     let day = chrono::Utc::now().format("%Y/%m/%d").to_string();
     let seg_dir = root.join("coinbase/events/AAVE-USD").join(day);
     std::fs::create_dir_all(&seg_dir).unwrap();
-    let seg_path = seg_dir.join(format!("{}_{}.avro", now_ns - 1_000_000, now_ns + 1_000_000));
+    let seg_path = seg_dir.join(format!(
+        "{}_{}.avro",
+        now_ns - 1_000_000,
+        now_ns + 1_000_000
+    ));
 
     let def_json = serde_json::to_string(&json!({
         "instrument": "COINBASE.AAVEUSD",
@@ -1198,7 +1214,10 @@ fn old_segments_without_order_ids_decode_backwards_compatibly() {
             ("sourceSequence".to_string(), optional_long_value(Some(7))),
             ("timestampNs".to_string(), Value::Long(now_ns)),
             ("receivedTimestampNs".to_string(), Value::Long(now_ns)),
-            ("productId".to_string(), Value::String("AAVE-USD".to_string())),
+            (
+                "productId".to_string(),
+                Value::String("AAVE-USD".to_string()),
+            ),
             (
                 "payload".to_string(),
                 Value::Union(
@@ -1236,11 +1255,7 @@ fn old_segments_without_order_ids_decode_backwards_compatibly() {
     let replayed_trades: Vec<(Side, f64, f64)> = packets
         .iter()
         .flat_map(|packet| packet.updates())
-        .filter_map(|update| {
-            update
-                .as_trade_update()
-                .map(|t| (t.side, t.price, t.size))
-        })
+        .filter_map(|update| update.as_trade_update().map(|t| (t.side, t.price, t.size)))
         .collect();
     assert_eq!(replayed_trades, vec![(Side::Buy, 101.75, 2.5)]);
 
@@ -1279,8 +1294,14 @@ fn fast_path_and_fallback_routing_handle_canonical_and_reordered_frames() {
             );
             let canonical_error = r#"{"type":"error","message":"bad product"}"#;
 
-            assert!(app.handle_exchange_text(&canonical_last_match, recv_ns).is_ok());
-            assert!(app.handle_exchange_text(&canonical_heartbeat, recv_ns).is_ok());
+            assert!(
+                app.handle_exchange_text(&canonical_last_match, recv_ns)
+                    .is_ok()
+            );
+            assert!(
+                app.handle_exchange_text(&canonical_heartbeat, recv_ns)
+                    .is_ok()
+            );
             assert!(app.handle_exchange_text(&canonical_match, recv_ns).is_ok());
             assert!(app.handle_exchange_text(canonical_error, recv_ns).is_err());
 
@@ -1569,4 +1590,3 @@ fn refresh_config_handles_exchange_subscribe_failure_and_reconnecting_states() {
         },
     );
 }
-

@@ -9,9 +9,9 @@ use crate::hellotrade::{
     avro::ArchivedEvent,
     event::{Event, Payload},
 };
+use anyhow::{Result, anyhow, ensure};
 use monte_core::{InstrumentId, Timestamp};
 use monte_engine::MarketDataPacket;
-use anyhow::{Result, anyhow, ensure};
 use std::path::Path;
 
 pub(crate) struct HelloTradeHistoricalSource;

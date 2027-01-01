@@ -13,9 +13,9 @@
 //! then either is refused.
 
 use crate::evm_rpc::EvmRpcClient;
+use anyhow::{Context, Result, anyhow, ensure};
 use monte_venues::evm::hex::hex_data;
 use monte_venues::evm::market_definition::ViewCall;
-use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::{Value as JsonValue, json};
 use std::future::Future;
 
@@ -136,9 +136,8 @@ pub(crate) fn listed_chain(venue: &str, listed: &[u64]) -> Result<u64> {
 /// and Elysium (`99901`) `ELYSIUM_RPC_URL` (with `*_RPC_WEBSOCKET_URL` for WS).
 /// The RPC must then serve the chain it was named for, which [`ensure_rpc_chain`] checks.
 pub(crate) fn chain_rpc(chain_id: u64, timeout_secs: u64) -> Result<EvmRpcClient> {
-    let chain = monte_venues::clmm::chain_spec(chain_id).ok_or_else(|| {
-        anyhow::anyhow!("no RPC is configured for chain {chain_id}")
-    })?;
+    let chain = monte_venues::clmm::chain_spec(chain_id)
+        .ok_or_else(|| anyhow::anyhow!("no RPC is configured for chain {chain_id}"))?;
     let read_opt = |name: &str, default: Option<&str>| {
         std::env::var(name)
             .ok()
@@ -234,7 +233,10 @@ mod tests {
         let Err(error) = chain_rpc(999_999, 1) else {
             panic!("unknown chain has no RPC configured");
         };
-        assert!(error.to_string().contains("no RPC is configured"), "{error}");
+        assert!(
+            error.to_string().contains("no RPC is configured"),
+            "{error}"
+        );
     }
 
     /// The fake chain serves Monad mainnet.

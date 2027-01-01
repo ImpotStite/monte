@@ -485,10 +485,7 @@ mod tests {
                     "Cond:buy_weight",
                     "Cond",
                     vec![
-                        (
-                            "condition",
-                            Value::String("Expression:is_buy".to_owned()),
-                        ),
+                        ("condition", Value::String("Expression:is_buy".to_owned())),
                         (
                             "signal_if_true",
                             Value::String("TradeAttrImpulse:quantity".to_owned()),

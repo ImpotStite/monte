@@ -142,8 +142,7 @@ impl SimulatorLookaheadCursor {
     fn start(&mut self, packets: &[MarketDataPacket]) {
         for group in &mut self.groups {
             if group.timeline != SimulatorTimeline::Venue {
-                group.next_packet_index =
-                    next_index(self.feeds.as_ref(), group.end_ns, packets, 0);
+                group.next_packet_index = next_index(self.feeds.as_ref(), group.end_ns, packets, 0);
             }
         }
     }
@@ -366,7 +365,9 @@ impl<C: SimulatorCursor, H: LookaheadReplayHandler> LookaheadAdapter<'_, C, H> {
     }
 }
 
-impl<C: SimulatorCursor, H: LookaheadReplayHandler> EventLoopHandler for LookaheadAdapter<'_, C, H> {
+impl<C: SimulatorCursor, H: LookaheadReplayHandler> EventLoopHandler
+    for LookaheadAdapter<'_, C, H>
+{
     type Error = anyhow::Error;
 
     fn on_clock_tick(&mut self, tick: ClockTick) -> Result<()> {

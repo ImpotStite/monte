@@ -347,10 +347,9 @@ impl RelayClient {
         let wallet = self.signer.address_hex();
         let challenge = self.post("/auth/challenge", None, &json!({ "wallet": wallet }))?;
         let field = |value: &Value, name: &str| -> Result<String, RelayError> {
-            value[name]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| RelayError::rest_login(format!("Relay login response has no {name}")))
+            value[name].as_str().map(str::to_owned).ok_or_else(|| {
+                RelayError::rest_login(format!("Relay login response has no {name}"))
+            })
         };
         let message = field(&challenge, "message")?;
         let signature = self

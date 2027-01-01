@@ -12,8 +12,8 @@ use crate::recorder_common::{
     AvroCodecChoice, env_var_any, market_data_root_env, parse_segment_duration_env, run_seconds_env,
 };
 use ::databento::dbn::{ErrorCode, ErrorMsg, RecordRef, SymbolMappingMsg};
-use monte_venues::databento::{self as definitions, MarketDefinition};
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use monte_venues::databento::{self as definitions, MarketDefinition};
 use serde::Deserialize;
 use std::{collections::BTreeSet, env, path::PathBuf};
 use tokio::time::Duration;

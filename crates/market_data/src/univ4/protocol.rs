@@ -21,11 +21,11 @@ use crate::clmm::venue::{
 use crate::clmm::{ClmmMarket, EventContext, PoolChange};
 use crate::evm_rpc::{EvmRpcClient, RpcLog};
 use crate::onchain::resolve::{ResolveAt, listed_once};
+use anyhow::{Result, anyhow};
+use apache_avro::Schema;
 use monte_venues::evm::hex::{address_hex, parse_address, parse_contract_address};
 use monte_venues::univ4::PoolKey;
 use monte_venues::univ4::definition::{self, MarketDefinition};
-use anyhow::{Result, anyhow};
-use apache_avro::Schema;
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
 use std::collections::BTreeMap;
@@ -150,7 +150,9 @@ impl ClmmProtocol for Univ4 {
                     address_hex(&parsed)
                 }
                 None => default_manager
-                    .ok_or_else(|| anyhow!(monte_venues::univ4::pool_manager(chain_id).unwrap_err()))?
+                    .ok_or_else(|| {
+                        anyhow!(monte_venues::univ4::pool_manager(chain_id).unwrap_err())
+                    })?
                     .to_owned(),
             };
             let manager_ref = manager.as_str();

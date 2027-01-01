@@ -91,10 +91,9 @@ pub(crate) fn render_index_html<'a>(
             1,
         );
     }
-    if !read_only
-        && let Some(token) = embedded_control_token
-    {
-        let meta = format!("<meta name=\"live-viewer-control-token\" content=\"{token}\">\n</head>");
+    if !read_only && let Some(token) = embedded_control_token {
+        let meta =
+            format!("<meta name=\"live-viewer-control-token\" content=\"{token}\">\n</head>");
         rendered = rendered.replacen("</head>", &meta, 1);
     }
     Cow::Owned(rendered)

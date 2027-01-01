@@ -5,9 +5,9 @@ use crate::evm_rpc::EvmRpcClient;
 use crate::onchain::resolve::{ResolveAt, listed_once};
 use crate::onchain::run::RunConfig;
 use crate::recorded_instruments::load_recorded;
+use anyhow::{Context, Result, anyhow, bail};
 use monte_venues::evm::market_definition::ensure_distinct_names;
 use monte_venues::kuru2::definition::{self, MarketDefinition};
-use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use std::{env, path::Path};
 

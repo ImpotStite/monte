@@ -67,8 +67,10 @@ pub fn polymarket_account_address(
         sig_type,
         polymarket_network(venue).chain_id(),
     )?;
-    Ok(monte_venues::polymarket::signing::checksum_address(&signer.funder_address())
-        .to_ascii_lowercase())
+    Ok(
+        monte_venues::polymarket::signing::checksum_address(&signer.funder_address())
+            .to_ascii_lowercase(),
+    )
 }
 
 pub fn build_polymarket_live_venue(
@@ -118,7 +120,9 @@ pub fn build_polymarket_live_venue(
 
     let enable_heartbeats = venue.enable_heartbeats.unwrap_or(true);
     if !enable_heartbeats {
-        eprintln!("warning: Polymarket heartbeats disabled, resting orders can outlive the process");
+        eprintln!(
+            "warning: Polymarket heartbeats disabled, resting orders can outlive the process"
+        );
     }
     let (live, info) = connect_polymarket_live_venue(PolymarketLiveConfig {
         instrument,

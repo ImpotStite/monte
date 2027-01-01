@@ -215,7 +215,11 @@ mod tests {
         );
 
         let btc = || row("BTC-USD", "BTC", "TRADING", "0.01", "1e-08", "1.0");
-        assert!(resolve(&[id("ETH-USD")], &[btc()]).unwrap_err().contains("lists no ETH-USD"));
+        assert!(
+            resolve(&[id("ETH-USD")], &[btc()])
+                .unwrap_err()
+                .contains("lists no ETH-USD")
+        );
         assert!(resolve(&[id("BTC-USD")], &[btc(), btc()]).is_err());
         assert!(resolve(&[id("BTC-USD"), id("BTC-USD")], &[btc()]).is_err());
 
@@ -229,9 +233,15 @@ mod tests {
         // Definition round-trips and refuses unknown fields.
         let def = btc().definition().unwrap();
         let encoded: Value = serde_json::to_value(&def).unwrap();
-        assert_eq!(serde_json::from_value::<MarketDefinition>(encoded.clone()).unwrap(), def);
+        assert_eq!(
+            serde_json::from_value::<MarketDefinition>(encoded.clone()).unwrap(),
+            def
+        );
         let mut with_extra = encoded;
-        with_extra.as_object_mut().unwrap().insert("status".into(), json!("TRADING"));
+        with_extra
+            .as_object_mut()
+            .unwrap()
+            .insert("status".into(), json!("TRADING"));
         assert!(serde_json::from_value::<MarketDefinition>(with_extra).is_err());
     }
 }

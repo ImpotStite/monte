@@ -265,9 +265,11 @@ impl StrategyState {
             && drawdown >= self.drawdown_params.drawdown_shutdown
         {
             let threshold = self.drawdown_params.drawdown_shutdown;
-            self.set_mode_with(StrategyMode::Stopped, ModeChangeCause::DrawdownShutdown, || {
-                format!("drawdown {drawdown:.4} reached drawdown_shutdown {threshold}")
-            });
+            self.set_mode_with(
+                StrategyMode::Stopped,
+                ModeChangeCause::DrawdownShutdown,
+                || format!("drawdown {drawdown:.4} reached drawdown_shutdown {threshold}"),
+            );
         } else if self.mode != StrategyMode::Stopped
             && threshold_enabled(self.drawdown_params.drawdown_reduce)
             && drawdown >= self.drawdown_params.drawdown_reduce
@@ -475,7 +477,11 @@ impl StrategyState {
             StrategyMode::ReducePositionPaused => StrategyMode::ReducePosition,
             _ => return,
         };
-        self.set_mode(mode, ModeChangeCause::PnlMarksValid, "PnL marks valid again");
+        self.set_mode(
+            mode,
+            ModeChangeCause::PnlMarksValid,
+            "PnL marks valid again",
+        );
     }
 
     fn enter_reduce_position(&mut self, drawdown: f64) {

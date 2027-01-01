@@ -410,8 +410,8 @@ pub fn flat_live_updates_for_timestamp(
     };
     let mut out = Vec::with_capacity(updates.len());
     for update in updates {
-        let timestamp_matches = envelope_timestamp_ns
-            .is_none_or(|expected| update.header.timestamp_ns == expected);
+        let timestamp_matches =
+            envelope_timestamp_ns.is_none_or(|expected| update.header.timestamp_ns == expected);
         match update.payload {
             MarketDataUpdatePayload::Snapshot(SnapshotUpdate::BookSnapshot(snapshot))
                 if timestamp_matches
@@ -1092,7 +1092,10 @@ mod tests {
             (
                 "xnas",
                 "DBMBO.SPY",
-                MarketDataUpdate::order_added("XNAS.DBMBO.SPY", order(Side::Buy, 500.0, "101", 50.0)),
+                MarketDataUpdate::order_added(
+                    "XNAS.DBMBO.SPY",
+                    order(Side::Buy, 500.0, "101", 50.0),
+                ),
             ),
             (
                 "xnas",
@@ -1617,8 +1620,9 @@ mod tests {
             instrument.clone(),
             TradeUpdate::new(100, Side::Buy, 100.0, 1.0),
         );
-        custom_event_trade.header.source_event_type =
-            monte_engine::SourceEventType::Generic(monte_engine::GenericSourceEventType::LevelUpdate);
+        custom_event_trade.header.source_event_type = monte_engine::SourceEventType::Generic(
+            monte_engine::GenericSourceEventType::LevelUpdate,
+        );
         let curved_level = MarketDataUpdate::book_update(
             instrument.clone(),
             BookUpdate::new(100, Side::Buy, 100.0, 0.0, 1.0)
@@ -1663,9 +1667,10 @@ mod tests {
             curved_snapshot,
             venue_timed_scalar,
         ]);
-        assert!(kept
-            .iter()
-            .all(|u| matches!(u, LiveMarketDataUpdate::Update(_))));
+        assert!(
+            kept.iter()
+                .all(|u| matches!(u, LiveMarketDataUpdate::Update(_)))
+        );
     }
 }
 

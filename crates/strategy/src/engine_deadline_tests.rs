@@ -314,10 +314,11 @@ fn modes_set_outside_trading_hours_wait_for_them() {
         ),
         (StrategyMode::Stopped, StrategyMode::Stopped),
     ] {
-        engine
-            .strategy
-            .state
-            .set_mode(set, ModeChangeCause::ControlCommand, "set by control command");
+        engine.strategy.state.set_mode(
+            set,
+            ModeChangeCause::ControlCommand,
+            "set by control command",
+        );
         let cycle = engine.on_manual_control(2 * SECOND_NS).unwrap();
         assert_eq!(engine.strategy.state.mode, expected, "set {set:?}");
         assert_eq!(submits(&cycle), 0, "set {set:?}");
@@ -449,10 +450,11 @@ fn manual_stop_cancels_resting_orders_while_feed_is_unseeded() {
         .on_market_data_packet(empty_snapshot(resumed_ns + 3, "KURU1.MONUSDC"))
         .unwrap();
     assert_eq!(cancels(&still_unseeded), 0);
-    engine
-        .strategy
-        .state
-        .set_mode(StrategyMode::Stopped, ModeChangeCause::ControlCommand, "set by control command");
+    engine.strategy.state.set_mode(
+        StrategyMode::Stopped,
+        ModeChangeCause::ControlCommand,
+        "set by control command",
+    );
     let stop_cycle = engine.on_manual_control(resumed_ns + 4).unwrap();
     assert_eq!(engine.strategy.state.mode, StrategyMode::Stopped);
     assert_eq!(submits(&stop_cycle), 0);
@@ -509,14 +511,11 @@ fn manual_reduce_position_cancels_resting_orders_while_feed_is_unseeded() {
     assert_eq!(engine.strategy.state.mode, StrategyMode::Normal);
     assert_eq!(cancels(&unseed_cycle), 2, "the empty feed cancels them");
 
-    engine
-        .strategy
-        .state
-        .set_mode(
-            StrategyMode::ReducePosition,
-            ModeChangeCause::ControlCommand,
-            "set by control command",
-        );
+    engine.strategy.state.set_mode(
+        StrategyMode::ReducePosition,
+        ModeChangeCause::ControlCommand,
+        "set by control command",
+    );
     let reduce_cycle = engine.on_manual_control(resumed_ns + 3).unwrap();
     assert_eq!(engine.strategy.state.mode, StrategyMode::ReducePosition);
     assert_eq!(submits(&reduce_cycle), 0);

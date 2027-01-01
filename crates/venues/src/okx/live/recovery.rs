@@ -56,7 +56,9 @@ impl Session {
         .await
         .ok_or(SessionEnd::Shutdown)?
         .map_err(|error| {
-            session_fatal(ExecutionError::new(format!("OKX reconnect failed: {error}")))
+            session_fatal(ExecutionError::new(format!(
+                "OKX reconnect failed: {error}"
+            )))
         })?;
         self.socket = socket;
         self.last_frame = Instant::now();

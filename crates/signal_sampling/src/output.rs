@@ -59,7 +59,8 @@ impl SignalSamplingProcess {
     #[cfg(test)]
     pub(crate) fn to_csv(&self) -> String {
         let mut csv = Vec::new();
-        csv.write_header(&self.columns, &self.column_types).expect("write to vector");
+        csv.write_header(&self.columns, &self.column_types)
+            .expect("write to vector");
         for row in &self.rows {
             csv.write_row(row).expect("write to vector");
         }

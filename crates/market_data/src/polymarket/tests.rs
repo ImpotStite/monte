@@ -1183,10 +1183,9 @@ fn mid_window_replay_seeds_from_prior_minute_image() {
     );
     app.handle_text(&snap, recv_ns).expect("seed");
 
-    let image_ns = app.markets[YES_TOKEN]
-        .next_image_ns
-        .expect("next_image_ns");
-    app.close_expired_writers(image_ns).expect("rotate before image");
+    let image_ns = app.markets[YES_TOKEN].next_image_ns.expect("next_image_ns");
+    app.close_expired_writers(image_ns)
+        .expect("rotate before image");
     app.write_due_images(image_ns);
 
     let after_ns = image_ns + 2_000_000_000;
@@ -1216,7 +1215,11 @@ fn mid_window_replay_seeds_from_prior_minute_image() {
     assert_eq!(seed.bids.len(), 1);
     assert_eq!(seed.bids[0].price, 0.40);
     assert_eq!(packets[0].updates()[0].header.venue_timestamp_ns, None);
-    assert!(packets[1].updates()[0].as_multi_level_book_update().is_some());
+    assert!(
+        packets[1].updates()[0]
+            .as_multi_level_book_update()
+            .is_some()
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

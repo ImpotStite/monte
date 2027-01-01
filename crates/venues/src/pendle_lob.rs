@@ -534,8 +534,7 @@ mod tests {
         ] {
             let mut api = sample_api();
             api.chain_id = cid;
-            api.accounting_asset.address =
-                "0x0000000000000000000000000000000000000000".to_owned();
+            api.accounting_asset.address = "0x0000000000000000000000000000000000000000".to_owned();
             api.accounting_asset.symbol = String::new();
             let def = resolve(
                 cid,

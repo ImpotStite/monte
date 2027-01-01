@@ -124,7 +124,10 @@ fn placed(orders: &mut HelloTradeOrders, id: &str) -> u64 {
         .submit(&submit(id, Side::Buy, 65000.5, 0.015), NOW)
         .unwrap();
     let message = parse_json(&placement.message);
-    assert_eq!(message["traderOrderId"].as_u64(), Some(placement.trader_order_id));
+    assert_eq!(
+        message["traderOrderId"].as_u64(),
+        Some(placement.trader_order_id)
+    );
     let trader_order_id = placement.trader_order_id;
     let reaction = orders
         .on_message(
@@ -221,7 +224,10 @@ fn units_write_orders_exactly_or_refuse_them() {
 
     let active = Instrument::parse(&btc_metadata()).unwrap();
     for bad in ["", "BTC\"USD", "BTC\\USD", "BTC USD", "BTC€"] {
-        assert!(OrderUnits::new(bad, &active).is_err(), "expected {bad:?} to fail");
+        assert!(
+            OrderUnits::new(bad, &active).is_err(),
+            "expected {bad:?} to fail"
+        );
     }
 
     let mut archived = active;

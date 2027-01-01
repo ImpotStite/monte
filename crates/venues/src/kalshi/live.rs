@@ -304,11 +304,10 @@ impl RestingAtStartup for StartupCancelCtx<'_> {
     fn resting_orders(&mut self) -> Result<RestingOrders<Self::Order>, ExecutionError> {
         let orders = self
             .rt
-            .block_on(self.rest.list_open_orders(
-                self.category,
-                None,
-                self.subaccount,
-            ))
+            .block_on(
+                self.rest
+                    .list_open_orders(self.category, None, self.subaccount),
+            )
             .map_err(|e| ExecutionError::new(e.summary()))?;
         let mut own = Vec::new();
         let mut other_markets = Vec::new();
@@ -372,8 +371,8 @@ async fn run_loop(
     };
 
     loop {
-        let end = run_connected_session(&mut state, socket, &mut commands, output, &mut untimed)
-            .await;
+        let end =
+            run_connected_session(&mut state, socket, &mut commands, output, &mut untimed).await;
         match end {
             SessionEnd::Shutdown => {
                 cancel_all_open_orders(&mut state, output).await;
@@ -389,14 +388,8 @@ async fn run_loop(
             }
             SessionEnd::Disconnected(reason) => {
                 eprintln!("Kalshi User WS disconnected ({reason}); starting recovery");
-                let recovered = recover_session(
-                    &mut state,
-                    socket,
-                    &mut commands,
-                    output,
-                    &limits,
-                )
-                .await;
+                let recovered =
+                    recover_session(&mut state, socket, &mut commands, output, &limits).await;
                 match recovered {
                     Ok(true) => continue,
                     Ok(false) => {
@@ -567,9 +560,7 @@ async fn handle_command(
             }
             None
         }
-        WorkerCommand::Cancel(req) => {
-            handle_single_cancel(state, req, output, untimed).await
-        }
+        WorkerCommand::Cancel(req) => handle_single_cancel(state, req, output, untimed).await,
         WorkerCommand::Replace(req) => {
             let replacement = req.replacement();
             let child_id = replacement.child.clone();
@@ -631,10 +622,9 @@ async fn handle_command(
                 }
                 Err(err) => {
                     let reason = classify_kalshi_error(&err);
-                    let events =
-                        state
-                            .tracker
-                            .on_amend_rejected(&replacement, reason, event_ts);
+                    let events = state
+                        .tracker
+                        .on_amend_rejected(&replacement, reason, event_ts);
                     output.emit_all(events);
                 }
             }
@@ -1027,7 +1017,10 @@ async fn reconcile_session(
             };
             // Keep newly discovered cancellation IDs across retries and timeouts.
             if let Some(write) = &uncertain {
-                let events = state.tracker.bind_resting_write(write, &resting, now_timestamp_ns())?;
+                let events =
+                    state
+                        .tracker
+                        .bind_resting_write(write, &resting, now_timestamp_ns())?;
                 output.emit_all(events);
             }
             // Frames queued during REST can close the socket or change position.
@@ -1069,8 +1062,7 @@ async fn reconcile_session(
             state.config.ticker
         )));
     };
-    state.min_fill_ts_secs =
-        ((now_unix_ms() / 1_000) as i64).saturating_sub(FILL_LOOKBACK_SECS);
+    state.min_fill_ts_secs = ((now_unix_ms() / 1_000) as i64).saturating_sub(FILL_LOOKBACK_SECS);
 
     // 3. Reconcile open orders now that fills and position have converged.
     let now = now_timestamp_ns();
@@ -1132,9 +1124,7 @@ async fn connect_and_subscribe_user_ws(
                             return Ok(());
                         }
                         if frame.msg_type == "error" {
-                            return Err(format!(
-                                "Kalshi User WS subscribe rejected: {text}"
-                            ));
+                            return Err(format!("Kalshi User WS subscribe rejected: {text}"));
                         }
                     }
                 }
@@ -1150,9 +1140,7 @@ async fn connect_and_subscribe_user_ws(
                 }
                 Some(Ok(_)) => {}
                 Some(Err(e)) => {
-                    return Err(format!(
-                        "Kalshi User WS error awaiting subscribe ack: {e}"
-                    ));
+                    return Err(format!("Kalshi User WS error awaiting subscribe ack: {e}"));
                 }
                 None => {
                     return Err("Kalshi User WS ended before subscribe ack".to_owned());

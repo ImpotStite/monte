@@ -386,7 +386,10 @@ mod tests {
             for &factory in spec.pendle_market_factories {
                 assert_eq!(factory, factory.to_ascii_lowercase());
                 assert!(crate::evm::hex::parse_contract_address(factory).is_ok());
-                assert!(seen.insert(factory), "duplicate factory {factory} on chain {cid}");
+                assert!(
+                    seen.insert(factory),
+                    "duplicate factory {factory} on chain {cid}"
+                );
             }
         }
         assert!(crate::pendle::factories(MONAD_TESTNET_CHAIN_ID).is_err());
@@ -440,14 +443,33 @@ mod tests {
             assert_eq!(spec.wrapped_native, None);
             assert!(crate::univ3::factory(cid).is_err(), "univ3 on {cid}");
             assert!(crate::univ4::pool_manager(cid).is_err(), "univ4 on {cid}");
-            assert!(crate::slipstream::factory(cid).is_err(), "slipstream on {cid}");
-            assert!(crate::slipstream::storage(cid).is_err(), "slipstream storage on {cid}");
+            assert!(
+                crate::slipstream::factory(cid).is_err(),
+                "slipstream on {cid}"
+            );
+            assert!(
+                crate::slipstream::storage(cid).is_err(),
+                "slipstream storage on {cid}"
+            );
         }
 
-        for unsupported in [0, 10, 137, MONAD_TESTNET_CHAIN_ID, ELYSIUM_CHAIN_ID, u64::MAX] {
-            assert!(crate::pendle::factories(unsupported).is_err(), "{unsupported}");
+        for unsupported in [
+            0,
+            10,
+            137,
+            MONAD_TESTNET_CHAIN_ID,
+            ELYSIUM_CHAIN_ID,
+            u64::MAX,
+        ] {
+            assert!(
+                crate::pendle::factories(unsupported).is_err(),
+                "{unsupported}"
+            );
             assert!(crate::pendle::router(unsupported).is_err(), "{unsupported}");
-            assert!(crate::pendle_lob::validate_chain(unsupported).is_err(), "{unsupported}");
+            assert!(
+                crate::pendle_lob::validate_chain(unsupported).is_err(),
+                "{unsupported}"
+            );
         }
     }
 }

@@ -6,20 +6,33 @@ use super::*;
 use crate::live_feed_health::{FeedAgePolicy, FeedSubjectOverride};
 
 pub(super) fn age_policy(config: &RuntimeConfig) -> FeedAgePolicy {
-    let limits = config.feed_overrides.iter().filter_map(|(instrument, settings)| {
-        let seconds = settings.stale_age_seconds?;
-        Some((instrument.clone(), ((seconds * 1e9).round() as u64).max(1)))
-    }).collect();
+    let limits = config
+        .feed_overrides
+        .iter()
+        .filter_map(|(instrument, settings)| {
+            let seconds = settings.stale_age_seconds?;
+            Some((instrument.clone(), ((seconds * 1e9).round() as u64).max(1)))
+        })
+        .collect();
     FeedAgePolicy::new(STALE_FEED_AGE_NS, limits)
 }
 
-pub(super) fn subject_overrides(config: &RuntimeConfig) -> BTreeMap<InstrumentId, FeedSubjectOverride> {
-    config.feed_overrides.iter().map(|(instrument, settings)| {
-        (instrument.clone(), FeedSubjectOverride {
-            channel: settings.channel.clone(),
-            subject: settings.subject.clone(),
+pub(super) fn subject_overrides(
+    config: &RuntimeConfig,
+) -> BTreeMap<InstrumentId, FeedSubjectOverride> {
+    config
+        .feed_overrides
+        .iter()
+        .map(|(instrument, settings)| {
+            (
+                instrument.clone(),
+                FeedSubjectOverride {
+                    channel: settings.channel.clone(),
+                    subject: settings.subject.clone(),
+                },
+            )
         })
-    }).collect()
+        .collect()
 }
 
 #[cfg(test)]
@@ -231,9 +244,12 @@ mod tests {
             "BINANCE.XAUTUSDTP": { "stale_age_seconds": 1.0 },
             "OKX.XAUUSDTP": { "stale_age_seconds": 60.0 }
         }));
-        let engine =
-            build_strategy_engine_with_prod_strategy_id(&config, &SignalRegistry::with_builtins(), 0)
-                .unwrap();
+        let engine = build_strategy_engine_with_prod_strategy_id(
+            &config,
+            &SignalRegistry::with_builtins(),
+            0,
+        )
+        .unwrap();
         let (temp_dir, sink) = dummy_sink();
         let runner = StrategyRunner::new(engine, DummyLiveVenue, sink);
         let mut runtime = LiveRuntime::new(runner, &config, Duration::from_secs(1)).unwrap();
@@ -361,10 +377,16 @@ mod tests {
         let asks: Vec<FeedBookLevel> = (0..30)
             .map(|i| FeedBookLevel::aggregate(100.1 + i as f64 * 0.5, 10.0))
             .collect();
-        engine
-            .market_data
-            .on_book_snapshot(BookSnapshot::new(200, "BINANCE.XAUTUSDTP", bids, asks));
-        assert_eq!(engine.market_data.feeds[&binance].buy_book().levels().len(), 30);
+        engine.market_data.on_book_snapshot(BookSnapshot::new(
+            200,
+            "BINANCE.XAUTUSDTP",
+            bids,
+            asks,
+        ));
+        assert_eq!(
+            engine.market_data.feeds[&binance].buy_book().levels().len(),
+            30
+        );
 
         // trades_lead_the_book=false leaves best ask untouched by a buy trade.
         engine.market_data.on_trade_update(
@@ -372,7 +394,10 @@ mod tests {
             TradeUpdate::new(300, Side::Buy, 100.1, 4.0),
         );
         assert_eq!(
-            engine.market_data.feeds[&binance].best_ask().unwrap().quantity,
+            engine.market_data.feeds[&binance]
+                .best_ask()
+                .unwrap()
+                .quantity,
             10.0
         );
     }
@@ -416,60 +441,64 @@ mod tests {
         let t = 1_000_000_000_000_u64;
         let old_ts = t - 90_000_000_000;
 
-        let run_scenario = |deliver: &mut dyn FnMut(ParsedEnvelope, u64),
-                            inspect: &dyn Fn() -> (Option<f64>, bool, bool)| {
-            // Fresh quote seeds book at bid=100.
-            deliver(bbo_envelope("BINANCE.XAUTUSDTP", "s1", 0, t, 100.0), t);
-            let (bid, valid, stale) = inspect();
-            assert_eq!(bid, Some(100.0));
-            assert!(valid && !stale);
+        let run_scenario =
+            |deliver: &mut dyn FnMut(ParsedEnvelope, u64),
+             inspect: &dyn Fn() -> (Option<f64>, bool, bool)| {
+                // Fresh quote seeds book at bid=100.
+                deliver(bbo_envelope("BINANCE.XAUTUSDTP", "s1", 0, t, 100.0), t);
+                let (bid, valid, stale) = inspect();
+                assert_eq!(bid, Some(100.0));
+                assert!(valid && !stale);
 
-            // Strictly older 90s-old quote in the same session is dropped without mutating book.
-            deliver(
-                bbo_envelope("BINANCE.XAUTUSDTP", "s1", 1, old_ts, 10.0),
-                t + 10_000_000,
-            );
-            let (bid, valid, stale) = inspect();
-            assert_eq!(bid, Some(100.0));
-            assert!(valid && !stale);
+                // Strictly older 90s-old quote in the same session is dropped without mutating book.
+                deliver(
+                    bbo_envelope("BINANCE.XAUTUSDTP", "s1", 1, old_ts, 10.0),
+                    t + 10_000_000,
+                );
+                let (bid, valid, stale) = inspect();
+                assert_eq!(bid, Some(100.0));
+                assert!(valid && !stale);
 
-            // Publisher session restart resets watermark; seq=0 and seq=1 advance book.
-            deliver(
-                bbo_envelope("BINANCE.XAUTUSDTP", "s2", 0, t + 1, 101.0),
-                t + 20_000_000,
-            );
-            assert_eq!(inspect().0, Some(101.0));
+                // Publisher session restart resets watermark; seq=0 and seq=1 advance book.
+                deliver(
+                    bbo_envelope("BINANCE.XAUTUSDTP", "s2", 0, t + 1, 101.0),
+                    t + 20_000_000,
+                );
+                assert_eq!(inspect().0, Some(101.0));
 
-            deliver(
-                bbo_envelope("BINANCE.XAUTUSDTP", "s2", 1, t + 2, 102.0),
-                t + 30_000_000,
-            );
-            assert_eq!(inspect().0, Some(102.0));
+                deliver(
+                    bbo_envelope("BINANCE.XAUTUSDTP", "s2", 1, t + 2, 102.0),
+                    t + 30_000_000,
+                );
+                assert_eq!(inspect().0, Some(102.0));
 
-            // Strictly older 90s-old quote in the restarted session is dropped.
-            deliver(
-                bbo_envelope("BINANCE.XAUTUSDTP", "s2", 2, old_ts, 10.0),
-                t + 40_000_000,
-            );
-            let (bid, valid, stale) = inspect();
-            assert_eq!(bid, Some(102.0));
-            assert!(valid && !stale);
+                // Strictly older 90s-old quote in the restarted session is dropped.
+                deliver(
+                    bbo_envelope("BINANCE.XAUTUSDTP", "s2", 2, old_ts, 10.0),
+                    t + 40_000_000,
+                );
+                let (bid, valid, stale) = inspect();
+                assert_eq!(bid, Some(102.0));
+                assert!(valid && !stale);
 
-            // Distinct update sharing the latest timestamp is still applied.
-            deliver(
-                bbo_envelope("BINANCE.XAUTUSDTP", "s2", 3, t + 2, 103.0),
-                t + 50_000_000,
-            );
-            let (bid, valid, stale) = inspect();
-            assert_eq!(bid, Some(103.0));
-            assert!(valid && !stale);
-        };
+                // Distinct update sharing the latest timestamp is still applied.
+                deliver(
+                    bbo_envelope("BINANCE.XAUTUSDTP", "s2", 3, t + 2, 103.0),
+                    t + 50_000_000,
+                );
+                let (bid, valid, stale) = inspect();
+                assert_eq!(bid, Some(103.0));
+                assert!(valid && !stale);
+            };
 
         // LiveRuntime path (covers live bot and --live-sim).
         let (live_dir, live_sink) = dummy_sink();
-        let live_engine =
-            build_strategy_engine_with_prod_strategy_id(&config, &SignalRegistry::with_builtins(), 0)
-                .unwrap();
+        let live_engine = build_strategy_engine_with_prod_strategy_id(
+            &config,
+            &SignalRegistry::with_builtins(),
+            0,
+        )
+        .unwrap();
         let live_runner = StrategyRunner::new(live_engine, DummyLiveVenue, live_sink);
         let live_runtime = std::cell::RefCell::new(
             LiveRuntime::new(live_runner, &config, Duration::from_secs(1)).unwrap(),
@@ -506,26 +535,30 @@ mod tests {
             let mut env = bbo_envelope("BINANCE.XAUTUSDTP", "s2", 2, old_ts, 99.0);
             env.packet = Some(older_recorder_snap.clone());
             silence.heard_envelope(&rt.runner.engine.market_data, &env, t + 60_000_000);
-            assert!(
-                matches!(
-                    silence.inner_mut().check_packet_order(&older_recorder_snap, true),
-                    crate::live_feed_health::PacketOrderDecision::Keep
-                )
-            );
+            assert!(matches!(
+                silence
+                    .inner_mut()
+                    .check_packet_order(&older_recorder_snap, true),
+                crate::live_feed_health::PacketOrderDecision::Keep
+            ));
 
             let older_plain_snap = bbo_envelope("BINANCE.XAUTUSDTP", "s2", 3, old_ts, 99.0)
                 .packet
                 .unwrap();
             assert!(
                 matches!(
-                    silence.inner_mut().check_packet_order(&older_plain_snap, false),
+                    silence
+                        .inner_mut()
+                        .check_packet_order(&older_plain_snap, false),
                     crate::live_feed_health::PacketOrderDecision::Keep
                 ),
                 "unseeded feed must still accept older periodic minute BookSnapshot"
             );
             assert!(
                 matches!(
-                    silence.inner_mut().check_packet_order(&older_plain_snap, true),
+                    silence
+                        .inner_mut()
+                        .check_packet_order(&older_plain_snap, true),
                     crate::live_feed_health::PacketOrderDecision::DropOutOfOrder(_)
                 ),
                 "seeded feed drops strictly older BBO BookSnapshot"
@@ -553,7 +586,9 @@ mod tests {
             );
             assert!(
                 matches!(
-                    silence.inner_mut().check_packet_order(&older_empty_snap, true),
+                    silence
+                        .inner_mut()
+                        .check_packet_order(&older_empty_snap, true),
                     crate::live_feed_health::PacketOrderDecision::Keep
                 ),
                 "empty BookSnapshot unseed markers must never be dropped"
@@ -562,7 +597,9 @@ mod tests {
             silence.reset_packet_ts(&binance);
             assert!(
                 matches!(
-                    silence.inner_mut().check_packet_order(&older_plain_snap, true),
+                    silence
+                        .inner_mut()
+                        .check_packet_order(&older_plain_snap, true),
                     crate::live_feed_health::PacketOrderDecision::Keep
                 ),
                 "reset_packet_ts allows validated backlog-recovery resync snapshot"
@@ -573,9 +610,8 @@ mod tests {
 
         // ShadowRuntime path (shadow-live).
         let (shadow_dir, shadow_sink) = dummy_sink();
-        let shadow_runtime = std::cell::RefCell::new(
-            ShadowRuntime::from_config(&config, shadow_sink, 0).unwrap(),
-        );
+        let shadow_runtime =
+            std::cell::RefCell::new(ShadowRuntime::from_config(&config, shadow_sink, 0).unwrap());
         run_scenario(
             &mut |env, recv| {
                 shadow_runtime.borrow_mut().on_envelope(env, recv).unwrap();
@@ -614,11 +650,19 @@ mod tests {
         // Half-hysteresis recovery threshold: 1s stale -> 0.5s recovery; default 30s -> 2s recovery.
         let stale_ages = age_policy(&config);
         assert_eq!(stale_ages.stale_limit_ns(&binance), 1_000_000_000);
-        assert_eq!(stale_ages.stale_and_fresh_limits_ns(&binance).1, 500_000_000);
-        assert_eq!(stale_ages.stale_limit_ns(&kuru2), 2_000_000_000);
-        assert_eq!(stale_ages.stale_and_fresh_limits_ns(&kuru2).1, 1_000_000_000);
         assert_eq!(
-            FeedAgePolicy::default().stale_and_fresh_limits_ns(&binance).1,
+            stale_ages.stale_and_fresh_limits_ns(&binance).1,
+            500_000_000
+        );
+        assert_eq!(stale_ages.stale_limit_ns(&kuru2), 2_000_000_000);
+        assert_eq!(
+            stale_ages.stale_and_fresh_limits_ns(&kuru2).1,
+            1_000_000_000
+        );
+        assert_eq!(
+            FeedAgePolicy::default()
+                .stale_and_fresh_limits_ns(&binance)
+                .1,
             FRESH_FEED_AGE_NS
         );
 
@@ -635,9 +679,12 @@ mod tests {
         assert_eq!(default_silence.limit_ns(&kuru2), 90_000_000_000);
 
         // Drive LiveRuntime end-to-end for arriving-data hysteresis and silence fallback.
-        let engine =
-            build_strategy_engine_with_prod_strategy_id(&config, &SignalRegistry::with_builtins(), 0)
-                .unwrap();
+        let engine = build_strategy_engine_with_prod_strategy_id(
+            &config,
+            &SignalRegistry::with_builtins(),
+            0,
+        )
+        .unwrap();
         let (temp_dir, sink) = dummy_sink();
         let runner = StrategyRunner::new(engine, DummyLiveVenue, sink);
         let mut runtime = LiveRuntime::new(runner, &config, Duration::from_secs(1)).unwrap();
@@ -733,9 +780,12 @@ mod tests {
         assert_eq!(silence.limit_ns(&kuru2), 12_000_000_000);
         assert_eq!(silence.limit_ns(&okx), 30_000_000_000);
 
-        let engine =
-            build_strategy_engine_with_prod_strategy_id(&config, &SignalRegistry::with_builtins(), 0)
-                .unwrap();
+        let engine = build_strategy_engine_with_prod_strategy_id(
+            &config,
+            &SignalRegistry::with_builtins(),
+            0,
+        )
+        .unwrap();
         let (temp_dir, sink) = dummy_sink();
         let runner = StrategyRunner::new(engine, DummyLiveVenue, sink);
         let mut runtime = LiveRuntime::new(runner, &config, Duration::from_secs(1)).unwrap();
@@ -887,7 +937,10 @@ mod tests {
             .market_data
             .on_book_snapshot(deep("BINANCE.XAUTUSDTP"));
         engine.market_data.on_book_snapshot(deep("OKX.XAUUSDTP"));
-        assert_eq!(engine.market_data.feeds[&binance].buy_book().levels().len(), 20);
+        assert_eq!(
+            engine.market_data.feeds[&binance].buy_book().levels().len(),
+            20
+        );
         assert_eq!(engine.market_data.feeds[&okx].buy_book().levels().len(), 30);
 
         // BINANCE keeps trades_lead_the_book=false from strategy.feed_settings (runtime omitted it),
@@ -896,12 +949,14 @@ mod tests {
             binance.clone(),
             TradeUpdate::new(300, Side::Buy, 100.1, 4.0),
         );
-        engine.market_data.on_trade_update(
-            okx.clone(),
-            TradeUpdate::new(300, Side::Buy, 100.1, 4.0),
-        );
+        engine
+            .market_data
+            .on_trade_update(okx.clone(), TradeUpdate::new(300, Side::Buy, 100.1, 4.0));
         assert_eq!(
-            engine.market_data.feeds[&binance].best_ask().unwrap().quantity,
+            engine.market_data.feeds[&binance]
+                .best_ask()
+                .unwrap()
+                .quantity,
             10.0
         );
         assert_eq!(

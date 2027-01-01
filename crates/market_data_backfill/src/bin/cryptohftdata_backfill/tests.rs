@@ -505,7 +505,12 @@ async fn normal_hour_imports_and_replays_through_aster_reader() {
     );
     write_orderbook_parquet(
         &src.join("aster_futures/2026-12-20/11/TESTUSDT_orderbook.parquet"),
-        &snap_rows(h0 + NS_PER_HOUR, 1004, &[("100.0", "2.5")], &[("100.8", "1.2")]),
+        &snap_rows(
+            h0 + NS_PER_HOUR,
+            1004,
+            &[("100.0", "2.5")],
+            &[("100.8", "1.2")],
+        ),
     );
 
     let trades = vec![
@@ -701,7 +706,12 @@ async fn chain_break_invalidates_book_until_next_snapshot() {
     );
     write_orderbook_parquet(
         &src.join("aster_futures/2026-12-20/13/TESTUSDT_orderbook.parquet"),
-        &snap_rows(h0 + NS_PER_HOUR, 112, &[("10.1", "5.5")], &[("10.9", "6.0")]),
+        &snap_rows(
+            h0 + NS_PER_HOUR,
+            112,
+            &[("10.1", "5.5")],
+            &[("10.9", "6.0")],
+        ),
     );
 
     let summary = run_local(&src, &out, h0, h0 + 10 * NS_PER_SEC)
@@ -952,7 +962,12 @@ async fn book_message_split_over_many_rows_groups_correctly() {
     );
     write_orderbook_parquet(
         &src.join("aster_futures/2026-12-20/20/TESTUSDT_orderbook.parquet"),
-        &snap_rows(h0 + NS_PER_HOUR, 1005, &[("100.0", "1.0")], &[("200.0", "1.0")]),
+        &snap_rows(
+            h0 + NS_PER_HOUR,
+            1005,
+            &[("100.0", "1.0")],
+            &[("200.0", "1.0")],
+        ),
     );
 
     let summary = run_local(&src, &out, h0, h0 + 30 * NS_PER_SEC)
@@ -1237,7 +1252,12 @@ async fn outage_emits_invalidation_after_last_good_update_with_no_stale_minute_i
     );
     write_orderbook_parquet(
         &src.join("aster_futures/2026-12-20/23/TESTUSDT_orderbook.parquet"),
-        &snap_rows(h0 + NS_PER_HOUR, 2002, &[("100.5", "3.500")], &[("101.5", "3.000")]),
+        &snap_rows(
+            h0 + NS_PER_HOUR,
+            2002,
+            &[("100.5", "3.500")],
+            &[("101.5", "3.000")],
+        ),
     );
 
     let summary = run_local(&src, &out, h0, h0 + 130 * NS_PER_SEC)
@@ -1346,7 +1366,12 @@ async fn post_snapshot_update_with_earlier_received_time_is_clamped_to_snapshot(
     );
     write_orderbook_parquet(
         &src.join("aster_futures/2026-12-21/00/TESTUSDT_orderbook.parquet"),
-        &snap_rows(h0 + NS_PER_HOUR, 504, &[("250.0", "3.0")], &[("251.0", "1.0")]),
+        &snap_rows(
+            h0 + NS_PER_HOUR,
+            504,
+            &[("250.0", "3.0")],
+            &[("251.0", "1.0")],
+        ),
     );
 
     let summary = run_local(&src, &out, h0, h0 + 60 * NS_PER_SEC)
@@ -1421,7 +1446,12 @@ async fn updates_beyond_the_snapshot_extend_the_book_until_a_side_is_empty() {
     write_orderbook_parquet(&orderbook, &ob);
     write_orderbook_parquet(
         &src.join("aster_futures/2026-12-20/11/TESTUSDT_orderbook.parquet"),
-        &snap_rows(h0 + NS_PER_HOUR, 104, &[("98.0", "5.0")], &[("101.0", "1.0")]),
+        &snap_rows(
+            h0 + NS_PER_HOUR,
+            104,
+            &[("98.0", "5.0")],
+            &[("101.0", "1.0")],
+        ),
     );
     let end = h0 + 10 * NS_PER_SEC;
     let summary = run_local(&src, &tmp.path().join("kept"), h0, end)
@@ -1475,7 +1505,12 @@ async fn two_separate_imports_with_missing_hour_emit_opening_empty_snapshot() {
     );
     write_orderbook_parquet(
         &src.join("aster_futures/2026-12-20/13/TESTUSDT_orderbook.parquet"),
-        &snap_rows(h2 + NS_PER_HOUR, 50, &[("105.0", "2.0")], &[("106.0", "2.0")]),
+        &snap_rows(
+            h2 + NS_PER_HOUR,
+            50,
+            &[("105.0", "2.0")],
+            &[("106.0", "2.0")],
+        ),
     );
 
     // Import 1: [h0, h1)
@@ -1677,7 +1712,12 @@ async fn first_hour_missing_second_hour_present_emits_opening_empty_snapshot_the
     );
     write_orderbook_parquet(
         &src.join("aster_futures/2026-12-20/16/TESTUSDT_orderbook.parquet"),
-        &snap_rows(h1 + NS_PER_HOUR, 200, &[("100.0", "1.5")], &[("101.0", "1.5")]),
+        &snap_rows(
+            h1 + NS_PER_HOUR,
+            200,
+            &[("100.0", "1.5")],
+            &[("101.0", "1.5")],
+        ),
     );
 
     let summary = run_local(&src, &out, h0, h1 + 60 * NS_PER_SEC)
@@ -1723,14 +1763,7 @@ async fn final_hour_boundary_peeks_next_hour_for_missing_broken_and_clean() {
 
     let make_h0 = || {
         let mut ob = snap_rows(h0, 100, &[("100.0", "1.0")], &[("101.0", "1.0")]);
-        ob.extend(upd_rows(
-            last_good,
-            101,
-            105,
-            100,
-            &[("100.0", "2.0")],
-            &[],
-        ));
+        ob.extend(upd_rows(last_good, 101, 105, 100, &[("100.0", "2.0")], &[]));
         ob
     };
 
@@ -1854,22 +1887,36 @@ async fn exchange_info_enforces_content_length_and_streamed_byte_cap() {
     }
 
     // 1. Small response within cap succeeds.
-    let (url, h) = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"symbols\":[]}").await;
+    let (url, h) = serve_once(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"symbols\":[]}",
+    )
+    .await;
     let body = crate::fetch_exchange_info_from_url(&url, 64).await.unwrap();
     assert_eq!(body, br#"{"symbols":[]}"#);
     h.await.unwrap();
 
     // 2. Oversized Content-Length is rejected.
-    let (url, h) = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n").await;
-    let err = crate::fetch_exchange_info_from_url(&url, 32).await.unwrap_err();
-    assert!(format!("{err:#}").contains("Content-Length"), "got: {err:#}");
+    let (url, h) =
+        serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n").await;
+    let err = crate::fetch_exchange_info_from_url(&url, 32)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("Content-Length"),
+        "got: {err:#}"
+    );
     h.await.unwrap();
 
     // 3. Chunked response (no Content-Length) exceeding cap is rejected while streaming.
     let (url, h) = serve_once(
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n28\r\n0123456789012345678901234567890123456789\r\n0\r\n\r\n",
     ).await;
-    let err = crate::fetch_exchange_info_from_url(&url, 32).await.unwrap_err();
-    assert!(format!("{err:#}").contains("exceeds 32-byte cap"), "got: {err:#}");
+    let err = crate::fetch_exchange_info_from_url(&url, 32)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("exceeds 32-byte cap"),
+        "got: {err:#}"
+    );
     h.await.unwrap();
 }

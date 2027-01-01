@@ -18,12 +18,12 @@ use crate::recorded_instruments::load_recorded;
 use crate::recorder_output;
 use crate::recorder_websocket::ReadyFrames;
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
-use monte_venues::hellotrade::HelloTradeNetwork;
-use monte_venues::hellotrade::market::{self, InstrumentListing, MarketDefinition};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use apache_avro::{Codec, Schema};
 use event::{Event, MarketState, Payload};
 use futures_util::{SinkExt, StreamExt};
+use monte_venues::hellotrade::HelloTradeNetwork;
+use monte_venues::hellotrade::market::{self, InstrumentListing, MarketDefinition};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{

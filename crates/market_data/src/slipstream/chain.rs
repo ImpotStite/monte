@@ -54,8 +54,8 @@ async fn verify_storage_against_views(
         view(&views, pool, "slot0()", &[]),
         view(&views, pool, "liquidity()", &[]),
     );
-    let slot0_raw = slot0_res
-        .map_err(|err| anyhow!("SLIPSTREAM pool {pool} slot0() at {block}: {err}"))?;
+    let slot0_raw =
+        slot0_res.map_err(|err| anyhow!("SLIPSTREAM pool {pool} slot0() at {block}: {err}"))?;
     ensure!(
         slot0_raw.len() >= 64,
         "SLIPSTREAM pool {pool} slot0() at {block} returned {} bytes, expected at least 64",
@@ -73,8 +73,8 @@ async fn verify_storage_against_views(
         tick_word[..28].iter().all(|b| *b == sign_fill),
         "SLIPSTREAM pool {pool} slot0().tick at {block} overflows int32"
     );
-    let liq_raw = liq_res
-        .map_err(|err| anyhow!("SLIPSTREAM pool {pool} liquidity() at {block}: {err}"))?;
+    let liq_raw =
+        liq_res.map_err(|err| anyhow!("SLIPSTREAM pool {pool} liquidity() at {block}: {err}"))?;
     let view_liquidity = word_u128(&liq_raw, 0, "liquidity()").map_err(|err| anyhow!(err))?;
     ensure!(
         state.sqrt_price_x96 == view_sqrt_price

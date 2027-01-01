@@ -12,6 +12,7 @@
 use super::math::{MAX_TICK, MIN_TICK, amount0, sqrt_price, sqrt_price_x96_at_tick};
 use super::pool::PoolState;
 use super::{ClmmMarket, EventContext, PoolChange};
+use anyhow::Result;
 use monte_core::Side;
 use monte_engine::{BookSnapshot, MarketDataUpdate};
 use monte_feed::{
@@ -19,7 +20,6 @@ use monte_feed::{
     MultiLevelBookUpdate, TradeUpdate,
 };
 use monte_venues::clmm::math::{raw_price_scale, token0_price};
-use anyhow::Result;
 use std::collections::{BTreeMap, HashMap};
 
 /// How many ticks either side of the pool's tick the book shows: about 5%.

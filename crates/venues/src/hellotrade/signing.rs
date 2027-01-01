@@ -173,12 +173,7 @@ impl HelloTradeSigner {
             .map_err(|e| e.to_string())
     }
 
-    fn typed(
-        &self,
-        kind: u8,
-        type_hash: &Word,
-        fields: &[Word],
-    ) -> Result<SignedPayload, String> {
+    fn typed(&self, kind: u8, type_hash: &Word, fields: &[Word]) -> Result<SignedPayload, String> {
         let digest = typed_data_digest(
             &self.domain_separator,
             &struct_hash_with_type_hash(type_hash, fields),

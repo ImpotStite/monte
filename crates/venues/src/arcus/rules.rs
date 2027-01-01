@@ -50,7 +50,12 @@ impl MarketRules {
             })
             .collect::<Result<Vec<_>, String>>()?;
         let min_notional = crate::market_rest::parse_positive_decimal(&market.min_order_notional)
-            .ok_or_else(|| format!("invalid Arcus minOrderNotional {}", market.min_order_notional))?;
+            .ok_or_else(|| {
+            format!(
+                "invalid Arcus minOrderNotional {}",
+                market.min_order_notional
+            )
+        })?;
         Ok(Self {
             price,
             size,
@@ -199,7 +204,10 @@ pub(super) mod tests {
         let rules = MarketRules::new(&market()).unwrap();
         for size in [0.00009, 10_000.1, 0.000000001, 0.0, f64::NAN] {
             let result = rules.quantize(50_000.0, size);
-            assert!(matches!(result, Err(RejectReason::InvalidSize(_))), "{size}: {result:?}");
+            assert!(
+                matches!(result, Err(RejectReason::InvalidSize(_))),
+                "{size}: {result:?}"
+            );
         }
         assert!(matches!(
             rules.quantize(49_999.9, 0.0001),

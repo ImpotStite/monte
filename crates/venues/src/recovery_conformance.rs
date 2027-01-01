@@ -242,20 +242,33 @@ pub(crate) fn delayed_history<F: Fixture>() {
     venue.cancel(request.clone()).unwrap();
     while fake.account(|a| a.hidden_history_reads) < 2 {
         venue.check_health().unwrap();
-        assert!(Instant::now() < deadline, "did not retry the missing terminal report");
+        assert!(
+            Instant::now() < deadline,
+            "did not retry the missing terminal report"
+        );
         for event in venue.poll() {
             // Acceptance can precede the final position check. Only a local
             // refusal allows us to retry sending this command.
-            assert!(matches!(event, OrderEvent::CancelRejected {
-                reason: RejectReason::Reconnecting(_), ..
-            }), "absence settled a cancel: {event:?}");
+            assert!(
+                matches!(
+                    event,
+                    OrderEvent::CancelRejected {
+                        reason: RejectReason::Reconnecting(_),
+                        ..
+                    }
+                ),
+                "absence settled a cancel: {event:?}"
+            );
             venue.cancel(request.clone()).unwrap();
         }
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(venue.poll().is_empty());
     fake.account(|a| a.withhold_history = false);
-    assert!(matches!(next(&mut venue), OrderEvent::CancelAccepted { .. }));
+    assert!(matches!(
+        next(&mut venue),
+        OrderEvent::CancelAccepted { .. }
+    ));
     shutdown(venue);
 }
 

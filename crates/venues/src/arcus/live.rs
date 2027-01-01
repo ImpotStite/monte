@@ -7,7 +7,9 @@ use super::orders::{Orders, is_ioc};
 use super::recovery::{Read, Recovery, Streamed};
 use super::rest::Rest;
 use super::rules::MarketRules;
-use super::signing::{ArcusAccount, ArcusKey, Placement, TimeInForce, cancel_message, placement_message};
+use super::signing::{
+    ArcusAccount, ArcusKey, Placement, TimeInForce, cancel_message, placement_message,
+};
 use super::switch::{self, Switch};
 use super::wire::{
     Answer, Channel, FundingRow, Signed, ThrottleScope, Update, cancel_request, parse,
@@ -85,7 +87,11 @@ pub struct ArcusLiveConfig {
 impl ArcusLiveConfig {
     /// The venue's `(REST, WebSocket)` addresses.
     pub fn urls(testnet: bool) -> (&'static str, &'static str) {
-        if testnet { (TESTNET_REST, TESTNET_WS) } else { (REST, WS) }
+        if testnet {
+            (TESTNET_REST, TESTNET_WS)
+        } else {
+            (REST, WS)
+        }
     }
 }
 
@@ -114,10 +120,17 @@ pub(super) fn connect_with_recovery_limit(
     recovery_limit: Duration,
 ) -> Result<(WorkerVenue, ArcusStartup), ExecutionError> {
     let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
-    spawn_session_with(VENUE, "arcus-oe", commands, STARTUP_LIMIT, move |runtime, output| {
-        let (startup, session, switch) = start(runtime, config, recovery_limit, command_rx, output)?;
-        Ok((startup, session.run(switch)))
-    })
+    spawn_session_with(
+        VENUE,
+        "arcus-oe",
+        commands,
+        STARTUP_LIMIT,
+        move |runtime, output| {
+            let (startup, session, switch) =
+                start(runtime, config, recovery_limit, command_rx, output)?;
+            Ok((startup, session.run(switch)))
+        },
+    )
     .map(|(venue, startup)| (venue.with_verified_shutdown(), startup))
 }
 
@@ -211,7 +224,11 @@ fn start(
     }
 
     let market_id = market.market_id;
-    let mut resting = AtStartup { runtime, rest: &rest, market_id };
+    let mut resting = AtStartup {
+        runtime,
+        rest: &rest,
+        market_id,
+    };
     cancel_resting_at_startup(&mut resting, VENUE).map_err(|error| error.to_string())?;
     let fires_at = runtime.block_on(switch::arm(&rest, market_id))?;
     // Subscribe first, so nothing falls between the reads and the reports.
@@ -433,10 +450,14 @@ impl Session {
             return Err(disconnected("Arcus went silent".into()));
         }
         if let Some(id) = self.orders.overdue() {
-            return Err(disconnected(format!("Arcus did not report on order {id:?}")));
+            return Err(disconnected(format!(
+                "Arcus did not report on order {id:?}"
+            )));
         }
         if expiring(self.key_expires_ms) {
-            return Err(fatal(ExecutionError::new("the Arcus API key is about to expire")));
+            return Err(fatal(ExecutionError::new(
+                "the Arcus API key is about to expire",
+            )));
         }
         let age = self.connection.opened.elapsed();
         if age > RECONNECT_BY || (age > RECONNECT_AFTER && self.orders.longest_wait().is_none()) {
@@ -464,7 +485,8 @@ impl Session {
             // The strategy never sends one: `venue_capabilities` rules it out.
             WorkerCommand::Replace(_) => {
                 let reason = RejectReason::InvalidOrder("Arcus orders are not modified".into());
-                self.output.emit_all(command.rejected(now_timestamp_ns(), reason));
+                self.output
+                    .emit_all(command.rejected(now_timestamp_ns(), reason));
                 self.untimed.drain(&self.output);
                 Ok(())
             }
@@ -606,7 +628,9 @@ impl Session {
 
     fn answered(&mut self, request: u64, answer: Answer) -> Result<(), SessionEnd> {
         let Some(posted) = self.posts.remove(&request) else {
-            return Err(disconnected(format!("Arcus answered unknown request {request}")));
+            return Err(disconnected(format!(
+                "Arcus answered unknown request {request}"
+            )));
         };
         let reason = match answer {
             // Only a report says what became of it. The ID makes the order
@@ -717,7 +741,14 @@ impl Session {
     ) -> Result<(), Interrupt> {
         let since = self.history_start();
         let mut recovery = Recovery::start(&self.orders, deadline).map_err(Interrupt::Failed)?;
-        let Self { rest, orders, commands, output, market_id, .. } = self;
+        let Self {
+            rest,
+            orders,
+            commands,
+            output,
+            market_id,
+            ..
+        } = self;
         let market_id = *market_id;
         while let Some(step) = recovery.driver.step {
             if step == Step::Connect {
@@ -885,7 +916,9 @@ impl Session {
         }
         switch.stop().await;
         if let Err(error) = self.rest.set_switch(self.market_id, None).await {
-            eprintln!("Arcus dead-man switch was not disarmed, and will fire on no orders: {error}");
+            eprintln!(
+                "Arcus dead-man switch was not disarmed, and will fire on no orders: {error}"
+            );
         }
     }
 
@@ -893,7 +926,12 @@ impl Session {
     /// cancel arrives, and nobody reads the connection's reports any more, so
     /// this settles them from the account's records as [`Self::recover`] does.
     async fn settle_last(&mut self) -> Result<(), String> {
-        if self.orders.orders.values().all(|order| order.core.accounted()) {
+        if self
+            .orders
+            .orders
+            .values()
+            .all(|order| order.core.accounted())
+        {
             return Ok(());
         }
         let since = self.history_start();
@@ -967,8 +1005,10 @@ async fn settle_canceled(
                 } else if recovery.driver.step == Some(Step::Position) {
                     match rest.position(market_id).await {
                         Ok(position) => {
-                            let position =
-                                orders.rules.signed_steps(&position).map_err(ExecutionError::new)?;
+                            let position = orders
+                                .rules
+                                .signed_steps(&position)
+                                .map_err(ExecutionError::new)?;
                             recovery.reply(Reply::Position(position), orders, output)?;
                             if recovery.driver.step == Some(Step::Arm) {
                                 return Ok(());
@@ -991,10 +1031,10 @@ async fn settle_canceled(
 }
 
 /// The value of a read, or why recovery ends with it.
-async fn settled<T>(
-    read: impl Future<Output = Option<Result<T, String>>>,
-) -> Result<T, Interrupt> {
-    read.await.ok_or(Interrupt::Shutdown)?.map_err(Interrupt::Lost)
+async fn settled<T>(read: impl Future<Output = Option<Result<T, String>>>) -> Result<T, Interrupt> {
+    read.await
+        .ok_or(Interrupt::Shutdown)?
+        .map_err(Interrupt::Lost)
 }
 
 /// Cancel the market's orders until the account lists none and every cancel

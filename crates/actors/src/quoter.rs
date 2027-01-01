@@ -473,14 +473,7 @@ impl Quoter {
                 && improves_quote(side, resting.price, desired_price))
             || resting.remaining_quantity > desired_quantity
         {
-            self.reprice_side(
-                ctx,
-                side,
-                resting,
-                desired_price,
-                desired_quantity,
-                intents,
-            );
+            self.reprice_side(ctx, side, resting, desired_price, desired_quantity, intents);
         }
     }
 

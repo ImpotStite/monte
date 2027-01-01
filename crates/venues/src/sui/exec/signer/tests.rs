@@ -72,7 +72,10 @@ fn mldsa65_matches_official_sui_vector_and_sizes() {
     let b64 = signer.to_base64();
     let from_b64 = MlDsa65Signer::from_base64(&b64).unwrap();
     assert_eq!(from_b64.address(), signer.address());
-    assert_eq!(from_b64.to_suiprivkey().unwrap(), OFFICIAL_MLDSA65_SUIPRIVKEY);
+    assert_eq!(
+        from_b64.to_suiprivkey().unwrap(),
+        OFFICIAL_MLDSA65_SUIPRIVKEY
+    );
 }
 
 #[test]
@@ -125,8 +128,8 @@ fn mldsa65_os_rng_failure_returns_sign_error_without_panicking() {
 #[test]
 fn mldsa65_address_alias_keeps_sender_address_while_signing_with_pq_key() {
     let existing_sender = Address::new([0xAA; 32]);
-    let signer = MlDsa65Signer::from_seed(OFFICIAL_MLDSA65_SEED)
-        .with_sender_address(existing_sender);
+    let signer =
+        MlDsa65Signer::from_seed(OFFICIAL_MLDSA65_SEED).with_sender_address(existing_sender);
 
     assert_eq!(signer.address(), existing_sender);
     assert_eq!(signer.key_address().to_string(), OFFICIAL_MLDSA65_ADDRESS);
@@ -150,7 +153,9 @@ fn ed25519_generate_suiprivkey_base64_and_alias_roundtrip() {
     let suiprivkey = signer.to_suiprivkey().unwrap();
     let b64 = signer.to_base64();
     assert_eq!(
-        Ed25519Signer::from_suiprivkey(&suiprivkey).unwrap().address(),
+        Ed25519Signer::from_suiprivkey(&suiprivkey)
+            .unwrap()
+            .address(),
         signer.address()
     );
     assert_eq!(
@@ -160,7 +165,10 @@ fn ed25519_generate_suiprivkey_base64_and_alias_roundtrip() {
 
     // Cross-scheme decoding is rejected without leaking secret key text.
     let err = MlDsa65Signer::from_suiprivkey(&suiprivkey).unwrap_err();
-    assert!(!err.0.contains(&suiprivkey), "secret leaked in error: {err}");
+    assert!(
+        !err.0.contains(&suiprivkey),
+        "secret leaked in error: {err}"
+    );
     let pq_key = MlDsa65Signer::from_seed(OFFICIAL_MLDSA65_SEED)
         .to_suiprivkey()
         .unwrap();
@@ -277,13 +285,19 @@ fn debug_formatting_redacts_all_secret_key_material() {
     let ed_dbg = format!("{ed:?}");
     assert!(ed_dbg.contains(&ed.address().to_string()[2..]), "{ed_dbg}");
     for secret in [&ed_bech32, &ed_b64, &ed_hex] {
-        assert!(!ed_dbg.contains(secret), "Ed25519 Debug leaked secret: {ed_dbg}");
+        assert!(
+            !ed_dbg.contains(secret),
+            "Ed25519 Debug leaked secret: {ed_dbg}"
+        );
     }
 
     let pq_dbg = format!("{pq:?}");
     assert!(pq_dbg.contains(&pq.address().to_string()[2..]), "{pq_dbg}");
     for secret in [&pq_bech32, &pq_b64, &pq_hex] {
-        assert!(!pq_dbg.contains(secret), "MlDsa65 Debug leaked secret: {pq_dbg}");
+        assert!(
+            !pq_dbg.contains(secret),
+            "MlDsa65 Debug leaked secret: {pq_dbg}"
+        );
     }
 
     let hybrid = HybridPqMultisigSigner::new(ed, pq);

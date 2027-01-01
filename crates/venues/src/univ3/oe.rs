@@ -35,7 +35,8 @@ pub fn fetch_params(
         }
         None => crate::univ3::factory(chain_id).map_err(ExecutionError::new)?,
     };
-    let pool = parse_contract_address(pool_address).map_err(|e| ExecutionError::new(e.to_string()))?;
+    let pool =
+        parse_contract_address(pool_address).map_err(|e| ExecutionError::new(e.to_string()))?;
     let executor =
         parse_contract_address(executor_address).map_err(|e| ExecutionError::new(e.to_string()))?;
     let rpc = JsonRpc::new(rpc_url, Some(RPC_TIMEOUT))?;

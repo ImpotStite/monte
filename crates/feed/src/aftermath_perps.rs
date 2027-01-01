@@ -3,8 +3,8 @@ use crate::market_data::{
     MarketDataUpdatePayload, MarketUpdateHeader, OrderUpdate, PublicTradeUpdate, SnapshotUpdate,
     SourceEventType, TradeOrderUpdate,
 };
-use monte_core::{InstrumentId, Side};
 use crate::{BlockchainAttrs, OrderBookUpdate, TradeUpdate};
+use monte_core::{InstrumentId, Side};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

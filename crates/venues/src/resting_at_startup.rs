@@ -116,7 +116,12 @@ fn cancel_and_confirm<V: RestingAtStartup>(
             if let Some(foreign) = other_market.as_ref() {
                 warn_other_market(venue_name, moment, foreign);
             }
-            return Err(left_resting(venue_name, moment, &reading.own, error.message()));
+            return Err(left_resting(
+                venue_name,
+                moment,
+                &reading.own,
+                error.message(),
+            ));
         }
         cancelled += reading.own.len();
         monte_core::clock::sleep(settle);

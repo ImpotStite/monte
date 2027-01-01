@@ -201,7 +201,11 @@ pub struct KalshiOrderTracker {
 }
 
 impl KalshiOrderTracker {
-    pub fn new(rules: KalshiMarketRules, session_tag: String, starting_position_lots: i128) -> Self {
+    pub fn new(
+        rules: KalshiMarketRules,
+        session_tag: String,
+        starting_position_lots: i128,
+    ) -> Self {
         Self {
             rules,
             session_tag,
@@ -698,7 +702,9 @@ impl KalshiOrderTracker {
             .fee_cost
             .and_then(|s| s.parse::<f64>().ok())
             .unwrap_or(0.0);
-        let ts_ms = msg.ts_ms.or_else(|| msg.ts.map(|s| s.saturating_mul(1_000)));
+        let ts_ms = msg
+            .ts_ms
+            .or_else(|| msg.ts.map(|s| s.saturating_mul(1_000)));
         let side = parse_fill_side(self.rules.category, msg.book_side, msg.side, msg.action)?;
         let liquidity = match msg.is_taker {
             Some(true) => FillLiquidity::Aggressive,
@@ -753,9 +759,10 @@ impl KalshiOrderTracker {
         resting: &[KalshiRestOrder],
         now: Timestamp,
     ) -> Result<Vec<VenueEvent>, ExecutionError> {
-        let Some(row) = resting.iter().find(|row| {
-            row.client_order_id.as_deref() == Some(client_id.as_str())
-        }) else {
+        let Some(row) = resting
+            .iter()
+            .find(|row| row.client_order_id.as_deref() == Some(client_id.as_str()))
+        else {
             return Ok(Vec::new());
         };
         let stamp = Stamp::Local(now);

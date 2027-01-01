@@ -2,9 +2,9 @@ use super::continuation::ReplayContinuation;
 use super::level_archive::{LevelArchive, load_level_packets};
 use super::recorded_markets::find_market_dir;
 use crate::level_events::ArchivedTradeSide;
+use anyhow::Result;
 use monte_core::{InstrumentId, Timestamp};
 use monte_engine::MarketDataPacket;
-use anyhow::Result;
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "profiling")]

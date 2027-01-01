@@ -1,7 +1,7 @@
 use crate::sample_output::{OutputFormat, SampleOutput};
+use anyhow::{Context, Result, anyhow, bail};
 use monte_config::SignalSamplingConfig;
 use monte_core::InstrumentId;
-use anyhow::{Context, Result, anyhow, bail};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
@@ -47,7 +47,10 @@ pub(crate) fn resolve_output_path_with_root(
     sampling_output_path(name, OutputFormat::from_config(config)?, sampling_root)
 }
 
-fn resolve_confined_spec_output_path(spec_output_path: &str, sampling_root: &Path) -> Result<PathBuf> {
+fn resolve_confined_spec_output_path(
+    spec_output_path: &str,
+    sampling_root: &Path,
+) -> Result<PathBuf> {
     if spec_output_path.is_empty() {
         bail!("spec output_path cannot be empty");
     }
@@ -185,7 +188,10 @@ impl OutputBatch {
 
     pub(crate) fn create(&self, output: &Path) -> io::Result<(File, TempFileGuard)> {
         let name = output.file_name().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "sampling output requires a filename")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "sampling output requires a filename",
+            )
         })?;
         let mut temporary = std::ffi::OsString::from(".");
         temporary.push(name);
@@ -220,12 +226,20 @@ fn create_unique<T>(
     for _ in 0..128 {
         match create(&OutputBatch::new()) {
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            result => return result.with_context(|| {
-                format!("failed to create temporary file for {}", output_path.display())
-            }),
+            result => {
+                return result.with_context(|| {
+                    format!(
+                        "failed to create temporary file for {}",
+                        output_path.display()
+                    )
+                });
+            }
         }
     }
-    bail!("failed to create unique temporary file for {}", output_path.display())
+    bail!(
+        "failed to create unique temporary file for {}",
+        output_path.display()
+    )
 }
 
 #[derive(Default)]
@@ -387,7 +401,12 @@ mod tests {
 
     fn config_with_output_path(output_path: Option<&str>) -> SignalSamplingConfig {
         let output_field = output_path
-            .map(|path| format!(r#""output_path": {},"#, serde_json::to_string(path).unwrap()))
+            .map(|path| {
+                format!(
+                    r#""output_path": {},"#,
+                    serde_json::to_string(path).unwrap()
+                )
+            })
             .unwrap_or_default();
         let json = format!(
             r#"{{
@@ -422,7 +441,10 @@ mod tests {
         let inside = root.join("run1/samples.csv");
         let config = config_with_output_path(Some(inside.to_str().unwrap()));
         let resolved = resolve_output_path_with_root(None, &config, Some(&root)).unwrap();
-        assert_eq!(resolved, fs::canonicalize(&root).unwrap().join("run1/samples.csv"));
+        assert_eq!(
+            resolved,
+            fs::canonicalize(&root).unwrap().join("run1/samples.csv")
+        );
 
         let escaped_abs = outside.join("victim.csv");
         let config = config_with_output_path(Some(escaped_abs.to_str().unwrap()));
@@ -501,7 +523,12 @@ mod tests {
             drop(file);
             guard.persist(&link).unwrap();
 
-            assert!(!fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+            assert!(
+                !fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
             assert_eq!(fs::read_to_string(&link).unwrap(), "new-content\n");
             assert_eq!(fs::read_to_string(&target).unwrap(), "original-content\n");
         }

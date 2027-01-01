@@ -212,8 +212,7 @@ pub(crate) fn decode_order_filled_v2(log: &RpcLog) -> Result<RawOrderFilledV2> {
     yt_addr.copy_from_slice(&yt_bytes[12..32]);
     let yt_address = address_hex(&yt_addr);
 
-    let words =
-        abi_words(&log.data).map_err(|err| anyhow!("{VENUE} OrderFilledV2 data: {err}"))?;
+    let words = abi_words(&log.data).map_err(|err| anyhow!("{VENUE} OrderFilledV2 data: {err}"))?;
     ensure!(
         words.len() >= 7,
         "{VENUE} OrderFilledV2 data expected at least 7 words, got {}",
@@ -362,10 +361,7 @@ pub(crate) fn normalize_fill(
     }
 
     let scale = 10_f64.powi(i32::from(pt_decimals));
-    let size = py_raw
-        .to_f64()
-        .context("invalid Pendle LOB fill size")?
-        / scale;
+    let size = py_raw.to_f64().context("invalid Pendle LOB fill size")? / scale;
     if !size.is_finite() || size <= 0.0 {
         return Ok(None);
     }
@@ -471,9 +467,7 @@ async fn fetch_block_header(
     let raw: Option<RpcBlockHeader> = rpc
         .rpc("eth_getBlockByNumber", json!([tag, false]))
         .await
-        .with_context(|| {
-            format!("{VENUE} chain {chain_id} eth_getBlockByNumber({tag}) failed")
-        })?;
+        .with_context(|| format!("{VENUE} chain {chain_id} eth_getBlockByNumber({tag}) failed"))?;
     let Some(raw) = raw else {
         return Ok(None);
     };
@@ -643,11 +637,8 @@ async fn watch_chain_fills(
     let mut pending_head: Option<u64> = None;
 
     let mut ws_sub = if rpc.has_websocket() {
-        match tokio::time::timeout(
-            cfg.ws_subscribe_timeout,
-            rpc.subscribe(json!(["newHeads"])),
-        )
-        .await
+        match tokio::time::timeout(cfg.ws_subscribe_timeout, rpc.subscribe(json!(["newHeads"])))
+            .await
         {
             Ok(Ok(sub)) => Some(sub),
             Ok(Err(err)) => {
@@ -741,24 +732,18 @@ async fn watch_chain_fills(
         // replica returning the committed height cannot erase a failed scan.
         pending_head = Some(pending_head.map_or(http_head.number, |n| n.max(http_head.number)));
 
-        let scan_plan = match resolve_scan_start(
-            &rpc,
-            cfg.chain_id,
-            &canonical_blocks,
-            &http_head,
-        )
-        .await
-        {
-            Ok(plan) => plan,
-            Err(FillPollError::Fatal(err)) => return Err(err),
-            Err(FillPollError::Transient(err)) => {
-                if last_rpc_ok.elapsed() > cfg.silence_limit {
-                    return Err(err);
+        let scan_plan =
+            match resolve_scan_start(&rpc, cfg.chain_id, &canonical_blocks, &http_head).await {
+                Ok(plan) => plan,
+                Err(FillPollError::Fatal(err)) => return Err(err),
+                Err(FillPollError::Transient(err)) => {
+                    if last_rpc_ok.elapsed() > cfg.silence_limit {
+                        return Err(err);
+                    }
+                    eprintln!("{err:#}; retrying on next poll tick");
+                    continue;
                 }
-                eprintln!("{err:#}; retrying on next poll tick");
-                continue;
-            }
-        };
+            };
 
         let Some((scan_from, mut rewind_ancestor)) = scan_plan else {
             if pending_head.is_some_and(|w| w > http_head.number) {
@@ -808,11 +793,7 @@ async fn watch_chain_fills(
                         truncate_canonical_blocks(&mut canonical_blocks, rewind_ancestor.take());
                         applied_rewind = true;
                     }
-                    record_canonical_block(
-                        &mut canonical_blocks,
-                        to_header.number,
-                        to_header.hash,
-                    );
+                    record_canonical_block(&mut canonical_blocks, to_header.number, to_header.hash);
                     // A moving WS head can stay ahead even as every scan
                     // succeeds. Only a lack of cursor progress is silence.
                     last_rpc_ok = Instant::now();
@@ -846,7 +827,9 @@ async fn fetch_py_index(
     let views = RpcViews::new(rpc.clone(), block_tag.clone());
     let raw = view(&views, yt, "pyIndexCurrent()", &[])
         .await
-        .map_err(|err| anyhow!("{VENUE} chain {chain_id} YT {yt} pyIndexCurrent({block_tag}): {err}"))?;
+        .map_err(|err| {
+            anyhow!("{VENUE} chain {chain_id} YT {yt} pyIndexCurrent({block_tag}): {err}")
+        })?;
     ensure!(
         raw.len() >= 32,
         "{VENUE} chain {chain_id} YT {yt} pyIndexCurrent({block_tag}) returned {} bytes",
@@ -982,7 +965,9 @@ async fn fetch_range_fills(
     for (pos, event) in &merged {
         match event {
             BlockLog::Fill(raw, _) => {
-                first_fill_pos.entry(raw.yt_address.as_str()).or_insert(*pos);
+                first_fill_pos
+                    .entry(raw.yt_address.as_str())
+                    .or_insert(*pos);
             }
             BlockLog::NewIndex { yt, .. } => {
                 first_index_pos.entry(yt.as_str()).or_insert(*pos);
@@ -1173,8 +1158,16 @@ mod unit_tests {
         let yt_zap = normalize_fill(&raw_zap, &py_idx_zap, other_sy, 18, PendleTokenKind::Yt)
             .unwrap()
             .unwrap();
-        assert!((pt_zap.price - 0.972492).abs() < 1e-5, "pt={}", pt_zap.price);
-        assert!((yt_zap.price - 0.027508).abs() < 1e-5, "yt={}", yt_zap.price);
+        assert!(
+            (pt_zap.price - 0.972492).abs() < 1e-5,
+            "pt={}",
+            pt_zap.price
+        );
+        assert!(
+            (yt_zap.price - 0.027508).abs() < 1e-5,
+            "yt={}",
+            yt_zap.price
+        );
 
         // Real Ethereum tx 0x4122138e.. (SY_FOR_PT) -> PT Sell / YT Buy
         let sy3 = "0x1aad217b8f78dba5e6693460e8470f8b1a3977f3";
@@ -1262,8 +1255,16 @@ mod unit_tests {
         let pt_direct = normalize_fill(&raw_direct, &one, sy_addr, 6, PendleTokenKind::Pt)
             .unwrap()
             .unwrap();
-        assert!((yt_direct.price - 0.000099).abs() < 1e-12, "yt={}", yt_direct.price);
-        assert!((pt_direct.price - 0.999901).abs() < 1e-12, "pt={}", pt_direct.price);
+        assert!(
+            (yt_direct.price - 0.000099).abs() < 1e-12,
+            "yt={}",
+            yt_direct.price
+        );
+        assert!(
+            (pt_direct.price - 0.999901).abs() < 1e-12,
+            "pt={}",
+            pt_direct.price
+        );
         assert!((yt_direct.size - 1.0).abs() < 1e-12);
 
         // Routed non-SY YT_FOR_SY settlement: netOutputToMaker is in an arbitrary
@@ -1273,10 +1274,10 @@ mod unit_tests {
             3,
             yt_addr,
             routed_token,
-            100_000_000,                  // 100 YT (6 dec)
+            100_000_000,                   // 100 YT (6 dec)
             5_000_000_000_000_000_000u128, // 5e18 routed 18-dec output token
             0,
-            95_000_000,                   // 95 SY notional (6 dec) -> PT 0.95 / YT 0.05
+            95_000_000, // 95 SY notional (6 dec) -> PT 0.95 / YT 0.05
         );
         let raw_routed = decode_order_filled_v2(&routed_log).unwrap();
         let yt_routed = normalize_fill(&raw_routed, &one, sy_addr, 6, PendleTokenKind::Yt)
@@ -1285,8 +1286,16 @@ mod unit_tests {
         let pt_routed = normalize_fill(&raw_routed, &one, sy_addr, 6, PendleTokenKind::Pt)
             .unwrap()
             .unwrap();
-        assert!((pt_routed.price - 0.95).abs() < 1e-12, "pt={}", pt_routed.price);
-        assert!((yt_routed.price - 0.05).abs() < 1e-12, "yt={}", yt_routed.price);
+        assert!(
+            (pt_routed.price - 0.95).abs() < 1e-12,
+            "pt={}",
+            pt_routed.price
+        );
+        assert!(
+            (yt_routed.price - 0.05).abs() < 1e-12,
+            "yt={}",
+            yt_routed.price
+        );
     }
 
     #[test]

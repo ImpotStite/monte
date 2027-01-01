@@ -5,6 +5,7 @@ use crate::{
         required_timestamp_ns,
     },
 };
+use anyhow::{Context, Result, bail};
 use monte_config::SignalSamplingConfig;
 use monte_core::{BookEvent, BookLevel, InstrumentId, SignalId, Timestamp};
 use monte_engine::{
@@ -13,7 +14,6 @@ use monte_engine::{
 };
 use monte_market_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
 use monte_signals::{SignalNotification, SignalRegistry, SignalSnapshot, SignalValue};
-use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::{Value as JsonValue, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -523,7 +523,9 @@ fn trace_update(update: &MarketDataUpdate, market_data: &MarketDataEngine) -> Tr
                 let qty_before = prior_qty_in_batch
                     .get(&price_key)
                     .copied()
-                    .unwrap_or_else(|| market_data.book_quantity_at(instrument, item.side, item.price));
+                    .unwrap_or_else(|| {
+                        market_data.book_quantity_at(instrument, item.side, item.price)
+                    });
                 prior_qty_in_batch.insert(price_key, item.qty_after);
                 TraceBookLevelUpdate {
                     side,

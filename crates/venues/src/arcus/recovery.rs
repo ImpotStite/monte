@@ -172,7 +172,9 @@ impl Orders {
         };
         read.fills.sort_by(|a, b| {
             let key = |row: &FillRow| (row.created_at, row.trade_id.len());
-            key(a).cmp(&key(b)).then_with(|| a.trade_id.cmp(&b.trade_id))
+            key(a)
+                .cmp(&key(b))
+                .then_with(|| a.trade_id.cmp(&b.trade_id))
         });
         for row in read.fills {
             let seen = self.trades.contains(&row.trade_id);
@@ -188,7 +190,9 @@ impl Orders {
         for id in read.open {
             if manager.tracks_order(&id) {
                 let venue = self.orders[&id].venue.as_deref().expect("read binds it");
-                snapshot.orders.push((id.clone(), Status::Open(venue.into())));
+                snapshot
+                    .orders
+                    .push((id.clone(), Status::Open(venue.into())));
             } else {
                 // It finished before the disconnect: this listing is stale.
                 snapshot.book_empty = None;
@@ -274,8 +278,10 @@ impl Orders {
             if matches!(action, Action::Cancel(_, CancelOutcome::Retryable)) {
                 stamp = Stamp::Local(now);
             }
-            if matches!(action, Action::Expired(_) | Action::Cancel(_, CancelOutcome::Accepted))
-                && let Some(closed_at) = self.orders.get(&id).and_then(|order| order.closed_at)
+            if matches!(
+                action,
+                Action::Expired(_) | Action::Cancel(_, CancelOutcome::Accepted)
+            ) && let Some(closed_at) = self.orders.get(&id).and_then(|order| order.closed_at)
             {
                 stamp = closed_at;
             }

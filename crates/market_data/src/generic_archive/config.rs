@@ -30,16 +30,10 @@ impl ArchiverConfig {
         let nats_url = env_var_any(&["MARKET_DATA_NATS_URL", "NATS_URL", "NATS_ADDR"])
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| {
-                anyhow!(
-                    "MARKET_DATA_NATS_URL or NATS_URL is required for envelope_archiver"
-                )
+                anyhow!("MARKET_DATA_NATS_URL or NATS_URL is required for envelope_archiver")
             })?;
-        let nats_addr = nats_addr_from_url(&nats_url).map_err(|error| {
-            anyhow!(
-                "invalid NATS URL {}: {error}",
-                redact_nats_url(&nats_url)
-            )
-        })?;
+        let nats_addr = nats_addr_from_url(&nats_url)
+            .map_err(|error| anyhow!("invalid NATS URL {}: {error}", redact_nats_url(&nats_url)))?;
         let raw_subjects = env::var("ARCHIVE_NATS_SUBJECTS")
             .context("ARCHIVE_NATS_SUBJECTS is required (comma-separated NATS subjects)")?;
         let subjects = parse_subjects(&raw_subjects)?;

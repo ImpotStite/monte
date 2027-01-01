@@ -126,7 +126,10 @@ impl MarketDefinition {
             return Ok(1.0);
         };
         parse_positive_decimal(value).ok_or_else(|| {
-            format!("KuCoin {} has invalid contract value {value:?}", self.symbol)
+            format!(
+                "KuCoin {} has invalid contract value {value:?}",
+                self.symbol
+            )
         })
     }
 }
@@ -209,8 +212,10 @@ pub fn resolve_spot(
     markets: &[MarketId],
     listed: &[SpotInstrument],
 ) -> Result<Vec<MarketDefinition>, String> {
-    let by_symbol: BTreeMap<&str, &SpotInstrument> =
-        listed.iter().map(|item| (item.symbol.as_str(), item)).collect();
+    let by_symbol: BTreeMap<&str, &SpotInstrument> = listed
+        .iter()
+        .map(|item| (item.symbol.as_str(), item))
+        .collect();
     let mut names = DistinctNames::new("KuCoin spot");
     let mut definitions = Vec::with_capacity(markets.len());
     for market in markets {
@@ -270,8 +275,10 @@ pub fn resolve_perp(
     markets: &[MarketId],
     listed: &[FuturesInstrument],
 ) -> Result<Vec<MarketDefinition>, String> {
-    let by_symbol: BTreeMap<&str, &FuturesInstrument> =
-        listed.iter().map(|item| (item.symbol.as_str(), item)).collect();
+    let by_symbol: BTreeMap<&str, &FuturesInstrument> = listed
+        .iter()
+        .map(|item| (item.symbol.as_str(), item))
+        .collect();
     let mut names = DistinctNames::new("KuCoin perp");
     let mut definitions = Vec::with_capacity(markets.len());
     for market in markets {

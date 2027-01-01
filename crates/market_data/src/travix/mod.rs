@@ -17,13 +17,13 @@ use crate::live_publish::{
 };
 use crate::local_book::SequencedLocalBook;
 use crate::recorded_instruments::{RECORDED_INSTRUMENTS_ENV, load_recorded};
-use crate::recorder_output;
 use crate::recorder_common::{
     AvroCodecChoice, IMAGE_TICK, ShutdownSignal, env_var_any, initial_lookback_env,
     market_data_root_env, next_image_ns, now_timestamp_ns, parse_decimal_f64,
     parse_segment_duration_env, periodic_images_enabled, rest_client, run_seconds_env,
     timestamp_ms_to_ns,
 };
+use crate::recorder_output;
 use crate::recorder_websocket::{
     DEFAULT_SILENCE_LIMIT, connect_websocket, drain_ready_frames, skip_interval,
 };
@@ -163,17 +163,23 @@ impl MarketRuntime {
         self.last_checksum = None;
     }
 
-    fn reset_raw_book(&mut self, bids: &[(String, String, f64, f64)], asks: &[(String, String, f64, f64)]) {
+    fn reset_raw_book(
+        &mut self,
+        bids: &[(String, String, f64, f64)],
+        asks: &[(String, String, f64, f64)],
+    ) {
         self.raw_bids.clear();
         self.raw_asks.clear();
         for (raw_p, raw_q, p, q) in bids {
             if *q > 0.0 {
-                self.raw_bids.insert(p.to_bits(), (raw_p.clone(), raw_q.clone()));
+                self.raw_bids
+                    .insert(p.to_bits(), (raw_p.clone(), raw_q.clone()));
             }
         }
         for (raw_p, raw_q, p, q) in asks {
             if *q > 0.0 {
-                self.raw_asks.insert(p.to_bits(), (raw_p.clone(), raw_q.clone()));
+                self.raw_asks
+                    .insert(p.to_bits(), (raw_p.clone(), raw_q.clone()));
             }
         }
     }
@@ -193,7 +199,10 @@ impl MarketRuntime {
     }
 
     fn is_crossed(&self) -> bool {
-        match (self.raw_bids.keys().next_back(), self.raw_asks.keys().next()) {
+        match (
+            self.raw_bids.keys().next_back(),
+            self.raw_asks.keys().next(),
+        ) {
             (Some(&best_bid), Some(&best_ask)) => {
                 f64::from_bits(best_bid) >= f64::from_bits(best_ask)
             }
@@ -366,15 +375,7 @@ impl App {
             let epoch = market.book_epoch.clone();
             let checksum = market.last_checksum.clone();
             let payload = TravixPayload::Snapshot { bids, asks };
-            record_market_event(
-                market,
-                now_ns,
-                now_ns,
-                seq,
-                epoch,
-                checksum,
-                payload,
-            )?;
+            record_market_event(market, now_ns, now_ns, seq, epoch, checksum, payload)?;
             market.next_image_ns = next_image_ns(now_ns);
         }
         Ok(())
@@ -542,9 +543,7 @@ impl App {
             .checksum_depth
             .or(contents.checksum_depth)
             .unwrap_or(DEFAULT_CHECKSUM_DEPTH);
-        let checksum_algorithm = envelope
-            .checksum_algorithm
-            .or(contents.checksum_algorithm);
+        let checksum_algorithm = envelope.checksum_algorithm.or(contents.checksum_algorithm);
 
         if is_snapshot {
             let Some(seq) = sequence else {
@@ -556,12 +555,18 @@ impl App {
             let bids: Vec<Level> = raw_bids
                 .iter()
                 .filter(|(_, _, _, q)| *q > 0.0)
-                .map(|(_, _, p, q)| Level { price: *p, size: *q })
+                .map(|(_, _, p, q)| Level {
+                    price: *p,
+                    size: *q,
+                })
                 .collect();
             let asks: Vec<Level> = raw_asks
                 .iter()
                 .filter(|(_, _, _, q)| *q > 0.0)
-                .map(|(_, _, p, q)| Level { price: *p, size: *q })
+                .map(|(_, _, p, q)| Level {
+                    price: *p,
+                    size: *q,
+                })
                 .collect();
 
             let was_synced = market.book.is_synced();
@@ -789,11 +794,7 @@ impl App {
             let taker_is_long = trade.taker_is_long.with_context(|| {
                 format!("Travix trade for pair {pair_id} missing taker_is_long")
             })?;
-            let side = if taker_is_long {
-                Side::Buy
-            } else {
-                Side::Sell
-            };
+            let side = if taker_is_long { Side::Buy } else { Side::Sell };
             let trade_id = trade.trade_id_str();
             record_market_event(
                 market,
@@ -917,7 +918,10 @@ fn new_background(
             ("dataset_kind".to_string(), "events".to_string()),
             ("exchange".to_string(), "travix".to_string()),
             ("venue_symbol".to_string(), market.venue_symbol.clone()),
-            ("market_symbol".to_string(), market.instrument_symbol.clone()),
+            (
+                "market_symbol".to_string(),
+                market.instrument_symbol.clone(),
+            ),
             ("pair_id".to_string(), market.pair_id.to_string()),
             (
                 "market_definition".to_string(),
@@ -929,11 +933,7 @@ fn new_background(
         segment_duration,
         label: VENUE,
     });
-    BackgroundAvroWriter::spawn(
-        VENUE,
-        format!("travix-avro-{}", market.market_dir),
-        writer,
-    )
+    BackgroundAvroWriter::spawn(VENUE, format!("travix-avro-{}", market.market_dir), writer)
 }
 
 #[cfg(test)]

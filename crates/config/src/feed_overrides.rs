@@ -548,8 +548,7 @@ mod tests {
                 "caps_book_depth": true
             }
         });
-        let strategy =
-            StrategyConfig::from_json(&runtime_json["strategy"].to_string()).unwrap();
+        let strategy = StrategyConfig::from_json(&runtime_json["strategy"].to_string()).unwrap();
         let binance = &strategy.feed_settings[&InstrumentId::from("BINANCE.BTCUSDT")];
         assert_eq!(binance.max_book_depth_bps, Some(500.0));
         assert_eq!(binance.seeding_mode, Some(FeedSeedingMode::Immediate));

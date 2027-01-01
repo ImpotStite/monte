@@ -23,10 +23,10 @@ use crate::onchain::{
     BlockOutput, BlockRef, DatasetSpec, Datasets, HeldMarkets, MarketKey, OnchainVenue, Seed,
     SeedBlock, block_is_recent_for_verify,
 };
-use monte_core::Side;
-use monte_engine::MarketDataUpdate;
 use anyhow::{Context, Result};
 use apache_avro::types::Value as AvroValue;
+use monte_core::Side;
+use monte_engine::MarketDataUpdate;
 use serde_json::{Value as JsonValue, json};
 use std::path::Path;
 
@@ -327,7 +327,11 @@ impl OnchainVenue for CrystalVenue {
     /// Compare each market's walked price range with the chain. Old blocks are
     /// skipped, checks run concurrently across markets, and a failed check is
     /// logged rather than stopping recording.
-    async fn verify(&self, state: &mut CrystalState, at: &BlockRef) -> Result<super::super::onchain::VerifyOutcome> {
+    async fn verify(
+        &self,
+        state: &mut CrystalState,
+        at: &BlockRef,
+    ) -> Result<super::super::onchain::VerifyOutcome> {
         if !block_is_recent_for_verify(at) {
             return Ok(Default::default());
         }

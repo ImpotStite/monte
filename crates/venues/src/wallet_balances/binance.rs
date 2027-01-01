@@ -35,11 +35,9 @@ pub(super) fn read_binance_dialect_balances(
     api_key: &str,
     api_secret: &str,
 ) -> Result<Vec<WalletBalance>> {
-    let signer = crate::binance::signing::BinanceSigner::new(
-        api_key.to_owned(),
-        api_secret.to_owned(),
-    )
-    .map_err(EvmError::new)?;
+    let signer =
+        crate::binance::signing::BinanceSigner::new(api_key.to_owned(), api_secret.to_owned())
+            .map_err(EvmError::new)?;
     let timestamp_ms = crate::worker::now_timestamp_ns() / 1_000_000;
     let query = signer.signed_query(&[], timestamp_ms);
     let path = if is_perp {
@@ -70,7 +68,8 @@ pub(super) fn read_binance_dialect_balances(
 /// A Binance-dialect Spot `/api/v3/account`: total (`free + locked`) of `base`
 /// then `quote`, both `"deposited"`.
 fn binance_spot_balances(response: &Value, base: &str, quote: &str) -> Result<Vec<WalletBalance>> {
-    let base_total = crate::binance::parse_spot_asset_total(response, base).map_err(EvmError::new)?;
+    let base_total =
+        crate::binance::parse_spot_asset_total(response, base).map_err(EvmError::new)?;
     let quote_total =
         crate::binance::parse_spot_asset_total(response, quote).map_err(EvmError::new)?;
     Ok(vec![

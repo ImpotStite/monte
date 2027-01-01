@@ -252,8 +252,7 @@ impl Kuru2Relay {
                         // before the signed intent was written. A WebSocket
                         // AUTHENTICATION_FAILED reply may follow a broadcast,
                         // so never resend it.
-                        if may_resend && error.is_upgrade_authentication() && !renewed && !expired
-                        {
+                        if may_resend && error.is_upgrade_authentication() && !renewed && !expired {
                             renewed = true;
                             continue;
                         }
@@ -904,10 +903,7 @@ impl KuruRpcTransactionClient {
         let verify_rpc = relay.rpc.clone();
         let submit_result = relay.submit(intent, client_order_id);
         let superseded = relay.take_superseded_intents();
-        let tx_hash = submit_result
-            .map_err(relay_error)?
-            .tx_hash()
-            .to_owned();
+        let tx_hash = submit_result.map_err(relay_error)?.tx_hash().to_owned();
         let sent = relay
             .sent_intent()
             .ok_or_else(|| KuruClientError::new(format!("{label} was not signed")))?;
@@ -1554,7 +1550,12 @@ mod tests {
         let workers: Vec<_> = (0..4)
             .map(|_| {
                 let queue = queue.clone();
-                thread::spawn(move || matches!(queue.pop_timeout(Duration::from_secs(10)), PopResult::Closed))
+                thread::spawn(move || {
+                    matches!(
+                        queue.pop_timeout(Duration::from_secs(10)),
+                        PopResult::Closed
+                    )
+                })
             })
             .collect();
 
@@ -1580,10 +1581,22 @@ mod tests {
         queue.push(3);
         queue.close();
 
-        assert!(matches!(queue.pop_timeout(Duration::from_millis(10)), PopResult::Item(1)));
-        assert!(matches!(queue.pop_timeout(Duration::from_millis(10)), PopResult::Item(2)));
-        assert!(matches!(queue.pop_timeout(Duration::from_millis(10)), PopResult::Item(3)));
-        assert!(matches!(queue.pop_timeout(Duration::from_millis(10)), PopResult::Closed));
+        assert!(matches!(
+            queue.pop_timeout(Duration::from_millis(10)),
+            PopResult::Item(1)
+        ));
+        assert!(matches!(
+            queue.pop_timeout(Duration::from_millis(10)),
+            PopResult::Item(2)
+        ));
+        assert!(matches!(
+            queue.pop_timeout(Duration::from_millis(10)),
+            PopResult::Item(3)
+        ));
+        assert!(matches!(
+            queue.pop_timeout(Duration::from_millis(10)),
+            PopResult::Closed
+        ));
     }
 
     #[test]

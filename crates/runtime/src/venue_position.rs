@@ -79,12 +79,10 @@ pub fn venue_starting_positions(
         | VenueConfig::Coinbase(_)
         | VenueConfig::Polymarket(_)
         | VenueConfig::Univ3(_)
-        | VenueConfig::Univ4(_) => {
-            AccountRead::BaseBalance(config.target_base_quantity().ok_or(
-                "venue.target_base_quantity is required to trade spot/outcomes live: set it to \
+        | VenueConfig::Univ4(_) => AccountRead::BaseBalance(config.target_base_quantity().ok_or(
+            "venue.target_base_quantity is required to trade spot/outcomes live: set it to \
                  the base balance the account holds when flat",
-            )?)
-        }
+        )?),
     };
     let address = account_address(config)?;
     let balances = balance_reader(config, address)?
@@ -355,7 +353,10 @@ mod tests {
             balance("+713380", "15", "deposited"),
             balance("USDC", "997.745", "deposited"),
         ];
-        assert_eq!(AccountRead::BaseBalance(10.0).position(&balances).unwrap(), 5.0);
+        assert_eq!(
+            AccountRead::BaseBalance(10.0).position(&balances).unwrap(),
+            5.0
+        );
         // A HIP-4 outcome config without target_base_quantity is refused before any network call.
         let venue = VenueConfig::Hyperliquid(monte_config::HyperliquidVenueConfig {
             instrument: Some(InstrumentId::from("HYPERLIQUID.OUTCOME.71338_YES")),

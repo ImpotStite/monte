@@ -144,10 +144,9 @@ fn failure(error: &str) -> Failure {
         "POST_WOULD_EXECUTE" | "postOnlyWouldExecute" => Failure::PostOnly,
         "Rate limit exceeded" => Failure::RateLimited,
         "IOC_WOULD_ENTER_BOOK" => Failure::Unfilled,
-        "CLIENT_ORDER_ID_IN_USE"
-        | "VIOLATES_REDUCE_ONLY"
-        | "Bad request"
-        | "Unknown asset" => Failure::InvalidOrder,
+        "CLIENT_ORDER_ID_IN_USE" | "VIOLATES_REDUCE_ONLY" | "Bad request" | "Unknown asset" => {
+            Failure::InvalidOrder
+        }
         _ => Failure::Other,
     }
 }

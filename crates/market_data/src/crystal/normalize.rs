@@ -23,13 +23,13 @@ use super::CrystalMarket;
 use super::order_events::{CrystalOrderEvent, decode_log};
 use super::seed::{SeedOrder, seed_snapshot};
 use crate::stale_orders::remove_stale_orders;
+use anyhow::Result;
 use monte_core::Side;
 use monte_engine::{
     BookSnapshot, CrystalSourceEventType, CrystalTradeOrderUpdate, MarketDataUpdate,
 };
 use monte_feed::OrderKeyedBook;
 use monte_feed::{BlockchainAttrs, BookUpdate, OrderBookUpdate, TradeUpdate};
-use anyhow::Result;
 use serde_json::Value;
 use std::collections::HashMap;
 

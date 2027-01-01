@@ -379,7 +379,12 @@ mod tests {
                 let rows = reconnect_books(&root.join("market_data/edgex/perp/events/30000001"));
                 assert_eq!(
                     rows,
-                    ["Snapshot [44.0]", "Snapshot []", "Snapshot [46.0]", "Snapshot []"]
+                    [
+                        "Snapshot [44.0]",
+                        "Snapshot []",
+                        "Snapshot [46.0]",
+                        "Snapshot []"
+                    ]
                 );
                 let name = "EDGEX.BTCUSDCP";
                 let instrument = monte_core::InstrumentId::from(name);

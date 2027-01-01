@@ -27,14 +27,12 @@ use crate::live_publish::{
 };
 use crate::recorded_instruments::load_recorded;
 use crate::recorder_common::{
-    AvroCodecChoice, env_var_any, market_data_root_env, now_timestamp_ns,
-    optional_long_value, parse_decimal_f64, parse_segment_duration_env, run_seconds_env,
-    timestamp_ms_to_ns,
+    AvroCodecChoice, env_var_any, market_data_root_env, now_timestamp_ns, optional_long_value,
+    parse_decimal_f64, parse_segment_duration_env, run_seconds_env, timestamp_ms_to_ns,
 };
 use crate::recorder_websocket::{
     DEFAULT_SILENCE_LIMIT, Handled, RateLimited, ReadyFrames, ReceiveClock, RecorderWebSocket,
-    Session, bail_lost, connect_websocket, reconnect_after, record_connections_with,
-    skip_interval,
+    Session, bail_lost, connect_websocket, reconnect_after, record_connections_with, skip_interval,
 };
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -179,7 +177,9 @@ impl StreamKind {
     fn url(self, ws_base: &str, market_name: &str) -> String {
         let base = ws_base.trim_end_matches('/');
         match self {
-            Self::FullBook => format!("{base}/stream.extended.exchange/v1/orderbooks/{market_name}"),
+            Self::FullBook => {
+                format!("{base}/stream.extended.exchange/v1/orderbooks/{market_name}")
+            }
             Self::Bbo => {
                 format!("{base}/stream.extended.exchange/v1/orderbooks/{market_name}?depth=1")
             }
@@ -317,7 +317,12 @@ impl App {
     /// went unrecorded would be missed.
     async fn run_loop(&mut self) -> Result<()> {
         let run_seconds = self.run_seconds;
-        try_join_all(self.markets.iter_mut().map(|market| market.run(run_seconds))).await?;
+        try_join_all(
+            self.markets
+                .iter_mut()
+                .map(|market| market.run(run_seconds)),
+        )
+        .await?;
         Ok(())
     }
 
@@ -571,7 +576,9 @@ impl MarketRuntime {
                 conn.ws
                     .send(Message::Pong(payload))
                     .await
-                    .with_context(|| format!("send pong on Extended {market_name} {}", kind.as_str()))?;
+                    .with_context(|| {
+                        format!("send pong on Extended {market_name} {}", kind.as_str())
+                    })?;
                 Ok(control)
             }
             Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => Ok(control),
@@ -581,7 +588,10 @@ impl MarketRuntime {
             }
             Some(Ok(Message::Binary(bytes))) => {
                 let text = std::str::from_utf8(&bytes).with_context(|| {
-                    format!("non-UTF-8 binary frame on Extended {market_name} {}", kind.as_str())
+                    format!(
+                        "non-UTF-8 binary frame on Extended {market_name} {}",
+                        kind.as_str()
+                    )
                 })?;
                 self.handle_text_message(kind, text, received_ns)?;
                 Ok(Handled::MarketData)
@@ -671,18 +681,8 @@ impl MarketRuntime {
                     market.definition.market_name
                 );
                 let venue_ts_ns = timestamp_ms_to_ns(VENUE_LABEL, msg.ts)?;
-                let best_bid = msg
-                    .data
-                    .b
-                    .first()
-                    .map(parse_single_level)
-                    .transpose()?;
-                let best_ask = msg
-                    .data
-                    .a
-                    .first()
-                    .map(parse_single_level)
-                    .transpose()?;
+                let best_bid = msg.data.b.first().map(parse_single_level).transpose()?;
+                let best_ask = msg.data.a.first().map(parse_single_level).transpose()?;
                 match market
                     .merger
                     .apply_bbo_snapshot(msg.seq, msg.ts, best_bid, best_ask)
@@ -822,7 +822,10 @@ fn record_event(
         Value::Record(vec![
             ("eventType".to_owned(), event_type),
             ("sequenceNumber".to_owned(), Value::Long(seq)),
-            ("sourceSequence".to_owned(), optional_long_value(source_sequence)),
+            (
+                "sourceSequence".to_owned(),
+                optional_long_value(source_sequence),
+            ),
             ("timestampNs".to_owned(), Value::Long(timestamp_ns)),
             (
                 "eventTimestampNs".to_owned(),
@@ -1020,7 +1023,8 @@ mod tests {
                 json!({"seq":1,"data":[trade(12,"TRADE"),trade(9,"TRADE"),trade(11,"TRADE")]}),
                 json!({"seq":2,"data":[trade(15,"LIQUIDATION"),trade(14,"TRADE"),trade(12,"TRADE"),trade(13,"TRADE")]}),
             ] {
-                app.markets[0].handle_text_message(StreamKind::Trades, &message.to_string(), now)
+                app.markets[0]
+                    .handle_text_message(StreamKind::Trades, &message.to_string(), now)
                     .unwrap();
             }
             let live = &app.markets[0].live;
@@ -1047,7 +1051,8 @@ mod tests {
                 json!({"seq":3,"data":[trade(16,"TRADE")]}),
                 json!({"seq":4,"data":[trade(18,"LIQUIDATION"),trade(17,"LIQUIDATION")]}),
             ] {
-                app.markets[0].handle_text_message(StreamKind::Trades, &message.to_string(), now + 1)
+                app.markets[0]
+                    .handle_text_message(StreamKind::Trades, &message.to_string(), now + 1)
                     .unwrap();
             }
             app.flush_live().unwrap();
@@ -1157,7 +1162,12 @@ mod tests {
     #[test]
     fn stale_full_delta_does_not_clobber_newer_bbo() {
         let mut m = ExtendedBookMerger::new();
-        m.apply_full_snapshot(1, 1000, vec![lvl(100.0, 2.0), lvl(98.0, 1.0)], vec![lvl(101.0, 3.0)]);
+        m.apply_full_snapshot(
+            1,
+            1000,
+            vec![lvl(100.0, 2.0), lvl(98.0, 1.0)],
+            vec![lvl(101.0, 3.0)],
+        );
         // BBO at t=1050 moves bid to 100.0 size 0.5.
         let _ = m.apply_bbo_snapshot(1, 1050, Some(lvl(100.0, 0.5)), Some(lvl(101.0, 3.0)));
         // Full delta at t=1030 arrives late: updates 100.0 (skipped) and deeper 98.0 (applied).
@@ -1234,22 +1244,17 @@ mod tests {
 
     /// Connect a two-market recorder to `ws_url`: it opens six streams.
     fn open_six_streams(runtime: &tokio::runtime::Runtime, ws_url: String, test_name: &str) {
-        crate::test_env::with_recorder_env::<serde_json::Value>(
-            test_name,
-            &[],
-            &[],
-            |root| {
-                let mut app = test_app(root, ws_url);
-                let streams = runtime.block_on(async {
-                    let connecting = app.markets.iter_mut().map(MarketRuntime::connect);
-                    timeout(Duration::from_secs(20), try_join_all(connecting))
-                        .await
-                        .expect("connects")
-                });
-                assert_eq!(streams.unwrap().iter().map(Vec::len).sum::<usize>(), 6);
-                app.close_writers().unwrap();
-            },
-        );
+        crate::test_env::with_recorder_env::<serde_json::Value>(test_name, &[], &[], |root| {
+            let mut app = test_app(root, ws_url);
+            let streams = runtime.block_on(async {
+                let connecting = app.markets.iter_mut().map(MarketRuntime::connect);
+                timeout(Duration::from_secs(20), try_join_all(connecting))
+                    .await
+                    .expect("connects")
+            });
+            assert_eq!(streams.unwrap().iter().map(Vec::len).sum::<usize>(), 6);
+            app.close_writers().unwrap();
+        });
     }
 
     /// What one stream is sent, by the end of its URL.
@@ -1353,9 +1358,8 @@ mod tests {
     fn a_lost_stream_or_book_message_reconnects_in_process() {
         use crate::recorder_websocket::RECONNECT_LIMIT_ENV;
         use crate::test_env::{
-            archived_rows, assert_live_replay_equivalence, captured_envelopes,
-            capturing_nats, parity_signals, reconnect_books, run_until_done,
-            segment_files, with_recorder_env,
+            archived_rows, assert_live_replay_equivalence, captured_envelopes, capturing_nats,
+            parity_signals, reconnect_books, run_until_done, segment_files, with_recorder_env,
         };
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let trades = |ids: &[u64]| {
@@ -1402,7 +1406,10 @@ mod tests {
                     ],
                     None,
                 ),
-                (vec![(BTC, vec![book_frame("SNAPSHOT", 1, "105")])], Some(BTC)),
+                (
+                    vec![(BTC, vec![book_frame("SNAPSHOT", 1, "105")])],
+                    Some(BTC),
+                ),
             ];
             let (ws_url, opened) = runtime.block_on(stream_sessions(false, sessions));
             let before = now_timestamp_ns().unwrap() as u64 - 1_000_000_000;
@@ -1421,9 +1428,15 @@ mod tests {
             assert_eq!(
                 rows,
                 [
-                    "Snapshot [101.0]", "Trade []", "Trade []", "Snapshot []",
-                    "Trade []", "Snapshot [103.0]", "Snapshot []",
-                    "Snapshot [105.0]", "Snapshot []",
+                    "Snapshot [101.0]",
+                    "Trade []",
+                    "Trade []",
+                    "Snapshot []",
+                    "Trade []",
+                    "Snapshot [103.0]",
+                    "Snapshot []",
+                    "Snapshot [105.0]",
+                    "Snapshot []",
                 ]
             );
             let files = segment_files(&events.join("BTCUSDCP"));
@@ -1445,8 +1458,15 @@ mod tests {
                     })
                     .collect()
             };
-            let gap = received("BTCUSDCP").into_iter().find(|(empty, _)| *empty).unwrap().1;
-            let after = received("ETHUSDCP").iter().filter(|(_, at)| *at > gap).count();
+            let gap = received("BTCUSDCP")
+                .into_iter()
+                .find(|(empty, _)| *empty)
+                .unwrap()
+                .1;
+            let after = received("ETHUSDCP")
+                .iter()
+                .filter(|(_, at)| *at > gap)
+                .count();
             assert!(after >= 3, "{after} ETH changes after BTC's first gap");
 
             let name = "EXTENDED.BTCUSDCP";
@@ -1477,7 +1497,10 @@ mod tests {
             ]
         };
         let without = |name: &str| -> Script {
-            healthy().into_iter().filter(|(stream, _)| *stream != name).collect()
+            healthy()
+                .into_iter()
+                .filter(|(stream, _)| *stream != name)
+                .collect()
         };
         let mut only_pinged = without("orderbooks/BTC-USD");
         only_pinged.push(("orderbooks/BTC-USD", ping()));
@@ -1493,7 +1516,10 @@ mod tests {
                 let app = test_app(root, ws_url);
                 let error = run_until_done(&runtime, || app.run()).expect_err("gave up");
                 let error = format!("{error:#}");
-                assert!(error.contains("gave up after 1 reconnects in a row"), "{case}: {error}");
+                assert!(
+                    error.contains("gave up after 1 reconnects in a row"),
+                    "{case}: {error}"
+                );
                 let btc = opened[0].load(std::sync::atomic::Ordering::SeqCst);
                 assert_eq!(btc, 3 * sessions, "{case}");
             });
@@ -1540,27 +1566,34 @@ mod tests {
         use crate::recorder_websocket::RECONNECT_TIMEOUT;
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let ws_url = runtime.block_on(silent_venue());
-        crate::test_env::with_recorder_env::<serde_json::Value>("extended_turn", &[], &[], |root| {
-            let mut app = test_app(root, ws_url);
-            let connecting = app.markets[0].connecting.clone();
-            let wait = RECONNECT_TIMEOUT + Duration::from_millis(500);
-            let turns = connecting.clone().try_acquire_many_owned(MARKETS_CONNECTING as u32);
-            let others = turns.unwrap();
-            let started = Instant::now();
-            let streams = runtime.block_on(async {
-                tokio::spawn(async move {
-                    tokio::time::sleep(wait).await;
-                    drop(others);
+        crate::test_env::with_recorder_env::<serde_json::Value>(
+            "extended_turn",
+            &[],
+            &[],
+            |root| {
+                let mut app = test_app(root, ws_url);
+                let connecting = app.markets[0].connecting.clone();
+                let wait = RECONNECT_TIMEOUT + Duration::from_millis(500);
+                let turns = connecting
+                    .clone()
+                    .try_acquire_many_owned(MARKETS_CONNECTING as u32);
+                let others = turns.unwrap();
+                let started = Instant::now();
+                let streams = runtime.block_on(async {
+                    tokio::spawn(async move {
+                        tokio::time::sleep(wait).await;
+                        drop(others);
+                    });
+                    let state = &mut ();
+                    let reconnect = app.markets[0].connect_in_turn(state, Some(Duration::ZERO));
+                    timeout(wait * 3, reconnect).await.expect("gets a turn")
                 });
-                let state = &mut ();
-                let reconnect = app.markets[0].connect_in_turn(state, Some(Duration::ZERO));
-                timeout(wait * 3, reconnect).await.expect("gets a turn")
-            });
-            assert_eq!(streams.unwrap().len(), 3);
-            assert!(started.elapsed() >= wait, "connected out of turn");
-            assert_eq!(connecting.available_permits(), MARKETS_CONNECTING);
-            app.close_writers().unwrap();
-        });
+                assert_eq!(streams.unwrap().len(), 3);
+                assert!(started.elapsed() >= wait, "connected out of turn");
+                assert_eq!(connecting.available_permits(), MARKETS_CONNECTING);
+                app.close_writers().unwrap();
+            },
+        );
     }
 
     /// Extended resends recent trades on subscribe. A new connection keeps all
@@ -1592,15 +1625,20 @@ mod tests {
                     serde_json::json!({"ts": now / 1_000_000, "seq": 1, "data": rows}).to_string()
                 };
                 let first = backlog(&[(2, -1_000), (1, -5_000)]);
-                market.handle_text_message(StreamKind::Trades, &first, now).unwrap();
+                market
+                    .handle_text_message(StreamKind::Trades, &first, now)
+                    .unwrap();
                 runtime.block_on(market.connect()).unwrap();
                 let resent = backlog(&[(4, 59_000), (3, 10_000), (2, -1_000), (1, -5_000)]);
-                market.handle_text_message(StreamKind::Trades, &resent, now + 1).unwrap();
+                market
+                    .handle_text_message(StreamKind::Trades, &resent, now + 1)
+                    .unwrap();
                 app.flush_live().unwrap();
                 app.close_writers().unwrap();
 
                 let events = root.join("extended/perp/events/BTCUSDCP");
-                let rows = crate::test_env::archived_rows(&crate::test_env::segment_files(&events)[0]);
+                let rows =
+                    crate::test_env::archived_rows(&crate::test_env::segment_files(&events)[0]);
                 let ids: Vec<_> = rows
                     .iter()
                     .map(|row| row["payload"]["tradeId"].as_str().unwrap())
@@ -1632,7 +1670,8 @@ mod tests {
                     serde_json::json!({"ts": first_ms + 2, "seq": seq, "data": rows}).to_string()
                 };
                 let mut handle = |text: String, received_ns| {
-                    app.markets[0].handle_text_message(StreamKind::Trades, &text, received_ns)
+                    app.markets[0]
+                        .handle_text_message(StreamKind::Trades, &text, received_ns)
                         .unwrap()
                 };
                 handle(trades(2, &[(1, 0), (2, 1)]), received_ns);

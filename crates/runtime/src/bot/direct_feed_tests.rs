@@ -122,7 +122,9 @@ fn direct_message(read: LiveRead) -> (String, u64) {
     let LiveRead::DirectMessage(message) = read else {
         panic!("not a direct message: {read:?}");
     };
-    let envelope = parse_market_data_envelope(&message.payload).unwrap().unwrap();
+    let envelope = parse_market_data_envelope(&message.payload)
+        .unwrap()
+        .unwrap();
     (message.subject, envelope.meta.publisher_sequence.unwrap())
 }
 
@@ -154,7 +156,10 @@ fn direct_feeds_leave_the_nats_subscriptions() {
 
     // `--subject` then names only what still comes through NATS.
     let configured = ["md.kuru2.*.default".to_owned()];
-    assert_eq!(live_subjects(&config, &configured).unwrap().nats, configured);
+    assert_eq!(
+        live_subjects(&config, &configured).unwrap().nats,
+        configured
+    );
 }
 
 #[test]
@@ -287,7 +292,9 @@ fn a_busy_source_does_not_starve_the_others() {
         busy.publish_level(OKX, 99.0, 1.0);
     }
     quiet.publish_level(BINANCE, 99.0, 1.0);
-    server.write_all(b"MSG md.x.y.default 1 2\r\nhi\r\n").unwrap();
+    server
+        .write_all(b"MSG md.x.y.default 1 2\r\nhi\r\n")
+        .unwrap();
     std::thread::sleep(Duration::from_millis(50));
     assert!(feed.has_pending_data().unwrap());
 
@@ -324,7 +331,10 @@ fn a_message_ends_the_wait() {
         });
         let start = Instant::now();
         let read = loop {
-            match feed.next_message(Duration::from_secs(20), busy_poll).unwrap() {
+            match feed
+                .next_message(Duration::from_secs(20), busy_poll)
+                .unwrap()
+            {
                 LiveRead::VenueWoke => {
                     live_wake::installed().unwrap().take();
                 }

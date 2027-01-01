@@ -65,7 +65,10 @@ pub(crate) fn validate_extended_venue(
     errors: &mut Vec<ValidationError>,
 ) {
     match venue.instrument.as_ref() {
-        None => errors.push(ValidationError::new("venue.instrument", "missing string field")),
+        None => errors.push(ValidationError::new(
+            "venue.instrument",
+            "missing string field",
+        )),
         Some(instrument) if !instrument.as_str().starts_with("EXTENDED.") => {
             errors.push(ValidationError::new(
                 "venue.instrument",
@@ -75,7 +78,10 @@ pub(crate) fn validate_extended_venue(
         Some(_) => {}
     }
     match venue.tick_size {
-        None => errors.push(ValidationError::new("venue.tick_size", "missing numeric field")),
+        None => errors.push(ValidationError::new(
+            "venue.tick_size",
+            "missing numeric field",
+        )),
         Some(v) if !v.is_finite() || v <= 0.0 => {
             errors.push(ValidationError::new("venue.tick_size", "must be positive"));
         }
@@ -93,10 +99,7 @@ pub(crate) fn validate_extended_venue(
     }
     if let Some(lev) = venue.leverage {
         if lev == 0 {
-            errors.push(ValidationError::new(
-                "venue.leverage",
-                "must be at least 1",
-            ));
+            errors.push(ValidationError::new("venue.leverage", "must be at least 1"));
         } else if let Some(instrument) = venue.instrument.as_ref()
             && let Some((_, symbol)) = instrument.as_str().split_once('.')
             && !monte_core::is_perp_symbol(symbol)
@@ -108,7 +111,10 @@ pub(crate) fn validate_extended_venue(
             ));
         }
     }
-    if venue.max_requests_per_minute.is_some_and(|limit| limit < 100) {
+    if venue
+        .max_requests_per_minute
+        .is_some_and(|limit| limit < 100)
+    {
         errors.push(ValidationError::new(
             "venue.max_requests_per_minute",
             "must be at least 100, to leave room for cancels and dead-man switch refreshes",

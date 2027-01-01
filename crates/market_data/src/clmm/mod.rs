@@ -49,11 +49,7 @@ pub(crate) enum Fees {
 impl Fees {
     /// What selling `currency0` (zero for one) and buying it (one for zero)
     /// pay, given the pool's protocol fee and optional dynamic swap fee.
-    pub(crate) fn swap_fees(
-        &self,
-        protocol_fee: u32,
-        dynamic_fee_pips: Option<u32>,
-    ) -> (u32, u32) {
+    pub(crate) fn swap_fees(&self, protocol_fee: u32, dynamic_fee_pips: Option<u32>) -> (u32, u32) {
         match *self {
             Self::Univ4 { lp_fee } => (
                 monte_venues::univ4::zero_for_one_fee(protocol_fee, lp_fee),

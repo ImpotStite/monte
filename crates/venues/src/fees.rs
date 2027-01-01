@@ -11,8 +11,8 @@
 
 use crate::{
     aster, atlas, based, binance, bitget, bybit, cdc, coinbase, crystal, extended, gate,
-    hellotrade, hyperliquid, kraken, kucoin, kuru, kuru2, lighter, okx, phoenix, polymarket, qfex, travix,
-    univ3, univ4,
+    hellotrade, hyperliquid, kraken, kucoin, kuru, kuru2, lighter, okx, phoenix, polymarket, qfex,
+    travix, univ3, univ4,
 };
 use monte_execution::FeeBps;
 

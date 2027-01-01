@@ -118,11 +118,13 @@ fn a_close_frame_on_one_category_ends_the_recorder() {
         &["BTC-USDT", "BTC-USDT-SWAP"],
         &socket.url,
         None,
-        |_| crate::test_env::assert_recorder_stops(
-            &runtime,
-            run_from_env,
-            "websocket closed by the venue",
-        ),
+        |_| {
+            crate::test_env::assert_recorder_stops(
+                &runtime,
+                run_from_env,
+                "websocket closed by the venue",
+            )
+        },
     );
 }
 
@@ -422,16 +424,17 @@ fn read_archived_book_rows(path: &std::path::Path) -> Vec<ArchivedBookRow> {
                         _ => None,
                     })
                     .unwrap();
-                let source_sequence = fields
-                    .iter()
-                    .find(|(n, _)| n == "sourceSequence")
-                    .and_then(|(_, v)| match v {
-                        apache_avro::types::Value::Union(_, inner) => match inner.as_ref() {
-                            apache_avro::types::Value::Long(n) => Some(*n),
+                let source_sequence =
+                    fields
+                        .iter()
+                        .find(|(n, _)| n == "sourceSequence")
+                        .and_then(|(_, v)| match v {
+                            apache_avro::types::Value::Union(_, inner) => match inner.as_ref() {
+                                apache_avro::types::Value::Long(n) => Some(*n),
+                                _ => None,
+                            },
                             _ => None,
-                        },
-                        _ => None,
-                    });
+                        });
                 let payload_fields = fields
                     .iter()
                     .find(|(n, _)| n == "payload")
@@ -479,10 +482,10 @@ fn read_archived_book_rows(path: &std::path::Path) -> Vec<ArchivedBookRow> {
 /// lets the test script replies (login acks, book/bbo frames, resubscribe acks).
 async fn interactive_okx_socket(
     handler: impl FnOnce(
-            tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
-        + Send
-        + 'static,
+        tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+    + Send
+    + 'static,
 ) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -500,13 +503,13 @@ async fn interactive_okx_socket(
 /// and their subscribe frames to `handler`.
 async fn interactive_okx_split_socket(
     handler: impl FnOnce(
-            tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
-            JsonValue,
-            tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
-            JsonValue,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
-        + Send
-        + 'static,
+        tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+        JsonValue,
+        tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+        JsonValue,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+    + Send
+    + 'static,
 ) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -538,7 +541,9 @@ async fn interactive_okx_split_socket(
 /// Wait until the recorder has handled every frame sent on `ws` so far. It
 /// handles a lane's frames in order, so its pong follows them.
 async fn until_read(ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) {
-    ws.send(Message::Ping(b"read".to_vec().into())).await.unwrap();
+    ws.send(Message::Ping(b"read".to_vec().into()))
+        .await
+        .unwrap();
     loop {
         match ws.next().await.expect("the recorder is connected").unwrap() {
             Message::Pong(payload) if payload == b"read".as_slice() => return,
@@ -1300,7 +1305,10 @@ fn vip_channels_require_non_empty_credentials_in_config() {
             Some("spot"),
             &[("OKX_BOOK_CHANNEL", Some(channel))],
             |_| {
-                let err = runtime.block_on(Config::from_env()).err().expect("missing creds");
+                let err = runtime
+                    .block_on(Config::from_env())
+                    .err()
+                    .expect("missing creds");
                 assert!(
                     format!("{err:#}")
                         .contains("requires OKX_API_KEY, OKX_API_SECRET, and OKX_API_PASSPHRASE"),
@@ -1323,7 +1331,10 @@ fn vip_channels_require_non_empty_credentials_in_config() {
             ("OKX_API_PASSPHRASE", Some("pass")),
         ],
         |_| {
-            let err = runtime.block_on(Config::from_env()).err().expect("blank key");
+            let err = runtime
+                .block_on(Config::from_env())
+                .err()
+                .expect("blank key");
             assert!(
                 format!("{err:#}").contains("missing OKX_API_KEY"),
                 "{err:#}"
@@ -1389,7 +1400,9 @@ fn vip_channel_logs_in_before_subscribing_and_skips_bbo_tbt() {
                     }]
                 }),
             ] {
-                ws.send(Message::Text(msg.to_string().into())).await.unwrap();
+                ws.send(Message::Text(msg.to_string().into()))
+                    .await
+                    .unwrap();
             }
             ws.send(Message::Close(None)).await.unwrap();
             while ws.next().await.is_some() {}
@@ -1497,7 +1510,11 @@ fn vip_login_refusal_and_premature_close_abort_before_subscribing() {
                 let err = run_until_done(&runtime, run_from_env).expect_err("login aborted");
                 assert!(format!("{err:#}").contains(expected_err), "{err:#}");
                 let frames = frames.lock().unwrap();
-                assert_eq!(frames.len(), 1, "must not send subscribe after login failure");
+                assert_eq!(
+                    frames.len(),
+                    1,
+                    "must not send subscribe after login failure"
+                );
                 assert_eq!(frames[0]["op"], "login");
             },
         );
@@ -1574,7 +1591,9 @@ fn vip_incremental_channel_sequence_gap_unseeds_and_resubscribes() {
                     }]
                 }),
             ] {
-                ws.send(Message::Text(msg.to_string().into())).await.unwrap();
+                ws.send(Message::Text(msg.to_string().into()))
+                    .await
+                    .unwrap();
             }
 
             let unsub = recv_client_json(&mut ws).await;
@@ -1840,10 +1859,7 @@ fn hot_reload_subscribes_new_market_on_both_fast_and_deep_lanes() {
             let mut app = apps.pop().unwrap();
 
             // Add DOGE-USDT to recorded instruments and hot-reload.
-            crate::test_env::write_recorded_instruments(
-                root,
-                &entries(&["BTC-USDT", "DOGE-USDT"]),
-            );
+            crate::test_env::write_recorded_instruments(root, &entries(&["BTC-USDT", "DOGE-USDT"]));
             let updated = runtime.block_on(Config::from_env()).unwrap();
             let mut fast_sink = VecSink::default();
             let mut deep_sink = VecSink::default();
@@ -1881,7 +1897,7 @@ fn losing_either_lane_reconnects_both_in_process() {
     use crate::recorder_websocket::RECONNECT_LIMIT_ENV;
     use crate::test_env::{
         Hangup, LaneSession, assert_both_lanes_make_health, assert_live_replay_equivalence,
-        capturing_nats, captured_envelopes, frames, parity_signals, reconnect_books,
+        captured_envelopes, capturing_nats, frames, parity_signals, reconnect_books,
         reconnecting_lanes,
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -1908,11 +1924,18 @@ fn losing_either_lane_reconnects_both_in_process() {
             }]
         })
     };
-    let with = |url: &str, vars: &[(&str, Option<&str>)], body: &mut dyn FnMut(&std::path::Path)| {
-        with_okx_vars(&runtime, "okx_reconnect", &["BTC-USDT"], url, Some("spot"), vars, |root| {
-            body(root)
-        });
-    };
+    let with =
+        |url: &str, vars: &[(&str, Option<&str>)], body: &mut dyn FnMut(&std::path::Path)| {
+            with_okx_vars(
+                &runtime,
+                "okx_reconnect",
+                &["BTC-USDT"],
+                url,
+                Some("spot"),
+                vars,
+                |root| body(root),
+            );
+        };
     let sessions = vec![
         LaneSession {
             deep: frames([deep(10, true)]),
@@ -1939,24 +1962,35 @@ fn losing_either_lane_reconnects_both_in_process() {
         let before_ns = now_timestamp_ns().unwrap() - 60_000_000_000;
         let error = run_until_done(&runtime, run_from_env).expect_err("gave up");
         let after_ns = now_timestamp_ns().unwrap() + 60_000_000_000;
-        assert_eq!(error.to_string(), "gave up after 3 reconnects in a row", "{error:#}");
-        assert_eq!(socket.connections.load(Ordering::SeqCst), 4, "two lanes, twice");
+        assert_eq!(
+            error.to_string(),
+            "gave up after 3 reconnects in a row",
+            "{error:#}"
+        );
+        assert_eq!(
+            socket.connections.load(Ordering::SeqCst),
+            4,
+            "two lanes, twice"
+        );
 
         let rows = reconnect_books(&root.join("market_data/okx/spot/events/BTC-USDT"));
         assert_eq!(
             rows,
             [
-                "Snapshot [110.0]", "L2Update []", "Snapshot []",
-                "Snapshot [120.0]", "L2Update []", "Snapshot []",
+                "Snapshot [110.0]",
+                "L2Update []",
+                "Snapshot []",
+                "Snapshot [120.0]",
+                "L2Update []",
+                "Snapshot []",
             ]
         );
         let instrument = monte_core::InstrumentId::from("OKX.BTCUSDT");
         let live = captured_envelopes(&payloads, instrument.as_str(), rows.len());
-        let replay =
-            crate::replay::HistoricalMarketDataReader::new(Some(root.join("market_data")))
-                .unwrap()
-                .load_packets(&instrument, before_ns as u64, after_ns as u64)
-                .unwrap();
+        let replay = crate::replay::HistoricalMarketDataReader::new(Some(root.join("market_data")))
+            .unwrap()
+            .load_packets(&instrument, before_ns as u64, after_ns as u64)
+            .unwrap();
         let signals = parity_signals(instrument.as_str());
         assert_live_replay_equivalence(instrument, live, replay, &signals);
     });
@@ -1965,7 +1999,9 @@ fn losing_either_lane_reconnects_both_in_process() {
     assert_both_lanes_make_health(&runtime, r#""books""#, healthy, |url| {
         let vars = [(RECONNECT_LIMIT_ENV, Some("1"))];
         let mut ended = None;
-        with(url, &vars, &mut |_| ended = Some(run_until_done(&runtime, run_from_env)));
+        with(url, &vars, &mut |_| {
+            ended = Some(run_until_done(&runtime, run_from_env))
+        });
         ended.unwrap()
     });
 }
@@ -1987,8 +2023,14 @@ fn only_a_hangup_during_login_is_a_lost_connection() {
         let socket = runtime.block_on(scripted_socket(1, reply));
         let error = runtime.block_on(async {
             let (mut ws, _) = connect_websocket(&socket.url).await.unwrap();
-            authenticate_websocket(&mut ws, &credentials, "OKX").await.unwrap_err()
+            authenticate_websocket(&mut ws, &credentials, "OKX")
+                .await
+                .unwrap_err()
         });
-        assert_eq!(error.chain().any(|cause| cause.is::<ConnectionLost>()), lost, "{error:#}");
+        assert_eq!(
+            error.chain().any(|cause| cause.is::<ConnectionLost>()),
+            lost,
+            "{error:#}"
+        );
     }
 }

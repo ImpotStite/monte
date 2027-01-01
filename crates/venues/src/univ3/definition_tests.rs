@@ -186,7 +186,10 @@ fn an_inverted_pool_orients_with_named_base_first() {
     let weth_def = resolve(MONAD_CHAIN_ID, MONAD_FACTORY, MON_USDC_POOL, &usdc_weth).unwrap();
     assert!(weth_def.inverted);
     assert_eq!(weth_def.instrument, "UNIV3.143.WETHUSDC_500");
-    assert_eq!((weth_def.base.as_str(), weth_def.quote.as_str()), ("WETH", "USDC"));
+    assert_eq!(
+        (weth_def.base.as_str(), weth_def.quote.as_str()),
+        ("WETH", "USDC")
+    );
     assert_eq!(
         (weth_def.base_token.as_str(), weth_def.quote_token.as_str()),
         (USDC, "0xee8c0e9f1bffb4eb878d8f15f368a02a35481242")
@@ -218,7 +221,10 @@ fn an_inverted_pool_orients_with_named_base_first() {
     let meme_def = resolve(MONAD_CHAIN_ID, MONAD_FACTORY, MON_USDC_POOL, &wmon_meme).unwrap();
     assert!(meme_def.inverted);
     assert_eq!(meme_def.instrument, "UNIV3.143.MEMEMON_3000");
-    assert_eq!((meme_def.base.as_str(), meme_def.quote.as_str()), ("MEME", "MON"));
+    assert_eq!(
+        (meme_def.base.as_str(), meme_def.quote.as_str()),
+        ("MEME", "MON")
+    );
     assert_eq!(
         (meme_def.base_token.as_str(), meme_def.quote_token.as_str()),
         (WMON, "0x9999999999999999999999999999999999999999")
@@ -315,7 +321,9 @@ fn order_entry_resolves_straight_inverted_and_custom_factory_pools() {
     )
     .unwrap_err();
     assert!(
-        error.to_string().contains("resolves to UNIV3.143.WETHUSDC_3000"),
+        error
+            .to_string()
+            .contains("resolves to UNIV3.143.WETHUSDC_3000"),
         "{error}"
     );
     server.join().unwrap();

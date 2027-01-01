@@ -23,12 +23,12 @@
 //!   update id it holds.
 
 use super::book_sync::{BookSync, DepthDiff, DepthSequencing, DiffOutcome};
-use crate::binance::depth_snapshot::{SnapshotRequest, SnapshotResult};
 use super::{
     BinanceCategory, BinanceEvent, BinancePayload, BookStream, CategoryApp, VENUE, WsDepth,
     levels_from_ws,
 };
 use crate::background_avro_writer::WriterQueue;
+use crate::binance::depth_snapshot::{SnapshotRequest, SnapshotResult};
 use crate::level_events::{Level, LevelChange};
 use crate::recorder_common::{next_image_ns, now_timestamp_ns, timestamp_ms_to_ns};
 use anyhow::Result;
@@ -207,7 +207,10 @@ impl CategoryApp {
         if final_update_id <= expected_pu {
             return Ok(());
         }
-        if data.previous_final_update_id.is_none_or(|pu| pu > expected_pu) {
+        if data
+            .previous_final_update_id
+            .is_none_or(|pu| pu > expected_pu)
+        {
             diff_book.fast_depth.broken = true;
             if let Some(gaps) = diff_book.fast_gap_log.record(received_timestamp_ns) {
                 eprintln!(
@@ -387,7 +390,11 @@ impl CategoryApp {
             ))?;
         }
         self.flush_live()?;
-        Ok(self.markets.values().map(|market| market.writer.rotation_queue()).collect())
+        Ok(self
+            .markets
+            .values()
+            .map(|market| market.writer.rotation_queue())
+            .collect())
     }
 
     /// Retry depth-snapshot fetches whose backoff has elapsed.
