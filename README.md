@@ -101,8 +101,8 @@ See [System Overview](docs/architecture/overview.md) for the full packet lifecyc
 
 ### Prerequisites
 
-- **Rust:** `1.95+` (see [Cargo.toml](Cargo.toml))
-- **Python:** `3.10+` (`3.12` recommended for research notebooks)
+- **Python:** `3.10+` (`3.12` recommended for research notebooks; macOS's own `python3` is 3.9)
+- **Rust:** `1.95+` (see [Cargo.toml](Cargo.toml)). The local quickstart can use [release binaries](docs/quickstart.md#release-binaries-or-your-own-build) instead on Apple silicon Macs and recent x86-64 Linux
 - **Node.js:** optional, for [Data Dashboard](data-dashboard/README.md) and [LiveViewer UI tests](crates/live_viewer/tests)
 
 ### 1. Run the 5-Minute Local Quickstart (No Server, DB, or API Keys)
@@ -134,8 +134,8 @@ python -m pip install pandas numpy scipy matplotlib jupyter
 Run the Rust workspace tests and Python replay/simulation fixture tests:
 
 ```sh
-cargo test --workspace
-PYTHONPATH=src python3 -m unittest discover -s tests
+scripts/test_rust.sh
+scripts/test_python.sh
 ```
 
 > **Tip:** For research runs over large real datasets, set `MONTE_CARGO_PROFILE=release` so the Python wrappers build and run release binaries (5–7× faster, identical output). Leave it unset for test runs.

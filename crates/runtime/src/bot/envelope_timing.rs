@@ -71,7 +71,7 @@ impl EnvelopeTimings {
 
     /// Count one envelope's delivery: from the recorder's publish at
     /// `published_ns` to the loop reading it at `received_ns`. That is the
-    /// NATS hop plus however long the loop took to wake or to finish the
+    /// NATS or shared-memory hop plus however long the loop took to wake or to finish the
     /// envelope before. Wall clocks, so it holds only on the recorder's host.
     pub(super) fn record_delivery(&mut self, published_ns: Option<u64>, received_ns: u64) {
         if let Some(published_ns) = published_ns {
@@ -81,13 +81,13 @@ impl EnvelopeTimings {
     }
 
     /// The window's delivery fields for the status line, then start a new
-    /// window.
-    pub(super) fn take_delivery_fields(&mut self) -> String {
+    /// window. `path` starts each field's name.
+    pub(super) fn take_delivery_fields(&mut self, path: &str) -> String {
         let fields = if self.count == 0 {
-            "delivery_timed=0".to_owned()
+            format!("{path}_timed=0")
         } else {
             format!(
-                "delivery_timed={} delivery_p50_us={} delivery_p90_us={} delivery_p99_us={} delivery_max_us={}",
+                "{path}_timed={} {path}_p50_us={} {path}_p90_us={} {path}_p99_us={} {path}_max_us={}",
                 self.count,
                 micros(self.quantile_ns(0.50)),
                 micros(self.quantile_ns(0.90)),
@@ -189,9 +189,11 @@ pub(super) enum BusyCause {
     Timeout,
     /// The wait ended for a venue thread's news, with no message.
     Venue,
+    /// A direct connection came, went, or lost messages.
+    DirectConnection,
 }
 
-/// One stretch of the live loop between NATS reads: from a read returning,
+/// One stretch of the live loop between reads: from a read returning,
 /// with a message or on a timeout, until the loop starts the next read.
 /// Nothing is read meanwhile, so a message that arrives waits all of it.
 #[derive(Default)]
@@ -236,6 +238,7 @@ impl BusyStretch {
             BusyCause::BadEnvelope => "bad_envelope",
             BusyCause::Timeout => "timeout",
             BusyCause::Venue => "venue",
+            BusyCause::DirectConnection => "direct_connection",
         };
         if clock {
             timings.record(elapsed, &format!("{cause}+clock"));
@@ -352,9 +355,9 @@ mod tests {
         // A publish stamped after the read, from clock skew, counts as zero.
         deliveries.record_delivery(Some(2_000_000), 1_000_000);
 
-        let fields = deliveries.take_delivery_fields();
+        let fields = deliveries.take_delivery_fields("delivery");
         assert!(fields.starts_with("delivery_timed=2 "), "{fields}");
         assert!(fields.ends_with(" delivery_max_us=130"), "{fields}");
-        assert_eq!(deliveries.take_delivery_fields(), "delivery_timed=0");
+        assert_eq!(deliveries.take_delivery_fields("delivery"), "delivery_timed=0");
     }
 }

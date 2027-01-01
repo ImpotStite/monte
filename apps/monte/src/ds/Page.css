@@ -1,0 +1,72 @@
+.ds-page-header { display: flex; align-items: flex-end; gap: var(--space-4); flex-wrap: wrap; margin-bottom: calc(var(--space-6) - var(--space-3)); }
+
+/*
+ * Sticky, folding as the page scrolls (useFold in Page.tsx): the header
+ * slides up until only its last band shows, the title shrinks into that band,
+ * the subtitle fades, and a hairline and a soft shade appear under it, all
+ * in step with the scroll through --fold (0 open, 1 folded).
+ */
+.ds-page-header {
+  --fold: 0;
+  position: sticky;
+  top: calc(-1 * var(--fold-lift, 0px));
+  z-index: var(--z-sticky);
+  background: var(--color-bg);
+  /* Reaches the page's edges, so nothing scrolls past beside it. */
+  margin-inline: calc(-1 * var(--page-inline, 0px));
+  padding-inline: var(--page-inline, 0px);
+  /* Room above and below, so what the band holds (the round buttons
+     included) sits inside it when it sticks; the margins give it back. */
+  --header-pad: var(--space-3);
+  padding-block: var(--header-pad);
+  margin-top: calc(-1 * var(--header-pad));
+  box-shadow: 0 12px 24px -20px color-mix(in srgb, #000 calc(var(--fold) * 60%), transparent);
+}
+/* The hairline runs the content's width, not the sheet's. */
+.ds-page-header::after {
+  content: "";
+  position: absolute;
+  left: var(--page-inline, 0px);
+  right: var(--page-inline, 0px);
+  bottom: 0;
+  height: 1px;
+  background: var(--color-divider);
+  opacity: var(--fold);
+  pointer-events: none;
+}
+.ds-page-header__title {
+  transform-origin: left top;
+  transform: translateY(calc(var(--fold) * var(--fold-shift, 0px))) scale(calc(1 - var(--fold) * 0.3));
+  will-change: transform;
+}
+.ds-page-header__eyebrow, .ds-page-header__subtitle {
+  opacity: calc(1 - var(--fold) * 1.8);
+  transform: translateY(calc(var(--fold) * -6px));
+}
+/* Folded, what cannot be seen cannot be reached either. */
+.ds-page-header.is-folded .ds-page-header__eyebrow, .ds-page-header.is-folded:not(.ds-page-header--compact) .ds-page-header__subtitle { visibility: hidden; }
+/* Compact headers do not fold: they stick, and take the hairline. */
+.ds-page-header.ds-page-header--compact .ds-page-header__title, .ds-page-header.ds-page-header--compact .ds-page-header__subtitle { transform: none; opacity: 1; visibility: visible; }
+.ds-page-header__titles { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.ds-page-header__eyebrow { display: flex; align-items: center; gap: var(--space-2); color: var(--color-text-muted); font-size: var(--text-md); }
+@media (hover: hover) { .ds-page-header__eyebrow a:hover { color: var(--color-text); } }
+.ds-page-header__title { display: flex; align-items: center; gap: var(--space-3); font-size: var(--text-2xl); font-weight: var(--weight-semibold); letter-spacing: var(--tracking-figure); line-height: var(--leading-tight); }
+.ds-page-header__subtitle { display: flex; align-items: center; gap: var(--space-2) var(--space-3); flex-wrap: wrap; color: var(--color-text-muted); font-size: var(--text-base); }
+.ds-page-header__actions { margin-left: auto; display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.ds-section-label { margin: 0; color: var(--color-text-subtle); font-size: var(--text-xs); font-weight: var(--weight-regular); letter-spacing: var(--tracking-caps); }
+.ds-stack { display: flex; flex-direction: column; gap: var(--stack-gap, var(--space-4)); min-width: 0; }
+.ds-page-header__titles { flex: 1 1 280px; }
+.ds-page-header__title { min-width: 0; overflow-wrap: anywhere; }
+@container main (max-width: 640px) {
+  .ds-page-header { gap: var(--space-3); margin-bottom: var(--space-1); }
+  .ds-page-header__titles { flex-basis: 100%; }
+  .ds-page-header__title { font-size: var(--text-xl); }
+  .ds-page-header__subtitle { font-size: var(--text-md); gap: var(--space-1) var(--space-3); }
+  .ds-page-header__actions { margin-left: 0; }
+}
+
+/* Compact: title and subtitle on one line, a step smaller. */
+.ds-page-header--compact { align-items: center; margin-bottom: var(--space-1); }
+.ds-page-header--compact .ds-page-header__titles { flex-direction: row; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-5); }
+.ds-page-header--compact .ds-page-header__title { font-size: var(--text-xl); letter-spacing: -0.015em; }
+.ds-page-header--compact .ds-page-header__subtitle { font-size: var(--text-md); }

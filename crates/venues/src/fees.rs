@@ -43,6 +43,12 @@ pub fn default_fee_bps(instrument: &str) -> Option<FeeBps> {
         // baseTakerFeePpm), 2026-12-28. Its equity, commodity and index markets
         // charge 0 / 2.25 bps: give those in the simulation spec.
         crate::arcus::VENUE => bps(1.5, 4.5),
+        // BULK Growth Mode base tier (docs.bulk.trade/bulk-exchange/fees and
+        // GET /api/v1/feeState, 2026-12-26): 0 bps maker everywhere; 3.5 bps
+        // taker on crypto perps (stocks, ETFs, indices, and commodities pay
+        // 1.5 bps taker — specify in simulation spec). Volume-based maker
+        // rebates are omitted from defaults.
+        crate::bulk::VENUE => bps(0.0, 3.5),
         // docs.based.trade/concepts/fees (U0 base tier, 2026-12): 1.5 bps maker / 4.5 bps taker
         // on perpetuals (matches GET /fapi/v1/commissionRate). Spot is not yet live on Based API.
         based::VENUE if perp => bps(1.5, 4.5),
@@ -181,8 +187,8 @@ fn clmm_pool_fees(symbol: &str) -> Option<FeeBps> {
 
 /// Tier 0 (hyperliquid.gitbook.io/hyperliquid-docs/trading/fees), 2026-11.
 /// A builder dex's perps (`XYZ.TSLAUSDCP`) pay twice the main dex's at the
-/// standard fee scale; one in growth mode pays a tenth of that, which this
-/// cannot tell, so give its fees in the simulation spec.
+/// standard fee scale. This cannot tell a market's own scale or growth mode;
+/// a simulation reads them from the recording (`hyperliquid_builder_fees`).
 /// HIP-4 outcome markets (`OUTCOME.<ID>_<SIDE>`) follow the spot tier (4/7 bps
 /// at VIP 0) on closing/settling legs (0 bps on opening/minting; deployer
 /// markets with `deployerFeeScale: "1.0"` pay 2x), so give custom fees in the
@@ -190,10 +196,34 @@ fn clmm_pool_fees(symbol: &str) -> Option<FeeBps> {
 fn hyperliquid_fees(symbol: &str, perp: bool) -> Option<FeeBps> {
     let builder_dex = symbol.contains('.');
     match (perp, builder_dex) {
-        (true, true) => bps(3.0, 9.0),
-        (true, false) => bps(1.5, 4.5),
+        (true, true) => hyperliquid_builder_fees(1.0, false),
+        (true, false) => HYPERLIQUID_PERP_FEE_BPS,
         (false, _) => bps(4.0, 7.0),
     }
+}
+
+const HYPERLIQUID_PERP_FEE_BPS: Option<FeeBps> = bps(1.5, 4.5);
+
+/// Tier 0 fees of a Hyperliquid builder dex's perp: the main dex's, times the
+/// scale its deployer set, over 10 in growth mode
+/// (hyperliquid.gitbook.io/hyperliquid-docs/trading/fees), 2026-12. `None` for
+/// a scale no deployer can set.
+pub fn hyperliquid_builder_fees(deployer_fee_scale: f64, growth_mode: bool) -> Option<FeeBps> {
+    if !(0.0..=10.0).contains(&deployer_fee_scale) {
+        return None;
+    }
+    let scale = if deployer_fee_scale < 1.0 {
+        1.0 + deployer_fee_scale
+    } else {
+        2.0 * deployer_fee_scale
+    };
+    let divisor = if growth_mode { 10.0 } else { 1.0 };
+    let main_dex = HYPERLIQUID_PERP_FEE_BPS?;
+    FeeBps::new(
+        main_dex.maker_bps() * scale / divisor,
+        main_dex.taker_bps() * scale / divisor,
+    )
+    .ok()
 }
 
 #[cfg(test)]
@@ -202,6 +232,22 @@ mod tests {
 
     fn fees(instrument: &str) -> Option<(f64, f64)> {
         default_fee_bps(instrument).map(|fees| (fees.maker_bps(), fees.taker_bps()))
+    }
+
+    #[test]
+    fn builder_dex_fees_follow_the_deployer_s_scale_and_growth_mode() {
+        let fees = |scale, growth_mode| {
+            hyperliquid_builder_fees(scale, growth_mode)
+                .map(|fees| (fees.maker_bps(), fees.taker_bps()))
+        };
+        assert_eq!(fees(1.0, false), Some((3.0, 9.0)));
+        assert_eq!(fees(1.0, true), Some((0.3, 0.9)));
+        assert_eq!(fees(0.0, false), Some((1.5, 4.5)));
+        assert_eq!(fees(0.5, false), Some((2.25, 6.75)));
+        assert_eq!(fees(10.0, false), Some((30.0, 90.0)));
+        for scale in [-0.1, 10.1, f64::NAN] {
+            assert_eq!(fees(scale, false), None);
+        }
     }
 
     /// Spot and perps on one venue pay different fees, told apart by
@@ -219,6 +265,7 @@ mod tests {
             ("BITGET.BTCUSDT", (10.0, 10.0)),
             ("BITGET.BTCUSDTP", (2.0, 6.0)),
             ("BULLET.BTCUSDCP", (0.0, 0.0)),
+            ("BULK.BTCUSDCP", (0.0, 3.5)),
             ("BYBIT.BTCUSDT", (10.0, 10.0)),
             ("CDC.BTCUSD", (25.0, 50.0)),
             ("CDC.BTCUSDP", (2.0, 4.0)),

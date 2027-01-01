@@ -73,13 +73,14 @@ the control repo, `deploy/hosts/<host>/`; see
 
 | Process | What it does | Runs as | Build |
 | --- | --- | --- | --- |
-| Recorders (`monte-recorder-<name>.service`) | One per venue, per category for Binance, Bybit, Gate, KuCoin, and OKX: record segments and publish the live stream | systemd service | `target/release/<venue>_recorder` |
+| Recorders (`monte-recorder-<name>.service`) | One per venue, per category for Binance, Bybit, Gate, KuCoin, and OKX: record segments and publish the live stream | systemd service | `target/release/recorder <venue>` |
 | NATS server | Carries the live stream on `127.0.0.1:4222` | systemd service | Ubuntu's `nats-server` package |
 | Strategy processes (`monte_bot`) | One per strategy, reading the live stream and sending orders | systemd service per strategy; see [Running Live Strategies](live-strategies.md) | `target/release/monte_bot` |
 | LiveViewer (`monte-live-viewer.service`) | Live ladders, strategy status, operator controls | systemd service | `target/release/live_viewer` |
 | Spool ingestion (`monte-spool-ingest.timer`) | Registers finalized segments in the segment index | timer | Python |
 | Upload and manifest export (`monte-catalog-upload.timer`, `monte-manifest-export.timer`) | Copy segments to the colo's trees in object storage | timers | Python and rclone |
 | Segment compactor (`monte-segment-compactor`) | Recompresses segments off the recorders' threads, when `segment_compaction.enabled` | systemd service | `target/release/segment_compactor` |
+| Direct waker (`monte-direct-waker`) | Wakes strategies that read recorders directly, when [`direct_waker`](recorder-setup/README.md#direct-waker) is set | systemd service | `target/release/direct_waker` |
 | Hourly market stats (`monte-hourly-market-stats.timer`) | Hourly statistics for the Data Dashboard, when `market_stats_job.enabled` | timer | Python and `target/release/signal_sampling` |
 
 - Every unit runs as the service user `monte` from `/srv/monte`.

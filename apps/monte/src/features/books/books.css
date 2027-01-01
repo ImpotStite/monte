@@ -1,0 +1,366 @@
+.ladder-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: var(--space-4);
+  align-items: start;
+}
+
+/* ---- Card ---- */
+.ladder-card {
+  container: ladder / inline-size;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+  border: 1px solid var(--color-border);
+  overflow: hidden;
+}
+.ladder-card__head { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4) var(--space-3) var(--space-3) var(--space-4); }
+/* On the strategy's page the chart beside it names the market: one line, as its card header. */
+.ladder-card__bare { display: flex; align-items: center; gap: var(--space-2); min-height: 56px; padding: var(--space-2) var(--space-3) var(--space-2) var(--space-5); }
+.ladder-card__bare h2 { font-size: var(--text-lg); font-weight: var(--weight-semibold); letter-spacing: -0.01em; }
+.ladder-card__bare .ladder-card__end { align-self: center; margin: 0; }
+/* Logo, then pair over venue, then the buttons hugging the top right corner. */
+.ladder-card__title { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.ladder-card__logo { flex: none; display: inline-flex; }
+.ladder-card__names { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; line-height: 1.25; }
+/* As tall as its tag even without one, so books side by side start at one height. */
+.ladder-card__pair { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: 22px; font-size: var(--text-base); font-weight: var(--weight-semibold); }
+/* The pair gives way last, and then with an ellipsis, never onto a second line. */
+.ladder-card__pair-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ladder-card__kind { flex: none; }
+.ladder-card__venue { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-subtle); font-size: var(--text-sm); }
+.ladder-card--reference .ladder-card__pair-text { color: var(--color-text-muted); }
+.ladder-card__end { flex: none; align-self: flex-start; display: flex; align-items: center; gap: 0; margin: -4px 0 0 auto; }
+/* Header buttons stay quiet until the card is pointed at or reached by keyboard. */
+.ladder-card__end .ds-button { opacity: 0.45; transition: opacity var(--duration-fast) var(--ease-out); }
+.ladder-card:hover .ladder-card__end .ds-button,
+.ladder-card:focus-within .ladder-card__end .ds-button,
+.ladder-card__end .ds-button[aria-pressed="true"] { opacity: 1; }
+@media (hover: none) { .ladder-card__end .ds-button { opacity: 1; } }
+
+/* One line: the market's figures on the left, ours on the right; what does not fit scrolls sideways. */
+.ladder-card__facts { display: flex; align-items: center; gap: var(--space-3); min-width: 0; height: 24px; color: var(--color-text-subtle); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ladder-card__fact { flex: none; }
+.ladder-card__fact--mid { color: var(--color-text); font-size: var(--text-base); font-weight: var(--weight-medium); }
+.ladder-card__ours { flex: 1 1 0; min-width: 0; gap: var(--space-1); margin-left: var(--space-2); }
+/* Pushed right by a margin, not by flex-end: what overflows an end-aligned row cannot be scrolled to. */
+.ladder-card__ours > :first-child { margin-left: auto; }
+.fv-offset { color: var(--color-text-muted); font-style: normal; margin-left: var(--space-1); }
+
+/* ---- Ladder ---- */
+.ladder {
+  --ladder-row: 24px;
+  --ladder-cols: minmax(0, 1.25fr) minmax(0, 1.1fr) minmax(0, 0.9fr) minmax(0, 0.75fr);
+  --ladder-pad: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.ladder--invalid { opacity: 0.55; }
+
+.ladder__head, .ladder__row, .ladder__spread {
+  display: grid;
+  grid-template-columns: var(--ladder-cols);
+  align-items: center;
+  column-gap: var(--space-2);
+  padding: 0 var(--ladder-pad);
+}
+/* No column for our orders on a reference book. */
+.ladder--no-own { --ladder-cols: minmax(0, 1.25fr) minmax(0, 0.95fr) minmax(0, 0.8fr); }
+.ladder--no-own .ladder__own { display: none; }
+.ladder--no-own .ladder__spread-label { grid-row: 1; grid-column: 1; }
+.ladder--no-own .ladder__mid { grid-row: 1; grid-column: 1 / span 2; }
+.ladder__head {
+  height: 28px;
+  color: var(--color-text-subtle);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+ 
+  letter-spacing: var(--tracking-caps);
+  border-top: 1px solid var(--color-divider);
+}
+.ladder__row { position: relative; height: var(--ladder-row); white-space: nowrap; }
+.ladder__row > :not(.ladder__bar) { position: relative; overflow: hidden; text-overflow: ellipsis; }
+.ladder__own { text-align: left; }
+.ladder__price, .ladder__size, .ladder__trade { text-align: right; }
+
+/* Depth bars fill from the right edge; scaling (not resizing) keeps updates smooth. */
+.ladder__bar {
+  position: absolute;
+  inset: 1px 0;
+  transform-origin: right center;
+  transform: scaleX(var(--depth, 0));
+  border-radius: var(--radius-2xs) 0 0 var(--radius-2xs);
+  pointer-events: none;
+}
+.ladder--motion .ladder__bar { transition: transform 320ms var(--ease-out); }
+/* Depth is a neutral tint: a faint orange over a dark surface reads as brown.
+   The side is carried by the price colour, legible as text, and by the spread
+   row between them. Colour comes back where it means something: a wall. */
+.ladder__bar { background: color-mix(in oklab, var(--color-text) 6%, transparent); }
+.ladder__size { color: var(--color-text-muted); }
+.ladder__row--ask .ladder__price { color: var(--color-ask); }
+.ladder__row--bid .ladder__price { color: var(--color-bid); }
+.ladder__row--mine .ladder__price { font-weight: var(--weight-semibold); }
+/* The mark is the order's side, not the row's: a price the market has crossed holds our order on the other side. */
+.ladder__row--mine { box-shadow: inset 2px 0 0 var(--own-side, currentColor); }
+.ladder__row--mine:has(.own--buy) { --own-side: var(--color-bid); }
+.ladder__row--mine:has(.own--sell) { --own-side: var(--color-ask); }
+.ladder__row--mine:has(.own--buy):has(.own--sell) { --own-side: currentColor; }
+.ladder__row--ask.ladder__row--mine { color: var(--color-ask); }
+.ladder__row--bid.ladder__row--mine { color: var(--color-bid); }
+.ladder__row--mine .ladder__size { color: var(--color-text); }
+
+.ladder__qty { display: inline-block; padding: 0 3px; margin-right: -3px; border-radius: var(--radius-2xs); }
+.ladder--motion .ladder__qty--up { animation: ladder-flash-up 700ms var(--ease-out); }
+.ladder--motion .ladder__qty--down { animation: ladder-flash-down 700ms var(--ease-out); }
+@keyframes ladder-flash-up { from { background: var(--color-ok-soft); color: var(--color-pos); } }
+@keyframes ladder-flash-down { from { background: var(--color-critical-soft); color: var(--color-neg); } }
+
+.trade { opacity: calc(0.3 + 0.7 * var(--fade, 1)); font-weight: var(--weight-medium); }
+.trade--buy { color: var(--color-bid); }
+.trade--sell { color: var(--color-ask); }
+.trade__glyph { margin-right: 1px; font-size: 0.85em; }
+
+/* The spread: the anchor between the sides, raised above the card. */
+.ladder__spread {
+  height: 34px;
+  margin: var(--space-1) var(--space-2);
+  padding: 0 calc(var(--ladder-pad) - var(--space-2));
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  font-size: var(--text-sm);
+}
+/* May run into the price column, which the mid leaves empty on its left: never cut. */
+.ladder__spread-label { color: var(--color-text-muted); white-space: nowrap; overflow: visible; }
+.ladder__spread-label b { color: var(--color-text); font-weight: var(--weight-medium); margin-left: var(--space-1); }
+.ladder__mid {
+  grid-column: 2 / span 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text);
+  transition: color var(--duration-base);
+}
+.ladder__mid.pos { color: var(--color-pos); }
+.ladder__mid.neg { color: var(--color-neg); }
+.ladder__spread--waiting { display: flex; justify-content: center; gap: var(--space-2); color: var(--color-text-muted); }
+
+.ladder__own { display: flex; align-items: center; gap: var(--space-0-5); min-width: 0; }
+.own { display: inline-flex; flex: none; align-items: center; gap: 3px; height: min(18px, calc(var(--ladder-row) - 2px)); padding: 0 5px; border-radius: var(--radius-xs); font-size: var(--text-xs); font-weight: var(--weight-medium); white-space: nowrap; }
+.own--buy { background: var(--color-bid-soft); color: var(--color-bid); }
+.own--sell { background: var(--color-ask-soft); color: var(--color-ask); }
+/* Sent, not yet acknowledged: outlined, not filled. */
+.own--submitted { background: transparent; box-shadow: inset 0 0 0 1px currentColor; opacity: 0.8; }
+.own--canceling { opacity: 0.65; }
+.own__cancel {
+  display: inline-grid; place-items: center;
+  width: 11px; height: 11px; border-radius: var(--radius-2xs);
+  box-shadow: inset 0 0 0 1px currentColor;
+  font-size: 8px; font-weight: var(--weight-semibold); line-height: 1;
+}
+.own--done { background: var(--color-ok-soft); color: var(--color-ok); opacity: var(--fade, 1); }
+.own__filled { color: var(--color-ok); }
+.own--more { background: var(--color-surface-active); color: var(--color-text-muted); }
+
+/* Narrow cards drop what matters least rather than squeezing or overlapping the rest. */
+@container ladder (max-width: 420px) {
+  .ladder-card__fact--extra { display: none; }
+}
+
+/* Narrow cards drop the trades column instead of squeezing every number. */
+@container ladder (max-width: 330px) {
+  .ladder { --ladder-cols: minmax(0, 1.1fr) minmax(0, 1.15fr) minmax(0, 0.95fr); --ladder-pad: var(--space-3); }
+  .ladder__trade { display: none; }
+  .ladder__mid { grid-column: 2 / span 2; }
+  .ladder-card__head { padding: var(--space-3); }
+}
+@container ladder (min-width: 460px) {
+  .ladder { font-size: var(--text-md); }
+}
+
+/* ---- Strategy books ---- */
+
+/* ---- Picker, chart button, zoom ---- */
+.ladder-card__picker { display: contents; }
+.ladder-card__note {
+  padding: var(--space-1) var(--space-4);
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+  font-size: var(--text-xs);
+  border-top: 1px solid var(--color-divider);
+}
+.ladder-card__note--critical { background: var(--color-critical-soft); color: var(--color-critical); }
+.ladder-card__tools { display: flex; justify-content: flex-end; align-items: center; min-height: 28px; padding: 0 var(--space-3); border-top: 1px solid var(--color-divider); }
+.ladder-card__zoom { display: inline-flex; align-items: center; gap: var(--space-0-5); }
+.ladder-card__zoom-label {
+  min-width: 52px; height: 22px; padding: 0 var(--space-2);
+  border: 0; border-radius: var(--radius-xs);
+  background: transparent; color: var(--color-text-muted);
+  font: inherit; font-size: var(--text-xs); font-variant-numeric: tabular-nums; cursor: pointer;
+}
+@media (hover: hover) { .ladder-card__zoom-label:hover { background: var(--color-surface-active); color: var(--color-text); } }
+.ladder-card__zoom-label.is-auto { color: var(--color-text-subtle); }
+
+/* ---- Chart beside the price grid ---- */
+.ladder-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 360px);
+  border-top: 1px solid var(--color-divider);
+}
+.ladder-split > .ladder { border-left: 1px solid var(--color-divider); }
+.ladder-split > .ladder .ladder__head { border-top: 0; }
+@container ladder (max-width: 620px) {
+  .ladder-split { grid-template-columns: minmax(0, 1fr); }
+  .ladder-split > .market-canvas--aligned { display: none; }
+  .ladder-split > .ladder { border-left: 0; }
+}
+.market-canvas { position: relative; min-width: 0; overflow: hidden; }
+.market-canvas canvas { position: absolute; inset: 0; display: block; }
+.market-canvas--tile { height: 220px; }
+.market-canvas__tip {
+  position: absolute;
+  top: 30px;
+  z-index: 2;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-popover);
+  color: var(--color-text);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.market-canvas__tip > :first-child { color: var(--color-text-muted); }
+
+/* ---- Price grid ---- */
+.ladder--grid .ladder__head { box-sizing: border-box; }
+.ladder--dense { font-size: var(--text-xs); }
+/* Prices never go under the smallest type step; the densest rows hold it. */
+.ladder--denser, .ladder--densest { font-size: var(--text-xs); }
+.ladder--denser .own, .ladder--densest .own { padding: 0 3px; font-size: 9px; }
+/* Too small for a letter: the boxed C keeps its box, its tip says what it is. */
+.ladder--densest .own__cancel { width: 7px; height: 7px; font-size: 0; }
+.ladder--grid .ladder__row--empty .ladder__price { opacity: 0.55; }
+.ladder--grid .ladder__row--spread .ladder__price { color: var(--color-text-subtle); }
+.ladder--grid .ladder__row--spread { background: var(--color-surface-raised); }
+.ladder--grid .ladder__row--beyond .ladder__price { opacity: 0.35; }
+.ladder__unknown { color: var(--color-text-subtle); }
+/* A crossed book: prices on both sides, edged in red; a bid sharing an ask's price shows beside it. */
+.ladder--grid .ladder__row--crossed { box-shadow: inset 2px 0 0 var(--color-critical); }
+.ladder__qty--crossed { margin-left: var(--space-1); color: var(--color-bid); font-weight: var(--weight-medium); }
+.ladder--grid .ladder__row--touch .ladder__price { font-weight: var(--weight-semibold); }
+.ladder--grid .ladder__row--split { box-shadow: inset 0 1px 0 var(--color-border-strong); }
+.ladder--grid .ladder__row--mine.ladder__row--split { box-shadow: inset 0 1px 0 var(--color-border-strong), inset 2px 0 0 var(--own-side, currentColor); }
+.ladder__row--wall .ladder__size { font-weight: var(--weight-semibold); color: var(--color-text); }
+.ladder__row--ask.ladder__row--wall .ladder__bar { background: color-mix(in srgb, var(--color-ask) 28%, transparent); }
+.ladder__row--bid.ladder__row--wall .ladder__bar { background: color-mix(in srgb, var(--color-bid) 28%, transparent); }
+.ladder__row--folded {
+  height: max(var(--ladder-row), 22px);
+  border-top: 1px solid var(--color-border-strong);
+  border-bottom: 1px solid var(--color-border-strong);
+}
+.ladder__fold { grid-column: 2 / span 2; text-align: center; color: var(--color-text-muted); font-size: var(--text-xs); }
+.ladder--waiting { display: flex; align-items: center; justify-content: center; gap: var(--space-2); color: var(--color-text-muted); }
+
+/* An open chart needs the width: the card takes the whole row. */
+/* It goes to the top: a full row cannot share one, and left in place it
+   would drop below the cards before it. The others close up under it. */
+.ladder-grid > .ladder-card--expanded,
+.ladder-grid > .ds-slot:has(> .ladder-card--expanded),
+.ladder-grid > .markets__slot--wide { grid-column: 1 / -1; order: -1; }
+
+/* ---- Our orders under a traded book opened wide ---- */
+.book-orders { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-4) var(--space-4) var(--space-3); border-top: 1px solid var(--color-divider); }
+.book-orders__title { display: flex; align-items: baseline; gap: var(--space-2); font-size: var(--text-md); font-weight: var(--weight-semibold); }
+
+/* The book's role is a quiet word, not a bordered pill: the card's content leads. */
+
+/* ---- Click trading ---- */
+/* Armed: every price is a button; the grid says so with a hairline in the alert colour. */
+.ladder--trading { position: relative; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-critical) 35%, transparent); }
+.ladder__row--tradable { cursor: pointer; }
+.ladder__row--tradable:focus-visible { outline: 2px solid var(--color-focus, var(--color-accent)); outline-offset: -2px; }
+@media (hover: hover) {
+  .ladder__row--tradable:hover { background: var(--color-surface-hover); }
+  /* The hover says which side a click trades, inside the spread too. */
+  .ladder__row--tradable[data-trade="buy"]:hover { box-shadow: inset 2px 0 0 var(--color-bid); }
+  .ladder__row--tradable[data-trade="sell"]:hover { box-shadow: inset 2px 0 0 var(--color-ask); }
+  .ladder__row--tradable[data-trade="buy"]:hover .ladder__price { color: var(--color-bid); }
+  .ladder__row--tradable[data-trade="sell"]:hover .ladder__price { color: var(--color-ask); }
+}
+.ladder__row--ticket { background: var(--color-surface-active); }
+
+/* A manual order: ours by hand, solid in its side's colour so it never reads
+   as one of the strategy's own (soft fill) or a submitted one (outline). */
+.own--manual { gap: 2px; border: 0; font: inherit; font-size: var(--text-xs); font-weight: var(--weight-semibold); cursor: pointer; }
+.own--manual.own--buy { background: var(--color-bid); color: var(--color-surface); }
+.own--manual.own--sell { background: var(--color-ask); color: var(--color-surface); }
+.own--manual:disabled { cursor: default; }
+.own--manual.own--canceling { opacity: 0.55; }
+@media (hover: hover) { .own--manual:not(:disabled):hover { filter: brightness(1.12); } }
+.own--manual:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+
+.ladder-card__trade { order: -1; margin-right: auto; display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.ladder-card__trade-note { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; font-size: var(--text-xs); color: var(--color-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ladder-card__trade-note > svg { flex: none; color: var(--color-critical); }
+.ladder-card__trade-note--blocked > svg { color: var(--color-text-subtle); }
+.ladder-card__trade-note--warning { color: var(--color-warning); }
+.ladder-card__trade-note--warning > svg { color: var(--color-warning); }
+.ladder-card__trade-cancel { flex: none; height: 22px; padding: 0 var(--space-2); border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--color-text); font: inherit; font-size: var(--text-xs); font-weight: var(--weight-medium); cursor: pointer; }
+.ladder-card__trade-cancel:disabled { color: var(--color-text-subtle); cursor: default; }
+@media (hover: hover) { .ladder-card__trade-cancel:not(:disabled):hover { background: var(--color-surface-active); } }
+.ladder-card__trade-cancel:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+
+/* The ticket: beside the price it was opened on, over the chart. */
+.ticket {
+  position: absolute;
+  right: calc(100% + var(--space-2));
+  z-index: 5;
+  width: 264px;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised, var(--color-surface));
+  box-shadow: var(--shadow-popover, 0 8px 28px rgba(0, 0, 0, 0.28)), 0 0 0 1px var(--color-border);
+  font-size: var(--text-sm);
+  animation: ticket-in var(--duration-base) var(--ease-out);
+}
+@keyframes ticket-in { from { opacity: 0; transform: translateX(6px); } }
+@media (prefers-reduced-motion: reduce) { .ticket { animation: none; } }
+@container ladder (max-width: 620px) { .ticket { right: auto; left: var(--space-2); } }
+.ticket form { display: grid; gap: var(--space-3); min-width: 0; }
+.ticket__head { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.ticket__into { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-muted); font-size: var(--text-xs); }
+.ticket__fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+.ticket__fields .ds-field { min-width: 0; font-size: var(--text-xs); gap: var(--space-1); }
+.ticket__fields input { width: 100%; min-width: 0; height: var(--control-height-sm); padding: 0 var(--space-2-5); font-size: var(--text-sm); }
+.ticket__check { display: flex; align-items: center; gap: var(--space-2); color: var(--color-text); }
+.ticket__muted { color: var(--color-text-muted); }
+.ticket__facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); margin: 0; }
+.ticket__facts div { display: grid; gap: 2px; }
+.ticket__facts dt { font-size: var(--text-xs); color: var(--color-text-muted); }
+.ticket__facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+.ticket__note { margin: 0; font-size: var(--text-xs); color: var(--color-text-muted); }
+.ticket__note--warning { color: var(--color-warning); }
+.ticket__note--critical { color: var(--color-critical); }
+.ticket__note p { margin: 0; }
+.ticket__link { margin-top: var(--space-1); padding: 0; border: 0; background: none; color: var(--color-text); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.ticket__link:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+/* Paying up through the mid: worth a look before sending. */
+.ticket__aggressive { color: var(--color-warning); }
+.ticket__actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+.ticket__send--buy { background: var(--color-bid); border-color: var(--color-bid); }
+.ticket__send--sell { background: var(--color-ask); border-color: var(--color-ask); }
+
+.book-orders__manual { margin-left: var(--space-2); padding: 1px 5px; border-radius: var(--radius-xs); background: var(--color-surface-active); color: var(--color-text); font-size: var(--text-xs); font-weight: var(--weight-medium); }

@@ -29,6 +29,9 @@ Related docs:
 - [Build And Smoke Test](#build-and-smoke-test)
 - [Recording Contract](#recording-contract)
 - [Busy Polling And CPU Pinning](#busy-polling-and-cpu-pinning)
+- [Direct Socket](#direct-socket)
+  - [Direct Ring Size](#direct-ring-size)
+  - [Direct Waker](#direct-waker)
 - [Supervision Checklist](#supervision-checklist)
 - [Replay Readiness](#replay-readiness)
 
@@ -36,7 +39,7 @@ Related docs:
 
 | Venues | Missed data |
 | --- | --- |
-| Arcus, ATLAS, Based, Binance, Bitget, Bybit, CDC, Coinbase, EdgeX, Extended, Gate, HelloTrade, Hyperliquid, Kraken, KuCoin, Lighter, OKX, PENDLELOB, Polymarket, QFEX, Travix, Upbit *(live-only)* | Any downtime leaves a permanent gap unless an independent recording covers it. Treat every restart as a data-gap event. |
+| Arcus, ATLAS, Based, Binance, Bitget, BULK, Bullet, Bybit, CDC, Coinbase, EdgeX, Extended, Gate, HelloTrade, Hyperliquid, Kraken, KuCoin, Lighter, OKX, PENDLELOB, Polymarket, QFEX, Travix, Upbit *(live-only)* | Any downtime leaves a permanent gap unless an independent recording covers it. Treat every restart as a data-gap event. |
 | Aftermath Perps, Crystal, KURU2, PENDLE, SLIPSTREAM, UNIV3, UNIV4 *(on-chain)* | Backfillable from chain RPC (blocks on EVM; checkpoints on Sui for Aftermath Perps); see [market data spec](../../reference/market-data-spec/README.md). |
 | Databento | Backfillable from Databento's historical API. |
 | Pyth Pro | Backfillable from Pyth Pro's REST history (`price/range`). |
@@ -75,24 +78,39 @@ disables). The others read it only at startup.
 
 ### Reconnects
 
-Arcus, Binance, Bitget, Bullet, Gate, Gum, Hyperliquid, and KuCoin recover a lost connection
-(closed, reset, or silent past the recorder's limit) in process:
+Arcus, Binance, Bitget, BULK, Bullet, Bybit, Coinbase, EdgeX, Gate, Gum,
+Hyperliquid, KuCoin, Lighter, OKX, and Ondo recover a lost connection (closed,
+reset, or silent past the recorder's limit) in process:
 
 - **No stale book:** each market gets an empty book record at the loss; only
   the new connection's own snapshots (on Binance diff depth, a new REST
   snapshot) seed it again. It subscribes every market, hot-added ones included.
+- **Two connections, one book:** Bybit and OKX read shallow and deep channels
+  over separate connections and merge them. Losing either one replaces both.
+  The pair counts as healthy (below) only if each connection still carried
+  market data 30 s after it opened.
+- **Separate trades:** Coinbase's trade connection reconnects on its own, with
+  no limit, and keeps recording while the book connection is replaced. The
+  rules here apply to its book connection.
 - **Whole segments:** a reconnect keeps the current 15-minute segment open.
   Rotation and writer error checks continue during backoff and connection attempts.
 - **Backoff:** 250 ms, 500 ms, 1 s, 2 s, 5 s, then 10 s between reconnects in a
   row, starting over after a connection that carried market data (books, book
   changes, tops of book or trades) for 30 s; pings, acknowledgements and empty
-  batches do not count.
+  batches do not count. After Arcus's message rate limit, or a Lighter or
+  Extended handshake refused with `429`, the wait is 60 s.
 - **Giving up:** after `WS_RECONNECT_LIMIT` reconnects in a row, on any other
   error, on a handshake refused with a 4xx other than `408` or `429`, or when
   the first connection fails, the recorder exits as before. A shutdown signal
   or `RUN_SECONDS` stops it at once, mid-connect or mid-backoff included.
   Even the final loss clears the books when reconnects are enabled.
   `WS_RECONNECT_LIMIT=0` preserves the original exit without a book marker.
+- **Per market:** Extended also reconnects in process, separately for each
+  market. It reads a market's full book, best prices, and trades over three
+  connections, and losing any one replaces those three. They count as healthy
+  only if, 30 s after opening, the full book still carried market data and the
+  other two still received something, if only a ping: a quiet market can go that
+  long without a trade. If any one market gives up, the recorder exits.
 
 ### Compression level
 
@@ -137,6 +155,7 @@ without a restart; see [Config refresh](#config-refresh).
 | [Based (Atlas)](../../venues/market-data/based.md) | `based_recorder` | `category`, `symbol` | Yes |
 | [Binance](../../venues/market-data/binance.md) | `binance_recorder` | `category`, `symbol` | Yes |
 | [Bitget](../../venues/market-data/bitget.md) | `bitget_recorder` | `category`, `symbol` | Yes |
+| [BULK](../../venues/market-data/bulk.md) | `bulk_recorder` | `symbol` | Yes |
 | [Bullet](../../venues/market-data/bullet.md) | `bullet_recorder` | `symbol` | Yes |
 | [Bybit](../../venues/market-data/bybit.md) | `bybit_recorder` | `category`, `symbol` | Yes |
 | [Coinbase](../../venues/market-data/coinbase.md) | `coinbase_recorder` | `product_id` | Yes |
@@ -187,7 +206,7 @@ MARKET_DATA_SEGMENT_SPOOL=none \
 MARKET_DATA_RECORDED_INSTRUMENTS=/tmp/smoke-instruments.json \
 AVRO_CODEC=null \
 RUN_SECONDS=60 \
-cargo run -q -p monte-market-data-recorder --bin hyperliquid_recorder
+cargo run -q -p monte-market-data-recorder --bin recorder -- hyperliquid
 ```
 
 Confirm segments were written and cleanly finalized:
@@ -222,8 +241,9 @@ HelloTrade uses its own writer and currently requires the
   `<venue>/<category>` exclusively (`usdm` / `linear` / `perp` / `swap` —
   perpetual-futures categories — or Databento's namespace dir), so
   subscriptions run side by side.
-- **Fail-fast disconnects:** exits with an error when the venue closes the
-  websocket so systemd restarts it.
+- **Disconnects:** some recorders [reconnect in process](#reconnects). The
+  others exit with an error when the venue closes the websocket, so systemd
+  restarts them.
 - **Async writers:** rows and rotations queue on bounded writer threads before
   live publishing, keeping the network thread unblocked; write/rotation errors
   stop the recorder, and clean exits flush queued rows.
@@ -259,6 +279,150 @@ for systemd slice setup and core selection).
 - **Verification:** each recorder logs `feed thread busy polling` and
   `feed thread pinned to cpu N` at startup; an invalid or disallowed CPU fails
   startup.
+
+## Direct Socket
+
+Off by default. It takes a setting on the recorder, below, and one on each
+strategy that should read it:
+[Reading a Recorder Directly](../live-strategies.md#reading-a-recorder-directly).
+
+A recorder's messages normally reach a strategy through the NATS server, a
+separate process that adds a hop and copies each message to every subscriber.
+A recorder can also put them in shared memory, which other processes on the
+host read in place. The recorder writes each message once, however many
+strategies read it.
+
+Turn it on for one recorder in `production-services.json` (other keys omitted):
+
+```json
+{"name": "binance-perp", "direct_socket": true}
+```
+
+The recorder then listens at `/run/monte-md-<name>/md.sock`, here
+`/run/monte-md-binance-perp/md.sock`. A strategy connects there to subscribe,
+and the recorder uses the connection to wake it when there is something to
+read. To run a recorder by hand, set `MARKET_DATA_DIRECT_SOCKET` to a path
+instead.
+
+- **NATS is unchanged:** it still carries every message, for LiveViewer and
+  every strategy that reads it. Direct readers get theirs first.
+- **Access:** only the user the recorder runs as (`monte`) can open the socket
+  and the shared memory. There are no passwords, so NATS permissions don't
+  apply. If you choose the path yourself, use a directory only the recorder's
+  user can write to, not `/tmp`: anyone who can put a socket there first can
+  send a strategy false prices.
+- **Subscribing:** a reader names each subject it wants, such as
+  `md.binance.btcusdtp.default`. Wildcards are refused.
+- **Memory:** each subject someone reads takes 16 MiB under `/run`, however
+  many read it, until its last reader leaves. Set
+  [`direct_ring_mib`](#direct-ring-size) to change it. `/run` is in memory, and other
+  services on the host need it too. So a subscription is refused if its ring
+  would leave less than a quarter of `/run` free, or less than 1 GiB on a host
+  where a quarter is more than that. Names aren't checked: a misspelled subject
+  takes as much, and never delivers anything.
+- **A slow reader** never holds up recording, NATS, or other readers. Once it is
+  a whole buffer (16 MiB by default) behind on a subject, it is told that it
+  lost messages. A strategy then cancels its orders and shuts down.
+- **A recorder restart** disconnects its readers. A strategy cancels its open
+  orders, reconnects by itself, and quotes again once it has a new book.
+- **Upgrades:** the recorder and its readers must come from builds with the
+  same protocol version. A mismatch is refused when the reader connects.
+- **Verification:** the recorder logs `serving direct market data at <path>` at
+  startup, and `direct reader "<name>" reads <subject>` for each
+  subscription. If it can't open the socket, it logs `direct market data
+  disabled` with the reason, and keeps recording and publishing to NATS.
+
+### Direct Ring Size
+
+A host whose strategies read many markets can run out of room in `/run`. At
+16 MiB each, 300 subjects need 4.7 GiB; at 4 MiB, 1.2 GiB. To change the size
+for one recorder, add `direct_ring_mib`:
+
+```json
+{"name": "binance-perp", "direct_socket": true, "direct_ring_mib": 4}
+```
+
+A busy instrument fills its buffer much faster than a quiet one. Give it a
+larger one with `direct_ring_mib_overrides`, and the rest keep the recorder's
+size:
+
+```json
+{
+  "name": "binance-perp",
+  "direct_socket": true,
+  "direct_ring_mib": 4,
+  "direct_ring_mib_overrides": {"BINANCE.BTCUSDTP": 16, "BINANCE.ETHUSDTP": 16}
+}
+```
+
+- **Names:** the overrides use the instrument IDs a strategy config does. A
+  deploy refuses another venue's. A misspelled one has no effect, so check the
+  size the recorder logs for each subscription: `direct reader "<name>" reads
+  md.binance.btcusdtp.default from a 16 MiB ring`.
+- **Values:** a whole number of MiB from 4 to 256, from the recorder's next
+  restart. Strategies need no change: they
+  read the size from the buffer itself.
+- **The cost of a smaller one:** a strategy that stalls loses messages sooner,
+  and then cancels its orders and shuts down. A message over half the
+  buffer never reaches direct readers. The recorder logs it as `too long for
+  direct readers`, so check that log after lowering it. Whole-book messages are
+  the largest: up to about 1 MB on most venues, but about 2 MB for Coinbase's
+  BTC book, which barely fits at 4 MiB. Use at least 8 MiB for
+  that book.
+- **By hand:** set `MARKET_DATA_DIRECT_RING_MIB` for a recorder run without a
+  unit, and `MARKET_DATA_DIRECT_RING_MIB_OVERRIDES` to a list such as
+  `BINANCE.BTCUSDTP=16,BINANCE.ETHUSDTP=16`. An invalid value turns its direct socket off, with the reason logged;
+  recording and NATS continue.
+
+### Direct Waker
+
+A strategy sleeps until there is something to read, and waking it takes most of
+the time a direct message spends on its way. By default the recorder's feed
+thread wakes a second thread, which wakes the strategy: two wakeups in a row,
+and a system call on the feed thread for every message.
+
+The direct waker is one process per host, `monte-direct-waker`, that does the
+waking for every recorder with a `direct_socket`. It never sleeps: it keeps
+checking whether anything new is in shared memory, and wakes the strategies that
+subscribed to it. That leaves one wakeup, and none of the work on the recorder,
+however many strategies read it. It takes a whole CPU core, one for the host
+rather than one per strategy.
+
+Give it an [isolated core](../host-tuning.md#cpu-isolation) at the top level of
+`production-services.json` (other keys omitted):
+
+```json
+{
+  "cpu_isolation": {"cpu_count": 8, "isolated_cpus": [7]},
+  "direct_waker": {"cpu": 7}
+}
+```
+
+- **Before turning it on**, deploy a Monte version that has the direct waker and
+  restart every strategy that reads a recorder directly. An older strategy can
+  miss that its recorder was killed while the waker hangs, and leave its orders
+  resting until the waker is restarted.
+- **Strategies need no config change**, and don't know whether there is a waker.
+  Deploying this restarts the recorders, as any deploy does.
+- **If it stops or hangs**, each recorder wakes its own readers again, within
+  about a quarter of a second, and tries the waker again every second. Nothing
+  is lost, and strategies stay connected. systemd restarts a waker that stops
+  after a second, and one that hangs after about five. A strategy still notices
+  if its recorder is killed while the waker hangs, because it also watches the
+  recorder's process. That needs Linux 5.3 or newer. A strategy that can't watch
+  it doesn't read from that recorder, with or without a waker. It logs
+  `can't watch the process of the recorder` and keeps trying.
+- **Many strategies on one feed** are woken one after another, a few
+  microseconds each, so the last waits for those before it.
+- **With `--busy-poll`**, a strategy never sleeps, so the waker doesn't make
+  its messages arrive sooner. It still saves the recorder's work.
+- **Verification:** each recorder logs `direct readers' waker found at
+  /run/monte-direct-waker/waker.sock`, or `no waker at <path>` with the reason.
+  Compare `direct_delivery_p50_us` in a strategy's status line before and after.
+- **To turn it off,** remove `direct_waker` and deploy, which stops the process.
+- **By hand:** run `direct_waker` with `MARKET_DATA_DIRECT_WAKER` set to a socket
+  path, and set the same variable on each recorder. `DIRECT_WAKER_CPU` picks its
+  core.
 
 ## Supervision Checklist
 

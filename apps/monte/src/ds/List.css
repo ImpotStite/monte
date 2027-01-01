@@ -1,0 +1,32 @@
+.ds-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.ds-list--bordered { border: 1px solid var(--color-divider); border-radius: var(--radius-md); overflow: hidden; }
+
+.ds-list-item { display: flex; align-items: flex-start; gap: var(--space-4); padding: var(--space-4); }
+.ds-list-item + .ds-list-item { border-top: 1px solid var(--color-divider); }
+.ds-list-item__tile {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--color-text) 7%, transparent);
+  color: var(--color-text-muted);
+}
+.ds-list-item__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-0-5); }
+.ds-list-item__title { display: flex; align-items: center; gap: var(--space-2); min-width: 0; font-size: var(--text-base); font-weight: var(--weight-medium); }
+.ds-list-item__detail { display: flex; align-items: center; gap: var(--space-1-5); flex-wrap: wrap; min-width: 0; font-size: var(--text-md); color: var(--color-text-subtle); line-height: var(--leading-normal); }
+.ds-list-item--md .ds-list-item__detail { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-list-item__meta { display: flex; align-items: center; gap: var(--space-1-5); min-width: 0; font-size: var(--text-md); color: var(--color-text-muted); white-space: nowrap; }
+.ds-list-item__action { flex: none; align-self: center; display: flex; align-items: center; }
+
+/* Large: a setting, its control on the right of what it does. */
+.ds-list-item--lg { align-items: center; min-height: 92px; padding: var(--space-5) var(--space-6); }
+.ds-list-item--lg .ds-list-item__body { gap: var(--space-1-5); max-width: 640px; }
+.ds-list-item--lg .ds-list-item__title { font-weight: var(--weight-semibold); }
+.ds-list-item--lg .ds-list-item__action { margin-left: auto; padding-left: var(--space-6); }
+@container main (max-width: 600px) {
+  .ds-list-item--lg { flex-direction: column; align-items: flex-start; gap: var(--space-3); min-height: 0; }
+  .ds-list-item--lg .ds-list-item__tile { display: none; }
+  .ds-list-item--lg .ds-list-item__action { margin-left: 0; padding-left: 0; }
+}

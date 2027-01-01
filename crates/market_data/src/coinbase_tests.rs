@@ -822,6 +822,192 @@ fn exchange_websocket_reconnects_in_place_without_restarting_l2() {
     );
 }
 
+/// Losing the book connection replaces it in process: the archive and the live
+/// stream both get an empty book, and the segment stays whole. Meanwhile the
+/// Exchange connection is still read, and replaced if lost too: its trades are
+/// published before the book is back, and leave the feed invalid.
+#[test]
+fn a_lost_book_connection_reconnects_in_process_and_keeps_the_trades() {
+    use crate::recorder_websocket::RECONNECT_LIMIT_ENV;
+    use crate::test_env::{
+        assert_live_replay_equivalence, captured_envelopes, capturing_nats, decoded_envelopes,
+        parity_signals, reconnect_books, run_until_done,
+    };
+    use tokio::sync::oneshot::channel;
+    let (nats_url, payloads) = capturing_nats();
+    let published = payloads.clone();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (seeded_tx, seeded_rx) = channel::<()>();
+    let (first_trade_tx, first_trade_rx) = channel::<()>();
+    let (gap_trades_tx, gap_trades_rx) = channel::<()>();
+
+    let l2_url = runtime.block_on(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let accept = async || {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let subscribe = ws.next().await.unwrap().unwrap().into_text().unwrap();
+                assert!(subscribe.contains("level2") && subscribe.contains("AAVE-USD"));
+                assert!(ws.next().await.unwrap().unwrap().is_text());
+                ws
+            };
+            let mut ws = accept().await;
+            let first = snapshot("AAVE-USD").to_string();
+            ws.send(Message::Text(first.into())).await.unwrap();
+            ping_barrier(&mut ws).await;
+            seeded_tx.send(()).unwrap();
+            first_trade_rx.await.unwrap();
+            drop(ws);
+
+            // No handshake is answered until the gap's trades were read.
+            gap_trades_rx.await.unwrap();
+            let mut ws = accept().await;
+            let second = snapshot("AAVE-USD").to_string().replace("101.5", "100.5");
+            ws.send(Message::Text(second.into())).await.unwrap();
+            ping_barrier(&mut ws).await;
+            // Every later connection is refused.
+        });
+        url
+    });
+    let exchange_url = runtime.block_on(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let accept = async || {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                ws.next().await.unwrap().unwrap();
+                ws
+            };
+            let mut ws = accept().await;
+            let trade = |id: u64| {
+                let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+                let trade = json!({
+                    "type": "match", "trade_id": id, "maker_order_id": "m", "taker_order_id": "t",
+                    "side": "sell", "size": "1.0", "price": "101.75", "product_id": "AAVE-USD",
+                    "sequence": id, "time": now
+                });
+                Message::Text(trade.to_string().into())
+            };
+            seeded_rx.await.unwrap();
+            ws.send(trade(301)).await.unwrap();
+            ping_barrier(&mut ws).await;
+            first_trade_tx.send(()).unwrap();
+            // The snapshot, the trade, then the empty snapshot of the loss.
+            while decoded_envelopes(&published).len() < 3 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            ws.send(trade(302)).await.unwrap();
+            ping_barrier(&mut ws).await;
+            drop(ws);
+            let mut ws = accept().await;
+            ws.send(trade(303)).await.unwrap();
+            ping_barrier(&mut ws).await;
+            gap_trades_tx.send(()).unwrap();
+            while let Some(Ok(_)) = ws.next().await {}
+        });
+        url
+    });
+
+    with_recorder_env(
+        &runtime,
+        "coinbase_reconnect",
+        &["AAVE-USD"],
+        &[
+            ("COINBASE_WS_URL", Some(l2_url.as_str())),
+            ("COINBASE_EXCHANGE_WS_URL", Some(exchange_url.as_str())),
+            ("MARKET_DATA_NATS_URL", Some(nats_url.as_str())),
+            (RECONNECT_LIMIT_ENV, Some("2")),
+        ],
+        |root| {
+            let before = now_timestamp_ns().unwrap() as u64;
+            let error = run_until_done(&runtime, run_from_env).expect_err("gave up");
+            assert_eq!(error.to_string(), "gave up after 2 reconnects in a row", "{error:#}");
+            let events = root.join("market_data/coinbase/events/AAVE-USD");
+            let rows = reconnect_books(&events);
+            assert_eq!(
+                rows,
+                [
+                    "Snapshot [101.5]",
+                    "Trade []",
+                    "Snapshot []",
+                    "Trade []",
+                    "Trade []",
+                    "Snapshot [100.5]",
+                    "Snapshot []"
+                ]
+            );
+            let trades = read_trade_rows(&segment_files(&events)[0], None);
+            let ids: Vec<&str> = trades.iter().map(|trade| trade.trade_id.as_str()).collect();
+            assert_eq!(ids, ["301", "302", "303"]);
+
+            let name = "COINBASE.AAVEUSD";
+            let instrument = monte_core::InstrumentId::from(name);
+            let live = captured_envelopes(&payloads, name, rows.len());
+            let mut engine = monte_engine::MarketDataEngine::from_signal_configs(
+                &parity_signals(name),
+                [instrument.clone()],
+                &monte_signals::SignalRegistry::with_builtins(),
+            )
+            .unwrap();
+            let valid: Vec<bool> = captured_envelopes(&payloads, name, rows.len())
+                .into_iter()
+                .map(|envelope| {
+                    engine.on_packet(envelope.packet.unwrap());
+                    engine.feed_is_valid(&instrument)
+                })
+                .collect();
+            assert_eq!(valid, [true, true, false, false, false, true, false]);
+            let replay =
+                crate::replay::HistoricalMarketDataReader::new(Some(root.join("market_data")))
+                    .unwrap()
+                    .load_packets(&instrument, before, before + 60_000_000_000)
+                    .unwrap();
+            assert_live_replay_equivalence(instrument, live, replay, &parity_signals(name));
+        },
+    );
+}
+
+/// Book messages past the healthy threshold start the retry count over;
+/// heartbeats and acknowledgements do not.
+#[test]
+fn only_book_messages_make_the_book_connection_healthy() {
+    use crate::recorder_websocket::RECONNECT_LIMIT_ENV;
+    use crate::test_env::{
+        Hangup, Pace, assert_idle_unhealthy, frames, reconnecting_socket, run_until_done,
+        silent_socket,
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let exchange = runtime.block_on(silent_socket());
+    let record = |url: &str| {
+        let mut ended = None;
+        let vars = [
+            ("COINBASE_WS_URL", Some(url)),
+            ("COINBASE_EXCHANGE_WS_URL", Some(exchange.url.as_str())),
+            (RECONNECT_LIMIT_ENV, Some("1")),
+        ];
+        with_recorder_env(&runtime, "coinbase_health", &["AAVE-USD"], &vars, |_| {
+            ended = Some(run_until_done(&runtime, run_from_env));
+        });
+        ended.unwrap()
+    };
+    let controls = vec![frames([
+        json!({"channel": "heartbeats", "events": []}),
+        json!({"channel": "subscriptions", "events": []}),
+        json!({"channel": "l2_data", "events": []}),
+    ])];
+    let lost = "Coinbase websocket closed by the venue";
+    assert_idle_unhealthy(&runtime, (2, Hangup::Away, lost), controls, record);
+
+    let scripts = vec![(frames([snapshot("AAVE-USD")]), Hangup::Away); 3];
+    let socket = runtime.block_on(reconnecting_socket(2, Pace::Idle, scripts));
+    let error = record(&socket.url).expect_err("gave up");
+    assert_eq!(error.to_string(), "gave up after 1 reconnects in a row", "{error:#}");
+    assert_eq!(socket.connections.load(std::sync::atomic::Ordering::SeqCst), 3);
+}
+
 /// Hot-adding a market subscribes to `level2` on Advanced Trade and `matches` +
 /// `heartbeat` on Exchange without subscribing to `market_trades`.
 #[test]
@@ -857,14 +1043,13 @@ fn refresh_config_subscribes_new_markets_on_both_websockets() {
             let (ex_server_rx, ex_ws_url) = runtime.block_on(async {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let url = format!("ws://{}", listener.local_addr().unwrap());
-                let (tx, rx) = tokio::sync::oneshot::channel::<JsonValue>();
+                let (tx, rx) = std::sync::mpsc::channel::<JsonValue>();
                 tokio::spawn(async move {
                     let (stream, _) = listener.accept().await.unwrap();
                     let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-                    let Message::Text(text) = ws.next().await.unwrap().unwrap() else {
-                        panic!("expected text");
-                    };
-                    let _ = tx.send(serde_json::from_str(&text).unwrap());
+                    while let Some(Ok(Message::Text(text))) = ws.next().await {
+                        let _ = tx.send(serde_json::from_str(&text).unwrap());
+                    }
                 });
                 (rx, url)
             });
@@ -895,17 +1080,30 @@ fn refresh_config_subscribes_new_markets_on_both_websockets() {
                 .push(MarketConfig::new(btc_def).unwrap());
 
             runtime
-                .block_on(app.refresh_config(&mut l2_ws, &mut exchange, updated_config))
+                .block_on(app.refresh_config(&mut l2_ws, &mut exchange, updated_config.clone()))
                 .unwrap();
 
             let l2_sub = l2_server_rx.blocking_recv().unwrap();
             assert_eq!(l2_sub["channel"], "level2");
             assert_eq!(l2_sub["product_ids"], json!(["BTC-USD"]));
 
-            let ex_sub = ex_server_rx.blocking_recv().unwrap();
-            assert_eq!(ex_sub["channels"], json!(["matches", "heartbeat"]));
-            assert_eq!(ex_sub["product_ids"], json!(["BTC-USD"]));
+            let subscribed = || {
+                let sub = ex_server_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert_eq!(sub["channels"], json!(["matches", "heartbeat"]));
+                sub["product_ids"].clone()
+            };
+            assert_eq!(subscribed(), json!(["BTC-USD"]));
             assert!(app.markets.contains_key("BTC-USD"));
+
+            // The trade connection outlives a lost book connection, so it must
+            // be subscribed even when the book subscribe fails.
+            runtime.block_on(l2_ws.close(None)).unwrap();
+            updated_config.markets[0].product_id = "ETH-USD".to_string();
+            runtime
+                .block_on(app.refresh_config(&mut l2_ws, &mut exchange, updated_config))
+                .unwrap_err();
+            assert_eq!(subscribed(), json!(["ETH-USD"]));
+            assert!(app.markets.contains_key("ETH-USD"));
 
             app.close_writers().unwrap();
         },
@@ -1357,6 +1555,15 @@ fn refresh_config_handles_exchange_subscribe_failure_and_reconnecting_states() {
                 .block_on(app.refresh_config(&mut l2_ws, &mut exchange, updated_config))
                 .unwrap();
             assert!(app.markets.contains_key("MON-USD"));
+
+            // A market whose book subscribe fails is kept for the reconnect.
+            runtime.block_on(l2_ws.close(None)).unwrap();
+            let mut updated_config = initial_config;
+            updated_config.markets[0].product_id = "ETH-USD".to_string();
+            runtime
+                .block_on(app.refresh_config(&mut l2_ws, &mut exchange, updated_config))
+                .unwrap_err();
+            assert!(app.current_product_ids().contains(&"ETH-USD".to_string()));
 
             app.close_writers().unwrap();
         },

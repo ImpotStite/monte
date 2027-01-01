@@ -8,11 +8,13 @@ hourly market stats. For local development, see
 
 | Page | Shows | Reads | Filled by |
 | --- | --- | --- | --- |
-| `/` and `/coverage` | Market-data availability | `market_data_segments` (segment index) | Spool ingestion |
+| `/` | Every recorded instrument, and whether it has data from the last 24 hours | `market_data_segments` (segment index) | Spool ingestion |
+| `/instrument?id=…` | One instrument's recording history in each colo | `market_data_segments` | Spool ingestion |
+| `/coverage` | Market-data availability over chosen dates | `market_data_segments` (segment index) | Spool ingestion |
 | `/stats` | Hourly market stats | `hourly_market_stats` | The [market stats](market-stats.md) job |
 
-- Both APIs read Postgres/Neon through `DATABASE_URL`.
-- The availability API has no object-storage fallback.
+- All APIs read Postgres/Neon through `DATABASE_URL`.
+- The instruments and availability APIs have no object-storage fallback.
 
 ## Environment
 

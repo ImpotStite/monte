@@ -1,0 +1,96 @@
+.connection-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); text-align: left; font-size: var(--text-sm); container-type: inline-size; }
+.connection-editor__card { border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); overflow: hidden; }
+.connection-editor__card > * { margin: 0; padding: var(--space-4); }
+.connection-editor__section { display: grid; gap: var(--space-3); }
+.connection-editor__card > .connection-editor__items { padding: 0; }
+.connection-editor__items .ds-list-item__detail { white-space: normal; overflow-wrap: anywhere; }
+.connection-editor__muted { margin: 0; color: var(--color-text-muted); }
+
+.connection-editor__form { display: grid; grid-template-columns: minmax(0, 1fr) 112px auto; gap: var(--space-2); align-items: end; }
+/* Fields and the button the same height, a size down from the default fields. */
+.connection-editor__form .ds-field { gap: var(--space-1); font-size: var(--text-xs); }
+.connection-editor__form input { font-family: var(--font-mono); height: var(--control-height-md); padding: 0 var(--space-3); font-size: var(--text-sm); }
+@container (max-width: 400px) { .connection-editor__form { grid-template-columns: minmax(0, 1fr); } }
+
+.connection-editor__checks { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: var(--space-2) var(--space-5); border-top: 1px solid var(--color-divider); padding-block: var(--space-3); list-style: none; }
+/* A failure takes a line of its own. */
+.connection-editor__check { display: inline-flex; gap: var(--space-1-5); align-items: center; color: var(--color-text-muted); font-size: var(--text-sm); }
+.connection-editor__check small { display: block; margin-top: var(--space-1); font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-critical); word-break: break-word; }
+.connection-editor__check-mark { flex: none; display: inline-grid; place-items: center; width: 14px; height: 14px; }
+/* Not yet: a hollow dot. Under way: a dot that breathes. */
+.connection-editor__check.is-idle .connection-editor__check-mark::before, .connection-editor__check.is-busy .connection-editor__check-mark::before { content: ""; width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px currentColor; }
+.connection-editor__check.is-busy { color: var(--color-text-muted); }
+.connection-editor__check.is-busy .connection-editor__check-mark::before { background: currentColor; animation: connection-busy 0.9s var(--ease-out) infinite alternate; }
+.connection-editor__check.is-done { color: var(--color-text); }
+.connection-editor__check.is-done .connection-editor__check-mark { color: var(--color-ok); }
+.connection-editor__check.is-failed { flex-basis: 100%; justify-content: flex-start; align-items: flex-start; color: var(--color-text); }
+.connection-editor__check.is-failed .connection-editor__check-mark { color: var(--color-critical); margin-top: 3px; }
+@keyframes connection-busy { from { opacity: 0.35; } to { opacity: 1; } }
+
+.connection-editor__error { color: var(--color-critical); font-size: var(--text-sm); }
+
+/* The hosts of ~/.ssh/config: one list, a row each; a click fills the field. */
+.connection-editor__hosts { display: grid; gap: var(--space-1-5); }
+.connection-editor__host-list {
+  display: grid;
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 0 0 1px var(--color-border);
+  background: var(--color-surface-sunken);
+  overflow: hidden;
+}
+.connection-editor__host {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 34px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-top: 1px solid var(--color-border);
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
+}
+.connection-editor__host:first-child { border-top: 0; }
+.connection-editor__host:active { background: var(--color-surface-active); }
+.connection-editor__host:hover { background: var(--color-surface-active); color: var(--color-text); }
+.connection-editor__host:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
+.connection-editor__host.is-selected { background: var(--color-surface); color: var(--color-text); }
+.connection-editor__host-alias { font-family: var(--font-mono); font-size: var(--text-xs); }
+.connection-editor__host-meta { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--text-xs); }
+.connection-editor__host-tag { padding: 1px var(--space-1-5); border-radius: var(--radius-2xs); background: var(--color-surface-active); color: var(--color-text-muted); font-size: var(--text-xs); line-height: 1.5; }
+.connection-editor__host-mark { flex: none; display: grid; place-items: center; width: 14px; color: var(--color-text); }
+
+/* What to do when the link does not come up. */
+.connection-editor__advice { display: grid; gap: var(--space-2); padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-surface); box-shadow: inset 2px 0 0 var(--color-warning); color: var(--color-text); font-size: var(--text-sm); }
+.connection-editor__advice p { margin: 0; }
+.connection-editor__command { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2-5); border-radius: var(--radius-sm); background: var(--color-bg); }
+.connection-editor__command code { font-family: var(--font-mono); font-size: var(--text-xs); overflow-wrap: anywhere; }
+
+.connection-editor__hosts-label { color: var(--color-text-muted); font-size: var(--text-xs); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.connection-editor__find {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.connection-editor__find:hover:not(:disabled) { color: var(--color-text); }
+.connection-editor__find:disabled { cursor: default; opacity: var(--opacity-disabled); }
+.connection-editor__find:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; border-radius: var(--radius-2xs); }
+.connection-editor__host.is-backend .connection-editor__host-tag { background: color-mix(in srgb, var(--color-ok) 18%, transparent); color: var(--color-ok); }
+.connection-editor__host.is-noBackend .connection-editor__host-alias,
+.connection-editor__host.is-unreachable .connection-editor__host-alias { color: var(--color-text-muted); }
+.connection-editor__check small.connection-editor__check-note { color: var(--color-text-muted); }
+
+@media (prefers-reduced-motion: reduce) {
+  .connection-editor__check.is-busy .connection-editor__check-mark::before { animation: none; }
+}

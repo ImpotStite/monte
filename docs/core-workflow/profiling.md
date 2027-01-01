@@ -189,8 +189,12 @@ together.
    result JSON on stdout.
 5. Record baseline callgrind instruction counts (`Ir`), wall time, and profile
    totals before changing code.
-6. Make one optimization at a time.
-7. Rerun the exact same commands; compare callgrind instruction counts, wall
+6. Make one optimization at a time. To compare ideas quickly, build with
+   `--profile perf` instead of `--release`, into `target/perf`: it is `release`
+   without cross-crate inlining, and rebuilds in seconds rather than minutes
+   after an edit. Its first build takes as long as a release build or longer.
+   Compare `perf` only with `perf`.
+7. Rerun the exact same commands on the `release` build; compare callgrind instruction counts, wall
    time, and profile totals.
 8. If performance improves, run both fixture suites before committing.
 9. Inspect changed fixture output and explain every difference.
@@ -256,10 +260,11 @@ production's incremental hop timestamps in `actions.csv`, `responses.csv`, and `
 status line's per-window `envelope_*`, `delivery_*`, and `busy_*` percentiles
 ([Envelope Timing](../architecture/prod-strategy-architecture.md#envelope-timing)).
 Break down p50/p90/p99/max per hop (`feed_receive_ts` -> `packet_publish_ts` ->
-`packet_receive_ts` -> `decision_ts` -> `action_enqueue_ts` -> `send_start_ts`
+`packet_receive_ts` -> `decision_ts` -> `worker_receive_ts` -> `send_start_ts`
 -> `send_done_ts` -> `receipt_poll_start_ts` -> `answer_observed_ts` ->
 `response_apply_ts`) to identify which stage dominates before optimizing, and
-re-measure the same hops after deployment.
+re-measure the same hops after deployment. `send_done_ts` is empty on REST and
+RPC sends: measure from `send_start_ts` there.
 
 ## What It Does Not Measure
 

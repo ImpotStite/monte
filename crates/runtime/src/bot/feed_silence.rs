@@ -6,6 +6,7 @@
 //! See `docs/architecture/feed-validity.md`.
 
 use super::*;
+use monte_engine::SourceExchange;
 #[cfg(test)]
 use crate::live_feed_health::{FRESH_FEED_AGE_NS, FeedAgePolicy};
 use crate::live_feed_health::{
@@ -174,10 +175,35 @@ impl FeedSilence {
     }
 }
 
+/// How long a feed that started over may receive without recovering before that
+/// is reported. A recorder sends its whole book at least every minute, if at all.
+const RESTART_OVERDUE_NS: u64 = 120_000_000_000;
+
+/// What a feed that started over needs before it can be used again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RestartNeeds {
+    /// Anything: it never had a book, so none was discarded.
+    Message,
+    /// To know what is in its book.
+    Book,
+    /// A scalar with a value.
+    Scalar,
+}
+
+#[derive(Debug)]
+struct Restarted {
+    needs: RestartNeeds,
+    /// When its first message since arrived.
+    heard_ns: Option<u64>,
+    reported: bool,
+}
+
 /// Thin bot adapter over [`live_feed_health::FeedSequences`].
 #[derive(Debug, Default)]
 pub(super) struct FeedSequences {
     inner: live_feed_health::FeedSequences,
+    /// Feeds started over by [`Self::restart`] and held until they recover.
+    restarted: BTreeMap<InstrumentId, Restarted>,
     /// Set when a hold is released or a dropped recorder snapshot makes a feed
     /// fresh again, until the loop runs the strategy cycle that prices against
     /// the feed again.
@@ -200,7 +226,30 @@ impl FeedSequences {
             envelope.as_feed_health_ref(),
             now_ns,
             FEED_GAP_HOLD_NS,
-        )?;
+        );
+        if let Some(restarted) = self.restarted.get_mut(&envelope.instrument)
+            && restarted.heard_ns.is_none()
+        {
+            // With its sequence history gone, `observe` starts one here and
+            // reports nothing.
+            restarted.heard_ns = Some(now_ns);
+            let next = match restarted.needs {
+                RestartNeeds::Message => {
+                    return Some(self.release_restarted(market_data, &envelope.instrument));
+                }
+                RestartNeeds::Book => "a new book",
+                RestartNeeds::Scalar => "a new value",
+            };
+            return Some(FeedHold {
+                message: format!(
+                    "feed {} receiving again; holding until it has {next}",
+                    envelope.instrument
+                ),
+                holds: false,
+                trigger: ActionTriggerType::FeedGap,
+            });
+        }
+        let event = event?;
         Some(match event {
             SequenceEvent::SessionChanged {
                 instrument,
@@ -209,9 +258,15 @@ impl FeedSequences {
             } => FeedHold {
                 message: format!(
                     "feed {instrument} publisher session changed from {} to {} (a \
-                     recorder restart or resync); the feed is not held",
+                     recorder restart or resync){}",
                     previous_session.as_deref().unwrap_or("none"),
                     session.as_deref().unwrap_or("none"),
+                    // Kraken Futures is held next, unless its book comes first:
+                    // see `restarted_feed_change`.
+                    match SourceExchange::from_instrument(&instrument) {
+                        SourceExchange::KrakenFutures => "",
+                        _ => "; the feed is not held",
+                    },
                 ),
                 holds: false,
                 trigger: ActionTriggerType::FeedGap,
@@ -242,6 +297,35 @@ impl FeedSequences {
         })
     }
 
+    /// What to report when preparing a packet changed whether `instrument` is
+    /// gapped: a restarted Kraken Futures recorder, whose feed waits for its
+    /// new session's book. `None` if nothing changed, or if the feed started
+    /// over with [`Self::restart`], which reports its own recovery.
+    pub(super) fn restarted_feed_change(
+        &self,
+        market_data: &MarketDataEngine,
+        instrument: &InstrumentId,
+        gapped_before: bool,
+    ) -> Option<FeedHold> {
+        let holds = market_data.feed_is_gapped(instrument);
+        if holds == gapped_before || self.restarted.contains_key(instrument) {
+            return None;
+        }
+        let message = if holds {
+            format!(
+                "feed {instrument} restarted without its book; cancelling open orders and \
+                 holding until the book arrives"
+            )
+        } else {
+            format!("feed {instrument} has its book again after a restart; no longer held for it")
+        };
+        Some(FeedHold {
+            message,
+            holds,
+            trigger: ActionTriggerType::FeedGap,
+        })
+    }
+
     pub(super) fn next_hold_expiry_ns(&self) -> Option<u64> {
         self.inner.next_hold_expiry_ns()
     }
@@ -257,8 +341,10 @@ impl FeedSequences {
         if !released.is_empty() {
             self.release_cycle_due = true;
         }
+        self.hold_restarted(market_data);
         released
             .into_iter()
+            .filter(|entry| !self.restarted.contains_key(&entry.instrument))
             .map(|entry| FeedHold {
                 message: format!(
                     "feed {} valid again after its {}s hold for lost messages",
@@ -273,6 +359,95 @@ impl FeedSequences {
 
     pub(super) fn clear_hold(&mut self, instrument: &InstrumentId) {
         self.inner.clear_hold(instrument);
+    }
+
+    /// Forget `instrument`'s sequence, keeping it held until it has what it
+    /// `needs`.
+    pub(super) fn restart(&mut self, instrument: &InstrumentId, needs: RestartNeeds) {
+        self.inner.reset_instrument(instrument);
+        self.restarted.insert(
+            instrument.clone(),
+            Restarted {
+                needs,
+                heard_ns: None,
+                reported: false,
+            },
+        );
+    }
+
+    /// Release the feed of `packet`, about to be applied, if it started over
+    /// and the packet is what it was waiting for.
+    pub(super) fn recover_from(
+        &mut self,
+        market_data: &mut MarketDataEngine,
+        packet: &MarketDataPacket,
+    ) -> Option<FeedHold> {
+        let instrument = packet.instrument();
+        let needs = self.restarted.get(instrument)?.needs;
+        let recovers = packet.updates().iter().any(|update| {
+            update.instrument() == instrument
+                && match needs {
+                    RestartNeeds::Message => true,
+                    RestartNeeds::Book => update.is_known_book(),
+                    RestartNeeds::Scalar => (update.as_scalar_update())
+                        .is_some_and(|scalar| scalar.finite_value().is_some()),
+                }
+        });
+        if !recovers {
+            // Whatever else ends a hold does not end this one.
+            self.hold_restarted(market_data);
+            return None;
+        }
+        Some(self.release_restarted(market_data, instrument))
+    }
+
+    /// Release `instrument` if it started over and enough level updates have
+    /// since been applied to make up a book.
+    pub(super) fn recover_seeded(
+        &mut self,
+        market_data: &mut MarketDataEngine,
+        instrument: &InstrumentId,
+    ) -> Option<FeedHold> {
+        let restarted = self.restarted.get(instrument)?;
+        let seeded = restarted.needs == RestartNeeds::Book
+            && (market_data.feeds.get(instrument)).is_some_and(monte_feed::Feed::is_valid);
+        seeded.then(|| self.release_restarted(market_data, instrument))
+    }
+
+    fn release_restarted(
+        &mut self,
+        market_data: &mut MarketDataEngine,
+        instrument: &InstrumentId,
+    ) -> FeedHold {
+        self.restarted.remove(instrument);
+        let gapped = self.inner.holds_for_gap(instrument);
+        market_data.set_feed_gapped(instrument, gapped);
+        self.release_cycle_due = true;
+        FeedHold {
+            message: format!("feed {instrument} recovered from losing its recorder"),
+            holds: false,
+            trigger: ActionTriggerType::FeedGap,
+        }
+    }
+
+    fn hold_restarted(&self, market_data: &mut MarketDataEngine) {
+        for instrument in self.restarted.keys() {
+            market_data.set_feed_gapped(instrument, true);
+        }
+    }
+
+    /// Feeds that started over and have received for [`RESTART_OVERDUE_NS`]
+    /// without recovering, each once.
+    pub(super) fn overdue_restarts(&mut self, now_ns: u64) -> Vec<InstrumentId> {
+        let mut overdue = Vec::new();
+        for (instrument, restarted) in &mut self.restarted {
+            let due = (restarted.heard_ns)
+                .is_some_and(|heard| now_ns.saturating_sub(heard) >= RESTART_OVERDUE_NS);
+            if due && !std::mem::replace(&mut restarted.reported, true) {
+                overdue.push(instrument.clone());
+            }
+        }
+        overdue
     }
 
     pub(super) fn reset_instrument(&mut self, instrument: &InstrumentId) {

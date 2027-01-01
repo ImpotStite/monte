@@ -1,5 +1,5 @@
-use crate::background_avro_writer::BackgroundAvroWriter;
-use crate::config_refresh::{recv_refresh, spawn_config_watcher};
+use crate::background_avro_writer::{BackgroundAvroWriter, WriterQueue};
+use crate::config_refresh::{ConfigRefresh, recv_refresh, spawn_config_watcher};
 use crate::level_events::{ArchivedTradeSide, Level, LevelChange, LevelPayload, TradeExtra};
 use crate::live_publish::{
     BestEffortNatsPublisher, BookSource, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
@@ -8,14 +8,14 @@ use crate::okx_book_merger::{IncrementalBookSeq, MergeOutcome, OkxBookMerger, Se
 use crate::recorded_instruments::{RECORDED_INSTRUMENTS_ENV, load_recorded};
 use crate::recorder_output;
 use crate::recorder_common::{
-    AvroCodecChoice, ShutdownSignal, WsLevel, env_var_any, initial_lookback_env,
+    AvroCodecChoice, WsLevel, env_var_any, initial_lookback_env,
     market_data_root_env, now_timestamp_ns, optional_bool_value, optional_long_value,
     parse_decimal_f64, parse_segment_duration_env, raw_field, raw_str, rest_client,
     run_seconds_env, timestamp_ms_to_ns,
 };
 use crate::recorder_websocket::{
-    DEFAULT_SILENCE_LIMIT, ReadyFrames, ReceiveClock, RecorderWebSocket, connect_websocket,
-    skip_interval,
+    ConnectionHealth, DEFAULT_SILENCE_LIMIT, Handled, ReadyFrames, ReceiveClock, RecorderWebSocket,
+    Session, bail_lost, connect_websocket, record_connections, skip_interval,
 };
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
 use monte_core::Side;
@@ -41,7 +41,7 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// when both sockets are continuously ready.
 const MAX_FAST_STREAK: u8 = 4;
 /// Exit after this many consecutive book sequence gaps on a single market
-/// without an intervening contiguous update, so systemd forces a clean reconnect.
+/// without an intervening contiguous update, so systemd restarts the recorder.
 const MAX_CONSECUTIVE_GAPS: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +64,13 @@ struct WsConn {
     receive_clock: ReceiveClock,
     last_message: Instant,
     lane: WsLane,
+    /// It still carried a book or trades `HEALTHY_AFTER` after it opened.
+    healthy: bool,
 }
+
+/// The fast socket and, if any channel needs it, the deep one. They feed one
+/// merged book, so losing either loses both.
+type Lanes = (WsConn, Option<WsConn>);
 
 pub async fn run_from_env() -> Result<()> {
     dotenv().ok();
@@ -236,11 +242,20 @@ impl CategoryApp {
             receive_clock,
             last_message: Instant::now(),
             lane,
+            healthy: false,
         })
     }
 
     async fn run_loop(&mut self) -> Result<()> {
-        let mut shutdown = ShutdownSignal::new()?;
+        // Editing the recorded instruments file adds its new instruments.
+        let refresh = spawn_config_watcher(&[RECORDED_INSTRUMENTS_ENV], Config::from_env)?;
+        let steps = (Self::connect, Self::record, Self::forget_books);
+        record_connections(self.run_seconds, self, refresh, steps).await
+    }
+
+    /// Connect every lane, and subscribe every market recorded, hot-added
+    /// ones included.
+    async fn connect(&mut self) -> Result<Lanes> {
         let fast_args = self
             .markets
             .values()
@@ -267,12 +282,18 @@ impl CategoryApp {
             conn.last_message = connected_at;
         }
 
-        let stop_at = self.run_seconds.map(|duration| Instant::now() + duration);
+        Ok((fast_conn, deep_conn))
+    }
+
+    /// Record from the lanes until either is lost or the recorder stops.
+    async fn record(
+        &mut self,
+        (mut fast_conn, mut deep_conn): Lanes,
+        config_refresh: &mut ConfigRefresh<Config>,
+        (shutdown, stop_at, health): Session<'_>,
+    ) -> Result<()> {
         let mut heartbeat = skip_interval(Duration::from_secs(20));
         let mut rotate_tick = skip_interval(Duration::from_secs(1));
-        // Editing the recorded instruments file adds its new instruments.
-        let mut config_refresh =
-            spawn_config_watcher(&[RECORDED_INSTRUMENTS_ENV], Config::from_env)?;
         let mut fast_streak: u8 = 0;
         loop {
             tokio::select! {
@@ -298,7 +319,7 @@ impl CategoryApp {
                     }
                     self.close_expired_writers(now_timestamp_ns()?)?;
                 }
-                refresh = recv_refresh(&mut config_refresh) => {
+                refresh = recv_refresh(config_refresh) => {
                     if let Some(new_config) = refresh {
                         self.refresh_config(
                             &mut fast_conn.ws,
@@ -307,7 +328,7 @@ impl CategoryApp {
                         )
                         .await?;
                     } else {
-                        config_refresh = None;
+                        *config_refresh = None;
                     }
                 }
                 (is_fast, message) = next_socket_frame(
@@ -321,11 +342,14 @@ impl CategoryApp {
                         } else {
                             0
                         };
-                        self.drain_socket(&mut fast_conn, message).await?;
+                        let deep_healthy = deep_conn.as_ref().is_none_or(|conn| conn.healthy);
+                        self.drain_socket(&mut fast_conn, message, health, deep_healthy)
+                            .await?;
                     } else {
                         fast_streak = 0;
                         let conn = deep_conn.as_mut().expect("deep connection active");
-                        self.drain_socket(conn, message).await?;
+                        self.drain_socket(conn, message, health, fast_conn.healthy)
+                            .await?;
                     }
                 }
             }
@@ -340,19 +364,58 @@ impl CategoryApp {
         Ok(())
     }
 
+    /// Forget the books both lanes built: an empty `Snapshot`, published at
+    /// once, for each market that had one, until new connections seed it.
+    fn forget_books(&mut self) -> Result<Vec<WriterQueue>> {
+        self.resubscribe_books.clear();
+        let now_ns = now_timestamp_ns()?.max(self.last_received_ns);
+        self.last_received_ns = now_ns;
+        for market in self.markets.values_mut() {
+            market.consecutive_gaps = 0;
+            let had_book = market.book_state.is_seeded();
+            market.book_state = BookState::for_channel(&self.book_channel);
+            if !had_book {
+                continue;
+            }
+            market.append_event(OkxEvent {
+                timestamp_ns: now_ns,
+                received_timestamp_ns: now_ns,
+                category: self.category,
+                inst_id: market.config.inst_id.clone(),
+                symbol: market.config.symbol.clone(),
+                source_sequence: None,
+                source: None,
+                payload: OkxPayload::Snapshot {
+                    bids: Vec::new(),
+                    asks: Vec::new(),
+                },
+            })?;
+        }
+        self.flush_live()?;
+        Ok(self
+            .markets
+            .values()
+            .map(|market| market.writer.rotation_queue())
+            .collect())
+    }
+
     /// Take every frame ready on `conn` before publishing, so the frames of
-    /// one socket read go out as one envelope per market.
+    /// one socket read go out as one envelope per market. The lanes are
+    /// healthy only once each is: one that keeps dying must not reconnect
+    /// forever behind a busy one.
     async fn drain_socket(
         &mut self,
         conn: &mut WsConn,
         first_message: Option<Result<Message, WsError>>,
+        health: &mut ConnectionHealth,
+        other_healthy: bool,
     ) -> Result<()> {
         let mut ready = ReadyFrames::new();
         let mut frame = (first_message, conn.receive_clock.last_read_ns());
         loop {
             let (message, raw_received_ns) = frame;
             let Some(message) = message else {
-                bail!(
+                bail_lost!(
                     "OKX {} websocket closed ({})",
                     self.category.as_str(),
                     conn.lane.label()
@@ -361,7 +424,7 @@ impl CategoryApp {
             let received_timestamp_ns = raw_received_ns.max(self.last_received_ns);
             self.last_received_ns = received_timestamp_ns;
             conn.last_message = Instant::now();
-            match message.with_context(|| {
+            let handled = match message.with_context(|| {
                 format!(
                     "OKX {} websocket error ({})",
                     self.category.as_str(),
@@ -377,7 +440,7 @@ impl CategoryApp {
                             conn.lane.label()
                         )
                     })?;
-                    self.handle_text(text, received_timestamp_ns)?;
+                    self.handle_text(text, received_timestamp_ns)?
                 }
                 Message::Ping(payload) => {
                     conn.ws
@@ -390,14 +453,16 @@ impl CategoryApp {
                                 conn.lane.label()
                             )
                         })?;
+                    Handled::Control
                 }
-                Message::Close(frame) => bail!(
+                Message::Close(frame) => bail_lost!(
                     "OKX {} websocket closed by the venue ({}): {frame:?}",
                     self.category.as_str(),
                     conn.lane.label()
                 ),
-                Message::Pong(_) | Message::Frame(_) => {}
-            }
+                Message::Pong(_) | Message::Frame(_) => Handled::Control,
+            };
+            health.note_lane(handled, &mut conn.healthy, other_healthy);
             let Some(next) = ready.next(&mut conn.ws, &conn.receive_clock) else {
                 break;
             };
@@ -421,7 +486,7 @@ impl CategoryApp {
 
     fn check_silence(&self, conn: &WsConn) -> Result<()> {
         if conn.last_message.elapsed() > DEFAULT_SILENCE_LIMIT {
-            bail!(
+            bail_lost!(
                 "OKX {} websocket silent for {}s ({})",
                 self.category.as_str(),
                 DEFAULT_SILENCE_LIMIT.as_secs(),
@@ -490,10 +555,13 @@ impl CategoryApp {
             })
             .cloned()
             .collect::<Vec<_>>();
+        // Added first, so a reconnect subscribes them even if this fails to.
+        for market in &new_markets {
+            self.add_market(&new_config, market.clone())?;
+        }
         for market in new_markets {
             self.subscribe_market(fast_ws, deep_ws.as_deref_mut(), &market)
                 .await?;
-            self.add_market(&new_config, market.clone())?;
             eprintln!(
                 "hot-added OKX {} market {}",
                 self.category.as_str(),
@@ -584,9 +652,9 @@ impl CategoryApp {
         recorder_output::close(self.markets.values_mut().map(|m| &mut m.writer))
     }
 
-    fn handle_text(&mut self, text: &str, received_timestamp_ns: i64) -> Result<()> {
+    fn handle_text(&mut self, text: &str, received_timestamp_ns: i64) -> Result<Handled> {
         if text == "pong" {
-            return Ok(());
+            return Ok(Handled::Control);
         }
         // Fast path: OKX data frames lead with `{"arg":{"channel":...`. Going
         // straight to the typed decoder avoids scanning the entire JSON payload
@@ -612,7 +680,7 @@ impl CategoryApp {
             if event == "error" {
                 bail!("OKX websocket command failed: {text}");
             }
-            return Ok(());
+            return Ok(Handled::Control);
         }
         let Some(channel) = route
             .arg
@@ -620,22 +688,23 @@ impl CategoryApp {
             .and_then(|arg| arg.channel)
             .and_then(raw_str)
         else {
-            return Ok(());
+            return Ok(Handled::Control);
         };
         if is_book_channel(&channel) {
             self.handle_books(text, received_timestamp_ns)
         } else {
             match &*channel {
                 "trades" => self.handle_trades(text, received_timestamp_ns),
-                _ => Ok(()),
+                _ => Ok(Handled::Control),
             }
         }
     }
 
-    fn handle_books(&mut self, text: &str, received_timestamp_ns: i64) -> Result<()> {
+    fn handle_books(&mut self, text: &str, received_timestamp_ns: i64) -> Result<Handled> {
         let message: WsBooksMessage =
             serde_json::from_str(text).context("failed to decode OKX books message")?;
         let channel = message.arg.channel.as_str();
+        let handled = Handled::batch_of(&message.data);
         for book in message.data {
             let inst_id = normalize_inst_id(&message.arg.inst_id);
             let Some(market) = self.markets.get_mut(&inst_id) else {
@@ -763,10 +832,13 @@ impl CategoryApp {
                         other => bail!("unsupported OKX book action {other}"),
                     }
                 }
-                BookState::PassThrough => (
-                    payload_from_ws_book(book, message.action.as_deref())?,
-                    source_sequence,
-                ),
+                BookState::PassThrough { ref mut seeded } => {
+                    *seeded = true;
+                    (
+                        payload_from_ws_book(book, message.action.as_deref())?,
+                        source_sequence,
+                    )
+                }
             };
             market.append_event(OkxEvent {
                 timestamp_ns,
@@ -779,12 +851,13 @@ impl CategoryApp {
                 payload,
             })?;
         }
-        Ok(())
+        Ok(handled)
     }
 
-    fn handle_trades(&mut self, text: &str, received_timestamp_ns: i64) -> Result<()> {
+    fn handle_trades(&mut self, text: &str, received_timestamp_ns: i64) -> Result<Handled> {
         let message: WsTradesMessage =
             serde_json::from_str(text).context("failed to decode OKX trades message")?;
+        let handled = Handled::batch_of(&message.data);
         for trade in message.data {
             let inst_id = normalize_inst_id(&trade.inst_id);
             let Some(market) = self.markets.get_mut(&inst_id) else {
@@ -814,7 +887,7 @@ impl CategoryApp {
                 },
             })?;
         }
-        Ok(())
+        Ok(handled)
     }
 }
 
@@ -884,20 +957,20 @@ where
                         .with_context(|| format!("failed to send {venue_label} pong during login"))?;
                 }
                 Message::Close(frame) => {
-                    bail!("{venue_label} websocket closed before login completed: {frame:?}");
+                    bail_lost!("{venue_label} websocket closed before login completed: {frame:?}");
                 }
                 Message::Pong(_) | Message::Frame(_) => {}
             }
         }
-        bail!("{venue_label} websocket closed before login completed");
+        bail_lost!("{venue_label} websocket closed before login completed");
     })
     .await
-    .with_context(|| {
-        format!(
+    .unwrap_or_else(|_| {
+        bail_lost!(
             "{venue_label} websocket login timed out after {}s",
             LOGIN_TIMEOUT.as_secs()
         )
-    })?
+    })
 }
 
 /// Parse one text frame received while awaiting OKX's `login` reply.
@@ -930,7 +1003,7 @@ enum BookState {
     /// `books50-l2-tbt` / `books-l2-tbt`: 10 ms incremental depth with `prevSeqId` gap detection.
     Incremental(IncrementalBookSeq),
     /// `books5` / standalone `bbo-tbt`: snapshot-only channels, pass-through.
-    PassThrough,
+    PassThrough { seeded: bool },
 }
 
 impl BookState {
@@ -938,7 +1011,16 @@ impl BookState {
         match book_channel {
             DEFAULT_BOOK_CHANNEL => Self::Merged(OkxBookMerger::new()),
             "books50-l2-tbt" | "books-l2-tbt" => Self::Incremental(IncrementalBookSeq::default()),
-            _ => Self::PassThrough,
+            _ => Self::PassThrough { seeded: false },
+        }
+    }
+
+    /// Whether consumers hold a book from this channel.
+    fn is_seeded(&self) -> bool {
+        match self {
+            Self::Merged(merger) => merger.is_seeded(),
+            Self::Incremental(seq) => seq.is_seeded(),
+            Self::PassThrough { seeded } => *seeded,
         }
     }
 }

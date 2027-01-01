@@ -634,14 +634,16 @@ impl Session {
                     CancelAllAction::Rest { internal_order_ids } => {
                         let started = now_timestamp_ns();
                         let result = self.rest.cancel_all_open_orders_raw().await;
-                        let done = now_timestamp_ns();
+                        let reply_ts = now_timestamp_ns();
+                        // The HTTP client returns only with the response, so
+                        // nothing measures when the request was written.
                         self.untimed
-                            .sent(&self.output, &internal_order_ids, started, Some(done));
+                            .sent(&self.output, &internal_order_ids, started, None);
                         self.untimed.drain(&self.output);
                         let events = self.orders.on_rest_cancel_all_result(
                             &internal_order_ids,
                             result,
-                            done,
+                            reply_ts,
                         );
                         if !events.is_empty() {
                             self.output.emit_all(events);

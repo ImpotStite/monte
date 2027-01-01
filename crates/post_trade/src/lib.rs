@@ -406,6 +406,9 @@ pub struct FillRecord {
     pub actor_id: ActorId,
     pub actor_type: String,
     pub internal_order_id: InternalOrderId,
+    /// The venue's id for the order, if it had given one by this fill.
+    #[serde(default)]
+    pub venue_order_id: Option<VenueOrderId>,
     /// The venue order is known but the individual modify is ambiguous.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_venue_order_id: Option<VenueOrderId>,
@@ -417,6 +420,14 @@ pub struct FillRecord {
     /// transaction can carry several fills, so this does not identify one.
     pub transaction_hash: Option<String>,
     pub liquidity: FillLiquidity,
+    /// Whether the fill reached us after we sent a cancel, or a modify, for
+    /// its order. `None`, like the two below, in a log from an older build.
+    #[serde(default)]
+    pub while_canceling: Option<bool>,
+    #[serde(default)]
+    pub time_in_force: Option<TimeInForce>,
+    #[serde(default)]
+    pub post_only: Option<bool>,
     pub instrument: InstrumentId,
     pub side: Side,
     pub price: f64,
@@ -462,6 +473,7 @@ impl FillRecord {
             actor_id: order.actor_id.clone(),
             actor_type: context.actor_type,
             internal_order_id: internal_order_id.clone(),
+            venue_order_id: order.venue_order_id.clone(),
             group_venue_order_id: order
                 .group_members
                 .as_ref()
@@ -470,6 +482,9 @@ impl FillRecord {
             fill_id: fill_id.clone(),
             transaction_hash: transaction_hash.clone(),
             liquidity: *liquidity,
+            while_canceling: Some(order.filled_while_canceling),
+            time_in_force: Some(order.time_in_force),
+            post_only: Some(order.post_only),
             instrument: order.instrument.clone(),
             side: *side,
             price: *price,
@@ -692,6 +707,16 @@ mod tests {
         assert_eq!(record.fill_id, "tx-1");
         assert_eq!(record.transaction_hash.as_deref(), Some("0xabc"));
         assert_eq!(record.liquidity, FillLiquidity::Passive);
+        assert_eq!(record.venue_order_id, Some("venue-1".into()));
+        assert_eq!(record.while_canceling, Some(false));
+        assert_eq!(record.time_in_force, Some(TimeInForce::Gtc));
+        assert_eq!(record.post_only, Some(false));
+        let mut legacy = serde_json::to_value(&record).unwrap();
+        for field in ["venue_order_id", "while_canceling", "time_in_force", "post_only"] {
+            legacy.as_object_mut().unwrap().remove(field).unwrap();
+        }
+        let legacy: FillRecord = serde_json::from_value(legacy).unwrap();
+        assert_eq!(legacy.while_canceling, None);
         assert_eq!(record.prod_strategy_id, 42);
         assert_eq!(record.remaining_quantity, 900.0);
         assert_eq!(record.position_instr_after_fill, 50.0);

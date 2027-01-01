@@ -78,7 +78,7 @@ Shared recorder runtime settings, supervision, and spool rules: [Live Recording 
 
 ### Configuration
 
-- **Binary & code:** `kalshi_recorder` (`crates/market_data_recorder/src/bin/kalshi_recorder.rs`), recorder in `crates/market_data/src/kalshi.rs`, market definitions in `crates/venues/src/kalshi/mod.rs`, replay in `crates/market_data/src/replay/kalshi.rs`.
+- **Binary & code:** `kalshi_recorder` (`crates/market_data_recorder/src/bin/recorder.rs`), recorder in `crates/market_data/src/kalshi.rs`, market definitions in `crates/venues/src/kalshi/mod.rs`, replay in `crates/market_data/src/replay/kalshi.rs`.
 - **One systemd unit per category** (`kalshi-event` with `KALSHI_CATEGORY=event` and `kalshi-perp` with `KALSHI_CATEGORY=perp`):
 
   ```json
@@ -124,7 +124,7 @@ MARKET_DATA_ROOT=/tmp/kalshi-md \
 MARKET_DATA_SEGMENT_SPOOL=none \
 MARKET_DATA_RECORDED_INSTRUMENTS=/tmp/kalshi-recorded.json \
 RUN_SECONDS=15 \
-cargo run -p monte-market-data-recorder --bin kalshi_recorder
+cargo run -p monte-market-data-recorder --bin recorder -- kalshi
 ```
 :::
 

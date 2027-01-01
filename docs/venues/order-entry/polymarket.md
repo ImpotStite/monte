@@ -1,6 +1,14 @@
 # Polymarket Order Entry
 
-Live trading on Polymarket CLOB prediction-market outcome tokens using EIP-712 CLOB V2/V3 order signatures and L2 HMAC-SHA256 authentication over REST with real-time order and trade updates over the User WebSocket, and no gas on order placement or cancellation. Each instrument is a binary outcome share priced in `(0, 1)` USDC (settling to `$1` if the event occurs or `$0` otherwise), so Polymarket's taker fee scales with `price * (1 - price)` — peaking at `0.50` and shrinking toward zero near `0` or `1` where price certainty leaves little room for fee drag.
+Live trading on Polymarket, a prediction market. Each instrument is a share in one
+outcome of an event. A share pays `$1` if that outcome happens and `$0` if not, so it
+trades at a price in `(0, 1)` USDC. Shares are tokens on the Polygon blockchain, but
+Polymarket matches orders off-chain in a central limit order book (CLOB), so placing or
+canceling an order costs no gas. Orders go over REST. Order updates and fills come back on
+a private stream, the User WebSocket.
+
+Trading needs two kinds of credential. The wallet key signs every order
+(EIP-712; Polymarket calls wallet signatures L1). An API key signs every private request (HMAC-SHA256, which Polymarket calls L2).
 
 | | |
 | --- | --- |
@@ -8,67 +16,101 @@ Live trading on Polymarket CLOB prediction-market outcome tokens using EIP-712 C
 | **Transport** | REST (`POST /order`, `DELETE /order`, `DELETE /cancel-market-orders`) + authenticated User WS (`wss://ws-subscriptions-clob.polymarket.com/ws/user`; `polymarket-oe` worker) |
 | **Auth & gas** | EVM private key (`private_key_env`, EIP-712 order signing) + L2 HMAC-SHA256 API credentials (`api_key_env`, `api_secret_env`, `api_passphrase_env`) · no gas for CLOB orders |
 | **Order types** | Limit `Gtc`, post-only (`postOnly: true`), `Ioc` (`FAK`, Fill-and-Kill) (`post_only` not required) |
-| **Client order IDs** | No (`POST /order` returns CLOB-assigned `orderID`; cancels address `orderID`) |
+| **Client order IDs** | No, so no pre-ack cancels. `POST /order` returns Polymarket's own `orderID`, and cancels name it |
 | **Native modify** | No (`price_change_mode: modify` refused; repricing uses cancel + submit) |
-| **Fills** | User WS `trade` events (`MATCHED`, deduplicated across `CONFIRMED` and legacy `MINED`) and REST `GET /data/trades` on reconnect recovery |
+| **Fills** | User WS `trade` events, plus REST `GET /data/trades` in recovery. Each trade counts once, though it is reported at several stages (`MATCHED`, `CONFIRMED`, legacy `MINED`) |
 | **Fees** | The market's own taker fee, read at startup from `GET /clob-markets/{condition_id}` (`fills_report_fees: true`; fee config keys refused) |
-| **Position & margin** | Spot outcome shares: starting position is `CONDITIONAL` share balance (`GET /balance-allowance`) minus `target_base_quantity`; collateral is USDC/pUSD (`COLLATERAL`) |
+| **Position & margin** | Outcome shares held (`CONDITIONAL` balance from `GET /balance-allowance`) − `target_base_quantity`. Collateral is USDC/pUSD (`COLLATERAL`) |
 | **Startup** | Verifies instrument, `token_id`, and `tick_size` against `/book` and `/markets/{condition_id}`; cancels own market via `/cancel-market-orders`; resting orders in another market stop startup |
-| **Shutdown** | `DELETE /cancel-market-orders` scoped to `(condition_id, token_id)` (if resting orders remain); waits `shutdown_grace_secs` (`10` s) |
+| **Shutdown** | `DELETE /cancel-market-orders` for our outcome only (`condition_id`, `token_id`) if orders remain; waits `shutdown_grace_secs` (`10` s) |
 | **Dead-man switch** | `POST /v1/heartbeats` every `5` s unless `enable_heartbeats: false` |
-| **Reconnect & recovery** | Rejects submits while reconnecting; reconnects User WS, cancels resting orders on the market, polls `GET /data/trades`, `GET /data/order/{id}`, and `CONDITIONAL` share balance until settled |
+| **Reconnect & recovery** | Refuses new orders, cancels resting orders on the market, and checks orders, trades and share balance until they agree. Then reconnects the User WS |
 | **Market data** | [Polymarket Market Data](../market-data/polymarket.md) |
 
 ::: warning Watch out
-- **No native modify or pre-ack cancels:** Polymarket CLOB cancels by the `orderID` returned from `POST /order` (`client_order_ids: false`) and has no native modify endpoint (`modify: Unsupported`). Use `price_change_mode: "cancel_then_submit"` on Quoters.
-- **CLOB V2 & Protocol V2 (`ExchangeV3`) signing:** Polymarket permanently retired CLOB V1 in April 2026. The adapter signs CLOB V2 orders (domain `"Polymarket CTF Exchange"`, version `"2"`, CTF — Conditional Token Framework — Exchange V2 `0xE111180000d2663C0091e4f400237545B87B996B` / NegRisk — negative-risk multi-outcome adapter for mutually exclusive markets — V2 `0xe2222d279d744050d28e00520010520000310F59`), or ExchangeV3 (version `"3"`, `0xe3333700cA9d93003F00f0F71f8515005F6c00Aa`) when `use_exchange_v3: true`.
-- **Smart wallets (`Proxy`, `GnosisSafe`, `Poly1271`):** For smart-contract or Deposit Wallets, set `signature_type` and `funder_address` explicitly; EOA (Externally Owned Account, standard private-key wallet) trading (`signature_type: "eoa"`, default) requires `funder_address` omitted or equal to the signing EOA.
-- **On-chain settlement retries (`FAILED` trade status):** Polymarket NEX matches off-chain and settles on Polygon. `FAILED` is non-terminal (settlement can retry and later emit `CONFIRMED`, possibly with a new `transaction_hash`), so the adapter tracks each failed trade and ignores late `MATCHED` updates for it. Recovery requires `CONFIRMED` for each tracked failure before checking the balance. Opposing unsettled fills can otherwise cancel out.
-- **Maximum pUSD allowance (effective Dec 29, 2026):** NEX rejects orders from wallets with a partial pUSD allowance even when it covers the order. Set maximum (`uint256::MAX`) pUSD approval on every exchange contract traded (`CTFExchange V2`, `NegRisk V2`, `ExchangeV3`).
-- **Dynamic tick sizes:** Polymarket can change a market's tick size live (e.g. `0.01` -> `0.001` near `0.04`/`0.96`). Startup checks `tick_size` against `/book`; if the venue changes tick size mid-run, off-tick submits return `InvalidPrice`.
-- **Live order entry not yet tested against funded credentials:** L1 `ClobAuth` and L2 HMAC-SHA256 signatures are verified byte-for-byte against `Polymarket/rs-clob-client-v2` test vectors and live `clob.polymarket.com` auth/WS endpoints, and full lifecycle/recovery paths are tested against an in-process fake HTTP+WS server; live authenticated placement has not yet been run with a funded Polygon wallet from an unblocked region.
+- **Approve the maximum pUSD allowance before trading.** An allowance is how much of a token a contract may take from your wallet. Since Dec 29, 2026, Polymarket's matching engine (NEX) rejects orders from a wallet with a partial pUSD allowance, even one that covers the order. Set `uint256::MAX` on every exchange contract you trade on (`CTFExchange V2`, `NegRisk V2`, `ExchangeV3`).
+- **Set the wallet type if you do not trade from a plain wallet.** For a smart-contract or Deposit Wallet (`Proxy`, `GnosisSafe`, `Poly1271`), set `signature_type` and `funder_address` explicitly. For a standard private-key wallet, or EOA (Externally Owned Account; `signature_type: "eoa"`, the default), leave `funder_address` out or set it to that wallet's own address.
+- **Use `price_change_mode: "cancel_then_submit"` on Quoters.** Polymarket cannot modify an order (`modify: Unsupported`). It also cannot cancel one before it returns the `orderID` (`client_order_ids: false`).
+- **A fill can fail to settle and then succeed.** Polymarket matches off-chain, then settles on Polygon. A trade marked `FAILED` may be retried and confirmed later, so Monte keeps the fill and [waits for confirmation](#failed-trades).
+- **The tick size can change while you trade,** for example from `0.01` to `0.001` when the price nears `0.04` or `0.96`. Startup checks `tick_size` against `/book`. If it changes later, orders off the new tick are refused (`InvalidPrice`).
+- **Sign for the right exchange contract.** Polymarket retired CLOB V1 for good in April 2026. Monte signs for CLOB V2 by default, or for ExchangeV3 when `use_exchange_v3: true`. See [Exchange contracts](#exchange-contracts).
+- **Live order entry has not been tested with a funded wallet.** Signatures match the `Polymarket/rs-clob-client-v2` test vectors byte for byte (L1 `ClobAuth` and L2 HMAC-SHA256), and signing in was checked against the live `clob.polymarket.com` auth and WebSocket endpoints. Tests cover the full lifecycle and recovery against a fake HTTP and WebSocket server. No live order has been placed yet with a funded Polygon wallet from an unblocked region.
 :::
 
-Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.md) · Comparison: [Order Entry](README.md#comparison).
+New to these terms? [Reading a venue page](README.md#reading-a-venue-page) · Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.md) · Comparison: [Order Entry](README.md#comparison).
 
 ## Orders
 
 | Aspect | Behavior |
 | --- | --- |
-| **Order IDs** | CLOB-assigned `orderID` returned synchronously by `POST /order`; cancels address `DELETE /order` (`{"orderID": ...}`) |
-| **Order types & TIF** | Limit `Gtc` -> `"GTC"`, `Ioc` -> `"FAK"` (Fill-and-Kill, Polymarket's name for IOC); `post_only: true` sets `postOnly: true` on `GTC` (rejected locally on `FAK`) |
-| **Post-only** | Crossing post-only orders return `"invalid post-only order: crosses book"` (mapped to `PostOnlyWouldCross`); `503` with `post_only_mode` during NEX restart windows also maps to `PostOnlyWouldCross` as a definitive reject |
-| **IOC** | An unmatched `FAK` expires: refused with HTTP `400` (`no orders found to match with FAK order`) it emits `Expired`, not counted as a submit rejection; answered with `status: "unmatched"` or `"canceled"` it emits `Accepted` followed by `Expired`. A buy [spends the USDC](https://docs.polymarket.com/trading/place-orders) of its quantity at its limit price, so a fill below the limit brings more shares than ordered and can take the position past a limit by that much. The simulator fills only the quantity |
+| **Order IDs** | Polymarket assigns the `orderID` and returns it in the reply to `POST /order`. Cancels name it: `DELETE /order` (`{"orderID": ...}`) |
+| **Order types & TIF** | Limit `Gtc` -> `"GTC"`, `Ioc` -> `"FAK"` (Fill-and-Kill, Polymarket's name for IOC). `post_only: true` sets `postOnly: true` on `GTC` and is rejected locally on `FAK` |
+| **Post-only** | An order that would cross is refused (`"invalid post-only order: crosses book"`, reported as `PostOnlyWouldCross`). See [below](#post-only-while-the-engine-restarts) for engine restarts |
+| **IOC** | Whatever does not fill expires. A buy can bring more shares than ordered. See [below](#ioc-orders) |
 | **Modify** | Unsupported (`ModifySupport::Unsupported`); `Replace` requests are rejected locally with `InvalidOrder` |
-| **Price grid** | Supports Polymarket's six tick sizes (`0.1`, `0.01`, `0.005`, `0.0025`, `0.001`, `0.0001`) with prices strictly in `(0, 1)`; off-tick or out-of-range prices are rejected locally (`InvalidPrice`) |
-| **Size limits** | Must be aligned to `0.01`-share lots (`100` units/share) and `>= min_order_size` locally before signing (`InvalidSize`), matching `recorded_size_rules` in simulation |
-| **Send times** | `send_start_ts` (immediately before HTTP dispatch, after EIP-712 signing) and `send_done_ts` (on HTTP reply) recorded on every submit, cancel, and cancel-all ([Latency Timestamps](../../core-workflow/post-trade-analysis.md#latency-timestamps)) |
-| **Rate limits & restarts** | HTTP `429`, HTTP `425 Too Early` (NEX engine restart), and rate-limit responses map to `RejectReason::RateLimited` -> strategy backoff |
+| **Price grid** | Six tick sizes (`0.1`, `0.01`, `0.005`, `0.0025`, `0.001`, `0.0001`), with prices strictly in `(0, 1)`. Other prices are rejected locally (`InvalidPrice`) |
+| **Size limits** | Whole steps of `0.01` shares (`100` units/share) and `>= min_order_size`. Checked before signing (`InvalidSize`), matching `recorded_size_rules` in simulation |
+| **Rate limits & restarts** | HTTP `429`, HTTP `425 Too Early` (the engine is restarting), and rate-limit responses are reported as `RateLimited`, so the strategy [waits before sending more](../../architecture/prod-strategy-architecture.md#rate-limits) |
+
+#### Post-only while the engine restarts
+
+Around a restart of NEX, Polymarket's matching engine, an order can be refused with HTTP
+`503` and `post_only_mode`. This is a definite refusal, reported as `PostOnlyMode`
+rather than `PostOnlyWouldCross`: the venue is refusing every order that would trade
+at once, including IOC orders, so a strategy cannot hedge or flatten there until it
+ends. Both are [expected rejects](../../concepts/order-management.md#rejects).
+
+#### IOC orders
+
+- **Nothing to trade with:** the order is reported as `Expired`.
+  - Refused with HTTP `400` (`no orders found to match with FAK order`): only `Expired`, and it does not count as a rejected order.
+  - Answered with `status: "unmatched"` or `"canceled"`: `Accepted`, then `Expired`.
+- **A buy can overshoot your position limit.** It [spends a fixed amount of USDC](https://docs.polymarket.com/trading/place-orders): its quantity times its limit price. If it fills below the limit, the same money buys more shares than ordered, and the position can pass a limit by that much. For example, a buy of 100 shares at `0.50` spends 50 USDC, which buys 125 shares at `0.40`. The simulator fills only the quantity ordered.
+
+#### Exchange contracts
+
+The signature names the contract that will settle the order. "CTF" is the Conditional
+Token Framework, which defines outcome tokens. "NegRisk" (negative risk) contracts handle
+events with several outcomes of which only one can happen.
+
+| Contract | When | Signing domain | Address |
+| --- | --- | --- | --- |
+| CTF Exchange V2 | Default | `"Polymarket CTF Exchange"`, version `"2"` | `0xE111180000d2663C0091e4f400237545B87B996B` |
+| NegRisk V2 | Default, for NegRisk markets | Same | `0xe2222d279d744050d28e00520010520000310F59` |
+| ExchangeV3 (Protocol V2) | `use_exchange_v3: true` | Same, but version `"3"` | `0xe3333700cA9d93003F00f0F71f8515005F6c00Aa` |
 
 ## Fills and Fees
 
-- **User WebSocket (`wss://ws-subscriptions-clob.polymarket.com/ws/user`):** delivers authenticated `order` (`PLACEMENT`, `UPDATE`, `CANCELLATION`, including `INVALID` exchange removals) and `trade` (`MATCHED`, `CONFIRMED`, `FAILED`) events for the market's `condition_id` (10 s text `"PING"` / `"PONG"`, 30 s silence timeout).
-- **Fills:** applied once per `(trade_id, venue_order_id)` on `MATCHED`/`CONFIRMED` (deduplicated across status updates and REST `GET /data/trades` reconciliation, never by `transaction_hash`). Both taker legs (`taker_order_id`) and maker legs (`maker_orders[]`) are matched against tracked orders. A taker fill is booked at the average price of the maker orders it matched, or at the trade's own price if their sizes do not add up to the fill.
-- **Fees:** `fills_report_fees: true` (`maker_fee_bps` and `taker_fee_bps` are refused in live config). Maker fills record `fee_quote = 0.0` (maker rebates are paid out-of-band); taker fills record [the market's fee](https://docs.polymarket.com/trading/fees) `fee_quote = quantity * rate * (price * (1 - price))^exponent`, rounded to `0.00001` USDC for each maker order matched and then summed (peaking at `0.50` and tapering toward `0` and `1`). It is charged in USDC on top of the trade, so a BUY receives every share it bought. The `fee_rate_bps` on trades is deprecated and not the fee charged, so it is ignored. A builder's own taker fee is not included.
-- **Simulation default fees:** `default_fee_bps` returns `None` for `POLYMARKET` because Polymarket's fee schedule is market-dependent and nonlinear in price; simulation specs must set `fees_bps.<instrument>.maker` / `fees_bps.<instrument>.taker` explicitly.
+- **User WebSocket (`wss://ws-subscriptions-clob.polymarket.com/ws/user`):** reports on our orders and trades in one market (`condition_id`). The worker sends the text `"PING"` every 10 s, expects `"PONG"`, and treats the connection as lost after 30 s of silence.
+  - `order` events: `PLACEMENT`, `UPDATE` and `CANCELLATION`, including orders the exchange removed as `INVALID`.
+  - `trade` events: `MATCHED`, `CONFIRMED` and `FAILED`.
+- **Fills:** recorded at the first `MATCHED` or `CONFIRMED`. Later status updates and REST `GET /data/trades` do not count it again. Fills are told apart by `(trade_id, venue_order_id)`, never by `transaction_hash`.
+- **Which side was ours:** Monte looks for its orders on both the taker side (`taker_order_id`) and the maker side (`maker_orders[]`). A taker fill is recorded at the average price of the maker orders it matched, or at the trade's own price if their sizes do not add up to the fill.
+- **Maker fees:** zero (`fee_quote = 0.0`). Maker rebates are paid separately and not recorded.
+- **Taker fees:** [the market's fee](https://docs.polymarket.com/trading/fees), `fee_quote = quantity * rate * (price * (1 - price))^exponent`. It is highest at a price of `0.50` and falls toward zero near `0` and `1`. It is rounded to `0.00001` USDC for each maker order matched, then summed.
+  - It is charged in USDC on top of the trade, so a BUY receives every share it bought.
+  - `fee_rate_bps` on trades is deprecated and is not the fee charged, so Monte ignores it.
+  - A builder's own taker fee is not included. A builder is an app that sends orders to Polymarket and tags them with its code.
+- **Fees cannot be configured live.** Because fills carry fees (`fills_report_fees: true`), config refuses `maker_fee_bps` and `taker_fee_bps`.
+- **Simulation fees must be set by hand.** Fees differ by market and are not proportional to price, so there is no default (`default_fee_bps` returns `None` for `POLYMARKET`). Set `fees_bps.<instrument>.maker` / `fees_bps.<instrument>.taker` in the simulation spec.
 
 ## Position and Margin
 
-- **Spot outcome shares:** requires `target_base_quantity` in `runtime.json`. Starting position is the account's `CONDITIONAL` share balance (`GET /balance-allowance?asset_type=CONDITIONAL&token_id=...`, or `CONDITIONAL-V2` for a Protocol V2 position) minus `target_base_quantity` (see [Position At Startup](../../operations/live-strategies.md#position-at-startup)).
+- **Spot outcome shares:** requires `target_base_quantity` in `runtime.json`, the number of shares you hold when flat. The starting position is the account's share balance minus that amount (see [Position At Startup](../../operations/live-strategies.md#position-at-startup)). The balance comes from `GET /balance-allowance?asset_type=CONDITIONAL&token_id=...`, or `CONDITIONAL-V2` for a Protocol V2 position.
 - **Wallet balance telemetry:** reports `[instrument ("deposited"), "USDC" ("deposited")]` via `GET /balance-allowance`.
-- **One account, one strategy:** wallet locks claim the API key fingerprint, EOA signing address, and (when distinct) smart-wallet `funder_address`; `KeyUse::Unshared` prevents sharing keys across venues in a multi-venue strategy.
+- **One account, one strategy:** the wallet lock covers the API key (by fingerprint), the signing wallet's address, and the smart wallet's `funder_address` when that is different. A strategy trading several venues cannot reuse one of these keys on another venue (`KeyUse::Unshared`).
 
 ## Startup and Shutdown
 
 Startup, before any order:
 
-1. Claims API key, EOA signer, and (if distinct) funder account wallet locks.
-2. Resolves `token_id` via `GET /book?token_id=...` and `GET /markets/{condition_id}`, verifying the canonical instrument ID, active order book (`!closed`, `!archived`), and configured `tick_size`.
-3. Lists all open orders via `GET /data/orders`: cancels resting orders on this `token_id` via `DELETE /cancel-market-orders` and refuses to start if any order rests on another asset.
-4. Reads the market's taker fee from `GET /clob-markets/{condition_id}`. A failed request stops startup after resting orders have been cancelled.
-5. Seeds existing trade IDs from `GET /data/trades` and reads the starting `CONDITIONAL` share balance from `GET /balance-allowance`.
-6. Opens and subscribes to the authenticated User WebSocket for `condition_id`.
-7. When heartbeats are enabled, requires an accepted heartbeat before accepting orders. The timer covers all markets sharing the API key.
+1. Locks the API key, the signing wallet and, if different, the funder account, so that no other strategy can use them.
+2. Looks up `token_id` (`GET /book?token_id=...` and `GET /markets/{condition_id}`). Checks the instrument ID, that the market is open (`!closed`, `!archived`), and `tick_size`.
+3. Lists all open orders (`GET /data/orders`). Cancels those on this `token_id` (`DELETE /cancel-market-orders`), and refuses to start if any rests on another asset.
+4. Reads the market's taker fee from `GET /clob-markets/{condition_id}`. If this fails, startup stops, but the old orders have already been canceled.
+5. Reads the starting share balance (`CONDITIONAL`, `GET /balance-allowance`). Reads recent trades (`GET /data/trades`) and remembers their IDs, so that old trades are not counted as new fills.
+6. Opens the User WebSocket and subscribes to `condition_id`.
+7. If heartbeats are enabled, sends one and requires Polymarket to accept it before taking orders. The timer covers every market traded with the same API key.
 
 Shutdown:
 
@@ -80,17 +122,79 @@ Shutdown:
 
 ## Failures and Recovery
 
+**Reject** in this table means that only that one request is refused.
+
 | Condition | Severity | Behavior |
 | --- | --- | --- |
-| **Local price / tick / size check failure** | Reject | Rejected immediately without hitting REST (`InvalidPrice`, `InvalidSize`, `InvalidOrder`) |
-| **Definitive REST reject** (e.g. post-only cross, `503 post_only_mode`, `425 Too Early`, `429`) | Reject / Backoff | Maps to specific `RejectReason`; `429` and `425` trigger strategy backoff |
-| **Heartbeat timeout** | Recovery or stop | Each heartbeat, including any ID retry, has a five-second deadline. A timeout blocks startup or resumption of trading. During trading it triggers recovery. If a slow request could have crossed the ten-second expiry threshold, the worker reconciles orders and fills before accepting another submit. |
-| **Heartbeat ID mismatch** | Retry once | Retries with the ID returned by the venue. On reconnect, keeps the last ID and requires a successful heartbeat before resuming order entry. If that fails, stops trading. |
-| **User WS disconnect or 30 s silence** | Recoverable | Rejects submits while reconnecting (`Reconnecting`), reconnects User WS with backoff (up to `60` s), reconciles missed fills (`GET /data/trades`) and open orders (`GET /data/order/{id}`), verifies `CONDITIONAL` share balance |
+| **Local price / tick / size check failure** | Reject | Refused immediately, nothing sent (`InvalidPrice`, `InvalidSize`, `InvalidOrder`) |
+| **Definitive REST reject** (e.g. post-only cross, `503 post_only_mode`, `425 Too Early`, `429`) | Reject / Backoff | Reported with its specific `RejectReason`; `429` and `425` make the strategy back off |
+| **Heartbeat timeout** | Recovery or stop | While trading, triggers recovery. During startup or recovery, blocks trading. See [Heartbeats](#heartbeats) |
+| **Heartbeat ID mismatch** | Retry once | Retries with the ID Polymarket returned. See [Heartbeats](#heartbeats) |
+| **User WS disconnect or 30 s silence** | Recoverable | Refuses new orders (`Reconnecting`), cancels resting orders, and checks orders, trades and balance. See [below](#recovering-from-a-disconnect) |
 | **Reconnect timeout (`60` s)** | Fatal | Cancels market orders and stops |
-| **Unknown placement or fill on strategy `token_id`** | Fatal | Cancels market orders and stops. This includes unknown maker orders identified by the configured API key on Mint/Merge trades, even when the taker trades the complementary token. |
-| **Tracked trade reports `FAILED`** | Warning / Recovery | Non-terminal on NEX (may retry to `CONFIRMED`); triggers recovery after 90 s without confirmation. Recovery extends its normal 30 s settlement deadline to at least 90 s after the oldest pending failure. The extension covers retries after transient REST errors and the balance check after confirmation. Recovery stops if settlement remains unresolved at the deadline. |
-| **Post-reconnect `CONDITIONAL` share balance mismatch** | Fatal | Cancels market orders and stops |
+| **Unknown placement or fill on strategy `token_id`** | Fatal | Cancels market orders and stops. Includes some trades in the opposite outcome; see [below](#unknown-fills-on-the-opposite-outcome) |
+| **Tracked trade reports `FAILED`** | Warning / Recovery | Waits for confirmation, and starts recovery after 90 s without it. See [below](#failed-trades) |
+| **Post-reconnect `CONDITIONAL` share balance mismatch** | Fatal | If it remains at the recovery deadline, cancels market orders and stops |
+
+### Recovering from a disconnect
+
+The worker refuses new orders until recovery ends:
+
+1. Cancels our resting orders on the market.
+2. Reads missed trades (`GET /data/trades`) and asks what happened to each open order
+   (`GET /data/order/{id}`).
+3. Checks that no orders remain and that the `CONDITIONAL` share balance matches the fills.
+   It repeats these checks until everything agrees. If that takes longer than 30 s, or
+   longer when a [trade has failed](#failed-trades), the strategy stops.
+4. Opens a new User WS, retrying with growing delays for up to `60` s.
+5. If heartbeats are enabled, sends one and requires it to be accepted.
+
+### Heartbeats
+
+Polymarket cancels our orders if heartbeats stop, so a late one means that our orders may
+already be gone.
+
+- **Timing:** each heartbeat, including any retry with a new ID, has a five-second
+  deadline. The registration expires after ten seconds.
+- **Timeout while trading:** triggers recovery. If a slow request could have crossed the
+  ten-second expiry, the worker checks orders and fills before accepting another submit.
+- **Timeout during startup or recovery:** trading does not start or resume.
+- **ID mismatch:** each heartbeat carries the ID from the last one. If Polymarket expects a
+  different ID, the worker retries once with the one it returns. A reconnect keeps the last
+  ID, and needs a successful heartbeat before orders resume. If that fails, the strategy
+  stops trading.
+
+### Failed trades
+
+`FAILED` is not final on NEX. Settlement can be retried and later report `CONFIRMED`,
+possibly with a new `transaction_hash`. Until then:
+
+- The worker tracks each failed trade and ignores late `MATCHED` updates for it.
+- After 90 s without confirmation, recovery starts.
+- Recovery needs `CONFIRMED` for every failed trade before it checks the balance. Without
+  this, an unsettled buy and an unsettled sell could cancel out and hide the problem.
+- Recovery normally allows 30 s to settle. With a failed trade, it allows at least 90 s
+  from the oldest one still pending. The extra time also covers retries after temporary
+  REST errors and the balance check after confirmation.
+- If settlement is still unresolved at the deadline, the strategy stops.
+
+### Unknown fills on the opposite outcome
+
+Polymarket can match two buyers of opposite outcomes by creating new shares (Mint), or two
+sellers by destroying a pair (Merge). The taker in such a trade traded the other token, but
+the maker order can still be ours. The worker checks for this using the configured API key.
+A maker order of ours that it does not recognize is fatal, like any other unknown fill.
+
+## Timestamps
+
+What each column holds on this venue. [Latency Timestamps](../../core-workflow/post-trade-analysis.md#latency-timestamps) explains the
+columns themselves.
+
+| Field | Source |
+| --- | --- |
+| `send_start_ts` / `send_done_ts` | `send_start_ts` just before the REST request, after EIP-712 signing. `send_done_ts` stays empty: the HTTP client returns only with the response |
+| `answer_observed_ts` | When the worker had the REST reply or User WebSocket `order` / `trade` |
+| `venue_ts` | `match_time_micro` on a trade (or `matchtime` / `timestamp`), and `timestamp` on an order. None for a REST reply or local check |
 
 ## Configuration
 

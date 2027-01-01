@@ -45,6 +45,8 @@ refresh immediately from the cleaned `Feed`.
   `COINBASE` (trades have led since we switched to Exchange `matches`, and
   subtracting them would help; see [Coinbase](#coinbase)), `EXTENDED` (see
   [Extended](../venues/market-data/extended.md#trades-and-book-alignment)),
+  `BULK` (subtracting trades left the best bid or ask wrong for longer; see
+  [BULK](#bulk)),
   `GATE` (see [Gate](../venues/market-data/gate.md#trades-and-book-alignment)),
   `GUM` (see [Gum Perps](../venues/market-data/gum.md#trades-and-book-alignment)),
   `HYPERLIQUID`, `KALSHI` (the book shows most perpetual trades first),
@@ -604,3 +606,28 @@ Applying trades to the local book reduced combined mean absolute midpoint error
 (`0.1446` to `0.1204 bps`) and improved BTC, SOL, and ZEC; `ETH-USD` was
 slightly worse in this 134-trade sample (`0.1348` to `0.1419 bps`). Accordingly,
 `SourceExchange::trades_lead_the_book` is enabled (`true`) for `BULLET`.
+
+### BULK
+
+BULK publishes `trades` and `l2Delta` on separate streams with no shared
+sequence IDs. On one three-hour weekday recording (2026-12-28), 835 of 901
+trades matched an exact book reduction; 800 arrived in the same socket read,
+769 were trade-first and 66 book-first. Trade times are whole milliseconds
+while book timestamps are nanoseconds, so the venue times cannot tell which
+came first; only arrival order can.
+
+We replayed the recording twice, with and without subtracting trades from the
+book, and compared how long the best bid or ask was wrong after each packet
+(bid and ask time added together over the three hours):
+
+| Market | Trades | Best bid/ask wrong, no subtraction | With subtraction |
+| --- | ---: | ---: | ---: |
+| BTC | 720 | 4.98 s | 5.27 s |
+| ETH | 57 | 0.10 s | 0.27 s |
+| SOL | 54 | 0.01 s | 0.14 s |
+| HYPE | 10 | 0 s | 0 s |
+| NVDA | 60 | 0 s | 0 s |
+| Total | 901 | 5.09 s | 5.69 s |
+
+Subtraction left the best bid or ask wrong for longer overall, and on BTC, ETH,
+and SOL, so `SourceExchange::trades_lead_the_book` is `false` for `BULK`.

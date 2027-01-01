@@ -73,6 +73,9 @@ struct Order {
     post_only: bool,
     /// The placement has had no reply yet.
     placing: bool,
+    /// The nonce the placement was signed with, until recovery learns whether
+    /// the venue still accepts it.
+    nonce: Option<u64>,
     cancel: CancelState,
     matches: HashMap<u64, u64>,
     filled_notional: f64,
@@ -302,13 +305,14 @@ impl HelloTradeOrders {
         let trader_order_id = self
             .allocate_trader_order_id(now)
             .map_err(RejectReason::InvalidOrder)?;
+        let nonce = self.nonces.next(now / 1_000_000);
         let signature = self
             .signer
             .order(&OrderFields {
                 market: self.units.market,
                 size,
                 limit_price: self.units.signed_price(price),
-                nonce: self.nonces.next(now / 1_000_000),
+                nonce,
                 deadline: now / 1_000_000_000 + deadline_secs,
             })
             .map_err(RejectReason::InvalidOrder)?;
@@ -346,6 +350,7 @@ impl HelloTradeOrders {
                 live,
                 post_only: request.post_only,
                 placing: true,
+                nonce: Some(nonce),
                 cancel: CancelState::None,
                 matches: HashMap::new(),
                 filled_notional: 0.,

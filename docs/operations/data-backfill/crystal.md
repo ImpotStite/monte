@@ -56,7 +56,7 @@ MARKET_DATA_SEGMENT_SPOOL=none \
 RPC_URL=https://your-monad-rpc \
 MARKET_DATA_ROOT=/absolute/path/market_data \
 START_BLOCK=100000 END_BLOCK=199999 \
-cargo run --release -p monte-market-data-recorder --bin crystal_recorder
+cargo run --release -p monte-market-data-recorder --bin recorder -- crystal
 ```
 
 - **`MARKET_DATA_SEGMENT_SPOOL` is required.** Set it to `none` (and register

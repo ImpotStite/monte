@@ -6,6 +6,7 @@ use super::{
     spec::OutputSpec,
     summary::{SimulationSummary, SimulationSummaryBuilder},
 };
+use crate::markouts::FillCategory;
 use monte_core::{BookEvent, InstrumentId, SignalId};
 use monte_execution::OrderEvent;
 use monte_post_trade::{
@@ -99,6 +100,10 @@ impl SimulationPostTradeSink {
             self.counts.response_fills += 1;
         }
         self.summary.record_response(&record, instrument)
+    }
+
+    pub(crate) fn record_fill_category(&mut self, fill: &FillRecord, category: FillCategory) {
+        self.summary.record_fill_category(fill, category);
     }
 
     pub(crate) fn flush(&mut self) -> io::Result<()> {

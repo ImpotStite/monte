@@ -1,5 +1,5 @@
 //! Where an on-chain send's time goes between the strategy enqueueing an order
-//! (`action_enqueue_ts`) and its send starting (`send_start_ts`), step by
+//! (just after `decision_ts`) and its send starting (`send_start_ts`), step by
 //! step. Ignored; run in release with
 //! `cargo test --release -p monte-venues send_latency -- --ignored --nocapture`.
 //!
@@ -158,7 +158,7 @@ fn send_latency() {
             let timing_tx = timing_tx.clone();
             sender
                 .send::<Value>(signed, String::new(), move |outcome, timing| {
-                    assert!(matches!(outcome, SendOutcome::Receipt(_)));
+                    assert!(matches!(outcome, SendOutcome::Receipt(..)));
                     let start = timing.send_start_ts.unwrap();
                     timing_tx
                         .send([enqueued, received, handed_off, start])

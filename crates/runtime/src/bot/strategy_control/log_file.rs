@@ -103,6 +103,10 @@ mod tests {
             message: None,
             transaction_hash: None,
             reject_reason: None,
+            replaces_order_id: None,
+            fill_id: None,
+            mode_change: None,
+            feed_status: None,
         }
     }
 

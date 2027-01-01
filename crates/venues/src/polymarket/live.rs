@@ -11,8 +11,9 @@
 //!   cancels via `DELETE /order`, and handles `CancelAll` via
 //!   `DELETE /cancel-market-orders` scoped to `(condition_id, token_id)`.
 //! - **Timestamps:** times every request via `UntimedRequests` +
-//!   `WorkerOutput::time` (`send_start_ts` after signing, `send_done_ts` on
-//!   HTTP reply, default timing for local refusals/drops).
+//!   `WorkerOutput::time` (`send_start_ts` after signing; `send_done_ts` stays
+//!   empty, since the HTTP client returns only with the reply; default timing
+//!   for local refusals/drops).
 //! - **Recovery:** on User WS disconnect or 30 s silence, reconnects with
 //!   backoff, reconciles every open order (`GET /data/order/{id}`) and recent
 //!   fills (`GET /data/trades`), verifies the share balance matches
@@ -695,19 +696,16 @@ impl PolymarketWorker {
 
         let send_start = now_timestamp_ns();
         let result = self.rest.post_order(&body).await;
-        let send_done = now_timestamp_ns();
+        let reply_ts = now_timestamp_ns();
+        self.untimed.sent(output, [&internal_id], send_start, None);
 
         match result {
             Ok(resp) => {
-                self.untimed
-                    .sent(output, [&internal_id], send_start, Some(send_done));
                 let events = self.tracker.on_post_order_response(&request, resp)?;
                 output.emit_all(events);
                 Ok(None)
             }
             Err(err) => {
-                let done = err.status.map(|_| send_done);
-                self.untimed.sent(output, [&internal_id], send_start, done);
                 // Definitive 4xx errors (including 425 Too Early) and 503 post_only_mode
                 // guarantee the order was not accepted.
                 if let Some(status) = err.status
@@ -715,7 +713,7 @@ impl PolymarketWorker {
                 {
                     if is_unmatched_fak(&err.message) {
                         output.emit(VenueEvent::local(OrderEvent::Expired {
-                            timestamp: send_done,
+                            timestamp: reply_ts,
                             internal_order_id: internal_id,
                             transaction_hash: None,
                         }));
@@ -723,7 +721,7 @@ impl PolymarketWorker {
                     }
                     let reason = classify_submit_reject(Some(status), &err.message);
                     output.emit(VenueEvent::local(OrderEvent::Rejected {
-                        timestamp: send_done,
+                        timestamp: reply_ts,
                         internal_order_id: internal_id,
                         reason,
                         transaction_hash: None,
@@ -765,27 +763,24 @@ impl PolymarketWorker {
 
         let send_start = now_timestamp_ns();
         let result = self.rest.cancel_order(&venue_id).await;
-        let send_done = now_timestamp_ns();
+        let reply_ts = now_timestamp_ns();
+        self.untimed.sent(output, [&internal_id], send_start, None);
 
         match result {
             Ok(resp) => {
-                self.untimed
-                    .sent(output, [&internal_id], send_start, Some(send_done));
                 let events = self
                     .tracker
                     .on_cancel_order_response(&internal_id, &venue_id, resp);
                 output.emit_all(events);
             }
             Err(err) => {
-                let done = err.status.map(|_| send_done);
-                self.untimed.sent(output, [&internal_id], send_start, done);
                 self.tracker.clear_cancel_requested(&internal_id);
                 let reason = match err.status {
                     Some(status) => classify_cancel_reject(Some(status), &err.message),
                     None => RejectReason::NotSent(err.message),
                 };
                 output.emit(VenueEvent::local(OrderEvent::CancelRejected {
-                    timestamp: send_done,
+                    timestamp: reply_ts,
                     internal_order_id: internal_id,
                     reason,
                     transaction_hash: None,
@@ -814,23 +809,20 @@ impl PolymarketWorker {
                 &self.info.definition.token_id,
             )
             .await;
-        let send_done = now_timestamp_ns();
+        let reply_ts = now_timestamp_ns();
+        self.untimed.sent(output, ids.iter(), send_start, None);
 
         match result {
             Ok(resp) => {
-                self.untimed
-                    .sent(output, ids.iter(), send_start, Some(send_done));
                 let events = self.tracker.on_cancel_all_response(&ids, resp);
                 output.emit_all(events);
             }
             Err(err) => {
-                let done = err.status.map(|_| send_done);
-                self.untimed.sent(output, ids.iter(), send_start, done);
                 let reason = match err.status {
                     Some(status) => classify_cancel_reject(Some(status), &err.message),
                     None => RejectReason::NotSent(err.message),
                 };
-                let events = self.tracker.on_cancel_all_error(&ids, reason, send_done);
+                let events = self.tracker.on_cancel_all_error(&ids, reason, reply_ts);
                 output.emit_all(events);
             }
         }

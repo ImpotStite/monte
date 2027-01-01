@@ -2,11 +2,12 @@ use super::feed_silence::ReplayFeedSilence;
 use super::idle_cases::IdleCases;
 use super::lookahead::LookaheadReplayHandler;
 use super::output::SimulationPostTradeSink;
+use super::pnl_periods::PnlPeriods;
 #[cfg(feature = "profiling")]
 use super::profile::{SimulationHandlerProfile, profile_start, record_profile_counter};
 use super::records::{SimulationStateRecord, record_latest_metrics_and_state};
 use super::settlement::{Schedule, Settlement, next_deadline, settle, trigger};
-use crate::markouts::FillMarkouts;
+use crate::markouts::{FillCategory, FillMarkouts};
 use anyhow::{Result, anyhow};
 use monte_core::{BookEvent, InstrumentId, SignalId, Timestamp};
 use monte_engine::{ClockTick, EventLoopHandler, MarketDataEngine, MarketDataPacket};
@@ -59,6 +60,8 @@ pub(crate) struct SimulationReplayHandler {
     pub(crate) packets_in_window: usize,
     pub(crate) last_metrics: Option<StrategyMetrics>,
     pub(crate) max_drawdown: Option<f64>,
+    /// `None` unless the spec sets `pnl_period_s`.
+    pub(crate) pnl_periods: Option<PnlPeriods>,
     pub(crate) last_pnl_marks: Option<BTreeMap<InstrumentId, f64>>,
     pub(crate) state_records: Vec<SimulationStateRecord>,
     pub(crate) feed_silence: ReplayFeedSilence,
@@ -93,6 +96,7 @@ impl SimulationReplayHandler {
             packets_in_window: 0,
             last_metrics: None,
             max_drawdown: None,
+            pnl_periods: None,
             last_pnl_marks: None,
             state_records: Vec::new(),
             feed_silence: ReplayFeedSilence::new(BTreeMap::new(), BTreeSet::new(), start_ns),
@@ -120,6 +124,13 @@ impl SimulationReplayHandler {
         }
     }
 
+    fn record_pnl_period(&mut self, at: Timestamp, metrics: Option<StrategyMetrics>) {
+        if let Some(periods) = &mut self.pnl_periods {
+            let marks = self.last_pnl_marks.as_ref();
+            periods.record_cycle(at, metrics, &self.runner.engine, marks, self.last_metrics);
+        }
+    }
+
     fn record_strategy_cycle(&mut self, timestamp: Timestamp, cycle: &StrategyEngineCycle) {
         #[cfg(feature = "profiling")]
         let record_start = profile_start(self.profile.enabled());
@@ -132,6 +143,8 @@ impl SimulationReplayHandler {
             &mut self.state_records,
         );
         self.record_latest_pnl_mark_signals(cycle.pnl_mark_values.as_ref());
+        // Cycle metrics precede end-of-packet mark updates.
+        self.record_pnl_period(timestamp, None);
         count_order_requests(
             &cycle.order_requests,
             &mut self.submitted_orders,
@@ -192,6 +205,11 @@ impl SimulationReplayHandler {
             &mut self.cancelled_orders,
             &mut self.filled_orders,
         );
+        if let Some(fill) = &cycle.fill_record
+            && let Some(category) = FillCategory::of_cycle(cycle, &self.runner.engine)
+        {
+            self.runner.post_trade_sink.record_fill_category(fill, category);
+        }
         self.runner.post_trade_sink.write_response_for_event(
             cycle.response_order_event.as_ref(),
             cycle.fill_record.as_ref(),
@@ -223,6 +241,7 @@ impl SimulationReplayHandler {
             &mut self.max_drawdown,
             &mut self.state_records,
         );
+        self.record_pnl_period(event_timestamp, cycle.metrics);
         self.record_latest_pnl_marks_from_engine();
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.record_order_event_cycle, record_start);
@@ -522,6 +541,8 @@ pub(crate) struct SimulationStrategyCase {
     pub(crate) filled_orders: usize,
     pub(crate) last_metrics: Option<StrategyMetrics>,
     pub(crate) max_drawdown: Option<f64>,
+    /// `None` unless the spec sets `pnl_period_s`.
+    pub(crate) pnl_periods: Option<PnlPeriods>,
     pub(crate) last_pnl_marks: Option<BTreeMap<InstrumentId, f64>>,
     pub(crate) state_records: Vec<SimulationStateRecord>,
     /// First peer deadline whose notifications this case has yet to see.
@@ -547,6 +568,7 @@ impl SimulationStrategyCase {
             filled_orders: 0,
             last_metrics: None,
             max_drawdown: None,
+            pnl_periods: None,
             last_pnl_marks: None,
             state_records: Vec::new(),
             pending_since: None,
@@ -590,6 +612,13 @@ impl SimulationStrategyCase {
         )
     }
 
+    fn record_pnl_period(&mut self, at: Timestamp, metrics: Option<StrategyMetrics>) {
+        if let Some(periods) = &mut self.pnl_periods {
+            let marks = self.last_pnl_marks.as_ref();
+            periods.record_cycle(at, metrics, &self.runner.engine, marks, self.last_metrics);
+        }
+    }
+
     fn record_strategy_cycle(
         &mut self,
         timestamp: Timestamp,
@@ -614,6 +643,8 @@ impl SimulationStrategyCase {
         } else {
             self.record_latest_pnl_marks_from(fair_values);
         }
+        // Cycle metrics precede end-of-packet mark updates.
+        self.record_pnl_period(timestamp, None);
         count_order_requests(
             &cycle.order_requests,
             &mut self.submitted_orders,
@@ -685,6 +716,11 @@ impl SimulationStrategyCase {
             &mut self.cancelled_orders,
             &mut self.filled_orders,
         );
+        if let Some(fill) = &cycle.fill_record
+            && let Some(category) = FillCategory::of_cycle(cycle, &self.runner.engine)
+        {
+            self.runner.post_trade_sink.record_fill_category(fill, category);
+        }
         self.runner.post_trade_sink.write_response_for_event(
             cycle.response_order_event.as_ref(),
             cycle.fill_record.as_ref(),
@@ -711,6 +747,7 @@ impl SimulationStrategyCase {
             &mut self.max_drawdown,
             &mut self.state_records,
         );
+        self.record_pnl_period(event_timestamp, cycle.metrics);
         self.record_latest_pnl_marks_from(fair_values);
         Ok(())
     }

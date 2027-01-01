@@ -77,12 +77,11 @@ fn shutdown_reason() -> RejectReason {
 
 /// What a send came to.
 pub(crate) enum SendOutcome {
-    /// A node took the transaction, or may have (`answered` false): its
-    /// status decides. It went out at `started`.
+    /// A node took the transaction, or may have: its status decides. It went
+    /// out at `started`.
     Sent {
         tx: SentTx,
         started: Timestamp,
-        answered: bool,
     },
     /// Nothing landed: refused before sending (`started` `None`), or by
     /// every node.
@@ -95,9 +94,7 @@ pub(crate) enum SendOutcome {
 
 /// What the nodes made of one signed transaction.
 enum Broadcast {
-    Accepted {
-        answered: bool,
-    },
+    Accepted,
     Refused {
         reason: RejectReason,
         failing: Option<usize>,
@@ -360,7 +357,7 @@ impl TxSender {
             .send_transaction_fanout(tx, self.options, &self.extra_urls)
             .await
         {
-            Ok(_) => Broadcast::Accepted { answered: true },
+            Ok(_) => Broadcast::Accepted,
             Err(error) if error.is_blockhash_not_found() => {
                 self.blockhash.invalidate_if(sent.blockhash);
                 Broadcast::Refused {
@@ -394,7 +391,7 @@ impl TxSender {
                     "Phoenix send of {} may have reached a node ({error}); its status decides",
                     sent.signature
                 );
-                Broadcast::Accepted { answered: false }
+                Broadcast::Accepted
             }
             Err(error) => Broadcast::Refused {
                 reason: RejectReason::NotSent(error.to_string()),
@@ -418,10 +415,9 @@ impl TxSender {
         // Timed from here: after the blockhash fetch and the signing.
         let started = now_timestamp_ns();
         match self.broadcast(&tx, &sent).await {
-            Broadcast::Accepted { answered } => SendOutcome::Sent {
+            Broadcast::Accepted => SendOutcome::Sent {
                 tx: sent,
                 started,
-                answered,
             },
             Broadcast::Refused {
                 reason,
@@ -453,7 +449,7 @@ impl TxSender {
                 .await
             {
                 Ok((tx, sent)) => match self.broadcast(&tx, &sent).await {
-                    Broadcast::Accepted { .. } => {
+                    Broadcast::Accepted => {
                         match self.wait_landed(&tx, &sent, deadline).await? {
                             Some((slot, None)) => return Ok(slot),
                             Some((_, Some(err))) => {
@@ -712,7 +708,7 @@ impl Session {
         let mut ops = Vec::new();
         let mut events = Vec::new();
         for command in &commands {
-            self.untimed.take(command);
+            self.untimed.take(command, now);
             match command {
                 WorkerCommand::Submit(_) if self.commands.is_closed() => {
                     events.extend(command.rejected(now, shutdown_reason()));
@@ -773,13 +769,8 @@ impl Session {
             }
         };
         match self.sender.send(&ops, check).await {
-            SendOutcome::Sent {
-                tx,
-                started,
-                answered,
-            } => {
-                let done = answered.then(now_timestamp_ns);
-                self.untimed.sent(&ids, started, done, Some(&tx.signature));
+            SendOutcome::Sent { tx, started } => {
+                self.untimed.sent(&ids, started, Some(&tx.signature));
                 self.sent_at.insert(tx.signature.clone(), Instant::now());
                 self.tracker.sent(tx);
             }
@@ -790,7 +781,7 @@ impl Session {
             } => {
                 let now = now_timestamp_ns();
                 if let Some(started) = started {
-                    self.untimed.sent(&ids, started, Some(now), None);
+                    self.untimed.sent(&ids, started, None);
                 }
                 let events = self.tracker.refuse(&ops, &reason, failing, None, now);
                 self.output.emit_all(events);

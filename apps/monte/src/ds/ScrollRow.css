@@ -1,0 +1,27 @@
+/* ---- Scroll row: one line, scrolls sideways, fades where there is more ---- */
+.ds-scroll-row {
+  --scroll-fade: 28px;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+/* Room for focus rings, which the scroll would otherwise clip. Without
+   weight, so a row's own margins still apply. */
+:where(.ds-scroll-row) { padding-block: 3px; margin-block: -3px; }
+.ds-scroll-row::-webkit-scrollbar { display: none; }
+.ds-scroll-row > * { flex: none; }
+.ds-scroll-row[data-fade="end"] {
+  mask-image: linear-gradient(to right, #000 calc(100% - var(--scroll-fade)), transparent);
+}
+.ds-scroll-row[data-fade="start"] {
+  mask-image: linear-gradient(to left, #000 calc(100% - var(--scroll-fade)), transparent);
+}
+.ds-scroll-row[data-fade="both"] {
+  mask-image: linear-gradient(to right, transparent, #000 var(--scroll-fade), #000 calc(100% - var(--scroll-fade)), transparent);
+}

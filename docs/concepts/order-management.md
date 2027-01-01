@@ -9,7 +9,8 @@ trading, shadow trading, and simulation.
   never see, including the new order created by a modify) and a venue order ID
   once acknowledged.
 - **Venue capabilities live in one table** (`monte_core::venue_capabilities`):
-  pre-ack cancels, native modifies, pipelined modifies, and required
+  cancels before the venue's [ack](../glossary.md#orders) (its reply that it
+  accepted the order), native modifies, pipelined modifies, and required
   [post-only](../trading-primer.md#7-quant-jargon-cheat-sheet) (limit orders
   that must rest passively as maker and reject if they would cross the opposite
   BBO). Live validation, the order manager, and the simulator all read it so
@@ -61,13 +62,13 @@ Actor <--ActorOrderEvent-- OrderManager <--OrderEvent-- ExecutionVenue
 | Name | Whose ID | Example |
 | --- | --- | --- |
 | Internal order ID (`internal_order_id`) | Ours, assigned by the order manager. Venues never see it. | `Strategy:s\|Quoter:q\|buy\|2` |
-| Venue order ID (`venue_order_id`) | The venue's ID for one of our orders, from its ack. | A Kuru order ID, a Crystal client order ID (cloid), `sim-3` |
-| Order ID (`order_id`) | Any order in market data, ours or anyone's. | A book order in a Kuru update |
+| Venue order ID (`venue_order_id`) | The venue's ID for one of our orders, from its ack. | A KURU2 order ID, `sim-3` |
+| Order ID (`order_id`) | Any order in market data, ours or anyone's. | A book order in a KURU2 update |
 
 Every order has its own internal order ID, including the new order a modify
-creates. A venue field named client order ID, such as KURU2's
-`bytes32 clientOrderId`, keeps the venue's name; it is not our internal order
-ID.
+creates. Many venues also let us attach an ID of our own to an order, usually
+called a client order ID. It keeps the venue's name for it, and is not our
+internal order ID.
 
 ## Order States
 
@@ -93,7 +94,7 @@ ID.
 | `Resting` | Cancel or modify sent | `PendingCancel` |
 | `PendingCancel` | Cancel accepted | `Canceled` |
 | `PendingCancel` | Cancel rejected as `order already filled` | `PendingFill` |
-| `Resting` or `PendingCancel` | Hyperliquid reports a canceled modify version with outstanding fills (`ModifyFillPending`) | `PendingFill` |
+| `Resting` or `PendingCancel` | The venue reports a canceled modify version with outstanding fills (`ModifyFillPending`, only with [pipelined modifies](#pipelined-modifies)) | `PendingFill` |
 | `PendingFill` | Cancel accepted after the outstanding fills arrive | `Canceled` |
 | `PendingCancel` | Cancel rejected for any other reason | `Resting` |
 | Any open status | Fill | Same status, or `Filled` if nothing remains. A fill before the ack moves a pending submit to `Resting` and a pending submit-and-cancel to `PendingCancel`. |
@@ -106,14 +107,16 @@ ID.
   A fill that arrives for a canceled order later than that no longer
   matches it.
 - The order manager ignores later non-fill events for a pruned order. If it
-  receives a fill for that order, it returns `OrderManagerError::PrunedOrderFill`
-  with the fill ID for reconciliation. The runner applies and records the
-  other valid fills in the same live poll without running Actors or sending
-  requests, then reports the error. On KURU2, a market-data fill that cannot
-  be matched after pruning can expire with a warning before it reaches the
-  order manager. An event for an order the manager never created still
-  returns `OrderManagerError::UnknownOrder`.
-- `Filled` orders are kept.
+  receives a fill for that order, it returns
+  `OrderManagerError::PrunedOrderFill` with the fill ID for reconciliation. The
+  runner applies and records the other valid fills in the same live poll without
+  running Actors or sending requests, then reports the error. An event for an
+  order the manager never created still returns
+  `OrderManagerError::UnknownOrder`.
+- `Filled` orders are kept in live trading, so a fill the venue reports again
+  is recognized and not counted twice. The exchange simulator reports each fill
+  once, so in simulation they are pruned after the same two minutes: a long
+  batch would otherwise keep millions of them in memory.
 
 ```mermaid
 stateDiagram-v2
@@ -141,22 +144,24 @@ stateDiagram-v2
 ```
 
 A `PendingFill` order cannot be cancelled or modified, so nothing more is sent
-for it. On KURU2 the fill comes from market data and can lag the receipt by
-several seconds. On Hyperliquid a canceled modify version can still be waiting
-for partial fills. The adapter reports the final cancellation or expiry once
-those fills arrive. A rate-limited cancel leaves a live order resting.
+for it. The wait can last several seconds on a venue whose fills arrive
+separately from its answers, such as KURU2, where they come from market data.
+With pipelined modifies, a canceled version can still be waiting for partial
+fills, and the adapter reports its final cancellation or expiry once they arrive.
+A rate-limited cancel leaves a live order resting.
 
 Late answers for an order that has already left the book, such as a cancel
 reject after a fill, are still written to
 [post-trade responses](../core-workflow/post-trade-analysis.md#response-data),
 but they do not change the order, its position, or wake its Actor.
 
-A fill is the exception: it happened, so it counts even when it reaches us
-after the order's cancel was acknowledged. The venue filled part of the order,
-then the cancel removed the rest. On KURU2 this is common: the cancel's receipt
-arrives before the market data carrying a trade one block earlier. The fill
-updates the order's filled quantity and the strategy's position, and the order
-stays `Canceled`. A fill for more than the order never filled is rejected.
+A fill is the exception: it happened, so it counts even when it reaches us after
+the order's cancel was acknowledged. The venue filled part of the order, then
+the cancel removed the rest. This is common where answers and fills arrive
+separately: on KURU2, a cancel's receipt arrives before the market data carrying
+a trade one block earlier. The fill updates the order's filled quantity and the
+strategy's position, and the order stays `Canceled`. A fill for more than the
+order never filled is rejected.
 
 ## One Cancel In Flight
 
@@ -166,32 +171,34 @@ answers it. Nothing is queued. When the answer arrives, the Actor decides again
 what it wants. The one exception is a venue that pipelines modifies; see
 [Pipelined modifies](#pipelined-modifies).
 
-Whether a `PendingSubmit` order can be cancelled depends on how the venue
-cancels:
+A strategy may want to cancel an order before its ack arrives. Say it sends a buy
+at 100 and, 2 ms later, its fair value drops to 99. The buy is now overpriced, and
+each millisecond spent waiting for the ack is a chance for someone to sell to it.
+Whether the cancel can go out at once, while the order is `PendingSubmit`, depends
+on which ID the venue's cancels name:
 
-- Kuru, KURU2, and Coinbase cancel by venue order ID, which only the ack
-  provides. Their Actors see `can_cancel_pending_submit = false`, leave pending
-  orders alone, and reconsider once the ack arrives.
-- Crystal, HelloTrade, Hyperliquid, Lighter, Kraken, OKX, Binance, Bitget,
-  and Bybit name each order by an ID assigned before sending it (the Crystal
-  cloid, the HelloTrade trader order ID, the Hyperliquid cloid, the Lighter
-  client order index, the Kraken `cl_ord_id`, the OKX `clOrdId`, the Binance
-  `newClientOrderId`, the Bitget `clientOid`, the Bybit `orderLinkId`), so
-  they cancel by internal order ID and can cancel an order before the ack. HelloTrade and Hyperliquid
-  hold such a cancel until the ack, so it cannot reach the exchange before the
-  order.
-- The venue capability table (`monte_core::venue_capabilities`,
-  `client_order_ids`: whether orders are named by an ID assigned before
-  sending) holds these rules, and
-  `monte_strategy::cancel_identifier_for_exchange` turns them into a
-  `CancelOrderIdentifier`. The live runtime reads it for each venue config, and
-  strategy simulation reads it for each simulated instrument
-  (`cancel_identifier_for_instrument`). So a simulated Kuru, KURU2, or
-  Coinbase order waits for its ack before it can be cancelled, and any other
-  simulated order can be cancelled before the ack, including the new order of a
-  modify still in flight. `RuntimeBuildOptions` without a rule for an
-  instrument cancels it by internal order ID, so a harness that builds its own
-  options sets the rule with `with_cancel_identifier_for_instrument`.
+- **An ID we assign before sending.** The order can be cancelled straight away,
+  before the ack. On Binance, for example, each order carries a
+  `newClientOrderId` that we choose, and a cancel names it. This is the common
+  case.
+- **An ID only the venue's ack provides.** The order has to rest first. Actors
+  see `can_cancel_pending_submit = false`, leave pending orders alone, and
+  reconsider once the ack arrives. The order can fill in the meantime.
+
+These venues wait for the ack:
+
+| Waits for the ack | Why |
+| --- | --- |
+| [Aftermath Perps](../venues/order-entry/aftermath-perps.md), [Arcus](../venues/order-entry/arcus.md), [Coinbase](../venues/order-entry/coinbase.md), [Kalshi](../venues/order-entry/kalshi.md), [KURU2](../venues/order-entry/kuru2.md), [Ondo Perps](../venues/order-entry/ondo.md), [Phoenix](../venues/order-entry/phoenix.md), [Polymarket](../venues/order-entry/polymarket.md), [Travix](../venues/order-entry/travix.md) | Cancels name the venue's order ID |
+| [EdgeX](../venues/order-entry/edgex.md) | Cancels name our ID, but the worker sends one request at a time |
+
+The setting is `client_order_ids` in the venue capability table
+(`monte_core::venue_capabilities`). Live trading and strategy simulation both
+read it, so a simulated order follows the same rule as a live one.
+`monte_strategy::cancel_identifier_for_exchange` turns it into a
+`CancelOrderIdentifier`. A harness that builds its own `RuntimeBuildOptions`
+sets it with `with_cancel_identifier_for_instrument`; an instrument without one
+is cancelled by internal order ID.
 
 ## Modifies
 
@@ -210,24 +217,38 @@ new order, like any other `PendingSubmit` order, can be cancelled only on a
 venue that allows it. Only the two ends know about modifies: the Actor asks for
 one, and the venue decides how to send it.
 
-Modifies need a venue with a native modify: one request that cancels the old
-order and rests the new one. The venue capability table says which venues have
-one, and strategy validation, in live trading and in simulation alike, rejects
-a Quoter in `modify` mode on any other.
-Sent as a cancel and a separate submit, a modify of an order that has just
-filled still rests the new order while the filled one looks resting, so each
-requote stacks another order.
+Modifies need a venue with a **native modify**: one request that cancels the old
+order and rests the new one. Two separate requests would not be safe. If the old
+order had just filled, its cancel would fail but the new order would still rest.
+Repeated on each price change, that could buy far more than intended.
 
-| Venue | Sends a replace as |
+A venue can also refuse the new order. The usual case is a
+[post-only](../trading-primer.md#7-quant-jargon-cheat-sheet) order, which must
+rest on the book, at a price that would trade immediately (**cross**). For
+example, a Quoter has a post-only bid at 98 and asks to move it to 101. If the
+lowest ask is 101 by the time the request arrives, the new bid would buy at once,
+so the venue refuses it. What happens to the old bid at 98 depends on the venue:
+
+| If the new order would cross | Venues |
 | --- | --- |
-| Simulator | One modify using the longer of the replacement’s submit delay and the cancel delay, including [speed bumps](execution-and-simulator-semantics.md#latency-parameters). The capability table determines the response. |
-| KURU2 | Post-only Quoter only: one `replaceBySlotPacked` transaction that cancels the parent and rests the new order in its slot. If the parent already left the book, its cancel is answered as already filled (it waits in `PendingFill` for its fill) and the new order still rests. If the new order would cross, the parent is still cancelled and nothing rests. Not post-only: rejected at startup, since the cancel and submit would go out as separate transactions. |
-| Crystal | One `replaceOrder` transaction. The new order keeps the parent's cloid and takes it over when the replace executes: fills before then are the parent's, fills after are the new order's. |
-| Binance | Spot: `order.cancelReplace` (`STOP_ON_FAILURE`); USD-M perps: `order.modify` (same order ID and cloid). On both, a post-only replacement that would cross cancels the parent and rests nothing. See [Binance Order Entry](../venues/order-entry/binance.md#orders). |
-| Hyperliquid | One `batchModify` keeps the cloid and gets a new `oid`. A post-only new order that would cross is refused after the old order is cancelled. See [Hyperliquid Live](../venues/order-entry/hyperliquid.md#orders). |
-| OKX | One in-place `batch-amend-orders` (`cxlOnFail: false`), keeping the same `ordId` and `clOrdId`. A refused amend leaves the parent resting. See [OKX Order Entry](../venues/order-entry/okx.md#orders). |
-| Kuru, HelloTrade, Lighter, Kraken, Bitget, Bybit, Coinbase | No native modify: rejected by strategy validation, live and in simulation. |
-| Shadow | Local cancel and submit acknowledgements. |
+| The old order keeps resting | [Aftermath Perps](../venues/order-entry/aftermath-perps.md), [Based](../venues/order-entry/based.md) perpetuals, [Crystal](../venues/order-entry/crystal.md), [Kalshi](../venues/order-entry/kalshi.md), [OKX](../venues/order-entry/okx.md), [QFEX](../venues/order-entry/qfex.md), [UNIV3](../venues/order-entry/univ3.md), [UNIV4](../venues/order-entry/univ4.md) |
+| The old order is cancelled anyway, so nothing rests | [Binance](../venues/order-entry/binance.md), [Extended](../venues/order-entry/extended.md), [Hyperliquid](../venues/order-entry/hyperliquid.md), [KURU2](../venues/order-entry/kuru2.md) |
+
+On every other venue with order entry, Monte has no native modify to send, and
+strategy validation rejects a Quoter in `modify` mode, live and in simulation.
+Two of the venues above also limit which orders can be modified:
+
+| Venue | Only |
+| --- | --- |
+| [KURU2](../venues/order-entry/kuru2.md) | Post-only Quoters. Validation rejects any other |
+| [QFEX](../venues/order-entry/qfex.md) | Orders with no fills yet. A modify of a partly filled order is refused |
+
+The settings are `modify` and `rejected_modify_keeps_parent` in the venue
+capability table. Each venue's page says which request it sends. The simulator
+sends one modify, using the longer of the replacement's submit delay and the
+cancel delay, including
+[speed bumps](execution-and-simulator-semantics.md#latency-parameters), and
+follows the same table. Shadow trading acknowledges a cancel and a submit locally.
 
 A venue with a native modify reports the outcome as one event per order
 (`Replacement` in `crates/execution/src/replace.rs`):
@@ -236,7 +257,7 @@ A venue with a native modify reports the outcome as one event per order
 | --- | --- | --- |
 | Accepted | `CancelAccepted` | `Accepted` |
 | Nothing changed | `CancelRejected` (`atomic cancel/replace batch reverted`) | `Rejected` |
-| Parent canceled, new order did not rest (KURU2, Hyperliquid, and Binance, when the new order would cross) | `CancelAccepted` | `Rejected` |
+| Parent canceled, new order did not rest | `CancelAccepted` | `Rejected` |
 | Parent already left the book | none | `Rejected` (`replaced order already left the book`) |
 
 A failed modify is a submit reject for the new order and a cancel reject for
@@ -246,9 +267,13 @@ again whether to keep or reprice it.
 
 ### Pipelined modifies
 
-On Hyperliquid, a Quoter can send another modify before its previous
-modify is acknowledged. A fresh submit still needs an acknowledgment.
-The order manager limits the pipeline to eight unanswered modifies.
+Where the venue allows it (`modify_pipelining` in the venue capability table), a
+Quoter can send another modify before its previous modify is acknowledged. In a
+fast market, it can then follow the price without waiting a round trip for each
+change. Only
+[Hyperliquid](../venues/order-entry/hyperliquid.md#orders) does today. A fresh
+submit still needs an acknowledgment. The order manager limits the pipeline to
+eight unanswered modifies.
 
 Each modify uses the original client order ID (`cloid`) for both the target
 and the new order. The venue can apply the requests in any order. For
@@ -278,15 +303,21 @@ side targets the oldest eligible order on that side.
 
 While a modify is in flight, an Actor sees both orders: the parent in
 `PendingCancel` and the new order in `PendingSubmit`. A Quoter treats the new
-order as its quote. Short-position limits count the pair once, as the larger of
-the two, since at most one ends up resting. For pipelined Hyperliquid
-modifies, the limit uses the largest remaining sell quantity per shared
-client order ID, even when an intermediate order has already ended.
-Independent orders still count separately. Each canceled version waiting for
-fills reserves its full remaining quantity separately until those fills and
-the final cancellation or expiry arrive.
+order as its quote.
 
-`max_short_position` counts every open sell, whatever its status: an order in
+The short-position limit (`max_short_position`) must allow for every sell that
+could still fill. It counts a modify in flight once, as the larger of its two
+orders, since at most one ends up resting. With pipelined modifies, one order can
+have several versions in flight, and the same idea applies:
+
+| Open sells | Counted | Why |
+| --- | ---: | --- |
+| One order of 100, with modifies to 80 and then 120 in flight | 120 | Only one version can end up resting, so the largest is the worst case |
+| A separate sell of 50 | 50 | It can fill as well as the first |
+| A version the venue canceled, with 30 still to be reported as filled or canceled (`PendingFill`) | 30 | Those fills are on top of whatever the surviving version sells |
+| **Total** | **200** | |
+
+The limit counts every open sell, whatever its status: an order in
 `PendingCancel` still counts until the venue confirms the cancel, and an IOC
 until its fill, expiry, or reject. See
 [Short limit](strategies/README.md#short-limit).
@@ -313,7 +344,7 @@ four kinds:
 | Kind | Meaning | Reasons |
 | --- | --- | --- |
 | Local check | Refused before anything was sent. The same order fails the same way every time. | `InvalidPrice`, `InvalidSize`, `BelowMinimumValue`, `InvalidOrder` |
-| Expected | What a moving market does to orders — for example, a post-only order (maker-only limit) arriving after the opposite BBO moved across its price (`PostOnlyWouldCross`). Routine, though a long run of them means the venue or our view of it is wrong. | `PostOnlyWouldCross`, `OrderAlreadyFilled`, `OrderNotLive`, `ReplacedOrderGone`, `BatchRolledBack`, `NoFreeSlot` |
+| Expected | What a moving market does to orders — for example, a post-only order (maker-only limit) arriving after the opposite BBO moved across its price (`PostOnlyWouldCross`). Routine, though a long run of them means the venue or our view of it is wrong. | `PostOnlyWouldCross`, `PostOnlyMode`, `OrderAlreadyFilled`, `OrderNotLive`, `ReplacedOrderGone`, `BatchRolledBack`, `NoFreeSlot` |
 | Unexpected | The venue refused for another reason. | `Reverted`, `RateLimited`, `VenueError` |
 | Unknown outcome | Unsent or without a confirmed outcome. | `NotSent`, `Reconnecting` |
 
@@ -385,10 +416,10 @@ than `Stopped` mode. The live process counts cancel rejects per order.
 | `ModifyOvertaken` | Not counted. The surviving quote returns to `Resting` and the Quoter reevaluates it. |
 | `OrderAlreadyFilled`, `ModifyFillPending` | Not counted. If the order remains in `PendingFill` for 60 seconds, the process starts a graceful shutdown. |
 
-After a reverted Kuru cancel-and-submit batch, the order whose cancel rolled
-back is cancelled on its own, and new limit orders on that side wait until it
-has left the book. A failed modify's parent is the exception: it stays resting
-for its Actor to decide on.
+On a venue that sends a cycle's cancels and submits as one batch, the batch can
+revert as a whole. The order whose cancel rolled back is then cancelled on its
+own, and new limit orders on that side wait until it has left the book. A failed
+modify's parent is the exception: it stays resting for its Actor to decide on.
 
 See [Prod Strategy Architecture](../architecture/prod-strategy-architecture.md#risk-and-shutdown-behavior)
 for the live policies and how each venue reports rejects.

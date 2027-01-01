@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "watch-drag",
+  "description": "The watch window has no title bar: its status line moves the window. Nothing else is open to the page.",
+  "windows": ["watch"],
+  "remote": { "urls": ["http://127.0.0.1:*"] },
+  "permissions": ["core:window:allow-start-dragging"]
+}

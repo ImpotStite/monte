@@ -18,7 +18,9 @@
 
 use super::relay::RelayError;
 use crate::live_session::Socket;
+use crate::worker::now_timestamp_ns;
 use futures_util::{SinkExt, StreamExt};
+use monte_core::Timestamp;
 use serde_json::Value;
 use std::time::Duration;
 use tokio::runtime::Runtime;
@@ -81,7 +83,8 @@ impl RelaySocket {
     }
 
     /// Send `message` and return Relay's reply to it: the message with the
-    /// same `id`.
+    /// same `id`. `written` is set to when the write returned, and left alone
+    /// if it did not.
     ///
     /// Any failure before the message is written (opening the socket, or a
     /// socket found closed) left Relay with nothing, and is a retryable
@@ -89,7 +92,12 @@ impl RelaySocket {
     /// after it (a close, an error, no reply within [`REPLY_TIMEOUT`]) may
     /// come after Relay broadcast it, and is a `TRANSPORT` error: the caller
     /// settles it from the chain rather than resend.
-    pub(super) fn request(&mut self, token: &str, message: Value) -> Result<Value, RelayError> {
+    pub(super) fn request(
+        &mut self,
+        token: &str,
+        message: Value,
+        written: &mut Option<Timestamp>,
+    ) -> Result<Value, RelayError> {
         let id = message["id"].as_str().unwrap_or_default().to_owned();
         let (runtime, url, live) = (&self.runtime, &self.url, &mut self.live);
         runtime.block_on(async {
@@ -109,6 +117,7 @@ impl RelaySocket {
                     error => RelayError::transport(format!("/relay/ws: {error}")),
                 });
             }
+            *written = Some(now_timestamp_ns());
             let reply = timeout(REPLY_TIMEOUT, read_reply(open, &id)).await;
             match reply {
                 Ok(Ok(reply)) => Ok(reply),
@@ -374,6 +383,29 @@ mod tests {
             None
         );
         assert_eq!(outcome_line("not json"), None);
+    }
+
+    /// The write's time is taken when the write returns, not when Relay
+    /// replies.
+    #[test]
+    fn a_request_reports_when_it_was_written_not_when_it_was_answered() {
+        const REPLY_DELAY: Duration = Duration::from_millis(100);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            socket.read().unwrap();
+            std::thread::sleep(REPLY_DELAY);
+            socket.send(Message::text(r#"{"id":"m1"}"#)).unwrap();
+        });
+        let mut written = None;
+        RelaySocket::new(url)
+            .unwrap()
+            .request("jwt", serde_json::json!({"id": "m1"}), &mut written)
+            .unwrap();
+        let answered = now_timestamp_ns();
+        assert!(answered - written.unwrap() >= REPLY_DELAY.as_nanos() as u64);
+        server.join().unwrap();
     }
 
     #[test]

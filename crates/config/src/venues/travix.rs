@@ -32,6 +32,10 @@ pub struct TravixVenueConfig {
     /// Optional margin mode: `1` = isolated, `2` = cross (defaults to `2`).
     #[serde(default)]
     pub margin_type: Option<u8>,
+    /// The most submits, and separately the most cancels, awaiting a reply at
+    /// once (defaults to `16`). More wait in a queue.
+    #[serde(default)]
+    pub max_requests_in_flight: Option<usize>,
     /// How long graceful shutdown waits for cancels to be confirmed.
     #[serde(default)]
     pub shutdown_grace_secs: Option<u64>,
@@ -69,6 +73,12 @@ pub(crate) fn validate_travix_venue(
     if let Some(0) = venue.leverage {
         errors.push(ValidationError::new(
             "venue.leverage",
+            "must be a positive integer",
+        ));
+    }
+    if let Some(0) = venue.max_requests_in_flight {
+        errors.push(ValidationError::new(
+            "venue.max_requests_in_flight",
             "must be a positive integer",
         ));
     }
@@ -122,11 +132,13 @@ mod tests {
             "tick_size": 0.00001,
             "network": "staging",
             "leverage": 5,
-            "margin_type": 2
+            "margin_type": 2,
+            "max_requests_in_flight": 32
         }"#;
         let cfg: VenueConfig = serde_json::from_str(valid).unwrap();
         let travix = cfg.as_travix().expect("expected Travix venue");
         assert_eq!(cfg.key_use(), KeyUse::Unshared);
+        assert_eq!(travix.max_requests_in_flight, Some(32));
         let mut errs = Vec::new();
         validate_travix_venue(travix, &mut errs);
         assert!(errs.is_empty(), "expected valid config, got {errs:?}");
@@ -138,6 +150,7 @@ mod tests {
             "tick_size": 0.0,
             "leverage": 0,
             "margin_type": 3,
+            "max_requests_in_flight": 0,
             "rest_url": "  ",
             "websocket_url": ""
         }"#;
@@ -151,6 +164,7 @@ mod tests {
             "venue.tick_size",
             "venue.leverage",
             "venue.margin_type",
+            "venue.max_requests_in_flight",
             "venue.rest_url",
             "venue.websocket_url",
         ] {

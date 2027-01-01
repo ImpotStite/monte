@@ -20,33 +20,35 @@
 //! guaranteeing live == replay parity.
 
 use crate::avro_files::require_segment_spool;
-use crate::background_avro_writer::BackgroundAvroWriter;
+use crate::background_avro_writer::{BackgroundAvroWriter, WriterQueue};
 use crate::level_events::{Level, LevelPayload, TradeExtra};
 use crate::live_publish::{
     BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
 };
 use crate::recorded_instruments::load_recorded;
 use crate::recorder_common::{
-    AvroCodecChoice, ShutdownSignal, env_var_any, market_data_root_env, now_timestamp_ns,
+    AvroCodecChoice, env_var_any, market_data_root_env, now_timestamp_ns,
     optional_long_value, parse_decimal_f64, parse_segment_duration_env, run_seconds_env,
     timestamp_ms_to_ns,
 };
 use crate::recorder_websocket::{
-    DEFAULT_SILENCE_LIMIT, ReadyFrames, ReceiveClock, RecorderWebSocket, connect_websocket,
+    DEFAULT_SILENCE_LIMIT, Handled, RateLimited, ReadyFrames, ReceiveClock, RecorderWebSocket,
+    Session, bail_lost, connect_websocket, reconnect_after, record_connections_with,
     skip_interval,
 };
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use apache_avro::{Codec, Schema, types::Value};
 use dotenvy::dotenv;
-use futures_util::{SinkExt, StreamExt, stream};
+use futures_util::{SinkExt, StreamExt, future::try_join_all};
 use monte_core::Side;
 use monte_venues::extended::{self, MarketDefinition, MarketKind};
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
+use tokio::sync::Semaphore;
 use tokio::time::{Duration, Instant, interval, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::{
-    Message,
+    Error as WsError, Message,
     client::IntoClientRequest,
     http::{HeaderName, HeaderValue},
 };
@@ -54,10 +56,13 @@ use tokio_tungstenite::tungstenite::{
 const VENUE_LABEL: &str = "Extended";
 const EXTENDED_DATA_DIR_NAME: &str = "extended";
 /// How long one attempt to open a stream may take. No ping is answered before
-/// all streams are open, and Extended closes a stream after 16 s without an
-/// answer, so a stalled attempt and its retry must fit well within that.
+/// all of a market's streams are open, and Extended closes a stream after 16 s
+/// without an answer, so a stalled attempt and its retry must fit well within
+/// that.
 const CONNECT_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
 const CONNECT_ATTEMPTS: usize = 2;
+/// How many markets may open their three streams at a time.
+const MARKETS_CONNECTING: usize = 5;
 
 use crate::extended_merger::{ExtendedBookMerger, MergeOutcome};
 
@@ -185,28 +190,36 @@ impl StreamKind {
     }
 }
 
+/// One market, recorded over its own three streams. They feed one book, so
+/// losing any of them replaces all three, but no other market's.
 struct MarketRuntime {
     definition: MarketDefinition,
+    ws_url: String,
+    /// Shared by every market, to limit how many connect at a time.
+    connecting: Arc<Semaphore>,
     live: LiveBatcher,
     writer: BackgroundAvroWriter,
     merger: ExtendedBookMerger,
     sequence_number: i64,
     last_trade_id: Option<u64>,
-    connect_time_ms: i64,
+    /// When the first trades stream connected. Trades from well before it are
+    /// history; later ones a reconnect missed.
+    first_connect_ms: Option<i64>,
     last_received_ns: i64,
     last_flushed_received_ns: i64,
 }
 
 struct StreamConn {
-    market_idx: usize,
     kind: StreamKind,
     ws: RecorderWebSocket,
     clock: ReceiveClock,
     last_rx: Instant,
+    /// It still worked `HEALTHY_AFTER` after it opened; see
+    /// [`MarketRuntime::handle_ws_frame`].
+    healthy: bool,
 }
 
 struct App {
-    ws_url: String,
     run_seconds: Option<Duration>,
     markets: Vec<MarketRuntime>,
 }
@@ -224,6 +237,13 @@ async fn open_stream(url: &str) -> Result<(i64, RecorderWebSocket, ReceiveClock)
         );
         let connect_time_ms = now_timestamp_ns()? / 1_000_000;
         match timeout(CONNECT_LIMIT, connect_websocket(req)).await {
+            // Wait out the rate-limit window here: a restart would forget
+            // `last_trade_id`, and with it the trades to recover.
+            Ok(Err(WsError::Http(response))) if response.status().as_u16() == 429 => {
+                return Err(anyhow::Error::new(RateLimited(format!(
+                    "Extended refused {url}: too many requests (HTTP 429)"
+                ))));
+            }
             Ok(opened) => {
                 let (ws, clock) = opened.with_context(|| format!("connect Extended WS {url}"))?;
                 return Ok((connect_time_ms, ws, clock));
@@ -233,15 +253,15 @@ async fn open_stream(url: &str) -> Result<(i64, RecorderWebSocket, ReceiveClock)
             ),
         }
     }
-    bail!("connect Extended WS {url}: timed out {CONNECT_ATTEMPTS} times")
+    bail_lost!("connect Extended WS {url}: timed out {CONNECT_ATTEMPTS} times")
 }
 
 impl App {
     fn from_config(config: Config, schema: &'static Schema) -> Result<Self> {
         let recording_start_ns = now_timestamp_ns()?;
-        let connect_time_ms = recording_start_ns / 1_000_000;
         let publisher = BestEffortNatsPublisher::from_env("extended-market-data-writer");
         let publisher_session_id = new_publisher_session_id("extended");
+        let connecting = Arc::new(Semaphore::new(MARKETS_CONNECTING));
         let markets = config
             .markets
             .into_iter()
@@ -266,19 +286,20 @@ impl App {
                 )?;
                 Ok(MarketRuntime {
                     definition,
+                    ws_url: config.ws_url.clone(),
+                    connecting: connecting.clone(),
                     live,
                     writer,
                     merger: ExtendedBookMerger::new(),
                     sequence_number: 0,
                     last_trade_id: None,
-                    connect_time_ms,
+                    first_connect_ms: None,
                     last_received_ns: 0,
                     last_flushed_received_ns: 0,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
-            ws_url: config.ws_url,
             run_seconds: config.run_seconds,
             markets,
         })
@@ -291,39 +312,98 @@ impl App {
         result.and(flush_result).and(close_result)
     }
 
+    /// Record every market, each reconnecting on its own, until the recorder
+    /// stops or one market gives up. That stops them all: a market that quietly
+    /// went unrecorded would be missed.
     async fn run_loop(&mut self) -> Result<()> {
-        let mut shutdown = ShutdownSignal::new()?;
-        let mut opening = Vec::with_capacity(self.markets.len() * 3);
-        for (market_idx, market) in self.markets.iter().enumerate() {
-            for kind in [StreamKind::FullBook, StreamKind::Bbo, StreamKind::Trades] {
-                let url = kind.url(&self.ws_url, &market.definition.market_name);
-                opening.push(async move {
-                    let (connect_time_ms, ws, clock) = open_stream(&url).await?;
-                    let conn = StreamConn {
-                        market_idx,
-                        kind,
-                        ws,
-                        clock,
-                        last_rx: Instant::now(),
-                    };
-                    Ok::<_, anyhow::Error>((connect_time_ms, conn))
-                });
+        let run_seconds = self.run_seconds;
+        try_join_all(self.markets.iter_mut().map(|market| market.run(run_seconds))).await?;
+        Ok(())
+    }
+
+    fn flush_live(&mut self) -> Result<()> {
+        for market in &mut self.markets {
+            market.flush_live()?;
+        }
+        Ok(())
+    }
+
+    fn close_writers(&mut self) -> Result<()> {
+        let mut first_err = None;
+        for market in &mut self.markets {
+            if let Err(err) = market.writer.close()
+                && first_err.is_none()
+            {
+                first_err = Some(err);
             }
         }
-        // Opened together to finish before Extended closes the first ones; see
-        // `CONNECT_LIMIT`.
-        const MAX_CONNECTING: usize = 16;
-        let mut opening = stream::iter(opening).buffer_unordered(MAX_CONNECTING);
-        let mut conns = Vec::with_capacity(self.markets.len() * 3);
-        while let Some(opened) = opening.next().await {
-            let (connect_time_ms, conn) = opened?;
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+}
+
+impl MarketRuntime {
+    async fn run(&mut self, run_seconds: Option<Duration>) -> Result<()> {
+        let name = self.definition.market_name.clone();
+        let steps = (Self::connect_in_turn, Self::record, Self::forget_book);
+        record_connections_with(run_seconds, self, (), steps)
+            .await
+            .with_context(|| format!("Extended {name} recording ended"))
+    }
+
+    /// Wait `delay`, if reconnecting, then for a turn, then connect. Waiting for
+    /// a turn is no part of the attempt: it neither times out nor uses up a
+    /// reconnect. Nor does a market hold a turn during its `delay`.
+    async fn connect_in_turn(
+        &mut self,
+        (): &mut (),
+        delay: Option<Duration>,
+    ) -> Result<Vec<StreamConn>> {
+        tokio::time::sleep(delay.unwrap_or_default()).await;
+        let connecting = self.connecting.clone();
+        let _turn = connecting.acquire().await?;
+        match delay {
+            None => self.connect().await,
+            Some(_) => reconnect_after(Duration::ZERO, self.connect()).await,
+        }
+    }
+
+    /// Open the market's three streams, together to finish before Extended
+    /// closes the first; see `CONNECT_LIMIT`.
+    async fn connect(&mut self) -> Result<Vec<StreamConn>> {
+        let opening = [StreamKind::FullBook, StreamKind::Bbo, StreamKind::Trades].map(|kind| {
+            let url = kind.url(&self.ws_url, &self.definition.market_name);
+            async move {
+                let (connect_time_ms, ws, clock) = open_stream(&url).await?;
+                let conn = StreamConn {
+                    kind,
+                    ws,
+                    clock,
+                    last_rx: Instant::now(),
+                    healthy: false,
+                };
+                Ok::<_, anyhow::Error>((connect_time_ms, conn))
+            }
+        });
+        let mut conns = Vec::with_capacity(3);
+        for (connect_time_ms, conn) in try_join_all(opening).await? {
             if conn.kind == StreamKind::Trades {
-                self.markets[conn.market_idx].connect_time_ms = connect_time_ms;
+                self.first_connect_ms.get_or_insert(connect_time_ms);
             }
             conns.push(conn);
         }
+        Ok(conns)
+    }
 
-        let stop_at = self.run_seconds.map(|d| Instant::now() + d);
+    /// Record from the streams until one is lost or the recorder stops.
+    async fn record(
+        &mut self,
+        mut conns: Vec<StreamConn>,
+        (): &mut (),
+        (shutdown, stop_at, health): Session<'_>,
+    ) -> Result<()> {
         let mut rotate_tick = interval(Duration::from_secs(1));
         rotate_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut snapshot_tick = skip_interval(Duration::from_secs(60));
@@ -360,27 +440,12 @@ impl App {
                 }
                 _ = rotate_tick.tick() => {
                     let now_ns = now_timestamp_ns()?;
-                    for market in &mut self.markets {
-                        market.writer.close_expired(now_ns)?;
-                    }
+                    self.writer.close_expired(now_ns)?;
                 }
                 _ = snapshot_tick.tick() => {
                     let now_ns = now_timestamp_ns()?;
-                    for market in &mut self.markets {
-                        if let Some((bids, asks)) = market.merger.snapshot() {
-                            let snap_ns = now_ns
-                                .max(market.last_received_ns)
-                                .max(market.last_flushed_received_ns.saturating_add(1));
-                            record_event(
-                                market,
-                                StreamKind::FullBook,
-                                None,
-                                snap_ns,
-                                None,
-                                snap_ns,
-                                LevelPayload::Snapshot { bids, asks },
-                            )?;
-                        }
+                    if let Some((bids, asks)) = self.merger.snapshot() {
+                        self.record_snapshot(now_ns, bids, asks)?;
                     }
                     self.flush_live()?;
                 }
@@ -389,7 +454,7 @@ impl App {
                         conn.ws.send(Message::Ping(Vec::new().into())).await.with_context(|| {
                             format!(
                                 "send Extended ping on {} {}",
-                                self.markets[conn.market_idx].definition.market_name,
+                                self.definition.market_name,
                                 conn.kind.as_str()
                             )
                         })?;
@@ -399,9 +464,9 @@ impl App {
                     let now = Instant::now();
                     for conn in &conns {
                         if now.duration_since(conn.last_rx) > DEFAULT_SILENCE_LIMIT {
-                            bail!(
+                            bail_lost!(
                                 "Extended {} {} stream silent for {:?}",
-                                self.markets[conn.market_idx].definition.market_name,
+                                self.definition.market_name,
                                 conn.kind.as_str(),
                                 now.duration_since(conn.last_rx)
                             );
@@ -409,27 +474,39 @@ impl App {
                     }
                 }
                 (conn_idx, first_msg) = next_frame => {
+                    // The streams are healthy only once each is: one that keeps
+                    // dying must not reconnect forever behind the busy ones.
+                    // Until this one is, look at the others; it is last to
+                    // turn healthy if they all are.
+                    let others_healthy = !conns[conn_idx].healthy
+                        && conns
+                            .iter()
+                            .enumerate()
+                            .all(|(idx, conn)| idx == conn_idx || conn.healthy);
                     let conn = &mut conns[conn_idx];
                     let received_ns = conn.clock.last_read_ns();
                     conn.last_rx = Instant::now();
-                    let market_idx = conn.market_idx;
                     let kind = conn.kind;
 
-                    self.handle_ws_frame(conn, market_idx, kind, first_msg, received_ns).await?;
+                    let handled = self
+                        .handle_ws_frame(conn, kind, first_msg, received_ns)
+                        .await?;
+                    health.note_lane(handled, &mut conn.healthy, others_healthy);
 
                     // Drain any remaining buffered frames from the same socket read so they
-                    // share one NATS envelope per market.
+                    // share one NATS envelope.
                     let mut ready = ReadyFrames::new();
                     while let Some(frame) = ready.next(&mut conn.ws, &conn.clock) {
                         conn.last_rx = Instant::now();
-                        self.handle_ws_frame(
-                            conn,
-                            market_idx,
-                            kind,
-                            frame.message,
-                            frame.received_ns,
-                        )
-                        .await?;
+                        let handled = self
+                            .handle_ws_frame(
+                                conn,
+                                kind,
+                                frame.message,
+                                frame.received_ns,
+                            )
+                            .await?;
+                        health.note_lane(handled, &mut conn.healthy, others_healthy);
                     }
                     self.flush_live()?;
                 }
@@ -437,22 +514,55 @@ impl App {
         }
     }
 
+    /// Archive and publish the whole book as the recorder holds it at `now_ns`.
+    fn record_snapshot(&mut self, now_ns: i64, bids: Vec<Level>, asks: Vec<Level>) -> Result<()> {
+        let now_ns = now_ns
+            .max(self.last_received_ns)
+            .max(self.last_flushed_received_ns.saturating_add(1));
+        record_event(
+            self,
+            StreamKind::FullBook,
+            None,
+            now_ns,
+            None,
+            now_ns,
+            LevelPayload::Snapshot { bids, asks },
+        )
+    }
+
+    /// Forget the book the lost streams built, if any: an empty `Snapshot`,
+    /// published at once, until new streams seed it. The last trade ID stays,
+    /// so trades the venue resends are not repeated.
+    fn forget_book(&mut self) -> Result<Vec<WriterQueue>> {
+        if self.merger.reset() {
+            self.record_snapshot(now_timestamp_ns()?, Vec::new(), Vec::new())?;
+        }
+        self.flush_live()?;
+        Ok(vec![self.writer.rotation_queue()])
+    }
+
+    /// Handle one frame, and return what it says of the stream's health. A full
+    /// book must send book messages, as it does at least every minute. A quiet
+    /// market's touch and trades can send nothing for longer, so any frame
+    /// counts for those, an answered ping included.
     async fn handle_ws_frame(
         &mut self,
         conn: &mut StreamConn,
-        market_idx: usize,
         kind: StreamKind,
         msg: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>,
         received_ns: i64,
-    ) -> Result<()> {
-        let market_name = self.markets[market_idx].definition.market_name.clone();
+    ) -> Result<Handled> {
+        let control = match kind {
+            StreamKind::FullBook => Handled::Control,
+            StreamKind::Bbo | StreamKind::Trades => Handled::MarketData,
+        };
+        let market_name = self.definition.market_name.clone();
         match msg {
-            None => bail!("Extended {market_name} {} stream ended", kind.as_str()),
-            Some(Err(err)) => {
-                bail!("Extended {market_name} {} WS error: {err}", kind.as_str())
-            }
+            None => bail_lost!("Extended {market_name} {} stream ended", kind.as_str()),
+            Some(Err(err)) => Err(err)
+                .with_context(|| format!("Extended {market_name} {} WS error", kind.as_str())),
             Some(Ok(Message::Close(frame))) => {
-                bail!(
+                bail_lost!(
                     "Extended {market_name} {} WS closed: {frame:?}",
                     kind.as_str()
                 )
@@ -462,29 +572,30 @@ impl App {
                     .send(Message::Pong(payload))
                     .await
                     .with_context(|| format!("send pong on Extended {market_name} {}", kind.as_str()))?;
-                Ok(())
+                Ok(control)
             }
-            Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => Ok(()),
+            Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => Ok(control),
             Some(Ok(Message::Text(text))) => {
-                self.handle_text_message(market_idx, kind, text.as_str(), received_ns)
+                self.handle_text_message(kind, text.as_str(), received_ns)?;
+                Ok(Handled::MarketData)
             }
             Some(Ok(Message::Binary(bytes))) => {
                 let text = std::str::from_utf8(&bytes).with_context(|| {
                     format!("non-UTF-8 binary frame on Extended {market_name} {}", kind.as_str())
                 })?;
-                self.handle_text_message(market_idx, kind, text, received_ns)
+                self.handle_text_message(kind, text, received_ns)?;
+                Ok(Handled::MarketData)
             }
         }
     }
 
     fn handle_text_message(
         &mut self,
-        market_idx: usize,
         kind: StreamKind,
         text: &str,
         received_ns: i64,
     ) -> Result<()> {
-        let market = &mut self.markets[market_idx];
+        let market = self;
         match kind {
             StreamKind::FullBook => {
                 let msg: WsBookEnvelope = serde_json::from_str(text)
@@ -530,7 +641,7 @@ impl App {
                     ),
                     MergeOutcome::SequenceGap { expected, got } => {
                         // Emit empty-snapshot unseed marker so live & replay hold the feed
-                        // invalid until a fresh snapshot arrives on restart.
+                        // invalid until a new connection brings a fresh snapshot.
                         record_event(
                             market,
                             kind,
@@ -543,7 +654,7 @@ impl App {
                                 asks: Vec::new(),
                             },
                         )?;
-                        bail!(
+                        bail_lost!(
                             "Extended {} full book sequence gap: expected {expected}, got {got}",
                             market.definition.market_name
                         );
@@ -603,7 +714,8 @@ impl App {
                 let mut trades = msg.data;
                 retain_fresh_trades(&mut trades, &mut market.last_trade_id);
                 for trade in trades {
-                    if seq == 1 && trade.t_ms + 2_000 < market.connect_time_ms {
+                    let history = |first_ms| trade.t_ms + 2_000 < first_ms;
+                    if seq == 1 && market.first_connect_ms.is_some_and(history) {
                         continue;
                     }
                     let side = match trade.side.as_str() {
@@ -649,31 +761,9 @@ impl App {
     }
 
     fn flush_live(&mut self) -> Result<()> {
-        for market in &mut self.markets {
-            market.live.flush();
-            if market.last_received_ns > market.last_flushed_received_ns {
-                market.last_flushed_received_ns = market.last_received_ns;
-            }
-        }
-        for market in &mut self.markets {
-            market.writer.release()?;
-        }
-        Ok(())
-    }
-
-    fn close_writers(&mut self) -> Result<()> {
-        let mut first_err = None;
-        for market in &mut self.markets {
-            if let Err(err) = market.writer.close()
-                && first_err.is_none()
-            {
-                first_err = Some(err);
-            }
-        }
-        match first_err {
-            Some(err) => Err(err),
-            None => Ok(()),
-        }
+        self.live.flush();
+        self.last_flushed_received_ns = self.last_flushed_received_ns.max(self.last_received_ns);
+        self.writer.release()
     }
 }
 
@@ -930,7 +1020,7 @@ mod tests {
                 json!({"seq":1,"data":[trade(12,"TRADE"),trade(9,"TRADE"),trade(11,"TRADE")]}),
                 json!({"seq":2,"data":[trade(15,"LIQUIDATION"),trade(14,"TRADE"),trade(12,"TRADE"),trade(13,"TRADE")]}),
             ] {
-                app.handle_text_message(0, StreamKind::Trades, &message.to_string(), now)
+                app.markets[0].handle_text_message(StreamKind::Trades, &message.to_string(), now)
                     .unwrap();
             }
             let live = &app.markets[0].live;
@@ -957,7 +1047,7 @@ mod tests {
                 json!({"seq":3,"data":[trade(16,"TRADE")]}),
                 json!({"seq":4,"data":[trade(18,"LIQUIDATION"),trade(17,"LIQUIDATION")]}),
             ] {
-                app.handle_text_message(0, StreamKind::Trades, &message.to_string(), now + 1)
+                app.markets[0].handle_text_message(StreamKind::Trades, &message.to_string(), now + 1)
                     .unwrap();
             }
             app.flush_live().unwrap();
@@ -1135,22 +1225,387 @@ mod tests {
             data_dir: root.join("extended"),
             segment_duration: crate::test_env::ONE_SEGMENT,
             avro_codec: AvroCodecChoice::Null,
-            run_seconds: Some(Duration::ZERO),
+            run_seconds: None,
             markets: vec![market("BTC"), market("ETH")],
         };
         let schema = Schema::parse_str(include_str!("../schemas/extended_market_event.avsc"));
         App::from_config(config, Box::leak(Box::new(schema.unwrap()))).unwrap()
     }
 
-    /// Run a two-market recorder against `ws_url` until its six streams are open.
+    /// Connect a two-market recorder to `ws_url`: it opens six streams.
     fn open_six_streams(runtime: &tokio::runtime::Runtime, ws_url: String, test_name: &str) {
         crate::test_env::with_recorder_env::<serde_json::Value>(
             test_name,
             &[],
             &[],
             |root| {
+                let mut app = test_app(root, ws_url);
+                let streams = runtime.block_on(async {
+                    let connecting = app.markets.iter_mut().map(MarketRuntime::connect);
+                    timeout(Duration::from_secs(20), try_join_all(connecting))
+                        .await
+                        .expect("connects")
+                });
+                assert_eq!(streams.unwrap().iter().map(Vec::len).sum::<usize>(), 6);
+                app.close_writers().unwrap();
+            },
+        );
+    }
+
+    /// What one stream is sent, by the end of its URL.
+    type Script = Vec<(&'static str, Vec<Message>)>;
+
+    /// A venue for [`test_app`]. ETH's three streams are held open, its book
+    /// changing every 50 ms. Each session takes BTC's three, outlasts the
+    /// healthy threshold if `idle`, sends its script, and closes the stream
+    /// `lose` names, if any. The recorder must then drop BTC's others before it
+    /// opens the next session's. After the last session every connection is
+    /// refused. Also returns how many streams BTC and ETH opened.
+    async fn stream_sessions(
+        idle: bool,
+        sessions: Vec<(Script, Option<&'static str>)>,
+    ) -> (String, Arc<[std::sync::atomic::AtomicUsize; 2]>) {
+        use std::sync::atomic::Ordering::SeqCst;
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let opened = Arc::new([0, 0].map(std::sync::atomic::AtomicUsize::new));
+        let counts = opened.clone();
+        tokio::spawn(async move {
+            for (script, lose) in sessions {
+                let mut streams = std::collections::HashMap::new();
+                while streams.len() < 3 || counts[1].load(SeqCst) < 3 {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut path = String::new();
+                    #[allow(clippy::result_large_err)]
+                    let read_path = |request: &Request, response: Response| {
+                        path = request.uri().to_string();
+                        Ok(response)
+                    };
+                    let ws = tokio_tungstenite::accept_hdr_async(stream, read_path);
+                    let mut ws = ws.await.unwrap();
+                    let name = path.split("/v1/").last().unwrap().to_owned();
+                    if name.contains("BTC-USD") {
+                        counts[0].fetch_add(1, SeqCst);
+                        assert!(streams.insert(name, ws).is_none(), "one stream per URL");
+                        continue;
+                    }
+                    counts[1].fetch_add(1, SeqCst);
+                    tokio::spawn(async move {
+                        if name == "orderbooks/ETH-USD" {
+                            let mut frame = book_frame("SNAPSHOT", 1, "11");
+                            for seq in 2.. {
+                                if ws.send(frame).await.is_err() {
+                                    return;
+                                }
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                                frame = book_frame("DELTA", seq, &(10 + seq).to_string());
+                            }
+                        }
+                        while let Some(Ok(_)) = ws.next().await {}
+                    });
+                }
+                if idle {
+                    tokio::time::sleep(
+                        crate::recorder_websocket::HEALTHY_AFTER + Duration::from_millis(300),
+                    )
+                    .await;
+                }
+                for (name, messages) in script {
+                    for message in messages {
+                        streams.get_mut(name).unwrap().send(message).await.unwrap();
+                    }
+                    // Let the recorder read this stream's before the next's.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                if let Some(name) = lose {
+                    let mut lost = streams.remove(name).unwrap();
+                    let _ = lost.send(Message::Close(None)).await;
+                }
+                for (_, mut kept) in streams {
+                    let dropped = async { while let Some(Ok(_)) = kept.next().await {} };
+                    timeout(Duration::from_secs(5), dropped)
+                        .await
+                        .expect("losing one stream must drop the market's others");
+                }
+            }
+        });
+        (url, opened)
+    }
+
+    fn book_frame(kind: &str, seq: u64, bid: &str) -> Message {
+        let ts = now_timestamp_ns().unwrap() / 1_000_000;
+        Message::Text(
+            serde_json::json!({
+                "type": kind, "ts": ts, "seq": seq,
+                "data": {"b": [{"p": bid, "q": "1", "c": "1"}], "a": [{"p": "9000", "q": "1", "c": "1"}]}
+            })
+            .to_string()
+            .into(),
+        )
+    }
+
+    /// Losing one stream, or a book message, replaces that market's three in
+    /// process: it gets an empty book, trades the venue resends are recorded
+    /// once, and the segment stays whole. The other market records on over the
+    /// streams it had.
+    #[test]
+    fn a_lost_stream_or_book_message_reconnects_in_process() {
+        use crate::recorder_websocket::RECONNECT_LIMIT_ENV;
+        use crate::test_env::{
+            archived_rows, assert_live_replay_equivalence, captured_envelopes,
+            capturing_nats, parity_signals, reconnect_books, run_until_done,
+            segment_files, with_recorder_env,
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let trades = |ids: &[u64]| {
+            let ms = now_timestamp_ns().unwrap() / 1_000_000;
+            let rows: Vec<_> = ids
+                .iter()
+                .map(|id| {
+                    serde_json::json!({"i": id, "S": "BUY", "tT": "TRADE", "T": ms, "p": "200", "q": "1"})
+                })
+                .collect();
+            let message = serde_json::json!({"ts": ms, "seq": 1, "data": rows});
+            Message::Text(message.to_string().into())
+        };
+        const BTC: &str = "orderbooks/BTC-USD";
+        let (nats_url, payloads) = capturing_nats();
+        let vars = [
+            ("MARKET_DATA_NATS_URL", Some(nats_url.as_str())),
+            (RECONNECT_LIMIT_ENV, Some("3")),
+        ];
+        with_recorder_env::<serde_json::Value>("extended_reconnect", &[], &vars, |root| {
+            // Built once this holds the environment: old trades are skipped.
+            let sessions = vec![
+                (
+                    vec![
+                        (BTC, vec![book_frame("SNAPSHOT", 1, "101")]),
+                        ("publicTrades/BTC-USD", vec![trades(&[1, 2])]),
+                    ],
+                    Some("publicTrades/BTC-USD"),
+                ),
+                // The first change follows on from the lost book, so only clearing
+                // it keeps the change out. The last skips a message.
+                (
+                    vec![
+                        ("publicTrades/BTC-USD", vec![trades(&[3, 2, 1])]),
+                        (
+                            BTC,
+                            vec![
+                                book_frame("DELTA", 2, "102"),
+                                book_frame("SNAPSHOT", 7, "103"),
+                            ],
+                        ),
+                        // Read, and so published, on its own.
+                        (BTC, vec![book_frame("DELTA", 9, "104")]),
+                    ],
+                    None,
+                ),
+                (vec![(BTC, vec![book_frame("SNAPSHOT", 1, "105")])], Some(BTC)),
+            ];
+            let (ws_url, opened) = runtime.block_on(stream_sessions(false, sessions));
+            let before = now_timestamp_ns().unwrap() as u64 - 1_000_000_000;
+            let app = test_app(root, ws_url);
+            let error = run_until_done(&runtime, || app.run()).expect_err("gave up");
+            let error = format!("{error:#}");
+            assert!(
+                error.contains("Extended BTC-USD") && error.contains("gave up after 3 reconnects"),
+                "{error}"
+            );
+            let opened = [0, 1].map(|i| opened[i].load(std::sync::atomic::Ordering::SeqCst));
+            assert_eq!(opened, [9, 3], "BTC and ETH streams");
+
+            let events = root.join("extended/perp/events");
+            let rows = reconnect_books(&events.join("BTCUSDCP"));
+            assert_eq!(
+                rows,
+                [
+                    "Snapshot [101.0]", "Trade []", "Trade []", "Snapshot []",
+                    "Trade []", "Snapshot [103.0]", "Snapshot []",
+                    "Snapshot [105.0]", "Snapshot []",
+                ]
+            );
+            let files = segment_files(&events.join("BTCUSDCP"));
+            let ids: Vec<_> = archived_rows(&files[0])
+                .iter()
+                .filter_map(|row| row["payload"]["tradeId"].as_str().map(str::to_owned))
+                .collect();
+            assert_eq!(ids, ["1", "2", "3"]);
+            let eth = reconnect_books(&events.join("ETHUSDCP"));
+            assert_eq!(eth[0], "Snapshot [11.0]");
+            assert!(eth[1..].iter().all(|row| row == "L2Update []"), "{eth:?}");
+            // ETH changed while BTC had no book, and after.
+            let received = |market: &str| -> Vec<(bool, i64)> {
+                archived_rows(&segment_files(&events.join(market))[0])
+                    .iter()
+                    .map(|row| {
+                        let empty = row["payload"]["bids"].as_array().is_some_and(Vec::is_empty);
+                        (empty, row["receivedTimestampNs"].as_i64().unwrap())
+                    })
+                    .collect()
+            };
+            let gap = received("BTCUSDCP").into_iter().find(|(empty, _)| *empty).unwrap().1;
+            let after = received("ETHUSDCP").iter().filter(|(_, at)| *at > gap).count();
+            assert!(after >= 3, "{after} ETH changes after BTC's first gap");
+
+            let name = "EXTENDED.BTCUSDCP";
+            let instrument = monte_core::InstrumentId::from(name);
+            // The two trades of one message share an envelope.
+            let live = captured_envelopes(&payloads, name, rows.len() - 1);
+            let replay = crate::replay::HistoricalMarketDataReader::new(Some(root.to_path_buf()))
+                .unwrap()
+                .load_packets(&instrument, before, before + 60_000_000_000)
+                .unwrap();
+            assert_live_replay_equivalence(instrument, live, replay, &parity_signals(name));
+        });
+    }
+
+    /// The retry count starts over only once every stream still worked after
+    /// the healthy threshold: a full book by its messages, the rest by any
+    /// frame, since a quiet market sends them nothing else.
+    #[test]
+    fn every_stream_must_work_for_a_market_to_be_healthy() {
+        use crate::test_env::{run_until_done, with_recorder_env};
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let ping = || vec![Message::Ping(Vec::new().into())];
+        let healthy = || -> Script {
+            vec![
+                ("orderbooks/BTC-USD", vec![book_frame("SNAPSHOT", 1, "101")]),
+                ("orderbooks/BTC-USD?depth=1", ping()),
+                ("publicTrades/BTC-USD", ping()),
+            ]
+        };
+        let without = |name: &str| -> Script {
+            healthy().into_iter().filter(|(stream, _)| *stream != name).collect()
+        };
+        let mut only_pinged = without("orderbooks/BTC-USD");
+        only_pinged.push(("orderbooks/BTC-USD", ping()));
+        for (case, script, sessions) in [
+            ("all work", healthy(), 3),
+            ("trades silent", without("publicTrades/BTC-USD"), 2),
+            ("full book only pinged", only_pinged, 2),
+        ] {
+            let venue = vec![(script, Some("orderbooks/BTC-USD?depth=1")); 3];
+            let (ws_url, opened) = runtime.block_on(stream_sessions(true, venue));
+            let vars = [(crate::recorder_websocket::RECONNECT_LIMIT_ENV, Some("1"))];
+            with_recorder_env::<serde_json::Value>("extended_health", &[], &vars, |root| {
                 let app = test_app(root, ws_url);
-                crate::test_env::run_until_done(runtime, || app.run()).unwrap();
+                let error = run_until_done(&runtime, || app.run()).expect_err("gave up");
+                let error = format!("{error:#}");
+                assert!(error.contains("gave up after 1 reconnects in a row"), "{case}: {error}");
+                let btc = opened[0].load(std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(btc, 3 * sessions, "{case}");
+            });
+        }
+    }
+
+    /// A venue that accepts every stream, and sends nothing.
+    async fn silent_venue() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut open = Vec::new();
+            loop {
+                let stream = listener.accept().await.unwrap().0;
+                open.push(tokio_tungstenite::accept_async(stream).await.unwrap());
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn a_handshake_refused_with_429_is_rate_limited() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for (status, limited) in [("429 Too Many Requests", true), ("503 Unavailable", false)] {
+            let error = runtime.block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("ws://{}", listener.local_addr().unwrap());
+                tokio::spawn(async move {
+                    let mut stream = listener.accept().await.unwrap().0;
+                    let _ = stream.read(&mut [0; 4096]).await;
+                    let refusal = format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\n\r\n");
+                    stream.write_all(refusal.as_bytes()).await.unwrap();
+                });
+                open_stream(&url).await.err().expect("refused")
+            });
+            assert_eq!(error.is::<RateLimited>(), limited, "{error:#}");
+        }
+    }
+
+    /// Other markets take longer to connect here than a reconnect may.
+    #[test]
+    fn waiting_for_a_turn_does_not_time_out_a_reconnect() {
+        use crate::recorder_websocket::RECONNECT_TIMEOUT;
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let ws_url = runtime.block_on(silent_venue());
+        crate::test_env::with_recorder_env::<serde_json::Value>("extended_turn", &[], &[], |root| {
+            let mut app = test_app(root, ws_url);
+            let connecting = app.markets[0].connecting.clone();
+            let wait = RECONNECT_TIMEOUT + Duration::from_millis(500);
+            let turns = connecting.clone().try_acquire_many_owned(MARKETS_CONNECTING as u32);
+            let others = turns.unwrap();
+            let started = Instant::now();
+            let streams = runtime.block_on(async {
+                tokio::spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    drop(others);
+                });
+                let state = &mut ();
+                let reconnect = app.markets[0].connect_in_turn(state, Some(Duration::ZERO));
+                timeout(wait * 3, reconnect).await.expect("gets a turn")
+            });
+            assert_eq!(streams.unwrap().len(), 3);
+            assert!(started.elapsed() >= wait, "connected out of turn");
+            assert_eq!(connecting.available_permits(), MARKETS_CONNECTING);
+            app.close_writers().unwrap();
+        });
+    }
+
+    /// Extended resends recent trades on subscribe. A new connection keeps all
+    /// those since the first one, however long the market was cut off.
+    #[test]
+    fn a_reconnect_recovers_every_trade_resent_since_the_first_connection() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let ws_url = runtime.block_on(silent_venue());
+        crate::test_env::with_recorder_env::<serde_json::Value>(
+            "extended_recovered_trades",
+            &[],
+            &[],
+            |root| {
+                let mut app = test_app(root, ws_url);
+                let market = &mut app.markets[0];
+                runtime.block_on(market.connect()).unwrap();
+                let now = now_timestamp_ns().unwrap();
+                // As if that was a minute ago.
+                let first_ms = market.first_connect_ms.unwrap() - 60_000;
+                market.first_connect_ms = Some(first_ms);
+                let backlog = |trades: &[(u64, i64)]| {
+                    let rows: Vec<_> = trades
+                        .iter()
+                        .map(|(id, after_first_ms)| {
+                            serde_json::json!({"i": id, "S": "BUY", "tT": "TRADE",
+                                "T": first_ms + after_first_ms, "p": "200", "q": "1"})
+                        })
+                        .collect();
+                    serde_json::json!({"ts": now / 1_000_000, "seq": 1, "data": rows}).to_string()
+                };
+                let first = backlog(&[(2, -1_000), (1, -5_000)]);
+                market.handle_text_message(StreamKind::Trades, &first, now).unwrap();
+                runtime.block_on(market.connect()).unwrap();
+                let resent = backlog(&[(4, 59_000), (3, 10_000), (2, -1_000), (1, -5_000)]);
+                market.handle_text_message(StreamKind::Trades, &resent, now + 1).unwrap();
+                app.flush_live().unwrap();
+                app.close_writers().unwrap();
+
+                let events = root.join("extended/perp/events/BTCUSDCP");
+                let rows = crate::test_env::archived_rows(&crate::test_env::segment_files(&events)[0]);
+                let ids: Vec<_> = rows
+                    .iter()
+                    .map(|row| row["payload"]["tradeId"].as_str().unwrap())
+                    .collect();
+                assert_eq!(ids, ["2", "4", "3"]);
             },
         );
     }
@@ -1177,7 +1632,7 @@ mod tests {
                     serde_json::json!({"ts": first_ms + 2, "seq": seq, "data": rows}).to_string()
                 };
                 let mut handle = |text: String, received_ns| {
-                    app.handle_text_message(0, StreamKind::Trades, &text, received_ns)
+                    app.markets[0].handle_text_message(StreamKind::Trades, &text, received_ns)
                         .unwrap()
                 };
                 handle(trades(2, &[(1, 0), (2, 1)]), received_ns);

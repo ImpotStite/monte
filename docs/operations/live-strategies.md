@@ -39,6 +39,7 @@ Related docs:
 - [Advanced Options](#advanced-options)
   - [Proposed Blocks](#proposed-blocks)
   - [Per-Feed Overrides And Custom Feeds](#per-feed-overrides-and-custom-feeds)
+  - [Reading a Recorder Directly](#reading-a-recorder-directly)
   - [Venues](#venues)
   - [Busy Polling And CPU Pinning](#busy-polling-and-cpu-pinning)
 - [Outputs & Logging](#outputs--logging)
@@ -72,8 +73,8 @@ flowchart LR
 Key guarantees:
 - **Loads `Stopped` by default** and sends nothing until an operator enables
   `Normal` in LiveViewer (unless `--initial-strategy-mode normal` is passed).
-- **One wallet per strategy:** startup locks the signer address (and AccountCore
-  account on KURU2), so two strategies cannot share a wallet.
+- **One wallet per strategy:** startup locks the signing key, and the account
+  where it can, so two strategies cannot share a wallet.
 - **Clean startup:** before trading, startup cancels resting orders in its
   market and initializes position from the venue account.
 - **Durable audit log:** every ack, fill, reject, and mode change is written to
@@ -85,16 +86,16 @@ Key guarantees:
 | --- | --- | --- |
 | Shadow | `--shadow-live` | Never sent. A local client acknowledges them. |
 | Live simulation | `--live-sim` | Never sent. Executed locally against the live NATS order book by `MultiInstrumentOrderBookExchangeSimulator` with queue modeling (order-book price-time priority), latencies, and venue fees. |
-| Live | `--live` | Signed and sent to the venue `runtime.json` names: on chain (Phoenix Eternal as Solana transactions), over Arcus's, ATLAS's, HelloTrade's, Hyperliquid's, Kraken's, OKX's, Binance's, Bitget's, Bybit's, or QFEX's websocket, or over Based's, Coinbase's, EdgeX's, Extended's, Kalshi's, Lighter's, Polymarket's, or Travix's REST API. |
+| Live | `--live` | Signed and sent to the venue `runtime.json` names, as a blockchain transaction or over the venue's websocket or REST API. [Order Entry](../venues/order-entry/README.md) shows which. |
 
 - All three live-stream modes share the runtime config, signal graph, actor
   logic, post-trade action records, and `VenueEventLoop::process_live_packet`
   path; only the execution client differs.
 - All start in `Stopped` unless `--initial-strategy-mode normal` is passed.
 - There is no per-venue flag: `--live` reads each venue's `type` from
-  `runtime.json` (`Kuru2`, `Crystal`, `AftermathPerps`, `HelloTrade`, `Hyperliquid`,
-  `Kraken`, `Lighter`, `Arcus`, `Atlas`, `Based`, `EdgeX`, `Extended`, `Okx`, `Binance`, `Bitget`, `Bybit`,
-  `Coinbase`, `Phoenix`, `Polymarket`, `Ondo`, `Qfex`, or `Travix`). Retired KURU1 (`Kuru1` / `Kuru`) configs are refused.
+  `runtime.json`, such as `Binance` or `Kuru2`.
+  [Venue fields](../reference/config-schema.md#venue-fields) lists every `type`
+  and the fields it needs.
 
 ## Shadow Mode
 
@@ -292,45 +293,49 @@ Keep each strategy's files in a dedicated host-local directory:
 
 ### Secrets
 
-`--secrets-env` loads `secrets.env` over the process environment. Variable names
-are uniform across venues:
+`--secrets-env` loads `secrets.env` over the process environment. For example, a
+strategy that trades Binance needs two variables:
 
-| Variable | Venues | Required | When unset |
-| --- | --- | --- | --- |
-| `STRATEGY_PRIVATE_KEY` | Kuru2, Crystal, Univ3, Univ4, Aftermath Perps, HelloTrade, Hyperliquid, Lighter, Arcus, ATLAS, EdgeX, Extended, Kraken, Coinbase, Travix, Polymarket, Phoenix | Yes, or each venue's `private_key_env` (Arcus takes an API key's Ed25519 private key in hex; Phoenix takes a base58 or JSON-byte-array Solana key, or `keypair_path`; Aftermath Perps accepts Ed25519 or ML-DSA-65 `suiprivkey1...` / Base64 / 32-byte hex, plus optional `pq_private_key_env` for Hybrid multisig) | |
-| `EDGEX_API_KEY`, `EDGEX_API_SECRET`, `EDGEX_PASSPHRASE` | [EdgeX](../venues/order-entry/edgex.md) | Yes, names configurable | Also requires the trading private key |
-| `EXTENDED_API_KEY` | Extended | Yes, or `api_key_env` | |
-| `POLYMARKET_API_KEY`, `POLYMARKET_API_SECRET`, `POLYMARKET_API_PASSPHRASE` | Polymarket | Yes, or `api_*_env` | |
-| `KRAKEN_API_KEY` | Kraken | Yes, or `api_key_env` | |
-| `COINBASE_API_KEY_NAME` | Coinbase | Yes, or `api_key_name_env` | |
-| `OKX_API_KEY`, `OKX_API_SECRET`, `OKX_API_PASSPHRASE` | OKX | Yes, or `api_*_env` | |
-| `BINANCE_API_KEY`, `BINANCE_API_SECRET` | Binance | Yes, or `api_*_env` | |
-| `BITGET_API_KEY`, `BITGET_API_SECRET`, `BITGET_API_PASSPHRASE` | Bitget | Yes, or `api_*_env` | |
-| `BASED_API_KEY`, `BASED_API_SECRET` | Based | Yes, or `api_*_env` | |
-| `BYBIT_API_KEY`, `BYBIT_API_SECRET` | Bybit | Yes, or `api_*_env` | |
-| `ONDO_API_KEY`, `ONDO_API_SECRET` | [Ondo Perps](../venues/order-entry/ondo.md) | Yes, or `api_*_env` | Keep both prefixes |
-| `QFEX_API_KEY`, `QFEX_API_SECRET` | QFEX | Yes, or `api_*_env` | |
-| `KALSHI_API_KEY_ID`, `KALSHI_PRIVATE_KEY_PEM` | Kalshi | Yes, or `*_env` | Ed25519 or RSA PEM private key |
-| `RPC_URL` (or `<CHAIN>_RPC_URL`) | Kuru2, Crystal, Univ3, Univ4 | Yes (`https://` required; `RPC_URL` on Monad, or `ETHEREUM_RPC_URL` / `HYPEREVM_RPC_URL` / `BASE_RPC_URL` / `ARBITRUM_RPC_URL` / `ELYSIUM_RPC_URL` for non-Monad Univ3/Univ4) | |
-| `RECONCILE_RPC_URL` | Kuru2 | Yes (`https://`, independent host from `RPC_URL`; optional with `--disable-kuru2-reconcile`) | |
-| `MAX_FEE_PER_GAS_WEI` | Kuru2, Crystal, Univ3, Univ4 | No | `eth_gasPrice` plus 25%, capped at 500 gwei |
-| `MAX_PRIORITY_FEE_PER_GAS_WEI` | Kuru2, Crystal, Univ3, Univ4 | No | 2 gwei (capped at `max_fee_per_gas`) |
+```sh
+BINANCE_API_KEY=...
+BINANCE_API_SECRET=...
+```
 
-- On-chain strategies need `STRATEGY_PRIVATE_KEY` and an `https://` RPC URL
-  (`RPC_URL` on Monad; for Univ3/Univ4 on other supported EVM chains, the
-  chain-specific `<CHAIN>_RPC_URL` variable) (Kuru2 also requires an
-  independent `https://` `RECONCILE_RPC_URL`);
-  HelloTrade, Hyperliquid, Lighter, and ATLAS strategies need only the key (on
-  Lighter, the API key's private key; on ATLAS, the instruction key's); Phoenix
-  needs the Solana wallet key and `venue.rpc_url`; Extended needs `EXTENDED_API_KEY` and
-  `STRATEGY_PRIVATE_KEY` (the Stark private key); Kraken needs `KRAKEN_API_KEY` and
-  `STRATEGY_PRIVATE_KEY` (the base64 API secret); Coinbase needs
-  `COINBASE_API_KEY_NAME` and `STRATEGY_PRIVATE_KEY` (the CDP private key);
-  Polymarket needs `STRATEGY_PRIVATE_KEY` (Polygon EVM key) and
-  `POLYMARKET_API_KEY`, `POLYMARKET_API_SECRET`, `POLYMARKET_API_PASSPHRASE`;
-  OKX, Based, Binance, Bitget, Bybit, Ondo Perps, QFEX, and Kalshi use their own API credential variables
-  instead of `STRATEGY_PRIVATE_KEY`.
-- **Monad gas fees** (`gas_limit * min(max_fee, base_fee + priority_fee)`):
+Which variables a strategy needs depends on how its venues sign requests:
+
+| Signs with | Variables |
+| --- | --- |
+| A private key: every on-chain venue, and off-chain ones such as Hyperliquid and Lighter | Usually `STRATEGY_PRIVATE_KEY`. Some venues also need an API key |
+| API credentials only, as on Binance and OKX | The venue's own names, such as `BINANCE_API_KEY` and `BINANCE_API_SECRET` |
+
+- Each venue's page lists its variables and the format of each value, under
+  **Configuration**. The
+  [comparison table](../venues/order-entry/README.md#execution-auth--orders) shows
+  them side by side.
+- `STRATEGY_PRIVATE_KEY` holds whatever key the venue signs with, which is not
+  always a wallet's. On Lighter it is an API key's private key, and on Coinbase
+  the key issued with the API key.
+- Two venues differ from the table. Kalshi signs with a private key, but reads it
+  from `KALSHI_PRIVATE_KEY_PEM`. Kraken uses API credentials only, but reads the
+  API secret from `STRATEGY_PRIVATE_KEY`.
+- To read a value from another variable, name it in the venue's config:
+  `private_key_env` for the private key, and fields such as `api_key_env` for
+  API credentials. See [Several Venues](#several-venues) for which venues may
+  share a key.
+
+Venues on EVM chains (KURU2, Crystal, UNIV3 and UNIV4) also use these:
+
+| Variable | Required | When unset |
+| --- | --- | --- |
+| `RPC_URL` | Yes, for a venue on Monad. An `https://` node address. UNIV3 and UNIV4 use [another name](../venues/order-entry/univ3.md#configuration) on each other chain, such as `BASE_RPC_URL` | Startup fails |
+| `MAX_FEE_PER_GAS_WEI` | No | `eth_gasPrice` plus 25%, capped at 500 gwei |
+| `MAX_PRIORITY_FEE_PER_GAS_WEI` | No | 2 gwei (capped at `max_fee_per_gas`) |
+
+KURU2 needs a second node as well, `RECONCILE_RPC_URL`, and pays no gas itself
+through Relay, its default. See
+[its variables](../venues/order-entry/kuru2.md#secrets-and-environment).
+
+- **Gas fees** (`gas_limit * min(max_fee, base_fee + priority_fee)`):
   - Neither gas variable set: `max_fee` follows `eth_gasPrice` (refreshed every
     second) plus 25%, so a base fee that rises before the transaction lands
     stays under it. It is capped at a 500 gwei default ceiling, and
@@ -342,11 +347,6 @@ are uniform across venues:
     plus 25%, between the configured tip and the 500 gwei default ceiling (startup
     rejects a tip above 500 gwei unless `MAX_FEE_PER_GAS_WEI` is also set).
   - Both set: fixed fees (startup rejects priority fee above max fee).
-- Optional venue-specific tuning variables are listed in
-  [Order Entry](../venues/order-entry/README.md).
-- A venue setting `private_key_env` reads its key from that variable instead of
-  `STRATEGY_PRIVATE_KEY`; see [Several Venues](#several-venues) for key-sharing
-  rules.
 
 ### Check Before Trading
 
@@ -392,12 +392,10 @@ are uniform across venues:
 ### Orders Resting At Startup
 
 A run that terminates without landing its cancels (for example, a fatal venue
-error while RPC is down) can leave orders resting on the book. Before trading on
-KURU2, Crystal, Aftermath Perps, HelloTrade, Hyperliquid, Kraken, Lighter, ATLAS, Based, Extended,
-OKX, Binance, Bitget, Bybit, Coinbase, Travix, or Polymarket, startup:
+error while RPC is down) can leave orders resting on the book. Before trading, on
+every venue, startup:
 
-- cancels every order its account rests in the strategy's market (on ATLAS,
-  only the orders this writer placed on its nonce channel);
+- cancels every order its account rests in the strategy's market;
 - re-reads the account and refuses to start unless it is empty;
 - retries up to three rounds, one second apart (a cancel can miss an order
   modified by a concurrent fill; persistent orders abort startup);
@@ -409,30 +407,28 @@ OKX, Binance, Bitget, Bybit, Coinbase, Travix, or Polymarket, startup:
   ```
 
 Startup **refuses to start** when it detects:
-- **An order in another market:** indicates a shared or misconfigured wallet
-  (KURU2 reads only its own market, so it cannot catch this; ATLAS allows
-  resting orders on other markets of the same account and refuses another
-  writer's resting order on its own market). Startup cancels
-  and confirms its own market's resting orders first so they are not left
-  unmanaged, leaves the foreign-market order untouched, and then refuses to
-  trade. Fatal-error sweeps on Crystal filter to their own market so
-  a foreign-market order never blocks cancelling the strategy's own quotes.
-- **A pending transaction:** startup refuses without cancelling anything,
-  because an earlier run's in-flight transaction could land after startup
-  cancels and place an untracked order. Reconcile it first.
+- **An order in another market:** indicates a shared or misconfigured wallet.
+  Startup cancels and confirms its own market's resting orders first so they are
+  not left unmanaged, leaves the foreign-market order untouched, and then refuses
+  to trade.
+- **A pending transaction**, on venues that send their own EVM transactions
+  (Crystal, UNIV3, UNIV4, and KURU2 without Relay): startup refuses without
+  cancelling anything, because an earlier run's in-flight transaction could land
+  after startup cancels and place an untracked order. Reconcile it first.
 
-**Graceful shutdown** cancels every open order. Venues with cancel-all support
-(`cancel_all` in `crates/core/src/venue_capabilities.rs`, currently HelloTrade,
-Lighter, EdgeX, Extended, Binance, Based, Bybit, and Polymarket) send one cancel-all per instrument so even untracked orders are
-cleared, while still reporting each order individually.
+These venues treat other orders differently:
 
-On **KURU2 through Relay**, graceful shutdown also runs a post-cancel sweep: it
-stops signing, waits until no in-flight intent can still land, and cancels
-anything remaining on the account (see
-[Kuru Relay order entry](../architecture/kuru-relay.md)). A lost Relay reply no
-longer terminates the run immediately — the worker waits out the intent deadline
-and checks on-chain whether it executed, failing only if the chain cannot settle
-it.
+| Venue | Difference |
+| --- | --- |
+| [ATLAS](../venues/order-entry/atlas.md) | Several strategies can trade one account, each in its own market. Startup cancels only its own orders, allows orders in other markets, and refuses another strategy's order in its own market |
+| [KURU2](../venues/order-entry/kuru2.md), [UNIV3](../venues/order-entry/univ3.md), [UNIV4](../venues/order-entry/univ4.md) | Startup reads only its own market, so it cannot catch an order in another |
+| [Phoenix](../venues/order-entry/phoenix.md) | Allows an order in another market that this strategy also trades and has yet to clean up |
+
+**Graceful shutdown** cancels every open order. Where the venue can cancel a whole
+market in one request (`cancel_all` in `crates/core/src/venue_capabilities.rs`),
+shutdown sends that, so even untracked orders are cleared, and still reports each
+order individually. Each venue's page says how it cancels, under **Startup and
+Shutdown**.
 
 *(Policy code: `crates/venues/src/resting_at_startup.rs`.)*
 
@@ -452,11 +448,10 @@ balances, and you must pre-fund base tokens to be able to sell — so
 flat (zero-position) baseline, and any balance above or below it is your long
 or short position:
 
-- **Perps** (Aftermath Perps, HelloTrade, Hyperliquid perps, Kraken perps, Lighter, Arcus, ATLAS, Based perps, EdgeX, Extended perps, OKX perps,
-  Binance perps, Bitget, Bybit linear, Travix): account position in the instrument.
-- **Spot & outcomes** (KURU2, Crystal, Kraken spot, Extended spot, OKX spot, Binance spot, Based spot, Bybit
-  spot, Coinbase, Polymarket, Hyperliquid HIP-4 outcomes): account base balance minus `target_base_quantity` in `runtime.json`
-  (the base balance held when flat):
+- **Perpetuals:** the account's position in the instrument.
+- **Spot and prediction markets:** the account's base balance minus
+  `target_base_quantity` in `runtime.json` (the base balance held when flat). In
+  a prediction market, outcome shares are the base. In both:
   - Fills move base balance by exact fill size, so restarts preserve inventory;
     quote deposits and price moves do not affect it.
   - Base deposits or withdrawals **do** affect it: update `target_base_quantity`
@@ -468,16 +463,8 @@ or short position:
 - **Several venues:** each venue's account provides its own instrument's
   position.
 
-The read uses the same venue queries as wallet balances (HelloTrade
-`account_summary`, Hyperliquid `clearinghouseState` / `spotClearinghouseState`, Kraken `Balance`, Kraken Futures `positions`, Lighter
-`account`, ATLAS `getBalances` and `getPositions`, Extended `balance` / `positions` / `spot/balances`, OKX `balance` /
-`positions`, Binance and Based `/api/v3/account` or `/fapi/v2/account`, Bitget
-`account/assets` and `position/current-position`, Bybit
-`wallet-balance` and `position/list`, Coinbase `accounts`, Polymarket
-`/balance-allowance`, Travix
-`account/balance` and `position`, Aftermath Perps
-`/api/perpetuals/accounts/positions`, KURU2 AccountCore balances, Crystal
-deposited/wallet balances) and logs the result:
+The read uses the same venue query as wallet balances, described on each venue's
+page under **Position and Margin**, and logs the result:
 
 ```text
 WETH: base balance 0.046 less target_base_quantity 0.04
@@ -499,13 +486,19 @@ KURU2.WETHUSDC: starting from the account's position 0.006
   `/etc/tmpfiles.d/monte-wallets.conf`; override with `MONTE_WALLET_LOCK_DIR`). A
   second strategy or `--live --max-messages 0` check using the same key refuses
   to start and names the lock holder.
-- KURU2 also locks its AccountCore `account_id` because multiple keys can be
-  authorized on one account (through Relay, trading key and funds are separate;
-  see [Kuru2 Live](../venues/order-entry/kuru2.md)). Coinbase locks both the
-  CDP `api_key_name` and the account's portfolio ID (`retail_portfolio_id`),
-  since multiple CDP API keys can share one Coinbase portfolio. OKX, Binance,
-  Bybit, and Bitget lock both the hashed API key and the account, since one
-  account can hold several API keys.
+- Often several keys can trade one account, as when an exchange lets you create
+  many API keys. Startup then locks the account too, so a second strategy on
+  another of its keys is also refused.
+
+On these venues startup cannot always tell which account a key belongs to, so it
+locks only the key. Don't give two strategies different keys for one account:
+
+| Venue | When only the key is locked |
+| --- | --- |
+| [Based](../venues/order-entry/based.md), [Kalshi](../venues/order-entry/kalshi.md), [Kraken](../venues/order-entry/kraken.md) spot | Always |
+| [Binance](../venues/order-entry/binance.md) perpetuals | The key cannot read the spot account |
+| [Coinbase](../venues/order-entry/coinbase.md) | Coinbase returns no portfolio ID |
+| [QFEX](../venues/order-entry/qfex.md) | `account_id` is not set |
 
 ### Several Venues
 
@@ -532,16 +525,17 @@ under `venues` instead of `venue` in `runtime.json`:
 In this example, KURU2 uses Relay so both venues can sign with
 `STRATEGY_PRIVATE_KEY` (trading key for KURU2, account owner on Crystal).
 
-- **Key-sharing rule (no nonce collisions):** venues that send on-chain
-  transactions directly (Crystal, KURU2 `direct`) consume the key's
-  account nonce and cannot share a key with each other. KURU2 via Relay signs
-  intents on separate intent nonces, so it may share a key with one direct
-  on-chain venue (but not another Relay venue). Aftermath Perps, HelloTrade, Hyperliquid,
-  Kraken, Lighter, Arcus, ATLAS, EdgeX, Extended, Coinbase, Travix, and Polymarket never share keys. Validation checks `private_key_env`
-  names (default `STRATEGY_PRIVATE_KEY`), and startup checks resolved keys
-  before locking. Put all keys in the strategy's single `secrets.env`.
-- **One account per Bitget venue:** before any venue is built, startup reads
-  the account `uid` of each Bitget key and refuses two venues on one account.
+- **Key-sharing rule (no nonce collisions):** give each venue its own key. The
+  example above is an exception: KURU2 through Relay numbers its requests
+  separately from the key's on-chain transactions, so it may share a key with one
+  venue that sends those directly. [Signing keys](../reference/config-schema.md#signing-keys)
+  lists every combination allowed. Validation checks `private_key_env` names
+  (default `STRATEGY_PRIVATE_KEY`), and startup checks resolved keys before
+  locking. Put all keys in the strategy's single `secrets.env`.
+- **Two markets on one exchange** usually need two accounts, since startup refuses
+  to trade while the account has orders in another market. The exchange's page says
+  where one account can serve both, as on
+  [Phoenix](../venues/order-entry/phoenix.md).
 - **Sequential startup:** venues initialize in list order (checks, wallet lock,
   resting-order cancels, position read). Any failure leaves no orders resting.
 - **1-to-1 instrument mapping:** every actor's instrument maps to one venue,
@@ -620,6 +614,8 @@ for the full field reference and JSON recipes).
   derived subjects for the run without changing `seeding_mode`,
   `trades_lead_the_book`, `caps_book_depth`, `stale_age_seconds`, or
   `max_feed_silence_seconds`.
+  It can't name a feed that has a `direct_socket`
+  (see [Reading a Recorder Directly](#reading-a-recorder-directly)).
 
 **Multi-channel wildcard rule:**
 
@@ -712,6 +708,56 @@ Spot SBE `@bestBidAsk`) and arbitrates real-time BBO directly onto the
 needed for standard Binance deployments (see
 [Binance Market Data](../venues/market-data/binance.md)).
 
+### Reading a Recorder Directly
+
+A recorder's messages normally reach a strategy through the NATS server, which
+adds a hop. When both run on one host, the strategy can instead read them from
+the recorder's shared memory. It is off by default, and set per feed, so a
+strategy can read its busiest feed directly and the rest through NATS.
+
+1. Turn on the recorder's
+   [direct socket](recorder-setup/README.md#direct-socket).
+2. Name that socket in the strategy's `runtime.json`:
+
+   ```json
+   "feed_overrides": {
+     "BINANCE.BTCUSDTP": {"direct_socket": "/run/monte-md-binance-perp/md.sock"}
+   }
+   ```
+
+3. Run the strategy as the user the recorder runs as, and restart it.
+
+At startup it logs `reading market data directly from <path>`, and the status
+line counts these messages under `direct_delivery_*`, apart from `delivery_*`
+for NATS.
+
+To make messages arrive sooner without giving each strategy a core, run the
+host's [direct waker](recorder-setup/README.md#direct-waker).
+
+What to expect:
+
+- **A recorder restart cancels the strategy's orders.** It keeps running,
+  reconnects, and quotes again once the feed has a new book, which can take up
+  to a minute. Through NATS, the same restart leaves orders resting. See
+  [Feeds read straight from a recorder](../architecture/feed-validity.md#feeds-read-straight-from-a-recorder).
+  This also applies to a feed with `requires_book: false`.
+- **Falling too far behind shuts the strategy down.** Once it has a whole buffer
+  of unread messages (16 MiB by default), it cancels its orders and exits, and
+  stays down until someone restarts it.
+- **It never falls back to NATS.** While the socket can't be reached, the feed
+  stays invalid, the strategy doesn't quote, and it logs `cannot read market
+  data directly from <path>` with the reason, then again every minute. It can
+  start before the recorder.
+- **A market the recorder doesn't record** can't be told from a quiet one, so a
+  feed that has sent nothing 90 seconds after connecting is logged as an error.
+- **One path per feed.** `--subject` patterns that would also deliver the feed
+  through NATS are refused at startup, because every message would be applied
+  twice.
+- **NATS still matters.** Other feeds, strategy status, and control commands use
+  it, and losing it still stops a strategy that reads any feed through it.
+- **Modes:** `--live` and `--live-sim` support this. `--shadow-live` refuses a
+  config that sets it, so try it with `--live-sim` first.
+
 ### Venues
 
 Each venue differs in order entry, funding, startup checks, modify support, and
@@ -723,7 +769,7 @@ comparison table and per-venue setup.
 Off by default. Both shadow and live modes accept two flags that trade a
 dedicated CPU core for lower wakeup latency:
 
-- `--busy-poll`: spins on the NATS socket instead of sleeping in the kernel
+- `--busy-poll`: spins on its market data instead of sleeping in the kernel
   (consumes 100% of one core continuously).
 - `--pin-cpu N`: pins the live loop thread to CPU `N` after startup (earlier
   helper threads keep the unit's CPUs; threads spawned later inherit the pin).
@@ -785,8 +831,8 @@ timer-driven feed silence cancels, omit that object.
 
 ### Strategy Log File
 
-Both modes write every venue ack, fill, reject, mode change, and runtime error
-to `<session_id>-strategy_log.jsonl` — the durable copy of what LiveViewer
+Both modes write every venue ack, fill, reject, expiry, mode change, and runtime
+error to `<session_id>-strategy_log.jsonl` — the durable copy of what LiveViewer
 streams on `strategy.<id>.log`.
 
 Each line is one JSON entry tagged with its batch `sequence`:
@@ -796,15 +842,41 @@ Each line is one JSON entry tagged with its batch `sequence`:
 ```
 
 - **`kind`:** `ack`, `cancel_ack`, `modify_ack`, `fill`, `reject`,
-  `cancel_reject`, `modify_reject`, `error`, `warn`, or `info`. Modifies log
-  once as the new order's `modify_ack` or `modify_reject`.
+  `cancel_reject`, `modify_reject`, `expired`, `mode_change`,
+  `feed_status`, `error`, `warn`, or `info`.
+- **Modifies:** a modify replaces an order with a new one that has its own ID.
+  It logs once, as the new order's `modify_ack` or `modify_reject`, and
+  `replaces_order_id` is the old order's ID. After a `modify_ack` the old order
+  is gone. A `modify_reject` does not say whether the old order is still open:
+  some venues cancel it before refusing the new one.
+- **Expiries:** `expired` means the order ended without a cancel, such as the
+  unfilled part of an immediate-or-cancel order. `quantity` is what had not
+  filled.
+- **Fills:** `fill` includes the venue's `fill_id`. If the venue later cancels
+  that trade, a `warn` with the same `internal_order_id` and `fill_id` follows.
+  Match on both: a `fill_id` may not be unique across orders.
 - **Rejects:** `reject`, `cancel_reject`, and `modify_reject` include a stable
   `reject_reason` code (such as `order_already_filled`, `replaced_order_gone`,
-  `post_only_would_cross`, or `reverted`) alongside the venue's raw `message`.
-- **Mode transitions:** logged as `strategy mode <from> -> <to>: <reason>`
-  (also printed to the journal) with the cause (startup, control command,
-  invalid/recovered PnL marks, drawdown, submit reject policy, or shutdown).
-  Transitions to `Stopped` log as `error`; others as `info`.
+  `post_only_would_cross`, `post_only_mode`, or `reverted`) alongside the venue's raw `message`.
+- **Mode transitions:** `mode_change` has an object of the same name, such as
+  `{"from":"Normal","to":"Stopped","reason":"drawdown_shutdown"}`, and a
+  `message` with the details. `reason` is one of `startup`, `control_command`,
+  `shutdown`, `reset`, `pnl_marks_invalid`, `pnl_marks_valid`,
+  `drawdown_reduce`, `drawdown_shutdown`, `trading_hours`, `flat`,
+  `fill_reversed`, `submit_rejects`, or `rate_limited`. LiveViewer shows a
+  change to `Stopped` as an error and others as info. The journal has them as
+  `strategy mode <from> -> <to>: <message>`.
+- **Feed validity:** `feed_status` says when a feed becomes
+  [valid or invalid](../architecture/feed-validity.md), meaning whether the
+  strategy can price against it. It has the feed's `instrument` and an object
+  such as `{"valid":false,"problems":["stale","gapped"]}`. `problems` lists
+  every reason that applies: `stale` (data arrived too old, or none did),
+  `gapped` (messages were lost), `crossed` (best bid above best ask), or
+  `unseeded` (no book yet, or it was lost). A new entry is logged whenever the
+  list changes, and the feed is valid again only at `"valid":true`. Every feed
+  starts invalid, so its first entry is usually the one that makes it valid.
+  Separate `error`, `warn`, and `info` messages explain most problems in more
+  detail.
 - **Non-blocking I/O:** the status-publisher thread writes and flushes after
   each batch, never the trading loop. A full telemetry queue drops a whole batch
   (visible as a gap in `sequence`), and disk write failures log once without

@@ -282,6 +282,7 @@ pub(crate) struct LevelEvent {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LevelTradeExtra {
     gum: Option<Box<GumFill>>,
+    bulk: Option<Box<BulkFill>>,
     batch_start: bool,
     trade_id: Option<TradeText>,
     trade_type: Option<ArchivedTradeType>,
@@ -303,6 +304,15 @@ struct GumFill {
     trade_id: String,
     buyer: String,
     seller: String,
+}
+
+#[derive(Clone, Debug)]
+struct BulkFill {
+    maker: String,
+    taker: String,
+    maker_fee: f64,
+    taker_fee: f64,
+    reason_code: i64,
 }
 
 impl LevelTradeExtra {
@@ -484,6 +494,17 @@ impl LevelEvent {
                             seller: fill.seller,
                         })
                     }
+                    SourceExchange::Bulk => {
+                        let fill = extra.bulk.context("missing BULK fill metadata")?;
+                        PublicTradeUpdate::Bulk(monte_feed::BulkTradeUpdate {
+                            trade_update,
+                            maker: fill.maker,
+                            taker: fill.taker,
+                            maker_fee: fill.maker_fee,
+                            taker_fee: fill.taker_fee,
+                            reason_code: fill.reason_code,
+                        })
+                    }
                     SourceExchange::Lighter => PublicTradeUpdate::Lighter(LighterTradeUpdate {
                         trade_id: self.source_sequence,
                         trade_type: extra.trade_type.map(ArchivedTradeType::into_string),
@@ -555,6 +576,16 @@ pub(super) enum ArchivedPayload {
         buyer: Option<Box<str>>,
         #[serde(default)]
         seller: Option<Box<str>>,
+        #[serde(default)]
+        maker: Option<Box<str>>,
+        #[serde(default)]
+        taker: Option<Box<str>>,
+        #[serde(rename = "makerFee", default)]
+        maker_fee: Option<f64>,
+        #[serde(rename = "takerFee", default)]
+        taker_fee: Option<f64>,
+        #[serde(rename = "reasonCode", default)]
+        reason_code: Option<i64>,
         #[serde(rename = "batchStart", default)]
         batch_start: bool,
         /// The venue's own trade type, which only
@@ -763,6 +794,11 @@ fn event_kind(archive: &LevelArchive, payload: &ArchivedPayload) -> LevelEventKi
             trade_id,
             buyer,
             seller,
+            maker,
+            taker,
+            maker_fee,
+            taker_fee,
+            reason_code,
             batch_start,
             trade_type,
             taker_order_id,
@@ -792,6 +828,22 @@ fn event_kind(archive: &LevelArchive, payload: &ArchivedPayload) -> LevelEventKi
                         trade_id: id.as_str().to_owned(),
                         buyer: buyer.to_string(),
                         seller: seller.to_string(),
+                    })),
+                    _ => None,
+                },
+                bulk: match (maker, taker, maker_fee, taker_fee, reason_code) {
+                    (
+                        Some(maker),
+                        Some(taker),
+                        Some(maker_fee),
+                        Some(taker_fee),
+                        Some(reason_code),
+                    ) => Some(Box::new(BulkFill {
+                        maker: maker.to_string(),
+                        taker: taker.to_string(),
+                        maker_fee: *maker_fee,
+                        taker_fee: *taker_fee,
+                        reason_code: *reason_code,
                     })),
                     _ => None,
                 },

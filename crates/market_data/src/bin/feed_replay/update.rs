@@ -144,6 +144,13 @@ fn append_source_leaf_fields(fields: &mut Vec<(&'static str, String)>, update: &
             fields.push(("buyer", fill.buyer.clone()));
             fields.push(("seller", fill.seller.clone()));
         }
+        MarketDataUpdatePayload::PublicTrade(monte_feed::PublicTradeUpdate::Bulk(fill)) => {
+            fields.push(("maker", fill.maker.clone()));
+            fields.push(("taker", fill.taker.clone()));
+            fields.push(("maker_fee", fill.maker_fee.to_string()));
+            fields.push(("taker_fee", fill.taker_fee.to_string()));
+            fields.push(("reason_code", fill.reason_code.to_string()));
+        }
         MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::Kuru(update))) => {
             fields.push(("owner", update.owner.clone()));
             fields.push(("price_raw", update.price_raw.to_string()));

@@ -4,12 +4,15 @@ from collections.abc import Mapping, Sequence
 import json
 import math
 from pathlib import Path
+import struct
 from typing import Any
+import warnings
 
 from monte.signals import Signal, TreeEnsemble
 
 _IDENTITY_OBJECTIVES = frozenset(
     {
+        "binary:logitraw",
         "reg:squarederror",
         "reg:absoluteerror",
         "reg:pseudohubererror",
@@ -19,6 +22,39 @@ _IDENTITY_OBJECTIVES = frozenset(
 )
 _LOGISTIC_OBJECTIVES = frozenset({"binary:logistic", "reg:logistic"})
 _EXP_OBJECTIVES = frozenset({"reg:gamma", "reg:tweedie", "count:poisson"})
+
+# Older exports omit `num_parallel_tree`, so a forest cannot be sliced by iteration.
+_OLDEST_SUPPORTED_VERSION = (1, 6)
+# The newest release with an export in `tests/fixtures/xgboost`.
+_NEWEST_TESTED_VERSION = (3, 5)
+
+# The release from which XGBoost keeps `base_score` away from the values where
+# the objective's log or logit is infinite.
+_BASE_SCORE_CLAMPED_SINCE = {
+    "binary:logistic": (3, 2),
+    "reg:logistic": (3, 2),
+    "count:poisson": (3, 5),
+    "reg:tweedie": (3, 5),
+}
+
+
+def _f32(value: float) -> float:
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
+_MIN_BASE_SCORE = _f32(1e-6)
+_MAX_LOGISTIC_BASE_SCORE = _f32(1.0 - _MIN_BASE_SCORE)
+
+
+def _parse_json_model(raw: bytes) -> dict[str, Any]:
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(
+            "XGBoost model is not JSON. `save_raw()` and `.ubj` files use a binary format; "
+            "pass the Booster itself, or export with `save_model('model.json')` or "
+            "`save_raw(raw_format='json')`"
+        ) from exc
 
 
 def _load_xgboost_json(model: Any) -> dict[str, Any]:
@@ -30,28 +66,51 @@ def _load_xgboost_json(model: Any) -> dict[str, Any]:
         model = model.get_booster()
 
     if hasattr(model, "save_raw") and callable(model.save_raw):
-        raw = model.save_raw(raw_format="json")
-        return json.loads(bytes(raw).decode("utf-8"))
+        return _parse_json_model(bytes(model.save_raw(raw_format="json")))
 
     if isinstance(model, bytes | bytearray):
-        return json.loads(bytes(model).decode("utf-8"))
+        return _parse_json_model(bytes(model))
 
     if isinstance(model, Path):
-        return json.loads(model.read_text(encoding="utf-8"))
+        return _parse_json_model(model.read_bytes())
 
     if isinstance(model, str):
         stripped = model.lstrip()
         if stripped.startswith("{"):
             return json.loads(stripped)
-        return json.loads(Path(model).read_text(encoding="utf-8"))
+        return _parse_json_model(Path(model).read_bytes())
 
     raise TypeError(
         "model must be an XGBoost Booster/estimator, JSON dict, JSON bytes/str, or Path"
     )
 
 
+def _check_version(raw: Any) -> tuple[int, int]:
+    """Return the (major, minor) XGBoost release that wrote the export."""
+    oldest = ".".join(map(str, _OLDEST_SUPPORTED_VERSION))
+    if not isinstance(raw, list) or len(raw) < 2:
+        raise ValueError(
+            f"XGBoost JSON has no valid 'version' (got {raw!r}); "
+            f"export the model with XGBoost {oldest} or newer"
+        )
+    version = (int(raw[0]), int(raw[1]))
+    if version < _OLDEST_SUPPORTED_VERSION:
+        raise ValueError(
+            f"XGBoost {version[0]}.{version[1]} exports are not supported; "
+            f"retrain the model with XGBoost {oldest} or newer"
+        )
+    if version > _NEWEST_TESTED_VERSION:
+        newest = ".".join(map(str, _NEWEST_TESTED_VERSION))
+        warnings.warn(
+            f"XGBoost {version[0]}.{version[1]} is newer than {newest}, the latest release "
+            "tested with xgboost_to_signal; compare the Signal with the model's predictions",
+            stacklevel=3,
+        )
+    return version
+
+
 def _parse_base_score(raw: Any) -> float:
-    """Parse XGBoost's learner_model_param.base_score across XGBoost 1.x/2.x/3.x."""
+    """Parse learner_model_param.base_score, a scalar before XGBoost 3.1 and a list since."""
     if isinstance(raw, int | float) and not isinstance(raw, bool):
         value = float(raw)
     elif isinstance(raw, list):
@@ -83,24 +142,26 @@ def _objective_link_and_margin(
     objective_name: str,
     base_score: float,
     *,
+    version: tuple[int, int],
     output_margin: bool,
 ) -> tuple[str, float]:
     if objective_name in _IDENTITY_OBJECTIVES:
         return "identity", base_score
+    clamped_since = _BASE_SCORE_CLAMPED_SINCE.get(objective_name)
+    is_clamped = clamped_since is not None and version >= clamped_since
     if objective_name in _LOGISTIC_OBJECTIVES:
+        if is_clamped and 0.0 <= base_score <= 1.0:
+            base_score = min(max(base_score, _MIN_BASE_SCORE), _MAX_LOGISTIC_BASE_SCORE)
         if not (0.0 < base_score < 1.0):
             raise ValueError(
                 f"expected base_score in (0, 1) for {objective_name}, got {base_score}"
             )
-        margin = math.log(base_score / (1.0 - base_score))
+        # XGBoost works in f32, which shifts the margin noticeably near 1.
+        margin = -math.log(_f32(1.0 / _f32(base_score)) - 1.0)
         return ("identity" if output_margin else "logistic"), margin
-    if objective_name == "binary:logitraw":
-        if not (0.0 < base_score < 1.0):
-            raise ValueError(
-                f"expected base_score in (0, 1) for {objective_name}, got {base_score}"
-            )
-        return "identity", math.log(base_score / (1.0 - base_score))
     if objective_name in _EXP_OBJECTIVES:
+        if is_clamped and base_score >= 0.0:
+            base_score = max(base_score, _MIN_BASE_SCORE)
         if base_score <= 0.0:
             raise ValueError(
                 f"expected positive base_score for {objective_name}, got {base_score}"
@@ -234,7 +295,8 @@ def xgboost_to_signal(
     model:
         An XGBoost `Booster`, scikit-learn estimator (`XGBRegressor` /
         `XGBClassifier`), parsed XGBoost JSON dict, JSON `str`/`bytes`, or
-        `Path` to an exported `.json` model file.
+        `Path` to an exported `.json` model file. The export must come from
+        XGBoost 1.6 or newer.
     feature_signals:
         Either an ordered sequence of `Signal` objects matching the model's
         feature columns `0..N-1`, or a `dict[str, Signal]` keyed by the
@@ -252,11 +314,13 @@ def xgboost_to_signal(
         (matching `booster.predict(..., output_margin=True)`).
     iteration_range:
         Optional half-open `(start, end)` boosting iteration range. When `None`
-        (default) and the model was fit with early stopping
-        (`learner.attributes.best_iteration`), uses `(0, best_iteration + 1)`
-        to match `model.predict()`.
+        (default) and the model has a `best_iteration` from early stopping,
+        uses `(0, best_iteration + 1)`. This matches `predict()` on a
+        scikit-learn estimator; `Booster.predict()` uses every iteration. Pass
+        an explicit range to keep trees added by continued training.
     """
     payload = _load_xgboost_json(model)
+    version = _check_version(payload.get("version"))
     learner = payload.get("learner")
     if not isinstance(learner, Mapping):
         raise ValueError("XGBoost JSON is missing 'learner' object")
@@ -275,7 +339,7 @@ def xgboost_to_signal(
     objective_name = str(objective.get("name", "reg:squarederror"))
     base_score = _parse_base_score(model_param.get("base_score", 0.5))
     link, base_margin = _objective_link_and_margin(
-        objective_name, base_score, output_margin=output_margin
+        objective_name, base_score, version=version, output_margin=output_margin
     )
 
     gb = learner.get("gradient_booster")
@@ -293,6 +357,8 @@ def xgboost_to_signal(
         raise ValueError("XGBoost JSON is missing 'gradient_booster.model'")
     # Dropout weights sit beside the model up to XGBoost 3.3, and inside it from 3.4.
     raw_weights = gb.get("weight_drop", tree_model.get("weight_drop"))
+    if gb_name == "dart" and raw_weights is None:
+        raise ValueError("XGBoost 'dart' JSON is missing 'weight_drop'")
     weight_drop = [float(w) for w in raw_weights] if raw_weights is not None else None
 
     raw_trees = tree_model.get("trees")

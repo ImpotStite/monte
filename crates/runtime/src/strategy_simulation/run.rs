@@ -16,6 +16,7 @@ use super::{
         LookaheadReplayHandler, SimulatorLookaheadCursor, run_replay_with_simulator_lookahead,
         run_streaming_replay_with_venue_time,
     },
+    order_quota::{case_order_quota, total_quota_cost},
     output::SimulationPostTradeSink,
     spec::{SimulationSpec, SimulationStrategyCaseSpec},
     summary::{
@@ -145,6 +146,7 @@ fn run_single_simulation(
     )?;
     let mut handler =
         SimulationReplayHandler::new(runner, spec.start_ns, profile_enabled, markouts);
+    handler.pnl_periods = spec.pnl_periods.clone();
     handler.feed_silence = replay_feed_silence(spec)?;
     handler.settlements = spec.settlements.clone();
     let run_summary = if timelines.only_receive_time_without_lookahead() {
@@ -289,6 +291,9 @@ fn run_single_simulation(
         .maker_rewards
         .as_ref()
         .map(|rewards| rewards.quote(&handler.runner.venue));
+    summary.order_quota =
+        case_order_quota(&spec.order_quota, &case.simulators, &handler.runner.venue);
+    summary.order_quota_quote = total_quota_cost(&summary.order_quota);
     let rewards = &handler.runner.post_trade_sink.holder_rewards;
     summary.holder_rewards_quote = rewards.as_ref().map(HolderRewards::total_quote);
     summary.ignore_drawdown_limits = spec.ignore_drawdown_limits;
@@ -441,11 +446,9 @@ fn run_multi_simulation(
         .with_context(|| format!("failed to open post-trade CSV logs for {}", case.name))?;
         post_trade_sink.holder_rewards = HolderRewards::new(spec, &case.starting_positions)?;
         let runner = StrategyRunner::new(engine, simulator, post_trade_sink);
-        groups[group].1.push(SimulationStrategyCase::new(
-            case.name.clone(),
-            runner,
-            markouts,
-        ));
+        let mut replayed = SimulationStrategyCase::new(case.name.clone(), runner, markouts);
+        replayed.pnl_periods = spec.pnl_periods.clone();
+        groups[group].1.push(replayed);
     }
     market_data.set_max_book_depth_bps(
         book_depths
@@ -637,6 +640,9 @@ fn run_multi_simulation(
                 .maker_rewards
                 .as_ref()
                 .map(|rewards| rewards.quote(&case.runner.venue));
+            summary.order_quota =
+                case_order_quota(&spec.order_quota, &case_spec.simulators, &case.runner.venue);
+            summary.order_quota_quote = total_quota_cost(&summary.order_quota);
             let rewards = &case.runner.post_trade_sink.holder_rewards;
             summary.holder_rewards_quote = rewards.as_ref().map(HolderRewards::total_quote);
             summary.ignore_drawdown_limits = spec.ignore_drawdown_limits;
@@ -751,6 +757,7 @@ fn summarize_single_case(
         |engine| final_pnl_marks(engine, last_pnl_marks, last_metrics),
     )?;
     summary.max_drawdown = handler.max_drawdown;
+    summary.pnl_periods = (handler.pnl_periods.take()).map(|periods| periods.finish(summary.pnl));
     attach_markouts(&mut summary, handler.markouts.as_ref());
     Ok(summary)
 }
@@ -780,6 +787,7 @@ fn summarize_multi_case(
         },
     )?;
     summary.max_drawdown = case.max_drawdown;
+    summary.pnl_periods = (case.pnl_periods.take()).map(|periods| periods.finish(summary.pnl));
     attach_markouts(&mut summary, case.markouts.as_ref());
     Ok(summary)
 }
@@ -920,6 +928,9 @@ fn simulator_from_spec(
     if let Some(rewards) = &spec.maker_rewards {
         simulator = rewards.meter(simulator)?;
     }
+    if !spec.order_quota.is_empty() {
+        simulator = simulator.with_activity();
+    }
     for configured in &case.simulators {
         if let Some(trace) = &configured.latency_trace {
             simulator = simulator.with_latency_trace(&configured.instrument, trace.clone())?;
@@ -937,6 +948,10 @@ fn simulator_configs<'a>(
         let config = OrderBookExchangeSimulatorConfig {
             fees: fees.flat,
             taker_fee_per_year_bps: fees.taker_per_year,
+            pendle_lob_pt_decimals: spec
+                .pendle_lob_pt_decimals
+                .get(&simulator.instrument)
+                .copied(),
             split_maker_taker: simulator.order_entry_mode
                 == super::spec::OrderEntryMode::SplitMakerTaker,
             lighter_account_type: simulator.account_type.map(Into::into),
@@ -1987,7 +2002,7 @@ mod tests {
     }
 
     #[test]
-    fn per_case_lighter_account_types_charge_different_fees_in_one_batch() {
+    fn per_case_lighter_account_types_charge_different_fees_and_quota_in_one_batch() {
         use std::path::Path;
         use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -2043,6 +2058,8 @@ mod tests {
         batch_spec.as_object_mut().unwrap().remove("output");
         batch_spec.as_object_mut().unwrap().remove("simulator");
         batch_spec["simulators"] = json!([standard_sim.clone()]);
+        batch_spec["order_quota"] =
+            json!({"LIGHTER": {"earned_per_quote": 0, "price_quote": 0.0005}});
         batch_spec["strategy_cases"] = json!([
             {
                 "name": "standard",
@@ -2088,6 +2105,11 @@ mod tests {
             (std_pnl - prem_pnl).abs() > 1e-6,
             "expected different PnL for standard ({std_pnl}) vs premium ({prem_pnl})"
         );
+        // Only Premium has a volume quota to pay for.
+        let quota_cost =
+            |case: &str| summary_json["strategies"][case]["order_quota_quote"].as_f64().unwrap();
+        assert_eq!(quota_cost("standard"), 0.0);
+        assert!(quota_cost("premium") > 0.0);
 
         std::fs::remove_dir_all(scratch).unwrap();
     }

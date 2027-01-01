@@ -1,0 +1,25 @@
+.ds-uptime { display: grid; grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr) 4.75rem; align-items: center; column-gap: var(--space-4); min-height: 28px; }
+.ds-uptime__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-md); }
+.ds-uptime__status { display: inline-flex; align-items: center; gap: var(--space-1-5); font-size: var(--text-sm); color: var(--color-text-muted); white-space: nowrap; }
+.ds-uptime__bars { display: flex; gap: 1px; height: 16px; }
+.ds-uptime__bar {
+  flex: 1 1 0;
+  min-width: 2px;
+  border-radius: var(--radius-2xs);
+  background: color-mix(in srgb, var(--color-text) 16%, transparent);
+  transition: background-color var(--duration-fast) var(--ease-out), transform var(--duration-fast) var(--ease-out);
+}
+/* Healthy minutes stay grey: a problem is the only colour in the run. */
+.ds-uptime__bar--warning { background: var(--color-warning); }
+.ds-uptime__bar--critical { background: var(--color-critical); }
+/* Minutes nobody saw: hatched, never shown as healthy. */
+.ds-uptime__bar--none {
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--color-text) 9%, transparent) 0 2px, transparent 2px 4px);
+}
+@media (hover: hover) {
+  .ds-uptime__bar:hover { background-color: color-mix(in srgb, var(--color-text) 40%, transparent); transform: scaleY(1.08); }
+  .ds-uptime__bar--warning:hover { background-color: color-mix(in srgb, var(--color-warning), var(--color-text) 20%); }
+  .ds-uptime__bar--critical:hover { background-color: color-mix(in srgb, var(--color-critical), var(--color-text) 20%); }
+}
+.ds-uptime--axis { min-height: 0; }
+.ds-uptime__ends { grid-column: 2; display: flex; justify-content: space-between; font-size: var(--text-xs); color: var(--color-text-subtle); white-space: nowrap; }

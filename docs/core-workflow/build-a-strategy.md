@@ -42,6 +42,7 @@ Concepts: [Strategies](../concepts/strategies/README.md),
 - [Run A Strategy Simulation](#run-a-strategy-simulation)
 - [Funding in perpetual simulations](#funding-in-perpetual-simulations)
 - [Fill markouts in simulations](#fill-markouts-in-simulations)
+- [Statistical significance of PnL](#statistical-significance-of-pnl)
 - [Compare Parameterizations](#compare-parameterizations)
 - [Outputs](#outputs)
 - [Validation](#validation)
@@ -242,6 +243,9 @@ print(states)
   Defaults are each venue's lowest-volume tier (`default_fee_bps` in
   `crates/venues/src/fees.rs`); `fees_bps` overrides them per instrument,
   for example to see what a better tier is worth.
+- **Order quota:** some venues charge for orders beyond what your trading earns.
+  Set [`order_quota`](../reference/config-schema.md#order-quota) to see that cost
+  beside `pnl`.
 - **Simplifications:** no gas, simulated orders never match each other, and
   only GTC (Good-Til-Canceled) limit and IOC (Immediate-or-Cancel) orders.
 
@@ -323,6 +327,41 @@ host. Pass `binary=` to override its path. Replay still checks coverage on
 every run. To stage funding alongside book quality checks, use
 [`--funding-spec`](../market-data-quality.md#stage-funding-for-a-simulation).
 
+### Fill categories
+
+`instr_stats.<instrument>.fills_by_category` splits an instrument's fills by how
+they came about, with the `num_fills` and `volume` (in base units) of each. It is
+always there. Every fill is in exactly one category:
+
+| Category | The fill | What it helps answer |
+| --- | --- | --- |
+| `passive_not_canceling` | Our order was resting, and the Strategy had not sent a cancel or modify for it when the fill arrived | Are the quotes good? |
+| `passive_canceling` | Our order was resting, but the Strategy had already sent a cancel or modify for it | What does canceling too slowly cost? |
+| `aggressive_gtc` | A GTC (Good-Til-Canceled) order crossed the book on arrival, because it was late or priced through the book | What do quotes that take instead of resting cost? |
+| `aggressive_ioc` | An IOC (Immediate-or-Cancel) order, which only ever takes | Is an Aggressor's edge real? |
+| `unknown` | A GTC order's fill, where the venue did not say whether it was passive or aggressive | How much of the split is missing? |
+
+The first four are always listed. `unknown` is listed only when it has fills,
+which never happens in a simulation: only some live venues do not say which side
+a fill was on. Such a fill may be a late order that took, so it is not counted as
+passive.
+
+When the liquidity is known, it and the order type decide the category:
+
+| | Passive, not canceling | Passive, canceling | Aggressive |
+| --- | --- | --- | --- |
+| **ALO** (`post_only: true`) | `passive_not_canceling` | `passive_canceling` | Impossible |
+| **GTC** | `passive_not_canceling` | `passive_canceling` | `aggressive_gtc` |
+| **IOC** | Impossible | Impossible | `aggressive_ioc` |
+
+- **A partial fill does not stop a cancel,** so one order can count in
+  `passive_canceling` more than once.
+- **An aggressive fill stays aggressive** even if the Strategy had already sent
+  a cancel for its order.
+
+For what each category's fills were worth, turn on
+[markouts](#fill-markouts-in-simulations).
+
 ### Fill markouts in simulations
 
 Fill markouts are off by default so existing configs and run times stay
@@ -359,10 +398,72 @@ the end is scored through `64` seconds but not at `128` or `256`. Check
 `num_unmarked` before comparing horizons: in a short simulation, the long ones
 can cover far fewer fills than the short ones.
 
+Each entry also has `by_category`, which splits its fills into the same
+[fill categories](#fill-categories). The counts and sums add up to the entry's
+own. The first four are always there, and `unknown` only when it has fills, marked
+or not. Each has `num_fills`, `num_unmarked`, `notional_quote`, `markout_quote`,
+`fee_quote` and `net_markout_bps` (omitted when its `num_fills` is `0`):
+
+```python
+row = stats["markouts"][3]  # 4 seconds
+for category, fills in row["by_category"].items():
+    print(category, fills["num_fills"], fills.get("net_markout_bps"))
+```
+
+- **Compare categories at 1 second or later.** At `0` seconds a passive fill has
+  usually just earned part of the spread and an aggressive one has just paid it,
+  so the gap between them says little about which fills were good.
+- **To see what latency costs,** compare runs that differ only in
+  `latency_model`. With `non_alo_submit_ms` at `0`, most `aggressive_gtc` fills
+  left are from quotes priced through the book.
+
 `instr_stats.<instrument>.pnl_mark_signal` names the Signal the fills were
 marked to. When comparing Strategies by markout, check that it matches: a
 different mark changes the numbers even for identical fills. See
 [Fill Edge vs. Markouts](post-trade-analysis.md#fill-edge-vs-markouts).
+
+### Statistical significance of PnL
+
+A strategy that holds a position gains and loses as the price moves, so one PnL
+number can be mostly noise. Set `pnl_period_s=3600` to see how much PnL changed in
+each hour, and how the total compares with how much those changes vary:
+
+```python
+periods = result.summary["pnl_periods"]
+print(sum(periods["changes"]), periods["total_std"], periods.get("t_stat"))
+```
+
+- **`total_std`** is the PnL volatility over the whole run: the standard deviation
+  of the total PnL. A PnL of $119 with a volatility of $171 says little. $60 with
+  $39 says more.
+- **`t_stat`** is the total divided by `total_std`. As a rule of thumb, if
+  `abs(t_stat)` is below about 2, the PnL is hard to distinguish from zero.
+  A large negative value is evidence of a loss. If you tried many settings, the
+  best one needs a higher `t_stat` because of selection bias. The summary omits
+  `t_stat` when every period changed by the same amount, as in a run with no
+  starting inventory and no fills.
+- **Choose a period longer than most positions last,** and a run with at least 20
+  to 30 of them. The formula assumes that one period says nothing about the next.
+- **To compare two strategies,** run them in one batch and look at the difference
+  in each period. That removes the price moves they share:
+
+```python
+from statistics import mean, stdev
+
+a, b = (batch.summary["strategies"][name]["pnl_periods"]["changes"] for name in ("a", "b"))
+gaps = [x - y for x, y in zip(a, b)]
+spread = stdev(gaps)  # zero if both did exactly the same
+print(sum(gaps), mean(gaps) / spread * len(gaps) ** 0.5 if spread else None)
+```
+
+A high `t_stat` doesn't make up for a simulator that is wrong. It only covers
+how PnL varied within this run, so also
+[stress-test the simulator settings](#stress-test-simulator-settings) and test on
+days you didn't use to choose the strategy.
+
+A last period cut short by the end of the run is left out. While an instrument has
+no valid mark, all positions are valued at the last marks from when each had one.
+Like `pnl`, the changes don't include gas or rewards.
 
 ### Compare strategies without drawdown limits
 
@@ -542,7 +643,10 @@ For remote runs, call `expanded = stress.to_batch()`, pass `expanded` to
   to its summary under `strategies`.
 - `summary_json`: the path of the same summary on disk, `summary.json` in the
   run's directory. Every run writes it; a batch writes each case's own summary
-  in that case's directory.
+  in that case's directory. If one case's directory contains all the others
+  (such as `run/` for a baseline and `run/tuned/` for a tuned variant), a remote
+  batch's `run/summary.json` holds only that outer case. Use
+  `result.summary["strategies"]` to read every case.
 
 `SimulationOutput(directory, csvs)` names the directory for the run's
 `simulation.json`, `strategy.json`, and `summary.json`, and which CSVs to write there as

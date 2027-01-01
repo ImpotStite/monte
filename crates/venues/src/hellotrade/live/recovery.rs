@@ -16,7 +16,12 @@
 //!
 //! A placement still queued when the connection dropped never went out, so it
 //! is rejected at once. One sent but never acknowledged may or may not have
-//! arrived. If history never resolves it, the worker stops.
+//! arrived, and the history lags, so not finding it there proves nothing.
+//! Recovery sends another cancel-all, signed with the placement's own nonce,
+//! which HelloTrade accepts only once per wallet. If it accepts the
+//! cancel-all, it never accepted the placement and never can, so the
+//! placement is rejected. If it refuses, only the history can resolve the
+//! placement, and if it never does, the worker stops.
 //!
 //! The order history has lagged the venue by up to about 6 s, which the
 //! settle window ([`RecoveryLimits::settle`]) allows for.
@@ -31,7 +36,8 @@ use crate::hellotrade::orders::{CancelAction, HelloTradeOrders};
 #[cfg(doc)]
 use crate::live_session::RecoveryLimits;
 use crate::live_session::{
-    Interrupt, SessionEnd, Socket, fatal, next_recovery_command, post_json, retry_until,
+    Interrupt, SessionEnd, Socket, fatal, next_json, next_recovery_command, post_json, retry_until,
+    send_text,
 };
 use crate::recovery::native::{Book, Recovery};
 use crate::worker::{WorkerCommand, now_timestamp_ns};
@@ -39,7 +45,11 @@ use monte_execution::{ExecutionError, RejectReason};
 use serde_json::Value;
 
 use std::time::Duration;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout};
+
+/// How long to wait for the reply to a cancel-all that reuses a placement's
+/// nonce.
+const NONCE_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// HelloTrade's REST API for one wallet: public reads, and the signed leverage
 /// update.
@@ -247,10 +257,33 @@ impl Session {
         Ok(recovery)
     }
     async fn read_orders(&mut self) -> Result<(), Interrupt> {
+        // One nonce a pass: a pass blocks for at most one reply, and many lost
+        // placements stay under the venue's rate limit.
+        let mut tried_nonce = false;
         for id in self.orders.open_orders() {
             let record = match self.rest.order(id).await {
                 Ok(Some(record)) => record,
-                Ok(None) => continue,
+                Ok(None) => {
+                    if tried_nonce {
+                        continue;
+                    }
+                    let Some(cancel_all) = self
+                        .orders
+                        .nonce_cancel_all(id, now_timestamp_ns())
+                        .map_err(|error| Interrupt::Failed(ExecutionError::new(error)))?
+                    else {
+                        continue;
+                    };
+                    tried_nonce = true;
+                    if self.never_arrived(id, cancel_all).await? {
+                        let rejected = self
+                            .orders
+                            .lose(id, now_timestamp_ns())
+                            .map_err(Interrupt::Failed)?;
+                        self.output.emit(rejected);
+                    }
+                    continue;
+                }
                 Err(error) => {
                     eprintln!("HelloTrade order history read failed: {error}");
                     continue;
@@ -264,6 +297,51 @@ impl Session {
         }
         Ok(())
     }
+
+    /// Whether HelloTrade accepts `cancel_all`, signed with the nonce of a
+    /// placement the history does not show, which proves the placement can
+    /// never be accepted. If the connection drops first, the nonce is kept to
+    /// try on the next one.
+    async fn never_arrived(
+        &mut self,
+        trader_order_id: u64,
+        cancel_all: String,
+    ) -> Result<bool, Interrupt> {
+        send_text(&mut self.socket, cancel_all)
+            .await
+            .map_err(Interrupt::Lost)?;
+        // Neither reply names the nonce. Nothing else is outstanding on this
+        // connection, so the first one answers this request.
+        let reply = timeout(NONCE_REPLY_TIMEOUT, async {
+            loop {
+                let message = next_json(&mut self.socket, VENUE).await?;
+                if matches!(message["type"].as_str(), Some("massCanceled" | "error")) {
+                    return Ok(message);
+                }
+            }
+        })
+        .await;
+        match reply {
+            Ok(Ok(message)) if message["type"] == "massCanceled" => Ok(true),
+            Ok(Ok(error)) => {
+                self.orders.spend_nonce(trader_order_id);
+                eprintln!(
+                    "HelloTrade order {trader_order_id} is not in the order history, and may have arrived: {error}"
+                );
+                Ok(false)
+            }
+            Ok(Err(reason)) => Err(Interrupt::Lost(reason)),
+            // A late reply would be taken for the next request's, so start
+            // over on a new connection.
+            Err(_) => {
+                self.orders.spend_nonce(trader_order_id);
+                Err(Interrupt::Lost(format!(
+                    "no reply to the cancel-all for order {trader_order_id}"
+                )))
+            }
+        }
+    }
+
     async fn read_account(&mut self, recovery: &mut Recovery) -> Result<bool, Interrupt> {
         let read = self.rest.position(&self.orders).await;
         recovery

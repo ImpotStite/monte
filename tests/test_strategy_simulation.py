@@ -196,6 +196,7 @@ class StrategySimulationTests(unittest.TestCase):
             "volume",
             "pass_volume",
             "aggr_volume",
+            "fills_by_category",
             "num_submit_attempts",
             "num_submit_rejects",
             "num_submit_successes",
@@ -227,6 +228,17 @@ class StrategySimulationTests(unittest.TestCase):
                 stats["pass_volume"] + stats["aggr_volume"],
                 stats["volume"],
             )
+            categories = stats["fills_by_category"]
+            self.assertEqual(
+                sum(fills["num_fills"] for fills in categories.values()), stats["num_fills"]
+            )
+            for total, names in (
+                ("pass_volume", ("passive_not_canceling", "passive_canceling")),
+                ("aggr_volume", ("aggressive_gtc", "aggressive_ioc")),
+            ):
+                self.assertAlmostEqual(
+                    sum(categories[name]["volume"] for name in names), stats[total]
+                )
         self.assertAlmostEqual(summary["closed_usd"] + mark_value, summary["pnl"])
 
     def test_lighter_order_entry_mode(self) -> None:
@@ -549,6 +561,24 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertEqual(
             gassed.to_dict()["gas"], {"KURU2.MONUSDC": {"priority_fee_gwei": 2}}
         )
+
+    def test_simulation_order_quota_belongs_to_the_spec(self) -> None:
+        simulation = self._simulation(SimulationOutput(Path("/tmp")))
+        self.assertNotIn("order_quota", simulation.to_dict())
+        quota = {"KURU2": {"earned_per_quote": 1, "price_quote": 0.0005}}
+        self.assertEqual(replace(simulation, order_quota=quota).to_dict()["order_quota"], quota)
+        for name in ("KURU.MONUSDC", "KURU1.MONUSDC"):
+            quota = {
+                "KURU1": {
+                    "earned_per_quote": 1,
+                    "earned_per_quote_by_instrument": {name: 0.5},
+                    "price_quote": 0.0005,
+                }
+            }
+            payload = replace(simulation, order_quota=quota).to_dict()["order_quota"]
+            self.assertEqual(
+                payload["KURU1"]["earned_per_quote_by_instrument"], {"KURU1.MONUSDC": 0.5}
+            )
 
     def test_fee_overrides_replace_an_instrument_s_default_fees(self) -> None:
         """At zero fees the aggressor fixture pays nothing, and makes what it
@@ -2115,6 +2145,7 @@ class StrategySimulationTests(unittest.TestCase):
         modify: bool,
         gas: dict[str, Any] | None,
         market_data_root: Path | None = None,
+        order_quota: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, str]]]:
         """A Quoter on the KURU2 fixture, quoting the book's own midpoint."""
         cargo = shutil.which("cargo")
@@ -2159,10 +2190,15 @@ class StrategySimulationTests(unittest.TestCase):
             },
             "strategy_path": "strategy.json",
             "tick_sizes": {"KURU2.MONUSDC": 1e-06},
-            "output": {"actions_csv": str(tmp_path / "actions.csv")},
+            "output": {
+                "actions_csv": str(tmp_path / "actions.csv"),
+                "fills_csv": str(tmp_path / "fills.csv"),
+            },
         }
         if gas is not None:
             config["gas"] = gas
+        if order_quota is not None:
+            config["order_quota"] = order_quota
         config_path = tmp_path / "simulation.json"
         config_path.write_text(json.dumps(config), encoding="utf-8")
         completed = run_strategy_simulation_binary(config_path, self.REPO_ROOT, cargo=cargo)
@@ -2175,6 +2211,64 @@ class StrategySimulationTests(unittest.TestCase):
         with (tmp_path / "actions.csv").open() as handle:
             actions = list(csv.DictReader(handle))
         return json.loads(completed.stdout), actions
+
+    def test_order_quota_costs_what_trading_did_not_earn(self) -> None:
+        """The summary's cost is what replaying the run's own orders and fills
+        against the rates gives, and trading itself is unchanged."""
+        with TemporaryDirectory() as tmp:
+            plain, _ = self._run_kuru2_gas_simulation(Path(tmp), modify=True, gas=None)
+        self.assertNotIn("order_quota", plain)
+        self.assertNotIn("order_quota_quote", plain)
+        for count_cancels in (False, True):
+            rates = {
+                "earned_per_quote": 0.02,
+                "price_quote": 0.0005,
+                "starting": 3,
+                "free_every_s": 15,
+                "count_cancels": count_cancels,
+            }
+            with self.subTest(count_cancels=count_cancels), TemporaryDirectory() as tmp:
+                summary, actions = self._run_kuru2_gas_simulation(
+                    Path(tmp),
+                    modify=not count_cancels,
+                    gas=None,
+                    order_quota={"KURU2": rates},
+                )
+                with (Path(tmp) / "fills.csv").open() as handle:
+                    fills = list(csv.DictReader(handle))
+            # Orders use quota when they reach the venue, 400 ms after they are sent.
+            events = [
+                (int(row["timestamp"]), 0, float(row["price"]) * float(row["quantity"]))
+                for row in fills
+            ] + [
+                (int(row["timestamp"]) + 400_000_000, 1, 0.0)
+                for row in actions
+                if count_cancels or row["action_type"] != "cancel"
+            ]
+            left, used, free, earned, bought = 3.0, 0, 0, 0.0, 0.0
+            last_free = None
+            for at, is_request, quote in sorted(events):
+                if not is_request:
+                    earned += quote * 0.02
+                    left += quote * 0.02
+                elif last_free is None or at - last_free >= 15 * 10**9:
+                    last_free = at
+                    free += 1
+                else:
+                    used += 1
+                    bought += max(1 - left, 0)
+                    left = max(left - 1, 0)
+            quota = summary["order_quota"]["KURU2"]
+            self.assertGreater(earned, 0)
+            self.assertGreater(bought, 0)
+            self.assertLess(bought, used - 3)
+            self.assertEqual((quota["used"], quota["free"]), (used, free))
+            self.assertAlmostEqual(quota["earned"], earned)
+            self.assertAlmostEqual(quota["bought"], bought)
+            self.assertAlmostEqual(quota["cost_quote"], bought * 0.0005)
+            self.assertEqual(summary["order_quota_quote"], quota["cost_quote"])
+            if not count_cancels:
+                self.assertEqual({key: summary[key] for key in plain}, plain)
 
     def test_kuru2_gas_needs_what_prices_mon_without_a_recorded_base(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -3381,11 +3475,7 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(stats["aggr_volume"], 0.0)
             self.assertEqual(stats["num_submit_rejects"], 18)
             for name in ("actions.csv", "responses.csv", "fills.csv", "states.csv"):
-                self.assertEqual(
-                    (tmp / name).read_text(encoding="utf-8"),
-                    (fixture / name).read_text(encoding="utf-8"),
-                    f"Extended simulation fixture mismatch in {name}",
-                )
+                self.assert_matches_fixture(tmp, fixture, name)
 
     def test_polymarket_btcupdown5m_up_simulation_matches_fixtures(self) -> None:
         """POLYMARKET.BTC-UPDOWN-5M-1796977800_UP_6C76E172, a level venue with
@@ -3423,11 +3513,7 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(stats["aggr_volume"], 0.0)
             self.assertEqual(stats["num_submit_rejects"], 0)
             for name in ("actions.csv", "responses.csv", "fills.csv", "states.csv"):
-                self.assertEqual(
-                    (tmp / name).read_text(encoding="utf-8"),
-                    (fixture / name).read_text(encoding="utf-8"),
-                    f"Polymarket simulation fixture mismatch in {name}",
-                )
+                self.assert_matches_fixture(tmp, fixture, name)
 
     def test_ondo_btcusdp_simulation(self) -> None:
         """Ten fills from recorded buys and thirteen from crossing images."""
@@ -3479,11 +3565,7 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(stats["num_cancel_attempts"], 1)
             self.assertEqual(stats["num_cancel_successes"], 1)
             for name in ("actions.csv", "responses.csv", "fills.csv", "states.csv"):
-                self.assertEqual(
-                    (tmp / name).read_text(encoding="utf-8"),
-                    (fixture / name).read_text(encoding="utf-8"),
-                    f"QFEX simulation fixture mismatch in {name}",
-                )
+                self.assert_matches_fixture(tmp, fixture, name)
 
     def test_phoenix_relisting_during_warmup_is_rejected(self) -> None:
         fixture = self.FIXTURES / "simulations" / "phoenix_solusdcp_2026-12-22"
@@ -3563,11 +3645,7 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(stats["num_cancel_attempts"], 23)
             self.assertEqual(stats["num_cancel_successes"], 23)
             for name in ("actions.csv", "responses.csv", "fills.csv", "states.csv"):
-                self.assertEqual(
-                    (tmp / name).read_text(encoding="utf-8"),
-                    (fixture / name).read_text(encoding="utf-8"),
-                    f"Phoenix simulation fixture mismatch in {name}",
-                )
+                self.assert_matches_fixture(tmp, fixture, name)
 
     def test_lighter_account_type_standard_applies_zero_fees_and_given_latency(self) -> None:
         fixture = self.FIXTURES / "simulations" / "lighter_btcusdcp_2026-10-26_023020_023120"

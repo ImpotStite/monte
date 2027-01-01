@@ -791,6 +791,18 @@ fn dead_man_switch_refresh_failure_triggers_recovery() {
     assert!(calls >= 2, "expected startup + re-arm countdown calls, got {calls}");
 }
 
+/// The HTTP client returns only with the response, so `send_done_ts` stays
+/// empty; the response still times the answer.
+#[test]
+fn a_rest_send_leaves_send_done_ts_empty() {
+    let fake = FakeBased::start();
+    let (mut venue, _) = spawn_live_venue_with(fake.config(), fast_limits()).unwrap();
+    venue
+        .submit(submit_req("timed", Side::Buy, 48000.0, 0.002, true))
+        .unwrap();
+    crate::worker::assert_sent_and_answered(&mut venue, "timed", crate::worker::WriteTime::Unmeasured);
+}
+
 #[test]
 fn every_request_is_timed_sent_or_not() {
     let fake = FakeBased::start();
@@ -812,8 +824,9 @@ fn every_request_is_timed_sent_or_not() {
     venue.cancel(cancel_req("good1", Side::Buy)).unwrap();
     let _ = wait_events(&mut venue, 1);
 
-    crate::worker::assert_timings(
+    crate::worker::assert_send_timings(
         &mut venue,
+        crate::worker::WriteTime::Unmeasured,
         [
             ("bad_tick", false),
             ("good1", true),

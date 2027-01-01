@@ -302,20 +302,31 @@ account balances on each venue (with a block explorer link for on-chain wallets)
   ```
 
   Common tags: `SUB` (submit order), `CXL` (cancel order), `MOD` (modify
-  order), `ACK` (venue accepted request), `REJ` (venue rejected request), and
-  `FILL` (order executed).
-- Submit, cancel, and modify acks take the ladder's side colours (bid blue,
+  order), `ACK` (venue accepted request), `REJ` (venue rejected request),
+  `FILL` (order executed), and `EXP` (order expired with some or all of it
+  unfilled, such as what is left of an immediate-or-cancel order).
+- Submit, cancel, and modify acks and expiries take the ladder's side colours (bid blue,
   ask red); anything at error level is orange. The text names the action
   either way, so colour is only a scanning aid.
+- A feed that becomes unusable or usable again also has a `feed_status` line.
+  The log shows it only when the feed lost its book (`unseeded`) or got one:
+  other feed problems already have a line that says more. Clients receive
+  every one.
 - **Errors badge and expected race conditions:** the strategy table's **Errors**
   column counts error-level lines that arrived while another log was showing,
   until that strategy's log is opened. It excludes a cancel or modify refused
   because the order had already filled (`cancel_reject` or `modify_reject` with
   `reject_reason` of `order_already_filled` or `replaced_order_gone`). In a
   quoting strategy, sending a cancel at the same moment the venue matches the
-  order is a routine race condition ("racing its own fills"), not a fault. Every
-  other reject counts, and these benign rejects still appear at error level in
-  the log and under **Errors only**.
+  order is a routine race condition ("racing its own fills"), not a fault. It
+  also excludes a post-only submit or modify refused because it would have
+  traded at once (`reject` or `modify_reject` with `reject_reason` of
+  `post_only_would_cross`). When such a modify leaves the old order resting, the
+  old order's own line (`cancel_reject` with `batch_rolled_back`) is excluded
+  too. If the rollback arrives first in a separate update, the count rises
+  briefly and drops when the matching modify reject arrives. Every other
+  reject counts, and these benign rejects still appear at error level in the
+  log and under **Errors only**.
 - Kuru rejects carry the decoded revert: the venue traces reverted
   transactions with `debug_traceTransaction` and names the
   OrderBook/MarginAccount custom error, `Error(string)` message, panic code,
@@ -326,9 +337,17 @@ account balances on each venue (with a block explorer link for on-chain wallets)
   [strategy log file](../../operations/live-strategies.md#strategy-log-file) is
   the complete record of a run.
 - `GET /strategy-log?strategy_id=...` returns the stored lines; the
-  `strategy_log` server-sent event streams new ones.
+  `strategy_log` server-sent event streams new ones. A line about an
+  order has the order's fields, such as `kind`, `internal_order_id`,
+  `instrument`, `price`, and `replaces_order_id`, and a blank `text`: the page
+  builds the wording above from the fields. Mode changes and feed statuses
+  have both their fields and `text`. Errors, warnings, and notes have only
+  `text`. See
+  [strategy log file](../../operations/live-strategies.md#strategy-log-file)
+  for what they mean. Fields a strategy did not send are `null`.
 - The viewer notes skipped batch sequence numbers and strategy process restarts
-  in the log.
+  in the log. A restart's line has the `kind` `new_session` and the new
+  `session_id`; order IDs from before it belong to the earlier run.
 
 ## Market Ladders
 

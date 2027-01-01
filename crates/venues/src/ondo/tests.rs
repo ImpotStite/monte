@@ -381,6 +381,10 @@ fn session(scenario: Scenario) {
             .iter()
             .all(|t| t.timing.send_start_ts.is_some())
     );
+    assert!(timings.iter().all(|t| match t.timing.send_start_ts {
+        Some(started) => t.timing.worker_receive_ts.unwrap() <= started,
+        None => t.timing.worker_receive_ts.is_none(),
+    }));
     assert!(timings.iter().all(|t| t.timing.send_done_ts.is_none()));
     let result = venue.verify_shutdown();
     match scenario {
@@ -472,14 +476,15 @@ fn outstanding_triggers_prevent_startup() {
 #[test]
 fn closed_queue_skips_batched_cancels_and_buffered_submits() {
     let (tx, mut rx) = mpsc::channel(1);
-    let mut cancels = std::collections::VecDeque::from([CancelOrderRequest {
+    let cancel = CancelOrderRequest {
         timestamp: 2,
         internal_order_id: "rest".into(),
         venue_order_id: Some("a".into()),
         actor_id: "test".into(),
         instrument: "ONDO.BTCUSDP".into(),
         side: Side::Buy,
-    }]);
+    };
+    let mut cancels = std::collections::VecDeque::from([(cancel, 1)]);
     tx.try_send(WorkerCommand::Submit(SubmitOrderRequest {
         timestamp: now_timestamp_ns(),
         internal_order_id: "queued".into(),
@@ -503,4 +508,34 @@ fn closed_queue_skips_batched_cancels_and_buffered_submits() {
     cancels.clear();
     assert!(rt.block_on(next_command(&mut rx, &mut cancels)).is_none());
     assert!(matches!(rx.try_recv(), Ok(WorkerCommand::Submit(_))));
+}
+
+/// A cancel-all's cancels go out one at a time, each with the moment the
+/// worker took the cancel-all; a new command is stamped when it is taken.
+#[test]
+fn next_command_says_when_the_worker_took_it() {
+    let cancel = |id: &str| CancelOrderRequest {
+        timestamp: 2,
+        internal_order_id: id.into(),
+        venue_order_id: Some("a".into()),
+        actor_id: "test".into(),
+        instrument: "ONDO.BTCUSDP".into(),
+        side: Side::Buy,
+    };
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send(WorkerCommand::Cancel(cancel("new"))).unwrap();
+    let mut cancels = [(cancel("a"), 1), (cancel("b"), 1)].into();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let before = now_timestamp_ns();
+    let mut next = || {
+        let (command, received) = rt.block_on(next_command(&mut rx, &mut cancels)).unwrap();
+        (command.internal_order_ids()[0].to_string(), received)
+    };
+    assert_eq!(next(), ("a".to_owned(), 1));
+    assert_eq!(next(), ("b".to_owned(), 1));
+    let (id, received) = next();
+    assert_eq!(id, "new");
+    assert!(received >= before && received <= now_timestamp_ns());
 }

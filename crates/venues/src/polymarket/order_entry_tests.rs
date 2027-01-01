@@ -999,6 +999,20 @@ fn reconnect_waits_for_individual_confirmations_when_failed_fills_offset() {
     assert!(venue.poll().is_empty(), "confirmation duplicated a fill");
 }
 
+/// The HTTP client returns only with the response, so `send_done_ts` stays
+/// empty; the response still times the answer.
+#[test]
+fn a_rest_send_leaves_send_done_ts_empty() {
+    let server = FakeClobServer::start(FakeClobState::default());
+    let (mut venue, _) =
+        connect_polymarket_live_venue_with_limits(server.config(), RecoveryLimits::default())
+            .unwrap();
+    venue
+        .submit(submit_req("timed", Side::Buy, 0.50, 10.0, OrderType::Limit, false))
+        .unwrap();
+    crate::worker::assert_sent_and_answered(&mut venue, "timed", crate::worker::WriteTime::Unmeasured);
+}
+
 #[test]
 fn every_request_is_timed_sent_or_not() {
     let server = FakeClobServer::start(FakeClobState::default());
@@ -1010,13 +1024,13 @@ fn every_request_is_timed_sent_or_not() {
     venue
         .submit(submit_req("bad-tick", Side::Buy, 0.505, 10.0, OrderType::Limit, false))
         .unwrap();
-    // 2. Venue HTTP 400 rejection (post-only cross) -> timed with send_start & send_done.
+    // 2. Venue HTTP 400 rejection (post-only cross) -> timed with send_start.
     server.state.lock().unwrap().reject_post_order_with =
         Some((400, "invalid post-only order: crosses book".to_owned()));
     venue
         .submit(submit_req("cross-po", Side::Buy, 0.50, 10.0, OrderType::Limit, true))
         .unwrap();
-    // 3. Valid order -> timed with send_start & send_done.
+    // 3. Valid order -> timed with send_start.
     venue
         .submit(submit_req("good-1", Side::Buy, 0.50, 10.0, OrderType::Limit, false))
         .unwrap();
@@ -1027,8 +1041,9 @@ fn every_request_is_timed_sent_or_not() {
     assert!(matches!(&events[1], OrderEvent::Rejected { reason: RejectReason::PostOnlyWouldCross(_), .. }));
     assert!(matches!(&events[2], OrderEvent::Accepted { .. }));
 
-    crate::worker::assert_timings(
+    crate::worker::assert_send_timings(
         &mut venue,
+        crate::worker::WriteTime::Unmeasured,
         [
             ("bad-tick", false),
             ("cross-po", true),
@@ -1046,19 +1061,19 @@ fn every_request_is_timed_sent_or_not() {
         .unwrap();
     let cancel_ev = wait_for_events(&mut venue, 1);
     assert!(matches!(&cancel_ev[0], OrderEvent::CancelAccepted { .. }));
-    crate::worker::assert_timings(&mut venue, [("good-1", true)]);
+    crate::worker::assert_send_timings(&mut venue, crate::worker::WriteTime::Unmeasured, [("good-1", true)]);
 
     venue
         .submit(submit_req("good-2", Side::Buy, 0.50, 10.0, OrderType::Limit, false))
         .unwrap();
     let _ = wait_for_events(&mut venue, 1);
-    crate::worker::assert_timings(&mut venue, [("good-2", true)]);
+    crate::worker::assert_send_timings(&mut venue, crate::worker::WriteTime::Unmeasured, [("good-2", true)]);
     venue
         .cancel_all(vec![cancel_req("good-2", None, Side::Buy, 5_000)])
         .unwrap();
     let ca_ev = wait_for_events(&mut venue, 1);
     assert!(matches!(&ca_ev[0], OrderEvent::CancelAccepted { .. }));
-    crate::worker::assert_timings(&mut venue, [("good-2", true)]);
+    crate::worker::assert_send_timings(&mut venue, crate::worker::WriteTime::Unmeasured, [("good-2", true)]);
 }
 
 #[test]
@@ -1373,7 +1388,7 @@ fn nex_restart_rejects_do_not_trigger_ambiguous_disconnect_recovery() {
     wait_for_connections(&server, &mut venue, 1);
     assert_eq!(server.state.lock().unwrap().ws_connections, 1);
 
-    // 1. HTTP 503 with post_only_mode is a definitive PostOnlyWouldCross reject,
+    // 1. HTTP 503 with post_only_mode is a definitive PostOnlyMode reject,
     // NOT an ambiguous 5xx that disconnects and runs cancel-market-orders recovery.
     server.state.lock().unwrap().reject_post_order_with = Some((
         503,
@@ -1387,7 +1402,7 @@ fn nex_restart_rejects_do_not_trigger_ambiguous_disconnect_recovery() {
         &evs[0],
         OrderEvent::Rejected {
             internal_order_id,
-            reason: RejectReason::PostOnlyWouldCross(_),
+            reason: RejectReason::PostOnlyMode(_),
             ..
         } if internal_order_id.as_str() == "nex-503"
     ));

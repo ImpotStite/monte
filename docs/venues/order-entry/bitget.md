@@ -1,6 +1,10 @@
 # Bitget Order Entry
 
-Bitget USDT-settled linear perpetuals traded from a unified trading account (UTA) over the v3 private websocket, with signed REST for startup checks, the watchdog's reads, recovery, and sweeps.
+Live trading on Bitget, in its USDT-settled linear perpetuals: margin, profit and loss
+are all in USDT. Orders and cancels go over Bitget's v3 private websocket, and order
+updates and fills come back on it. Signed REST calls handle startup checks, looking up
+orders that went unanswered, recovery, and sweeps. The account must be a unified trading
+account (UTA), Bitget's account type that keeps one balance for all its markets.
 
 ## At a Glance
 
@@ -17,68 +21,132 @@ Bitget USDT-settled linear perpetuals traded from a unified trading account (UTA
 | **Startup** | Cancels own contract over REST; an order resting on any other market stops startup before anything changes |
 | **Shutdown** | WS `batch-cancel` by `clientOid` in chunks of 20, then a REST sweep (`shutdown_grace_secs`: `10` s) |
 | **Dead-man switch** | Account-wide `countdown-cancel-all` (30 s, refreshed every 15 s); `required` by default |
-| **Reconnect & recovery** | Reconnects, REST `cancel-symbol-order` + `unfilled-orders` sweep, settles via `order-info` + `fills`, verifies position, re-arms dead-man switch |
+| **Reconnect & recovery** | Reconnects, cancels everything on the contract, checks orders, fills and position, and re-arms the dead-man switch before trading again. See [below](#recovering-from-a-disconnect) |
 | **Market data** | [Bitget Market Data](../market-data/bitget.md) |
 
 ::: warning Watch out
-- **One account per strategy:** startup locks both the hashed API key and the account `uid`, and refuses an account that is not unified, `hedge_mode`, isolated margin, and any order resting on another market. Two venues of one strategy whose keys trade one account are refused before either is built.
-- **The dead-man switch is account-wide:** when it expires, `countdown-cancel-all` cancels every open order of the account, on every symbol. Startup fails if it cannot be armed (`dead_man_switch: "off"` never arms it, with a warning). Bitget enables it per account; ask Bitget to before trading live.
+- **Ask Bitget to enable the dead-man switch before trading live.** Bitget turns it on per account, and startup fails if it cannot be armed. Setting `dead_man_switch: "off"` skips it with a warning.
+- **When the dead-man switch expires, every open order on the account is canceled,** on every symbol, not only this strategy's (`countdown-cancel-all`).
+- **Give each strategy its own account.** Startup locks both the API key (by its hash) and the account (`uid`), so a second strategy on either is refused. If two venues of one strategy have keys for the same account, both are refused before either is built.
+- **Startup refuses an account in the wrong mode.** It must be unified, in one-way mode (a single position per contract, not `hedge_mode`, which holds a long and a short at once), and on crossed margin (positions share the account's balance), not isolated margin.
+- **An order resting on another market stops startup.** Cancel it first.
 :::
 
-Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.md) · Comparison: [Order Entry](README.md#comparison).
+New to these terms? [Reading a venue page](README.md#reading-a-venue-page) · Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.md) · Comparison: [Order Entry](README.md#comparison).
 
 ## Orders
 
 | Aspect | Behavior |
 | --- | --- |
-| **Order of requests** | Cancels first, then position-reducing placements, then openings; at most **64** await answers at once |
-| **Pre-ack cancels** | A cancel before the placement is written removes it locally. One that overtakes the placement is refused `25204` ("Order does not exist") and sent again once, after the placement's answer |
-| **Batching** | Placements one per frame; cancels in `batch-cancel` frames of up to **20** while the `batch_cancel_per_sec` cap allows, otherwise one `cancel-order` frame each |
-| **`batch-cancel` answers** | A line an order: `0`, or a code such as `25204` for one already gone. An `error` frame naming the request (as mainnet answers orders all gone) has each of its orders cancelled again on its own |
-| **Rate cap** | Optional `orders_per_second` over any rolling second; 30% of it is kept for cancels and position-reducing placements |
-| **Acceptance** | A `gtc` order is accepted on its `trade` answer; `post_only` and `ioc` orders wait for their `order` push, so a crossing `post_only` order is rejected (`PostOnlyWouldCross`) without a spurious `Accepted` |
-| **Grids** | Prices are multiples of the contract's tick; sizes multiples of `qty_step`, at least `min_size`, and worth at least `min_notional`. Anything else is refused, never rounded |
+| **Order of requests** | Cancels first, then orders that reduce the position, then the rest |
+| **In-flight limit** | At most **64** requests await answers at once; a batch counts as one. More wait in the queue |
+| **Pre-ack cancels** | Supported. See [below](#cancels) |
+| **Batching** | Each order goes in its own message. Cancels share messages of up to **20** (`batch-cancel`). See [below](#cancels) |
+| **Rate cap** | Optional (`orders_per_second`), over any rolling second. 30% of it is kept for cancels and orders that reduce the position |
+| **Acceptance** | A `gtc` order is accepted on Bitget's reply. `post_only` and `ioc` orders wait for the private stream. See [below](#acceptance) |
+| **Grids** | Price, size and value are checked before sending. An order that breaks a limit is refused, never rounded. See [below](#local-checks) |
+
+### Acceptance
+
+Bitget replies to an order (`trade`), then reports it on the private stream (an `order`
+push). For `post_only` and `ioc` orders, the reply comes before Bitget has tried to match
+the order, so Monte waits for the push. A `post_only` order that would cross is then
+rejected (`PostOnlyWouldCross`), without first being reported as `Accepted`.
+
+### Cancels
+
+- **Before the order is sent:** Monte drops the order locally and sends nothing.
+- **Cancel arrives before its order:** Bitget refuses it (`25204`, "Order does not exist"). Monte sends it again once, after the order's own answer.
+- **Batches:** cancels share a message (`batch-cancel`) while the `batch_cancel_per_sec` cap allows. Past that cap, each goes in its own message (`cancel-order`).
+- **Batch answers:** normally one line per order: `0` for success, or a code such as `25204` for an order already gone.
+- **A whole batch refused:** Bitget can answer with a single `error` message instead, as mainnet does when every order in the batch is already gone. Monte then cancels each of those orders again on its own.
+
+### Local checks
+
+| What | Must be |
+| --- | --- |
+| Price | A multiple of the contract's tick |
+| Size | A multiple of `qty_step`, and at least `min_size` |
+| Value (price × size) | At least `min_notional` |
 
 ## Fills and Fees
 
-- An order ends once Bitget reports it `filled` or `cancelled` on the `order` channel **and** the fills counted on the `fill` channel, in either order, add up to its `cumExecQty` exactly; more fills than that are fatal.
-- **Fees:** `feeDetail[].fee` in the quote coin, positive when paid and negative for a maker rebate, the sign of Monte's `fee_quote`. A fee in another coin is fatal. A fill without its `feeDetail` is never booked at zero: its order stays open while REST `fills` is read again (up to 15 s), and a fill REST also returns without its fee is fatal.
+- **When an order ends:** two channels must agree, in either order. The `order` channel must report it `filled` or `cancelled`, **and** the fills counted on the `fill` channel must add up exactly to the filled size it reports (`cumExecQty`). More fills than that are fatal.
+- **Fees:** taken from each fill (`feeDetail[].fee`), in the quote coin. A paid fee is positive and a maker rebate (a payment to us) is negative, the same signs as Monte's `fee_quote`. A fee in another coin is fatal.
+- **A fill without its fee** (`feeDetail`) is never recorded with a fee of zero. Its order stays open while Monte reads the fills again over REST (`fills`), for up to 15 s. If REST returns the fill without its fee too, that is fatal.
 
 ## Position and Margin
 
 The starting position comes from `GET /api/v3/position/current-position`. The worker counts `long` as positive and `short` as negative, in base units. After a reconnect it checks the account position against the starting position plus signed fills.
 
-The unified account must use one-way position mode and crossed margin. Startup checks the configured leverage for this contract. Only `set_leverage_at_startup: true` allows the worker to change it.
+The unified account must use one-way position mode and crossed margin. Startup checks the configured leverage for this contract, and refuses to start if the account has another. Only `set_leverage_at_startup: true` allows the worker to change it.
 
 ## Startup and Shutdown
 
 Startup, before any order:
 
-1. Claims exclusive locks on the hashed API key and the account `uid`.
-2. Checks, changing nothing: the account's modes (`GET /api/v3/account/settings`), the contract and tick (`GET /api/v3/market/instruments`), and every open order across `USDT-FUTURES`, `COIN-FUTURES`, `USDC-FUTURES`, `SPOT`, and `MARGIN`, page by page (`GET /api/v3/trade/unfilled-orders`).
+1. Locks the API key (by its hash) and the account (`uid`), so that no other strategy can use them.
+2. Checks, changing nothing:
+   - the account's modes (`GET /api/v3/account/settings`);
+   - the contract and tick (`GET /api/v3/market/instruments`);
+   - every open order across `USDT-FUTURES`, `COIN-FUTURES`, `USDC-FUTURES`, `SPOT`, and `MARGIN`, page by page (`GET /api/v3/trade/unfilled-orders`).
 3. Sets the contract's leverage if asked to and it differs, and reads it back.
-4. Cancels the contract's own resting orders over REST (`cancel-batch`, then `cancel-order` for any a batch refused) and lists them again until none remain; each round has 30 s.
-5. Reads the starting position. A row missing its `symbol`, `total`, or a `posSide` of `long`/`short` is an error, never flat.
+4. Cancels the contract's own resting orders over REST (`cancel-batch`, then `cancel-order` for any a batch refused) and lists them again until none remain. Each round has 30 s.
+5. Reads the starting position. A row missing its `symbol`, `total`, or a `posSide` of `long`/`short` is an error, never treated as flat.
 6. Opens the private WS, logs in, subscribes to `order` and `fill` (`instType: "UTA"`), and arms the dead-man switch.
 
-Started while the Bitget recorder is already running, the strategy gets level updates first, which never seed a Bitget feed, and quotes from the recorder's next minute book image, up to 60 s later: until then its status line ends `waiting_for_feeds=[BITGET.ETHUSDTP]`.
+**Quoting can start up to 60 s late.** This happens when the Bitget recorder was already
+running before the strategy. The strategy first receives changes to the book, but it needs a full copy
+to start from, and the recorder writes one each minute. Until then its status line ends
+`waiting_for_feeds=[BITGET.ETHUSDTP]`.
 
-A graceful shutdown cancels over the WS, waits up to 2 s for the answers, and sweeps over REST; a fatal error sweeps at once. A sweep runs `cancel-symbol-order`, then lists `unfilled-orders` and cancels what is left until none remain. The worker disarms the dead-man switch only after an empty sweep and with no unconfirmed placements.
+Shutdown:
+
+- **Graceful:** cancels over the WS, waits up to 2 s for the answers, then sweeps over REST.
+- **Fatal error:** sweeps over REST at once.
+- **Sweep:** cancels everything on the contract (`cancel-symbol-order`), then lists `unfilled-orders` and cancels what is left until none remain.
+- **Dead-man switch:** disarmed only after a sweep that finds nothing left, and only if no order is still unconfirmed. Otherwise it stays armed.
 
 ## Failures and Recovery
 
 | Condition | Severity | Behavior |
 | --- | --- | --- |
-| **Rate limits** (`429`, `25004`, `40500`, `30006`, `30007`) | Backoff | `RejectReason::RateLimited` → strategy rate-limit backoff; REST sweeps back off within their deadline |
-| **Unknown outcome** (`40010`, `40725`, `45001`, `25000`, `25001`, `40910`, `40015`) | Recoverable | The request may or may not have run: the order is read back |
-| **Lost WS, or no `"pong"` 10 s after a `"ping"`** | Recoverable | Rejects unsent requests as `NotSent`, reconnects, sweeps, settles every order from `order-info` + `fills`, verifies the position, and re-arms the dead-man switch |
-| **Unanswered request or missing push** (5 s for an answer, 2 s for a push) | Recoverable | The watchdog reads the order, backing off 250 ms to 2 s; still unresolved after 15 s, recovery |
-| **`25204` for an order just sent** | Recoverable | Retry for 5 s after sending, then enter recovery. Stop if the placement remains unresolved through the settlement deadline or an acknowledged order disappears. |
-| **Failed dead-man switch refresh** | Recoverable | Triggers recovery; fatal if the switch cannot be armed again |
-| **Liquidation or ADL, a foreign market, or an unknown `clientOid`** | Fatal | Sweep and stop |
-| **Overfill, position mismatch, or recovery timeout** | Fatal | Sweep and stop |
+| **Rate limits** (`429`, `25004`, `40500`, `30006`, `30007`) | Backoff | Reported as `RateLimited`, so the strategy [waits before sending more](../../architecture/prod-strategy-architecture.md#rate-limits). REST sweeps also wait and retry, within their deadline |
+| **Unknown outcome** (`40010`, `40725`, `45001`, `25000`, `25001`, `40910`, `40015`, `25212`, `50060`) | Recoverable | The request may or may not have run, so Monte reads the order back |
+| **Lost WS, or no `"pong"` 10 s after a `"ping"`** | Recoverable | Reconnects, cancels everything on the contract, and checks orders, fills and position. See [below](#recovering-from-a-disconnect) |
+| **Unanswered request or missing push** (5 s for an answer, 2 s for a push) | Recoverable | Reads the order over REST, waiting 250 ms to 2 s between tries. Still unresolved after 15 s, recovery starts |
+| **`25204` for an order just sent** | Recoverable | Retries for 5 s after sending, then starts recovery. Stops if the order is still unresolved at the recovery deadline, or if an order Bitget had acknowledged disappears |
+| **Failed dead-man switch refresh** | Recoverable | Starts recovery. Fatal if the switch cannot be armed again |
+| **Forced close, a foreign market, or an unknown `clientOid`** | Fatal | Sweeps and stops. A forced close is a liquidation (we ran out of margin) or auto-deleveraging (ADL: Bitget used our position to cover another trader's loss) |
+| **Overfill, position mismatch, or recovery timeout** | Fatal | Sweeps and stops |
 
-Every 23 h the private WS is replaced before Bitget's 24 h limit: the new connection logs in and subscribes while the old one keeps trading, both are read, and orders move once nothing is outstanding (at the latest after 23 h 30 min, through recovery).
+### Recovering from a disconnect
+
+1. Rejects requests that were never sent (`NotSent`), and refuses new ones until recovery ends.
+2. Reconnects.
+3. Cancels everything on the contract over REST (`cancel-symbol-order`, then `unfilled-orders` until none remain).
+4. Settles every order from `order-info` and `fills`.
+5. Checks that the position matches the fills.
+6. Re-arms the dead-man switch.
+
+### Planned reconnect
+
+Bitget closes a connection after 24 h, so every 23 h Monte replaces the private WS:
+
+1. The new connection logs in and subscribes while the old one keeps trading. Monte reads both.
+2. Orders move to the new connection once no request is outstanding.
+3. If that has not happened after 23 h 30 min, Monte moves them through recovery instead.
+
+## Timestamps
+
+What each column holds on this venue. [Latency Timestamps](../../core-workflow/post-trade-analysis.md#latency-timestamps) explains the
+columns themselves.
+
+| Field | Source |
+| --- | --- |
+| `send_start_ts` / `send_done_ts` | Just before and just after writing the message to the private WebSocket |
+| `answer_observed_ts` | When the worker had the answer: a `trade` or `error` reply, an `order` or `fill` push, or a watchdog or recovery REST read |
+| `venue_ts` | A reply's `ts` (`cTime` when a `gtc` order is accepted), an `order` push's `updatedTime` or `createdTime`, or a fill's `execTime`. None for a local refusal |
 
 ## Configuration
 

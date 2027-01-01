@@ -118,7 +118,33 @@ impl HelloTradeOrders {
         Ok(Some(events.into_iter().map(|e| e.event).collect()))
     }
 
-    /// Only an unsent placement still in the local outbox can be rejected here.
+    /// A `cancelAll` signed with the nonce of an unacknowledged placement.
+    /// HelloTrade accepts each nonce once per wallet, so if it accepts this,
+    /// it never accepted the placement and never can. `None` once the nonce
+    /// is [spent](Self::spend_nonce).
+    pub(crate) fn nonce_cancel_all(
+        &self,
+        trader_order_id: u64,
+        now: Timestamp,
+    ) -> Result<Option<String>, String> {
+        self.orders
+            .get(&trader_order_id)
+            .filter(|order| order.placing && !order.live.accepted())
+            .and_then(|order| order.nonce)
+            .map(|nonce| self.cancel_all_with_nonce(nonce, now))
+            .transpose()
+    }
+
+    /// Stop trying a placement's nonce: another try could only find it used,
+    /// whoever used it.
+    pub(crate) fn spend_nonce(&mut self, trader_order_id: u64) {
+        if let Some(order) = self.orders.get_mut(&trader_order_id) {
+            order.nonce = None;
+        }
+    }
+
+    /// Reject a placement that never reached the venue: one still in the
+    /// local outbox, or one whose nonce a cancel-all has used.
     pub(crate) fn lose(
         &mut self,
         trader_order_id: u64,

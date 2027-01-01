@@ -16,6 +16,7 @@ mod bitget;
 mod canonical;
 #[cfg(test)]
 mod canonical_tests;
+mod direct;
 #[cfg(test)]
 mod one_pass_tests;
 #[cfg(test)]
@@ -23,6 +24,7 @@ mod parse_bench;
 mod permissions;
 pub mod subjects;
 mod wire;
+pub use direct::{DirectClient, DirectRead, NotListening};
 pub use permissions::{PermissionDenials, PermissionsViolation};
 pub use subjects::{
     FeedSubjectOverride, ResolvedSubjects, SubjectCheckPolicy, check_configured_subjects,
@@ -586,6 +588,14 @@ fn parse_msg_header(line: &str) -> Result<Option<MsgHeader>> {
     }))
 }
 
+impl AsRawFd for NatsClient {
+    /// The connection's socket. Bytes already buffered do not show on it: ask
+    /// [`NatsClient::has_pending_data`] before sleeping on it.
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.reader.get_ref().as_raw_fd()
+    }
+}
+
 /// Whether bytes have arrived that are not read yet, buffered or on the
 /// socket, without blocking. A closed connection counts: the next read
 /// reports it. One `recv(MSG_PEEK | MSG_DONTWAIT)`, leaving the socket
@@ -599,6 +609,21 @@ pub enum Readiness {
     Other,
     /// Neither, within the timeout, or a signal ended the wait.
     Timeout,
+}
+
+/// Sleep until any of `fds` is readable or has closed, or `timeout` passes, for
+/// a caller waiting on several sources at once. Returns whether one is; a
+/// signal ends the wait as a timeout.
+pub fn wait_readable(fds: &[std::os::fd::RawFd], timeout: Duration) -> Result<bool> {
+    let mut fds: Vec<_> = fds
+        .iter()
+        .map(|fd| libc::pollfd {
+            fd: *fd,
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    poll_fds(&mut fds, timeout)
 }
 
 /// `ppoll` `fds` for up to `timeout`, at nanosecond resolution. Returns whether
@@ -626,7 +651,26 @@ fn poll_fds(fds: &mut [libc::pollfd], timeout: Duration) -> Result<bool> {
     if error.kind() == std::io::ErrorKind::Interrupted {
         return Ok(false);
     }
-    Err(error).context("failed to wait on the NATS socket")
+    Err(error).context("failed to wait for market data")
+}
+
+/// As on Linux, at millisecond resolution.
+#[cfg(not(target_os = "linux"))]
+fn poll_fds(fds: &mut [libc::pollfd], timeout: Duration) -> Result<bool> {
+    let millis = timeout
+        .as_micros()
+        .div_ceil(1_000)
+        .min(libc::c_int::MAX as u128) as libc::c_int;
+    // SAFETY: `fds` is a live slice of pollfd for the call.
+    let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis) };
+    if ready >= 0 {
+        return Ok(ready > 0);
+    }
+    let error = std::io::Error::last_os_error();
+    if error.kind() == std::io::ErrorKind::Interrupted {
+        return Ok(false);
+    }
+    Err(error).context("failed to wait for market data")
 }
 
 fn has_pending(reader: &BufReader<TcpStream>) -> std::io::Result<bool> {

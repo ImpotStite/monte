@@ -188,10 +188,10 @@ for operator-facing archive/backfill binaries.
 
 ### `market_data_recorder`
 
-Recorder entrypoints. This crate owns the `<venue>_recorder` binaries, such as
-`coinbase_recorder`, `hyperliquid_recorder`, `kuru_recorder`, `kuru2_recorder`,
-and `crystal_recorder`, that run continuously and persist raw venue data through
-`market_data`. On-chain recorders also backfill: run them with `END_BLOCK`.
+Recorder entrypoints. This crate owns `recorder`, which takes a venue, such as
+`recorder coinbase`, runs continuously, and persists raw venue data through
+`market_data`. Service configs name each one `<venue>_recorder`. On-chain
+recorders also backfill: run them with `END_BLOCK`.
 
 ### `market_data_backfill`
 

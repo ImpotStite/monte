@@ -26,8 +26,15 @@ import sys
 import tempfile
 from tempfile import TemporaryDirectory
 
+from monte._recorder import RECORDER_PROGRAM
 from monte._subprocess import with_cleanup as with_cleanup
-from . import cpu_isolation, recorded_instruments, segment_compaction
+from . import (
+    cpu_isolation,
+    direct_socket,
+    direct_waker,
+    recorded_instruments,
+    segment_compaction,
+)
 from .cpu_weights import DROPIN_FILE_NAME, DROPINS
 from .market_stats_job import (
     MARKET_STATS_TIMER,
@@ -201,9 +208,20 @@ def _check_name(name: str, pattern: re.Pattern[str], kind: str) -> None:
         raise ValueError(f"refusing to install {name!r}: not a valid {kind} name")
 
 
+def _env_line(key: str) -> str:
+    """A `grep` and `sed` pattern for the start of a line that sets `key` in an
+    env file, up to its value. systemd ignores blanks around the name.
+
+    Repeats with `\\{0,\\}`, since root's commands must hold no `*`."""
+    blanks = r"[[:space:]]\{0,\}"
+    return f"^{blanks}{key}{blanks}={blanks}"
+
+
 def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
     """Fail unless the installed env file's roots, if it sets them, are this
-    config's colo trees, and it sets nothing `segment_compaction` does.
+    config's colo trees, and it sets nothing `segment_compaction` does, nor a
+    direct socket, which every recorder on the host would then try to serve,
+    nor its ring size or waker, which would override each recorder's own.
 
     Units load the env file with `EnvironmentFile=`, whose settings override
     the units' own `Environment=`, and the env file is installed only once. A
@@ -232,8 +250,9 @@ def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
         )
         # systemd uses the last line that sets a key.
         checks.append(
-            f"if {become}grep -qs '^{key}=' {env_file} && "
-            f"[ \"$({become}grep '^{key}=' {env_file} | tail -n 1)\" != {expected} ]; "
+            f"if {become}grep -qs '{_env_line(key)}' {env_file} && "
+            f"[ \"$({become}grep '{_env_line(key)}' {env_file} | tail -n 1 | "
+            f"sed 's/{_env_line(key)}/{key}=/')\" != {expected} ]; "
             f"then echo {message} >&2; exit 1; fi"
         )
     if services_config.segment_compaction.enabled:
@@ -243,11 +262,45 @@ def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
                 "segment_compaction sets on every recorder: remove it"
             )
             checks.append(
-                f"if {become}grep -qs '^{key}=' {env_file}; then echo {message} >&2; exit 1; fi"
+                f"if {become}grep -qs '{_env_line(key)}' {env_file}; "
+                f"then echo {message} >&2; exit 1; fi"
             )
+    message = shlex.quote(
+        f"{services_config.env_file} sets {direct_socket.DIRECT_SOCKET_ENV}, which would "
+        "give every recorder the same socket: remove it, and set direct_socket on "
+        "the recorders that need one"
+    )
+    checks.append(
+        f"if {become}grep -qs '{_env_line(direct_socket.DIRECT_SOCKET_ENV)}' {env_file}; "
+        f"then echo {message} >&2; exit 1; fi"
+    )
+    for key, setting in (
+        (direct_socket.DIRECT_RING_MIB_ENV, "direct_ring_mib"),
+        (direct_socket.DIRECT_RING_MIB_OVERRIDES_ENV, "direct_ring_mib_overrides"),
+        (direct_waker.DIRECT_WAKER_ENV, "waker, which direct_waker sets"),
+    ):
+        message = shlex.quote(
+            f"{services_config.env_file} sets {key}, which would override every "
+            f"recorder's {setting}: remove it"
+        )
+        checks.append(
+            f"if {become}grep -qs '{_env_line(key)}' {env_file}; "
+            f"then echo {message} >&2; exit 1; fi"
+        )
     # The install joins its commands as `(cmd) && (cmd)`. A check that opened
     # with its own parenthesis would start `((`, which bash reads as arithmetic.
     return "; ".join(checks)
+
+
+def recorder_program_check(services_config: DeploymentConfig, become: str) -> str:
+    """Fail the install unless the program the recorder units start is built:
+    restarting them without it would stop every recorder on the host."""
+    program = f"{services_config.repo_path}/target/release/{RECORDER_PROGRAM}"
+    message = shlex.quote(
+        f"{program} is missing or not executable; build on this host or run "
+        "ship-release.py, then deploy again"
+    )
+    return f"{become}test -x {shlex.quote(program)} || {{ echo {message} >&2; exit 1; }}"
 
 
 def install_services_commands(
@@ -280,6 +333,11 @@ def install_services_commands(
     cpu_check = cpu_isolation.host_check_command(services_config)
     return [
         *([cpu_check] if cpu_check else []),
+        *(
+            [recorder_program_check(services_config, become)]
+            if enable_recorders and service_units
+            else []
+        ),
         # Before anything is installed: a running ingest timer would pick up a
         # new spool from the ingest script even if the install then refused.
         env_file_roots_check(services_config, become),
@@ -340,5 +398,6 @@ def install_services_commands(
             for timer in ("monte-funding-sync.timer", "monte-funding-health.timer")
         ),
         *segment_compaction.install_commands(services_config, become),
+        *direct_waker.install_commands(services_config, become),
         enable_recording,
     ]

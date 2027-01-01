@@ -1,0 +1,38 @@
+/* ---- Tooltip: one bubble, above its element unless there is no room ---- */
+.ds-tooltip {
+  --tooltip-bg: var(--color-surface-raised);
+  --tooltip-fg: var(--color-text);
+  position: fixed;
+  z-index: var(--z-tooltip);
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 5px var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
+  box-shadow: var(--shadow-popover);
+  font-size: var(--text-sm);
+  line-height: 1.35;
+  white-space: pre-line;
+  pointer-events: none;
+  transform: translateY(-100%);
+  animation: ds-tooltip-in var(--duration-fast) var(--ease-out);
+}
+.ds-tooltip[data-side="below"] { transform: none; }
+/* Once one tooltip is showing, the next appears without a fade. */
+.ds-tooltip[data-instant] { animation: none; }
+
+@keyframes ds-tooltip-in {
+  from { opacity: 0; translate: 0 3px; }
+}
+.ds-tooltip[data-side="below"] { animation-name: ds-tooltip-in-below; }
+.ds-tooltip[data-side="below"][data-instant] { animation: none; }
+@keyframes ds-tooltip-in-below {
+  from { opacity: 0; translate: 0 -3px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-tooltip:not([data-instant]) { animation-name: ds-fade-in; }
+}
+/* The shortcut sits after the words, on the same line. */
+.ds-tooltip__keys { margin-left: var(--space-2); vertical-align: 1px; }
+.ds-tooltip .ds-kbd { height: 18px; min-width: 18px; font-size: var(--text-xs); background: var(--color-surface-active); }

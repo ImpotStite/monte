@@ -24,7 +24,7 @@ How each venue's order entry behaves: how orders reach the venue, what it accept
 | [Kalshi](kalshi.md) | Off-chain | Binary event, perpetual | REST V2/Margin + User WS (Ed25519/RSA-PSS) | Yes (`amend`) | No | None (`cancel_order_on_pause`) | [Yes](../market-data/kalshi.md) |
 | [Kraken](kraken.md) | CEX | Spot | Auth WS v2 + REST v0 | No | No (account-wide only) | None | [Yes](../market-data/kraken.md) |
 | [Kraken Futures](kraken-futures.md) | CEX | Perps | Unified WS v2 | No | No | None | [Yes](../market-data/kraken-futures.md) |
-| [Lighter](lighter.md) | Lighter | Perpetual | Signed tx over REST + WS | No | Yes (`CancelAllOrders`) | None | [Yes](../market-data/lighter.md) |
+| [Lighter](lighter.md) | Lighter | Perpetual | Signed tx over WS | No | Yes (`CancelAllOrders`) | None | [Yes](../market-data/lighter.md) |
 | [OKX](okx.md) | CEX | Spot, perpetual | Private WS v5 | In-place `batch-amend-orders` | No | `cancel-all-after` (30 s) | [Yes](../market-data/okx.md) |
 | [Phoenix Eternal](phoenix.md) | Solana | Perpetual | Signed Solana txs over JSON-RPC + `traderState` WS | No | Yes (`CancelAll`) | None | [Yes](../market-data/phoenix.md) |
 | [Polymarket](polymarket.md) | Polygon | Prediction market | EIP-712 REST + User WS | No | Yes (`cancel-market-orders`) | Optional (`/v1/heartbeats`, 5 s) | [Yes](../market-data/polymarket.md) |
@@ -33,6 +33,37 @@ How each venue's order entry behaves: how orders reach the venue, what it accept
 | [Travix](travix.md) | Off-chain (Monad) | Perpetual | REST + private WS (JWT) | No | No | None | [Yes](../market-data/travix.md) |
 | [Uniswap v3 (UNIV3)](univ3.md) | many | Spot (CLMM) | On-chain (`MonteClmmExecutor`) | Atomic `v3ReplaceLimit` | Yes (`v3CancelAll`) | None | [Yes](../market-data/univ3.md) |
 | [Uniswap v4 (UNIV4)](univ4.md) | many | Spot (CLMM) | On-chain (`MonteClmmExecutor`) | Atomic `v4ReplaceLimit` | Yes (`v4CancelAll`) | None | [Yes](../market-data/univ4.md) |
+
+## Reading a venue page
+
+Start with **At a Glance** and **Watch out**. They hold what you need before
+running a strategy; the rest is for looking things up. Every page uses these terms:
+
+| Term | Meaning |
+| --- | --- |
+| **Worker** (`<venue>-oe`) | The thread that sends our orders to this venue and reads its answers |
+| **Private stream** | A websocket the venue sends only our own account's order updates and fills on. Market data comes separately |
+| **[Ack](../../glossary.md#orders)** | The venue's reply that it accepted an order. A **pre-ack cancel** is one sent before that reply arrives |
+| **Client order ID** | An ID we choose and attach to an order before sending it. It lets us recognize the order if the reply is lost. On some venues it also allows a pre-ack cancel; on others, a cancel must wait for the ack |
+| **Post-only** | The order must rest on the book. If it would **cross** (trade immediately), the venue refuses it |
+| **GTC**, **IOC** | GTC rests until filled or canceled. IOC trades what it can immediately, and the rest expires |
+| **Modify**, **parent**, **child** | A modify replaces a resting order (the parent) with a new one (the child) in one request. See [Modifies](../../concepts/order-management.md#modifies) |
+| **Local check** | A rule Monte checks before sending, such as minimum size. An order that fails is never sent |
+| **Tick**, **lot** | The smallest steps allowed in price and in quantity |
+| **Resting orders at startup** | Orders an earlier run left on the book. Startup cancels them before trading |
+| **Wallet lock** | Stops a second strategy on the same host from using the same key or account |
+| **Sweep** | Canceling everything we have resting in the market, including orders Monte may have lost track of |
+| **Grace** | How long shutdown waits for cancels to finish |
+| **Dead-man switch** | A timer on the venue's side that cancels our orders if we stop refreshing it, for example after a crash |
+| **Recovery** | After a lost connection, asking the venue what happened to each open order, and checking fills and position, before trading again |
+
+In **Failures and Recovery**, **Severity** says what happens to the strategy:
+
+| Severity | Meaning |
+| --- | --- |
+| **Recoverable** | The worker fixes it, and trading resumes by itself |
+| **Backoff** | Sending pauses for a while, then resumes |
+| **Fatal** | The strategy cancels its orders and stops. Someone must look before restarting it |
 
 ## Comparison
 
@@ -67,7 +98,7 @@ New to trading terms? See the [Trading & Market-Making Primer](../../trading-pri
 | [Kalshi](kalshi.md) | `kalshi-oe`, REST V2/Margin + User WS | Ed25519 or RSA-PSS key (`KALSHI_API_KEY_ID`/`KALSHI_PRIVATE_KEY_PEM`, no gas); USD cash | No | `amend` (non-pipelined, replaces `order_id`) | None (`cancel_order_on_pause`) |
 | [Kraken](kraken.md) | `kraken-oe`, Auth WS v2 + REST v0 | `KRAKEN_API_KEY` + base64 secret (no gas); spot balances | No | None (rejected at startup) | None |
 | [Kraken Futures](kraken-futures.md) | `kraken-futures-oe`, Unified WS v2 | `KRAKEN_API_KEY` + base64 secret | No | None | None |
-| [Lighter](lighter.md) | `lighter-oe`, REST (1 batch in flight) + WS | API key private key (no gas); USDC collateral | No | None (rejected at startup) | None |
+| [Lighter](lighter.md) | `lighter-oe`, signed tx over WS (up to 16 in flight per key) | API key private key (no gas); USDC collateral | No | None (rejected at startup) | None |
 | [OKX](okx.md) | `okx-oe`, Private WS v5 | `OKX_API_KEY`, `OKX_API_SECRET`, `OKX_API_PASSPHRASE` (no gas); trading account | No | In-place `batch-amend-orders` (`cxlOnFail: false`); refused keeps parent | None |
 | [Phoenix Eternal](phoenix.md) | `phoenix-oe`, Solana JSON-RPC sends + `traderState` WS | Solana wallet key (`STRATEGY_PRIVATE_KEY` base58 / JSON bytes, or `keypair_path`) + `rpc_url`; USDC collateral in the trader account, SOL for fees | No | No (a cancel of a filled order only logs, so a cancel + place would still rest the child); replaces refused | `compute_unit_limit` (default 400k); optional `compute_unit_price_micro_lamports` |
 | [Polymarket](polymarket.md) | `polymarket-oe`, EIP-712 REST + User WS | EVM key (`STRATEGY_PRIVATE_KEY`) + `POLYMARKET_API_KEY`/`SECRET`/`PASSPHRASE` (no gas); outcome shares + USDC/pUSD | No | None (rejected at startup) | None |
@@ -85,7 +116,7 @@ New to trading terms? See the [Trading & Market-Making Primer](../../trading-pri
 | [Crystal](crystal.md) | Maker: log polling; taker: receipt in chain order | Config (`target_base_quantity`) | Cancelled | Cancel per order · 30 s | Worker sweep from account's own txs |
 | [Aftermath Perps](aftermath-perps.md) | Maker: finalized Sui `CheckpointFeed`; taker: tx events (`FilledMakerOrders` + `FilledTakerOrder`) | Account (`/api/perpetuals/accounts/positions`) | Cancelled (other market stops startup) | Batched `try_cancel_orders` by `u128` order ID · 10 s | Worker `try_cancel_orders` sweep (bounded by `order_ttl_ms`) |
 | [Arcus](arcus.md) | `userFills` + `GET /v1/fills` | Account | Cancelled (other market stops startup) | Per-order REST cancel + sweep · 10 s | Per-order REST cancel + sweep (dead-man switch stays armed if orders may remain) |
-| [ATLAS](atlas.md) | `stream.orders` | Account | Cancelled (this writer's orders only; others logged and left) | Cancel per order over HTTP + sweep · 10 s | Per-order cancel + sweep of this writer's orders |
+| [ATLAS](atlas.md) | `stream.orders` | Account | Cancelled (this writer's orders only; another writer's order in this market stops startup, and orders in other markets are left) | Cancel per order over HTTP + sweep · 10 s | Per-order cancel + sweep of this writer's orders |
 | [Based (Atlas)](based.md) | `ORDER_TRADE_UPDATE` | Balance − `target_base_quantity` (spot) / account (perp) | Cancelled (own symbol only; refuses orders in other symbols) | `DELETE /fapi/v1/allOpenOrders` · 10 s | REST `DELETE /fapi/v1/allOpenOrders` for the symbol |
 | [Binance](binance.md) | Spot: `executionReport`; USD-M: `ORDER_TRADE_UPDATE` | Balance − `target_base_quantity` (spot) / account (perp) | Cancelled (other symbol stops startup) | Spot `openOrders.cancelAll`; USD-M `DELETE allOpenOrders` · 10 s | REST cancel-all for the symbol |
 | [Bitget](bitget.md) | `order` + `fill` channels (`execId`), REST `fills` on recovery | Account | Cancelled (an order on any other market stops startup) | Batched `batch-cancel` by `clientOid` (chunks of 20) + REST sweep · 10 s | REST `cancel-symbol-order` + `unfilled-orders` sweep (dead-man switch stays armed if orders remain) |
@@ -93,7 +124,7 @@ New to trading terms? See the [Trading & Market-Making Primer](../../trading-pri
 | [Coinbase](coinbase.md) | `user` channel (cumulative deltas) | Balance − `target_base_quantity` | Cancelled | Batched `batch_cancel` by order ID · 10 s | REST `batch_cancel` of open orders on product |
 | [EdgeX](edgex.md) | REST fill history | Account | Cancel own and refuse foreign | Contract cancel-all · 10 s | Cancel and recheck |
 | [Extended](extended.md) | Account WS `TRADE` | Account (perp) / balance − `target_base_quantity` (spot) | Cancelled (other market stops startup) | One `massCancel` · 10 s | Worker sends `massCancel` (DMS stays armed) |
-| [Hyperliquid](hyperliquid.md) | `userFills` | Account (perp) / `+<enc>` share balance − `target_base_quantity` (HIP-4) | Cancelled | Cancel per order (1 batch) · 10 s | Socket cancels + REST open-orders sweep (`scheduleCancel` fallback) |
+| [Hyperliquid](hyperliquid.md) | `userFills` | Account (perp) / `+<enc>` share balance − `target_base_quantity` (HIP-4) | Cancelled | Cancel per order (batches of 50) · 10 s | Socket cancels + REST open-orders sweep (`scheduleCancel` fallback) |
 | [Kalshi](kalshi.md) | User WS `fill` + `GET .../fills` | Account (events minus `target_base_quantity`) | Cancelled (other ticker stops startup) | Per-order REST `DELETE` · 10 s | Per-order REST `DELETE` |
 | [Kraken](kraken.md) | `executions` channel (`trade`) | Config (`target_base_quantity`) | Cancelled | Cancel per order by `cl_ord_id` · 10 s | Socket `cancel_order` + REST `OpenOrders` sweep |
 | [Kraken Futures](kraken-futures.md) | `executions` trade | `positions` snapshot | Cancelled | Client UUID · 10 s | Fresh WS sweep |

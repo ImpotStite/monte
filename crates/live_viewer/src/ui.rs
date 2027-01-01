@@ -53,6 +53,8 @@ try {
     Part::Markup("\n\n"),
     file_part!("ui/ladder_motion.js"),
     Part::Markup("\n\n"),
+    file_part!("ui/order_log.js"),
+    Part::Markup("\n\n"),
     file_part!("ui/viewer.js"),
     Part::Markup(
         r#"</script>

@@ -1,75 +1,137 @@
 # Uniswap v4 (UNIV4) Order Entry
 
-Live trading on Uniswap v4 CLMM pools across supported EVM chains (Ethereum `1`, Monad `143`, HyperEVM `999`, Base `8453`, Arbitrum One `42161`, and Elysium `99901`) via `MonteClmmExecutor` calling the configured chain's `PoolManager` (e.g. Monad's `0x188d586ddcf52439676ca21a244753fa19f9ea8e`) through `unlock` / `unlockCallback`.
+Live trading on Uniswap v4. Monte sends transactions from its own wallet (EOA) to our
+`MonteClmmExecutor` contract. That contract holds the tokens and calls `PoolManager`,
+the one Uniswap contract that holds every v4 pool on a chain (e.g. Monad's
+`0x188d586ddcf52439676ca21a244753fa19f9ea8e`), through `unlock` / `unlockCallback`.
+Answers and fills come from the receipts of those transactions.
+
+Supported chains, by chain ID: Ethereum `1`, Monad `143`, HyperEVM `999`, Base `8453`,
+Arbitrum One `42161`, and Elysium `99901`.
 
 | | |
 | --- | --- |
-| **Products & IDs** | Multi-chain v4 CLMM spot pools (`UNIV4.<chain ID>.<BASE><QUOTE>_<pips>`, e.g. `UNIV4.143.MONUSDC_500`, `PoolKey` fields) · hooked and dynamic-fee pools refused |
-| **Transport** | On-chain txs via `MonteClmmExecutor` (`univ4-oe` worker, `evm/live.rs`) |
-| **Auth & gas** | EOA private key + per-chain RPC (`RPC_URL` on Monad; `ETHEREUM_RPC_URL`, `HYPEREVM_RPC_URL`, `BASE_RPC_URL`, `ARBITRUM_RPC_URL`, `ELYSIUM_RPC_URL`) · EOA pays native gas (`MON`, `ETH`, or `HYPE`; inventory including native asset held in executor) |
-| **Order types** | IOC swaps (`v4Swap`) and post-only LP range orders (`v4PlaceLimit`, `post_only: true` required for Quoters) |
-| **Client order IDs** | Yes (pre-send `u64` `cloid` as v4 position `salt`, pre-ack cancels supported) |
-| **Native modify** | Flash-accounting atomic `v4ReplaceLimit` (nets deltas in 1 `unlock()`, refused keeps parent) |
-| **Fills** | Swaps: `SwapExecuted` receipt · LP limits: auto-burn/collect receipt |
-| **Fees** | Swaps: positive `fee_quote` · LP limits: negative `fee_quote` (maker rebate) |
-| **Position & margin** | Spot (`target_base_quantity` required); trading tokens (including native `MON`/`ETH`/`HYPE`) pre-funded inside `MonteClmmExecutor` |
-| **Startup** | Resolves `chain_id` + `PoolManager`, validates `PoolKey`, sweeps pool via `v4CancelAll`; pending tx stops startup |
+| **Products & IDs** | Spot pools on several chains (`UNIV4.<chain ID>.<BASE><QUOTE>_<pips>`, e.g. `UNIV4.143.MONUSDC_500`, `PoolKey` fields) · hooked and dynamic-fee pools refused |
+| **Transport** | On-chain transactions via `MonteClmmExecutor` (`univ4-oe` worker, `evm/live.rs`) |
+| **Auth & gas** | EOA private key (`STRATEGY_PRIVATE_KEY`) + the chain's node address (`RPC_URL` on Monad, [other names elsewhere](#config-fields)) · EOA pays gas in the chain's own token (`MON`, `ETH`, or `HYPE`) |
+| **Order types** | IOC swaps (`v4Swap`) and post-only range orders (`v4PlaceLimit`, `post_only: true` required for Quoters) |
+| **Client order IDs** | Yes (`u64` `cloid`, chosen before sending and stored as the v4 position's `salt`; pre-ack cancels supported) |
+| **Native modify** | One transaction, all or nothing (`v4ReplaceLimit`, in 1 `unlock()`) · a refused replace keeps the parent |
+| **Fills** | Swaps: `SwapExecuted` in the receipt · Range orders: the receipt of the transaction that removes them |
+| **Fees** | Swaps: positive `fee_quote` · Range orders: negative `fee_quote` (maker rebate) |
+| **Position & margin** | Spot (`target_base_quantity` required) · trading tokens, including native `MON`/`ETH`/`HYPE`, deposited in `MonteClmmExecutor` beforehand |
+| **Startup** | Finds the chain (`chain_id`) and `PoolManager`, checks `PoolKey`, then cancels everything in the pool (`v4CancelAll`) · a pending transaction stops startup |
 | **Shutdown** | One `v4CancelAll` for the pool (`shutdown_grace_secs`: `30` s) |
 | **Dead-man switch** | None |
-| **Reconnect & recovery** | Shared `evm::live` polling (`PoolManager` `Swap` logs trigger auto-burn); fatal error runs `sweep_after_fatal` + `v4CancelAll` |
+| **Reconnect & recovery** | Polls the chain with the shared `evm::live` worker, whose `PoolManager` `Swap` logs trigger auto-burn · a fatal error runs `sweep_after_fatal` + `v4CancelAll` |
 | **Market data** | [Uniswap v4 Market Data](../market-data/univ4.md) |
 
 ::: warning Watch out
-- **Quotes use the pre-fee pool price grid:** every `Quoter` must set `post_only: true` (enforced atomically inside `unlockCallback` via `slot0().tick`). Hooked and dynamic-fee pools are refused at startup.
-- **Auto-burn race on price reversal:** when any pool `Swap` crosses strictly past a resting range's far edge, the worker submits `v4CancelLimit` to lock in the fill. If price reverses back out before that tx lands, the fill partially or fully unwinds (accrued LP fees are still kept).
-- **Pre-funded executor custody isolates the native gas asset:** trading native currency (`MON`, `ETH`, or `HYPE` when `currency0 == address(0)`) lives inside `MonteClmmExecutor` so EOA gas payments never drift `venue_position`.
+- **Set `post_only: true` on every `Quoter`.** The contract enforces it on chain, by checking the pool's current price tick (`slot0().tick`) inside `unlockCallback`, in the same transaction that places the order.
+- **Do not use a pool with hooks or a dynamic fee.** Startup refuses both. See [what v4 adds](#how-clmm-limit-orders-work-and-what-v4-adds).
+- **Prices do not include the pool's fee.** Quotes and limits use the pool's own price grid, before fees.
+- **A fill can come undone if the price turns back.** When a swap moves the price completely past an order's range, the worker removes the order to lock in the fill (`v4CancelLimit`, called **auto-burn**). If the price comes back before that transaction lands, part or all of the fill is reversed. The fees earned are kept.
+- **Deposit the trading tokens into `MonteClmmExecutor` first, including native `MON`, `ETH`, or `HYPE`** (when `currency0 == address(0)`). The EOA's own balance only pays gas. Keeping them apart means gas payments never move the recorded position (`venue_position`).
 :::
 
-Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.md) · Comparison: [Order Entry](README.md#comparison).
+New to these terms? [Reading a venue page](README.md#reading-a-venue-page) · Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.md) · Comparison: [Order Entry](README.md#comparison).
 
 ## Orders
 
 ### How CLMM limit orders work (and what v4 adds)
 
-Uniswap v4 uses the same Concentrated Liquidity Market Maker (CLMM) limit-order model as [Uniswap v3](univ3.md#how-clmm-limit-orders-work): fee tiers are in **pips** (`10^-6`, e.g. `_500` = `5 bps`), a single-sided LP tick range acts as a passive maker limit order earning swap fees as rebates, an unburned fill unwinds if price reverses (motivating auto-burn), the simulator matches directly on the pre-fee pool tick grid, and address-sorted `currency0 < currency1` produces inverted pools when quote sorts first. Two v4-specific mechanics matter here:
+Limit orders work as on [Uniswap v3](univ3.md#how-clmm-limit-orders-work), which explains
+the model, a Concentrated Liquidity Market Maker (CLMM). In short:
 
-- **Hooks are refused:** v4 pools can attach arbitrary smart-contract callbacks ("hooks") that alter swap math or charge dynamic fees, so startup refuses hooked and dynamic-fee pools because `MonteClmmExecutor` and `QueueModel::Clmm` assume standard constant-fee AMM math.
-- **Flash accounting:** instead of transferring tokens in and out on every step, `PoolManager` tracks net token deltas inside a single `unlock()` callback — so `v4ReplaceLimit` burns the old LP range and mints the new one, settling only the net token difference in one transfer.
+- **Fees are in pips** (`10^-6`, e.g. `_500` = `5 bps`).
+- **A limit order is liquidity in a narrow price range,** holding only one token. It earns the pool's swap fees as a maker rebate.
+- **A fill unwinds if the price turns back** before we remove (**burn**) the position, which is why the worker removes it automatically (auto-burn).
+- **The simulator** matches directly on the pool's pre-fee tick grid.
+- **Inverted pools:** tokens are sorted by address (`currency0 < currency1`), so in some pools the quote token comes first.
 
-| Order kind | Contract call | Mechanics |
+Two things are specific to v4:
+
+- **Hooks are refused.** A v4 pool can run extra contract code on each swap ("hooks") that changes the swap math or charges a dynamic fee. `MonteClmmExecutor` and `QueueModel::Clmm` assume the standard math with a constant fee, so startup refuses hooked and dynamic-fee pools.
+- **Tokens move once per transaction (flash accounting).** `PoolManager` keeps a running total of what is owed during one `unlock()` callback, instead of moving tokens at every step. So `v4ReplaceLimit` removes the old range, creates the new one, and settles only the net difference in one transfer.
+
+### Contract calls
+
+| Order kind | Contract call | What happens |
 | --- | --- | --- |
-| **IOC (`Aggressor`)** | `v4Swap` | `Buy` runs `exactOutput` (`amountSpecified > 0`); `Sell` runs `exactInput` (`amountSpecified < 0`) for named base, capped at `sqrtPriceLimitX96` (from the pre-fee limit). Inverted pools (`currency0` = quote) flip `zeroForOne` (`Buy` = `true`, `Sell` = `false`) and use reciprocal raw price |
-| **Limit (`Quoter`, `post_only: true`)** | `v4PlaceLimit` | Single-sided LP range (`salt = bytes32(uint256(cloid))`, width `range_tick_spacings * tick_spacing`, default `1`). Straight pools: `Buy` `tickUpper <= price_tick` (100% `currency1`), `Sell` `tickLower >= price_tick` (100% `currency0`). Inverted pools reverse tick direction (`Buy` `tickLower > currentTick` in `currency0`, `Sell` `tickUpper <= currentTick` in `currency1`, liquidity sized in `currency1`, flipped auto-burn edge). Crossing skips mint and emits `LimitRejected(..., REJECT_POST_ONLY_WOULD_CROSS)` on a confirmed receipt → `PostOnlyWouldCross` |
-| **Modify** | `v4ReplaceLimit` | Flash-accounting burn + mint in a single `unlock()`, netting token deltas before settling; refused replace keeps parent resting |
-| **Cancel** | `v4CancelLimit` | `u64` `cloid` enables pre-ack cancels; also submitted automatically on full range crossing (auto-burn) |
+| **IOC (`Aggressor`)** | `v4Swap` | Swaps for `quantity` of the base token, stopping at the limit price. See [below](#ioc-swaps) |
+| **Limit (`Quoter`, `post_only: true`)** | `v4PlaceLimit` | Places a one-token range at the limit price. See [below](#limit-orders) |
+| **Modify** | `v4ReplaceLimit` | Burns the old range and creates the new one in a single `unlock()`, settling only the net token difference. A refused replace keeps the parent resting |
+| **Cancel** | `v4CancelLimit` | Names the `u64` `cloid`, so it can go out before the ack. Also sent automatically once the price is past the range (auto-burn) |
 | **Cancel-all** | `v4CancelAll` | Removes all active positions on the pool in a single `unlock()` |
+
+#### IOC swaps
+
+- A `Buy` asks for an exact amount out (`exactOutput`, `amountSpecified > 0`). A `Sell` gives an exact amount in (`exactInput`, `amountSpecified < 0`). These signs are the opposite of v3's.
+- The amount is always in the named base token.
+- The swap stops at `sqrtPriceLimitX96`, computed from the pre-fee limit price.
+- Inverted pools (`currency0` = quote) flip `zeroForOne` (`Buy` = `true`, `Sell` = `false`) and use the reciprocal of the raw price.
+
+#### Limit orders
+
+The range is `range_tick_spacings * tick_spacing` wide (default `1` spacing). The order's
+`cloid` identifies it (`salt = bytes32(uint256(cloid))`). Where it sits depends on the pool:
+
+| Pool | Side | Range | Deposit |
+| --- | --- | --- | --- |
+| Straight | `Buy` | `tickUpper <= price_tick` | 100% `currency1` (quote) |
+| Straight | `Sell` | `tickLower >= price_tick` | 100% `currency0` (base) |
+| Inverted | `Buy` | `tickLower > currentTick` | `currency0` (quote) |
+| Inverted | `Sell` | `tickUpper <= currentTick` | `currency1` (base) |
+
+- In an inverted pool, liquidity is sized in `currency1`, and the far edge that triggers auto-burn is the opposite one.
+- **An order that would cross** is not placed. The transaction still succeeds, and its receipt carries `LimitRejected(..., REJECT_POST_ONLY_WOULD_CROSS)`, which Monte reports as `PostOnlyWouldCross`.
 
 ## Fills and Fees
 
-**Executor upgrade.** Deploy the updated `MonteClmmExecutor` and point
-`executor_address` at the funded deployment to enable the on-chain guard.
-Monte rejects a sell locally if the known fee would consume the entire input.
-If a swap would debit a token without delivering any output, the executor
-reverts the transaction. A successful swap with both deltas zero expires.
-If an older executor reports a debit without output, Monte stops trading
-so the operator can reconcile balances before restarting.
+**Upgrade the executor contract.** Deploy the updated `MonteClmmExecutor` and point
+`executor_address` at the funded deployment. The updated contract guards against a swap
+that takes our tokens and returns nothing:
 
-- **Swaps:** `SwapExecuted` reports exact `(amount0, amount1)`; adapter emits pre-fee average execution price and positive `fee_quote`. If an IOC fills only in part, its unfilled remainder is reported `Expired`. If rounding by one raw token unit alone makes a dust fill look worse than its limit, the adapter reports the limit and moves the difference into `fee_quote`. The pool’s `Swap` log supplies the combined LP and protocol fee. If absent, the adapter uses the directional protocol fee read from `slot0` at startup.
-- **LP limit orders:** fills emit on burn/collect (`LimitCanceled` or `LimitReplaced`) using realized `(amount0, amount1, fee0, fee1)`. Accrued LP fees report as a **negative `fee_quote`** (maker rebate).
-- **Simulation** uses the directional input fee carried by the curve, falling back to the instrument's LP fee suffix. The maker rebate approximates LP earnings at the suffix rate. Explicit `fees_bps` overrides replace the corresponding side with a flat rate on pre-fee notional. See [Uniswap pricing and migration](../market-data/univ4.md#using-pre-fee-prices).
+- Monte rejects a sell before sending if the known fee would consume the entire input.
+- If a swap would take a token without delivering any output, the executor cancels the whole transaction (it **reverts**).
+- A successful swap that moved nothing (both deltas zero) expires.
+- An older executor can report a debit without output. Monte then stops trading, so the operator can reconcile balances before restarting.
+
+**Swaps** (`SwapExecuted` reports exact `(amount0, amount1)`):
+
+- Monte reports the average execution price before fees, and a positive `fee_quote`.
+- If an IOC fills only in part, its unfilled remainder is reported `Expired`.
+- On a tiny (dust) fill, rounding by one raw token unit alone can make the price look worse than the limit. Monte then reports the limit price and moves the difference into `fee_quote`.
+- The pool's `Swap` log supplies the fee, LP and protocol parts combined. If it is absent, Monte uses the protocol fee for that direction, read from `slot0` at startup.
+
+**Limit orders** are reported as filled when the position is removed (`LimitCanceled` or
+`LimitReplaced`), using the actual `(amount0, amount1, fee0, fee1)`. LP fees earned are
+reported as a **negative `fee_quote`** (maker rebate).
+
+**Simulation:**
+
+- Swap fees are the input fee for that direction carried by the curve, or the LP fee in the instrument's suffix if there is none.
+- The maker rebate approximates LP earnings at the suffix rate.
+- An explicit `fees_bps` override replaces that side with a flat rate on pre-fee notional.
+
+See [Uniswap pricing and migration](../market-data/univ4.md#using-pre-fee-prices).
 
 ## Position and Margin
 
-- **Spot:** `target_base_quantity` is required; starting position = executor named-base balance − `target_base_quantity` (inverted pools return `[named_base, named_quote]` so `venue_starting_positions` always tracks the named base; see [Position At Startup](../../operations/live-strategies.md#position-at-startup)).
-- **Executor custody:** trading balances live in `MonteClmmExecutor` (`eth_getBalance(executor)` for the chain's native asset `MON`/`ETH`/`HYPE` at `address(0)`, `balanceOf(executor)` for ERC-20s), while EOA native gas is reported separately via `native_balance`.
+- **Spot:** `target_base_quantity` is required. The starting position is the executor's balance of the named base − `target_base_quantity`; see [Position At Startup](../../operations/live-strategies.md#position-at-startup).
+- **Inverted pools** return `[named_base, named_quote]`, so `venue_starting_positions` always tracks the named base.
+- **Where the funds are:** in `MonteClmmExecutor`. Monte reads the chain's native token (`MON`/`ETH`/`HYPE`, at `address(0)`) with `eth_getBalance(executor)`, and other (ERC-20) tokens with `balanceOf(executor)`. The EOA's gas balance is reported separately (`native_balance`).
 
 ## Startup and Shutdown
 
 Startup, before any order:
 
-1. Resolves `chain_id` (from `venue.chain_id` or the second segment of `instrument`, defaulting to `143`), reads the per-chain RPC env var (`RPC_URL`, `ETHEREUM_RPC_URL`, `HYPEREVM_RPC_URL`, `BASE_RPC_URL`, `ARBITRUM_RPC_URL`, or `ELYSIUM_RPC_URL`), and validates `PoolKey` against the chain's `PoolManager` (or `pool_manager_address` override) via `univ4::definition::fetch_definition` (refuses hooked or dynamic-fee pools).
-2. Refuses accounts with pending transactions.
-3. Sweeps any pre-existing active positions on the pool via `v4CancelAll` (`resting_at_startup`).
+1. Finds the chain: `venue.chain_id`, or the second segment of `instrument`, defaulting to `143`.
+2. Reads that chain's node address from its environment variable (`RPC_URL`, `ETHEREUM_RPC_URL`, `HYPEREVM_RPC_URL`, `BASE_RPC_URL`, `ARBITRUM_RPC_URL`, or `ELYSIUM_RPC_URL`).
+3. Locks the wallet address and the executor contract, so that no other strategy can use either.
+4. Checks `PoolKey` against the chain's `PoolManager` (or the `pool_manager_address` override), via `univ4::definition::fetch_definition`. Refuses hooked or dynamic-fee pools.
+5. Refuses accounts with pending transactions.
+6. Removes any active positions already on the pool via `v4CancelAll` (`resting_at_startup`).
 
 Shutdown:
 
@@ -84,11 +146,26 @@ Shutdown:
 
 | Condition | Severity | Behavior |
 | --- | --- | --- |
-| **Expected market-move refusals (`PostOnlyWouldCross`, `OrderNotLive`)** | Reject | Emitted as `LimitRejected` on confirmed receipts (never trigger revert escalation) |
+| **The market moved first (`PostOnlyWouldCross`, `OrderNotLive`)** | Reject | Expected. The transaction succeeds and reports `LimitRejected`, so it is never treated as an unexpected revert |
 | **IOC limit already passed** | None | The executor checks the pool price first and reports a swap of zero, so the order ends `Expired`. An executor deployed without this check reverts, and the order is rejected as `Reverted` |
-| **Unexpected on-chain revert** | Reject | Mapped to `RejectReason::Reverted` |
-| **RPC poll failures** | Retry | Retried by shared [`evm::transport`](../../../crates/venues/src/evm/transport.rs) and [`evm::live`](../../../crates/venues/src/evm/live.rs) worker polling `PoolManager` `Swap` logs filtered to `pool_id` for auto-burn detection |
-| **External nonce move or unhealthy state** | Fatal | Runs `sweep_after_fatal` + `v4CancelAll` and stops |
+| **Unexpected on-chain revert** | Reject | Reported as `RejectReason::Reverted` |
+| **A poll of the chain fails** | Retry | Tries again from the same block. 20 failures in a row stop the strategy, with the fatal sweep |
+| **Something else used the account's nonce, or the worker is unhealthy** | Fatal | Runs `sweep_after_fatal` + `v4CancelAll` and stops |
+
+Polling is shared with other on-chain venues: [`evm::transport`](../../../crates/venues/src/evm/transport.rs)
+and the [`evm::live`](../../../crates/venues/src/evm/live.rs) worker. It reads `PoolManager`
+`Swap` logs, filtered to `pool_id`, to detect when auto-burn is needed.
+
+## Timestamps
+
+What each column holds on this venue. [Latency Timestamps](../../core-workflow/post-trade-analysis.md#latency-timestamps) explains the
+columns themselves.
+
+| Field | Source |
+| --- | --- |
+| `send_start_ts` / `send_done_ts` | `send_start_ts` just before the `eth_sendRawTransactionSync` call. `send_done_ts` stays empty: the call returns only with the receipt (the transaction's result) |
+| `answer_observed_ts` | When the receipt of our own transaction arrived: the call's return, or the poll that found it. The strategy gets the result later, once the worker has read the transaction's block and logs. For a fill in another user's transaction, when the poll had read its log. [Older files differ](../../core-workflow/post-trade-analysis.md#older-files) |
+| `venue_ts` | The block time of what a receipt or log shows, in whole seconds. None for a refusal before the chain |
 
 ## Configuration
 
@@ -132,7 +209,19 @@ Shutdown:
 | `max_order_quote_notional` | No | *(none)* | Optional per-order quote notional cap |
 | `private_key_env` | No | `STRATEGY_PRIVATE_KEY` | Env var holding the EOA signing key |
 
-- **Secrets:** EOA private key (native gas `MON`/`ETH`/`HYPE` only) + per-chain RPC env var (`RPC_URL` on Monad; `ETHEREUM_RPC_URL`, `HYPEREVM_RPC_URL`, `BASE_RPC_URL`, `ARBITRUM_RPC_URL`, `ELYSIUM_RPC_URL`).
+**Secrets:** the EOA's private key (its wallet holds only gas: `MON`/`ETH`/`HYPE`) and the
+chain's node address, which must be `https://`:
+
+| Chain | Variable |
+| --- | --- |
+| Ethereum (`1`) | `ETHEREUM_RPC_URL` |
+| Monad (`143`) | `RPC_URL` |
+| HyperEVM (`999`) | `HYPEREVM_RPC_URL` |
+| Base (`8453`) | `BASE_RPC_URL` |
+| Arbitrum One (`42161`) | `ARBITRUM_RPC_URL` |
+| Elysium (`99901`) | `ELYSIUM_RPC_URL` |
+
+Optional: [gas fee limits](../../operations/live-strategies.md#secrets).
 
 ## Implementation Notes
 

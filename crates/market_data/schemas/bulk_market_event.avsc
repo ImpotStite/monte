@@ -1,0 +1,205 @@
+{
+  "type": "record",
+  "name": "MarketEvent",
+  "namespace": "io.bulk.marketdata.v1",
+  "doc": "BULK public websocket market data event row stored in an Avro Object Container File.",
+  "fields": [
+    {
+      "name": "eventType",
+      "type": {
+        "type": "enum",
+        "name": "EventType",
+        "symbols": [
+          "Reserved0",
+          "Snapshot",
+          "L2Update",
+          "Trade"
+        ]
+      }
+    },
+    {
+      "name": "sequenceNumber",
+      "type": "long"
+    },
+    {
+      "name": "sourceSequence",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null
+    },
+    {
+      "name": "eventTimestampNs",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null
+    },
+    {
+      "name": "timestampNs",
+      "type": "long"
+    },
+    {
+      "name": "receivedTimestampNs",
+      "type": "long"
+    },
+    {
+      "name": "category",
+      "type": "string"
+    },
+    {
+      "name": "pair",
+      "type": "string"
+    },
+    {
+      "name": "symbol",
+      "type": "string"
+    },
+    {
+      "name": "payload",
+      "type": [
+        {
+          "type": "record",
+          "name": "SnapshotPayload",
+          "fields": [
+            {
+              "name": "bids",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotBidLevel",
+                  "fields": [
+                    {
+                      "name": "price",
+                      "type": "double"
+                    },
+                    {
+                      "name": "size",
+                      "type": "double"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "asks",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotAskLevel",
+                  "fields": [
+                    {
+                      "name": "price",
+                      "type": "double"
+                    },
+                    {
+                      "name": "size",
+                      "type": "double"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "L2UpdatePayload",
+          "fields": [
+            {
+              "name": "changes",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "LevelChange",
+                  "fields": [
+                    {
+                      "name": "side",
+                      "type": {
+                        "type": "enum",
+                        "name": "BookSide",
+                        "symbols": [
+                          "Reserved0",
+                          "Buy",
+                          "Sell"
+                        ]
+                      }
+                    },
+                    {
+                      "name": "price",
+                      "type": "double"
+                    },
+                    {
+                      "name": "size",
+                      "type": "double"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "TradePayload",
+          "fields": [
+            {
+              "name": "side",
+              "type": {
+                "type": "enum",
+                "name": "TradeSide",
+                "symbols": [
+                  "Reserved0",
+                  "Buy",
+                  "Sell"
+                ]
+              }
+            },
+            {
+              "name": "price",
+              "type": "double"
+            },
+            {
+              "name": "size",
+              "type": "double"
+            },
+            {
+              "name": "tradeId",
+              "type": "string"
+            },
+            {
+              "name": "maker",
+              "type": "string",
+              "doc": "Maker account public key (base58)."
+            },
+            {
+              "name": "taker",
+              "type": "string",
+              "doc": "Taker account public key (base58)."
+            },
+            {
+              "name": "makerFee",
+              "type": "double",
+              "doc": "Effective maker fee in USDC; positive is a rebate, negative is a charge."
+            },
+            {
+              "name": "takerFee",
+              "type": "double",
+              "doc": "Effective taker fee in USDC; positive is a rebate, negative is a charge."
+            },
+            {
+              "name": "reasonCode",
+              "type": "long",
+              "doc": "Venue reason code: 0=normal, 1=liquidation, 2=adl, 3=liquidation_sweep, 4=market_closed."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

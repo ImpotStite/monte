@@ -23,7 +23,7 @@ if command -v cargo-nextest >/dev/null 2>&1; then
     cargo nextest run --workspace --locked
     cargo test --workspace --doc --locked
 else
-    cargo test --workspace --locked
+    scripts/test_rust.sh --workspace
 fi
 
 echo "==> Rust clippy"
@@ -46,22 +46,7 @@ for plan in crates/runtime/src/bot/simulation_test/scenarios/*.json; do
 done
 SEEDS=1..21 CHECK_DETERMINISM=1 run_sim_test
 
-echo "==> Building binaries for Python tests"
-cargo build --workspace --locked \
-    --bin signal_sampling \
-    --bin strategy_simulation \
-    --bin tardis_prefetch \
-    --bin candle_replay \
-    --bin hellotrade_recorder
-
-echo "==> Python lint & tests"
-export PYTHONPATH=src
-export MONTE_SIGNAL_SAMPLING_BINARY="$REPO_ROOT/target/debug/signal_sampling"
-export MONTE_STRATEGY_SIMULATION_BINARY="$REPO_ROOT/target/debug/strategy_simulation"
-export MONTE_TARDIS_PREFETCH_BINARY="$REPO_ROOT/target/debug/tardis_prefetch"
-export MONTE_CANDLE_REPLAY_BINARY="$REPO_ROOT/target/debug/candle_replay"
-export MONTE_HELLOTRADE_RECORDER_BINARY="$REPO_ROOT/target/debug/hellotrade_recorder"
-
+echo "==> Python lint"
 PYTHON="${PYTHON:-python3}"
 if command -v ruff >/dev/null 2>&1; then
     ruff check src tests scripts
@@ -69,11 +54,7 @@ elif "$PYTHON" -m ruff --version >/dev/null 2>&1; then
     "$PYTHON" -m ruff check src tests scripts
 fi
 
-if "$PYTHON" -c "import pytest, xdist" >/dev/null 2>&1; then
-    "$PYTHON" -m pytest -n auto --dist worksteal tests
-else
-    "$PYTHON" -m unittest discover -s tests
-fi
+scripts/test_python.sh
 
 echo "==> JavaScript tests"
 for file in crates/live_viewer/src/ui/*.js; do node --check "$file"; done

@@ -1,0 +1,44 @@
+/* One surface, the figures parted by hairlines: a line to read across, not a row of boxes. */
+.stats-strip {
+  display: grid;
+  /* Shares by what each holds: a unit or a second figure needs more room than a count. */
+  grid-template-columns: 1.2fr 0.85fr 0.85fr 1.25fr 0.9fr 1.15fr 1.35fr;
+  margin: 0;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: inset 0 0 0 1px var(--color-edge);
+}
+.stats-strip__item { position: relative; display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding: var(--space-4) var(--space-2) var(--space-4) var(--space-5); }
+.stats-strip__item + .stats-strip__item::before { content: ""; position: absolute; inset: var(--space-4) auto var(--space-4) 0; width: 1px; background: var(--color-divider); }
+.stats-strip dt { width: fit-content; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-muted); font-size: var(--text-sm); }
+.stats-strip dd { margin: 0; font-size: var(--text-xl); line-height: 1.25; font-weight: var(--weight-medium); letter-spacing: var(--tracking-figure); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stats-strip__sub { color: var(--color-text-subtle); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stats-strip dd.stats-strip__gauge { display: flex; align-items: center; gap: var(--space-3); padding-right: var(--space-2); }
+.stats-strip__gauge > span:first-child { flex: none; }
+.stats-strip__gauge > .ds-meter { flex: 1; min-width: 32px; }
+/* Quieter than the figure it belongs to: its unit, and what it is out of. */
+.stats-strip__unit { margin-left: 0.3em; }
+.stats-strip__unit, .stats-strip__of { color: var(--color-text-muted); font-size: var(--text-md); font-weight: var(--weight-regular); letter-spacing: 0; }
+.stats-strip__edit { position: absolute; top: var(--space-2); right: var(--space-3); }
+.stats-strip__edit > * > .ds-button { color: var(--color-text-subtle); }
+.limits-pop { display: flex; flex-direction: column; gap: var(--space-4); width: min(320px, calc(100vw - 48px)); padding: var(--space-3); }
+.limits-pop h3 { font-size: var(--text-base); font-weight: var(--weight-semibold); }
+.limits-pop .limits { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0; }
+.limits-pop .limits > .ds-button { grid-column: 1 / -1; }
+/* A strategy gone quiet: its last figures stay, muted, so they do not read as live. */
+.stats-strip--stale dd { color: var(--color-text-muted); }
+
+/* Fewer to a row, the hairline only between neighbours. */
+@container main (max-width: 1020px) {
+  .stats-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .stats-strip__item--wide { grid-column: span 2; }
+  .stats-strip__item:nth-child(4n + 1)::before { display: none; }
+  .stats-strip__item:nth-child(n + 5) { border-top: 1px solid var(--color-divider); }
+}
+@container main (max-width: 620px) {
+  .stats-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stats-strip__item { padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4); }
+  .stats-strip__item:nth-child(odd)::before { display: none; }
+  .stats-strip__item:nth-child(even)::before { display: block; }
+  .stats-strip__item:nth-child(n + 3) { border-top: 1px solid var(--color-divider); }
+}

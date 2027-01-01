@@ -102,7 +102,7 @@ fn a_cancelled_trade_of_a_dropped_order_is_an_error() {
             transaction_hash: None,
         })
         .unwrap();
-    manager.prune_ended_unfilled(200 + PRUNED_ORDER_RETENTION_NS);
+    manager.prune_ended(200 + PRUNED_ORDER_RETENTION_NS);
     assert!(manager.live_order(&id).is_none());
     assert!(
         manager
@@ -408,6 +408,54 @@ fn modify_cancels_the_parent_and_submits_a_new_order() {
             modify_group: None,
         }]
     );
+}
+
+/// A modify cancels the order it replaces, so a fill on that order while the
+/// modify is unanswered counts as canceling. One on the new order does not,
+/// even at the price of an earlier order in the chain.
+#[test]
+fn a_fill_on_an_order_being_modified_was_canceling() {
+    let instrument = "HYPERLIQUID.BTCUSDCP";
+    let [first, second, third] =
+        [1, 2, 3].map(|i| InternalOrderId::from(format!("Strategy:test|Quoter:q1|buy|{i}")));
+    // A confirmed bid at 99.5, modified to 101 and confirmed.
+    let mut manager = live_bid_on(instrument);
+    manager
+        .apply_intents([modify_bid_on(instrument, 101.0)], 120)
+        .unwrap();
+    let replacement = Replacement {
+        parent: first,
+        child: second.clone(),
+    };
+    for event in replacement.accepted(130, VenueOrderId::from("venue-2"), None) {
+        manager.apply_order_event(event).unwrap();
+    }
+    // Modified back to 99.5, with no answer yet.
+    manager
+        .apply_intents([modify_bid_on(instrument, 99.5)], 140)
+        .unwrap();
+    assert_eq!(status(&manager, &second), OrderStatus::PendingCancel);
+    assert_eq!(
+        manager.live_order(&third).unwrap().parent_internal_order_id,
+        Some(second.clone())
+    );
+
+    for (order, price, expected) in [(second, 101.0, true), (third, 99.5, false)] {
+        let fill = OrderEvent::Filled {
+            timestamp: 150,
+            internal_order_id: order.clone(),
+            fill_id: format!("fill-{price}"),
+            liquidity: FillLiquidity::Passive,
+            side: Side::Buy,
+            price,
+            quantity: 4.0,
+            fee_quote: 0.0,
+            transaction_hash: None,
+            left_book: false,
+        };
+        manager.apply_order_event(fill).unwrap();
+        assert_eq!(manager.live_order(&order).unwrap().filled_while_canceling, expected);
+    }
 }
 
 /// Only a modify names a parent. A cancel and a submit sent together, as in
@@ -1471,6 +1519,94 @@ fn submit_rejection_after_pending_submit_cancel_marks_order_rejected() {
     assert_eq!(order.remaining_quantity, 0.0);
 }
 
+/// A fill that reaches us after we sent a cancel is marked, whether the cancel
+/// is unanswered, accepted, or refused because the order had already filled.
+/// Once the venue refuses it for another reason, the order rests again.
+#[test]
+fn a_fill_records_whether_we_were_canceling_its_order() {
+    enum Cancel {
+        None,
+        Unanswered,
+        Accepted,
+        Refused(RejectReason),
+    }
+    for (cancel, quantity, expected) in [
+        (Cancel::None, 1.0, false),
+        (Cancel::None, 7.0, false),
+        (Cancel::Unanswered, 1.0, true),
+        (Cancel::Unanswered, 7.0, true),
+        (Cancel::Accepted, 1.0, true),
+        (Cancel::Refused(RejectReason::OrderAlreadyFilled), 7.0, true),
+        (
+            Cancel::Refused(RejectReason::RateLimited("busy".to_owned())),
+            7.0,
+            false,
+        ),
+    ] {
+        let mut manager = OrderManager::new("Strategy:test");
+        let actor_id = ActorId::from("Quoter:q1");
+        let instrument = InstrumentId::from("KURU1.MONUSDC");
+        let submit = OrderIntent::SubmitLimit {
+            actor_id: actor_id.clone(),
+            instrument: instrument.clone(),
+            side: Side::Sell,
+            price: 101.0,
+            quantity: 7.0,
+            post_only: true,
+        };
+        let internal_order_id = manager.apply_intents([submit], 100).unwrap()[0]
+            .internal_order_id()
+            .clone();
+        let accepted = OrderEvent::Accepted {
+            timestamp: 101,
+            internal_order_id: internal_order_id.clone(),
+            venue_order_id: VenueOrderId::from("venue-1"),
+            transaction_hash: None,
+        };
+        manager.apply_order_event(accepted).unwrap();
+        if !matches!(cancel, Cancel::None) {
+            let intent = OrderIntent::Cancel {
+                actor_id,
+                instrument,
+                side: Side::Sell,
+            };
+            manager.apply_intents([intent], 102).unwrap();
+        }
+        let answer = match cancel {
+            Cancel::None | Cancel::Unanswered => None,
+            Cancel::Accepted => Some(OrderEvent::CancelAccepted {
+                timestamp: 103,
+                internal_order_id: internal_order_id.clone(),
+                transaction_hash: None,
+            }),
+            Cancel::Refused(reason) => Some(OrderEvent::CancelRejected {
+                timestamp: 103,
+                internal_order_id: internal_order_id.clone(),
+                reason,
+                transaction_hash: None,
+            }),
+        };
+        if let Some(answer) = answer {
+            manager.apply_order_event(answer).unwrap();
+        }
+        let fill = OrderEvent::Filled {
+            timestamp: 104,
+            internal_order_id: internal_order_id.clone(),
+            fill_id: "fill-1".to_owned(),
+            liquidity: FillLiquidity::Passive,
+            side: Side::Sell,
+            price: 101.0,
+            quantity,
+            fee_quote: 0.0,
+            transaction_hash: None,
+            left_book: false,
+        };
+        manager.apply_order_event(fill).unwrap();
+        let order = manager.live_order(&internal_order_id).unwrap();
+        assert_eq!(order.filled_while_canceling, expected);
+    }
+}
+
 #[test]
 fn late_cancel_responses_after_full_fill_are_idempotent() {
     for cancel_response_accepted in [true, false] {
@@ -1867,6 +2003,21 @@ fn an_order_waiting_for_its_fill_can_expire_after_a_partial_fill() {
 /// of the remainder overtook it. The order stays expired.
 #[test]
 fn a_fill_after_its_order_expired_still_counts() {
+    // Without a cancel, that fill is an ordinary one.
+    let resting = InternalOrderId::from("Strategy:test|Quoter:q1|buy|1");
+    let mut manager = manager_with_live_bid();
+    for event in [
+        OrderEvent::Expired {
+            timestamp: 140,
+            internal_order_id: resting.clone(),
+            transaction_hash: None,
+        },
+        bid_fill(150, &resting, "fill-1", 4.0),
+    ] {
+        manager.apply_order_event(event).unwrap();
+    }
+    assert!(!manager.live_order(&resting).unwrap().filled_while_canceling);
+
     let bid = InternalOrderId::from("Strategy:test|Quoter:q1|buy|1");
     let mut manager = manager_with_live_bid();
     manager.apply_intents([cancel_bid()], 120).unwrap();
@@ -1891,6 +2042,7 @@ fn a_fill_after_its_order_expired_still_counts() {
     let order = manager.live_order(&bid).unwrap();
     assert_eq!(order.status, OrderStatus::Expired);
     assert_eq!(order.filled_quantity, 4.0);
+    assert!(order.filled_while_canceling);
 }
 
 /// A cancel refused as already filled that arrives after the order ended (its
@@ -2503,6 +2655,33 @@ fn filled_and_open_orders_are_kept() {
         .apply_intents([], 110 + 10 * PRUNED_ORDER_RETENTION_NS)
         .unwrap();
     assert_eq!(status(&manager, &bid), OrderStatus::Resting);
+}
+
+/// A simulation prunes a filled order on the same schedule as a canceled one,
+/// without waking an idle case for it. A partly filled order is still open.
+#[test]
+fn filled_orders_are_pruned_when_enabled() {
+    let bid = InternalOrderId::from("Strategy:test|Quoter:q1|buy|1");
+    let mut manager = manager_with_live_bid().with_filled_order_pruning(true);
+    manager
+        .apply_order_event(bid_fill(120, &bid, "part", 4.0))
+        .unwrap();
+    manager
+        .apply_intents([], 120 + PRUNED_ORDER_RETENTION_NS)
+        .unwrap();
+    assert_eq!(status(&manager, &bid), OrderStatus::Resting);
+
+    let filled_at = 130 + PRUNED_ORDER_RETENTION_NS;
+    manager
+        .apply_order_event(bid_fill(filled_at, &bid, "rest", 6.0))
+        .unwrap();
+    assert_eq!(manager.next_unfilled_prune_ns(), None);
+    let due = filled_at + PRUNED_ORDER_RETENTION_NS;
+    manager.apply_intents([], due - 1).unwrap();
+    assert_eq!(status(&manager, &bid), OrderStatus::Filled);
+    manager.apply_intents([], due).unwrap();
+    assert!(manager.live_order(&bid).is_none());
+    assert!(manager.orders().is_empty());
 }
 
 /// A rejected or expired order is pruned on the same schedule as a canceled
@@ -3866,6 +4045,57 @@ fn grouped_fill_is_accounted_once_without_assigning_a_modify() {
     }
 }
 
+/// A fill that matches several modifies counts as canceling only if we were
+/// canceling every one of them. The newest one of a chain is still wanted.
+#[test]
+fn grouped_fill_was_canceling_only_if_every_candidate_was() {
+    let instrument = "HYPERLIQUID.BTCUSDCP";
+    for (candidates, expected) in [([2, 3], true), ([2, 4], false)] {
+        let mut manager = live_bid_on(instrument);
+        // Orders 2, 3 and 4, at prices the venue cannot tell apart.
+        for price in [99.4, 99.4_f64.next_up(), 99.4] {
+            manager
+                .apply_intents([modify_bid_on(instrument, price)], 120)
+                .unwrap();
+        }
+        let candidates =
+            candidates.map(|i| InternalOrderId::from(format!("Strategy:test|Quoter:q1|buy|{i}")));
+        let quantity = manager.live_order(&candidates[0]).unwrap().quantity / 4.0;
+        let trade = |fill_id: &str| GroupFill {
+            candidates: candidates.to_vec(),
+            venue_order_id: "88".into(),
+            fill_id: fill_id.into(),
+            liquidity: FillLiquidity::Passive,
+            price: 99.4,
+            side: Side::Buy,
+            quantity,
+            fee_quote: 0.0,
+            transaction_hash: None,
+        };
+        let first = trade("first").into_event(126);
+        let record = first.internal_order_id().clone();
+        manager.apply_order_event(first).unwrap().unwrap();
+        assert_eq!(manager.live_order(&record).unwrap().filled_while_canceling, expected);
+
+        // Canceling the newest one too does not change the answer.
+        let cancel = OrderIntent::Cancel {
+            actor_id: ActorId::from("Quoter:q1"),
+            instrument: InstrumentId::from(instrument),
+            side: Side::Buy,
+        };
+        manager.apply_intents([cancel], 127).unwrap();
+        let newest = InternalOrderId::from("Strategy:test|Quoter:q1|buy|4");
+        assert_eq!(status(&manager, &newest), OrderStatus::PendingSubmitAndCancel);
+        manager
+            .apply_order_event(trade("second").into_event(128))
+            .unwrap()
+            .unwrap();
+        let record = manager.live_order(&record).unwrap();
+        assert_eq!(record.filled_quantity, quantity * 2.0);
+        assert_eq!(record.filled_while_canceling, expected);
+    }
+}
+
 #[test]
 fn late_ack_after_pre_ack_cancel_was_accepted_changes_nothing() {
     let mut manager = OrderManager::new("Strategy:test");
@@ -4154,6 +4384,6 @@ fn spilled_resting_orders_cancel_oldest_first_across_slot_wraps() {
     }
     assert!(!manager.has_open_orders());
     assert_eq!(manager.unordered_values().count(), 130);
-    manager.prune_ended_unfilled(102 + PRUNED_ORDER_RETENTION_NS);
+    manager.prune_ended(102 + PRUNED_ORDER_RETENTION_NS);
     assert_eq!(manager.unordered_values().count(), 0);
 }

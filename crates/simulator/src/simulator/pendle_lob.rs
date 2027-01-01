@@ -67,6 +67,17 @@ pub(super) enum PendleLobKind {
     Yt,
 }
 
+/// Whether a `PENDLELOB` market's token decimals are explicitly known from its
+/// recorded `market_definition` or inferred from observed quantities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TokenDecimals {
+    /// Explicit `pt_decimals` from `market_definition`.
+    Configured(u8),
+    /// Fallback heuristic (`Some(true)` = 6 decimals, `Some(false)` = finer,
+    /// `None` = not yet observed) used only when `pt_decimals` is unavailable.
+    Inferred(Option<bool>),
+}
+
 /// Static parameters for one `PENDLELOB` simulator instance, parsed from its
 /// canonical `PENDLELOB.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYYY>_<ADDR6>` ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,8 +85,7 @@ pub(super) struct PendleLobModel {
     pub(super) kind: PendleLobKind,
     pub(super) expiry_ns: Timestamp,
     pub(super) feed: LevelFeed,
-    /// Whether PT and YT have 6 decimals rather than 18, once a quantity told.
-    six_decimals: Option<bool>,
+    decimals: TokenDecimals,
 }
 
 impl PendleLobModel {
@@ -88,32 +98,55 @@ impl PendleLobModel {
             kind,
             expiry_ns,
             feed,
-            six_decimals: None,
+            decimals: TokenDecimals::Inferred(None),
         })
     }
 
-    /// Learn the token's decimals from quantities the venue sent. The
-    /// instrument does not carry them.
+    /// Pin the market's token decimals from `market_definition.pt_decimals`,
+    /// disabling quantity-based inference.
+    pub(super) fn set_pt_decimals(&mut self, pt_decimals: u8) {
+        self.decimals = TokenDecimals::Configured(pt_decimals);
+    }
+
+    /// Learn the token's decimals from quantities the venue sent when
+    /// `pt_decimals` was not configured from `market_definition`.
     pub(super) fn observe_quantities(&mut self, quantities: impl Iterator<Item = f64>) {
+        let TokenDecimals::Inferred(six_decimals) = &mut self.decimals else {
+            return;
+        };
         for quantity in quantities {
             let units = quantity / TOKEN_UNIT;
             let off = (units - units.round()).abs();
-            if !(units < 1e14) || self.six_decimals == Some(false) {
+            if !(units < 1e14) || *six_decimals == Some(false) {
                 continue;
             }
             if off > 1e-6 + 4.0 * f64::EPSILON * units {
-                self.six_decimals = Some(false);
+                *six_decimals = Some(false);
             } else if units.round() % 1_000.0 != 0.0 {
                 // A round quantity fits both.
-                self.six_decimals = Some(true);
+                *six_decimals = Some(true);
             }
         }
     }
 
-    /// Whether amounts settle in whole units of [`TOKEN_UNIT`]. The units of a
-    /// token with 18 decimals are below what `f64` can hold.
+    /// Raw token units per `1.0` token when whole-unit settlement fits in `f64`
+    /// (`pt_decimals <= 8`, e.g. `1e6` for 6-decimal tokens, or inferred 6
+    /// decimals). `None` for 18-decimal tokens, whose smallest units are below
+    /// `f64` precision.
+    pub(super) fn units_per_token(self) -> Option<f64> {
+        match self.decimals {
+            TokenDecimals::Configured(decimals) if decimals <= 8 => {
+                Some(10f64.powi(i32::from(decimals)))
+            }
+            TokenDecimals::Configured(_) => None,
+            TokenDecimals::Inferred(Some(true)) => Some(1.0 / TOKEN_UNIT),
+            TokenDecimals::Inferred(_) => None,
+        }
+    }
+
+    /// Whether amounts settle in whole representable token units.
     pub(super) fn settles_in_token_units(self) -> bool {
-        self.six_decimals == Some(true)
+        self.units_per_token().is_some()
     }
 
     /// Whether makers on `side` buy PT, and so are filled as rates rise.
@@ -138,12 +171,10 @@ impl PendleLobModel {
             PendleLobKind::Pt => 1.0 - price,
             PendleLobKind::Yt => price,
         };
-        let units = if self.six_decimals == Some(true) {
-            1.0 / yt_price
-        } else {
-            1.0
-        };
-        TOKEN_UNIT * units / quantity
+        match self.units_per_token() {
+            Some(units_per_token) => (1.0 / units_per_token) / yt_price / quantity,
+            None => TOKEN_UNIT / quantity,
+        }
     }
 
     /// How far rounding to whole tokens can move the price of a fill.
@@ -351,7 +382,7 @@ impl RealPriceSlice {
     fn still_shown_by(&self, level: &FeedBookLevel, model: PendleLobModel) -> bool {
         let off = (level.price - self.price).abs();
         off <= f64::EPSILON
-            || (model.six_decimals == Some(true)
+            || (model.settles_in_token_units()
                 && off
                     <= model.unit_error(self.price, self.quantity)
                         + model.unit_error(level.price, level.quantity())
@@ -370,14 +401,14 @@ impl RealPriceSlice {
     fn rounding_hides_refresh(&self, level: &FeedBookLevel, model: PendleLobModel) -> bool {
         let rounding = model.unit_error(self.price, self.quantity)
             + model.unit_error(level.price, level.quantity());
-        model.six_decimals == Some(true)
+        model.settles_in_token_units()
             && rounding > model.drift(self.price, self.clock, REFRESH_NS / 3)
     }
 
     /// Whether an order resting at `rest` has the rate this level shows. With 6
     /// decimals the shown price is rounded.
     fn shows_rate_of(&self, rest: PendleRest, model: PendleLobModel) -> bool {
-        let rounding = if model.six_decimals == Some(true) {
+        let rounding = if model.settles_in_token_units() {
             model.unit_error(self.price, self.quantity)
         } else {
             0.0
@@ -916,8 +947,9 @@ fn infer_clock(
             };
             let log = -libm::log(pt_price);
             (log > 0.0 && log.is_finite()).then(|| {
+                let unit = model.units_per_token().map_or(TOKEN_UNIT, |u| 1.0 / u);
                 let errors = [
-                    TOKEN_UNIT / level.quantity(),
+                    unit / level.quantity(),
                     model.unit_error(level.price, level.quantity()),
                 ];
                 (log, errors.map(|error| error + 2.0 * f64::EPSILON))
@@ -1265,8 +1297,8 @@ mod tests {
         let level = move |apy: f64, clock: u64, quantity: f64| {
             let years = (model.expiry_ns - clock * SEC) as f64 / YEAR_NS;
             let pt = libm::pow(1.0 + apy, -years);
-            let pt = if model.six_decimals == Some(true) {
-                (pt * quantity * 1e6).round() / 1e6 / quantity
+            let pt = if let Some(units_per_token) = model.units_per_token() {
+                (pt * quantity * units_per_token).round() / units_per_token / quantity
             } else {
                 pt
             };
@@ -1428,13 +1460,37 @@ mod tests {
             )
             .unwrap();
             model.observe_quantities(quantities.iter().copied());
-            model.six_decimals
+            match model.decimals {
+                TokenDecimals::Inferred(inferred) => inferred,
+                TokenDecimals::Configured(_) => unreachable!(),
+            }
         };
         assert_eq!(decimals(&[13_000.0, 0.5]), None);
         assert_eq!(decimals(&[13_000.0, 32_813.066_709]), Some(true));
         assert_eq!(decimals(&[7_991_623.835_287_116]), Some(false));
         // One finer quantity settles it, whatever comes next.
         assert_eq!(decimals(&[50.107_227_046_711_88, 1.234_567]), Some(false));
+
+        // Explicit pt_decimals pins settlement regardless of observed quantities.
+        let mut model_18 = PendleLobModel::from_instrument(
+            &InstrumentId::from("PENDLELOB.1.PT_STRCX_28JAN2027_B6FE0F"),
+            LevelFeed::default(),
+        )
+        .unwrap();
+        model_18.set_pt_decimals(18);
+        model_18.observe_quantities([100.123_456, 32_813.066_709].into_iter());
+        assert_eq!(model_18.units_per_token(), None);
+        assert!(!model_18.settles_in_token_units());
+
+        let mut model_6 = PendleLobModel::from_instrument(
+            &InstrumentId::from("PENDLELOB.1.PT_USD3_28JAN2027_B6FE0F"),
+            LevelFeed::default(),
+        )
+        .unwrap();
+        model_6.set_pt_decimals(6);
+        model_6.observe_quantities([1_000.0, 5_000.0].into_iter());
+        assert_eq!(model_6.units_per_token(), Some(1e6));
+        assert!(model_6.settles_in_token_units());
     }
 
     #[test]

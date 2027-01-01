@@ -10,6 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 const MAX_STALE_AGE_SECONDS: f64 = 86_400.0;
 const MAX_FEED_SILENCE_SECONDS: f64 = 86_400.0;
 
+/// The longest path a Unix socket address holds on every platform, less its
+/// closing NUL.
+const MAX_SOCKET_PATH_BYTES: usize = 103;
+
 /// How a feed transitions from unseeded to valid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,6 +40,10 @@ pub struct FeedRuntimeOverride {
     /// Explicit full NATS subject override. Mutually exclusive with `channel`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
+    /// Read this feed straight from the recorder listening at this socket
+    /// path, on the same host, instead of through NATS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_socket: Option<String>,
     /// Override how the feed transitions from unseeded to valid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seeding_mode: Option<FeedSeedingMode>,
@@ -125,6 +133,18 @@ pub(crate) fn validate_feed_overrides(
             errors.push(ValidationError::new(
                 format!("{owner}.subject"),
                 "must be a non-empty dot-separated ASCII NATS subject without empty tokens, whitespace, or wildcards",
+            ));
+        }
+        if let Some(path) = &override_cfg.direct_socket
+            && !(path.starts_with('/')
+                && path.len() <= MAX_SOCKET_PATH_BYTES
+                && !path.contains('\0'))
+        {
+            errors.push(ValidationError::new(
+                format!("{owner}.direct_socket"),
+                format!(
+                    "must be the absolute path of a recorder's socket, at most {MAX_SOCKET_PATH_BYTES} bytes"
+                ),
             ));
         }
         if let Some(seconds) = override_cfg.stale_age_seconds
@@ -360,6 +380,30 @@ mod tests {
             assert!(
                 err.contains("feed_overrides.BINANCE.BTCUSDT.subject"),
                 "{bad_subject:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_direct_socket_is_an_absolute_path() {
+        let parse = |path: &str| {
+            RuntimeConfig::from_json(&runtime_with_overrides(&format!(
+                r#"{{"BINANCE.BTCUSDT": {{"direct_socket": {}}}}}"#,
+                serde_json::to_string(path).unwrap()
+            )))
+        };
+        let path = "/run/monte-md-binance-perp/md.sock";
+        assert_eq!(
+            parse(path).unwrap().feed_overrides[&InstrumentId::from("BINANCE.BTCUSDT")]
+                .direct_socket
+                .as_deref(),
+            Some(path)
+        );
+        for bad in ["", "md.sock", "/run/a\0b", &format!("/{}", "x".repeat(103))] {
+            let err = parse(bad).unwrap_err().to_string();
+            assert!(
+                err.contains("feed_overrides.BINANCE.BTCUSDT.direct_socket"),
+                "{bad:?}: {err}"
             );
         }
     }

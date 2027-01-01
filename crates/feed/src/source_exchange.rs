@@ -61,6 +61,8 @@ pub enum SourceExchange {
     DatabentoMbo(String),
     Other(String),
     Aster,
+    /// BULK perpetual futures (market data only).
+    Bulk,
 }
 
 fn is_databento_mbo_instrument(venue: &str, rest: &str) -> bool {
@@ -87,6 +89,7 @@ impl SourceExchange {
             Some(("AFPERPS", _)) => Self::AftermathPerps,
             Some(("ARCUS", _)) => Self::Arcus,
             Some(("ASTER", _)) => Self::Aster,
+            Some(("BULK", _)) => Self::Bulk,
             Some(("ATLAS", _)) => Self::Atlas,
             Some(("BASED", _)) => Self::Based,
             Some(("BINANCE", _)) => Self::Binance,
@@ -145,6 +148,7 @@ impl SourceExchange {
             | Self::Pendle => true,
             Self::Arcus
             | Self::Aster
+            | Self::Bulk
             | Self::Atlas
             | Self::Based
             | Self::Binance
@@ -190,6 +194,7 @@ impl SourceExchange {
             | Self::DatabentoMbo(_) => true,
             Self::Arcus
             | Self::Aster
+            | Self::Bulk
             | Self::Atlas
             | Self::Based
             | Self::Binance
@@ -260,6 +265,7 @@ impl SourceExchange {
             // Aster consumers skip periodic images. A trimmed level can
             // move back inside the cap without receiving another delta.
             Self::Aster
+            | Self::Bulk
             | Self::AftermathPerps
             // At most 100 levels a side.
             | Self::Arcus
@@ -324,6 +330,7 @@ impl SourceExchange {
             | Self::Binance
             | Self::Bitget
             | Self::Bullet
+            | Self::Bulk
             | Self::Cdc
             | Self::Extended
             | Self::EdgeX
@@ -376,6 +383,8 @@ impl SourceExchange {
             | Self::Qfex => true,
             // ATLAS uses sequence-gated cleaning (`trades_lead_the_book_by_sequence`);
             // Based and Kalshi are not measured yet.
+            // BULK stays off: subtracting trades left the best bid or ask wrong for
+            // longer on its one three-hour weekday recording (see leading-trades.md).
             Self::AftermathPerps
             | Self::Arcus
             | Self::Aster
@@ -383,6 +392,7 @@ impl SourceExchange {
             | Self::Based
             | Self::Binance
             | Self::Bitget
+            | Self::Bulk
             | Self::Coinbase
             | Self::Extended
             | Self::Gate

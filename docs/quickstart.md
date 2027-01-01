@@ -13,8 +13,10 @@ Python packages required**.
 
 ## Prerequisites
 
-- **Rust `1.95+`** (pinned in `rust-toolchain.toml`)
-- **Python `3.10+`** (standard library only for this quickstart)
+- **Python `3.10+`** (standard library only for this quickstart). macOS's own
+  `python3` is 3.9, so use a newer one, such as `python3.12`.
+- **Rust `1.95+`** (pinned in `rust-toolchain.toml`), unless your machine can use
+  the [release binaries](#release-binaries-or-your-own-build).
 
 ## 1. Clone and run
 
@@ -25,8 +27,9 @@ cd monte
 python3 examples/local_quickstart.py
 ```
 
-The first run compiles the Rust `signal_sampling` and `strategy_simulation`
-binaries (~1–2 minutes). Subsequent runs finish in a few seconds and print:
+The first run downloads monte's Rust binaries (about 90 MB), or compiles them
+if your machine can't use the download, which can take several minutes. Later runs
+finish in a few seconds. Each run prints:
 
 ```text
 [1/3] Sampling 15 minutes of multi-venue training data (Rust signal_sampling)...
@@ -51,6 +54,25 @@ fitted_nnls                6.46     ...
 
 > **Tip:** On large real datasets, set `MONTE_CARGO_PROFILE=release` so the
 > Python wrappers build and run release binaries (5–7× faster, identical output).
+
+### Release binaries or your own build
+
+The simulator and signal sampler are Rust programs. On Apple silicon Macs and
+x86-64 Linux with glibc 2.39 or newer (such as Ubuntu 24.04), the example scripts
+download them from the [release](https://github.com/monad-xyz/monte/releases)
+named in `pyproject.toml`, check their SHA-256 digests, and keep them in
+`~/.cache/monte/releases`.
+
+The scripts compile your checkout with Cargo instead when:
+
+- you pass `--build`, which you need to run Rust changes you have committed
+- the checkout has uncommitted Rust changes, or has built both programs before
+- `MONTE_CARGO_PROFILE` or `MONTE_CARGO_MANIFEST_PATH` is set
+- the download fails, or no release suits your machine
+
+Only `examples/local_quickstart.py` and `examples/first_experiment.py` choose
+binaries this way. Your own scripts compile with Cargo unless you set
+`MONTE_SIGNAL_SAMPLING_BINARY` and `MONTE_STRATEGY_SIMULATION_BINARY`.
 
 ### Reading the output
 
@@ -245,8 +267,8 @@ fit together:
 - **Run the test suites:**
 
   ```sh
-  cargo test --workspace
-  PYTHONPATH=src python3 -m unittest discover -s tests
+  scripts/test_rust.sh
+  scripts/test_python.sh
   ```
 
 ## Where to go next

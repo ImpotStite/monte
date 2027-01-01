@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script>
+    try {
+      if (localStorage.getItem("data-dashboard-theme") === "dark") document.documentElement.dataset.theme = "dark";
+    } catch (_) { /* Storage can be unavailable in private browsing. */ }
+  </script>
+  <title>Instrument</title>
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <link rel="stylesheet" href="/instruments.css?v=8">
+  <link rel="stylesheet" href="/theme.css?v=mds-2026-3">
+</head>
+<body>
+  <nav class="top-tabs" aria-label="Dashboard views">
+    <div class="top-tabs-inner">
+      <a class="brand-link" href="/" aria-label="monte home"><svg class="brand-logo" role="img" aria-label="monte" width="102" height="24" viewBox="0 0 1024 242" fill="none" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" clip-rule="evenodd" fill="currentColor" d="M727.5 0.5L725 4.5L724.5 61.5L720.5 65L694.5 65.2L690.5 67.5L690 97.5L692.5 100.5L694.5 101L720.5 101.2L724.8 105.5L725 205.5L726.2 208.5L729.5 210.2L754.5 210.2L758.5 211.5L760.5 216.5L760.5 237.5L761.5 240.5L763.5 242L793.5 241.8L796 238.5L796 211.5L794.8 208.5L791.5 206.8L764.5 206.5L762.5 205.5L760.8 202.5L760.5 106.5L763.5 101.8L767.5 100.8L827.5 100.8L829.5 99.8L831.2 95.5L830.8 68.5L829.5 66.5L825.5 65.2L763.5 64.5L761 61.5L760.5 58.5L759.8 2.5L756.5 0ZM34.5 65.5L28.5 68.5L21.5 75.2L3.2 93.5L0.2 99.5L0 235.5L1.2 239.5L3.5 241.5L31.5 241.8L34.2 239.5L35.5 236.5L35.5 107.5L38.5 102.2L42.5 100.8L103.5 100.8L106.5 101.5L109.8 105.5L110.2 235.5L112.5 240.5L116.5 242L141.5 241.8L145.5 238.5L146 106.5L147 103.5L151.5 100.8L217.5 101.5L220.8 105.5L221.2 107.5L221.2 236.5L222.5 239.5L226.5 242L256.2 241.5L255.8 101.5L254.5 99.2L251.5 97.5L232.5 97.2L227.5 95.5L225.2 90.5L224.8 70.5L221.5 66.5L216.5 65.2L180.5 65.2L177.5 66.2L150.5 91.8L147.5 93.8L144.5 94L140.5 92.5L116.5 68.5L112.5 66L107.5 65ZM330.5 65.5L326.5 66.5L322.5 69.2L295.2 96.5L291.2 103.5L291.2 207.5L295.5 210.2L316.5 210.2L320.5 211.5L322.8 215.5L323.2 239.5L326.5 242L429.5 242L432.5 240.8L463.8 210.5L467.5 203.5L467.8 101.5L466.8 99.5L462.5 97.2L438.5 96.5L435.8 91.5L435.8 69.5L432.5 65.5ZM532.5 65.2L528.5 68.5L528.2 92.5L527 95.5L523.5 97.2L500.5 97.2L498.2 98.5L496.5 102.5L496.5 236.5L498.5 241.5L528.5 242L530.5 241.2L532 238.5L532.2 105.5L533.5 102.5L536.5 101L633.5 101L636.5 102.5L637.8 105.5L638.2 239.5L641.5 242L669.5 242L672.5 240.5L673.2 104.5L669.8 97.5L641.5 69.2L634.5 65.5ZM886.5 65.5L879.5 68.5L849.5 98.5L847.5 102.5L847.2 206.5L849.5 209.5L851.5 210L873.5 210L877.2 211.5L878.8 214.5L879 238.5L882.5 241.8L988.5 241.8L990.5 240.5L991.8 237.5L991.8 210.5L988.5 206.8L887.5 206.5L884.5 205.5L882.8 202.5L883 182.5L884.5 179.8L886.5 178.8L1019.5 178.8L1021.5 178L1024 174.5L1023.8 100.5L1021.5 97.5L1019.5 97L994.5 96.5L991.8 92.5L991.8 69.5L988.5 65.5ZM330 101.5L425.5 100.8L430.5 102.5L432.2 106.5L432.2 200.5L431.5 203.5L429.5 205.5L426.5 206.8L332.5 206.8L328.5 205.5L326.2 200.5L326.2 107.5L327.5 103.5ZM885.2 101.5L984.5 101L987.2 102.5L988.5 106.5L988.2 139.5L986.5 141.8L983.5 143L885.5 142.5L883 139.5L882.5 127.5L882.5 105.5Z"/></svg></a>
+      <a class="top-tab" href="/">Instruments</a>
+      <a class="top-tab" href="/stats">Stats</a>
+      <button type="button" class="theme-toggle" id="themeToggle" title="Switch to dark mode" aria-label="Switch to dark mode" aria-pressed="false"><svg class="theme-moon" aria-hidden="true" width="18" height="18" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M233.54,142.23a8,8,0,0,0-8-2,88.08,88.08,0,0,1-109.8-109.8,8,8,0,0,0-10-10,104.84,104.84,0,0,0-52.91,37A104,104,0,0,0,136,224a103.09,103.09,0,0,0,62.52-20.88,104.84,104.84,0,0,0,37-52.91A8,8,0,0,0,233.54,142.23ZM188.9,190.34A88,88,0,0,1,65.66,67.11a89,89,0,0,1,31.4-26A106,106,0,0,0,96,56,104.11,104.11,0,0,0,200,160a106,106,0,0,0,14.92-1.06A89,89,0,0,1,188.9,190.34Z"/></svg><svg class="theme-sun" aria-hidden="true" width="18" height="18" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M120,40V16a8,8,0,0,1,16,0V40a8,8,0,0,1-16,0Zm72,88a64,64,0,1,1-64-64A64.07,64.07,0,0,1,192,128Zm-16,0a48,48,0,1,0-48,48A48.05,48.05,0,0,0,176,128ZM58.34,69.66A8,8,0,0,0,69.66,58.34l-16-16A8,8,0,0,0,42.34,53.66Zm0,116.68-16,16a8,8,0,0,0,11.32,11.32l16-16a8,8,0,0,0-11.32-11.32ZM192,72a8,8,0,0,0,5.66-2.34l16-16a8,8,0,0,0-11.32-11.32l-16,16A8,8,0,0,0,192,72Zm5.66,114.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32-11.32ZM48,128a8,8,0,0,0-8-8H16a8,8,0,0,0,0,16H40A8,8,0,0,0,48,128Zm80,80a8,8,0,0,0-8,8v24a8,8,0,0,0,16,0V216A8,8,0,0,0,128,208Zm112-88H216a8,8,0,0,0,0,16h24a8,8,0,0,0,0-16Z"/></svg></button>
+    </div>
+  </nav>
+  <main>
+    <header>
+      <a class="muted" href="/" id="back" aria-keyshortcuts="Escape">← All instruments</a>
+      <h1 id="title"></h1>
+      <a class="muted" id="stats" href="/stats">Hourly stats →</a>
+    </header>
+    <div class="message" id="message">Loading…</div>
+    <div id="colos"></div>
+  </main>
+  <script src="/instrument-family.js"></script>
+  <script src="/instruments-table.js?v=2"></script>
+  <script>
+    const { duration, utc, esc } = InstrumentsTable;
+    const byId = id => document.getElementById(id);
+    const id = new URLSearchParams(location.search).get("id") || "";
+    byId("title").textContent = id;
+    document.title = id || "Instrument";
+    byId("stats").href = `/stats?instrument=${encodeURIComponent(id)}`;
+    // Back keeps the table's search and scroll position when it was the last page.
+    byId("back").addEventListener("click", event => {
+      if (event.metaKey || event.ctrlKey || !window.navigation?.currentEntry) return;
+      // Lists only this site's entries. Without this API, the link just opens.
+      const previous = navigation.entries()[navigation.currentEntry.index - 1];
+      if (previous?.url && new URL(previous.url).pathname === "/") {
+        event.preventDefault();
+        history.back();
+      }
+    });
+
+    document.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat) return;
+      event.preventDefault();
+      byId("back").click();
+    });
+
+    function bytes(value) {
+      const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+      let unit = 0;
+      while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+      return `${value.toFixed(value >= 10 || !unit ? 0 : 1)} ${units[unit]}`;
+    }
+
+    // To the second, since a mid-window time is what tells the gaps apart.
+    function exact(ns) {
+      return `${new Date(ns / 1_000_000).toISOString().slice(0, 19).replace("T", " ")}Z`;
+    }
+
+    // One row per month, newest first, each day filled by its share of recorded time.
+    function calendar(firstDate, daily) {
+      const months = new Map();
+      const first = Date.parse(`${firstDate}T00:00:00Z`);
+      daily.forEach((pct, index) => {
+        const date = new Date(first + index * 86_400_000).toISOString().slice(0, 10);
+        const month = date.slice(0, 7);
+        if (!months.has(month)) {
+          months.set(month, Array.from({ length: Number(date.slice(8)) - 1 }, () => '<div class="day outside"></div>'));
+        }
+        const label = `${date} UTC: ${pct}% recorded`;
+        months.get(month).push(`<div class="day${pct ? "" : " empty"}" role="img" aria-label="${label}" title="${label}" style="--fill:${pct}%"><span>${date.slice(8)}</span></div>`);
+      });
+      return `<div class="months">${[...months].reverse().map(([month, days]) =>
+        `<div class="month"><span class="month-label">${month}</span>${days.join("")}</div>`).join("")}</div>`;
+    }
+
+    function renderColo(history, nowNs) {
+      const choices = [["", history.main_streams.join(" + ")],
+        ...history.streams.map(stream => [stream.name, stream.name])
+          .filter(([name]) => history.main_streams.length > 1 || name !== history.main_streams[0])];
+      const complete = history.daily.filter(pct => pct >= 99).length;
+      const some = history.daily.filter(pct => pct > 0).length;
+      return `<section data-colo="${esc(history.colo)}">
+        <h2>Recorded in ${esc(history.colo)}</h2>
+        <p class="muted">${utc(history.first_ns)} to ${utc(history.last_ns)} (${duration(nowNs - history.last_ns)} ago).
+          Data on ${some} of ${history.daily.length} days, ${complete} of them at least 99% recorded.</p>
+        ${choices.length > 1 ? `<div class="controls" role="group" aria-label="Stream">${choices.map(([name, label]) =>
+          `<button type="button" data-stream="${esc(name)}" aria-pressed="${name === ""}">${esc(label)}</button>`).join("")}</div>` : ""}
+        <div class="calendar">${calendar(history.first_date, history.daily)}</div>
+        <h2>Streams</h2>
+        <div class="table-wrap"><table><thead><tr><th>Stream</th><th>First data</th><th>Last data</th><th>Coverage since first</th><th>Segments</th><th>Size</th></tr></thead>
+        <tbody>${history.streams.map(stream => `<tr><td>${esc(stream.name)}</td><td>${utc(stream.first_ns)}</td><td>${utc(stream.last_ns)}</td>
+          <td>${(stream.covered_ns / (nowNs - stream.first_ns) * 100).toFixed(1)}%</td><td>${stream.file_count.toLocaleString("en")}</td><td>${bytes(stream.data_size_bytes)}</td></tr>`).join("")}</tbody></table></div>
+        <h2>Times with no recorded file</h2>
+        <p class="muted">${history.gaps.length ? `${history.gap_count.toLocaleString("en")} of a minute or longer in ${esc(history.main_streams.join(" + "))}${history.gap_count > history.gaps.length ? `; the newest ${history.gaps.length} are listed` : ""}.
+          Recorders write one file per 15 minutes, and none when nothing arrives. So missing whole windows can mean a quiet or closed market,
+          while a gap that begins or ends mid-window means the recorder stopped or restarted, or a file was damaged.`
+          : `None of a minute or longer in ${esc(history.main_streams.join(" + "))}.`}
+          A feed that dropped out within a window is not shown.</p>
+        ${history.gaps.length ? `<div class="table-wrap" style="max-height: 420px; overflow-y: auto"><table><thead><tr><th>From</th><th>To</th><th>Length</th><th>What is missing</th></tr></thead>
+        <tbody>${history.gaps.map(gap => `<tr><td>${exact(gap.start_ns)}</td><td>${gap.end_ns === null ? '<span class="pill none">no data since</span>' : exact(gap.end_ns)}</td>
+          <td>${duration((gap.end_ns ?? nowNs) - gap.start_ns)}</td><td>${gap.kind === "windows" ? '<span class="muted">Whole windows</span>'
+            : `<span class="pill partial">Recorder ${gap.kind} mid-window</span>`}</td></tr>`).join("")}</tbody></table></div>` : ""}
+      </section>`;
+    }
+
+    fetch(`/api/instruments?id=${encodeURIComponent(id)}`).then(async response => {
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      byId("message").hidden = true;
+      byId("colos").innerHTML = data.colos.map(history => renderColo(history, data.generated_at_ns)).join("");
+      byId("colos").addEventListener("click", event => {
+        const button = event.target.closest("[data-stream]");
+        if (!button) return;
+        const section = button.closest("section");
+        const history = data.colos.find(item => item.colo === section.dataset.colo);
+        const stream = history.streams.find(item => item.name === button.dataset.stream);
+        for (const other of section.querySelectorAll("[data-stream]")) other.setAttribute("aria-pressed", String(other === button));
+        section.querySelector(".calendar").innerHTML = calendar(history.first_date, (stream || history).daily);
+      });
+    }).catch(error => {
+      byId("message").classList.add("error");
+      byId("message").textContent = error.message;
+    });
+  </script>
+  <script src="/theme-toggle.js?v=1"></script>
+</body>
+</html>

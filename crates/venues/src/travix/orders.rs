@@ -87,8 +87,12 @@ pub(crate) struct TravixOrders {
     /// `expected_position`.
     settled_orders: HashMap<String, TrackedOrder>,
     settled_order_queue: VecDeque<String>,
-    /// Trade IDs already processed (including pre-existing trades at startup).
-    seen_trade_ids: HashSet<String>,
+    /// [`UserTradeRecord::dedupe_key`] of every trade already processed
+    /// (including pre-existing trades at startup).
+    seen_trades: HashSet<String>,
+    /// Trades on an unknown order that a submit still awaiting its reply may
+    /// explain, with the submits outstanding when each was first read.
+    unowned_trades: HashMap<String, Vec<InternalOrderId>>,
 }
 
 impl TravixOrders {
@@ -101,7 +105,7 @@ impl TravixOrders {
         margin_type: u8,
         session_tag: u64,
         starting_position: f64,
-        preexisting_trade_ids: impl IntoIterator<Item = String>,
+        preexisting_trades: impl IntoIterator<Item = String>,
     ) -> Self {
         Self {
             instrument,
@@ -118,7 +122,8 @@ impl TravixOrders {
             by_client_id: HashMap::new(),
             settled_orders: HashMap::new(),
             settled_order_queue: VecDeque::new(),
-            seen_trade_ids: preexisting_trade_ids.into_iter().collect(),
+            seen_trades: preexisting_trades.into_iter().collect(),
+            unowned_trades: HashMap::new(),
         }
     }
 
@@ -235,6 +240,10 @@ impl TravixOrders {
         } else {
             order.client_order_id.clone()
         };
+        // The private stream can name the order before this reply does.
+        if order.venue_order_id.as_ref().is_some_and(|old| *old != venue_id) {
+            return Err(ExecutionError::new("conflicting Travix order identity"));
+        }
         order.venue_order_id = Some(venue_id.clone());
         self.by_venue_id
             .insert(venue_id.clone(), internal_order_id.clone());
@@ -250,22 +259,29 @@ impl TravixOrders {
             .collect()
     }
 
+    /// `Err` if the venue has already reported the refused order, so only a
+    /// fresh read can say what happened to it.
     pub(crate) fn on_submit_reject(
         &mut self,
         internal_order_id: &InternalOrderId,
         reason: RejectReason,
         now: Timestamp,
-    ) -> Vec<VenueEvent> {
-        if let Some(order) = self.active.get_mut(internal_order_id) {
-            order.core.state = crate::recovery::OrderState::Rejected;
+    ) -> Result<Vec<VenueEvent>, String> {
+        let Some(order) = self.active.get_mut(internal_order_id) else {
+            // The private stream already ended this order.
+            return Ok(Vec::new());
+        };
+        if order.venue_order_id.is_some() {
+            return Err(format!("Travix refused a submit it had reported ({reason})"));
         }
+        order.core.state = crate::recovery::OrderState::Rejected;
         self.remove_order(internal_order_id);
-        vec![VenueEvent::local(OrderEvent::Rejected {
+        Ok(vec![VenueEvent::local(OrderEvent::Rejected {
             timestamp: now,
             internal_order_id: internal_order_id.clone(),
             reason,
             transaction_hash: None,
-        })]
+        })])
     }
 
     pub(crate) fn prepare_cancel(
@@ -294,9 +310,12 @@ impl TravixOrders {
         reason: RejectReason,
         now: Timestamp,
     ) -> Vec<VenueEvent> {
-        if let Some(order) = self.active.get_mut(internal_order_id) {
-            order.core.cancel_pending = false;
-        }
+        // The private stream can end the order before this reply. That report
+        // answers the cancel, now or once the last fill is read.
+        let Some(order) = self.active.get_mut(internal_order_id).filter(|o| o.core.active()) else {
+            return Vec::new();
+        };
+        order.core.cancel_pending = false;
         vec![VenueEvent::local(OrderEvent::CancelRejected {
             timestamp: now,
             internal_order_id: internal_order_id.clone(),
@@ -427,27 +446,34 @@ impl TravixOrders {
                 t.pair_name.is_empty() || t.pair_name.eq_ignore_ascii_case(&self.venue_symbol)
             })
             .collect();
-        sorted.sort_by_key(|t| (t.created_at_ms().unwrap_or(0), t.trade_id_str()));
+        sorted.sort_by_key(|t| (t.created_at_ms().unwrap_or(0), t.order_id_str(), t.trade_id_str()));
 
         sorted
     }
 
     /// Process fills from `GET /api/v1/order/trades`. Any fill for an order
-    /// this strategy did not place is fatal.
+    /// this strategy did not place is fatal, as is a trade with no usable ID.
+    /// A trade that an unanswered submit may explain waits for that answer.
+    /// On an error, `events` still holds the fills already counted.
     pub(crate) fn apply_trades(
         &mut self,
         trades: &[UserTradeRecord],
         now: Timestamp,
-    ) -> Result<Vec<VenueEvent>, ExecutionError> {
+        events: &mut Vec<VenueEvent>,
+    ) -> Result<(), ExecutionError> {
         let sorted = self.sorted_trades(trades);
-        let mut events = Vec::new();
         for trade in sorted {
-            let trade_id = trade.trade_id_str();
-            if trade_id.is_empty() || self.seen_trade_ids.contains(&trade_id) {
+            let key = trade.dedupe_key().map_err(ExecutionError::new)?;
+            if self.seen_trades.contains(&key) {
                 continue;
             }
             let venue_order_id = trade.order_id_str();
-            self.bind(&venue_order_id, trade.client_order_id.as_deref())?;
+            if self.bind(&venue_order_id, trade.client_order_id.as_deref())?.is_none()
+                && self.may_be_unanswered(&key)
+            {
+                continue;
+            }
+            self.unowned_trades.remove(&key);
             let active_internal = self.by_venue_id.get(&venue_order_id).cloned();
             let quantity = parse_quantity(&trade.quantity)?;
             // Active and recently closed orders use the same cumulative fill
@@ -458,7 +484,8 @@ impl TravixOrders {
             }
             .ok_or_else(|| {
                 ExecutionError::new(format!(
-                    "Travix fill {trade_id} belongs to unknown order {venue_order_id}"
+                    "Travix fill {} belongs to unknown order {venue_order_id}",
+                    trade.trade_id_str()
                 ))
             })?;
             let internal_id = order.core.id.clone();
@@ -466,7 +493,7 @@ impl TravixOrders {
             let fill = Fill {
                 order: internal_id.clone(),
                 venue: venue_order_id.into(),
-                trade: trade_id,
+                trade: key,
                 quantity: size(quantity, self.units.quantity_step.value())?,
             };
             order
@@ -488,7 +515,31 @@ impl TravixOrders {
                 self.remove_order(&internal_id);
             }
         }
-        Ok(events)
+        Ok(())
+    }
+
+    /// Whether a submit that was unanswered when trade `key` was first read
+    /// still is. A later submit cannot have caused the trade.
+    fn may_be_unanswered(&mut self, key: &str) -> bool {
+        let unanswered = |order: &TrackedOrder| order.venue_order_id.is_none();
+        let active = &self.active;
+        let candidates = self.unowned_trades.entry(key.to_owned()).or_insert_with(|| {
+            let orders = active.values().filter(|order| unanswered(order));
+            orders.map(|order| order.core.id.clone()).collect()
+        });
+        candidates
+            .iter()
+            .any(|id| active.get(id).is_some_and(unanswered))
+    }
+
+    /// Recovery reads every trade again and resolves each submit itself.
+    pub(crate) fn forget_unowned_trades(&mut self) {
+        self.unowned_trades.clear();
+    }
+
+    /// Whether a trade is waiting for its submit to be answered.
+    pub(crate) fn holds_trades(&self) -> bool {
+        !self.unowned_trades.is_empty()
     }
 
     fn publish_trade(
@@ -497,7 +548,7 @@ impl TravixOrders {
         now: Timestamp,
         left_book: bool,
     ) -> Result<VenueEvent, ExecutionError> {
-        let trade_id = trade.trade_id_str();
+        let key = trade.dedupe_key().map_err(ExecutionError::new)?;
         let venue = trade.order_id_str();
         let price: f64 = trade
             .price
@@ -514,7 +565,7 @@ impl TravixOrders {
             .or_else(|| self.settled_orders.get(&venue))
             .ok_or_else(|| ExecutionError::new("missing Travix fill owner"))?;
         let internal_id = order.core.id.clone();
-        self.seen_trade_ids.insert(trade_id.clone());
+        self.seen_trades.insert(key);
         let side = order.core.side;
         self.expected_position += match side {
             Side::Buy => quantity,
@@ -531,7 +582,7 @@ impl TravixOrders {
         Ok(stamp.event(OrderEvent::Filled {
             timestamp: stamp.timestamp(),
             internal_order_id: internal_id,
-            fill_id: trade_id,
+            fill_id: trade.trade_id_str(),
             liquidity,
             side,
             price,

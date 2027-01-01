@@ -861,6 +861,18 @@ fn balance_mismatch_on_recovery_is_fatal() {
     );
 }
 
+/// The HTTP client returns only with the response, so `send_done_ts` stays
+/// empty; the response still times the answer.
+#[test]
+fn a_rest_send_leaves_send_done_ts_empty() {
+    let fake = FakeCoinbase::start();
+    let mut venue = fake.connect().unwrap();
+    venue
+        .submit(submit_req("timed", Side::Buy, 0.025, 100.0, true))
+        .unwrap();
+    crate::worker::assert_sent_and_answered(&mut venue, "timed", crate::worker::WriteTime::Unmeasured);
+}
+
 #[test]
 fn every_request_is_timed_sent_or_not() {
     let fake = FakeCoinbase::start();
@@ -870,7 +882,7 @@ fn every_request_is_timed_sent_or_not() {
     venue
         .submit(submit_req("t-local", Side::Buy, 0.0251234, 100.0, true))
         .unwrap();
-    // 2. Sent & accepted submit (has send_start_ts <= send_done_ts).
+    // 2. Sent & accepted submit (has send_start_ts, no send_done_ts).
     venue
         .submit(submit_req("t-sent", Side::Buy, 0.025, 100.0, true))
         .unwrap();
@@ -904,8 +916,9 @@ fn every_request_is_timed_sent_or_not() {
         .expect("t-sent accepted");
     venue.cancel(cancel_req("t-sent", Some(venue_id))).unwrap();
 
-    crate::worker::assert_timings_unordered(
+    crate::worker::assert_send_timings_unordered(
         &mut venue,
+        crate::worker::WriteTime::Unmeasured,
         [
             ("t-local", false),
             ("t-sent", true),

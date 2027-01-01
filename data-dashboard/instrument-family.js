@@ -18,11 +18,17 @@ function instrumentFamily(rawId, exchange) {
   } else {
     // These venues can quote in AUSD. On any other, NVDAUSD is NVDA in USD.
     // An old product link names no venue, and AUSD was the quote in those.
-    const quote = !exchange || ["CRYSTAL", "KURU", "KURU1", "KURU2", "PERPL"].includes(exchange)
-      ? /(?:AUSD|USDT|USDC|USD)P?$/ : /(?:USDT|USDC|USD)P?$/;
+    const quote = !exchange || ["CRYSTAL", "DRAKE", "KURU", "KURU1", "KURU2", "PERPL"].includes(exchange)
+      ? /(?:AUSD|USDT|USDC|USD)P?$/
+      : exchange === "UPBIT" ? /(?:KRW|USDT)$/ : /(?:USDT|USDC|USDG|USD)P?$/;
     base = market.replace(quote, "").replace(/[-/]$/, "");
   }
   return ({ WETH: "ETH", CBBTC: "BTC", WBTC: "BTC", XAUT0: "XAUT" })[base] || base;
 }
 
-if (typeof module !== "undefined") module.exports = { instrumentFamily };
+// A link saved before a venue rename names it by its old name.
+function currentExchange(name) {
+  return ({ KURU: "KURU1", DATABENTO: "DB" })[name] || name;
+}
+
+if (typeof module !== "undefined") module.exports = { currentExchange, instrumentFamily };

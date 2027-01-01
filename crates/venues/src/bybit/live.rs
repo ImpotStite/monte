@@ -363,13 +363,10 @@ impl Session {
                         .rest
                         .cancel_all(self.category, &self.orders.units().symbol)
                         .await;
-                    let send_done = now_timestamp_ns();
-                    self.untimed.sent(
-                        &self.output,
-                        &remote_ids,
-                        send_start,
-                        result.is_ok().then_some(send_done),
-                    );
+                    // The HTTP client returns only with the response, so
+                    // nothing measures when the request was written.
+                    self.untimed
+                        .sent(&self.output, &remote_ids, send_start, None);
                     if let Err(error) = result {
                         self.orders.clear_cancel_requested(&remote_ids);
                         let reject_ts = now_timestamp_ns();

@@ -1,0 +1,89 @@
+.ds-button {
+  --button-height: var(--control-height-md);
+  --button-pad: 0 20px;
+  --button-bg: var(--color-surface-raised);
+  --button-fg: var(--color-text);
+  --button-hover: color-mix(in oklab, var(--color-surface-raised), var(--color-text) 8%);
+  --button-border: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: var(--button-height);
+  padding: var(--button-pad);
+  border: 1px solid var(--button-border);
+  border-radius: var(--radius-pill);
+  background: var(--button-bg);
+  color: var(--button-fg);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  transition: transform var(--duration-press) var(--ease-press), opacity var(--duration-fast);
+  -webkit-tap-highlight-color: transparent;
+}
+/* Hover is instant and only for real pointers; press gives a little. */
+@media (hover: hover) and (pointer: fine) {
+  .ds-button:hover:not(:disabled) { background: var(--button-hover); }
+}
+.ds-button:active:not(:disabled) { transform: scale(var(--press-scale)); }
+.ds-button:disabled { opacity: var(--opacity-disabled); }
+/* Unavailable but still focusable, so its tip can say why: dimmed the same way. */
+.ds-button[aria-disabled="true"] { opacity: var(--opacity-disabled); cursor: not-allowed; }
+/* Busy is not unavailable: it keeps full strength while it works. */
+.ds-button--busy:disabled { opacity: 1; cursor: progress; }
+
+/* A ring with one quarter drawn, turning: in place of a button's icon. */
+.ds-spinner {
+  display: inline-block;
+  flex: none;
+  box-sizing: border-box;
+  border: 2px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: ds-spin 0.8s linear infinite;
+}
+@keyframes ds-spin { to { transform: rotate(1turn); } }
+/* Still turning, slowly: without motion there would be no sign of work. */
+@media (prefers-reduced-motion: reduce) { .ds-spinner { animation-duration: 2.4s; } }
+
+.ds-button--primary {
+  --button-bg: var(--color-primary-bg);
+  --button-fg: var(--color-primary-text);
+  --button-hover: var(--color-primary-hover);
+  --button-border: transparent;
+}
+.ds-button--ghost {
+  --button-bg: transparent;
+  --button-border: transparent;
+  --button-fg: var(--color-text-muted);
+  --button-hover: var(--color-surface-hover);
+}
+@media (hover: hover) { .ds-button--ghost:hover:not(:disabled) { color: var(--color-text); } }
+.ds-button--danger {
+  --button-bg: var(--color-critical-fill);
+  --button-fg: var(--color-on-critical);
+  --button-hover: var(--color-critical-fill-hover);
+  --button-border: transparent;
+}
+.ds-button--sm { --button-height: var(--control-height-sm); --button-pad: 0 15px; font-size: var(--text-md); }
+.ds-button--lg { --button-height: var(--control-height-lg); --button-pad: 0 26px; font-size: var(--text-lg); }
+
+.ds-button--icon { --button-pad: 0; width: var(--button-height); }
+.ds-button--icon.ds-button--ghost { --button-fg: var(--color-text-muted); }
+
+/* ---- Chevron to arrow: a 2px step forward and a stem drawn in ---- */
+.ds-icon__stem { stroke-dasharray: 1; stroke-dashoffset: 1; opacity: 0; }
+.ds-button--morph .ds-icon__head,
+.ds-button--morph .ds-icon__stem {
+  transition: transform 190ms var(--ease-out), stroke-dashoffset 190ms var(--ease-out), opacity var(--duration-fast) var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .ds-button--morph:hover:not(:disabled) .ds-icon__stem { stroke-dashoffset: 0; opacity: 1; }
+  .ds-button--morph:hover:not(:disabled) [data-icon="chevronUp"] .ds-icon__head { transform: translateY(-2px); }
+  .ds-button--morph:hover:not(:disabled) [data-icon="chevronDown"] .ds-icon__head { transform: translateY(2px); }
+  .ds-button--morph:hover:not(:disabled) [data-icon="chevronLeft"] .ds-icon__head { transform: translateX(-2px); }
+  .ds-button--morph:hover:not(:disabled) [data-icon="chevronRight"] .ds-icon__head { transform: translateX(2px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ds-button--morph .ds-icon__head, .ds-button--morph .ds-icon__stem { transition: opacity var(--duration-fast); }
+}

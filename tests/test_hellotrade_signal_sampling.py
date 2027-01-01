@@ -31,8 +31,8 @@ def _configured_binary(env_var: str, default_rel: str) -> Path:
     return REPO / default_rel
 
 
-def hellotrade_recorder_binary() -> Path:
-    return _configured_binary('MONTE_HELLOTRADE_RECORDER_BINARY', 'target/debug/hellotrade_recorder')
+def recorder_binary() -> Path:
+    return _configured_binary('MONTE_RECORDER_BINARY', 'target/debug/recorder')
 
 
 def signal_sampling_binary() -> Path:
@@ -40,12 +40,12 @@ def signal_sampling_binary() -> Path:
 
 
 def build_binaries():
-    if os.environ.get('MONTE_HELLOTRADE_RECORDER_BINARY') and os.environ.get('MONTE_SIGNAL_SAMPLING_BINARY'):
-        hellotrade_recorder_binary()
+    if os.environ.get('MONTE_RECORDER_BINARY') and os.environ.get('MONTE_SIGNAL_SAMPLING_BINARY'):
+        recorder_binary()
         signal_sampling_binary()
         return
     subprocess.run(['cargo', 'build', '-q', '-p', 'monte-market-data-recorder',
-                    '--bin', 'hellotrade_recorder', '-p', 'monte-signal-sampling',
+                    '--bin', 'recorder', '-p', 'monte-signal-sampling',
                     '--bin', 'signal_sampling'],
                    cwd=REPO, check=True)
 
@@ -127,7 +127,7 @@ class HelloTradeSamplingTests(unittest.TestCase):
             env.update(HELLOTRADE_INPUT_JSONL=str(FIXTURE.resolve()),MARKET_DATA_ROOT=str(root/'data'),
                        AVRO_CODEC='null',SEGMENT_SECONDS='900',MARKET_DATA_SEGMENT_SPOOL='none',
                        MARKET_DATA_RECORDED_INSTRUMENTS=recorded_instruments(root))
-            subprocess.run([str(hellotrade_recorder_binary())],cwd=root,env=env,check=True,capture_output=True,text=True)
+            subprocess.run([str(recorder_binary()), 'hellotrade'],cwd=root,env=env,check=True,capture_output=True,text=True)
             rows=sample_recorded_data(root/'data',root)
         self.assertGreaterEqual(len(rows),200)
         self.assertTrue(any(float(r['trade_signed_quantity'])>0 for r in rows))
@@ -172,7 +172,7 @@ class HelloTradeSamplingTests(unittest.TestCase):
                 MARKET_DATA_RECORDED_INSTRUMENTS=recorded_instruments(root),
             )
             writer = subprocess.run(
-                [str(hellotrade_recorder_binary())],
+                [str(recorder_binary()), 'hellotrade'],
                 cwd=root, env=env, check=True, capture_output=True, text=True,
             )
             self.assertIn('trade cancellation', writer.stderr)
@@ -200,7 +200,7 @@ class HelloTradeSamplingTests(unittest.TestCase):
             env.update(HELLOTRADE_INPUT_JSONL=str(FIXTURE.resolve()), MARKET_DATA_ROOT=str(root / 'data'),
                        AVRO_CODEC='null', SEGMENT_SECONDS='900', MARKET_DATA_SEGMENT_SPOOL='none',
                        MARKET_DATA_RECORDED_INSTRUMENTS=recorded_instruments(root))
-            subprocess.run([str(hellotrade_recorder_binary())], cwd=root, env=env,
+            subprocess.run([str(recorder_binary()), 'hellotrade'], cwd=root, env=env,
                            check=True, capture_output=True, text=True)
             for raw, instrument in MARKETS:
                 segment = sorted((root / 'data/hellotrade/events' / raw).rglob('*.avro'))[0]

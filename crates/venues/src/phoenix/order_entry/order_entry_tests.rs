@@ -1310,8 +1310,11 @@ fn every_request_is_timed() {
     };
     assert!(timing("off-grid").send_start_ts.is_none());
     assert!(timing("off-grid").receipt_poll_start_ts.is_none());
+    assert!(timing("off-grid").worker_receive_ts.is_none());
     assert!(timing("sent").send_start_ts.is_some());
-    assert!(timing("sent").send_done_ts.is_some());
+    // `sendTransaction` returns only with the node's reply.
+    assert!(timing("sent").send_done_ts.is_none());
+    assert!(timing("sent").worker_receive_ts.unwrap() <= timing("sent").send_start_ts.unwrap());
 }
 
 #[test]
@@ -2158,6 +2161,18 @@ fn fee_overrides_apply_only_to_the_configured_liquidity() {
     }
 }
 
+/// `sendTransaction` returns only with the node's reply, so `send_done_ts`
+/// stays empty; the stream's row still times the answer.
+#[test]
+fn an_rpc_send_leaves_send_done_ts_empty() {
+    let server = FakePhoenix::start(Exchange::default());
+    let (mut venue, _) = server.connect();
+    venue
+        .submit(submit("timed", Side::Buy, 150.0, 1.0, true))
+        .unwrap();
+    crate::worker::assert_sent_and_answered(&mut venue, "timed", crate::worker::WriteTime::Unmeasured);
+}
+
 #[test]
 fn action_timing_records_only_the_first_signature_poll() {
     let server = FakePhoenix::start(Exchange {
@@ -2184,8 +2199,8 @@ fn action_timing_records_only_the_first_signature_poll() {
     assert_eq!(timings[0].internal_order_id.as_str(), "timed");
     let timing = timings[0].timing;
     let poll = timing.receipt_poll_start_ts.unwrap();
-    assert!(timing.send_start_ts.unwrap() <= timing.send_done_ts.unwrap());
-    assert!(timing.send_done_ts.unwrap() <= poll && poll <= first);
+    assert_eq!(timing.send_done_ts, None);
+    assert!(timing.send_start_ts.unwrap() <= poll && poll <= first);
 }
 
 #[test]

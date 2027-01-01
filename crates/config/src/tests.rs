@@ -2232,9 +2232,11 @@ fn parses_extended_venue() {
     assert_eq!(venue.market_name.as_deref(), Some("BTC-USD"));
     assert_eq!(venue.network, None);
     assert_eq!(venue.api_key_env, None);
+    assert_eq!(venue.max_requests_per_minute, None);
 
     let spot_venue = r#"    "instrument": "EXTENDED.BTCUSDC",
     "market_name": "BTCSPOT-USD",
+    "max_requests_per_minute": 500,
     "tick_size": 1.0,
     "target_base_quantity": 0.1,
     "network": "testnet",
@@ -2245,6 +2247,7 @@ fn parses_extended_venue() {
     assert_eq!(config.venues[0].target_base_quantity(), Some(0.1));
     let venue = config.venues[0].as_extended().unwrap();
     assert_eq!(venue.market_name.as_deref(), Some("BTCSPOT-USD"));
+    assert_eq!(venue.max_requests_per_minute, Some(500));
     assert_eq!(venue.network, Some(ExtendedNetworkConfig::Testnet));
     assert_eq!(venue.api_key_env.as_deref(), Some("MY_EXTENDED_KEY"));
 }
@@ -2266,6 +2269,11 @@ fn extended_venue_validates_fields() {
             "EXTENDED.BTCUSDCP",
             format!("{EXTENDED_VENUE},\n    \"leverage\": 0"),
             "venue.leverage: must be at least 1",
+        ),
+        (
+            "EXTENDED.BTCUSDCP",
+            format!("{EXTENDED_VENUE},\n    \"max_requests_per_minute\": 99"),
+            "venue.max_requests_per_minute: must be at least 100",
         ),
         (
             "EXTENDED.BTCUSDC",

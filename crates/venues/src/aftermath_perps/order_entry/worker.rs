@@ -693,14 +693,16 @@ async fn process_chunk<T: Transport, S: Signer>(
     let send_start = now_timestamp_ns();
     lease.mark_sent();
     let result = executor.submit(&tx, &[signature]).await;
-    let send_done = now_timestamp_ns();
+    let reply_ts = now_timestamp_ns();
     let batch_ids: Vec<InternalOrderId> = batch.legs.iter().map(leg_order_id).collect();
-    untimed.sent(output, batch_ids.iter(), send_start, Some(send_done));
+    // The gRPC call returns only with the execution result, so nothing measures
+    // when the request was written.
+    untimed.sent(output, batch_ids.iter(), send_start, None);
 
     match result {
         Ok(execution) => {
             lease.settle(execution.gas.net_cost());
-            let stamp = Stamp::from_ms(execution.timestamp_ms, send_done);
+            let stamp = Stamp::from_ms(execution.timestamp_ms, reply_ts);
             match adapter.executed(&batch, &execution, stamp.timestamp()) {
                 Ok(events) => output.emit_all(events.into_iter().map(|ev| stamp.event(ev))),
                 Err(err) => output.stop(ExecutionError::new(format!(
@@ -710,19 +712,19 @@ async fn process_chunk<T: Transport, S: Signer>(
         }
         Err(SubmitError::Failed { failure, execution }) => {
             lease.settle(execution.gas.net_cost());
-            let stamp = Stamp::from_ms(execution.timestamp_ms, send_done);
+            let stamp = Stamp::from_ms(execution.timestamp_ms, reply_ts);
             let digest = (!execution.digest.is_empty()).then_some(execution.digest.as_str());
             let events = adapter.failed(&batch, &failure, digest, stamp.timestamp());
             output.emit_all(events.into_iter().map(|ev| stamp.event(ev)));
         }
         Err(SubmitError::Disabled) => {
             lease.release();
-            let events = adapter.not_sent(&batch, "SubmitPolicy::Disabled", send_done);
+            let events = adapter.not_sent(&batch, "SubmitPolicy::Disabled", reply_ts);
             output.emit_all(events);
         }
         Err(SubmitError::Rejected(status)) => {
             lease.release();
-            let events = adapter.not_sent(&batch, &format!("node rejected tx: {status}"), send_done);
+            let events = adapter.not_sent(&batch, &format!("node rejected tx: {status}"), reply_ts);
             output.emit_all(events);
         }
         Err(
@@ -731,7 +733,7 @@ async fn process_chunk<T: Transport, S: Signer>(
             | SubmitError::GasLimit(_)),
         ) => {
             lease.release();
-            let events = adapter.not_sent(&batch, &err.to_string(), send_done);
+            let events = adapter.not_sent(&batch, &err.to_string(), reply_ts);
             output.emit_all(events);
         }
         Err(SubmitError::Ambiguous { digest, cause }) => {
@@ -819,7 +821,7 @@ mod tests {
         canceled_order, posted_order,
     };
     use crate::aftermath_perps::order_entry::ids::order_id;
-    use crate::worker::wait_for_timings;
+    use crate::worker::{WriteTime, assert_sent_and_answered, wait_for_send_timings};
     use monte_core::{ActorId, InstrumentId, Side, VenueOrderId};
     use monte_execution::{CancelOrderRequest, ExecutionVenue, SubmitOrderRequest};
     use crate::sui::exec::rpc_proto::{
@@ -1017,7 +1019,7 @@ mod tests {
                 ..
             }]
         ));
-        assert_eq!(wait_for_timings(&mut venue, 1), vec![("o1".into(), false)]);
+        assert_eq!(wait_for_send_timings(&mut venue, 1, WriteTime::Unmeasured), vec![("o1".into(), false)]);
         assert_eq!(*calls.lock().unwrap(), 0);
     }
 
@@ -1096,10 +1098,43 @@ mod tests {
             }] if internal_order_id.as_str() == "o1"
         ));
 
-        let timings = wait_for_timings(&mut venue, 3);
+        let timings = wait_for_send_timings(&mut venue, 3, WriteTime::Unmeasured);
         assert_eq!(timings.len(), 3);
         assert!(timings.contains(&("bad-tick".into(), false)));
         assert!(timings.contains(&("o1".into(), true)));
+    }
+
+    /// The gRPC call returns only with the execution result, so `send_done_ts`
+    /// stays empty; the result still times the answer, and stamps an event
+    /// the chain gave no time for.
+    #[test]
+    fn an_execute_leaves_send_done_ts_empty() {
+        let transport = FakeTransport::new();
+        let posted = proto_event(
+            Deployment::mainnet().event_type("PostedOrder"),
+            posted_order(
+                fixtures::market().clearing_house.id.into_inner(),
+                7,
+                order_id(Side::Buy, 1_350_000_000, 42),
+                Some(100),
+                10_000_000_000,
+            ),
+        );
+        let mut executed = ExecuteTransactionResponse::default();
+        executed.transaction = Some(executed_tx("tx-submit", vec![posted]));
+        transport.push_execute(Ok(executed));
+        let mut settings = AftermathPerpsWorkerSettings::default();
+        settings.submit_policy = SubmitPolicy::Enabled;
+        let mut venue = spawn_aftermath_perps_worker(
+            test_adapter(),
+            transport,
+            Ed25519Signer::from_secret_key([0x22; 32]),
+            test_context(),
+            settings,
+        )
+        .unwrap();
+        venue.submit(submit_req("o1", 1.35, 10.0)).unwrap();
+        assert_sent_and_answered(&mut venue, "o1", WriteTime::Unmeasured);
     }
 
     #[test]
@@ -1360,7 +1395,7 @@ mod tests {
         venue.replace(bad_replace).unwrap();
         let evs = wait_events(&mut venue, 2);
         assert_eq!(evs.len(), 2);
-        let timings = wait_for_timings(&mut venue, 1);
+        let timings = wait_for_send_timings(&mut venue, 1, WriteTime::Unmeasured);
         assert_eq!(timings, vec![("child-1".into(), false)]);
         // Ensure no second bogus timing was emitted for parent-1.
         std::thread::sleep(Duration::from_millis(20));

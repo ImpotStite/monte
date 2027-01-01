@@ -187,6 +187,37 @@ class XgboostFittingTests(unittest.TestCase):
         for sig in (from_str, from_bytes, from_path, from_path_str):
             self.assertEqual(sig.id, from_dict.id)
 
+    def test_rejects_binary_models_with_export_advice(self) -> None:
+        # UBJSON, the binary format `save_raw()` writes by default since XGBoost 2.1.
+        ubjson = b"{L\x00\x00\x00\x00\x00\x00\x00\x07learner{\xea\xff"
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "model.ubj"
+            path.write_bytes(ubjson)
+            for model in (ubjson, path, str(path)):
+                with self.subTest(model=type(model).__name__):
+                    with self.assertRaisesRegex(ValueError, r"not JSON.*save_model\('model.json'\)"):
+                        xgboost_to_signal(model, [])
+
+    def test_checks_the_xgboost_version(self) -> None:
+        features = [Constant(1.0), Constant(2.0), Constant(3.0)]
+        payload = _sample_xgb_json()
+        for version, message in (
+            ([1, 5, 2], "XGBoost 1.5 exports are not supported"),
+            (None, "no valid 'version'"),
+        ):
+            with self.subTest(version=version):
+                with self.assertRaisesRegex(ValueError, message):
+                    xgboost_to_signal({**payload, "version": version}, features)
+
+        with self.assertWarnsRegex(UserWarning, "XGBoost 99.0 is newer than"):
+            xgboost_to_signal({**payload, "version": [99, 0, 0]}, features)
+
+    def test_rejects_dart_without_dropout_weights(self) -> None:
+        payload = _sample_xgb_json(booster_name="dart")
+        del payload["learner"]["gradient_booster"]["weight_drop"]
+        with self.assertRaisesRegex(ValueError, "missing 'weight_drop'"):
+            xgboost_to_signal(payload, [Constant(1.0), Constant(2.0), Constant(3.0)])
+
     def test_logistic_exp_logitraw_and_dart_objectives(self) -> None:
         features = {"f_a": Constant(1.0), "f_unused": Constant(2.0), "f_c": Constant(3.0)}
 
@@ -206,12 +237,12 @@ class XgboostFittingTests(unittest.TestCase):
         self.assertEqual(logistic_margin.link, "identity")
         self.assertAlmostEqual(logistic_margin.base_margin, math.log(0.25 / 0.75))
 
-        logitraw = xgboost_to_signal(
-            _sample_xgb_json(objective="binary:logitraw", base_score=[0.25]),
-            features,
-        )
-        self.assertEqual(logitraw.link, "identity")
-        self.assertAlmostEqual(logitraw.base_margin, math.log(0.25 / 0.75))
+        for base_score in (0.25, -1.5):
+            model = _sample_xgb_json(objective="binary:logitraw", base_score=[base_score])
+            for output_margin in (False, True):
+                logitraw = xgboost_to_signal(model, features, output_margin=output_margin)
+                self.assertEqual(logitraw.link, "identity")
+                self.assertEqual(logitraw.base_margin, base_score)
 
         gamma = xgboost_to_signal(
             _sample_xgb_json(objective="reg:gamma", base_score=2.0),

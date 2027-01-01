@@ -1,5 +1,5 @@
-use crate::background_avro_writer::BackgroundAvroWriter;
-use crate::config_refresh::{recv_refresh, spawn_config_watcher};
+use crate::background_avro_writer::{BackgroundAvroWriter, WriterQueue};
+use crate::config_refresh::{ConfigRefresh, recv_refresh, spawn_config_watcher};
 use crate::level_events::{ArchivedTradeSide, Level, LevelChange, LevelPayload, TradeExtra};
 use crate::lighter_merger::LighterBookMerger;
 use crate::live_publish::{
@@ -8,13 +8,14 @@ use crate::live_publish::{
 use crate::recorded_instruments::{RECORDED_INSTRUMENTS_ENV, load_recorded};
 use crate::recorder_output;
 use crate::recorder_common::{
-    AvroCodecChoice, ShutdownSignal, WsStr, env_var_any, initial_lookback_env,
+    AvroCodecChoice, WsStr, env_var_any, initial_lookback_env,
     market_data_root_env, now_timestamp_ns, optional_long_value, parse_decimal_f64,
     parse_segment_duration_env, raw_field, raw_str, rest_client, run_seconds_env,
     timestamp_ms_to_ns, timestamp_us_to_ns,
 };
 use crate::recorder_websocket::{
-    DEFAULT_SILENCE_LIMIT, connect_websocket, drain_ready_frames, skip_interval,
+    Connection, DEFAULT_SILENCE_LIMIT, Handled, RateLimited, Session, bail_lost,
+    connect_websocket, drain_ready_frames, record_connections, skip_interval,
 };
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
 use monte_core::Side;
@@ -31,18 +32,17 @@ use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
 };
-use tokio::time::{Duration, Instant, interval, sleep_until};
-#[cfg(test)]
-use tokio_tungstenite::tungstenite::Error as WsError;
-use tokio_tungstenite::tungstenite::Message;
+use tokio::time::{Duration, Instant, Interval, interval, sleep_until};
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 /// The venue as error messages name it.
 const VENUE: &str = "Lighter";
 const LIGHTER_DATA_DIR_NAME: &str = "lighter";
 const DEFAULT_WS_URL: &str = "wss://mainnet.zklighter.elliot.ai/stream?readonly=true";
-/// The public limit is 200 client messages per minute. Sending at 120 per
-/// minute leaves room for other requests from the same address.
-const WS_REQUEST_INTERVAL: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 500 });
+/// Lighter allows 200 client messages per rolling minute from one address, not
+/// counting websocket ping frames. Sending 150 leaves room for other clients on
+/// the address.
+const WS_REQUEST_INTERVAL: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 400 });
 /// Consecutive book sequence gaps on one market before exiting with an error
 /// rather than resubscribing forever.
 const MAX_CONSECUTIVE_GAPS: u32 = 3;
@@ -122,6 +122,8 @@ impl App {
                         last_nonce: None,
                         consecutive_gaps: 0,
                         min_trade_timestamp_ns: config.min_trade_timestamp_ns(recording_start_ns),
+                        last_trade_id: None,
+                        resume_after_trade_id: None,
                         book_merger: LighterBookMerger::new(),
                     },
                 ))
@@ -150,35 +152,57 @@ impl App {
     }
 
     async fn run_loop(&mut self) -> Result<()> {
-        let mut shutdown = ShutdownSignal::new()?;
-        let (mut ws, receive_clock) = connect_websocket(&self.ws_url)
-            .await
-            .with_context(|| format!("failed to connect {}", self.ws_url))?;
-        let mut outbound = self.initial_requests();
+        // Editing the recorded instruments file adds its new markets.
+        let refresh = spawn_config_watcher(&[RECORDED_INSTRUMENTS_ENV], Config::from_env)?;
+        // One timer paces every connection's requests: Lighter limits them
+        // per address, so a reconnect must not start a new allowance. `Delay`
+        // keeps a late request from being followed early by the next.
+        let mut request_tick = interval(WS_REQUEST_INTERVAL);
+        request_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let steps = (Self::connect, Self::record, Self::forget_books);
+        record_connections(self.run_seconds, self, (refresh, request_tick), steps).await
+    }
 
-        let stop_at = self.run_seconds.map(|duration| Instant::now() + duration);
+    /// Connect only: `record` sends the subscriptions, paced.
+    async fn connect(&mut self) -> Result<Connection> {
+        match connect_websocket(&self.ws_url).await {
+            // Wait out the rate-limit window here: a restart would forget
+            // `last_trade_id`, and with it the trades to recover.
+            Err(WsError::Http(response)) if response.status().as_u16() == 429 => {
+                Err(anyhow::Error::new(RateLimited(format!(
+                    "Lighter refused {}: too many requests (HTTP 429)",
+                    self.ws_url
+                ))))
+            }
+            result => result.with_context(|| format!("failed to connect {}", self.ws_url)),
+        }
+    }
+
+    /// Record from a connection until it is lost or the recorder stops.
+    async fn record(
+        &mut self,
+        (mut ws, receive_clock): Connection,
+        (config_refresh, request_tick): &mut (ConfigRefresh<Config>, Interval),
+        (shutdown, stop_at, health): Session<'_>,
+    ) -> Result<()> {
+        let mut outbound = self.initial_requests();
         let mut heartbeat = skip_interval(Duration::from_secs(20));
         let mut rotate_tick = interval(Duration::from_secs(1));
         rotate_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut request_tick = interval(WS_REQUEST_INTERVAL);
-        request_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_message = Instant::now();
-        // Editing the recorded instruments file adds its new markets.
-        let mut config_refresh =
-            spawn_config_watcher(&[RECORDED_INSTRUMENTS_ENV], Config::from_env)?;
         loop {
             tokio::select! {
                 _ = rotate_tick.tick() => {
                     if last_message.elapsed() > DEFAULT_SILENCE_LIMIT {
-                        bail!("Lighter websocket silent for {}s", DEFAULT_SILENCE_LIMIT.as_secs());
+                        bail_lost!("Lighter websocket silent for {}s", DEFAULT_SILENCE_LIMIT.as_secs());
                     }
                     self.close_expired_writers(now_timestamp_ns()?)?;
                 }
-                refresh = recv_refresh(&mut config_refresh) => {
+                refresh = recv_refresh(config_refresh) => {
                     if let Some(new_config) = refresh {
                         self.refresh_config(new_config, &mut outbound)?;
                     } else {
-                        config_refresh = None;
+                        *config_refresh = None;
                     }
                 }
                 _ = shutdown.recv() => break,
@@ -209,7 +233,7 @@ impl App {
                         &receive_clock,
                         message,
                         "Lighter",
-                        |text, received_timestamp_ns| self.handle_text(text, received_timestamp_ns),
+                        |text, ts| self.handle_text(text, ts).map(|handled| health.note(handled)),
                     )
                     .await?;
                 }
@@ -223,6 +247,41 @@ impl App {
         Ok(())
     }
 
+    /// Forget the lost connection's books: an empty `Snapshot`, published at
+    /// once, for each market that had one, until the new connection seeds it.
+    fn forget_books(&mut self) -> Result<Vec<WriterQueue>> {
+        self.resubscribe.clear();
+        let now_ns = now_timestamp_ns()?;
+        for (&market_index, market) in &mut self.markets_by_index {
+            market.consecutive_gaps = 0;
+            market.resume_after_trade_id = market.last_trade_id;
+            market.book_merger.reset();
+            if market.last_nonce.take().is_none() {
+                continue;
+            }
+            market.append_event(LighterEvent {
+                timestamp_ns: now_ns,
+                received_timestamp_ns: now_ns,
+                market_type: market.config.market_type,
+                symbol: market.config.symbol.clone(),
+                market_index,
+                source_sequence: None,
+                offset: None,
+                begin_nonce: None,
+                payload: LighterPayload::Snapshot {
+                    bids: Vec::new(),
+                    asks: Vec::new(),
+                },
+            })?;
+        }
+        self.flush_live()?;
+        Ok(self
+            .markets_by_index
+            .values()
+            .map(|market| market.writer.rotation_queue())
+            .collect())
+    }
+
     fn initial_requests(&self) -> VecDeque<OutboundRequest> {
         let mut outbound = VecDeque::new();
         if let Some(auth_token) = &self.ws_auth_token {
@@ -233,9 +292,7 @@ impl App {
         }
         let mut market_indexes = self.markets_by_index.keys().copied().collect::<Vec<_>>();
         market_indexes.sort_unstable();
-        for market_index in market_indexes {
-            Self::queue_market_subscriptions(&mut outbound, market_index);
-        }
+        Self::queue_subscriptions(&mut outbound, &market_indexes);
         outbound
     }
 
@@ -271,9 +328,10 @@ impl App {
             .filter(|market| !self.markets_by_index.contains_key(&market.market_index))
             .cloned()
             .collect::<Vec<_>>();
+        let added: Vec<i64> = new_markets.iter().map(|market| market.market_index).collect();
+        Self::queue_subscriptions(outbound, &added);
         for market in new_markets {
             self.add_market(&new_config, market.clone())?;
-            Self::queue_market_subscriptions(outbound, market.market_index);
             eprintln!(
                 "hot-added Lighter market {} index {}",
                 market.symbol, market.market_index
@@ -282,9 +340,18 @@ impl App {
         Ok(())
     }
 
-    fn queue_market_subscriptions(outbound: &mut VecDeque<OutboundRequest>, market_index: i64) {
-        for channel in ["order_book", "ticker", "trade"] {
-            outbound.push_back(Self::subscription_request(channel, market_index));
+    /// Every market's book and trades before any `ticker`: requests are paced,
+    /// a market has no valid book until its own is sent, and the few recent
+    /// trades a subscribe brings cover a gap only if it is sent soon. `ticker`
+    /// only refreshes the top of a book already seeded.
+    fn queue_subscriptions(outbound: &mut VecDeque<OutboundRequest>, market_indexes: &[i64]) {
+        for &market_index in market_indexes {
+            for channel in ["order_book", "trade"] {
+                outbound.push_back(Self::subscription_request(channel, market_index));
+            }
+        }
+        for &market_index in market_indexes {
+            outbound.push_back(Self::subscription_request("ticker", market_index));
         }
     }
 
@@ -321,6 +388,8 @@ impl App {
                 last_nonce: None,
                 consecutive_gaps: 0,
                 min_trade_timestamp_ns: config.min_trade_timestamp_ns(recording_start_ns),
+                last_trade_id: None,
+                resume_after_trade_id: None,
                 book_merger: LighterBookMerger::new(),
             },
         );
@@ -344,7 +413,7 @@ impl App {
         recorder_output::close(self.markets_by_index.values_mut().map(|m| &mut m.writer))
     }
 
-    fn handle_text(&mut self, text: &str, received_timestamp_ns: i64) -> Result<()> {
+    fn handle_text(&mut self, text: &str, received_timestamp_ns: i64) -> Result<Handled> {
         // Fast path: Lighter mainnet frames lead with `{"channel":"<kind>:<idx>",...}`.
         // Routing by prefix avoids scanning the entire JSON payload twice; frames
         // with whitespace, reordered keys, or control frames (e.g. `unsubscribed/`,
@@ -374,10 +443,10 @@ impl App {
             bail!("Lighter websocket error: {text}");
         }
         if message_type.is_some_and(|kind| kind.starts_with("unsubscribed/")) {
-            return Ok(());
+            return Ok(Handled::Control);
         }
         let Some(channel) = route.channel.and_then(raw_str) else {
-            return Ok(());
+            return Ok(Handled::Control);
         };
         if channel.starts_with("order_book:") {
             if is_order_book_snapshot(message_type) || message_type == Some("update/order_book") {
@@ -385,7 +454,7 @@ impl App {
                     .context("failed to decode Lighter order_book message")?;
                 self.apply_order_book(message, received_timestamp_ns)
             } else {
-                Ok(())
+                Ok(Handled::Control)
             }
         } else if channel.starts_with("ticker:") {
             if is_ticker_message(message_type) {
@@ -393,14 +462,14 @@ impl App {
                     .context("failed to decode Lighter ticker message")?;
                 self.apply_ticker(message, received_timestamp_ns)
             } else {
-                Ok(())
+                Ok(Handled::Control)
             }
         } else if channel.starts_with("trade:") {
             let message: WsTradeMessage =
                 serde_json::from_str(text).context("failed to decode Lighter trade message")?;
             self.apply_trades(message, received_timestamp_ns)
         } else {
-            Ok(())
+            Ok(Handled::Control)
         }
     }
 
@@ -408,10 +477,10 @@ impl App {
         &mut self,
         message: WsOrderBookMessage<'_>,
         received_timestamp_ns: i64,
-    ) -> Result<()> {
+    ) -> Result<Handled> {
         let market_index = parse_channel_market_index(&message.channel, "order_book")?;
         let Some(market) = self.markets_by_index.get_mut(&market_index) else {
-            return Ok(());
+            return Ok(Handled::Control);
         };
         let timestamp_ns = message
             .order_book
@@ -448,7 +517,7 @@ impl App {
             LighterPayload::Snapshot { bids, asks }
         } else if message_type == Some("update/order_book") {
             match check_order_book_nonce(market.last_nonce, begin_nonce, source_sequence) {
-                None | Some(NonceCheck::Stale) => return Ok(()),
+                None | Some(NonceCheck::Stale) => return Ok(Handled::MarketData),
                 Some(NonceCheck::Gap {
                     expected_begin_nonce,
                     got_begin_nonce,
@@ -490,7 +559,7 @@ impl App {
                     if !self.resubscribe.contains(&market_index) {
                         self.resubscribe.push(market_index);
                     }
-                    return Ok(());
+                    return Ok(Handled::MarketData);
                 }
                 Some(NonceCheck::Apply) => {
                     market.consecutive_gaps = 0;
@@ -500,13 +569,13 @@ impl App {
                     let nonce = source_sequence.expect("NonceCheck::Apply requires nonce");
                     let changes = market.book_merger.apply_book_delta(nonce, &raw_changes);
                     if changes.is_empty() {
-                        return Ok(());
+                        return Ok(Handled::MarketData);
                     }
                     LighterPayload::L2Update { changes }
                 }
             }
         } else {
-            return Ok(());
+            return Ok(Handled::Control);
         };
 
         market.append_event(LighterEvent {
@@ -519,23 +588,24 @@ impl App {
             offset,
             begin_nonce,
             payload,
-        })
+        })?;
+        Ok(Handled::MarketData)
     }
 
     fn apply_ticker(
         &mut self,
         message: WsTickerMessage<'_>,
         received_timestamp_ns: i64,
-    ) -> Result<()> {
+    ) -> Result<Handled> {
         if !is_ticker_message(message.message_type.as_deref()) {
-            return Ok(());
+            return Ok(Handled::Control);
         }
         let market_index = parse_channel_market_index(&message.channel, "ticker")?;
         let Some(market) = self.markets_by_index.get_mut(&market_index) else {
-            return Ok(());
+            return Ok(Handled::Control);
         };
         let Some(nonce) = message.nonce else {
-            return Ok(());
+            return Ok(Handled::Control);
         };
         let timestamp_ns = message
             .ticker
@@ -570,7 +640,7 @@ impl App {
             .transpose()?;
         let changes = market.book_merger.apply_bbo(nonce, best_bid, best_ask);
         if changes.is_empty() {
-            return Ok(());
+            return Ok(Handled::MarketData);
         }
         market.append_event(LighterEvent {
             timestamp_ns,
@@ -582,20 +652,27 @@ impl App {
             offset: None,
             begin_nonce: None,
             payload: LighterPayload::L2Update { changes },
-        })
+        })?;
+        Ok(Handled::MarketData)
     }
 
     fn apply_trades(
         &mut self,
         message: WsTradeMessage<'_>,
         received_timestamp_ns: i64,
-    ) -> Result<()> {
+    ) -> Result<Handled> {
         let market_index = parse_channel_market_index(&message.channel, "trade")?;
         let Some(market) = self.markets_by_index.get_mut(&market_index) else {
-            return Ok(());
+            return Ok(Handled::Control);
         };
+        let mut handled = Handled::Control;
         let mut first = true;
         for trade in message.trades.into_iter().chain(message.liquidation_trades) {
+            handled = Handled::MarketData;
+            market.last_trade_id = market.last_trade_id.max(Some(trade.trade_id));
+            if Some(trade.trade_id) <= market.resume_after_trade_id {
+                continue;
+            }
             let timestamp_ns = trade
                 .transaction_time
                 .map(|value| timestamp_us_to_ns(VENUE, value))
@@ -637,7 +714,7 @@ impl App {
                 },
             })?;
         }
-        Ok(())
+        Ok(handled)
     }
 }
 
@@ -651,6 +728,12 @@ struct MarketRuntime {
     consecutive_gaps: u32,
     /// Older trades, sent on subscribing, are from before this market was recorded.
     min_trade_timestamp_ns: i64,
+    /// Highest trade ID received. Lighter's IDs increase from message to message.
+    last_trade_id: Option<i64>,
+    /// `last_trade_id` when the last connection was lost. Subscribing brings
+    /// the latest trades again: those up to this one are already recorded,
+    /// and later ones were missed while disconnected.
+    resume_after_trade_id: Option<i64>,
     /// Merges per-nonce `ticker` BBO updates with 50 ms batched `order_book` deltas.
     book_merger: LighterBookMerger,
 }

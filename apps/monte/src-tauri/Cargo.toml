@@ -1,0 +1,38 @@
+[package]
+name = "monte-desktop"
+version = "0.2.0"
+description = "monte as a desktop app: the console, its own SSH tunnel and a local proxy"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+publish = false
+
+# Its own workspace: the desktop shell is built on its own and never joins the
+# crates workspace at the repository root.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# macos-private-api: the drawer's window is transparent, its shapes drawn by its page.
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
+tauri-plugin-notification = "2"
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zstd = "0.13"
+
+# Hides the small windows' traffic-light buttons, and measures and places
+# the drawer in screen points in one step (no Tauri API for either).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSButton", "NSControl", "NSResponder", "NSScreen", "NSView", "NSWindow"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+# Cargo strips release builds by default, and with this toolchain on current
+# macOS the stripped proc-macro libraries fail to load ("mis-aligned LINKEDIT").
+strip = false

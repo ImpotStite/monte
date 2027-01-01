@@ -1,4 +1,5 @@
 use super::*;
+use super::kuru_live::KuruLiveSafetyVenue;
 use super::live::{between_messages, tests::quoting_strategy_runtime};
 use monte_execution::{ExecutionLimits, FundingPayment, GuardedExecutionVenue};
 use std::sync::{Arc, Mutex};
@@ -54,6 +55,8 @@ impl FakeVenue {
         state.events.extend(accepted);
     }
 }
+
+impl TestVenue for FakeVenue {}
 
 impl ExecutionVenue for FakeVenue {
     fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError> {
@@ -1135,4 +1138,154 @@ fn worker_venue_runs_shutdown_sweep_when_cancels_outlast_grace() {
         1,
         "fatal sweep must not run a second time on shutdown"
     );
+}
+
+/// A KURU2 client that accepts the first order at once and the others only
+/// once it is sent a cancel, as receipts that land during shutdown do. It
+/// numbers orders from 100.
+#[derive(Clone, Default)]
+struct LateReceipts(Arc<Mutex<LateReceiptsState>>);
+
+#[derive(Default)]
+struct LateReceiptsState {
+    submitted: usize,
+    unanswered: Vec<(InternalOrderId, usize)>,
+    canceled: usize,
+    events: Vec<KuruOrderEvent>,
+}
+
+impl LateReceiptsState {
+    fn accept(&mut self, id: InternalOrderId, index: usize) {
+        self.events.push(KuruOrderEvent::Accepted {
+            timestamp: now_timestamp_ns(),
+            internal_order_id: id,
+            venue_order_id: VenueOrderId::from((100 + index).to_string()),
+            transaction_hash: None,
+        });
+    }
+}
+
+impl KuruExecutionClient for LateReceipts {
+    fn submit_limit(&mut self, request: KuruLimitOrderRequest) -> Result<(), KuruClientError> {
+        let mut state = self.0.lock().unwrap();
+        let index = state.submitted;
+        state.submitted += 1;
+        if index == 0 {
+            state.accept(request.internal_order_id, index);
+        } else {
+            state.unanswered.push((request.internal_order_id, index));
+        }
+        Ok(())
+    }
+
+    fn submit_ioc(&mut self, _: KuruIocOrderRequest) -> Result<(), KuruClientError> {
+        unreachable!("a Quoter sends no IOC")
+    }
+
+    fn cancel_order(&mut self, request: KuruCancelOrderRequest) -> Result<(), KuruClientError> {
+        let mut state = self.0.lock().unwrap();
+        state.canceled += 1;
+        state.events.push(KuruOrderEvent::CancelAccepted {
+            timestamp: now_timestamp_ns(),
+            internal_order_id: request.internal_order_id,
+            transaction_hash: None,
+        });
+        for (id, index) in std::mem::take(&mut state.unanswered) {
+            state.accept(id, index);
+        }
+        Ok(())
+    }
+
+    fn poll_events(&mut self) -> Vec<KuruOrderEvent> {
+        std::mem::take(&mut self.0.lock().unwrap().events)
+    }
+}
+
+impl TestVenue for KuruLiveSafetyVenue<LateReceipts> {
+    fn begin_shutdown(&mut self) {
+        KuruLiveSafetyVenue::begin_shutdown(self);
+    }
+
+    fn rejected_fill(&self) -> Option<&ExecutionError> {
+        KuruLiveSafetyVenue::rejected_fill(self)
+    }
+}
+
+/// A held fill that does not fit its order stops the run, but KURU2 still
+/// takes cancels: the shutdown cancels every order there, one accepted while
+/// it runs too, and then names the fill. That holds for a strategy on one
+/// venue or two, and whether the fill caused the shutdown or turned up in it.
+#[test]
+fn a_rejected_held_fill_does_not_keep_the_shutdown_cancels_from_kuru2() {
+    for two_venues in [false, true] {
+        for (rejected_order, during_shutdown) in [("100", false), ("101", true)] {
+            let case = format!("two venues {two_venues}, during shutdown {during_shutdown}");
+            let instrument = if two_venues { KURU2 } else { "KURU2.XAUT0USDC" };
+            let client = LateReceipts::default();
+            let mut kuru2 = KuruLiveSafetyVenue::new(KuruExecutionVenue::new(
+                client.clone(),
+                monte_venues::kuru::KuruMarket::new(instrument, "0xmarket"),
+            ));
+            let fill = crate::Kuru2PassiveFill {
+                venue_order_id: VenueOrderId::from(rejected_order),
+                timestamp: now_timestamp_ns(),
+                fill_id: "kuru2:off-price".to_owned(),
+                side: monte_core::Side::Buy,
+                price: 1e9,
+                quantity: 0.0001,
+                fee_quote: 0.0,
+                transaction_hash: None,
+                left_book: false,
+            };
+            kuru2.hold_fills(vec![fill], now_timestamp_ns());
+            let slot = LiveVenueSlot::Test {
+                label: "kuru",
+                venue: Box::new(kuru2),
+            };
+            let crystal = FakeVenue::default();
+            let mut runtime = if two_venues {
+                let venues = vec![
+                    (InstrumentId::from(instrument), slot),
+                    (InstrumentId::from(CRYSTAL), crystal.slot("crystal")),
+                ];
+                quoting_strategy_runtime(
+                    two_venue_config_json(),
+                    MultiLiveVenue::new(venues).unwrap(),
+                    &[KURU2, CRYSTAL, "COINBASE.BTCUSD"],
+                )
+            } else {
+                quoting_strategy_runtime(
+                    crate::bot::tests::runtime_config_json(),
+                    MultiLiveVenue::new(vec![(InstrumentId::from(instrument), slot)]).unwrap(),
+                    &["OKX.XAUUSDTP", "BINANCE.XAUTUSDTP", instrument],
+                )
+            };
+            // Time for a second round, which the late acceptance needs.
+            runtime.shutdown_grace = std::time::Duration::from_secs(5);
+            crystal.accept_all();
+            let comms = strategy_control::StrategyComms::offline("Strategy:test");
+            let mut stats = ShadowLiveStats::default();
+
+            let stopped = between_messages(&mut runtime, &comms, &mut stats);
+            let outcome = if during_shutdown {
+                assert!(stopped.is_ok(), "{case}");
+                super::live::graceful_shutdown(&mut runtime, &mut stats, "signal")
+                    .map(|_| ())
+                    .unwrap_err()
+            } else {
+                stopped.map(|_| ()).unwrap_err()
+            }
+            .to_string();
+
+            let state = client.0.lock().unwrap();
+            assert_eq!(state.submitted, 2, "{case}");
+            assert_eq!(state.canceled, 2, "{case}: {outcome}");
+            assert_eq!(runtime.open_order_count(), 0, "{case}: {outcome}");
+            assert!(
+                outcome.contains("rejected_fills=[kuru(KURU2 rejected held fill kuru2:off-price"),
+                "{case}: {outcome}"
+            );
+            assert!(!outcome.contains("failed_venues"), "{case}: {outcome}");
+        }
+    }
 }

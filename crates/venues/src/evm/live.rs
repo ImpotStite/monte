@@ -20,11 +20,12 @@
 use super::gas_spent::GasSpent;
 use super::transport::SendWaker;
 use crate::worker::{
-    COMMAND_CAPACITY, CommandQueue, QueueError, SweepResult, VenueEvent, WorkerCommand,
-    WorkerOutput, WorkerVenue, now_timestamp_ns,
+    COMMAND_CAPACITY, CommandQueue, QueueError, SweepResult, UntimedRequests, VenueEvent,
+    WorkerCommand, WorkerOutput, WorkerVenue, now_timestamp_ns,
 };
-use monte_core::InternalOrderId;
+use monte_core::{InternalOrderId, Timestamp};
 use monte_execution::{ExecutionError, ExecutionVenue, TimedActionLifecycle};
+use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -63,6 +64,9 @@ pub trait PolledVenue: ExecutionVenue {
     fn try_poll(&mut self) -> Result<Vec<VenueEvent>, ExecutionError>;
     /// When each sent action's call started and returned.
     fn take_action_timings(&mut self) -> Vec<TimedActionLifecycle>;
+    /// When the receipt of each of our own transactions arrived, by
+    /// transaction hash, for those whose events were polled since the last call.
+    fn take_answer_times(&mut self) -> Vec<(String, Timestamp)>;
     /// The order was resting and has since left the book with nothing pending
     /// for it: a confirmed terminal state the strategy may not have seen yet.
     fn has_left_book(&self, id: &InternalOrderId) -> bool;
@@ -124,6 +128,7 @@ where
             venue,
             settings,
             output,
+            untimed: UntimedRequests::default(),
             poll_failures: 0,
             fatal_sweep: None,
         };
@@ -165,6 +170,7 @@ struct Worker<V> {
     venue: V,
     settings: LiveSettings,
     output: WorkerOutput,
+    untimed: UntimedRequests,
     poll_failures: u32,
     fatal_sweep: Option<SweepResult>,
 }
@@ -215,23 +221,34 @@ impl<V: PolledVenue> Worker<V> {
 
     fn report_timings(&mut self) {
         for timed in self.venue.take_action_timings() {
-            self.output.time(timed.internal_order_id, timed.timing);
+            self.untimed.timed(&self.output, timed);
         }
     }
 
     /// Time a request answered without a send, so the strategy writes its
     /// action record.
-    fn answered_locally(&self, command: &WorkerCommand) {
-        self.output.answered_locally(command);
+    fn answered_locally(&mut self, command: &WorkerCommand) {
+        for internal_order_id in command.internal_order_ids() {
+            self.untimed.not_sent(&self.output, internal_order_id);
+        }
     }
 
     fn handle(&mut self, command: WorkerCommand) {
+        self.handle_received(command, now_timestamp_ns());
+    }
+
+    /// Handle `command`, which the worker took from the strategy at `received`.
+    fn handle_received(&mut self, command: WorkerCommand, received: Timestamp) {
         if let WorkerCommand::CancelAll(cancels) = command {
             if !self.venue.supports_native_cancel_all() {
                 for cancel in cancels {
-                    self.handle(WorkerCommand::Cancel(cancel));
+                    self.handle_received(WorkerCommand::Cancel(cancel), received);
                 }
                 return;
+            }
+            for cancel in &cancels {
+                self.untimed
+                    .take_id(cancel.internal_order_id.clone(), received);
             }
             if self.output.is_stopped() {
                 for cancel in &cancels {
@@ -255,6 +272,9 @@ impl<V: PolledVenue> Worker<V> {
                 }
             }
             return;
+        }
+        for internal_order_id in command.internal_order_ids() {
+            self.untimed.take_id(internal_order_id.clone(), received);
         }
         if self.output.is_stopped() {
             self.answered_locally(&command);
@@ -299,12 +319,25 @@ impl<V: PolledVenue> Worker<V> {
         }
         let polled = self.venue.try_poll();
         self.report_timings();
+        let answered: HashMap<String, Timestamp> =
+            self.venue.take_answer_times().into_iter().collect();
         match polled {
             Ok(events) => {
                 if !self.venue.poll_waiting() {
                     self.poll_failures = 0;
                 }
-                self.output.emit_all(events);
+                // Our own transaction was answered when its receipt arrived,
+                // before polling read its block. Another user's, which filled
+                // our order, was first seen by this poll.
+                let polled_at = now_timestamp_ns();
+                self.output.emit_observed(events.into_iter().map(|event| {
+                    let observed = event
+                        .event
+                        .transaction_hash()
+                        .and_then(|hash| answered.get(hash).copied())
+                        .unwrap_or(polled_at);
+                    (event, observed)
+                }));
             }
             Err(failure) => {
                 self.poll_failures += 1;
@@ -336,6 +369,7 @@ mod tests {
         ChainTransport, LogTopics, MONAD_CHAIN_ID, RpcTransport, RpcTransportConfig,
     };
     use crate::mock_rpc::mock_rpc;
+    use monte_core::{ActionLifecycleTimestamps, Side};
     use monte_execution::{
         CancelOrderRequest, OrderEvent, RejectReason, ReplaceOrderRequest, SubmitOrderRequest,
     };
@@ -376,6 +410,9 @@ mod tests {
         }
         fn take_action_timings(&mut self) -> Vec<TimedActionLifecycle> {
             Vec::new()
+        }
+        fn take_answer_times(&mut self) -> Vec<(String, Timestamp)> {
+            self.transport.take_answer_times()
         }
         fn has_left_book(&self, _id: &InternalOrderId) -> bool {
             false
@@ -512,18 +549,29 @@ mod tests {
         waiting: bool,
     }
 
+    #[derive(Default)]
     struct ScriptedVenue {
         polls: VecDeque<ScriptedPoll>,
         polls_run: Arc<AtomicUsize>,
         behind: bool,
         waiting: bool,
+        timings: Vec<TimedActionLifecycle>,
     }
 
     impl ExecutionVenue for ScriptedVenue {
         fn submit(&mut self, _request: SubmitOrderRequest) -> Result<(), ExecutionError> {
             Ok(())
         }
-        fn cancel(&mut self, _request: CancelOrderRequest) -> Result<(), ExecutionError> {
+        fn cancel(&mut self, request: CancelOrderRequest) -> Result<(), ExecutionError> {
+            // Signing takes time, which the next cancel waits for.
+            thread::sleep(Duration::from_millis(1));
+            self.timings.push(TimedActionLifecycle::new(
+                request.internal_order_id,
+                ActionLifecycleTimestamps {
+                    send_start_ts: Some(now_timestamp_ns()),
+                    ..Default::default()
+                },
+            ));
             Ok(())
         }
         fn replace(&mut self, _request: ReplaceOrderRequest) -> Result<(), ExecutionError> {
@@ -550,6 +598,9 @@ mod tests {
             next.result
         }
         fn take_action_timings(&mut self) -> Vec<TimedActionLifecycle> {
+            std::mem::take(&mut self.timings)
+        }
+        fn take_answer_times(&mut self) -> Vec<(String, Timestamp)> {
             Vec::new()
         }
         fn has_left_book(&self, _id: &InternalOrderId) -> bool {
@@ -605,6 +656,7 @@ mod tests {
             polls_run: Arc::new(AtomicUsize::new(0)),
             behind: false,
             waiting: false,
+            timings: Vec::new(),
         };
         let mut worker = spawn_live_venue(
             "Test",
@@ -664,6 +716,7 @@ mod tests {
             polls_run: polls_run.clone(),
             behind: false,
             waiting: false,
+            timings: Vec::new(),
         };
         let mut worker = spawn_live_venue(
             "Test",
@@ -689,5 +742,43 @@ mod tests {
             worker.check_health().is_ok(),
             "completed catch-up poll should have reset the failure streak"
         );
+    }
+
+    /// A venue without a native cancel-all sends its cancels one at a time.
+    /// The worker took them all at once, so they share a `worker_receive_ts`.
+    #[test]
+    fn split_cancel_all_shares_one_worker_receive_ts() {
+        let mut worker = spawn_live_venue(
+            "Test",
+            "test-split-cancels",
+            ScriptedVenue::default(),
+            LiveSettings {
+                poll_interval: Duration::from_millis(5),
+                max_consecutive_poll_failures: 2,
+            },
+        )
+        .unwrap();
+        let cancels = ["a", "b", "c"].map(|id| CancelOrderRequest {
+            timestamp: 1,
+            internal_order_id: id.into(),
+            venue_order_id: None,
+            actor_id: "test".into(),
+            instrument: "TEST.MONUSDC".into(),
+            side: Side::Buy,
+        });
+        worker.cancel_all(cancels.into()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut timings = Vec::new();
+        while timings.len() < 3 {
+            timings.extend(worker.poll_action_lifecycle_timestamps());
+            assert!(Instant::now() < deadline, "cancels were not timed");
+            thread::sleep(Duration::from_millis(1));
+        }
+        let received = timings[0].timing.worker_receive_ts.expect("received");
+        for timed in &timings {
+            assert_eq!(timed.timing.worker_receive_ts, Some(received));
+            assert!(received <= timed.timing.send_start_ts.unwrap());
+        }
     }
 }

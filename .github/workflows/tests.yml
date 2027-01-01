@@ -192,37 +192,21 @@ jobs:
         with:
           path: ~/.venv-ci
           key: venv-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('requirements-ci.txt') }}
-      # The suite needs only the standard library; pandas un-skips the one
-      # regression test that builds a DataFrame, and pytest-xdist runs the
-      # unittest suite across all runner cores.
+      # A few tests need pandas and numpy (which pandas installs), and
+      # pytest-xdist runs the unittest suite across all runner cores.
       - name: Create Python test venv
         if: steps.venv-cache.outputs.cache-hit != 'true'
         run: |
           python -m venv ~/.venv-ci
           ~/.venv-ci/bin/python -m pip install --quiet -r requirements-ci.txt
-      # Signal replay and simulation tests invoke these binaries; pre-building
-      # them once and exporting their paths avoids every test spawning `cargo`
-      # and contending on Cargo's build-directory lock across pytest workers.
+      # A separate step, so only the build gets the sccache credentials.
       - name: Build binaries for Python tests
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-        run: |
-          cargo build --workspace --locked \
-            --bin signal_sampling \
-            --bin strategy_simulation \
-            --bin tardis_prefetch \
-            --bin candle_replay \
-            --bin hellotrade_recorder
+        run: scripts/test_python.sh --build-only
       - name: Python tests
-        run: ~/.venv-ci/bin/python -m pytest -n auto --dist worksteal tests
-        env:
-          PYTHONPATH: src
-          MONTE_SIGNAL_SAMPLING_BINARY: ${{ github.workspace }}/target/debug/signal_sampling
-          MONTE_STRATEGY_SIMULATION_BINARY: ${{ github.workspace }}/target/debug/strategy_simulation
-          MONTE_TARDIS_PREFETCH_BINARY: ${{ github.workspace }}/target/debug/tardis_prefetch
-          MONTE_CANDLE_REPLAY_BINARY: ${{ github.workspace }}/target/debug/candle_replay
-          MONTE_HELLOTRADE_RECORDER_BINARY: ${{ github.workspace }}/target/debug/hellotrade_recorder
+        run: PYTHON=~/.venv-ci/bin/python scripts/test_python.sh
 
   contracts:
     name: Contract Foundry & Halmos tests

@@ -142,11 +142,11 @@ impl Rest {
     }
 
     /// Submit one order (`POST /fapi/v1/order` or `/api/v3/order`), returning
-    /// `(send_start_ts, send_done_ts, RestCallResult)`.
+    /// `(send_start_ts, RestCallResult)`.
     pub(super) async fn place_order(
         &self,
         params: &[(&str, String)],
-    ) -> (u64, u64, RestCallResult) {
+    ) -> (u64, RestCallResult) {
         let path = match self.category {
             Category::Spot => "/api/v3/order",
             Category::Perp => "/fapi/v1/order",
@@ -159,7 +159,7 @@ impl Rest {
     pub(super) async fn cancel_order(
         &self,
         params: &[(&str, String)],
-    ) -> (u64, u64, RestCallResult) {
+    ) -> (u64, RestCallResult) {
         let path = match self.category {
             Category::Spot => "/api/v3/order",
             Category::Perp => "/fapi/v1/order",
@@ -172,13 +172,13 @@ impl Rest {
     pub(super) async fn modify_order(
         &self,
         params: &[(&str, String)],
-    ) -> (u64, u64, RestCallResult) {
+    ) -> (u64, RestCallResult) {
         self.timed_signed_call(reqwest::Method::PUT, "/fapi/v1/order", params)
             .await
     }
 
     /// Cancel all open orders on `self.symbol`, timed for `WorkerOutput::time`.
-    pub(super) async fn cancel_all_open_orders_timed(&self) -> (u64, u64, RestCallResult) {
+    pub(super) async fn cancel_all_open_orders_timed(&self) -> (u64, RestCallResult) {
         let path = match self.category {
             Category::Spot => "/api/v3/openOrders",
             Category::Perp => "/fapi/v1/allOpenOrders",
@@ -217,7 +217,7 @@ impl Rest {
 
     /// Cancel all open orders on `self.symbol` (startup / recovery / shutdown).
     pub(super) async fn cancel_all_open_orders(&self) -> Result<(), String> {
-        let (_, _, res) = self.cancel_all_open_orders_timed().await;
+        let (_, res) = self.cancel_all_open_orders_timed().await;
         match res {
             RestCallResult::Ok(_) => Ok(()),
             RestCallResult::ApiError { code: -2011, .. } => Ok(()),
@@ -444,14 +444,14 @@ impl Rest {
         }
     }
 
-    /// Sign first, then measure `send_start_ts` right before `.send()` and
-    /// `send_done_ts` right after the HTTP response arrives.
+    /// Sign first, then measure `send_start_ts` right before `.send()`. That
+    /// returns only with the response, so nothing measures `send_done_ts`.
     async fn timed_signed_call(
         &self,
         method: reqwest::Method,
         path: &str,
         params: &[(&str, String)],
-    ) -> (u64, u64, RestCallResult) {
+    ) -> (u64, RestCallResult) {
         let mut all_params = Vec::with_capacity(params.len() + 1);
         all_params.extend_from_slice(params);
         all_params.push(("recvWindow", DEFAULT_RECV_WINDOW_MS.to_string()));
@@ -465,10 +465,9 @@ impl Rest {
             .header("X-MBX-APIKEY", self.signer.api_key())
             .send()
             .await;
-        let send_done_ts = now_timestamp_ns();
 
         let result = parse_http_response(resp).await;
-        (send_start_ts, send_done_ts, result)
+        (send_start_ts, result)
     }
 
     async fn signed_call_raw(

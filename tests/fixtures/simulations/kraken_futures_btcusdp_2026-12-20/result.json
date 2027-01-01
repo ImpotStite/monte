@@ -6,6 +6,24 @@
       "book_cross_volume": 0.013000000000000005,
       "ending_mark_price": 46612.2962962963,
       "ending_position": 0.001,
+      "fills_by_category": {
+        "aggressive_gtc": {
+          "num_fills": 0,
+          "volume": 0.0
+        },
+        "aggressive_ioc": {
+          "num_fills": 0,
+          "volume": 0.0
+        },
+        "passive_canceling": {
+          "num_fills": 6,
+          "volume": 0.006
+        },
+        "passive_not_canceling": {
+          "num_fills": 12,
+          "volume": 0.011000000000000003
+        }
+      },
       "max_position": 0.001,
       "min_position": -0.004,
       "num_book_cross_fills": 13,

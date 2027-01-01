@@ -35,10 +35,11 @@ commit messages. Use these terms; do not introduce synonyms.
   `(dataset, schema)` subscription),
   that subscribes to a venue, writes segments, and publishes the live stream.
   **Recording** is what it does.
-  - In code: the `<venue>_recorder` binaries in `market_data_recorder`, run as
-    `monte-recorder-<venue>.service` units (`monte-recorder-<venue>-spot`
-    and `-perp` for those six) listed under `recorders` in the deployment
-    config.
+  - In code: the `recorder` program in `market_data_recorder`, which takes the
+    venue as its argument. The deployment config names each one
+    `<venue>_recorder`. They run as `monte-recorder-<venue>.service` units
+    (`monte-recorder-<venue>-spot` and `-perp` for those six) listed under
+    `recorders` in that config.
   - Replaces: listener, capture writer, capture service, market data writer,
     feed writer, `*_market_data_writer`, and, for Kuru,
     `kuru_historical_market_data_writer`
@@ -406,6 +407,13 @@ telemetry, and accepting control commands, but not trading.
     Crystal's cloid. A venue field named client order ID, such as KURU2's
     `bytes32 clientOrderId`, keeps the venue's name. `order_id` (`OrderId`) is
     any order in market data.
+- **Ack** (acknowledgment): the venue's reply that it accepted a request. Until a
+  new order's ack arrives, we do not know whether it is on the book, and it can
+  already have filled. An order is **pre-ack** during that wait.
+- **In flight**: sent, with no answer from the venue yet.
+- **Nonce**: a transaction nonce, or the same idea on an off-chain venue: a number
+  that goes up with each request a key signs. Some venues need no gaps, and others
+  only refuse a nonce that is not above the last.
 - **Resting**: an order on the book.
   - Replaces: the `Live` variant of `OrderStatus` and `ActorOrderStatus`.
 - **Iterations**: a position measured in orders: `abs(position) / quantity`. An
@@ -430,9 +438,10 @@ telemetry, and accepting control commands, but not trading.
   - Replaces: `ModifyOrderRequest`, `PendingModify`, `ModifyAccepted`, and
     `ModifyRejected`.
 - **Send times**: when the venue client starts sending a request, after
-  signing (`send_start_ts`), and when that send returns (`send_done_ts`): the
-  reply over REST or RPC, the write on a websocket. **Answer observed**: when
-  the venue client has the venue's answer (`answer_observed_ts`). See
+  signing (`send_start_ts`), and when it finishes writing the request
+  (`send_done_ts`). The second is empty where nothing measures it, as over REST
+  and RPC; in older files it holds the reply's time there. **Answer observed**:
+  when the venue client has the venue's answer (`answer_observed_ts`). See
   [Latency Timestamps](core-workflow/post-trade-analysis.md#latency-timestamps).
   - Replaces: `rpc_submit_start_ts`, `rpc_submit_done_ts`, and
     `receipt_observed_ts`, the CSV headers and JSONL fields in post-trade

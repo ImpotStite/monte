@@ -1,0 +1,159 @@
+/* The introduction: one quiet screen at a time over the page colour, the
+   picture printed in the way the wordmark is, the words under it. */
+
+.onboarding { grid-template-rows: auto minmax(0, 1fr) auto; }
+
+/* The corners: Skip and the steps on top, Back and the way on below. */
+.onboarding__top {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  height: 46px;
+  padding: 0 var(--space-5);
+}
+/* Clear of the window's own buttons. */
+.onboarding--desktop .onboarding__top { padding-left: 88px; }
+.onboarding__corner { display: flex; align-items: center; min-width: 1px; }
+.onboarding__top-slot { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); pointer-events: none; }
+.onboarding__bottom { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-5) var(--space-6) var(--space-6); }
+
+/* The step in the middle: the picture, the title, the card. */
+/* Centred both ways; a margin, not place-items, so a tall step still scrolls from its top. */
+.onboarding__main { display: grid; min-height: 0; overflow: auto; padding: var(--space-4) var(--space-6); }
+.onboarding__inner {
+  display: flex;
+  flex-direction: column;
+  width: min(440px, 100%);
+  min-width: 0;
+  margin: auto;
+}
+
+.onboarding__progress { display: flex; align-items: center; gap: var(--space-3); }
+.onboarding__cells { display: flex; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.onboarding__cell {
+  width: var(--space-6);
+  height: var(--space-1);
+  background: var(--color-surface-active);
+  transition: background var(--duration-base) var(--ease-out);
+}
+.onboarding__cell.is-done { background: var(--color-text-muted); }
+.onboarding__cell.is-current { background: var(--color-text); }
+
+.onboarding__step { display: flex; flex-direction: column; gap: var(--space-5); }
+
+.onboarding__heading, .onboarding__body { animation: onboarding-in var(--duration-slow) var(--ease-drawer) both; }
+.onboarding__body { animation-delay: 50ms; }
+@keyframes onboarding-in {
+  from { opacity: 0; transform: translateX(calc(var(--dir, 1) * var(--space-2))); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .onboarding__heading, .onboarding__body { animation: none; }
+}
+/* The picture's place: the same size on every step. */
+.onboarding__plate { flex: none; display: flex; align-items: center; justify-content: center; height: 160px; }
+.onboarding__scene {
+  display: block;
+  width: 448px;
+  max-width: 100%;
+  height: 160px;
+  color: var(--color-text);
+  object-fit: contain;
+}
+.onboarding__scene--ok { color: var(--color-ok); }
+.onboarding__scene--critical { color: var(--color-critical); }
+.onboarding__scene--warning { color: var(--color-warning); }
+
+.onboarding__heading { display: grid; gap: var(--space-1-5); margin: 0; text-align: center; }
+.onboarding__title { margin: 0; font-size: var(--text-xl); font-weight: var(--weight-semibold); letter-spacing: -0.015em; outline: none; }
+/* One line: every subtitle is written to fit the frame; a narrow window may still wrap it. */
+.onboarding__subtitle { margin: 0; color: var(--color-text-muted); font-size: var(--text-base); text-wrap: balance; }
+.onboarding__subtitle code { font-family: var(--font-mono); font-size: 0.92em; color: var(--color-text); }
+.onboarding__body { display: grid; align-content: start; gap: var(--space-4); padding-bottom: var(--space-1); color: var(--color-text-muted); font-size: var(--text-sm); line-height: 1.55; text-align: center; }
+.onboarding__body p { margin: 0; text-wrap: pretty; }
+.onboarding__body:empty { display: none; }
+.onboarding__body b { color: var(--color-text); font-weight: var(--weight-medium); }
+.onboarding__body code { font-family: var(--font-mono); font-size: 0.92em; color: var(--color-text); }
+.onboarding__muted { color: var(--color-text-muted); font-size: var(--text-sm); }
+
+/* The card each step after the welcome keeps its content in: sections with a line between. */
+.onboarding__card { border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); text-align: left; overflow: hidden; }
+.onboarding__card > * { margin: 0; padding: var(--space-4); }
+.onboarding__card > * + * { border-top: 1px solid var(--color-divider); }
+.onboarding__card > .onboarding__foot { padding-block: var(--space-3); }
+.onboarding__section { display: grid; gap: var(--space-3); }
+.onboarding__card > .onboarding__items { padding: 0; }
+.onboarding__items .ds-list-item { padding-block: var(--space-3); }
+.onboarding__items .ds-list-item__detail { white-space: normal; overflow-wrap: anywhere; color: var(--color-text-muted); }
+.onboarding__practice { display: grid; grid-template-columns: auto 1fr; gap: var(--space-3); align-items: center; font-size: var(--text-sm); }
+.onboarding__verdict { display: flex; align-items: center; gap: var(--space-3); }
+.onboarding__verdict-text { flex: 1; min-width: 0; }
+.onboarding__verdict-text b { color: var(--color-text); font-weight: var(--weight-medium); }
+
+
+.onboarding__keys { display: grid; margin: 0; }
+.onboarding__keys div { display: grid; grid-template-columns: min(31%, 132px) minmax(0, 1fr); gap: var(--space-4); align-items: center; padding: var(--space-1-5) 0; border-bottom: 1px solid var(--color-border); }
+.onboarding__keys div:last-child { border-bottom: 0; }
+.onboarding__card > .onboarding__keys { gap: 0; padding-block: var(--space-2); }
+.onboarding__keys div { border-bottom-color: var(--color-divider); }
+.onboarding__keys dt { display: flex; }
+.onboarding__keys dd { margin: 0; color: var(--color-text); }
+
+
+/* The wordmark, one object over every step: large on the welcome, then at the
+   top centre, then in the console's navigation. */
+.onboarding__logo {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  transform-origin: 0 0;
+  color: var(--color-text);
+  pointer-events: none;
+}
+.onboarding__logo svg { display: block; }
+.onboarding__logo.is-flying { transition: transform 450ms var(--ease-drawer); }
+.onboarding__logo.is-landing { transition: transform calc(var(--intro-exit) * 0.8) var(--ease-drawer) var(--duration-fast); }
+.onboarding__logo.is-folded .onboarding__logo-rest { opacity: 0; transition: opacity var(--duration-slow) var(--ease-out) var(--duration-move); }
+.onboarding__logo.is-fading { opacity: 0; transition: opacity var(--duration-slow) var(--ease-out); }
+.onboarding__hero { display: block; }
+/* Keep the modal intercepting clicks until its wordmark has landed. */
+.onboarding.is-leaving { animation: onboarding-clear var(--intro-exit) linear both; }
+@keyframes onboarding-clear {
+  0%, 42% { background-color: var(--color-bg); }
+  65%, 100% { background-color: transparent; }
+}
+.onboarding.is-leaving > :is(header, main, footer) {
+  opacity: 0;
+  transition: opacity var(--duration-base) var(--ease-out);
+}
+.onboarding.is-leaving > * { pointer-events: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .onboarding__cell { transition: none; }
+  .onboarding__logo.is-flying, .onboarding__logo.is-landing { transition: none; }
+}
+
+/* The backdrop: behind everything, untouchable, gone as monte opens. */
+.onboarding__backdrop {
+  position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none;
+}
+.onboarding__backdrop canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.onboarding > .onboarding__top, .onboarding > .onboarding__main, .onboarding > .onboarding__bottom { position: relative; z-index: 1; }
+
+@media (max-width: 520px) {
+  .onboarding__cell { width: var(--space-3); }
+  .onboarding__main { grid-template-columns: minmax(0, 1fr); padding: var(--space-3); }
+  .onboarding__practice { grid-template-columns: minmax(0, 1fr); }
+  .onboarding__bottom { padding: var(--space-3); }
+}
+@media (max-width: 390px) {
+  .onboarding__top-slot { width: 0 !important; }
+}
+@media (max-height: 740px) {
+  .onboarding__plate { height: clamp(56px, 13vh, 100px); }
+  .onboarding__scene { height: 100%; width: auto; aspect-ratio: 2.8; }
+  .onboarding__step { gap: var(--space-3); }
+  .onboarding__bottom { padding-block: var(--space-3); }
+}

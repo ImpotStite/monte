@@ -1,0 +1,57 @@
+.sim-jobs__row, .sim-jobs__line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.sim-jobs__row {
+  justify-content: space-between;
+  padding: var(--space-4) var(--space-6);
+  gap: var(--space-3);
+}
+.sim-jobs__row + .sim-jobs__row, .sim-jobs details { border-top: 1px solid var(--color-divider); }
+/* The moving light signals activity, independent of elapsed time or fills. */
+.sim-jobs__row[data-active] {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+  background: color-mix(in srgb, var(--color-accent-soft) 26%, transparent);
+}
+.sim-jobs__row[data-active]:last-child { border-radius: 0 0 var(--card-radius) var(--card-radius); }
+@media (prefers-reduced-motion: no-preference) {
+  .sim-jobs__row[data-active]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+      radial-gradient(ellipse 32% 105% at 50% 100%, var(--color-accent-soft), transparent),
+      linear-gradient(108deg, transparent 20%, var(--color-accent-soft) 50%, transparent 76%);
+    opacity: .65;
+    animation: sim-job-sweep 3.6s linear infinite;
+  }
+}
+@keyframes sim-job-sweep {
+  from { transform: translateX(-82%); }
+  to { transform: translateX(82%); }
+}
+.sim-jobs__copy { display: grid; flex: 1 1 16rem; min-width: 0; gap: var(--space-1); overflow-wrap: anywhere; }
+.sim-jobs__copy h2 { margin: 0; font-size: var(--text-lg); font-weight: var(--weight-semibold); }
+.sim-jobs__copy strong, .sim-launch strong { font-weight: var(--weight-medium); }
+.sim-jobs__copy p { color: var(--color-critical); margin: 0; }
+.sim-jobs__meta, .sim-jobs summary { color: var(--color-text-muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.sim-jobs summary { cursor: pointer; padding: var(--space-3) var(--space-6); }
+.sim-jobs__row:focus-visible, .sim-jobs summary:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset-inset); }
+.sim-jobs summary:hover { color: var(--color-text); }
+.sim-launch__plan {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+  overflow-wrap: anywhere;
+}
+.sim-launch__plan p { margin: 0; }
+.sim-launch__plan .sim__notes { font-size: var(--text-sm); }
+.sim-launch .ds-native-select { max-width: 100%; width: 100%; }

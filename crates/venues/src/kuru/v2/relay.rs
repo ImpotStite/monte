@@ -15,6 +15,7 @@ use super::relay_socket::{RelaySocket, socket_url};
 use crate::evm::EvmError;
 use crate::evm::eip712::personal_message_digest;
 use crate::evm::signer::EvmLocalSigner;
+use monte_core::Timestamp;
 use serde_json::{Value, json};
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -275,6 +276,9 @@ pub(crate) struct RelayClient {
     login: Login,
     session: Option<Session>,
     socket: SocketSlot,
+    /// When the last submission's write to the socket returned; `None` if it
+    /// was not written.
+    written_ts: Option<Timestamp>,
 }
 
 impl RelayClient {
@@ -297,11 +301,18 @@ impl RelayClient {
             login,
             session: None,
             socket: SocketSlot::default(),
+            written_ts: None,
         })
     }
 
     pub(crate) fn signer(&self) -> &EvmLocalSigner {
         &self.signer
+    }
+
+    /// When the last submission's write to the socket returned; `None` if it
+    /// was not written.
+    pub(super) fn written_ts(&self) -> Option<Timestamp> {
+        self.written_ts
     }
 
     /// Log in unless the current token has a while left.
@@ -409,6 +420,7 @@ impl RelayClient {
         authorization7702: Value,
         fees: crate::kuru::KuruRelayFees,
     ) -> Result<Submitted, RelayError> {
+        self.written_ts = None;
         let token = self.token()?;
         // The socket's JWT names the wallet, so unlike REST there is no
         // `wallet`, and Relay assigns the `requestId`.
@@ -424,8 +436,10 @@ impl RelayClient {
         if let Some(bid) = fees.fastlane_bid_wei {
             message["fastlaneBidWei"] = Value::String(bid.to_string());
         }
-        let reply = self.socket()?.request(&token, message)?;
-        submitted(&reply)
+        let mut written = None;
+        let reply = self.socket()?.request(&token, message, &mut written);
+        self.written_ts = written;
+        submitted(&reply?)
     }
 
     /// Between intents: renew the token if it is due, and keep the socket

@@ -157,6 +157,31 @@ impl OrderEvent {
         }
     }
 
+    /// The transaction the event happened in, on an on-chain venue.
+    pub fn transaction_hash(&self) -> Option<&str> {
+        match self {
+            Self::GroupFill { .. } | Self::FillReversed { .. } => None,
+            Self::Accepted {
+                transaction_hash, ..
+            }
+            | Self::Rejected {
+                transaction_hash, ..
+            }
+            | Self::CancelAccepted {
+                transaction_hash, ..
+            }
+            | Self::CancelRejected {
+                transaction_hash, ..
+            }
+            | Self::Filled {
+                transaction_hash, ..
+            }
+            | Self::Expired {
+                transaction_hash, ..
+            } => transaction_hash.as_deref(),
+        }
+    }
+
     pub fn set_timestamp(&mut self, timestamp: Timestamp) {
         match self {
             Self::GroupFill { timestamp: at, .. }

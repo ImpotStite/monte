@@ -1,7 +1,7 @@
 //! Scripted transports for venue tests.
 
 use super::{ChainReceipt, ChainTransport, Result, SendWaker, error};
-use monte_core::ActionLifecycleTimestamps;
+use monte_core::{ActionLifecycleTimestamps, Timestamp};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -15,6 +15,8 @@ pub(crate) struct Mock {
     pub(crate) fail_poll: bool,
     /// One per send, its call start time the send's position.
     pub(crate) timings: Vec<(String, ActionLifecycleTimestamps)>,
+    /// When the receipts of our own transactions arrived.
+    pub(crate) answer_times: Vec<(String, Timestamp)>,
     pub(crate) waker: Option<SendWaker>,
     /// What [`ChainTransport::head_block`] and
     /// [`ChainTransport::loaded_through`] report.
@@ -46,6 +48,9 @@ impl ChainTransport for Mock {
     fn send_timings(&mut self) -> Vec<(String, ActionLifecycleTimestamps)> {
         std::mem::take(&mut self.timings)
     }
+    fn take_answer_times(&mut self) -> Vec<(String, Timestamp)> {
+        std::mem::take(&mut self.answer_times)
+    }
     fn on_send_done(&mut self, waker: SendWaker) {
         self.waker = Some(waker);
     }
@@ -70,6 +75,9 @@ impl ChainTransport for Shared {
     }
     fn send_timings(&mut self) -> Vec<(String, ActionLifecycleTimestamps)> {
         self.0.lock().unwrap().send_timings()
+    }
+    fn take_answer_times(&mut self) -> Vec<(String, Timestamp)> {
+        self.0.lock().unwrap().take_answer_times()
     }
     fn on_send_done(&mut self, waker: SendWaker) {
         self.0.lock().unwrap().on_send_done(waker);

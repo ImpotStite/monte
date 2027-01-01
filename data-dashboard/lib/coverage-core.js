@@ -43,6 +43,9 @@ const MAX_DETAIL_ROWS = 50_000;
 // Markets listed for the filters; past this the list is left out.
 const MAX_OPTION_ROWS = 10_000;
 const LOADED_STATUSES = "('closed_local', 'upload_pending', 'uploading', 'uploaded', 'verified')";
+// Funding history is collected apart from the recorders, as one file per day,
+// so the dashboard leaves it out: it would look like a market still recording.
+const SHOWN_STREAM = "stream <> 'funding'";
 const TABLE_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/;
 
 function coverageHandler(req, res) {
@@ -336,21 +339,29 @@ async function loadCoverageFromBucket(config, startNs, endNs, fetchImpl, { excha
   return coverage;
 }
 
-// The segment time index starts with colo. Seek past each name instead of
-// scanning every recorded segment for DISTINCT, independent of the date range.
+// Every (colo, exchange, instrument, stream) ever recorded. Each step seeks
+// past the previous one in the index, so the cost grows with the number of
+// streams and not with the number of segments.
+function streamsSql(tableName) {
+  const key = "colo, exchange, instrument_id, stream";
+  return `RECURSIVE streams AS (
+      (SELECT ${key} FROM ${tableName} ORDER BY ${key} LIMIT 1)
+      UNION ALL
+      SELECT following.* FROM streams s
+      CROSS JOIN LATERAL (
+        SELECT ${key} FROM ${tableName} t
+        WHERE (t.colo, t.exchange, t.instrument_id, t.stream)
+            > (s.colo, s.exchange, s.instrument_id, s.stream)
+        ORDER BY ${key} LIMIT 1
+      ) following
+    )`;
+}
+
+// Every colo with a stream the dashboard shows, whatever the date range.
 async function sendColos(res, query, tableName) {
   const rows = await query(`
-    WITH RECURSIVE locations(colo) AS (
-      (SELECT colo FROM ${tableName} ORDER BY colo LIMIT 1)
-      UNION ALL
-      SELECT next_location.colo FROM locations
-      CROSS JOIN LATERAL (
-        SELECT colo FROM ${tableName}
-        WHERE colo > locations.colo
-        ORDER BY colo LIMIT 1
-      ) next_location
-    )
-    SELECT colo FROM locations ORDER BY colo`);
+    WITH ${streamsSql(tableName)}
+    SELECT DISTINCT colo FROM streams WHERE ${SHOWN_STREAM} ORDER BY colo`);
   const colos = rows.map(row => row.colo).filter(name => typeof name === "string" && COLO_NAME.test(name));
   sendJson(res, 200, { colos }, { "Cache-Control": "public, max-age=600, s-maxage=600" });
 }
@@ -377,6 +388,7 @@ async function loadCoverageFromDatabase({
        AND segment_start_ns < $1
        AND segment_end_ns > $2
        AND status IN ${LOADED_STATUSES}
+       AND ${SHOWN_STREAM}
        ${exchanges === null ? "" : "AND upper(exchange) = ANY($4::text[])"}`;
   const params = [String(endNs), String(startNs), colo, ...(exchanges === null ? [] : [exchanges])];
   // Every market in the range, whatever the exchange filter, for the
@@ -385,6 +397,7 @@ async function loadCoverageFromDatabase({
     const rows = await query(
       `SELECT DISTINCT exchange, venue_symbol FROM ${tableName}
        WHERE colo = $3 AND segment_start_ns < $1 AND segment_end_ns > $2 AND status IN ${LOADED_STATUSES}
+         AND ${SHOWN_STREAM}
        ORDER BY exchange, venue_symbol
        LIMIT ${MAX_OPTION_ROWS + 1}`,
       [String(endNs), String(startNs), colo],
@@ -948,6 +961,16 @@ function sendJson(res, status, payload, headers = {}) {
 }
 
 module.exports = {
+  DAY_NS,
+  LOADED_STATUSES,
+  SHOWN_STREAM,
+  badRequest,
+  createNeonQuery,
+  dailyCoverage,
+  mergePeriods,
+  sendError,
+  sendJson,
+  streamsSql,
   requireColo,
   defaultColo,
   MAX_RANGE_DAYS,

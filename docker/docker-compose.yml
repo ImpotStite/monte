@@ -30,7 +30,7 @@ services:
       context: ..
       dockerfile: docker/Dockerfile
     image: monte-sandbox:local
-    command: ["coinbase_recorder"]
+    command: ["recorder", "coinbase"]
     depends_on:
       - nats
     environment:
@@ -46,7 +46,7 @@ services:
 
   lighter-recorder:
     image: monte-sandbox:local
-    command: ["lighter_recorder"]
+    command: ["recorder", "lighter"]
     depends_on:
       - nats
       - coinbase-recorder
@@ -63,7 +63,7 @@ services:
 
   kraken-recorder:
     image: monte-sandbox:local
-    command: ["kraken_recorder"]
+    command: ["recorder", "kraken"]
     depends_on:
       - nats
       - coinbase-recorder
@@ -80,7 +80,7 @@ services:
 
   hyperliquid-recorder:
     image: monte-sandbox:local
-    command: ["hyperliquid_recorder"]
+    command: ["recorder", "hyperliquid"]
     depends_on:
       - nats
       - coinbase-recorder
@@ -97,7 +97,7 @@ services:
 
   kuru2-recorder:
     image: monte-sandbox:local
-    command: ["kuru2_recorder"]
+    command: ["recorder", "kuru2"]
     depends_on:
       - nats
       - coinbase-recorder

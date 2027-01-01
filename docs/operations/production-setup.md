@@ -56,7 +56,7 @@ other MON markets.
 | Strategy process | Prod | Load JSON, subscribe to live market data, and submit orders. |
 | LiveViewer | Prod, opened through an SSH tunnel | Show live order-book ladders (price levels with resting bid/ask sizes) and strategy status, and send operator controls. |
 
-- Recorders (`<venue>_recorder`), signal sampling and strategy simulation,
+- Recorders (`recorder <venue>`), signal sampling and strategy simulation,
   the strategy process (`monte_bot`), and LiveViewer are Rust binaries built
   from this repo on prod. Recorders run as systemd services; Based, Binance,
   Bitget, Bybit, Gate, KuCoin, and OKX get one per category (`spot` for direct
@@ -223,7 +223,9 @@ npm run dev
 
 - Open [http://127.0.0.1:8789](http://127.0.0.1:8789); Ctrl-C stops it.
   Return to the repo root (`cd ..`) for the remaining steps.
-- Select venues, instrument families, and UTC dates, and confirm overlapping
+- Confirm every instrument you record is listed with data from the last 24
+  hours.
+- On the Availability page, select venues, instrument families, and UTC dates, and confirm overlapping
   coverage for every model input.
 - It queries Postgres directly; you do not need local copies of the segments.
 - For a persistent dashboard, import the repo into Vercel with Root Directory
