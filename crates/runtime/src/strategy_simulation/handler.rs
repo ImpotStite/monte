@@ -1,5 +1,6 @@
 use super::feed_silence::ReplayFeedSilence;
 use super::idle_cases::IdleCases;
+use super::interruptions::Interruptions;
 use super::lookahead::LookaheadReplayHandler;
 use super::output::SimulationPostTradeSink;
 use super::pnl_periods::PnlPeriods;
@@ -64,6 +65,7 @@ pub(crate) struct SimulationReplayHandler {
     pub(crate) pnl_periods: Option<PnlPeriods>,
     pub(crate) last_pnl_marks: Option<BTreeMap<InstrumentId, f64>>,
     pub(crate) state_records: Vec<SimulationStateRecord>,
+    pub(crate) interruptions: Interruptions,
     pub(crate) feed_silence: ReplayFeedSilence,
     last_wakeup_ns: Timestamp,
     #[cfg(feature = "profiling")]
@@ -99,6 +101,7 @@ impl SimulationReplayHandler {
             pnl_periods: None,
             last_pnl_marks: None,
             state_records: Vec::new(),
+            interruptions: Interruptions::default(),
             feed_silence: ReplayFeedSilence::new(BTreeMap::new(), BTreeSet::new(), start_ns),
             last_wakeup_ns: 0,
             #[cfg(feature = "profiling")]
@@ -145,6 +148,8 @@ impl SimulationReplayHandler {
         self.record_latest_pnl_mark_signals(cycle.pnl_mark_values.as_ref());
         // Cycle metrics precede end-of-packet mark updates.
         self.record_pnl_period(timestamp, None);
+        self.interruptions
+            .record(timestamp, &mut self.runner.engine);
         count_order_requests(
             &cycle.order_requests,
             &mut self.submitted_orders,
@@ -243,6 +248,8 @@ impl SimulationReplayHandler {
             &mut self.max_drawdown,
             &mut self.state_records,
         );
+        self.interruptions
+            .record(event_timestamp, &mut self.runner.engine);
         self.record_pnl_period(event_timestamp, cycle.metrics);
         self.record_latest_pnl_marks_from_engine();
         #[cfg(feature = "profiling")]
@@ -547,6 +554,7 @@ pub(crate) struct SimulationStrategyCase {
     pub(crate) pnl_periods: Option<PnlPeriods>,
     pub(crate) last_pnl_marks: Option<BTreeMap<InstrumentId, f64>>,
     pub(crate) state_records: Vec<SimulationStateRecord>,
+    pub(crate) interruptions: Interruptions,
     /// First peer deadline whose notifications this case has yet to see.
     pending_since: Option<Timestamp>,
     skip_peer_deadline: bool,
@@ -573,6 +581,7 @@ impl SimulationStrategyCase {
             pnl_periods: None,
             last_pnl_marks: None,
             state_records: Vec::new(),
+            interruptions: Interruptions::default(),
             pending_since: None,
             skip_peer_deadline: false,
             last_wakeup_ns: 0,
@@ -636,6 +645,8 @@ impl SimulationStrategyCase {
             &mut self.max_drawdown,
             &mut self.state_records,
         );
+        self.interruptions
+            .record(timestamp, &mut self.runner.engine);
         // The engine has already resolved the marks, including any signal tail.
         // Warmup cycles can be empty even with valid snapshots.
         if let Some(marks) = cycle.pnl_mark_values.take() {
@@ -751,6 +762,8 @@ impl SimulationStrategyCase {
             &mut self.max_drawdown,
             &mut self.state_records,
         );
+        self.interruptions
+            .record(event_timestamp, &mut self.runner.engine);
         self.record_pnl_period(event_timestamp, cycle.metrics);
         self.record_latest_pnl_marks_from(fair_values);
         Ok(())

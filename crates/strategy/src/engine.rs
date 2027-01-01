@@ -497,6 +497,12 @@ impl StrategyEngine {
         self.feed_indices.note_book_data(shared_market_data);
     }
 
+    /// Whether an invalid feed kept this strategy from sending new orders at the
+    /// last cycle, including before its feeds were first valid together.
+    pub fn held_by_feeds(&self) -> bool {
+        !self.feeds_seen_valid || self.feed_invalid_since_seen_valid
+    }
+
     /// The feeds still waiting for their first snapshot, which is what an
     /// operator sees when a strategy has not started. Each is listed while
     /// it holds the strategy, as `feeds_valid` judges it.

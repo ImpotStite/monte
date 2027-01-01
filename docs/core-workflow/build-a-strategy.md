@@ -41,6 +41,7 @@ Concepts: [Strategies](../concepts/strategies/README.md),
 - [Configure Actors and Strategy](#configure-actors-and-strategy)
 - [Run A Strategy Simulation](#run-a-strategy-simulation)
 - [Funding in perpetual simulations](#funding-in-perpetual-simulations)
+- [Why a run stopped trading](#why-a-run-stopped-trading)
 - [Fill markouts in simulations](#fill-markouts-in-simulations)
 - [Statistical significance of PnL](#statistical-significance-of-pnl)
 - [Compare Parameterizations](#compare-parameterizations)
@@ -361,6 +362,59 @@ When the liquidity is known, it and the order type decide the category:
 
 For what each category's fills were worth, turn on
 [markouts](#fill-markouts-in-simulations).
+
+### Why a run stopped trading
+
+A Strategy can stop trading long before the replay ends, for example after a
+large loss or too many rejected orders. Its PnL then covers only the time before
+that, so check the summary before you compare it with another run:
+
+| Field | What it tells you |
+| --- | --- |
+| `stopped_mode` | The run ended in `Stopped` mode. It sent no new order after `at_ns`. |
+| `reduce_position_mode` | From `at_ns`, the Strategy only reduced its position. It moves to `Stopped` mode once flat. |
+| `missing_books` | A book the Strategy needs was lost and never came back. |
+| `paused` | How long the Strategy could send no new order without being in `Stopped` mode. |
+
+For example, this Strategy reached its `drawdown_reduce` limit, sold what it
+held, and stopped a minute later:
+
+```json
+{
+  "reduce_position_mode": {
+    "at_ns": 1792421340000000000,
+    "cause": "drawdown_reduce",
+    "reason": "drawdown 50.1200 reached drawdown_reduce 50"
+  },
+  "stopped_mode": {
+    "at_ns": 1792421400000000000,
+    "cause": "flat",
+    "reason": "flat in ReducePosition"
+  },
+  "paused": {"feeds_invalid": {"count": 2, "seconds": 3.5}}
+}
+```
+
+Other causes of `stopped_mode` are `drawdown_shutdown`, `submit_rejects` and
+`rate_limited`. For rejects, `submit_reject_reasons` in `instr_stats` says what
+the venue refused.
+
+`paused` splits the time by cause:
+
+- **`feeds_invalid`**: a feed the Strategy needs had
+  [no valid data](../architecture/feed-validity.md), such as a missing, crossed
+  or silent book.
+- **`pnl_marks_invalid`**: the Strategy was in a `*Paused`
+  [mode](../glossary.md#strategy-status). Its PnL mark was invalid, or had not
+  been valid again for `pnl_mark_resume_delay_seconds`.
+- **`outside_trading_hours`**: the Strategy's `trading_hours` were closed.
+
+No moment counts twice. A book lost for 5 seconds with a 10-second resume delay
+gives 5 seconds of `feeds_invalid`, then 10 of `pnl_marks_invalid`. Time before
+the first market data of the run, or in `Stopped` mode, is not counted.
+
+These fields are left out when there is nothing to report, and they never change
+a result.
 
 ### Fill markouts in simulations
 

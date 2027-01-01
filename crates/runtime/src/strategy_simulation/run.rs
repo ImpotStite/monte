@@ -12,6 +12,7 @@ use super::{
     feed_silence::{ReplayFeedSilence, silence_limit_ns},
     handler::{SimulationReplayHandler, SimulationStrategyCase},
     holder_rewards::HolderRewards,
+    interruptions::Interruptions,
     lookahead::{
         LookaheadReplayHandler, SimulatorLookaheadCursor, run_replay_with_simulator_lookahead,
         run_streaming_replay_with_venue_time,
@@ -148,6 +149,7 @@ fn run_single_simulation(
     let mut handler =
         SimulationReplayHandler::new(runner, spec.start_ns, profile_enabled, markouts);
     handler.pnl_periods = spec.pnl_periods.clone();
+    handler.interruptions = Interruptions::new(spec.start_ns, spec.end_ns);
     handler.feed_silence = replay_feed_silence(spec)?;
     handler.settlements = spec.settlements.clone();
     let run_summary = if timelines.only_receive_time_without_lookahead() {
@@ -446,6 +448,7 @@ fn run_multi_simulation(
         post_trade_sink.holder_rewards = HolderRewards::new(spec, &case.starting_positions)?;
         let runner = StrategyRunner::new(engine, simulator, post_trade_sink);
         let mut replayed = SimulationStrategyCase::new(case.name.clone(), runner, markouts);
+        replayed.interruptions = Interruptions::new(spec.start_ns, spec.end_ns);
         replayed.pnl_periods = spec.pnl_periods.clone();
         groups[group].1.push(replayed);
     }
@@ -760,6 +763,7 @@ fn summarize_single_case(
     )?;
     summary.max_drawdown = handler.max_drawdown;
     summary.pnl_periods = (handler.pnl_periods.take()).map(|periods| periods.finish(summary.pnl));
+    std::mem::take(&mut handler.interruptions).finish(&mut summary);
     attach_markouts(&mut summary, handler.markouts.as_ref());
     Ok(summary)
 }
@@ -790,6 +794,7 @@ fn summarize_multi_case(
     )?;
     summary.max_drawdown = case.max_drawdown;
     summary.pnl_periods = (case.pnl_periods.take()).map(|periods| periods.finish(summary.pnl));
+    std::mem::take(&mut case.interruptions).finish(&mut summary);
     attach_markouts(&mut summary, case.markouts.as_ref());
     Ok(summary)
 }

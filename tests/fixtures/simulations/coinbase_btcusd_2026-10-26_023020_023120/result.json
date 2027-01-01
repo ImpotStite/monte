@@ -35,6 +35,9 @@
       "num_submit_rejects": 12,
       "num_submit_successes": 74,
       "pass_volume": 0.013314610000000004,
+      "submit_reject_reasons": {
+        "post_only_would_cross_resting_liquidity": 12
+      },
       "volume": 0.013314610000000004
     }
   },

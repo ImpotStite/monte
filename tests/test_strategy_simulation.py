@@ -183,8 +183,10 @@ class StrategySimulationTests(unittest.TestCase):
         return expected
 
     def assert_summary_pnl_identity(self, summary: dict[str, object]) -> None:
+        # No fixture's strategy stops, but some are paused for a while.
         self.assertEqual(
-            set(summary), {"num_actions", "pnl", "max_drawdown", "closed_usd", "instr_stats"}
+            set(summary) - {"paused"},
+            {"num_actions", "pnl", "max_drawdown", "closed_usd", "instr_stats"},
         )
         self.assertIsInstance(summary["max_drawdown"], (int, float))
         self.assertGreaterEqual(summary["max_drawdown"], 0.0)
@@ -215,7 +217,15 @@ class StrategySimulationTests(unittest.TestCase):
             # Both on a level venue, neither elsewhere.
             book_cross_fields = {"num_book_cross_fills", "book_cross_volume"}
             self.assertIn(book_cross_fields & set(stats), (set(), book_cross_fields))
-            self.assertEqual(set(stats) - book_cross_fields, expected_stat_fields)
+            reason_fields = {"submit_reject_reasons", "cancel_reject_reasons"}
+            self.assertEqual(
+                set(stats) - book_cross_fields - reason_fields, expected_stat_fields
+            )
+            for request in ("submit", "cancel"):
+                self.assertEqual(
+                    sum(stats.get(f"{request}_reject_reasons", {}).values()),
+                    stats[f"num_{request}_rejects"],
+                )
             self.assertGreaterEqual(
                 stats["num_submit_attempts"],
                 stats["num_submit_successes"] + stats["num_submit_rejects"],
@@ -1545,6 +1555,10 @@ class StrategySimulationTests(unittest.TestCase):
             with self.subTest(cases=len(names)), TemporaryDirectory() as tmp:
                 for output, summary in run(Path(tmp), gap_ns, names):
                     self.assertEqual(summary["missing_books"], {feed: {"open_since_ns": gap_ns}})
+                    self.assertEqual(
+                        summary["paused"], {"feeds_invalid": {"count": 1, "seconds": 10.0}}
+                    )
+                    self.assertNotIn("stopped_mode", summary)
                     with output.actions_csv.open() as handle:
                         actions = list(csv.DictReader(handle))
                     times = [int(row["timestamp"]) for row in actions]
@@ -1557,6 +1571,15 @@ class StrategySimulationTests(unittest.TestCase):
             with self.subTest(cases=len(names), recovers=True), TemporaryDirectory() as tmp:
                 for _, summary in run(Path(tmp), gap_ns, names, lost_until_ns=gap_ns + 5 * second):
                     self.assertNotIn("missing_books", summary)
+                    # The book is back after 5 s, but the marks must then stay
+                    # valid for the resume delay, which outlasts the run.
+                    self.assertEqual(
+                        summary["paused"],
+                        {
+                            "feeds_invalid": {"count": 1, "seconds": 5.0},
+                            "pnl_marks_invalid": {"count": 1, "seconds": 5.0},
+                        },
+                    )
             with self.subTest(cases=len(names), seeded=False), TemporaryDirectory() as tmp:
                 with self.assertRaisesRegex(RuntimeError, f"never seeded {feed}"):
                     run(Path(tmp), init_ns, names)

@@ -35,6 +35,10 @@
       "num_submit_rejects": 10,
       "num_submit_successes": 90,
       "pass_volume": 0.011000000000000001,
+      "submit_reject_reasons": {
+        "post_only_would_cross_resting_liquidity": 5,
+        "replaced order already left the book": 5
+      },
       "volume": 0.011000000000000001
     }
   },

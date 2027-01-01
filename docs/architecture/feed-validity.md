@@ -141,7 +141,8 @@ missing or [crossed](#crossed) at the end under `missing_books`, with when the
 book was lost as `open_since_ns`. Check for it before comparing runs: a
 24-hour run that lost its book after one minute has one minute of trading. The
 field is omitted when there were none, and a book lost and recovered during the
-run is not listed.
+run is not listed. The time lost to either is under
+[`paused`](../core-workflow/build-a-strategy.md#why-a-run-stopped-trading).
 
 ### Stale
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import os
 import shutil
 import unittest
@@ -84,7 +85,17 @@ class SimulationDrawdownLimitsTest(unittest.TestCase):
                 csvs = {n: output.csv_path(n).read_bytes() for n in SIMULATION_CSVS}
                 return result.summary, csvs
 
-            limited, _ = run("limited", tight, False)
+            limited, limited_csvs = run("limited", tight, False)
+            limited_states = list(
+                csv.DictReader(limited_csvs["states"].decode().splitlines())
+            )
+            limited_batch = StrategySimulationBatch(
+                cases=[
+                    SimulationCase(name, strategy, SimulationOutput(Path(tmp) / f"limits_{name}"))
+                    for name, strategy in (("tight", tight), ("wide", wide))
+                ],
+                **self.WINDOW,
+            ).run(self.REPO_ROOT, cargo=cargo or "cargo")
             ignored, ignored_csvs = run("ignored", tight, True)
             unreached, unreached_csvs = run("unreached", wide, False)
 
@@ -101,6 +112,17 @@ class SimulationDrawdownLimitsTest(unittest.TestCase):
             limited["instr_stats"]["KURU2.MONUSDC"]["num_fills"],
             ignored["instr_stats"]["KURU2.MONUSDC"]["num_fills"],
         )
+        # The summary says which limit ended the trading, and when.
+        reduced, stopped = limited["reduce_position_mode"], limited["stopped_mode"]
+        self.assertEqual(reduced["cause"], "drawdown_reduce")
+        self.assertRegex(reduced["reason"], r"^drawdown 0\.\d+ reached drawdown_reduce 0\.05$")
+        states = {row["state"]: int(row["timestamp"]) for row in reversed(limited_states)}
+        self.assertEqual(reduced["at_ns"], states["reduce_position"])
+        self.assertEqual(stopped["at_ns"], states["stopped"])
+        self.assertIn(stopped["cause"], ("flat", "drawdown_shutdown"))
+        self.assertEqual(limited_batch.summary["strategies"]["tight"], limited)
+        for name in ("reduce_position_mode", "stopped_mode"):
+            self.assertNotIn(name, ignored)
         # The summary says the limits were off, and is otherwise the same.
         self.assertNotIn("ignore_drawdown_limits", limited)
         self.assertEqual(ignored, {**unreached, "ignore_drawdown_limits": True})

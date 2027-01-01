@@ -35,6 +35,9 @@
       "num_submit_rejects": 1,
       "num_submit_successes": 17,
       "pass_volume": 2000.0,
+      "submit_reject_reasons": {
+        "post_only_would_cross_resting_liquidity": 1
+      },
       "volume": 2000.0
     },
     "LIGHTER.MONUSDCP": {

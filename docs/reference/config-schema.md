@@ -686,6 +686,10 @@ has:
 | `pnl_periods` | Only with `pnl_period_s`. The PnL `changes` in each whole period, in order, their standard deviation `std`, the PnL volatility over all of them `total_std`, and `t_stat`, their sum over `total_std`. |
 | `ignore_drawdown_limits` | `true` when the run turned the drawdown limits off; otherwise left out. |
 | `num_actions` | Requests sent, over all instruments. A modify counts once. |
+| `stopped_mode` | Only when the run ended in `Stopped` mode: when it began (`at_ns`), its `cause`, and the `reason` in words. See [Why a run stopped trading](../core-workflow/build-a-strategy.md#why-a-run-stopped-trading). |
+| `reduce_position_mode` | The same for the first time the strategy entered `ReducePosition` mode, when it did. |
+| `paused` | Only when the strategy was paused. By cause, how many pauses (`count`) and how long in all (`seconds`). |
+| `silent_feeds`, `missing_books` | The feeds that [went silent](../architecture/feed-validity.md#silent-feeds), and the books [still missing or crossed](../architecture/feed-validity.md#not-yet-seeded) at the end. Left out when there are none. |
 | `funding_quote`, `yield_quote` | Only with `include_funding` or `include_yield`. |
 | `maker_rewards_quote` | Only with `maker_rewards`. `pnl` itself doesn't include it. |
 | `holder_rewards_quote` | Only with `holder_rewards`. `pnl` itself doesn't include it. |
@@ -713,6 +717,8 @@ Each instrument in `instr_stats` has:
 - **When asked for:** `gas` (`calls`, `gas`, `gas_mon`, `gas_quote`), and
   `markouts` with the `pnl_mark_signal` they used. Only compare markouts that
   use the same mark.
+- **Only with rejects:** `submit_reject_reasons` and `cancel_reject_reasons`
+  count them by reason, as `response_detail` names it in `responses_csv`.
 
 ## Where The Schema Lives In Code
 

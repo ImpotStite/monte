@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use super::feed_silence::SilentFeedStats;
 use super::gas::InstrumentGas;
+use super::interruptions::{EnteredMode, PauseCause, PauseStats};
 use super::order_quota::OrderQuotaSummary;
 use super::records::SimulationResponseRecord;
 use crate::markouts::{FillCategory, MarkoutHorizonSummary};
@@ -66,6 +67,17 @@ pub(crate) struct SimulationSummary {
     /// run, so it stopped trading early.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) missing_books: BTreeMap<InstrumentId, MissingBook>,
+    /// When and why the strategy entered `Stopped` mode, if the run ended in
+    /// it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stopped_mode: Option<EnteredMode>,
+    /// When and why the strategy first entered `ReducePosition` mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reduce_position_mode: Option<EnteredMode>,
+    /// How often and how long the strategy could send no new order without
+    /// being in `Stopped` mode. No two causes count the same time.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) paused: BTreeMap<PauseCause, PauseStats>,
     pub(crate) instr_stats: BTreeMap<InstrumentId, InstrumentStats>,
 }
 
@@ -105,6 +117,11 @@ pub(crate) struct InstrumentStats {
     pub(crate) num_cancel_attempts: usize,
     pub(crate) num_cancel_rejects: usize,
     pub(crate) num_cancel_successes: usize,
+    /// The rejects by reason, as `responses_csv` names it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) submit_reject_reasons: BTreeMap<String, usize>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) cancel_reject_reasons: BTreeMap<String, usize>,
     pub(crate) min_position: f64,
     pub(crate) max_position: f64,
     pub(crate) ending_mark_price: f64,
@@ -137,6 +154,8 @@ pub(crate) struct InstrumentStatsBuilder {
     num_cancel_attempts: usize,
     num_cancel_rejects: usize,
     num_cancel_successes: usize,
+    submit_reject_reasons: BTreeMap<String, usize>,
+    cancel_reject_reasons: BTreeMap<String, usize>,
     min_position: f64,
     max_position: f64,
 }
@@ -159,6 +178,8 @@ impl InstrumentStatsBuilder {
             num_cancel_attempts: 0,
             num_cancel_rejects: 0,
             num_cancel_successes: 0,
+            submit_reject_reasons: BTreeMap::new(),
+            cancel_reject_reasons: BTreeMap::new(),
             min_position: starting_position,
             max_position: starting_position,
         }
@@ -241,6 +262,15 @@ impl SimulationSummaryBuilder {
             .entry(instrument.clone())
             .or_insert_with(|| InstrumentStatsBuilder::new(0.0));
         update(builder);
+        match response {
+            SimulationResponseRecord::Rejected { reject_reason, .. } => {
+                count_reason(&mut builder.submit_reject_reasons, reject_reason);
+            }
+            SimulationResponseRecord::CancelRejected { reject_reason, .. } => {
+                count_reason(&mut builder.cancel_reject_reasons, reject_reason);
+            }
+            _ => {}
+        }
         Ok(())
     }
 
@@ -296,6 +326,8 @@ fn finish_summary(
                 num_cancel_attempts: builder.num_cancel_attempts,
                 num_cancel_rejects: builder.num_cancel_rejects,
                 num_cancel_successes: builder.num_cancel_successes,
+                submit_reject_reasons: builder.submit_reject_reasons,
+                cancel_reject_reasons: builder.cancel_reject_reasons,
                 min_position: builder.min_position,
                 max_position: builder.max_position,
                 ending_mark_price,
@@ -323,8 +355,20 @@ fn finish_summary(
         order_quota: BTreeMap::new(),
         silent_feeds: BTreeMap::new(),
         missing_books: BTreeMap::new(),
+        stopped_mode: None,
+        reduce_position_mode: None,
+        paused: BTreeMap::new(),
         instr_stats,
     })
+}
+
+fn count_reason(reasons: &mut BTreeMap<String, usize>, reason: &str) {
+    match reasons.get_mut(reason) {
+        Some(count) => *count += 1,
+        None => {
+            reasons.insert(reason.to_owned(), 1);
+        }
+    }
 }
 
 type StatsUpdate = fn(&mut InstrumentStatsBuilder);

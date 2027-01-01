@@ -35,10 +35,19 @@
       "num_submit_rejects": 3,
       "num_submit_successes": 871,
       "pass_volume": 0.023000000000000013,
+      "submit_reject_reasons": {
+        "post_only_would_cross_resting_liquidity": 3
+      },
       "volume": 0.023000000000000013
     }
   },
   "max_drawdown": 1.1876801657504075,
   "num_actions": 1745,
+  "paused": {
+    "pnl_marks_invalid": {
+      "count": 14,
+      "seconds": 0.801701241
+    }
+  },
   "pnl": -1.1874390000125459
 }
